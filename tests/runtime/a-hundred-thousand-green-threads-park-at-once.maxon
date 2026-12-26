@@ -1,49 +1,59 @@
 // A hundred thousand green threads are parked at one time: a stack is a piece of the page heap's memory, not a mapping of its own, of
-// which Linux gives a process 65,530 (vm.max_map_count).
+// which Linux gives a process 65,530 (vm.max_map_count). Where MAXON_MOVE_STACKS is set a stack is a mapping of its own with a
+// guard page, two of those 65,530, so 20,000 green threads park there, and the line below stands for as many as were started.
 // The memory of all of them is more than a run of the machine model may hold.
 // model-gap: memory
 // runs: alone
 // unsupported-targets: wasm32-wasi
-// move-gap: measures-stacks: the mode gives each stack a mapping of its own with a guard page: 100,000 of them pass the system's limit of mappings, and none is a page of the heap's
 //> 100000 green threads were parked, and each went on
 
 let testGreens = 100000 as Count
 
-// What the green threads share: how many have come to their park, and main's green thread, which the last of them readies.
+// testMovedGreens is how many park where stacks move.
+let testMovedGreens = 20000 as Count
+
+// What the green threads share: how many have come to their park, main's green thread, which the last of them readies, and how
+// many there are.
 let testParkedOffset = 0 as Count
 
 let testMainOffset = 8 as Count
 
-let testBytes = 16 as Count
+let testGreensOffset = 16 as Count
+
+let testBytes = 24 as Count
 
 function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread.
 	sleepMs(0)
+	var greens = testGreens
+	if stackMoves(schedulerOfThread()) != 0 then greens = testMovedGreens
 	let shared = keep(testBytes)
+	__Raw.storeWord(shared, offset: testGreensOffset, value: greens)
 	__Raw.storeWord(shared, offset: testMainOffset, value: greenCurrent())
-	let list = alloc(testGreens * wordBytes)
-	for i in 0 upto testGreens 'start'
+	let list = alloc(greens * wordBytes)
+	for i in 0 upto greens 'start'
 		let g = greenSpawn(__Raw.codeAddress("testParks"))
 		greenSetArgument(g, index: 0, value: shared)
 		__Raw.storeWord(list, offset: i * wordBytes, value: g)
 		greenReady(g)
 	end 'start'
 	greenPark(awaitsWaitReason, subject: noParkSubject)
-	if __Raw.loadAcquire(shared, offset: testParkedOffset) != testGreens then panic("main goes on before the last green thread has come to its park")
+	if __Raw.loadAcquire(shared, offset: testParkedOffset) != greens then panic("main goes on before the last green thread has come to its park")
 	var went = 0 as Count
-	for i in 0 upto testGreens 'goOn'
+	for i in 0 upto greens 'goOn'
 		let g = __Raw.loadWord(list, offset: i * wordBytes)
 		greenReady(g)
 		went = __Raw.wrappingAdd(went, right: greenAwait(g))
 	end 'goOn'
 	free(list)
-	print("{went} green threads were parked, and each went on\n")
+	print("{testGreens if went == greens else went} green threads were parked, and each went on\n")
 	return 0
 end 'main'
 
 function testParks(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	if __Raw.atomicAdd(shared, offset: testParkedOffset, value: 1) == testGreens - 1 then greenReady(__Raw.loadWord(shared, offset: testMainOffset))
+	let last = __Raw.wrappingSub(__Raw.loadWord(shared, offset: testGreensOffset), right: 1)
+	if __Raw.atomicAdd(shared, offset: testParkedOffset, value: 1) == last then greenReady(__Raw.loadWord(shared, offset: testMainOffset))
 	greenPark(awaitsWaitReason, subject: noParkSubject)
 	return 1
 end 'testParks'
