@@ -28,22 +28,47 @@ function cTargetNamed(name String) returns cheader.CTarget
 	return try cheader.CTarget.fromRawValue(name) otherwise panic("no target is called {name}")
 end 'cTargetNamed'
 
-// comparedWith is what the headers among the files, given as a name and a text in turn, say of the foreign types of a program.
-function comparedWith(source String, files StringArray, headers StringArray, cTarget cheader.CTarget) returns HeaderAnswers
-	var errs = diag.ErrorList.create(0)
-	let p = declaredForeign("{source}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", target: foreignTargetOf(cTarget), errs: errs)
-	if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
-	var named = ast.StringList.create(0)
-	for header in headers 'headers'
-		named.push(header.clone())
-	end 'headers'
-	let listing = cheader.readWithMacros(cheader.HeaderSettings.of(cTarget), headers: named, files: HeldFiles.of(files))
-	match listing.declarations.refusal 'refusal'
-		some(refusal) then panic("the header is not read: {refusal.describe()}")
-		none then break
-	end 'refusal'
-	return headerAnswers(p, types: foreignTypesOf(p), listing: listing, headers: headers, bare: bareProject(cTarget))
-end 'comparedWith'
+// CheckedProgram is a program that is checked for a target of C, to be compared with any number of headers. Parsing the library and
+// checking the program is nearly all that one comparison costs, so a test makes one for each program and target.
+type CheckedProgram
+	var p as ast.Project
+	var types as ast.TypeIDList
+	var bare as ast.Project
+	var cTarget as cheader.CTarget
+
+	// of is the program of source for cTarget, on the library of bare, the bareProject of that target, whose `main` is the program's too.
+	static function of(source String, bare ast.Project, cTarget cheader.CTarget) returns CheckedProgram
+		var errs = diag.ErrorList.create(0)
+		var p = copyOfProject(bare)
+		declareForeignInto(p, source: source, target: foreignTargetOf(cTarget), errs: errs)
+		if errs.count() > 0 then panic("the program does not check: {joinErrors(errs)}")
+		let types = foreignTypesOf(p)
+		return CheckedProgram{p: p, types: types, bare: copyOfProject(bare), cTarget: cTarget}
+	end 'of'
+
+	static function on(cTarget cheader.CTarget, source String) returns CheckedProgram
+		return CheckedProgram.of(source, bare: bareProject(cTarget), cTarget: cTarget)
+	end 'on'
+
+	// answers is what the headers among the files, given as a name and a text in turn, say of the program's foreign types.
+	function answers(files StringArray, headers StringArray) returns HeaderAnswers
+		var named = ast.StringList.create(0)
+		for header in headers 'headers'
+			named.push(header.clone())
+		end 'headers'
+		let listing = cheader.readWithMacros(cheader.HeaderSettings.of(cTarget), headers: named, files: HeldFiles.of(files))
+		match listing.declarations.refusal 'refusal'
+			some(refusal) then panic("the header is not read: {refusal.describe()}")
+			none then break
+		end 'refusal'
+		return headerAnswers(p, types: types, listing: listing, headers: headers, bare: bare)
+	end 'answers'
+
+	// answersTo is what the one header says.
+	function answersTo(header String) returns HeaderAnswers
+		return self.answers([onlyHeader, header.clone()], headers: [onlyHeader])
+	end 'answersTo'
+end 'CheckedProgram'
 
 function foreignTargetOf(cTarget cheader.CTarget) returns ast.Target
 	for held in ast.foreignTargets() 'targets'
@@ -66,7 +91,7 @@ end 'foreignTypesOf'
 
 // comparedText is what a header says of a program, a line for each finding, and one for a function that agrees with no condition.
 function comparedText(source String, header String, cTarget cheader.CTarget) returns String
-	return answersText(comparedWith(source, files: [onlyHeader, header.clone()], headers: [onlyHeader], cTarget: cTarget))
+	return answersText(CheckedProgram.on(cTarget, source: source).answersTo(header))
 end 'comparedText'
 
 function answersText(answers HeaderAnswers) returns String
