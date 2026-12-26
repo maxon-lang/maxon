@@ -73,14 +73,29 @@ The most useful thing you can do is build something real. Writing actual program
 rough edges no test suite will, and shapes where the language goes next. Share what you build —
 report what felt awkward, what was missing, and what worked.
 
-## The roadmap
+## The plan
 
+One project board holds the project's plans: **[Maxon Plan](https://github.com/orgs/maxon-lang/projects/4)**.
 An idea starts in [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas), and one taken
-up becomes an issue. The [Maxon Backlog](https://github.com/orgs/maxon-lang/projects/3) holds what is
-proposed and not yet decided, and the [Maxon Plan](https://github.com/orgs/maxon-lang/projects/4) is the
-decided direction. A design is an issue labelled `design` on the Plan, and it binds every change as a
-specification does: a pull request that contradicts one starts as a comment on that issue. A release is a
-milestone, and an issue that is `Ready` with no assignee is free to take; comment on it before you start.
+up becomes an issue on the Plan with one of four statuses:
+
+- **`Backlog`**: proposed and not yet decided — features, and design questions still open to discussion.
+  It has no priority.
+- **`Ready`**: decided, and free to take while nobody is assigned. The issue carries the label `accepted`
+  and a priority; comment on it before you start.
+- **`In progress`**: somebody is on it.
+- **`Done`**: finished.
+
+An idea is accepted by moving from `Backlog` to `Ready` with the label `accepted`. A design is an issue
+labelled `design`: every `design` issue on the Plan outside `Backlog` (labelled `accepted`) binds every
+change as a specification does, and a pull request that contradicts one starts as a comment on that issue;
+a proposed design in `Backlog` binds nothing yet. A release is a milestone.
+
+To list the rulings (leaving out proposals, and rulings that a later one replaced):
+
+```bash
+gh issue list --repo maxon-lang/maxon --state all --limit 1000 --search 'label:design label:accepted -reason:"not planned"'
+```
 
 ## Building from source
 

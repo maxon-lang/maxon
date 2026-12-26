@@ -72,31 +72,38 @@ and report what felt awkward, what was missing, and what worked.
 
 ## The plan
 
-Two project boards hold the project's plans. An idea starts in
-[Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas); one taken up becomes an issue.
+One project board holds the project's plans: **[Maxon Plan](https://github.com/orgs/maxon-lang/projects/4)**.
+An idea starts in [Ideas](https://github.com/maxon-lang/maxon/discussions/categories/ideas); one taken up
+becomes an issue on the Plan with one of four statuses:
 
-- **[Maxon Backlog](https://github.com/orgs/maxon-lang/projects/3)** holds what is proposed and not yet
-  decided: features, and design questions still open to discussion.
-- **[Maxon Plan](https://github.com/orgs/maxon-lang/projects/4)** is the decided direction. An issue
-  moves there, labelled `accepted`, when it is decided — a design ruled, a feature committed to, a bug
-  confirmed.
+- **`Backlog`**: proposed and not yet decided — features, and design questions still open to discussion.
+  It has no priority.
+- **`Ready`**: decided and free to take. The issue carries the label `accepted` and a priority; comment on
+  it before you start.
+- **`In progress`**: somebody is on it, assigned to whoever took it.
+- **`Done`**: finished.
+
+An issue is accepted when it moves from `Backlog` to `Ready` with the label `accepted` — a design ruled, a
+feature committed to, or a bug confirmed.
 
 On the Plan:
 
 - **A design is an issue labelled `design`.** Its body states the problem and the ruling that binds.
   The full design and its current state — which stages have landed — are its page on the
-  [wiki](https://github.com/maxon-lang/maxon/wiki), `Design-<slug>`, and the two link to each other. **Every `design` issue on the Plan binds every change
-  as a specification does**, open or closed: a pull request that contradicts one starts as a comment on
-  that issue. A ruling replaced by a later one is closed as not planned, linked to its replacement, and
-  taken off the Plan.
+  [wiki](https://github.com/maxon-lang/maxon/wiki), `Design-<slug>`, and the two link to each other.
+  **Every `design` issue on the Plan outside `Backlog` (labelled `accepted`) binds every change as a
+  specification does**, open or closed: a pull request that contradicts one starts as a comment on that
+  issue. A proposed `design` issue in `Backlog` binds nothing yet. A ruling replaced by a later one is
+  closed as not planned, linked to its replacement, and taken off the Plan.
 - **A large feature is an issue of type `Feature`, and its stages are its sub-issues.** What a stage waits on is in its
   "Blocked by" list. A sprint is a week, in the `Sprint` field, and takes stages, never a whole feature.
 - **A release is a milestone.** What is in the next milestone is what that release is planned to carry.
-- **What is being implemented is the `In progress` column**, each issue assigned to whoever is on it.
-  A `Ready` issue with no assignee is free to take; comment on it before you start.
 
-To list the rulings:
-`gh project item-list 4 --owner maxon-lang --limit 1000 --format json --jq '.items[] | select(.labels // [] | index("design")) | "#\(.content.number) \(.title)"'`
+To list the rulings (leaving out proposals, and rulings that a later one replaced):
+
+```sh
+gh issue list --repo maxon-lang/maxon --state all --limit 1000 --search 'label:design label:accepted -reason:"not planned"'
+```
 
 ## Building from source
 
