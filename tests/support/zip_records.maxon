@@ -1,0 +1,258 @@
+// Zip archives put together record by record, so that a test states any field as it likes, true or not. An archive that
+// no field is changed in is sound.
+
+export typealias ZipNumber = int(0 to u64.max) implements Count
+
+// A field of the end records: none where the archive's own is stated.
+export typealias ZipStated = Option with ZipNumber
+
+export typealias ZipRecordList = Array with ZipRecords
+
+typealias ZipListDeflate = DeflateWriter with BytesSink
+
+export let zipDescriptorBit = 0x0008 as ZipNumber
+
+export let zipUtf8Bit = 0x0800 as ZipNumber
+
+/// What a local header and a directory entry both state.
+export type ZipFields
+	export var flags as ZipNumber
+	export var method as ZipNumber
+	export var time as ZipNumber
+	export var date as ZipNumber
+	export var crc as Word32
+	export var compressedSize as ZipNumber
+	export var size as ZipNumber
+	export var name as ByteArray
+	export var extra as ByteArray
+
+	static function of(consumes name ByteArray, method ZipNumber, crc Word32, compressedSize ZipNumber, size ZipNumber) returns Self
+		return Self{flags: 0, method: method, time: 0, date: 0x21, crc: crc, compressedSize: compressedSize, size: size, name: name, extra: ByteArray.create(0)}
+	end 'of'
+
+	// The fields from "version needed" up to the length of the extra field.
+	function appendTo(mutates out ByteArray)
+		out.appendWord16(20)
+		out.appendWord16(narrow16(self.flags))
+		out.appendWord16(narrow16(self.method))
+		out.appendWord16(narrow16(self.time))
+		out.appendWord16(narrow16(self.date))
+		out.appendWord32(self.crc)
+		out.appendWord32(narrow32(self.compressedSize))
+		out.appendWord32(narrow32(self.size))
+		out.appendWord16(narrow16(self.name.count() as ZipNumber))
+		out.appendWord16(narrow16(self.extra.count() as ZipNumber))
+	end 'appendTo'
+end 'ZipFields'
+
+/// One entry: its local header, its data, its data descriptor and its directory entry.
+export type ZipRecords
+	export var local as ZipFields
+	export var listed as ZipFields
+	export var data as ByteArray
+	export var descriptor as ByteArray
+	export var madeBy as ZipNumber
+	export var externalAttributes as ZipNumber
+	export var comment as ByteArray
+	export var disk as ZipNumber
+	/// The offset that the directory states for the local header.
+	export var headerOffset as ZipStated
+
+	/// A file `name` of a Unix writer with the mode 0644 and the date 1980-01-01, whose `data` is the DEFLATE stream or,
+	/// for the method 0, the bytes of `content`.
+	export static function of(consumes name ByteArray, content ByteArray, method ZipNumber, consumes data ByteArray) returns Self
+		let fields = ZipFields.of(name, method: method, crc: zipSum(content), compressedSize: data.count() as ZipNumber, size: content.count() as ZipNumber)
+		return Self{local: fields.clone(), listed: fields, data: data, descriptor: ByteArray.create(0), madeBy: 0x0314, externalAttributes: 0x81A40000, comment: ByteArray.create(0), disk: 0, headerOffset: ZipStated.none}
+	end 'of'
+
+	/// Both headers state the flags, `bits` among them.
+	export function withFlags(mutates self, bits ZipNumber)
+		self.local.flags = self.local.flags or bits
+		self.listed.flags = self.listed.flags or bits
+	end 'withFlags'
+
+	/// The local header states no CRC-32 and no size, and a data descriptor of them follows the data.
+	export function withDescriptor(mutates self, signed bool, wide bool)
+		self.withFlags(zipDescriptorBit)
+		self.local.crc = 0
+		self.local.compressedSize = 0
+		self.local.size = 0
+		var out = ByteArray.create(0)
+		if signed then out.appendWord32(0x08074B50)
+		out.appendWord32(self.listed.crc)
+		if wide 'eight'
+			out.appendWord64(self.listed.compressedSize as Word64)
+			out.appendWord64(self.listed.size as Word64)
+		end 'eight' else 'four'
+			out.appendWord32(narrow32(self.listed.compressedSize))
+			out.appendWord32(narrow32(self.listed.size))
+		end 'four'
+		self.descriptor = out
+	end 'withDescriptor'
+
+	/// Both headers hold the item `field` of an extra field.
+	export function withExtra(mutates self, field ByteArray)
+		self.local.extra.append(field.clone())
+		self.listed.extra.append(field.clone())
+	end 'withExtra'
+end 'ZipRecords'
+
+export function zipStored(consumes name ByteArray, content ByteArray) returns ZipRecords
+	return ZipRecords.of(name, content: content, method: 0, data: content.clone())
+end 'zipStored'
+
+export function zipDeflated(consumes name ByteArray, content ByteArray) returns ZipRecords
+	return ZipRecords.of(name, content: content, method: 8, data: zipStream(content))
+end 'zipDeflated'
+
+/// A directory of the mode 0755, whose name is to end in `/`.
+export function zipDirectoryOf(consumes name ByteArray) returns ZipRecords
+	var records = zipStored(name, content: ByteArray.create(0))
+	records.externalAttributes = 0x41ED0010
+	return records
+end 'zipDirectoryOf'
+
+/// A symbolic link of a Unix writer.
+export function zipLink(consumes name ByteArray, target ByteArray) returns ZipRecords
+	var records = zipStored(name, content: target)
+	records.externalAttributes = 0xA1FF0000
+	return records
+end 'zipLink'
+
+/// One item of an extra field.
+export function zipExtra(id ZipNumber, data ByteArray) returns ByteArray
+	var out = ByteArray.create(0)
+	out.appendWord16(narrow16(id))
+	out.appendWord16(narrow16(data.count() as ZipNumber))
+	out.append(data.clone())
+	return out
+end 'zipExtra'
+
+/// A Unicode Path field that names `path` for an entry stored as `stored`.
+export function zipUnicodeExtra(stored ByteArray, path ByteArray) returns ByteArray
+	var data = ByteArray from [1]
+	data.appendWord32(zipSum(stored))
+	data.append(path.clone())
+	return zipExtra(0x7075, data: data)
+end 'zipUnicodeExtra'
+
+/// The CRC-32 of `bytes`.
+export function zipSum(bytes ByteArray) returns Word32
+	var sum = Crc32.create()
+	sum.update(bytes)
+	return sum.value()
+end 'zipSum'
+
+/// The DEFLATE stream of `content`.
+export function zipStream(content ByteArray) returns ByteArray
+	var writer = ZipListDeflate.over(BytesSink.create(), effort: DeflateEffort.normal)
+	try writer.writeBytes(content) otherwise panic("zipStream: a BytesSink takes every write")
+	let sink = try writer.finish() otherwise panic("zipStream: a BytesSink takes every write")
+	return sink.finish()
+end 'zipStream'
+
+/// An archive: the entries one after another, the directory and the end records.
+export type ZipAssembly
+	export var entries as ZipRecordList
+	/// Bytes in front of the archive, which its offsets do not count.
+	export var prefix as ByteArray
+	export var comment as ByteArray
+	/// Bytes after the comment.
+	export var trailing as ByteArray
+	/// The entry count of this disk and of the whole archive, the size of the directory and its offset, as the end record
+	/// states them.
+	export var diskCount as ZipStated
+	export var count as ZipStated
+	export var directorySize as ZipStated
+	export var directoryOffset as ZipStated
+	/// The disk number that the end record states.
+	export var disk as ZipNumber
+	/// Whether ZIP64 end records, of true values, stand before the end record.
+	export var zip64 as bool
+
+	export static function of(consumes entries ZipRecordList) returns Self
+		return Self{entries: entries, prefix: ByteArray.create(0), comment: ByteArray.create(0), trailing: ByteArray.create(0), diskCount: ZipStated.none, count: ZipStated.none, directorySize: ZipStated.none, directoryOffset: ZipStated.none, disk: 0, zip64: false}
+	end 'of'
+
+	export function bytes() returns ByteArray
+		var out = ByteArray.create(0)
+		var directory = ByteArray.create(0)
+		for records in self.entries 'entries'
+			let offset = out.count() as ZipNumber
+			out.appendWord32(0x04034B50)
+			records.local.appendTo(out)
+			out.append(records.local.name.clone())
+			out.append(records.local.extra.clone())
+			out.append(records.data.clone())
+			out.append(records.descriptor.clone())
+			directory.appendWord32(0x02014B50)
+			directory.appendWord16(narrow16(records.madeBy))
+			records.listed.appendTo(directory)
+			directory.appendWord16(narrow16(records.comment.count() as ZipNumber))
+			directory.appendWord16(narrow16(records.disk))
+			directory.appendWord16(0)
+			directory.appendWord32(narrow32(records.externalAttributes))
+			directory.appendWord32(narrow32(stated(records.headerOffset, own: offset)))
+			directory.append(records.listed.name.clone())
+			directory.append(records.listed.extra.clone())
+			directory.append(records.comment.clone())
+		end 'entries'
+		let at = out.count() as ZipNumber
+		let length = directory.count() as ZipNumber
+		let held = self.entries.count() as ZipNumber
+		out.append(directory)
+		if self.zip64 then appendZip64End(out, held: held, length: length, at: at)
+		out.appendWord32(0x06054B50)
+		out.appendWord16(narrow16(self.disk))
+		out.appendWord16(0)
+		out.appendWord16(narrow16(stated(self.diskCount, own: held)))
+		out.appendWord16(narrow16(stated(self.count, own: held)))
+		out.appendWord32(narrow32(stated(self.directorySize, own: length)))
+		out.appendWord32(narrow32(stated(self.directoryOffset, own: at)))
+		out.appendWord16(narrow16(self.comment.count() as ZipNumber))
+		out.append(self.comment.clone())
+		out.append(self.trailing.clone())
+		var whole = self.prefix.clone()
+		whole.append(out)
+		return whole
+	end 'bytes'
+end 'ZipAssembly'
+
+/// The sound archive of these entries.
+export function zipOf(consumes entries ZipRecordList) returns ByteArray
+	return ZipAssembly.of(entries).bytes()
+end 'zipOf'
+
+// The ZIP64 end record and its locator, for a directory of `length` bytes at `at` with `held` entries.
+function appendZip64End(mutates out ByteArray, held ZipNumber, length ZipNumber, at ZipNumber)
+	let record = out.count() as ZipNumber
+	out.appendWord32(0x06064B50)
+	out.appendWord64(44)
+	out.appendWord16(45)
+	out.appendWord16(45)
+	out.appendWord32(0)
+	out.appendWord32(0)
+	out.appendWord64(held as Word64)
+	out.appendWord64(held as Word64)
+	out.appendWord64(length as Word64)
+	out.appendWord64(at as Word64)
+	out.appendWord32(0x07064B50)
+	out.appendWord32(0)
+	out.appendWord64(record as Word64)
+	out.appendWord32(1)
+end 'appendZip64End'
+
+function stated(value ZipStated, own ZipNumber) returns ZipNumber
+	match value 'value'
+		some(given) then return given
+		none then return own
+	end 'value'
+end 'stated'
+
+function narrow16(value ZipNumber) returns Word16
+	return try value as Word16 otherwise panic("narrow16: a field of 16 bits")
+end 'narrow16'
+
+function narrow32(value ZipNumber) returns Word32
+	return try value as Word32 otherwise panic("narrow32: a field of 32 bits")
+end 'narrow32'

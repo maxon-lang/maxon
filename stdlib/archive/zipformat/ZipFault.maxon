@@ -1,0 +1,68 @@
+// Why an archive cannot be read.
+
+/// What a local header or a data descriptor says otherwise than the directory. A case's text is what a message calls it.
+export enum ZipDisagreement
+	/// A flag that changes how the entry is read.
+	flags = "a flag of the local header"
+	/// The compression method.
+	method = "the method of the local header"
+	/// The stored name.
+	name = "the name of the local header"
+	/// The CRC-32 or a size.
+	sizes = "the CRC-32 or a size of the local header"
+	/// The name of a Unicode Path field.
+	unicodePath = "the Unicode Path of the local header"
+	/// The data descriptor, which is missing or different.
+	descriptor = "the data descriptor of the entry"
+end 'ZipDisagreement'
+
+/// The first fault of an archive. A case says which entry it met, or at which byte of the file.
+export union ZipFault implements Error
+	/// No end record with only zero bytes, or nothing, after it: the file is no zip archive, or is cut off.
+	noEndRecord
+	/// A record or the data of `name` runs past the end of the file, from `offset` on.
+	truncated(offset ZipOffset, name ByteArray)
+	/// A record is malformed, or two records contradict each other; `problem` says which.
+	badStructure(offset ZipOffset, problem String)
+	/// The archive is a part of a split or spanned archive.
+	splitArchive(offset ZipOffset)
+	/// The local header of `name` at `offset`, or its data descriptor, does not agree with the directory.
+	headerMismatch(offset ZipOffset, name ByteArray, disagreement ZipDisagreement)
+	/// The entry `name`, at `offset`, shares bytes with another entry or with the directory.
+	overlap(offset ZipOffset, name ByteArray)
+	/// The entry `name` is encrypted.
+	encrypted(name ByteArray)
+	/// The entry `name` uses a method other than stored and DEFLATE, or holds a patch of a file.
+	unsupportedMethod(name ByteArray, method ZipShort, patched bool)
+	/// The data of `name` is not exactly one valid DEFLATE stream; `problem` says why.
+	badDeflate(name ByteArray, problem String)
+	/// The content of `name` is not of the `size` that the directory states.
+	sizeMismatch(name ByteArray, size ZipSize)
+	/// The content of `name` does not have the CRC-32 that the directory states.
+	crcMismatch(name ByteArray, stated Word32)
+
+	public function displayReason() returns String
+		return match self 'fault'
+			noEndRecord gives "it is no zip archive: it has no end record"
+			truncated(offset, name) gives "the zip archive ends before what it states at byte {offset} {describedEntry(name)}"
+			badStructure(offset, problem) gives "{problem}, at byte {offset}"
+			splitArchive(offset) gives "the zip archive is a part of a split archive, at byte {offset}, which is not read"
+			headerMismatch(offset, name, disagreement) gives "{disagreement.rawValue} at byte {offset} differs from the directory {describedEntry(name)}"
+			overlap(offset, name) gives "the entry at byte {offset} shares bytes with another or with the directory {describedEntry(name)}"
+			encrypted(name) gives "an encrypted entry is not read {describedEntry(name)}"
+			unsupportedMethod(name, method, patched) gives "{describedMethod(method, patched: patched)} {describedEntry(name)}"
+			badDeflate(name, problem) gives "{problem} {describedEntry(name)}"
+			sizeMismatch(name, size) gives "the content is not of the {size} bytes it states {describedEntry(name)}"
+			crcMismatch(name, stated) gives "the content does not have the CRC-32 {stated} it states {describedEntry(name)}"
+		end 'fault'
+	end 'displayReason'
+end 'ZipFault'
+
+function describedEntry(name ByteArray) returns String
+	return "(entry '{String.from(name.clone())}')"
+end 'describedEntry'
+
+function describedMethod(method ZipShort, patched bool) returns String
+	if patched then return "a patch of a file is not read"
+	return "compression method {method} is not read"
+end 'describedMethod'

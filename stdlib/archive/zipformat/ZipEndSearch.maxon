@@ -1,0 +1,255 @@
+// The end records, which a zip archive is read from: the end record, found from the end of the file, the ZIP64 records
+// before it, and from them the place of the directory. The search has no source: it says which bytes of the file it needs
+// and is given them.
+
+/// Bytes of a file: `count` of them from `offset`.
+export type ZipRange
+	/// Where the bytes begin.
+	export let offset as ZipOffset
+	/// How many there are.
+	export let count as Count
+
+	/// The `count` bytes from `offset`.
+	export static function create(offset ZipOffset, count Count) returns Self
+		return Self{offset: offset, count: count}
+	end 'create'
+end 'ZipRange'
+
+/// Where an archive's directory stands, and what the end records say of the archive.
+export type ZipPlacement
+	/// The bytes of the directory, which `ZipDirectory.open` takes.
+	export let directory as ZipRange
+	/// The number of entries that the directory is stated to hold.
+	export let entryCount as ZipSize
+	/// The bytes in front of the archive that its offsets do not count.
+	export let prefix as ZipOffset
+	/// The archive's comment.
+	export let comment as ByteArray
+	/// The size of the file.
+	export let fileSize as ZipOffset
+
+	static function make(consumes directory ZipRange, entryCount ZipSize, prefix ZipOffset, consumes comment ByteArray, fileSize ZipOffset) returns Self
+		return Self{directory: directory, entryCount: entryCount, prefix: prefix, comment: comment, fileSize: fileSize}
+	end 'make'
+
+	static function empty() returns Self
+		return Self.make(ZipRange.create(0, count: 0), entryCount: 0, prefix: 0, comment: ByteArray.create(0), fileSize: 0)
+	end 'empty'
+end 'ZipPlacement'
+
+/// A part of the reading of an archive, which has no source: while `take` gives false, read the bytes of `wanted` and give
+/// them to it.
+export interface ZipRangeTaker
+	/// The bytes of the file that the next `take` needs.
+	function wanted() returns ZipRange
+	/// Takes the bytes of `wanted`, all of them: fewer are `truncated`. Gives true once the part is done.
+	function take(mutates self, bytes ByteArray) returns bool throws ZipFault
+end 'ZipRangeTaker'
+
+enum ZipSearchPhase
+	// Stepping back from the end over zero bytes, for the last byte that is not zero.
+	padding
+	// Reading every byte where an end record or its locator may stand.
+	endRecords
+	recordWhereStated
+	recordBeforeLocator
+	placed
+end 'ZipSearchPhase'
+
+// What the end record states of the archive, ZIP64 values not yet put in.
+type ZipEndValues
+	var disk as ZipShort
+	var directoryDisk as ZipShort
+	var diskCount as ZipSize
+	var count as ZipSize
+	var size as ZipSize
+	var offset as ZipSize
+
+	static function empty() returns Self
+		return Self{disk: 0, directoryDisk: 0, diskCount: 0, count: 0, size: 0, offset: 0}
+	end 'empty'
+
+	static function of(record ByteArray) returns Self
+		return Self{disk: zipShortAt(record, at: zipEndDiskAt), directoryDisk: zipShortAt(record, at: zipEndDirectoryDiskAt), diskCount: zipShortAt(record, at: zipEndDiskCountAt) as ZipSize, count: zipShortAt(record, at: zipEndCountAt) as ZipSize, size: zipWordAt(record, at: zipEndSizeAt) as ZipSize, offset: zipWordAt(record, at: zipEndOffsetAt) as ZipSize}
+	end 'of'
+end 'ZipEndValues'
+
+// The bytes before the last one that is not zero that may hold the end record and its locator.
+let zipSearchBytes = zipEndReach + zipLocatorBytes
+
+// The bytes of a step over padding, and of the first one: an end record's more than are searched, so that a file that ends
+// with a record without a comment is read once.
+let zipStepBytes = zipSearchBytes + zipEndRecordBytes
+
+/// The search for a file's end records and its directory. While `take` gives false, read the bytes of `wanted` and give
+/// them to it.
+export type ZipEndSearch implements ZipRangeTaker
+	var fileSize as ZipOffset
+	var needed as ZipRange
+	var phase as ZipSearchPhase
+	// Past the last byte of the file that is not zero.
+	var dataEnd as ZipOffset
+	var values as ZipEndValues
+	// Where the end record and the locator stand, and where the locator says the ZIP64 record does.
+	var endOffset as ZipOffset
+	var locatorOffset as ZipOffset
+	var statedRecordOffset as ZipSize
+	var comment as ByteArray
+	var found as ZipPlacement
+
+	/// A search of a file of `fileSize` bytes.
+	export static function create(fileSize ZipOffset) returns Self
+		return Self{fileSize: fileSize, needed: stepBefore(fileSize), phase: ZipSearchPhase.padding, dataEnd: 0, values: ZipEndValues.empty(), endOffset: 0, locatorOffset: 0, statedRecordOffset: 0, comment: ByteArray.create(0), found: ZipPlacement.empty()}
+	end 'create'
+
+	/// The bytes of the file that the next `take` needs.
+	export function wanted() returns ZipRange
+		return self.needed.clone()
+	end 'wanted'
+
+	/// Takes the bytes of `wanted`, all of them: fewer are `truncated`. Gives true once the directory is placed, which
+	/// `placement` then says.
+	export function take(mutates self, bytes ByteArray) returns bool throws ZipFault
+		if bytes.count() < self.needed.count then throw ZipFault.truncated(zipPlaceAfter(self.needed.offset, count: bytes.count() as ZipSize), name: ByteArray.create(0))
+		if bytes.count() > self.needed.count then panic("ZipEndSearch.take: more bytes than are wanted")
+		match self.phase 'phase'
+			padding then try self.seekData(bytes)
+			endRecords then try self.readEndRecords(bytes)
+			recordWhereStated then try self.readStatedRecord(bytes)
+			recordBeforeLocator then try self.readRecordBeforeLocator(bytes)
+			placed then panic("ZipEndSearch.take: the directory is placed")
+		end 'phase'
+		return self.phase == ZipSearchPhase.placed
+	end 'take'
+
+	/// Where the directory stands, once `take` has given true.
+	export function placement() returns borrowed ZipPlacement
+		if self.phase != ZipSearchPhase.placed then panic("ZipEndSearch.placement: the search has not ended")
+		return self.found
+	end 'placement'
+
+	function seekData(mutates self, bytes ByteArray) throws ZipFault
+		match zipDataEnd(bytes) 'last'
+			some(past) then try self.seekEndRecords(bytes, past: past)
+			none then try self.stepBack()
+		end 'last'
+	end 'seekData'
+
+	// The bytes before those of the last step, which are all zero.
+	function stepBack(mutates self) throws ZipFault
+		if self.needed.offset == 0 then throw ZipFault.noEndRecord
+		self.needed = stepBefore(self.needed.offset)
+	end 'stepBack'
+
+	// Goes on from the step whose last byte that is not zero ends at `past`.
+	function seekEndRecords(mutates self, bytes ByteArray, past ElementIndex) throws ZipFault
+		let start = self.needed.offset
+		self.dataEnd = zipPlaceAfter(start, count: past as ZipSize)
+		var lowest = 0 as ZipOffset
+		if self.dataEnd > zipSearchBytes then lowest = zipPlaceBefore(self.dataEnd, count: zipSearchBytes)
+		self.phase = ZipSearchPhase.endRecords
+		if start <= lowest 'held'
+			try self.readEndRecords(bytes)
+			return
+		end 'held'
+		self.needed = ZipRange.create(lowest, count: zipBytesBetween(lowest, past: self.dataEnd))
+	end 'seekEndRecords'
+
+	function readEndRecords(mutates self, window ByteArray) throws ZipFault
+		let start = self.needed.offset
+		let candidates = ZipCandidates.within(window, start: start, fileSize: self.fileSize, dataEnd: self.dataEnd)
+		if candidates.count == 0 then throw ZipFault.noEndRecord
+		if candidates.count > 1 then throw ZipFault.badStructure(candidates.second, problem: "there is a second end record")
+		self.endOffset = candidates.first
+		let at = zipBytesBetween(start, past: self.endOffset) as ElementIndex
+		let record = zipZeroFilled(window, at: at, count: zipEndRecordBytes)
+		self.values = ZipEndValues.of(record)
+		let commentAt = try at + zipEndRecordBytes otherwise panic("ZipEndSearch: inside the window")
+		self.comment = zipZeroFilled(window, at: commentAt, count: zipShortAt(record, at: zipEndCommentLengthAt) as Count)
+		if at >= zipLocatorBytes 'mayHaveLocator'
+			let locator = (at - zipLocatorBytes) as ElementIndex
+			if zipBegins(window, at: locator, signature: zipLocatorSignature) 'zip64'
+				try self.readLocator(zipCopyOf(window, at: locator, count: zipLocatorBytes))
+				return
+			end 'zip64'
+		end 'mayHaveLocator'
+		if self.values.disk != 0 or self.values.directoryDisk != 0 then throw ZipFault.splitArchive(self.endOffset)
+		try self.place(self.endOffset)
+	end 'readEndRecords'
+
+	function readLocator(mutates self, locator ByteArray) throws ZipFault
+		self.locatorOffset = zipPlaceBefore(self.endOffset, count: zipLocatorBytes)
+		if zipWordAt(locator, at: zipLocatorDiskAt) != 0 or zipWordAt(locator, at: zipLocatorDisksAt) > 1 then throw ZipFault.splitArchive(self.locatorOffset)
+		self.statedRecordOffset = zipLongAt(locator, at: zipLocatorOffsetAt)
+		if self.locatorOffset < zipZip64EndBytes then throw ZipFault.badStructure(self.locatorOffset, problem: "there is no room for the ZIP64 end record")
+		if self.statedRecordOffset > zipPlaceBefore(self.locatorOffset, count: zipZip64EndBytes) as ZipSize 'beyond'
+			self.wantRecordBeforeLocator()
+			return
+		end 'beyond'
+		self.phase = ZipSearchPhase.recordWhereStated
+		self.needed = ZipRange.create(self.statedRecordOffset as ZipOffset, count: zipZip64EndBytes)
+	end 'readLocator'
+
+	function wantRecordBeforeLocator(mutates self)
+		self.phase = ZipSearchPhase.recordBeforeLocator
+		self.needed = ZipRange.create(zipPlaceBefore(self.locatorOffset, count: zipZip64EndBytes), count: zipZip64EndBytes)
+	end 'wantRecordBeforeLocator'
+
+	function readStatedRecord(mutates self, record ByteArray) throws ZipFault
+		if not zipBegins(record, at: 0, signature: zipZip64EndSignature) 'elsewhere'
+			self.wantRecordBeforeLocator()
+			return
+		end 'elsewhere'
+		try self.readRecord(record)
+	end 'readStatedRecord'
+
+	function readRecordBeforeLocator(mutates self, record ByteArray) throws ZipFault
+		if not zipBegins(record, at: 0, signature: zipZip64EndSignature) then throw ZipFault.badStructure(self.locatorOffset, problem: "there is no ZIP64 end record")
+		try self.readRecord(record)
+	end 'readRecordBeforeLocator'
+
+	function readRecord(mutates self, record ByteArray) throws ZipFault
+		let at = self.needed.offset
+		let after = zipBytesBetween(zipPlaceAfter(at, count: zipZip64LeadBytes), past: self.locatorOffset)
+		if zipLongAt(record, at: zipZip64RecordSizeAt) != after then throw ZipFault.badStructure(at, problem: "the ZIP64 end record does not end at its locator")
+		if zipWordAt(record, at: zipZip64DiskAt) != 0 or zipWordAt(record, at: zipZip64DirectoryDiskAt) != 0 then throw ZipFault.splitArchive(at)
+		if isOtherDisk(self.values.disk) or isOtherDisk(self.values.directoryDisk) then throw ZipFault.splitArchive(self.endOffset)
+		self.values.diskCount = try self.merged(self.values.diskCount, allOnes: zipShortAllOnes, stated: zipLongAt(record, at: zipZip64DiskCountAt))
+		self.values.count = try self.merged(self.values.count, allOnes: zipShortAllOnes, stated: zipLongAt(record, at: zipZip64CountAt))
+		self.values.size = try self.merged(self.values.size, allOnes: zipWordAllOnes, stated: zipLongAt(record, at: zipZip64SizeAt))
+		self.values.offset = try self.merged(self.values.offset, allOnes: zipWordAllOnes, stated: zipLongAt(record, at: zipZip64OffsetAt))
+		try self.place(at)
+		let prefix = self.found.prefix
+		if self.statedRecordOffset > at as ZipSize or zipPlaceBefore(at, count: self.statedRecordOffset) != prefix then throw ZipFault.badStructure(at, problem: "the ZIP64 locator does not say where its record is")
+	end 'readRecord'
+
+	// The value of a field of the end record, which the ZIP64 record holds where it is all ones and must agree with elsewhere.
+	function merged(field ZipSize, allOnes ZipSize, stated ZipSize) returns ZipSize throws ZipFault
+		if field == allOnes then return stated
+		if field != stated then throw ZipFault.badStructure(self.endOffset, problem: "the end record and the ZIP64 end record disagree")
+		return field
+	end 'merged'
+
+	// Places the directory that ends where the end records begin.
+	function place(mutates self, directoryEnd ZipOffset) throws ZipFault
+		if self.values.diskCount != self.values.count then throw ZipFault.badStructure(self.endOffset, problem: "the two counts of entries differ")
+		if self.values.size > directoryEnd as ZipSize then throw ZipFault.badStructure(self.endOffset, problem: "the directory is longer than what is before its end")
+		let start = zipPlaceBefore(directoryEnd, count: self.values.size)
+		if self.values.offset > start as ZipSize then throw ZipFault.badStructure(self.endOffset, problem: "the directory begins before the offset it states")
+		let prefix = zipPlaceBefore(start, count: self.values.offset)
+		self.found = ZipPlacement.make(ZipRange.create(start, count: self.values.size as Count), entryCount: self.values.count, prefix: prefix, comment: self.comment.clone(), fileSize: self.fileSize)
+		self.phase = ZipSearchPhase.placed
+	end 'place'
+end 'ZipEndSearch'
+
+// The step of the search that ends before `past`.
+function stepBefore(past ZipOffset) returns ZipRange
+	var count = zipStepBytes as Count
+	if past < count as ZipOffset then count = past as Count
+	return ZipRange.create(zipPlaceBefore(past, count: count as ZipSize), count: count)
+end 'stepBefore'
+
+// Whether a disk number of the end record beside a ZIP64 record names a disk that is not the only one.
+function isOtherDisk(disk ZipShort) returns bool
+	return disk != 0 and disk != zipShortAllOnes
+end 'isOtherDisk'

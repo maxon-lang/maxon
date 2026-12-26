@@ -2,8 +2,7 @@
 // them. A reading that does not stop, or that gives more content than the archive holds, panics.
 // with: tar_blocks
 // with: tar_listing
-
-export typealias Readings = int(0 to 1000000) implements Count
+// with: archive_readings
 
 let blockLength = 512 as Count
 
@@ -27,29 +26,8 @@ end 'sampleArchive'
 /// How many calls the reading of `archive` took up to its end or its first fault that stays.
 export function readingCalls(consumes archive ByteArray) returns Readings
 	var reader = TarReaderOfBytes.over(BytesSource.over(archive))
-	var count = 0 as Readings
-	while true 'entries'
-		count = try (count + 1) as Readings otherwise panic("readingCalls: a reader that does not stop")
-		let given = try reader.next() otherwise (e) 'faulted'
-			if e.displayReason().endsWith("is not a safe name") then continue
-			return count
-		end 'faulted'
-		if not given.isSome() then return count
-		let content = try entryContent(reader) otherwise return count
-		if content.count() > 10000 then panic("readingCalls: more content than the archive holds")
-	end 'entries'
-	panic("readingCalls: the loop returns")
+	return callsToEnd(reader)
 end 'readingCalls'
-
-/// Read `archive` cut at every length short of its own, and give how many readings that is.
-export function readEveryCut(archive ByteArray) returns Count
-	var read = 0 as Count
-	for length in 0 upto archive.count() 'cuts'
-		_ = readingCalls(archive.slice(0, endIndex: length).toArray())
-		read = try read + 1 otherwise panic("readEveryCut: fewer readings than a Count holds")
-	end 'cuts'
-	return read
-end 'readEveryCut'
 
 /// Read `archive` with the bits of `mask` flipped in each byte before its end mark, in turn, and give how many readings
 /// that is. Each changed archive is read twice: as it is, and with the checksum of the changed block made to match.
@@ -58,20 +36,13 @@ export function readEveryChange(archive ByteArray, mask Byte) returns Count
 	// The end mark is zeros that nothing is read from once one byte of it is not.
 	let entries = try (archive.count() - 2 * blockLength) as Count otherwise panic("readEveryChange: an end mark of two blocks")
 	for at in 0 upto entries 'bytes'
-		let other = changed(archive, at: at as ElementIndex, mask: mask)
+		let other = changedByte(archive, at: at as ElementIndex, mask: mask)
 		_ = readingCalls(resummed(other, at: at as ElementIndex))
 		_ = readingCalls(other.clone())
 		read = try read + 2 otherwise panic("readEveryChange: fewer readings than a Count holds")
 	end 'bytes'
 	return read
 end 'readEveryChange'
-
-function changed(archive ByteArray, at ElementIndex, mask Byte) returns ByteArray
-	var out = archive.clone()
-	let byte = try out.get(at) otherwise panic("changed: inside the archive")
-	try out.set(at, value: byte xor mask) otherwise panic("changed: inside the archive")
-	return out
-end 'changed'
 
 /// `archive` with the checksum of the block that holds `at` made to match.
 function resummed(archive ByteArray, at ElementIndex) returns ByteArray

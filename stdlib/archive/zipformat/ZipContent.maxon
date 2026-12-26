@@ -1,0 +1,173 @@
+// The content of an entry from its data: the data itself, or what its DEFLATE stream decodes to, held to the size and
+// the CRC-32 of the directory. It has no source: it is given the entry's data in chunks and gives the content in pieces.
+
+/// What `ZipContent.next` gave.
+export union ZipContentStep
+	/// The next step needs data that `feed` has not been given.
+	needsInput
+	/// The next bytes of the content, one at least.
+	content(bytes ByteArray)
+	/// All of the content has been given, and it has the size and the CRC-32 that the directory states.
+	ended
+end 'ZipContentStep'
+
+enum ZipContentPhase
+	idle
+	stored
+	deflated
+	ended
+	failed
+end 'ZipContentPhase'
+
+/// The content of one entry after another. After a fault every later `next` gives that fault again, until `begin`.
+export type ZipContent
+	var phase as ZipContentPhase
+	var inflater as inflate.Inflater
+	// Whether `inflater` is at the end of a stream with no input left, so that it can start the next.
+	var reusable as bool
+	var sum as crc32.Crc32
+	var name as ByteArray
+	var size as ZipSize
+	var stated as Word32
+	// The bytes of the data that have not been fed, and those of the content that have been given.
+	var unfedBytes as ZipSize
+	var given as ZipSize
+	// Of a stored entry, the data fed and not yet given.
+	var held as ByteArray
+	var heldAt as ElementIndex
+	var fault as ZipFault
+
+	/// Content of no entry yet.
+	export static function create() returns Self
+		return Self{phase: ZipContentPhase.idle, inflater: inflate.Inflater.create(), reusable: true, sum: crc32.Crc32.create(), name: ByteArray.create(0), size: 0, stated: 0, unfedBytes: 0, given: 0, held: ByteArray.create(0), heldAt: 0, fault: ZipFault.noEndRecord}
+	end 'create'
+
+	/// Start on the content of `entry`, whose data is then fed. Throws what the directory alone says is wrong with it.
+	export function begin(mutates self, entry ZipEntry) throws ZipFault
+		self.phase = ZipContentPhase.idle
+		if (entry.flags and (zipEncryptedFlag or zipStrongEncryptionFlag)) != 0 then throw ZipFault.encrypted(entry.name.clone())
+		let patched = (entry.flags and zipPatchFlag) != 0
+		if patched or (entry.method != zipStoredMethod and entry.method != zipDeflateMethod) then throw ZipFault.unsupportedMethod(entry.name.clone(), method: entry.method, patched: patched)
+		if entry.method == zipStoredMethod and entry.compressedSize != entry.size then throw ZipFault.sizeMismatch(entry.name.clone(), size: entry.size)
+		self.name = entry.name.clone()
+		self.size = entry.size
+		self.stated = entry.crc32
+		self.unfedBytes = entry.compressedSize
+		self.given = 0
+		self.sum.restart()
+		self.held = ByteArray.create(0)
+		self.heldAt = 0
+		// An entry with no data and no content has no stream.
+		if entry.method == zipStoredMethod or (entry.compressedSize == 0 and entry.size == 0) 'asItIs'
+			self.phase = ZipContentPhase.stored
+			return
+		end 'asItIs'
+		if self.reusable 'again'
+			self.inflater.restart()
+		end 'again' else 'fresh'
+			self.inflater = inflate.Inflater.create()
+		end 'fresh'
+		self.reusable = false
+		self.phase = ZipContentPhase.deflated
+	end 'begin'
+
+	/// The bytes of the entry's data that have not been fed.
+	export function unfed() returns ZipSize
+		return self.unfedBytes
+	end 'unfed'
+
+	/// The next bytes of the entry's data, at most `unfed` of them, given when `next` has asked for them.
+	export function feed(mutates self, consumes chunk ByteArray)
+		let length = chunk.count() as ZipSize
+		if length > self.unfedBytes then panic("ZipContent.feed: more than the entry's data")
+		self.unfedBytes = (self.unfedBytes - length) as ZipSize
+		match self.phase 'phase'
+			stored then self.hold(chunk)
+			deflated then self.inflater.feed(chunk)
+			idle or
+			ended or
+			failed then panic("ZipContent.feed: no data is wanted")
+		end 'phase'
+	end 'feed'
+
+	function hold(mutates self, consumes chunk ByteArray)
+		if self.heldAt < self.held.count() as ElementIndex then panic("ZipContent.feed: the chunk before is not used up")
+		self.held = chunk
+		self.heldAt = 0
+	end 'hold'
+
+	/// Up to `most` bytes of the content.
+	export function next(mutates self, most stream.ReadCapacity) returns ZipContentStep throws ZipFault
+		match self.phase 'phase'
+			stored then return try self.nextStored(most)
+			deflated then return try self.nextDeflated(most)
+			ended then return ZipContentStep.ended
+			failed then throw self.fault.clone()
+			idle then panic("ZipContent.next: no entry has begun")
+		end 'phase'
+	end 'next'
+
+	function nextStored(mutates self, most stream.ReadCapacity) returns ZipContentStep throws ZipFault
+		var length = try (self.held.count() - self.heldAt) as Count otherwise panic("ZipContent: inside the chunk")
+		if length == 0 'used'
+			if self.unfedBytes > 0 then return ZipContentStep.needsInput
+			try self.finish()
+			return ZipContentStep.ended
+		end 'used'
+		if length > most as Count then length = most as Count
+		let piece = zipCopyOf(self.held, at: self.heldAt, count: length)
+		self.heldAt = try self.heldAt + length otherwise panic("ZipContent: inside the chunk")
+		return try self.counted(piece)
+	end 'nextStored'
+
+	function nextDeflated(mutates self, most stream.ReadCapacity) returns ZipContentStep throws ZipFault
+		// One byte more than the content still has, so that a longer one is met as soon as it is.
+		var room = most
+		let remaining = self.remaining()
+		if remaining < most as ZipSize then room = try (remaining + 1) as stream.ReadCapacity otherwise panic("ZipContent: below the capacity asked for")
+		let step = try self.inflater.inflate(room) otherwise (cause) 'bad'
+			throw self.fail(ZipFault.badDeflate(self.name.clone(), problem: cause.displayReason()))
+		end 'bad'
+		match consumes step 'step'
+			output(bytes) then return try self.counted(bytes)
+			needsInput then return try self.wantData()
+			ended then return try self.endStream()
+		end 'step'
+	end 'nextDeflated'
+
+	function wantData(mutates self) returns ZipContentStep throws ZipFault
+		if self.unfedBytes == 0 then throw self.fail(ZipFault.badDeflate(self.name.clone(), problem: "the data ends before its DEFLATE stream does"))
+		return ZipContentStep.needsInput
+	end 'wantData'
+
+	function endStream(mutates self) returns ZipContentStep throws ZipFault
+		if self.unfedBytes > 0 or self.inflater.holdsByte() then throw self.fail(ZipFault.badDeflate(self.name.clone(), problem: "bytes are left over after the DEFLATE stream"))
+		self.reusable = true
+		try self.finish()
+		return ZipContentStep.ended
+	end 'endStream'
+
+	function remaining() returns ZipSize
+		return try (self.size - self.given) as ZipSize otherwise panic("ZipContent: no more is given than the size")
+	end 'remaining'
+
+	function counted(mutates self, consumes piece ByteArray) returns ZipContentStep throws ZipFault
+		let length = piece.count() as ZipSize
+		if length > self.remaining() then throw self.fail(ZipFault.sizeMismatch(self.name.clone(), size: self.size))
+		self.given = try (self.given + length) as ZipSize otherwise panic("ZipContent: no more is given than the size")
+		self.sum.update(piece)
+		return ZipContentStep.content(piece)
+	end 'counted'
+
+	function finish(mutates self) throws ZipFault
+		if self.given < self.size then throw self.fail(ZipFault.sizeMismatch(self.name.clone(), size: self.size))
+		if self.sum.value() != self.stated then throw self.fail(ZipFault.crcMismatch(self.name.clone(), stated: self.stated))
+		self.phase = ZipContentPhase.ended
+	end 'finish'
+
+	function fail(mutates self, consumes cause ZipFault) returns ZipFault
+		self.fault = cause
+		self.phase = ZipContentPhase.failed
+		return self.fault.clone()
+	end 'fail'
+end 'ZipContent'

@@ -1,0 +1,43 @@
+// The readings of a sample archive cut short or with a byte changed, for the tests of the archive readers that each make a
+// share of them. A reading that does not stop, or that gives more content than any sample holds, panics.
+// with: tar_listing
+
+export typealias Readings = int(0 to 1000000) implements Count
+
+export typealias ReadingOfArchive = function(consumes ByteArray) returns Readings
+
+let MostSampleContentBytes = 10000 as Count
+
+/// How many calls the reading of the archive under `reader` took up to its end or its first fault that stays.
+export function callsToEnd(mutates reader R) uses R returns Readings where R implements ArchiveReader
+	var count = 0 as Readings
+	while true 'entries'
+		count = try (count + 1) as Readings otherwise panic("callsToEnd: a reader that does not stop")
+		let given = try reader.next() otherwise (e) 'faulted'
+			if refusesOneEntry(e) then continue
+			return count
+		end 'faulted'
+		if not given.isSome() then return count
+		let content = try entryContent(reader) otherwise return count
+		if content.count() > MostSampleContentBytes then panic("callsToEnd: more content than the archive holds")
+	end 'entries'
+	panic("callsToEnd: the loop returns")
+end 'callsToEnd'
+
+/// Read `archive` cut at every length short of its own, and give how many readings that is.
+export function readEveryCut(archive ByteArray, reading ReadingOfArchive) returns Count
+	var read = 0 as Count
+	for length in 0 upto archive.count() 'cuts'
+		_ = reading(archive.slice(0, endIndex: length).toArray())
+		read = try read + 1 otherwise panic("readEveryCut: fewer readings than a Count holds")
+	end 'cuts'
+	return read
+end 'readEveryCut'
+
+/// `archive` with the bits of `mask` flipped in the byte at `at`.
+export function changedByte(archive ByteArray, at ElementIndex, mask Byte) returns ByteArray
+	var out = archive.clone()
+	let byte = try out.get(at) otherwise panic("changedByte: inside the archive")
+	try out.set(at, value: byte xor mask) otherwise panic("changedByte: inside the archive")
+	return out
+end 'changedByte'

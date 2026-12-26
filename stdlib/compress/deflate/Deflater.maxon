@@ -17,8 +17,8 @@ union Matcher
 end 'Matcher'
 
 /// DEFLATE compression without a sink: given content in pieces, it appends the compressed bytes that are finished to an
-/// array of the caller's. `finish` ends the stream and is the last call.
-type Deflater
+/// array of the caller's. `finish` ends the stream: after it, only `restart` may follow.
+export type Deflater
 	var window as ContentWindow
 	var matcher as Matcher
 	var block as BlockEncoder
@@ -32,13 +32,22 @@ type Deflater
 			normal gives Matcher.normal(NormalMatcher.create())
 			smallest gives Matcher.smallest(ChainMatcher.create())
 		end 'effort'
-		let limit = match effort 'limit'
-			quick or
-			normal gives tableBlockBytes as WindowIndex
-			smallest gives windowCapacity
-		end 'limit'
+		let limit = firstLimit(matcher)
 		return Self{window: ContentWindow.create(), matcher: matcher, block: BlockEncoder.create(), limit: limit}
 	end 'create'
+
+	/// Make ready for a new stream of the same effort, whether or not the one before was finished. It gives the bytes that
+	/// a new `Deflater` would.
+	export function restart(mutates self)
+		self.window.restart()
+		self.block.restart()
+		self.limit = firstLimit(self.matcher)
+		match self.matcher 'matcher'
+			quick then return
+			normal(mutates tables) then tables.restart()
+			smallest(mutates chains) then chains.restart(self.window.origin)
+		end 'matcher'
+	end 'restart'
 
 	/// Take `content` after what was taken before and append to `into` what of the compressed stream is now finished.
 	export function write(mutates self, content ArrayView with Byte, mutates into ByteArray)
@@ -75,3 +84,11 @@ type Deflater
 		end 'matcher'
 	end 'compress'
 end 'Deflater'
+
+function firstLimit(matcher Matcher) returns WindowIndex
+	return match matcher 'limit'
+		quick or
+		normal gives tableBlockBytes as WindowIndex
+		smallest gives windowCapacity
+	end 'limit'
+end 'firstLimit'

@@ -1,15 +1,6 @@
 /// A writer of a tar archive.
 /// @category Archive
 
-// What the content that is written belongs to.
-union Begun
-	// No entry has been begun.
-	nothing
-	// The entry that `begin` was last given is refused.
-	refused
-	entry(path archiveentry.ArchivePath)
-end 'Begun'
-
 /// Writes entries as a tar archive to its sink: a ustar header for each, and before it a pax extended header where the
 /// ustar header cannot hold a value. A `GzipWriter` as the sink makes a `.tar.gz` file. The same entries with the same
 /// content give the same bytes on every host, however the content is split: the owner is 0 with no names, the permission
@@ -26,12 +17,12 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	var sink as Sink
 	var encoder as tarformat.TarEncoder
 	// The encoder counts the content of the entry here.
-	var begun as Begun
+	var begun as archiveentry.BegunEntry
 	var failure as archiveentry.KeptFailure
 
 	/// A writer to `sink`.
 	public static function over(consumes sink Sink) returns Self
-		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), begun: Begun.nothing, failure: archiveentry.KeptFailure.none()}
+		return Self{sink: sink, encoder: tarformat.TarEncoder.create(), begun: archiveentry.BegunEntry.nothing, failure: archiveentry.KeptFailure.none()}
 	end 'over'
 
 	/// Write what stands before the content of `entry`. Throws `sizeDiffers` where the entry before has less content than
@@ -41,7 +32,7 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
 		try self.failure.requireSound()
 		try self.requireContent()
-		self.begun = Begun.refused
+		self.begun = archiveentry.BegunEntry.refused
 		let written = try tarEntryOf(entry)
 		let headers = try self.encoder.begin(written) otherwise (e) 'refused'
 			match e 'refusal'
@@ -49,8 +40,8 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 				sizeDiffers panic("TarWriter.begin: the content before has been required")
 			end 'refusal'
 		end 'refused'
-		self.begun = Begun.entry(entry.path.clone())
-		try self.send(headers)
+		self.begun = archiveentry.BegunEntry.entry(entry.path.clone())
+		try self.failure.send(headers, sink: self.sink)
 	end 'begin'
 
 	/// Write `content`, the next bytes of the content of the entry that `begin` was last given. Where it would pass the
@@ -58,12 +49,9 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 	/// `begin` refused, is `unsupported`, even none: nothing of it is written, and the writer stays as it was.
 	public function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
 		try self.failure.requireSound()
-		match self.begun 'begun'
-			nothing then throw archiveentry.ArchiveError.unsupported("content before the first entry")
-			refused then throw archiveentry.ArchiveError.unsupported("content of an entry that was refused")
-			entry then try self.encoder.countContent(content.count()) otherwise throw self.wrongSize()
-		end 'begun'
-		try self.send(content)
+		try self.begun.requireEntry()
+		try self.encoder.countContent(content.count()) otherwise throw self.failure.keep(self.begun.wrongSize())
+		try self.failure.send(content, sink: self.sink)
 	end 'writeContent'
 
 	/// End the archive with its end mark and give the sink back. Where the last entry has less content than its size, where
@@ -85,56 +73,26 @@ public type TarWriter uses Sink where Sink implements stream.ByteSink
 		try self.failure.requireSound()
 		try self.requireContent()
 		let tail = try self.encoder.finish() otherwise panic("TarWriter.writeEnd: the content has been required")
-		try self.send(tail)
+		try self.failure.send(tail, sink: self.sink)
 	end 'writeEnd'
 
 	// Refuse to go past an entry that lacks content.
 	export function requireContent(mutates self) throws archiveentry.ArchiveError
-		try self.encoder.requireComplete() otherwise throw self.wrongSize()
+		try self.encoder.requireComplete() otherwise throw self.failure.keep(self.begun.wrongSize())
 	end 'requireContent'
-
-	// What is thrown, and kept, of content that is not of the size of the entry begun last. An encoder that has no entry,
-	// or has refused one, expects no content.
-	function wrongSize(mutates self) returns archiveentry.ArchiveError
-		match self.begun.clone() 'begun'
-			entry(path) then return self.failure.keep(archiveentry.ArchiveError.sizeDiffers(path.clone()))
-			nothing or
-			refused then panic("TarWriter.wrongSize: there is no content to be of another size")
-		end 'begun'
-	end 'wrongSize'
-
-	function send(mutates self, bytes ArrayView with Byte) throws archiveentry.ArchiveError
-		try self.sink.writeBytes(bytes) otherwise (e) 'unwritten'
-			throw self.failure.keep(archiveentry.ArchiveError.unwritten(e))
-		end 'unwritten'
-	end 'send'
 end 'TarWriter'
 
 // `entry` as the format holds it. What a `TarReader` would refuse is refused here.
 function tarEntryOf(entry archiveentry.ArchiveEntry) returns tarformat.TarEntry throws archiveentry.ArchiveError
-	var name = try textBytes(entry.path.text, kind: EntryText.name)
+	let name = try entry.writtenName()
 	var kind = tarformat.TarKind.directory
 	match entry.kind 'kind'
 		file(size) then kind = tarformat.TarKind.file(try size as tarformat.TarSize otherwise throw archiveentry.ArchiveError.unsupported("a file of {size} bytes"))
-		directory then name.append(b"/")
-		symbolicLink(target) then kind = tarformat.TarKind.symlink(try symbolicTargetBytes(target))
-		hardLink(target) then kind = tarformat.TarKind.hardLink(try textBytes(target.text, kind: EntryText.hardTarget))
+		directory then break
+		symbolicLink(target) then kind = tarformat.TarKind.symlink(try archiveentry.EntryText.symbolicTarget.written(target))
+		hardLink(target) then kind = tarformat.TarKind.hardLink(try archiveentry.EntryText.hardTarget.written(target.text))
 		special then throw archiveentry.ArchiveError.unsupported("writing a device or a FIFO")
 	end 'kind'
-	// With a directory's `/`, the name may be past the limit that its text is within.
-	try EntryText.name.requireWithinLimit(name.count())
 	let time = tarformat.TarTime.create(entry.modifiedTime.seconds as tarformat.TarNumber, nanoseconds: entry.modifiedTime.nanos as tarformat.TarNanoseconds)
 	return tarformat.TarEntry.create(name, kind: kind, mode: entry.writtenPermissions() as tarformat.TarMode, modified: time)
 end 'tarEntryOf'
-
-function symbolicTargetBytes(target String) returns ByteArray throws archiveentry.ArchiveError
-	if not archiveentry.isLinkText(target) then throw archiveentry.ArchiveError.unsafePath(target.clone())
-	return try textBytes(target, kind: EntryText.symbolicTarget)
-end 'symbolicTargetBytes'
-
-function textBytes(text String, kind EntryText) returns ByteArray throws archiveentry.ArchiveError
-	try kind.requireWithinLimit(text.byteLength())
-	let bytes = text.toByteArray()
-	if not json.utf8IsWellFormed(bytes) then throw kind.notUtf8()
-	return bytes
-end 'textBytes'

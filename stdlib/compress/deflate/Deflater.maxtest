@@ -39,16 +39,23 @@ function streamFrom(origin StreamPosition, content ByteArray, effort DeflateEffo
 	return stream
 end 'streamFrom'
 
-// Decimal digits in no order, which match only by chance and take few bits as literals.
-function digitContent(length Count) returns ByteArray
+// Bytes in no order, of `values` values from `first` on.
+function noiseContent(length Count, first Word64, values Word64) returns ByteArray
 	var content = ByteArray.create(0)
 	var state = 1 as Word64
-	for _ in 0 upto length 'digits'
+	for _ in 0 upto length 'bytes'
 		state = state * 6364136223846793005 + 1442695040888963407
-		content.push(try (48 + (state shr 33) mod 10) as Byte otherwise panic("digitContent: no digit"))
-	end 'digits'
+		content.push(try (first + (state shr 33) mod values) as Byte otherwise panic("noiseContent: no byte"))
+	end 'bytes'
 	return content
-end 'digitContent'
+end 'noiseContent'
+
+// Decimal digits match only by chance and take few bits as literals.
+let digitZero = 48
+
+let digitValues = 10
+
+let byteValues = 256
 
 // The rows of a noisy picture of three channels, which repeats in short pieces from rows far back.
 function pictureContent(rows Word64) returns ByteArray
@@ -86,7 +93,7 @@ function compressedCount(content ByteArray, effort DeflateEffort) returns Count
 end 'compressedCount'
 
 test 'smallest gives no more bytes than quick and normal where matches take more bits than literals and where they take fewer'
-	let contents = [digitContent(200000), pictureContent(150)]
+	let contents = [noiseContent(200000, first: digitZero, values: digitValues), pictureContent(150)]
 	for content in contents 'contents'
 		let smallest = compressedCount(content, effort: DeflateEffort.smallest)
 		for effort in [DeflateEffort.quick, DeflateEffort.normal] 'faster'
@@ -95,6 +102,42 @@ test 'smallest gives no more bytes than quick and normal where matches take more
 		end 'faster'
 	end 'contents'
 end 'smallest gives no more bytes than quick and normal where matches take more bits than literals and where they take fewer'
+
+function streamOf(mutates deflater Deflater, content ByteArray) returns ByteArray
+	var stream = ByteArray.create(0)
+	deflater.write(content, into: stream)
+	deflater.finish(stream)
+	return stream
+end 'streamOf'
+
+// The later contents would give other bytes to a match into what is left of an earlier one, as the one that begins as
+// an earlier one does, or to what an earlier one leaves a matcher with: passing over bytes, taking no short match, or
+// trying its last distance again. The noise's second block begins with bytes of that distance back, which no table holds.
+test 'a restarted deflater gives the bytes of a new one, after a finished stream and after an unfinished one'
+	var periodic = noiseContent(1000, first: 0, values: byteValues)
+	periodic.append(periodic.clone())
+	var echoing = noiseContent(tableBlockBytes, first: 0, values: byteValues)
+	echoing.append((try echoing.slice(tableBlockBytes - 1000, endIndex: tableBlockBytes - 980) otherwise panic("echoing: inside the noise")).toArray())
+	let earlier = [wordyContent(250000), windowPeriodContent(), noiseContent(100000, first: digitZero, values: digitValues), periodic]
+	let later = [wordyContent(150000), noiseContent(3000, first: digitZero, values: digitValues), echoing]
+	for effort in DeflateEffort.allCases 'efforts'
+		var reused = Deflater.create(effort)
+		for content in later 'later'
+			var fresh = Deflater.create(effort)
+			let expected = streamOf(fresh, content: content)
+			for before in earlier 'earlier'
+				for finished in [true, false] 'ends'
+					reused.restart()
+					var dropped = ByteArray.create(0)
+					reused.write(before, into: dropped)
+					if finished then reused.finish(dropped)
+					reused.restart()
+					if streamOf(reused, content: content) != expected then panic("{effort.name} after {before.count()} bytes, finished {finished}: other bytes")
+				end 'ends'
+			end 'earlier'
+		end 'later'
+	end 'efforts'
+end 'a restarted deflater gives the bytes of a new one, after a finished stream and after an unfinished one'
 
 // The first repeat of bytes that held none is found some way into it, and from there back.
 test 'smallest matches a whole window back and takes such a match from where it starts'

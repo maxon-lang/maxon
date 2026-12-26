@@ -1,0 +1,280 @@
+// What `canra/zip` has no vector for: the values that need ZIP64, the length limits, long padding and many entries. No
+// test holds gigabytes: a file of that size is zeros but for the records placed in it.
+
+typealias SparsePlaces = Array with ZipOffset
+
+type SparseFile
+	var size as ZipOffset
+	var places as SparsePlaces
+	var pieces as ByteArrays
+
+	static function create() returns Self
+		return Self{size: 0, places: SparsePlaces.create(0), pieces: ByteArrays.create(0)}
+	end 'create'
+
+	function add(mutates self, consumes piece ByteArray)
+		let length = piece.count() as ZipSize
+		self.places.push(self.size)
+		self.pieces.push(piece)
+		self.size = try (self.size + length) as ZipOffset otherwise panic("SparseFile.add: a test's file")
+	end 'add'
+
+	function skipTo(mutates self, place ZipOffset)
+		self.size = place
+	end 'skipTo'
+
+	function bytes(range ZipRange) returns ByteArray
+		var out = ByteArray.create(range.count as ElementIndex)
+		let past = try range.offset + range.count as ZipOffset otherwise panic("SparseFile.bytes: a range of the file")
+		if past > self.size then panic("SparseFile.bytes: the codec asks for bytes that the file does not have")
+		var index = 0 as ElementIndex
+		for place in self.places 'pieces'
+			let piece = try self.pieces.get(index) otherwise panic("SparseFile.bytes: a piece for each place")
+			index = try index + 1 otherwise panic("SparseFile.bytes: few pieces")
+			let placeEnd = try place + piece.count() as ZipOffset otherwise panic("SparseFile.bytes: inside the file")
+			var from = place
+			if range.offset > from then from = range.offset
+			var upTo = placeEnd
+			if past < upTo then upTo = past
+			if from >= upTo then continue
+			let held = try piece.slice((from - place) as ElementIndex, endIndex: (upTo - place) as ElementIndex) otherwise panic("SparseFile.bytes: inside the piece")
+			var to = (from - range.offset) as ElementIndex
+			for byte in held 'copying'
+				try out.set(to, value: byte) otherwise panic("SparseFile.bytes: inside the range")
+				to = try to + 1 otherwise panic("SparseFile.bytes: inside the range")
+			end 'copying'
+		end 'pieces'
+		return out
+	end 'bytes'
+end 'SparseFile'
+
+function placedDirectory(file SparseFile) returns ZipDirectory throws ZipFault
+	var search = ZipEndSearch.create(file.size)
+	var placed = false
+	while not placed 'searching'
+		placed = try search.take(file.bytes(search.wanted()))
+	end 'searching'
+	let placement = search.placement().clone()
+	var directory = try ZipDirectory.open(file.bytes(placement.directory), placement: placement.clone())
+	try directory.requireApart()
+	return directory
+end 'placedDirectory'
+
+function checkedHeader(file SparseFile, directory ZipDirectory) returns ZipHeaderCheck throws ZipFault
+	var check = try directory.headerCheck()
+	var checked = false
+	while not checked 'reading'
+		checked = try check.take(file.bytes(check.wanted()))
+	end 'reading'
+	try directory.requireWithinLimit(check)
+	return check
+end 'checkedHeader'
+
+// Where the last entry ends, each one's header checked.
+function lastEntryEnd(file SparseFile, mutates directory ZipDirectory) returns ZipOffset throws ZipFault
+	var past = 0 as ZipOffset
+	while directory.next() 'entries'
+		past = (try checkedHeader(file, directory: directory)).end()
+	end 'entries'
+	return past
+end 'lastEntryEnd'
+
+// The check of the header of the next entry, which there is.
+function nextChecked(file SparseFile, mutates directory ZipDirectory) returns ZipHeaderCheck throws ZipFault
+	if not directory.next() then panic("nextChecked: the directory has another entry")
+	return try checkedHeader(file, directory: directory)
+end 'nextChecked'
+
+function faultName(file SparseFile) returns String
+	var directory = try placedDirectory(file) otherwise (fault) 'refused'
+		return fault.name
+	end 'refused'
+	let past = try lastEntryEnd(file, directory: directory) otherwise (fault) 'header'
+		return fault.name
+	end 'header'
+	return "sound to {past}"
+end 'faultName'
+
+function emptyEntries(count ZipSize) returns ByteArray
+	var encoder = ZipEncoder.create()
+	var archive = ByteArray.create(0)
+	for _ in 0 upto count 'entries'
+		let header = try encoder.beginWhole(ZipNewEntry.create(b"e"), content: ByteArray.create(0)) otherwise panic("emptyEntries: the entry is sound")
+		archive.append(header)
+	end 'entries'
+	let tail = try encoder.finish(ByteArray.create(0)) otherwise panic("emptyEntries: the archive is sound")
+	archive.append(tail)
+	return archive
+end 'emptyEntries'
+
+function holdsLocator(archive ByteArray) returns bool
+	let at = try (archive.count() - zipEndRecordBytes - zipLocatorBytes) as ElementIndex otherwise return false
+	let word = try archive.readWord32(at as Count) otherwise panic("holdsLocator: inside the archive")
+	return word == zipLocatorSignature
+end 'holdsLocator'
+
+test 'the count of 65535 entries is written in ZIP64 records, and 65534 are not'
+	for count in [65534 as ZipSize, 65535] 'counts'
+		let archive = emptyEntries(count)
+		try testing.Expect.equal(holdsLocator(archive), expected: count == 65535)
+		var file = SparseFile.create()
+		file.add(archive)
+		var directory = try placedDirectory(file)
+		try testing.Expect.equal(directory.placement().entryCount, expected: count)
+		try testing.Expect.equal(lastEntryEnd(file, directory: directory), expected: directory.placement().directory.offset)
+	end 'counts'
+end 'the count of 65535 entries is written in ZIP64 records, and 65534 are not'
+
+let largeStoredBytes = 5000000000
+
+let largeDataBytes = 4294967296
+
+function largeRecords(secondHeaderAt ZipOffset) returns SparseFile
+	var first = ZipRecord.create(ZipNewEntry.create(b"stored"), offset: 0)
+	first.size = largeStoredBytes
+	first.compressedSize = largeStoredBytes
+	var second = ZipRecord.create(ZipNewEntry.create(b"deflated"), offset: secondHeaderAt)
+	second.flags = zipDescriptorFlag
+	second.method = zipDeflateMethod
+	second.crc32 = 0x12345678
+	second.compressedSize = largeDataBytes
+	second.size = largeDataBytes
+	var file = SparseFile.create()
+	file.add(zipLocalRecord(first))
+	file.skipTo(secondHeaderAt)
+	file.add(zipLocalRecord(second))
+	file.skipTo(try file.size + second.compressedSize as ZipOffset otherwise panic("largeRecords: a test's file"))
+	file.add(zipDescriptor(second.crc32, compressedSize: second.compressedSize, size: second.size, signed: true, wide: true))
+	let directoryAt = file.size
+	var directory = zipDirectoryRecord(first)
+	directory.append(zipDirectoryRecord(second))
+	let directorySize = directory.count() as ZipSize
+	file.add(directory)
+	file.add(zipEndRecords(2, directorySize: directorySize, directoryOffset: directoryAt, comment: ByteArray.create(0), falseLocator: false))
+	return file
+end 'largeRecords'
+
+test 'sizes and offsets past 4 GiB are read from ZIP64 values'
+	// Where the first entry ends: its header, its ZIP64 item and its data.
+	let firstEnd = 30 + 6 + 20 + largeStoredBytes
+	let file = largeRecords(firstEnd)
+	var directory = try placedDirectory(file)
+	var first = try nextChecked(file, directory: directory)
+	try testing.Expect.equal(directory.entry().size, expected: largeStoredBytes)
+	try testing.Expect.equal(first.data().offset, expected: firstEnd - largeStoredBytes)
+	try testing.Expect.equal(first.end(), expected: firstEnd)
+	var second = try nextChecked(file, directory: directory)
+	try testing.Expect.equal(directory.entry().headerOffset, expected: firstEnd)
+	try testing.Expect.equal(directory.entry().compressedSize, expected: largeDataBytes)
+	try testing.Expect.equal(second.end(), expected: firstEnd + 30 + 8 + largeDataBytes + 24)
+	try testing.Expect.equal(directory.next(), expected: false)
+	try testing.Expect.equal(faultName(largeRecords(firstEnd - 1)), expected: "overlap")
+end 'sizes and offsets past 4 GiB are read from ZIP64 values'
+
+test 'zero padding longer than one step of the end search is stepped over'
+	var padded = SparseFile.create()
+	padded.add(emptyEntries(1))
+	padded.skipTo(try padded.size + 300000 as ZipOffset otherwise panic("test: a test's file"))
+	var directory = try placedDirectory(padded)
+	try testing.Expect.equal(lastEntryEnd(padded, directory: directory), expected: 31)
+	var zeros = SparseFile.create()
+	zeros.skipTo(300000)
+	try testing.Expect.equal(faultName(zeros), expected: "noEndRecord")
+end 'zero padding longer than one step of the end search is stepped over'
+
+function namedEntry(length Count) returns ZipNewEntry
+	return ZipNewEntry.create(ByteArray.filled(length, value: 0x61))
+end 'namedEntry'
+
+function withExtra(data Count) returns ZipNewEntry
+	var entry = ZipNewEntry.create(b"e")
+	entry.extra.push(ZipExtraField.create(0x7A7A, data: ByteArray.create(data)))
+	return entry
+end 'withExtra'
+
+function takes(entry ZipNewEntry) returns bool
+	var encoder = ZipEncoder.create()
+	_ = try encoder.beginWhole(entry, content: ByteArray.create(0)) otherwise return false
+	return true
+end 'takes'
+
+function takesLarge(entry ZipNewEntry) returns bool
+	var encoder = ZipEncoder.create()
+	var deflated = entry.clone()
+	deflated.method = zipDeflateMethod
+	_ = try encoder.beginDeflated(deflated, size: largeDataBytes) otherwise return false
+	return true
+end 'takesLarge'
+
+function finishesWithComment(length Count) returns bool
+	var encoder = ZipEncoder.create()
+	_ = try encoder.finish(ByteArray.create(length)) otherwise return false
+	return true
+end 'finishesWithComment'
+
+test 'a name, a comment and an extra field are at most 65535 bytes'
+	try testing.Expect.equal(takes(namedEntry(65535)), expected: true)
+	try testing.Expect.equal(takes(namedEntry(65536)), expected: false)
+	var commented = ZipNewEntry.create(b"e")
+	commented.comment = ByteArray.create(65536)
+	try testing.Expect.equal(takes(commented), expected: false)
+	try testing.Expect.equal(takes(withExtra(65531)), expected: true)
+	try testing.Expect.equal(takes(withExtra(65532)), expected: false)
+	// An entry this large may need a ZIP64 item of two sizes beside its own fields.
+	try testing.Expect.equal(takesLarge(withExtra(65531 - 20)), expected: true)
+	try testing.Expect.equal(takesLarge(withExtra(65531 - 19)), expected: false)
+	try testing.Expect.equal(finishesWithComment(65535), expected: true)
+	try testing.Expect.equal(finishesWithComment(65536), expected: false)
+end 'a name, a comment and an extra field are at most 65535 bytes'
+
+// The archive of one entry whose data ends, after much else, in `last`.
+function finishedOver(last ByteArray) returns bool
+	var encoder = ZipEncoder.create()
+	_ = try encoder.beginDeflated(withMethod(b"a", method: zipDeflateMethod), size: 0) otherwise panic("finishedOver: the entry is sound")
+	for _ in 0 upto 100 'chunks'
+		encoder.countData(ByteArray.filled(3000, value: 1))
+	end 'chunks'
+	for at in 0 upto last.count() 'bytewise'
+		encoder.countData(last.slice(at, endIndex: at + 1))
+	end 'bytewise'
+	_ = try encoder.end() otherwise panic("finishedOver: no content was stated")
+	_ = try encoder.finish(ByteArray.create(0)) otherwise return false
+	return true
+end 'finishedOver'
+
+function withMethod(consumes name ByteArray, method ZipShort) returns ZipNewEntry
+	var entry = ZipNewEntry.create(name)
+	entry.method = method
+	return entry
+end 'withMethod'
+
+test 'an end record inside the data whose comment reaches the end is refused'
+	// A record whose comment leads over the descriptor, the directory entry and the end record: to the end of the file,
+	// to the last byte of the end record that is not zero, and short of it.
+	var last = ByteArray.create(22)
+	last.writeWord32(0, value: zipEndSignature)
+	last.writeWord16(20, value: 16 + 47 + 22)
+	try testing.Expect.equal(finishedOver(last.clone()), expected: false)
+	last.writeWord16(20, value: 16 + 47 + 19)
+	try testing.Expect.equal(finishedOver(last.clone()), expected: false)
+	last.writeWord16(20, value: 16 + 47 + 18)
+	try testing.Expect.equal(finishedOver(last), expected: true)
+end 'an end record inside the data whose comment reaches the end is refused'
+
+function isEntryTime(seconds UnixSeconds) returns bool
+	let at = try ZipDateTime.fromUnixSeconds(seconds) otherwise return false
+	return at.unixSeconds() == seconds
+end 'isEntryTime'
+
+test 'a DOS time and the seconds since 1970 convert both ways'
+	for seconds in [315532800, 1709210096, 4354819198] 'sound'
+		let at = try ZipDateTime.fromUnixSeconds(seconds)
+		let back = try ZipDateTime.fromDos(at.dosDate(), time: at.dosTime())
+		try testing.Expect.equal(back.unixSeconds(), expected: seconds)
+	end 'sound'
+	let odd = try ZipDateTime.fromUnixSeconds(315532801)
+	try testing.Expect.equal((try ZipDateTime.fromDos(odd.dosDate(), time: odd.dosTime())).unixSeconds(), expected: 315532800)
+	for seconds in [315532799, 4354819200] 'outside'
+		try testing.Expect.equal(isEntryTime(seconds), expected: false)
+	end 'outside'
+end 'a DOS time and the seconds since 1970 convert both ways'

@@ -8304,7 +8304,7 @@ a reader or a writer apart from the entry.
 | `ArchiveEntry.create(path ArchivePath, kind ArchiveEntryKind, permissions FilePermissions, modifiedTime Timestamp)` | `ArchiveEntry` | An entry of a name and a kind. `permissions` and `modifiedTime` may be left out. `permissions` left out, or `notReported`, is `0o644`, and `0o755` for a directory; of given bits the nine of read, write and execute are kept. `modifiedTime` left out is 1980-01-01T00:00:00Z, whenever the program runs. |
 | `path` | field, `ArchivePath` | The entry's name. |
 | `kind` | field, `ArchiveEntryKind` | What the entry is. |
-| `permissions` | field, `FilePermissions` | Read, write and execute for the owner, the group and others, or `notReported` where the archive keeps none. |
+| `permissions` | field, `FilePermissions` | Read, write and execute for the owner, the group and others, always as `bits`: those of `create` where the archive keeps none. |
 | `modifiedTime` | field, `Timestamp` | When the entry's content was last changed, as the archive says. |
 
 | Type | Definition |
@@ -8388,12 +8388,12 @@ end 'ArchiveError'
 | `unwritten(error)` | The archive's sink refused a write, or the file of a new archive could not be closed, so what it holds is no archive | Abandon a writer that holds such a sink, and write the archive again once the cause is gone |
 | `file(path, failure)` | The file, directory or link at `path` could not be opened, made, listed or read: an archive that was to be opened or made, or what was to be added to one. `failure` is a [`FileFailure`](#filefailure): `alreadyExists` is a new archive's `path` that is taken, and `notFound` what is not there | Put right what is at `path`, and start again |
 | `malformed(reason)` | The archive breaks the rules of its format; `reason` says which | Refuse it, and fetch it again where it came over a connection |
-| `cutOff` | The archive ends inside a header or a content | Fetch it whole: the entries read so far are not all of it |
-| `endMissing` | The archive stops after an entry with no end mark, and `next` has given every entry that it holds | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
-| `checksum(path)` | What the archive holds of the entry `path` does not have the checksum that the archive states for it. `path` is the name as the archive holds it, unjudged. No reading of tar throws it: a wrong checksum of a tar header is `malformed`, and one of gzip data `unread` | Fetch the archive again |
+| `cutOff` | The archive ends before what it states: a tar archive inside a header or a content, and a zip archive without its end records, or short of what they name | Fetch it whole: the entries read so far are not all of it |
+| `endMissing` | The tar archive stops after an entry with no end mark, and `next` has given every entry that it holds. A zip archive that has lost its end is `cutOff` | A program that takes such an archive matches this case and keeps them. Any other refuses it, since entries may be missing |
+| `checksum(path)` | What the archive holds of the entry `path` does not have the checksum that the archive states for it: of a zip archive, the CRC-32 of its content. `path` is the name as the archive holds it, not as an `ArchivePath` spells it. No reading of tar throws it: a wrong checksum of a tar header is `malformed`, and one of gzip data `unread` | Fetch the archive again |
 | `unsupported(feature)` | The archive, or what was to be written to it, needs `feature`, which is not provided | Make the archive without it |
-| `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
-| `sizeDiffers(path)` | The content written for the entry `path` is not of the size that the entry states | Abandon the archive, which is unusable, and give each entry the size of its content |
+| `unsafePath(name)` | An entry's name, or a hard link's target, is no `ArchivePath`, a zip entry's name holds a `\`, or a symbolic link's target is empty or holds a zero byte. `name` is what the archive holds, or what was to be written to it | Refuse the archive: a reader goes on past the entry only so that a program can tell what else it holds. `name` is for a message alone: never join it to a path |
+| `sizeDiffers(path)` | The content of the entry `path` is not of the size that the entry states, as written for it or as a zip archive that is read holds it | A writer's archive is unusable: abandon it, and give each entry the size of its content. Fetch an archive that is read again |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -8683,6 +8683,124 @@ end 'main'
 tool
 tool/run
 ```
+
+### ZipReader
+
+`ZipReader with Store` is the [`ArchiveReader`](#archivereader) of a zip archive that a
+[`ByteStore`](#bytestore) holds, an open file among them. Stored and DEFLATE entries are read, ZIP64 records,
+data descriptors, the extended timestamp and the Unicode Path field, and archives with bytes in front of them
+or zeros behind them. The entries are given in the order of the archive's directory.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ZipReader.over(consumes store)` | `ZipReader` | — | A reader of the archive that `store` holds, of which nothing is read yet. |
+| `next()` | `MaybeArchiveEntry` | `ArchiveError` | The next entry, or `none` after the last and by every later call. Content of the entry before that `readContent` has not given is passed over, unread. |
+| `readContent(most ReadCapacity)` | `ByteArray` | `ArchiveError` | The next bytes of the content of the entry that `next` last gave, at most `most` of them, and an empty array once all of it has been given. An entry that is no file has no content, and after a `next` that gave no entry there is none. |
+| `store` | field, `Store` | — | The store the reader reads. A reader over a linear store is ended by ending it: `reader.store.close()`. |
+
+What is read when:
+
+- The first `next` reads the end records and the whole directory, and checks what the directory alone says of
+  every entry.
+- Each `next` reads the local header and data descriptor of its entry and holds them against the directory.
+- A content is read by `readContent` alone, which checks its size and CRC-32 at its end. A program that only
+  lists an archive checks the content of no file, and lists an encrypted one or one of another method.
+  `next` reads and checks a symbolic link's target, which is its content, and the content of a directory, which
+  is empty.
+
+What an entry holds:
+
+- Its name is that of its Unicode Path field where it has a usable one, and otherwise the stored bytes. UTF-8
+  is taken as it stands, with or without the flag that states it. The name is an [`ArchivePath`](#archivepath)
+  and holds no `\`. An entry `./`, which is the directory itself, is passed over.
+- A symbolic link's target is given as the archive holds it, and can lead anywhere.
+- An entry that a Unix writer made has the nine bits of read, write and execute of its mode, and any other has
+  the usual permissions of its kind.
+- The time is that of the extended timestamp, and otherwise the DOS date and time, which have no time zone,
+  taken as UTC. Numbers that name no date are 1980-01-01T00:00:00Z.
+
+What fails:
+
+- `unsafePath` refuses one entry, for its name or its link's target. The next call of `next` goes on with the
+  entry after it.
+- Every other fault of the archive stays, and each later call throws it again. `cutOff`: the archive has no end
+  record, being cut off, or states more than the store holds. `malformed`: it is no zip archive, or it breaks
+  the rules of the format, two of its entries sharing bytes among them. `checksum` and `sizeDiffers`: a content
+  is not what the directory states.
+- `unsupported`: an encrypted entry, a method other than stored and DEFLATE, a split archive, a name or
+  link target that is not UTF-8, or a link target of more than 65,535 bytes.
+- An error of the store is `unread` and loses nothing: the same call can be made again.
+
+Beside the entry at hand, the reader holds the bytes of the directory, 8 bytes for each of its entries, and
+buffers of some 200 KiB; a content passes through it in pieces.
+
+### ZipWriter
+
+`ZipWriter with Sink` writes a zip archive to a [`ByteSink`](#bytesink), which need not seek, so a
+[`FileSink`](#filesink) puts it into a file. A file's content is deflated and followed by a data descriptor. An
+empty file, a directory and a symbolic link, whose content is its target, are stored, with everything in the
+local header. ZIP64 records are written where a value needs them.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `ZipWriter.over(consumes sink, effort: = DeflateEffort.normal)` | `ZipWriter` | — | A writer to `sink`, which deflates with `effort`. |
+| `begin(entry ArchiveEntry)` | — | `ArchiveError` | Write what stands before the content of `entry`, which is all of an entry that has none. |
+| `writeContent(content ArrayView with Byte)` | — | `ArchiveError` | Write the next bytes of the content of the entry that `begin` was last given, and did not refuse. |
+| `finish()` | `Sink` | `ArchiveError` | End the archive with its directory and give the sink back. Where this fails, or the archive is unusable already, the sink is abandoned and the failure thrown. |
+| `abandon()` | — | — | Abandon the sink, leaving the archive without its end. |
+
+- The writer is linear: it ends with `finish` or `abandon`.
+- The same entries with the same content give the same bytes on every host, however the content is split. Each
+  entry is stated as a Unix writer's. The permission bits are 0755 for a directory and for what anyone may
+  execute, and 0644 for every other entry. A directory's name ends in `/`, and a name that is not ASCII is
+  stated to be UTF-8.
+- The modification time is stated twice. The DOS date and time hold it as UTC, from 1980 to 2107 to two
+  seconds, an earlier time as the first that they hold. The extended timestamp field holds it in whole seconds
+  of 32 bits, from 1901 to 2038, and is left out beyond them. A fraction of a second is dropped.
+- A file's size is given first, in its entry. Content that would pass it is `sizeDiffers` at once, and content
+  that falls short of it is `sizeDiffers` from the next `begin`, or from `finish`.
+- What is written waits until there is a chunk of it, so the sink may refuse at a later call than the one that
+  gave the bytes. After `sizeDiffers`, or a write that the sink refuses, `unwritten`, the archive is unusable:
+  the sink is written to no more, and every later call throws that first failure.
+- `begin` refuses, writing nothing and leaving the writer as it was: a hard link or a `special` entry, of which
+  zip has neither, a name or link target that is not UTF-8 or has more than 65,535 bytes, a directory's `/` at
+  its end included, and a time before December 1901 or after 2107 (`unsupported`); and a name that holds a `\`
+  or begins with a letter and `:`, and a symbolic link's target that is empty or holds a zero byte
+  (`unsafePath`).
+- `writeContent` before the first entry, or after a `begin` that refused its entry, is `unsupported`, even with no
+  bytes: nothing is written, and the writer stays as it was.
+- An archive in which a name or a content would be read as a second end record is `unsupported` from `finish`.
+
+```maxon
+typealias Packer = ZipWriter with BytesSink
+
+function pack(mutates writer Packer) throws ArchiveError
+	let script = "#!/bin/sh\necho hello\n".toByteArray()
+	try writer.begin(ArchiveEntry.create(ArchivePath from "tool", kind: ArchiveEntryKind.directory))
+	let run = ArchiveEntry.create(ArchivePath from "tool/run", kind: ArchiveEntryKind.file(script.count() as FileSize), permissions: FilePermissions.bits(0o755))
+	try writer.begin(run)
+	try writer.writeContent(script)
+end 'pack'
+
+function main() returns ExitCode
+	var writer = Packer.over(BytesSink.create(), effort: DeflateEffort.smallest)
+	try pack(writer) otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		writer.abandon()
+		return 1
+	end 'refused'
+	let sink = try writer.finish() otherwise return 2
+	let archive = sink.finish()
+	let signature = try archive.slice(0, endIndex: 2) otherwise return 3
+	print("{String.from(signature.toArray())}\n")
+	return 0
+end 'main'
+```
+
+```stdout
+PK
+```
+
 
 ## Pem
 

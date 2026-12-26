@@ -1,0 +1,176 @@
+// What stands in front of an entry's data, and after it: the local header and the data descriptor, held against the
+// directory entry. The check has no source: it says which bytes of the file it needs and is given them.
+
+enum ZipHeaderPhase
+	fixed
+	nameAndExtra
+	descriptor
+	checked
+end 'ZipHeaderPhase'
+
+/// The check of one entry's local header and data descriptor. While `take` gives false, read the bytes of `wanted` and
+/// give them to it.
+export type ZipHeaderCheck implements ZipRangeTaker
+	var listed as ZipEntry
+	var phase as ZipHeaderPhase
+	var needed as ZipRange
+	var headerStart as ZipOffset
+	var fileSize as ZipOffset
+	// What the local header states before its name.
+	var fields as ZipHeaderFields
+	var dataStart as ZipOffset
+	// Past the entry's data and, where it has one, its descriptor.
+	var extentEnd as ZipOffset
+
+	static function begin(consumes listed ZipEntry, prefix ZipOffset, fileSize ZipOffset) returns Self throws ZipFault
+		let past = zipBytesBetween(prefix, past: fileSize)
+		if listed.headerOffset > past then throw ZipFault.truncated(fileSize, name: listed.name.clone())
+		let start = zipPlaceAfter(prefix, count: listed.headerOffset)
+		if zipBytesBetween(start, past: fileSize) < zipLocalBytes then throw ZipFault.truncated(start, name: listed.name.clone())
+		return Self{listed: listed, phase: ZipHeaderPhase.fixed, needed: ZipRange.create(start, count: zipLocalBytes), headerStart: start, fileSize: fileSize, fields: ZipHeaderFields.read(ByteArray.create(zipLocalBytes), at: zipLocalFieldsAt), dataStart: 0, extentEnd: 0}
+	end 'begin'
+
+	/// The bytes of the file that the next `take` needs.
+	export function wanted() returns ZipRange
+		return self.needed.clone()
+	end 'wanted'
+
+	/// Takes the bytes of `wanted`, all of them: fewer are `truncated`. Gives true once the entry has been checked.
+	export function take(mutates self, bytes ByteArray) returns bool throws ZipFault
+		if bytes.count() < self.needed.count then throw ZipFault.truncated(zipPlaceAfter(self.needed.offset, count: bytes.count() as ZipSize), name: self.listed.name.clone())
+		if bytes.count() > self.needed.count then panic("ZipHeaderCheck.take: more bytes than are wanted")
+		match self.phase 'phase'
+			fixed then try self.readFixed(bytes)
+			nameAndExtra then try self.readNameAndExtra(bytes)
+			descriptor then try self.readDescriptor(bytes)
+			checked then panic("ZipHeaderCheck.take: the entry has been checked")
+		end 'phase'
+		return self.phase == ZipHeaderPhase.checked
+	end 'take'
+
+	/// The bytes of the entry's data, once `take` has given true.
+	export function data() returns ZipRange
+		self.requireChecked()
+		return ZipRange.create(self.dataStart, count: self.listed.compressedSize as Count)
+	end 'data'
+
+	/// Past the entry's last byte, its data descriptor included, once `take` has given true.
+	export function end() returns ZipOffset
+		self.requireChecked()
+		return self.extentEnd
+	end 'end'
+
+	function headerOffset() returns ZipSize
+		return self.listed.headerOffset
+	end 'headerOffset'
+
+	function start() returns ZipOffset
+		return self.headerStart
+	end 'start'
+
+	function name() returns ByteArray
+		return self.listed.name.clone()
+	end 'name'
+
+	function requireChecked()
+		if self.phase != ZipHeaderPhase.checked then panic("ZipHeaderCheck: the entry has not been checked")
+	end 'requireChecked'
+
+	function readFixed(mutates self, header ByteArray) throws ZipFault
+		if not zipBegins(header, at: 0, signature: zipLocalSignature) then throw ZipFault.badStructure(self.headerStart, problem: "no local header is where the directory says")
+		let stated = ZipHeaderFields.read(header, at: zipLocalFieldsAt)
+		let length = stated.nameLength as Count + stated.extraLength as Count
+		let after = zipPlaceAfter(self.headerStart, count: zipLocalBytes)
+		if length as ZipSize > zipBytesBetween(after, past: self.fileSize) then throw ZipFault.truncated(after, name: self.listed.name.clone())
+		self.fields = stated
+		self.phase = ZipHeaderPhase.nameAndExtra
+		self.needed = ZipRange.create(after, count: length)
+	end 'readFixed'
+
+	function mismatch(disagreement ZipDisagreement) returns ZipFault
+		return ZipFault.headerMismatch(self.headerStart, name: self.listed.name.clone(), disagreement: disagreement)
+	end 'mismatch'
+
+	function readNameAndExtra(mutates self, bytes ByteArray) throws ZipFault
+		let nameLength = self.fields.nameLength as Count
+		let name = zipCopyOf(bytes, at: 0, count: nameLength)
+		let extraLength = try (bytes.count() - nameLength) as Count otherwise panic("ZipHeaderCheck: the name is inside the bytes")
+		let extra = zipCopyOf(bytes, at: nameLength as ElementIndex, count: extraLength)
+		if ((self.fields.flags xor self.listed.flags) and zipComparedFlags) != 0 then throw self.mismatch(ZipDisagreement.flags)
+		if self.fields.method != self.listed.method then throw self.mismatch(ZipDisagreement.method)
+		if not name.equals(self.listed.name) then throw self.mismatch(ZipDisagreement.name)
+		let layout = ZipExtraLayout.of(extra)
+		try self.compareSizes(extra, layout: layout)
+		try self.compareUnicodePaths(extra, layout: layout)
+		let start = zipPlaceAfter(self.needed.offset, count: self.needed.count as ZipSize)
+		if self.listed.compressedSize > zipBytesBetween(start, past: self.fileSize) then throw ZipFault.truncated(start, name: self.listed.name.clone())
+		self.dataStart = start
+		self.extentEnd = zipPlaceAfter(start, count: self.listed.compressedSize)
+		if (self.listed.flags and zipDescriptorFlag) == 0 'stated'
+			self.phase = ZipHeaderPhase.checked
+			return
+		end 'stated'
+		var length = zipBytesBetween(self.extentEnd, past: self.fileSize)
+		if length > zipLongestDescriptor then length = zipLongestDescriptor
+		self.phase = ZipHeaderPhase.descriptor
+		self.needed = ZipRange.create(self.extentEnd, count: length)
+	end 'readNameAndExtra'
+
+	// The CRC-32 and the sizes of the local header, where a size that is all ones is that of the ZIP64 item.
+	function compareSizes(extra ByteArray, layout ZipExtraLayout) throws ZipFault
+		let crc = self.fields.crc32
+		var compressedSize = self.fields.compressedSize as ZipSize
+		var size = self.fields.size as ZipSize
+		if compressedSize == zipWordAllOnes or size == zipWordAllOnes 'zip64'
+			var item = ByteArray.create(0)
+			for span in layout.spans 'fields'
+				if span.id == zipZip64ExtraId then item = span.data(extra)
+			end 'fields'
+			if layout.broken or layout.countOf(zipZip64ExtraId) != 1 or item.count() < zipLocalZip64Bytes then throw ZipFault.badStructure(self.headerStart, problem: "a local header needs a ZIP64 field with both sizes")
+			if size == zipWordAllOnes then size = zipLongAt(item, at: 0)
+			if compressedSize == zipWordAllOnes then compressedSize = zipLongAt(item, at: zipZip64ValueBytes)
+		end 'zip64'
+		// With a data descriptor the header may state nothing, as zeros.
+		let deferred = (self.listed.flags and zipDescriptorFlag) != 0
+		let crcAgrees = crc == self.listed.crc32 or (deferred and crc == 0)
+		let compressedAgrees = compressedSize == self.listed.compressedSize or (deferred and compressedSize == 0)
+		let sizeAgrees = size == self.listed.size or (deferred and size == 0)
+		if not (crcAgrees and compressedAgrees and sizeAgrees) then throw self.mismatch(ZipDisagreement.sizes)
+	end 'compareSizes'
+
+	// A usable Unicode Path of a local header, which a reader of local headers takes the name from, names what the
+	// directory does.
+	function compareUnicodePaths(extra ByteArray, layout ZipExtraLayout) throws ZipFault
+		let judged = self.listed.judgedName()
+		// Once, since a header may hold thousands of these fields and a name may be long.
+		let storedCrc = zipCrc(self.listed.name)
+		for span in layout.spans 'fields'
+			if span.id != zipUnicodePathExtraId then continue
+			match zipUnicodeName(span.data(extra), storedCrc: storedCrc) 'path'
+				some(path) then try self.requireSamePath(path, judged: judged)
+				none then continue
+			end 'path'
+		end 'fields'
+	end 'compareUnicodePaths'
+
+	function requireSamePath(path ByteArray, judged ByteArray) throws ZipFault
+		if not path.equals(judged) then throw self.mismatch(ZipDisagreement.unicodePath)
+	end 'requireSamePath'
+
+	// The first of the four forms that fits into the file and says what the directory does: with a signature before
+	// without one, and of each pair the shorter before the longer, so that an entry claims no byte it may not own.
+	function readDescriptor(mutates self, bytes ByteArray) throws ZipFault
+		for signed in [true, false] 'signatures'
+			for wide in [false, true] 'widths'
+				if not wide and (self.listed.size > zipWordAllOnes or self.listed.compressedSize > zipWordAllOnes) then continue
+				let form = zipDescriptor(self.listed.crc32, compressedSize: self.listed.compressedSize, size: self.listed.size, signed: signed, wide: wide)
+				if form.count() > bytes.count() then continue
+				if not zipCopyOf(bytes, at: 0, count: form.count()).equals(form) then continue
+				self.extentEnd = zipPlaceAfter(self.extentEnd, count: form.count() as ZipSize)
+				self.phase = ZipHeaderPhase.checked
+				return
+			end 'widths'
+		end 'signatures'
+		throw self.mismatch(ZipDisagreement.descriptor)
+	end 'readDescriptor'
+end 'ZipHeaderCheck'

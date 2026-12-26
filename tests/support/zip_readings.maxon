@@ -1,0 +1,46 @@
+// A sample zip archive and the reading of it, for the tests of ZipReader that read it cut short, changed or through a
+// store that fails.
+// with: tar_listing
+// with: archive_readings
+// with: zip_records
+
+typealias ZipReaderOfBytes = ZipReader with BytesSource
+
+/// An archive with bytes in front of it, a comment and ZIP64 end records, whose entries are a directory, a deflated file,
+/// a stored one with a data descriptor, one with a Unicode Path, one whose size is in a ZIP64 field, a symbolic link and
+/// an empty file.
+export function sampleZip() returns ByteArray
+	var content = ByteArray.create(0)
+	content.growFilled(300, value: 0x61)
+	var described = zipStored(b"d/described", content: b"content")
+	described.withDescriptor(true, wide: false)
+	var renamed = zipStored(ByteArray from [0x82], content: b"accent")
+	renamed.withExtra(zipUnicodeExtra(ByteArray from [0x82], path: "é".toByteArray()))
+	renamed.withExtra(zipExtra(0x5455, data: ByteArray from [1, 0, 0xCA, 0x9A, 0x3B]))
+	var large = zipStored(b"large", content: b"sixtyfour")
+	large.listed.size = 4294967295
+	var size = ByteArray.create(0)
+	size.appendWord64(9)
+	large.listed.extra = zipExtra(1, data: size)
+	var assembly = ZipAssembly.of([zipDirectoryOf(b"d/"), zipDeflated(b"d/deflated", content: content), described, renamed, large, zipLink(b"link", target: b"d/described"), zipStored(b"empty", content: ByteArray.create(0))])
+	assembly.prefix = b"prefix"
+	assembly.comment = b"comment"
+	assembly.zip64 = true
+	return assembly.bytes()
+end 'sampleZip'
+
+/// How many calls the reading of `archive` took up to its end or its first fault that stays.
+export function zipReadingCalls(consumes archive ByteArray) returns Readings
+	var reader = ZipReaderOfBytes.over(BytesSource.over(archive))
+	return callsToEnd(reader)
+end 'zipReadingCalls'
+
+/// Read `archive` with the bits of `mask` flipped in each byte in turn, and give how many readings that is.
+export function readEveryZipChange(archive ByteArray, mask Byte) returns Count
+	var read = 0 as Count
+	for at in 0 upto archive.count() 'bytes'
+		_ = zipReadingCalls(changedByte(archive, at: at as ElementIndex, mask: mask))
+		read = try read + 1 otherwise panic("readEveryZipChange: fewer readings than a Count holds")
+	end 'bytes'
+	return read
+end 'readEveryZipChange'

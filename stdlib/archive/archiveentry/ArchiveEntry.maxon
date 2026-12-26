@@ -36,7 +36,8 @@ public type ArchiveEntry
 	public let path as ArchivePath
 	/// What the entry is.
 	public let kind as ArchiveEntryKind
-	/// Read, write and execute for the owner, the group and others, or `notReported` where the archive keeps none.
+	/// Read, write and execute for the owner, the group and others, always as `bits`: those of `create` where the archive keeps
+	/// none.
 	public let permissions as file.FilePermissions
 	/// When the entry's content was last changed, as the archive says.
 	public let modifiedTime as Timestamp
@@ -62,6 +63,22 @@ public type ArchiveEntry
 		if executable then return RunnablePermissionBits
 		return usualBits(self.kind)
 	end 'writtenPermissions'
+
+	/// The bytes that a writer of an archive states as the entry's name: a directory's ends in `/`. A name that no reader
+	/// would give back is `unsupported`.
+	export function writtenName() returns ByteArray throws ArchiveError
+		var name = try EntryText.name.written(self.path.text)
+		match self.kind 'kind'
+			directory then name.append(b"/")
+			file or
+			symbolicLink or
+			hardLink or
+			special then break
+		end 'kind'
+		// With a directory's `/`, the name may be past the limit that its text is within.
+		try EntryText.name.requireWithinLimit(name.count())
+		return name
+	end 'writtenName'
 end 'ArchiveEntry'
 
 // The permission bits of an entry whose maker names none.

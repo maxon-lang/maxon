@@ -1,0 +1,120 @@
+// An entry of an archive, as its directory states it. Names are bytes, since an entry need not be UTF-8.
+
+/// One item of an extra field.
+export type ZipExtraField
+	/// The 16-bit header ID.
+	export let id as ZipShort
+	/// The data, without the ID and the size.
+	export let data as ByteArray
+
+	/// The item `id` of `data`.
+	export static function create(id ZipShort, consumes data ByteArray) returns Self
+		return Self{id: id, data: data}
+	end 'create'
+
+	/// The extended timestamp field that states the modification time `seconds`.
+	static function modifiedTime(seconds ZipUnixSeconds) returns Self
+		var word = seconds as ZipSignedWord
+		if word < 0 then word = (word + zipWordValues) as ZipSignedWord
+		var data = ByteArray.create(0)
+		data.push(zipModifiedTimeBit)
+		data.appendWord32(word as Word32)
+		return Self.create(zipTimeExtraId, data: data)
+	end 'modifiedTime'
+end 'ZipExtraField'
+
+/// The items of an extra field, in their order.
+export typealias ZipExtraFields = Array with ZipExtraField
+
+/// What an entry is.
+export enum ZipKind
+	/// A file.
+	file
+	/// A directory: an entry whose name ends in `/`.
+	directory
+	/// A symbolic link of a Unix writer, whose content is its target.
+	symlink
+end 'ZipKind'
+
+/// Seconds since 1970-01-01 00:00:00 UTC, as the extended timestamp field states them.
+export typealias ZipUnixSeconds = int(-2147483648 to 2147483647)
+
+/// The modification time of the extended timestamp field, none where the entry has no such field.
+export typealias ZipUnixTime = core.Option with ZipUnixSeconds
+
+/// The Unix mode of an entry, its file type included, none where no Unix writer made the entry.
+export typealias ZipUnixMode = core.Option with ZipShort
+
+/// One entry of an archive's directory, without its content.
+export type ZipEntry
+	/// The name as stored, never changed.
+	export var name as ByteArray
+	/// The name of the Unicode Path field, where the entry has a usable one.
+	export var unicodePath as ZipUnicodePath
+	/// What the entry is.
+	export var kind as ZipKind
+	/// The general purpose bit flags.
+	export var flags as ZipShort
+	/// The compression method.
+	export var method as ZipShort
+	/// The CRC-32 of the content.
+	export var crc32 as Word32
+	/// The bytes of the entry's data.
+	export var compressedSize as ZipSize
+	/// The bytes of the content.
+	export var size as ZipSize
+	/// The DOS date, as stored.
+	export var dosDate as ZipShort
+	/// The DOS time, as stored.
+	export var dosTime as ZipShort
+	/// The modification time of the extended timestamp field.
+	export var modified as ZipUnixTime
+	/// "Version made by", as stored: the upper byte names the system, whose meaning `externalAttributes` then has.
+	export var madeBy as ZipShort
+	/// The external attributes, as stored.
+	export var externalAttributes as ZipWord
+	/// The offset of the local header as stated, which does not count bytes in front of the archive.
+	export var headerOffset as ZipSize
+	/// The extra field of the directory entry, as stored.
+	export var extra as ByteArray
+	/// The entry's comment.
+	export var comment as ByteArray
+
+	static function empty() returns Self
+		return Self{name: ByteArray.create(0), unicodePath: ZipUnicodePath.none, kind: ZipKind.file, flags: 0, method: 0, crc32: 0, compressedSize: 0, size: 0, dosDate: 0, dosTime: 0, modified: ZipUnixTime.none, madeBy: 0, externalAttributes: 0, headerOffset: 0, extra: ByteArray.create(0), comment: ByteArray.create(0)}
+	end 'empty'
+
+	/// Whether the name and the comment are stated to be UTF-8.
+	export function isUtf8() returns bool
+		return (self.flags and zipUtf8Flag) != 0
+	end 'isUtf8'
+
+	/// The name that the entry stands for, which is what to judge and to create: that of its Unicode Path field where it
+	/// has a usable one, and otherwise the stored name.
+	export function judgedName() returns ByteArray
+		match self.unicodePath 'path'
+			some(path) then return path.clone()
+			none then return self.name.clone()
+		end 'path'
+	end 'judgedName'
+
+	/// The mode that the external attributes hold where a Unix writer made the entry.
+	export function unixMode() returns ZipUnixMode
+		if self.madeBy shr zipSystemShift != zipUnixSystem then return ZipUnixMode.none
+		return ZipUnixMode.some(try (self.externalAttributes shr zipModeShift) as ZipShort otherwise panic("ZipEntry.unixMode: the upper half of 32 bits"))
+	end 'unixMode'
+
+	/// The items of the extra field, in stored order.
+	export function extraFields() returns ZipExtraFields
+		var fields = ZipExtraFields.create(0)
+		for span in ZipExtraLayout.of(self.extra).spans 'items'
+			fields.push(ZipExtraField.create(span.id, data: span.data(self.extra)))
+		end 'items'
+		return fields
+	end 'extraFields'
+
+	// The bytes of the directory entry.
+	function recordBytes() returns Count
+		return zipEntryBytes + self.name.count() + self.extra.count() + self.comment.count()
+	end 'recordBytes'
+end 'ZipEntry'

@@ -1,0 +1,465 @@
+// The layout of a zip archive (PKWARE's APPNOTE), which reading and writing share: the records, their fields at the
+// offsets they have, the lists of extra fields and the data descriptor. All numbers are little-endian.
+
+/// A size or a count of a zip archive, which ZIP64 states in 64 bits.
+export typealias ZipSize = int(0 to u64.max) implements Count
+
+/// A place in an archive, counted in bytes from the start of its file.
+export typealias ZipOffset = int(0 to u64.max) implements Count
+
+/// A 16-bit number of a record.
+export typealias ZipShort = int(0 to 65535)
+
+/// A 32-bit number of a record.
+export typealias ZipWord = int(0 to 4294967295)
+
+/// The method of an entry whose data is its content.
+let zipStoredMethod = 0 as ZipShort
+
+/// The method of an entry whose data is a DEFLATE stream of its content.
+export let zipDeflateMethod = 8 as ZipShort
+
+// A field of 16 or 32 bits with every bit set says that a ZIP64 record holds the value.
+let zipShortAllOnes = 65535
+
+let zipWordAllOnes = 4294967295
+
+let zipEncryptedFlag = 0x0001 as ZipShort
+
+let zipDescriptorFlag = 0x0008 as ZipShort
+
+let zipPatchFlag = 0x0020 as ZipShort
+
+let zipStrongEncryptionFlag = 0x0040 as ZipShort
+
+let zipUtf8Flag = 0x0800 as ZipShort
+
+// The flags that change how an entry is read, which its two headers must agree on.
+let zipComparedFlags = zipEncryptedFlag or zipDescriptorFlag or zipPatchFlag or zipStrongEncryptionFlag or zipUtf8Flag
+
+let zipZip64Version = 45 as ZipShort
+
+let zipVersion = 20 as ZipShort
+
+let zipLocalSignature = 0x04034b50 as Word32
+
+let zipDescriptorSignature = 0x08074b50 as Word32
+
+let zipEntrySignature = 0x02014b50 as Word32
+
+let zipDigitalSignature = 0x05054b50 as Word32
+
+let zipZip64EndSignature = 0x06064b50 as Word32
+
+let zipLocatorSignature = 0x07064b50 as Word32
+
+let zipEndSignature = 0x06054b50 as Word32
+
+/// Whether a file whose first bytes are `leading`, at most four of them, begins as a zip archive does, with a local header or
+/// the end record of no entries. A file that is shorter, a cut one, does where the bytes it has do.
+export function zipMayBegin(leading ByteArray) returns bool
+	for signature in [zipLocalSignature, zipEndSignature] 'signatures'
+		var bytes = ByteArray.create(0)
+		bytes.appendWord32(signature)
+		if zipCopyOf(bytes, at: 0, count: leading.count()).equals(leading) then return true
+	end 'signatures'
+	return false
+end 'zipMayBegin'
+
+// The local header and the directory entry, before their names and extra fields, and where in each the fields begin that
+// both have.
+let zipLocalBytes = 30
+
+let zipEntryBytes = 46
+
+let zipLocalFieldsAt = 4
+
+let zipEntryFieldsAt = 6
+
+// Those fields, from their first: "version needed" up to the length of the extra field.
+let zipFlagsAt = 2
+
+let zipMethodAt = 4
+
+let zipTimeAt = 6
+
+let zipDateAt = 8
+
+let zipCrcAt = 10
+
+let zipCompressedAt = 14
+
+let zipSizeAt = 18
+
+let zipNameLengthAt = 22
+
+let zipExtraLengthAt = 24
+
+// What only a directory entry has.
+let zipEntryMadeByAt = 4
+
+let zipEntryCommentLengthAt = 32
+
+let zipEntryDiskAt = 34
+
+let zipEntryExternalAt = 38
+
+let zipEntryOffsetAt = 42
+
+// The digital signature after the directory: its signature, a 16-bit size and that many bytes.
+let zipSignatureHeadBytes = 6
+
+let zipSignatureSizeAt = 4
+
+// The longest data descriptor: a signature, the CRC-32 and two sizes of eight bytes.
+let zipLongestDescriptor = 24
+
+// The ZIP64 end record without its extensible data, whose size the field at 4 states less the first twelve bytes.
+let zipZip64EndBytes = 56
+
+let zipZip64LeadBytes = 12
+
+let zipZip64RecordSizeAt = 4
+
+let zipZip64MadeByAt = 12
+
+let zipZip64VersionAt = 14
+
+let zipZip64DiskAt = 16
+
+let zipZip64DirectoryDiskAt = 20
+
+let zipZip64DiskCountAt = 24
+
+let zipZip64CountAt = 32
+
+let zipZip64SizeAt = 40
+
+let zipZip64OffsetAt = 48
+
+let zipLocatorBytes = 20
+
+let zipLocatorDiskAt = 4
+
+let zipLocatorOffsetAt = 8
+
+let zipLocatorDisksAt = 16
+
+// The end record, before the archive's comment.
+let zipEndRecordBytes = 22
+
+let zipEndDiskAt = 4
+
+let zipEndDirectoryDiskAt = 6
+
+let zipEndDiskCountAt = 8
+
+let zipEndCountAt = 10
+
+let zipEndSizeAt = 12
+
+let zipEndOffsetAt = 16
+
+let zipEndCommentLengthAt = 20
+
+// The longest name, comment or extra field.
+let zipLongestText = 65535
+
+// How far before the last byte that is not zero an end record may begin: its fixed bytes and the longest comment.
+let zipEndReach = zipEndRecordBytes + zipLongestText
+
+let zipZip64ExtraId = 0x0001 as ZipShort
+
+// The values of a ZIP64 item: the two sizes and the offset, then the disk. A local header's holds the two sizes.
+let zipZip64ValueBytes = 8
+
+let zipZip64DiskBytes = 4
+
+let zipLocalZip64Bytes = 2 * zipZip64ValueBytes
+
+let zipTimeExtraId = 0x5455 as ZipShort
+
+let zipUnicodePathExtraId = 0x7075 as ZipShort
+
+// The extended timestamp: a byte of flags, then times of four bytes, the first of them the modification time.
+let zipTimeFieldBytes = 5
+
+let zipModifiedTimeBit = 0x01 as Byte
+
+// The system that "version made by" names with its upper byte, and the type bits of a Unix mode, which stands in the
+// upper half of the external attributes.
+let zipUnixSystem = 3
+
+let zipSystemShift = 8
+
+let zipModeShift = 16
+
+let zipFileTypeBits = 0xF000
+
+let zipSymlinkType = 0xA000
+
+// An extra field's ID and size, and where the size stands.
+let zipExtraHeadBytes = 4
+
+let zipItemLengthAt = 2
+
+// The version and the CRC-32 of the stored name that stand before the name of a Unicode Path field.
+let zipUnicodePathHeadBytes = 5
+
+let zipUnicodePathVersion = 1 as Byte
+
+let zipSlashByte = 0x2F as Byte
+
+let zipBackslashByte = 0x5C as Byte
+
+let zipColonByte = 0x3A as Byte
+
+let zipZeroByte = 0 as Byte
+
+// The place `count` bytes past `place`, which the caller knows to be inside the file.
+function zipPlaceAfter(place ZipOffset, count ZipSize) returns ZipOffset
+	return try (place + count as ZipOffset) as ZipOffset otherwise panic("zipPlaceAfter: inside the file")
+end 'zipPlaceAfter'
+
+// The place `count` bytes before `place`, which the caller knows to be that far into the file.
+function zipPlaceBefore(place ZipOffset, count ZipSize) returns ZipOffset
+	return try (place - count as ZipOffset) as ZipOffset otherwise panic("zipPlaceBefore: inside the file")
+end 'zipPlaceBefore'
+
+// The bytes from `start` up to `past`, which is not before it.
+function zipBytesBetween(start ZipOffset, past ZipOffset) returns ZipSize
+	return try (past - start) as ZipSize otherwise panic("zipBytesBetween: the end is not before the start")
+end 'zipBytesBetween'
+
+function zipShortAt(bytes ByteArray, at ElementIndex) returns ZipShort
+	return (try bytes.readWord16(at as Count) otherwise panic("zipShortAt: inside the record")) as ZipShort
+end 'zipShortAt'
+
+function zipWordAt(bytes ByteArray, at ElementIndex) returns ZipWord
+	return (try bytes.readWord32(at as Count) otherwise panic("zipWordAt: inside the record")) as ZipWord
+end 'zipWordAt'
+
+function zipLongAt(bytes ByteArray, at ElementIndex) returns ZipSize
+	return (try bytes.readWord64(at as Count) otherwise panic("zipLongAt: inside the record")) as ZipSize
+end 'zipLongAt'
+
+function zipBegins(bytes ByteArray, at ElementIndex, signature Word32) returns bool
+	let word = try bytes.readWord32(at as Count) otherwise return false
+	return word == signature
+end 'zipBegins'
+
+function zipCopyOf(bytes ByteArray, at ElementIndex, count Count) returns ByteArray
+	let past = try at + count otherwise panic("zipCopyOf: inside the record")
+	let view = try bytes.slice(at, endIndex: past) otherwise panic("zipCopyOf: inside the record")
+	return view.toArray()
+end 'zipCopyOf'
+
+typealias ZipFieldsPlace = int(4 to 6) implements Count
+
+// The fields that the local header and the directory entry both have, in one order.
+type ZipHeaderFields
+	var version as ZipShort
+	var flags as ZipShort
+	var method as ZipShort
+	var dosTime as ZipShort
+	var dosDate as ZipShort
+	var crc32 as Word32
+	var compressedSize as ZipWord
+	var size as ZipWord
+	var nameLength as ZipShort
+	var extraLength as ZipShort
+
+	// The fields of `record` as an entry has them that states no CRC-32 and no size.
+	static function of(record ZipRecord, version ZipShort, extra ByteArray) returns Self
+		return Self{version: version, flags: record.flags, method: record.method, dosTime: record.dosTime, dosDate: record.dosDate, crc32: 0, compressedSize: 0, size: 0, nameLength: zipLengthField(record.name), extraLength: zipLengthField(extra)}
+	end 'of'
+
+	static function read(record ByteArray, at ZipFieldsPlace) returns Self
+		return Self{version: zipShortAt(record, at: at), flags: zipShortAt(record, at: at + zipFlagsAt), method: zipShortAt(record, at: at + zipMethodAt), dosTime: zipShortAt(record, at: at + zipTimeAt), dosDate: zipShortAt(record, at: at + zipDateAt), crc32: try record.readWord32((at + zipCrcAt) as Count) otherwise panic("ZipHeaderFields.read: inside the record"), compressedSize: zipWordAt(record, at: at + zipCompressedAt), size: zipWordAt(record, at: at + zipSizeAt), nameLength: zipShortAt(record, at: at + zipNameLengthAt), extraLength: zipShortAt(record, at: at + zipExtraLengthAt)}
+	end 'read'
+
+	function write(mutates record ByteArray, at ZipFieldsPlace)
+		writeShort(record, at: at, value: self.version)
+		writeShort(record, at: at + zipFlagsAt, value: self.flags)
+		writeShort(record, at: at + zipMethodAt, value: self.method)
+		writeShort(record, at: at + zipTimeAt, value: self.dosTime)
+		writeShort(record, at: at + zipDateAt, value: self.dosDate)
+		writeWord(record, at: at + zipCrcAt, value: self.crc32)
+		writeWord(record, at: at + zipCompressedAt, value: self.compressedSize as Word32)
+		writeWord(record, at: at + zipSizeAt, value: self.size as Word32)
+		writeShort(record, at: at + zipNameLengthAt, value: self.nameLength)
+		writeShort(record, at: at + zipExtraLengthAt, value: self.extraLength)
+	end 'write'
+end 'ZipHeaderFields'
+
+function writeShort(mutates record ByteArray, at Count, value ZipShort)
+	try record.writeWord16(at, value: value as Word16) otherwise panic("writeShort: inside the record")
+end 'writeShort'
+
+function writeWord(mutates record ByteArray, at Count, value Word32)
+	try record.writeWord32(at, value: value) otherwise panic("writeWord: inside the record")
+end 'writeWord'
+
+function writeLong(mutates record ByteArray, at Count, value ZipSize)
+	try record.writeWord64(at, value: value as Word64) otherwise panic("writeLong: inside the record")
+end 'writeLong'
+
+/// What a field of 32 bits says of `value`, which it cannot hold from `zipWordAllOnes` up.
+function zipWordField(value ZipSize) returns ZipWord
+	if value >= zipWordAllOnes then return zipWordAllOnes
+	return value as ZipWord
+end 'zipWordField'
+
+function zipShortField(value ZipSize) returns ZipShort
+	if value >= zipShortAllOnes then return zipShortAllOnes
+	return value as ZipShort
+end 'zipShortField'
+
+// One item of an extra field: its ID and where its data stands in the list.
+type ZipExtraSpan
+	let id as ZipShort
+	let start as ElementIndex
+	let count as Count
+
+	static function make(id ZipShort, start ElementIndex, count Count) returns Self
+		return Self{id: id, start: start, count: count}
+	end 'make'
+
+	function data(extra ByteArray) returns ByteArray
+		return zipCopyOf(extra, at: self.start, count: self.count)
+	end 'data'
+end 'ZipExtraSpan'
+
+typealias ZipExtraSpans = Array with ZipExtraSpan
+
+// The items of an extra field, in stored order. A broken list has an item that runs past the end, which `spans` stops before.
+type ZipExtraLayout
+	var spans as ZipExtraSpans
+	var broken as bool
+
+	static function of(extra ByteArray) returns Self
+		var layout = Self{spans: ZipExtraSpans.create(0), broken: false}
+		var at = 0 as ElementIndex
+		while at < extra.count() as ElementIndex 'items'
+			let rest = try (extra.count() - at) as Count otherwise panic("ZipExtraLayout: inside the list")
+			// Fewer bytes than an item's head are padding.
+			if rest < zipExtraHeadBytes then break
+			let id = zipShortAt(extra, at: at)
+			let lengthAt = try at + zipItemLengthAt otherwise panic("ZipExtraLayout: inside the list")
+			let length = zipShortAt(extra, at: lengthAt) as Count
+			let start = try at + zipExtraHeadBytes otherwise panic("ZipExtraLayout: inside the list")
+			if length + zipExtraHeadBytes > rest 'past'
+				layout.broken = true
+				return layout
+			end 'past'
+			layout.spans.push(ZipExtraSpan.make(id, start: start, count: length))
+			at = try start + length otherwise panic("ZipExtraLayout: inside the list")
+		end 'items'
+		return layout
+	end 'of'
+
+	function countOf(id ZipShort) returns Count
+		var count = 0 as Count
+		for span in self.spans 'items'
+			if span.id == id then count = try count + 1 otherwise panic("ZipExtraLayout.countOf: few items")
+		end 'items'
+		return count
+	end 'countOf'
+end 'ZipExtraLayout'
+
+/// The name that a Unicode Path field gives, none where the entry has no usable one.
+export typealias ZipUnicodePath = core.Option with ByteArray
+
+function zipCrc(bytes ByteArray) returns Word32
+	var sum = crc32.Crc32.create()
+	sum.update(bytes)
+	return sum.value()
+end 'zipCrc'
+
+// The name of a Unicode Path field's `data` where it can be used: of version 1, made for the name the entry stores, whose
+// CRC-32 is `storedCrc`, and valid UTF-8.
+function zipUnicodeName(data ByteArray, storedCrc Word32) returns ZipUnicodePath
+	if data.count() <= zipUnicodePathHeadBytes then return ZipUnicodePath.none
+	let version = data.get(0)
+	if version != zipUnicodePathVersion then return ZipUnicodePath.none
+	if zipWordAt(data, at: 1) != storedCrc as ZipWord then return ZipUnicodePath.none
+	let name = zipCopyOf(data, at: zipUnicodePathHeadBytes, count: (data.count() - zipUnicodePathHeadBytes) as Count)
+	if not json.utf8IsWellFormed(name) then return ZipUnicodePath.none
+	return ZipUnicodePath.some(name)
+end 'zipUnicodeName'
+
+// The data descriptor of an entry: the signature where `signed`, the CRC-32 and the two sizes, of eight bytes where
+// `wide`. A size that is not `wide` must be below 2^32.
+function zipDescriptor(crc Word32, compressedSize ZipSize, size ZipSize, signed bool, wide bool) returns ByteArray
+	var out = ByteArray.create(0)
+	if signed then out.appendWord32(zipDescriptorSignature)
+	out.appendWord32(crc)
+	if wide 'eight'
+		out.appendWord64(compressedSize as Word64)
+		out.appendWord64(size as Word64)
+	end 'eight' else 'four'
+		out.appendWord32(try compressedSize as Word32 otherwise panic("zipDescriptor: a narrow size is below 2^32"))
+		out.appendWord32(try size as Word32 otherwise panic("zipDescriptor: a narrow size is below 2^32"))
+	end 'four'
+	return out
+end 'zipDescriptor'
+
+// Where the last byte of `bytes` that is not zero ends, none where every byte is zero.
+function zipDataEnd(bytes ByteArray) returns core.Option with ElementIndex
+	var past = bytes.count() as ElementIndex
+	while past > 0 'back'
+		let at = (past - 1) as ElementIndex
+		if (try bytes.get(at) otherwise panic("zipDataEnd: inside the bytes")) != zipZeroByte then return core.Option.some(past)
+		past = at
+	end 'back'
+	return core.Option.none
+end 'zipDataEnd'
+
+// The end records that fit: how many, and where the first two begin.
+type ZipCandidates
+	var count as Count
+	var first as ZipOffset
+	var second as ZipOffset
+
+	// The offsets of a file of `fileSize` bytes where an end record stands whose comment ends it, or leads to where only
+	// zero bytes follow. `window` holds the bytes from `start` that reach to `dataEnd`, past which every byte is zero.
+	static function within(window ByteArray, start ZipOffset, fileSize ZipOffset, dataEnd ZipOffset) returns Self
+		var found = Self{count: 0, first: 0, second: 0}
+		var at = 0 as ElementIndex
+		if dataEnd > zipEndReach 'far'
+			let lowest = zipPlaceBefore(dataEnd, count: zipEndReach)
+			if lowest > start then at = zipBytesBetween(start, past: lowest) as ElementIndex
+		end 'far'
+		let past = zipBytesBetween(start, past: dataEnd) as ElementIndex
+		if past < 4 then return found
+		let lastStart = (past - 4) as ElementIndex
+		for offset in at to lastStart 'offsets'
+			if zipBegins(window, at: offset, signature: zipEndSignature) then found.judge(window, at: offset, start: start, fileSize: fileSize, dataEnd: dataEnd)
+		end 'offsets'
+		return found
+	end 'within'
+
+	function judge(mutates self, window ByteArray, at ElementIndex, start ZipOffset, fileSize ZipOffset, dataEnd ZipOffset)
+		let offset = zipPlaceAfter(start, count: at as ZipSize)
+		let held = zipBytesBetween(offset, past: fileSize)
+		if held < zipEndRecordBytes then return
+		let record = zipZeroFilled(window, at: at, count: zipEndRecordBytes)
+		let length = zipShortAt(record, at: zipEndCommentLengthAt) as ZipSize
+		let recordBytes = zipEndRecordBytes + length
+		if recordBytes > held or zipPlaceAfter(offset, count: recordBytes) < dataEnd then return
+		if self.count == 0 then self.first = offset
+		if self.count == 1 then self.second = offset
+		self.count = try self.count + 1 otherwise panic("ZipCandidates: few records")
+	end 'judge'
+end 'ZipCandidates'
+
+// The `count` bytes from `at` of a file whose bytes past `window` are zero.
+function zipZeroFilled(window ByteArray, at ElementIndex, count Count) returns ByteArray
+	var held = 0 as Count
+	if at < window.count() then held = (window.count() - at) as Count
+	if held > count then held = count
+	var out = ByteArray.create(0)
+	if held > 0 then out = zipCopyOf(window, at: at, count: held)
+	out.resize(count as ElementIndex)
+	return out
+end 'zipZeroFilled'

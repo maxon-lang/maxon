@@ -1,0 +1,249 @@
+// The directory of an archive. All of it is judged when it is opened, and then its entries are parsed one at a time from
+// its bytes, so that beside them only one number for each entry is kept: where its local header stands.
+
+typealias ZipStarts = Array with ZipSize
+
+/// The directory of one archive, with its entries in its order.
+export type ZipDirectory
+	var bytes as ByteArray
+	var placed as ZipPlacement
+	// The offset that each local header is stated at, sorted.
+	var starts as ZipStarts
+	var at as ElementIndex
+	var left as ZipSize
+	var current as ZipEntry
+
+	/// The directory whose bytes are `bytes`, those of `placement.directory`. Every entry is judged here.
+	export static function open(consumes bytes ByteArray, consumes placement ZipPlacement) returns Self throws ZipFault
+		if bytes.count() < placement.directory.count then throw ZipFault.truncated(zipPlaceAfter(placement.directory.offset, count: bytes.count() as ZipSize), name: ByteArray.create(0))
+		if bytes.count() > placement.directory.count then panic("ZipDirectory.open: more bytes than the directory has")
+		var starts = ZipStarts.create(0)
+		var at = 0 as ElementIndex
+		for _ in 0 upto placement.entryCount 'entries'
+			let entry = try zipDirectoryEntry(bytes, at: at, directory: placement.directory)
+			starts.push(entry.headerOffset)
+			at = try at + entry.recordBytes() otherwise panic("ZipDirectory.open: the entry is inside the directory")
+		end 'entries'
+		try requireEndsAt(bytes, at: at, directory: placement.directory)
+		starts.sortUnstable()
+		let count = placement.entryCount
+		return Self{bytes: bytes, placed: placement, starts: starts, at: 0, left: count, current: ZipEntry.empty()}
+	end 'open'
+
+	/// Where the directory stands, and what the end records say.
+	export function placement() returns borrowed ZipPlacement
+		return self.placed
+	end 'placement'
+
+	/// Goes to the next entry, which `entry` then lends. False after the last.
+	export function next(mutates self) returns bool
+		if self.left == 0 then return false
+		self.current = try zipDirectoryEntry(self.bytes, at: self.at, directory: self.placed.directory) otherwise panic("ZipDirectory.next: every entry was judged when the directory was opened")
+		self.at = try self.at + self.current.recordBytes() otherwise panic("ZipDirectory.next: the entry is inside the directory")
+		self.left = (self.left - 1) as ZipSize
+		return true
+	end 'next'
+
+	/// The entry of the last `next` that gave true, until `next` is called again.
+	export function entry() returns borrowed ZipEntry
+		return self.current
+	end 'entry'
+
+	/// Stand before the first entry again.
+	export function rewind(mutates self)
+		self.at = 0
+		self.left = self.placed.entryCount
+	end 'rewind'
+
+	/// The check of the local header and data descriptor of the current entry.
+	export function headerCheck() returns ZipHeaderCheck throws ZipFault
+		return try ZipHeaderCheck.begin(self.current.clone(), prefix: self.placed.prefix, fileSize: self.placed.fileSize)
+	end 'headerCheck'
+
+	/// Throws `overlap` where the entry that `check` has read, to its end, reaches into the next one or the directory.
+	/// Every entry of an archive must pass for the archive to have no two that share bytes.
+	export function requireWithinLimit(check ZipHeaderCheck) throws ZipFault
+		if check.end() > self.limitOf(check.headerOffset()) then throw ZipFault.overlap(check.start(), name: check.name())
+	end 'requireWithinLimit'
+
+	/// Throws `overlap` where the directory alone says that two entries share bytes: the data of one, with the shortest
+	/// header it can have, reaches past where the next begins. No local header is read, so a fault of one is not met, and
+	/// no data descriptor is counted, which may be missing.
+	export function requireApart() throws ZipFault
+		var place = 0 as ElementIndex
+		for _ in 0 upto self.placed.entryCount 'entries'
+			let entry = try zipDirectoryEntry(self.bytes, at: place, directory: self.placed.directory) otherwise panic("ZipDirectory.requireApart: every entry was judged when the directory was opened")
+			place = try place + entry.recordBytes() otherwise panic("ZipDirectory.requireApart: the entry is inside the directory")
+			let limit = self.limitOf(entry.headerOffset)
+			if limit >= self.placed.directory.offset then continue
+			// The next entry begins before the directory, and so does this one.
+			let start = zipPlaceAfter(self.placed.prefix, count: entry.headerOffset)
+			let header = zipLocalBytes + entry.name.count()
+			// Data past the end of the file is for the local header's check to say.
+			if runsPast(start, header: header as ZipSize, data: entry.compressedSize, limit: self.placed.fileSize) then continue
+			if runsPast(start, header: header as ZipSize, data: entry.compressedSize, limit: limit) then throw ZipFault.overlap(start, name: entry.name.clone())
+		end 'entries'
+	end 'requireApart'
+
+	// Where the entry whose local header is stated at `headerOffset` must have ended: where the next one begins, or the
+	// directory.
+	function limitOf(headerOffset ZipSize) returns ZipOffset
+		let found = self.starts.binarySearch(headerOffset)
+		let directory = self.placed.directory.offset
+		let after = try found.0 + 1 otherwise panic("ZipDirectory.limitOf: inside the list")
+		let next = try self.starts.get(after) otherwise return directory
+		let beforeDirectory = zipPlaceBefore(directory, count: self.placed.prefix as ZipSize)
+		if next >= beforeDirectory as ZipSize then return directory
+		return zipPlaceAfter(self.placed.prefix, count: next)
+	end 'limitOf'
+end 'ZipDirectory'
+
+// Whether a header and data that begin at `start`, which is not past `limit`, end past it. Their sum may pass 64 bits.
+function runsPast(start ZipOffset, header ZipSize, data ZipSize, limit ZipOffset) returns bool
+	let room = zipBytesBetween(start, past: limit)
+	if header > room then return true
+	return data > zipBytesBetween(zipPlaceAfter(start, count: header), past: limit)
+end 'runsPast'
+
+// The directory ends at `at`, or one digital signature record fills the rest of it.
+function requireEndsAt(bytes ByteArray, at ElementIndex, directory ZipRange) throws ZipFault
+	let rest = try (bytes.count() - at) as Count otherwise panic("requireEndsAt: inside the directory")
+	if rest == 0 then return
+	let place = zipPlaceAfter(directory.offset, count: at as ZipSize)
+	if rest >= zipSignatureHeadBytes 'signature'
+		let length = (rest - zipSignatureHeadBytes) as Count
+		let sizeAt = try at + zipSignatureSizeAt otherwise panic("requireEndsAt: inside the record")
+		if zipBegins(bytes, at: at, signature: zipDigitalSignature) and zipShortAt(bytes, at: sizeAt) as Count == length then return
+	end 'signature'
+	throw ZipFault.badStructure(place, problem: "the directory is longer than its entries")
+end 'requireEndsAt'
+
+// The entry whose directory record begins at `at` of the directory's bytes.
+function zipDirectoryEntry(bytes ByteArray, at ElementIndex, directory ZipRange) returns ZipEntry throws ZipFault
+	let place = zipPlaceAfter(directory.offset, count: at as ZipSize)
+	let held = try (bytes.count() - at) as Count otherwise panic("zipDirectoryEntry: inside the directory")
+	if held < zipEntryBytes then throw ZipFault.badStructure(place, problem: "the directory ends inside an entry")
+	if not zipBegins(bytes, at: at, signature: zipEntrySignature) then throw ZipFault.badStructure(place, problem: "a directory entry does not begin with its signature")
+	let record = zipCopyOf(bytes, at: at, count: zipEntryBytes)
+	let fields = ZipHeaderFields.read(record, at: zipEntryFieldsAt)
+	let nameLength = fields.nameLength as Count
+	let extraLength = fields.extraLength as Count
+	let commentLength = zipShortAt(record, at: zipEntryCommentLengthAt) as Count
+	if nameLength + extraLength + commentLength + zipEntryBytes > held then throw ZipFault.badStructure(place, problem: "the directory ends inside an entry")
+	var entry = ZipEntry.empty()
+	let nameAt = try at + zipEntryBytes otherwise panic("zipDirectoryEntry: inside the directory")
+	let extraAt = try nameAt + nameLength otherwise panic("zipDirectoryEntry: inside the directory")
+	let commentAt = try extraAt + extraLength otherwise panic("zipDirectoryEntry: inside the directory")
+	entry.name = zipCopyOf(bytes, at: nameAt, count: nameLength)
+	entry.extra = zipCopyOf(bytes, at: extraAt, count: extraLength)
+	entry.comment = zipCopyOf(bytes, at: commentAt, count: commentLength)
+	entry.madeBy = zipShortAt(record, at: zipEntryMadeByAt)
+	entry.flags = fields.flags
+	entry.method = fields.method
+	entry.dosTime = fields.dosTime
+	entry.dosDate = fields.dosDate
+	entry.crc32 = fields.crc32
+	entry.externalAttributes = zipWordAt(record, at: zipEntryExternalAt)
+	let layout = ZipExtraLayout.of(entry.extra)
+	if layout.broken then throw ZipFault.badStructure(place, problem: "an extra field runs past the end of its list")
+	if layout.countOf(zipZip64ExtraId) > 1 or layout.countOf(zipTimeExtraId) > 1 or layout.countOf(zipUnicodePathExtraId) > 1 then throw ZipFault.badStructure(place, problem: "an extra field is repeated")
+	try takeSizes(entry, record: record, fields: fields, layout: layout, place: place)
+	if entry.isUtf8() and not (json.utf8IsWellFormed(entry.name) and json.utf8IsWellFormed(entry.comment)) then throw ZipFault.badStructure(place, problem: "a name or comment that is stated to be UTF-8 is not")
+	entry.kind = kindOf(entry)
+	if entry.kind == ZipKind.directory and entry.size != 0 then throw ZipFault.badStructure(place, problem: "a directory states content")
+	for span in layout.spans 'fields'
+		if span.id == zipUnicodePathExtraId then entry.unicodePath = zipUnicodeName(span.data(entry.extra), storedCrc: zipCrc(entry.name))
+		if span.id == zipTimeExtraId then entry.modified = unixTimeOf(span.data(entry.extra))
+	end 'fields'
+	return entry
+end 'zipDirectoryEntry'
+
+// The sizes, the offset and the disk of an entry: those of the record, or of the ZIP64 item for a field that is all ones.
+function takeSizes(mutates entry ZipEntry, record ByteArray, fields ZipHeaderFields, layout ZipExtraLayout, place ZipOffset) throws ZipFault
+	let size = fields.size as ZipSize
+	let compressedSize = fields.compressedSize as ZipSize
+	let offset = zipWordAt(record, at: zipEntryOffsetAt) as ZipSize
+	let disk = zipShortAt(record, at: zipEntryDiskAt)
+	entry.size = size
+	entry.compressedSize = compressedSize
+	entry.headerOffset = offset
+	var onDisk = disk as ZipSize
+	let needsSize = size == zipWordAllOnes
+	let needsCompressed = compressedSize == zipWordAllOnes
+	let needsOffset = offset == zipWordAllOnes
+	let needsDisk = disk == zipShortAllOnes
+	if needsSize or needsCompressed or needsOffset or needsDisk 'zip64'
+		var item = ByteArray.create(0)
+		var found = false
+		for span in layout.spans 'fields'
+			if span.id == zipZip64ExtraId 'zip64Item'
+				item = span.data(entry.extra)
+				found = true
+			end 'zip64Item'
+		end 'fields'
+		if not found then throw ZipFault.badStructure(place, problem: "a ZIP64 value is missing")
+		var values = ZipZip64Values.of(item)
+		if needsSize then entry.size = try values.take(zipZip64ValueBytes, place: place)
+		if needsCompressed then entry.compressedSize = try values.take(zipZip64ValueBytes, place: place)
+		if needsOffset then entry.headerOffset = try values.take(zipZip64ValueBytes, place: place)
+		if needsDisk then onDisk = try values.take(zipZip64DiskBytes, place: place)
+		let ordinaryBeforeNeeded = (not needsSize and (needsCompressed or needsOffset or needsDisk)) or (not needsCompressed and (needsOffset or needsDisk)) or (not needsOffset and needsDisk)
+		if values.holdsMore() and ordinaryBeforeNeeded then throw ZipFault.badStructure(place, problem: "a ZIP64 field holds more values than can be told apart")
+	end 'zip64'
+	if onDisk != 0 then throw ZipFault.splitArchive(place)
+end 'takeSizes'
+
+// The data of a ZIP64 item, whose values are read one after another.
+type ZipZip64Values
+	var data as ByteArray
+	var taken as ElementIndex
+
+	static function of(consumes data ByteArray) returns Self
+		return Self{data: data, taken: 0}
+	end 'of'
+
+	function take(mutates self, width Count, place ZipOffset) returns ZipSize throws ZipFault
+		if (try self.data.count() - self.taken otherwise panic("ZipZip64Values.take: inside the item")) < width then throw ZipFault.badStructure(place, problem: "a ZIP64 field is too short")
+		let at = self.taken
+		self.taken = try at + width otherwise panic("ZipZip64Values.take: inside the item")
+		if width == zipZip64DiskBytes then return zipWordAt(self.data, at: at) as ZipSize
+		return zipLongAt(self.data, at: at)
+	end 'take'
+
+	function holdsMore() returns bool
+		return self.taken < self.data.count() as ElementIndex
+	end 'holdsMore'
+end 'ZipZip64Values'
+
+function kindOf(entry ZipEntry) returns ZipKind
+	if zipEndsWithSlash(entry.name) then return ZipKind.directory
+	match entry.unixMode() 'stated'
+		some(mode) then return ZipKind.symlink if (mode and zipFileTypeBits) == zipSymlinkType else ZipKind.file
+		none then return ZipKind.file
+	end 'stated'
+end 'kindOf'
+
+function zipEndsWithSlash(name ByteArray) returns bool
+	let last = try name.last() otherwise return false
+	return last == zipSlashByte
+end 'zipEndsWithSlash'
+
+let zipWordSignBit = 0x80000000
+
+let zipWordValues = 0x100000000
+
+function unixTimeOf(data ByteArray) returns ZipUnixTime
+	if data.count() < zipTimeFieldBytes then return ZipUnixTime.none
+	let flags = data.get(0)
+	if (flags and zipModifiedTimeBit) == 0 then return ZipUnixTime.none
+	let word = zipWordAt(data, at: 1)
+	var seconds = word as ZipSignedWord
+	if word >= zipWordSignBit then seconds = (seconds - zipWordValues) as ZipSignedWord
+	return ZipUnixTime.some(try seconds as ZipUnixSeconds otherwise panic("unixTimeOf: 32 bits"))
+end 'unixTimeOf'
+
+typealias ZipSignedWord = int(-4294967296 to 4294967295)
+
+// What names the module of an array's sorts and searches, so that the module sees them.
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

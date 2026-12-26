@@ -1,0 +1,481 @@
+// The writing side, for a sink that cannot seek: the bytes that stand around each entry's data, and the directory and
+// end records after the last one. Content that is deflated follows a header that states no size and CRC-32, and is
+// followed by a data descriptor. The data itself is the caller's to write; it is shown to the encoder, which counts it.
+// The same entries and data give the same bytes.
+
+/// Why an archive cannot be written as asked.
+export union ZipWriteError implements Error
+	/// The entry or the archive's comment has a value that zip cannot hold or that would not be read back; `problem` says
+	/// which.
+	invalidEntry(problem String)
+	/// The content counted for the current entry is not as long as its size says.
+	sizeDiffers
+	/// The entry's name is one that the format forbids; `problem` says which.
+	forbiddenName(problem String)
+
+	public function displayReason() returns String
+		return match self 'error'
+			invalidEntry(problem) gives "the entry cannot be written to a zip archive: {problem}"
+			forbiddenName(problem) gives "the entry cannot be written to a zip archive: {problem}"
+			sizeDiffers gives "the content of the entry is not as long as its size says"
+		end 'error'
+	end 'displayReason'
+end 'ZipWriteError'
+
+// Version 2.0 of a Unix writer.
+let zipUnixMadeBy = 0x0314 as ZipShort
+
+// 1980-01-01, the first date that an entry holds.
+let zipEarliestDate = 0x0021 as ZipShort
+
+// A regular file that its owner may write and everyone may read, as a Unix writer states it.
+let zipFileAttributes = 0x81A40000
+
+/// The nine permission bits of a Unix mode, and those above them.
+export typealias ZipPermissions = int(0 to 4095)
+
+// The type bits of the Unix mode of what is no link, and the attribute that MS-DOS has for a directory.
+let zipRegularType = 0x8000
+
+let zipDirectoryType = 0x4000
+
+let zipDosDirectory = 0x10
+
+/// An entry to write. Its `kind`, CRC-32 and sizes follow from these and its content.
+export type ZipNewEntry
+	/// The name. A directory's ends in `/`.
+	export var name as ByteArray
+	/// Whether the name and the comment are stated to be UTF-8, which they then must be.
+	export var utf8 as bool
+	/// `zipStoredMethod` or `zipDeflateMethod`.
+	export var method as ZipShort
+	/// The DOS date.
+	export var dosDate as ZipShort
+	/// The DOS time.
+	export var dosTime as ZipShort
+	/// "Version made by".
+	export var madeBy as ZipShort
+	/// The external attributes.
+	export var externalAttributes as ZipWord
+	/// The extra fields of the directory entry, without a ZIP64 one, which the encoder adds where one is needed.
+	export var extra as ZipExtraFields
+	/// The entry's comment.
+	export var comment as ByteArray
+
+	/// A stored entry `name` of a Unix writer, a regular file of 1980-01-01, with no extra field and no comment.
+	export static function create(consumes name ByteArray) returns Self
+		return Self{name: name, utf8: false, method: zipStoredMethod, dosDate: zipEarliestDate, dosTime: 0, madeBy: zipUnixMadeBy, externalAttributes: zipFileAttributes, extra: ZipExtraFields.create(0), comment: ByteArray.create(0)}
+	end 'create'
+
+	/// State the attributes that a Unix writer gives a `kind` with these `permissions`.
+	export function setUnixAttributes(mutates self, kind ZipKind, permissions ZipPermissions)
+		let typeBits = match kind 'type'
+			file gives zipRegularType
+			directory gives zipDirectoryType
+			symlink gives zipSymlinkType
+		end 'type'
+		let dos = match kind 'attribute'
+			directory gives zipDosDirectory
+			file or
+			symlink gives 0
+		end 'attribute'
+		// A shift fails past the range of what it shifts, so the mode is widened first.
+		let mode = (typeBits or permissions) as ZipWord
+		self.externalAttributes = ((mode shl zipModeShift) or dos) as ZipWord
+	end 'setUnixAttributes'
+
+	/// State `seconds` after 1970 as the time of an entry that has none: in the DOS date and time, as UTC, a time before
+	/// theirs as their earliest, and in an extended timestamp field where its 32 bits hold the time. Throws where neither
+	/// holds it.
+	export function setModified(mutates self, seconds UnixSeconds) throws ZipTimeError
+		let stamp = try seconds as ZipUnixSeconds otherwise 'unstamped'
+			try self.setDosTime(seconds)
+			return
+		end 'unstamped'
+		self.extra.push(ZipExtraField.modifiedTime(stamp))
+		// A stamp ends long before the DOS years do, so what they do not hold of it is before them.
+		try self.setDosTime(seconds if seconds > zipFirstSecond else zipFirstSecond)
+	end 'setModified'
+
+	function setDosTime(mutates self, seconds UnixSeconds) throws ZipTimeError
+		let at = try ZipDateTime.fromUnixSeconds(seconds)
+		self.dosDate = at.dosDate()
+		self.dosTime = at.dosTime()
+	end 'setDosTime'
+end 'ZipNewEntry'
+
+// What the two headers of an entry state.
+type ZipRecord
+	var name as ByteArray
+	var comment as ByteArray
+	// The extra field as bytes, without a ZIP64 item.
+	var extra as ByteArray
+	var flags as ZipShort
+	var method as ZipShort
+	var dosTime as ZipShort
+	var dosDate as ZipShort
+	var madeBy as ZipShort
+	var externalAttributes as ZipWord
+	var crc32 as Word32
+	var compressedSize as ZipSize
+	var size as ZipSize
+	var offset as ZipOffset
+	// Whether the data may be too large for a descriptor of four-byte sizes, known before the data is.
+	var mayBeLarge as bool
+
+	static function create(entry ZipNewEntry, offset ZipOffset) returns Self
+		var extra = ByteArray.create(0)
+		for field in entry.extra 'fields'
+			appendExtraItem(extra, id: field.id, data: field.data.clone())
+		end 'fields'
+		var flags = 0 as ZipShort
+		if entry.utf8 then flags = zipUtf8Flag
+		return Self{name: entry.name.clone(), comment: entry.comment.clone(), extra: extra, flags: flags, method: entry.method, dosTime: entry.dosTime, dosDate: entry.dosDate, madeBy: entry.madeBy, externalAttributes: entry.externalAttributes, crc32: 0, compressedSize: 0, size: 0, offset: offset, mayBeLarge: false}
+	end 'create'
+end 'ZipRecord'
+
+// An item whose data is at most 65,535 bytes, which the encoder has checked.
+function appendExtraItem(mutates extra ByteArray, id ZipShort, consumes data ByteArray)
+	extra.appendWord16(id as Word16)
+	extra.appendWord16(try data.count() as Word16 otherwise panic("appendExtraItem: the item is at most 65,535 bytes"))
+	extra.append(data)
+end 'appendExtraItem'
+
+function zipLocalRecord(record ZipRecord) returns ByteArray
+	let deferred = (record.flags and zipDescriptorFlag) != 0
+	let large = not deferred and (record.size >= zipWordAllOnes or record.compressedSize >= zipWordAllOnes)
+	var extra = record.extra.clone()
+	if large 'zip64'
+		var sizes = ByteArray.create(0)
+		sizes.appendWord64(record.size as Word64)
+		sizes.appendWord64(record.compressedSize as Word64)
+		appendExtraItem(extra, id: zipZip64ExtraId, data: sizes)
+	end 'zip64'
+	var version = zipVersion
+	if large or record.mayBeLarge then version = zipZip64Version
+	var fields = ZipHeaderFields.of(record, version: version, extra: extra)
+	if not deferred 'stated'
+		fields.crc32 = record.crc32
+		// A header with a ZIP64 item states both sizes in it.
+		fields.compressedSize = zipWordAllOnes if large else zipWordField(record.compressedSize)
+		fields.size = zipWordAllOnes if large else zipWordField(record.size)
+	end 'stated'
+	var out = ByteArray.create(zipLocalBytes)
+	writeWord(out, at: 0, value: zipLocalSignature)
+	fields.write(out, at: zipLocalFieldsAt)
+	out.append(record.name.clone())
+	out.append(extra)
+	return out
+end 'zipLocalRecord'
+
+// The directory entry, with a ZIP64 item for the values that its fields cannot hold.
+function zipDirectoryRecord(record ZipRecord) returns ByteArray
+	var values = ByteArray.create(0)
+	if record.size >= zipWordAllOnes then values.appendWord64(record.size as Word64)
+	if record.compressedSize >= zipWordAllOnes then values.appendWord64(record.compressedSize as Word64)
+	if record.offset >= zipWordAllOnes then values.appendWord64(record.offset as Word64)
+	var extra = record.extra.clone()
+	var version = zipVersion
+	if not values.isEmpty() 'zip64'
+		appendExtraItem(extra, id: zipZip64ExtraId, data: values)
+		version = zipZip64Version
+	end 'zip64'
+	var fields = ZipHeaderFields.of(record, version: version, extra: extra)
+	fields.crc32 = record.crc32
+	fields.compressedSize = zipWordField(record.compressedSize)
+	fields.size = zipWordField(record.size)
+	var out = ByteArray.create(zipEntryBytes)
+	writeWord(out, at: 0, value: zipEntrySignature)
+	fields.write(out, at: zipEntryFieldsAt)
+	writeShort(out, at: zipEntryMadeByAt, value: record.madeBy)
+	writeShort(out, at: zipEntryCommentLengthAt, value: zipLengthField(record.comment))
+	writeWord(out, at: zipEntryExternalAt, value: record.externalAttributes as Word32)
+	writeWord(out, at: zipEntryOffsetAt, value: zipWordField(record.offset as ZipSize) as Word32)
+	out.append(record.name.clone())
+	out.append(extra)
+	out.append(record.comment.clone())
+	return out
+end 'zipDirectoryRecord'
+
+// What follows the directory: the ZIP64 end record and its locator where a value needs them, or where the 20 bytes before
+// the end record would be read as a locator, and the end record.
+function zipEndRecords(count ZipSize, directorySize ZipSize, directoryOffset ZipOffset, comment ByteArray, falseLocator bool) returns ByteArray
+	var out = ByteArray.create(0)
+	if falseLocator or count >= zipShortAllOnes or directorySize >= zipWordAllOnes or directoryOffset >= zipWordAllOnes 'zip64'
+		var record = ByteArray.create(zipZip64EndBytes)
+		writeWord(record, at: 0, value: zipZip64EndSignature)
+		writeLong(record, at: zipZip64RecordSizeAt, value: zipZip64EndBytes - zipZip64LeadBytes)
+		writeShort(record, at: zipZip64MadeByAt, value: zipZip64Version)
+		writeShort(record, at: zipZip64VersionAt, value: zipZip64Version)
+		writeLong(record, at: zipZip64DiskCountAt, value: count)
+		writeLong(record, at: zipZip64CountAt, value: count)
+		writeLong(record, at: zipZip64SizeAt, value: directorySize)
+		writeLong(record, at: zipZip64OffsetAt, value: directoryOffset as ZipSize)
+		out.append(record)
+		var locator = ByteArray.create(zipLocatorBytes)
+		writeWord(locator, at: 0, value: zipLocatorSignature)
+		let recordOffset = try (directoryOffset + directorySize as ZipOffset) as ZipOffset otherwise panic("zipEndRecords: the archive's size fits 64 bits")
+		writeLong(locator, at: zipLocatorOffsetAt, value: recordOffset as ZipSize)
+		writeWord(locator, at: zipLocatorDisksAt, value: 1)
+		out.append(locator)
+	end 'zip64'
+	var last = ByteArray.create(zipEndRecordBytes)
+	writeWord(last, at: 0, value: zipEndSignature)
+	writeShort(last, at: zipEndDiskCountAt, value: zipShortField(count))
+	writeShort(last, at: zipEndCountAt, value: zipShortField(count))
+	writeWord(last, at: zipEndSizeAt, value: zipWordField(directorySize) as Word32)
+	writeWord(last, at: zipEndOffsetAt, value: zipWordField(directoryOffset as ZipSize) as Word32)
+	writeShort(last, at: zipEndCommentLengthAt, value: zipLengthField(comment))
+	out.append(last)
+	out.append(comment.clone())
+	return out
+end 'zipEndRecords'
+
+// The length of a name, comment or extra field, which the encoder has held to 65,535 bytes.
+function zipLengthField(text ByteArray) returns ZipShort
+	return try text.count() as ZipShort otherwise panic("zipLengthField: at most 65,535 bytes")
+end 'zipLengthField'
+
+// As much of the end of what has been written as an end record before the final one can stand in: its reach before the
+// last byte that is not zero, which a comment of zeros puts that far before the end.
+let zipTailBytes = 2 * zipEndReach
+
+type ZipTail
+	var bytes as ByteArray
+
+	static function create() returns Self
+		return Self{bytes: ByteArray.create(0)}
+	end 'create'
+
+	function add(mutates self, chunk ArrayView with Byte)
+		if chunk.count() >= zipTailBytes 'whole'
+			let last = try chunk.slice((chunk.count() - zipTailBytes) as ElementIndex, endIndex: chunk.count() as ElementIndex) otherwise panic("ZipTail.add: inside the chunk")
+			self.bytes = last.toArray()
+			return
+		end 'whole'
+		self.bytes.append(chunk.toArray())
+		if self.bytes.count() >= 2 * zipTailBytes then self.bytes = self.last(zipTailBytes)
+	end 'add'
+
+	function last(count Count) returns ByteArray
+		if self.bytes.count() <= count then return self.bytes.clone()
+		return zipCopyOf(self.bytes, at: (self.bytes.count() - count) as ElementIndex, count: count)
+	end 'last'
+end 'ZipTail'
+
+/// An encoder of one archive. An entry is given by `beginWhole`, or by `beginDeflated`, `countContent` and `countData` for
+/// each piece, and `end`. `finish` follows the last one. The bytes that the encoder gives and the data it is shown, in
+/// order, are the archive. A refused call gives nothing and leaves the encoder as it was.
+export type ZipEncoder
+	// The bytes of the archive so far.
+	var offset as ZipOffset
+	// The directory entries of the entries that have ended.
+	var directory as ByteArray
+	var count as ZipSize
+	var tail as ZipTail
+	// The entry whose content is being deflated, its content counted and its sum.
+	var current as ZipRecord
+	var deflating as bool
+	var counted as ZipSize
+	var sum as crc32.Crc32
+
+	/// An encoder before its first entry.
+	export static function create() returns Self
+		return Self{offset: 0, directory: ByteArray.create(0), count: 0, tail: ZipTail.create(), current: ZipRecord.create(ZipNewEntry.create(ByteArray.create(0)), offset: 0), deflating: false, counted: 0, sum: crc32.Crc32.create()}
+	end 'create'
+
+	/// The local header of an entry whose data is `content` itself: a stored entry, or a deflated one of no content,
+	/// which has no data. The caller writes `content` after the header.
+	export function beginWhole(mutates self, entry ZipNewEntry, content ArrayView with Byte) returns ByteArray throws ZipWriteError
+		self.requireEnded()
+		if entry.method == zipDeflateMethod and content.count() > 0 then panic("ZipEncoder.beginWhole: content of the method 8 is given to beginDeflated")
+		let size = content.count() as ZipSize
+		try self.requireWritable(entry, size: size, compressedSize: size)
+		var record = ZipRecord.create(entry, offset: self.offset)
+		var whole = crc32.Crc32.create()
+		whole.update(content)
+		record.crc32 = whole.value()
+		record.size = size
+		record.compressedSize = size
+		let header = zipLocalRecord(record)
+		self.give(header)
+		self.give(content)
+		self.list(record)
+		return header
+	end 'beginWhole'
+
+	/// The local header of an entry of `size` bytes, of the method 8, whose content is deflated as it comes: the caller
+	/// writes the header and then the DEFLATE stream.
+	export function beginDeflated(mutates self, entry ZipNewEntry, size ZipSize) returns ByteArray throws ZipWriteError
+		self.requireEnded()
+		if entry.method != zipDeflateMethod then panic("ZipEncoder.beginDeflated: the entry is of another method than 8")
+		let largest = largestDeflated(size)
+		try self.requireWritable(entry, size: size, compressedSize: largest)
+		var record = ZipRecord.create(entry, offset: self.offset)
+		record.flags = record.flags or zipDescriptorFlag
+		record.size = size
+		record.mayBeLarge = largest >= zipWordAllOnes
+		let header = zipLocalRecord(record)
+		self.current = record
+		self.deflating = true
+		self.counted = 0
+		self.sum.restart()
+		self.give(header)
+		return header
+	end 'beginDeflated'
+
+	/// Count the next bytes of the current entry's content, which the caller deflates. More than it lacks is refused: an
+	/// entry that was given whole lacks none.
+	export function countContent(mutates self, content ArrayView with Byte) throws ZipWriteError
+		let length = content.count() as ZipSize
+		if length > self.lackingContent() then throw ZipWriteError.sizeDiffers
+		self.counted = try (self.counted + length) as ZipSize otherwise panic("ZipEncoder: no more is counted than the size")
+		self.sum.update(content)
+	end 'countContent'
+
+	/// Count the next bytes of the current entry's DEFLATE stream, which the caller writes.
+	export function countData(mutates self, data ArrayView with Byte)
+		self.requireDeflating()
+		self.current.compressedSize = try (self.current.compressedSize + data.count() as ZipSize) as ZipSize otherwise panic("ZipEncoder: the data's size fits 64 bits")
+		self.give(data)
+	end 'countData'
+
+	/// Whether content of the current entry is yet to be counted.
+	export function lacksContent() returns bool
+		return self.lackingContent() > 0
+	end 'lacksContent'
+
+	/// Throw `sizeDiffers` where content of the current entry is yet to be counted.
+	export function requireComplete() throws ZipWriteError
+		if self.lacksContent() then throw ZipWriteError.sizeDiffers
+	end 'requireComplete'
+
+	/// The data descriptor that follows the current entry's DEFLATE stream.
+	export function end(mutates self) returns ByteArray throws ZipWriteError
+		self.requireDeflating()
+		try self.requireComplete()
+		var record = self.current.clone()
+		record.crc32 = self.sum.value()
+		// The stream is the caller's, so it may be longer than any that the room for a ZIP64 item was judged by.
+		let item = zip64ItemBytes(record.size, compressedSize: record.compressedSize, offset: record.offset)
+		try requireExtraFits(try record.extra.count() + item otherwise panic("ZipEncoder.end: an extra field and its item"))
+		let wide = record.size >= zipWordAllOnes or record.compressedSize >= zipWordAllOnes
+		let descriptor = zipDescriptor(record.crc32, compressedSize: record.compressedSize, size: record.size, signed: true, wide: wide)
+		self.deflating = false
+		self.give(descriptor)
+		self.list(record)
+		return descriptor
+	end 'end'
+
+	/// What ends the archive: the directory and the end records, with the archive's `comment`.
+	export function finish(mutates self, comment ByteArray) returns ByteArray throws ZipWriteError
+		self.requireEnded()
+		if comment.count() > zipLongestText then throw ZipWriteError.invalidEntry("the archive's comment is longer than {zipLongestText} bytes")
+		var falseLocator = false
+		if self.directory.count() >= zipLocatorBytes then falseLocator = zipBegins(self.directory, at: (self.directory.count() - zipLocatorBytes) as ElementIndex, signature: zipLocatorSignature)
+		// The directory is moved out and not copied, since it may hold millions of entries.
+		var out = exchange(self.directory, value: ByteArray.create(0))
+		let size = out.count()
+		out.append(zipEndRecords(self.count, directorySize: size as ZipSize, directoryOffset: self.offset, comment: comment, falseLocator: falseLocator))
+		if not self.endsOnce(out) 'second'
+			out.truncate(size as ElementIndex)
+			self.directory = out
+			throw ZipWriteError.invalidEntry("the archive would hold a second end record")
+		end 'second'
+		return out
+	end 'finish'
+
+	// Whether the archive that `rest` ends has one end record, as `ZipEndSearch` requires.
+	function endsOnce(rest ByteArray) returns bool
+		var reach = self.tail.clone()
+		reach.add(rest)
+		let total = zipPlaceAfter(self.offset, count: rest.count() as ZipSize)
+		let start = zipPlaceBefore(total, count: reach.bytes.count() as ZipSize)
+		var past = 0 as ElementIndex
+		match zipDataEnd(reach.bytes) 'last'
+			some(found) then past = found
+			none then panic("ZipEncoder.endsOnce: the end record is not zero")
+		end 'last'
+		return ZipCandidates.within(reach.bytes, start: start, fileSize: total, dataEnd: zipPlaceAfter(start, count: past as ZipSize)).count == 1
+	end 'endsOnce'
+
+	// The bytes of the current entry's content that are yet to be counted.
+	function lackingContent() returns ZipSize
+		if not self.deflating then return 0
+		return try (self.current.size - self.counted) as ZipSize otherwise panic("ZipEncoder: no more is counted than the size")
+	end 'lackingContent'
+
+	function requireEnded()
+		if self.deflating then panic("ZipEncoder: the entry before has not been ended")
+	end 'requireEnded'
+
+	function requireDeflating()
+		if not self.deflating then panic("ZipEncoder: no entry's content is being deflated")
+	end 'requireDeflating'
+
+	// Count bytes of the archive, which the caller writes.
+	function give(mutates self, bytes ArrayView with Byte)
+		self.offset = try (self.offset + bytes.count() as ZipOffset) as ZipOffset otherwise panic("ZipEncoder: the archive's size fits 64 bits")
+		self.tail.add(bytes)
+	end 'give'
+
+	function list(mutates self, record ZipRecord)
+		self.directory.append(zipDirectoryRecord(record))
+		self.count = try self.count + 1 otherwise panic("ZipEncoder: fewer entries than 64 bits count")
+	end 'list'
+
+	// Refuse what zip cannot hold, and what `ZipDirectory` would refuse or give back otherwise than it was written.
+	function requireWritable(entry ZipNewEntry, size ZipSize, compressedSize ZipSize) throws ZipWriteError
+		if entry.method != zipStoredMethod and entry.method != zipDeflateMethod then throw ZipWriteError.invalidEntry("its method is neither 0 nor 8")
+		if zipEndsWithSlash(entry.name) and size > 0 then throw ZipWriteError.invalidEntry("it is a directory and has content")
+		try requireRelative(entry.name)
+		if entry.utf8 and not (json.utf8IsWellFormed(entry.name) and json.utf8IsWellFormed(entry.comment)) then throw ZipWriteError.invalidEntry("its name or comment is stated to be UTF-8 and is not")
+		if entry.name.count() > zipLongestText then throw ZipWriteError.invalidEntry("its name is longer than {zipLongestText} bytes")
+		if entry.comment.count() > zipLongestText then throw ZipWriteError.invalidEntry("its comment is longer than {zipLongestText} bytes")
+		var length = zip64ItemBytes(size, compressedSize: compressedSize, offset: self.offset)
+		var times = 0 as Count
+		var paths = 0 as Count
+		for field in entry.extra 'fields'
+			if field.id == zipZip64ExtraId then throw ZipWriteError.invalidEntry("its extra field holds a ZIP64 item, which only the encoder can fill in")
+			if field.id == zipTimeExtraId then times = try times + 1 otherwise panic("ZipEncoder: few fields")
+			if field.id == zipUnicodePathExtraId then paths = try paths + 1 otherwise panic("ZipEncoder: few fields")
+			length = try length + zipExtraHeadBytes + field.data.count() otherwise panic("ZipEncoder: the fields are in memory")
+		end 'fields'
+		if times > 1 or paths > 1 then throw ZipWriteError.invalidEntry("an extra field is repeated")
+		try requireExtraFits(length)
+	end 'requireWritable'
+end 'ZipEncoder'
+
+function requireExtraFits(length Count) throws ZipWriteError
+	if length > zipLongestText then throw ZipWriteError.invalidEntry("its extra field would be longer than {zipLongestText} bytes")
+end 'requireExtraFits'
+
+// The names that the format forbids.
+function requireRelative(name ByteArray) throws ZipWriteError
+	if name.contains(zipBackslashByte) then throw ZipWriteError.forbiddenName("its name holds a backslash")
+	let first = try name.get(0) otherwise return
+	if first == zipSlashByte then throw ZipWriteError.forbiddenName("its name begins with '/'")
+	let second = try name.get(1) otherwise return
+	if second == zipColonByte and isAsciiLetter(first) then throw ZipWriteError.forbiddenName("its name begins with a drive letter")
+end 'requireRelative'
+
+function isAsciiLetter(byte Byte) returns bool
+	return (byte >= 'A' and byte <= 'Z') or (byte >= 'a' and byte <= 'z')
+end 'isAsciiLetter'
+
+// The bytes of the ZIP64 item that the directory entry of these values holds, none where it holds none.
+function zip64ItemBytes(size ZipSize, compressedSize ZipSize, offset ZipOffset) returns Count
+	var values = 0 as Count
+	if size >= zipWordAllOnes then values = zipZip64ValueBytes
+	if compressedSize >= zipWordAllOnes then values = values + zipZip64ValueBytes
+	if offset >= zipWordAllOnes then values = values + zipZip64ValueBytes
+	if values == 0 then return 0
+	return values + zipExtraHeadBytes
+end 'zip64ItemBytes'
+
+// More bytes than a DEFLATE stream of `size` bytes takes: a byte of the fixed codes takes nine bits at most, and a block is
+// written with them or shorter.
+function largestDeflated(size ZipSize) returns ZipSize
+	let more = size / 4 + 64 as ZipSize
+	return try size + more otherwise u64.max as ZipSize
+end 'largestDeflated'

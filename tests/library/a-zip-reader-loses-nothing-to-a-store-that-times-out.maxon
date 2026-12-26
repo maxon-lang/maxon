@@ -1,0 +1,59 @@
+// A store that times out before each piece it gives, under a ZipReader: each `timedOut` comes through as `unread`, a later
+// call goes on from there, and the entries and their content are whole, whether the store refused a read of the end
+// records, of the directory, of a local header, of a data descriptor, of a link's target or of a content.
+// with: deflate_streams
+// with: dribble
+// with: tar_listing
+// with: archive_readings
+// with: zip_records
+// with: zip_readings
+// with: zip_fixtures
+
+typealias ZipReaderOfDribble = ZipReader with Dribble
+
+function read(archive ByteArray, piece Count)
+	var store = Dribble.over(archive.clone(), piece: piece)
+	store.failEachPiece(StreamError.timedOut)
+	var reader = ZipReaderOfDribble.over(store)
+	let timeOuts = listedThroughTimeOuts(reader)
+	if timeOuts != reader.store.failures then print("{timeOuts} time-outs of {reader.store.failures}\n")
+	print("{timeOuts} time-outs\n")
+end 'read'
+
+/// An archive whose contents are longer than what the reader reads ahead.
+function long() returns ByteArray
+	var content = ByteArray.create(0)
+	content.growFilled(200000, value: 0x61)
+	var described = zipStored(b"described", content: content)
+	described.withDescriptor(true, wide: false)
+	return zipOf([described, zipDeflated(b"deflated", content: content), zipStored(b"last", content: b"last")])
+end 'long'
+
+function main() returns ExitCode
+	read(sampleZip(), piece: 7)
+	read(fromHex(infoZipZip), piece: 100)
+	read(long(), piece: 30000)
+	return 0
+end 'main'
+
+//> directory d 755 315532800.000000000: 0 bytes
+//> file[300] d/deflated 644 315532800.000000000: 300 bytes
+//> file[7] d/described 644 315532800.000000000: 7 bytes
+//> file[6] é 644 1000000000.000000000: 6 bytes
+//> file[9] large 644 315532800.000000000: 9 bytes
+//> symlink link -> d/described 777 315532800.000000000: 0 bytes
+//> file[0] empty 644 315532800.000000000: 0 bytes
+//> 118 time-outs
+//> directory tree 755 1000000000.000000000: 0 bytes
+//> file[19] tree/run.sh 755 1000000001.000000000: 19 bytes
+//> directory tree/dir 755 1000000000.000000000: 0 bytes
+//> file[4000] tree/dir/repeat.txt 644 1000000000.000000000: 4000 bytes
+//> file[7] tree/dir/é.txt 644 1000000000.000000000: 7 bytes
+//> file[0] tree/empty.txt 644 1000000000.000000000: 0 bytes
+//> symlink tree/link -> hello.txt 777 1000000000.000000000: 0 bytes
+//> file[6] tree/hello.txt 644 1000000000.000000000: 6 bytes
+//> 14 time-outs
+//> file[200000] described 644 315532800.000000000: 200000 bytes
+//> file[200000] deflated 644 315532800.000000000: 200000 bytes
+//> file[4] last 644 315532800.000000000: 4 bytes
+//> 13 time-outs

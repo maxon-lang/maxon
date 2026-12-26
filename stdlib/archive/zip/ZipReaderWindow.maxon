@@ -1,0 +1,88 @@
+// The bytes of a store, read ahead through one buffer, so that records which follow one another cost one read of the
+// store. What has come of a range stays when the store refuses a read, so that asking again goes on from there.
+
+let ZipReadAheadBytes = 65536 as Count
+
+// A range of this many bytes is handed over rather than copied, so that a large directory is held once. It is more than
+// the step of the search for the end records, whose bytes the window keeps for a small directory.
+let ZipHandOverBytes = 1048576 as Count
+
+type ZipReadWindow
+	var held as ByteArray
+	// Where `held` begins in the store.
+	var start as Count
+
+	static function empty() returns Self
+		return Self{held: ByteArray.create(0), start: 0}
+	end 'empty'
+
+	// The `count` bytes of `store` from `offset`, fewer only where the store ends.
+	function exactly(mutates self, mutates store Store, offset Count, count Count) uses Store returns ByteArray throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		if not self.holds(offset, count: count) 'more'
+			self.moveTo(offset)
+			while self.held.count() < count 'reading'
+				if not try self.readMore(store, least: count - self.held.count()) then break
+			end 'reading'
+		end 'more'
+		let from = self.placeOf(offset)
+		if from == 0 and count >= ZipHandOverBytes and self.held.count() == count then return exchange(self.held, value: ByteArray.create(0))
+		return self.copyFrom(from, most: count)
+	end 'exactly'
+
+	// Bytes of `store` from `offset`, at least one unless the store ends there, and at most `most`.
+	function upTo(mutates self, mutates store Store, offset Count, most Count) uses Store returns ByteArray throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		if not self.holds(offset, count: 1) 'more'
+			self.moveTo(offset)
+			_ = try self.readMore(store, least: 1)
+		end 'more'
+		return self.copyFrom(self.placeOf(offset), most: most)
+	end 'upTo'
+
+	function past() returns Count
+		return try self.start + self.held.count() otherwise panic("ZipReadWindow.past: inside the store")
+	end 'past'
+
+	function holds(offset Count, count Count) returns bool
+		if offset < self.start or offset > self.past() then return false
+		return count <= (try (self.past() - offset) as Count otherwise panic("ZipReadWindow.holds: not past what is held"))
+	end 'holds'
+
+	function placeOf(offset Count) returns ElementIndex
+		return try (offset - self.start) as ElementIndex otherwise panic("ZipReadWindow.placeOf: the window begins at or before the offset")
+	end 'placeOf'
+
+	// Begin the window at `offset`, keeping what it holds from there on.
+	function moveTo(mutates self, offset Count)
+		if offset < self.start or offset > self.past() 'elsewhere'
+			self.held = ByteArray.create(0)
+		end 'elsewhere' else if offset > self.start 'on'
+			self.held = self.copyFrom(self.placeOf(offset), most: self.held.count())
+		end 'on'
+		self.start = offset
+	end 'moveTo'
+
+	function copyFrom(from ElementIndex, most Count) returns ByteArray
+		var count = try (self.held.count() - from) as Count otherwise panic("ZipReadWindow.copyFrom: inside the window")
+		if count > most then count = most
+		let past = try from + count otherwise panic("ZipReadWindow.copyFrom: inside the window")
+		let view = try self.held.slice(from, endIndex: past) otherwise panic("ZipReadWindow.copyFrom: inside the window")
+		return view.toArray()
+	end 'copyFrom'
+
+	// One read of `store`, of `least` bytes or as many as fill the window. False where the store has no more.
+	function readMore(mutates self, mutates store Store, least Count) uses Store returns bool throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		var most = least
+		if self.held.count() < ZipReadAheadBytes 'ahead'
+			let room = ZipReadAheadBytes - self.held.count()
+			if room > most then most = room
+		end 'ahead'
+		// A store that claims more than a read can ask for is read in pieces of the window's size.
+		let capacity = try most as stream.ReadCapacity otherwise ZipReadAheadBytes as stream.ReadCapacity
+		let chunk = try store.readAt(self.past(), most: capacity) otherwise (e) 'unread'
+			throw archiveentry.ArchiveError.unread(e)
+		end 'unread'
+		if chunk.isEmpty() then return false
+		self.held.append(chunk)
+		return true
+	end 'readMore'
+end 'ZipReadWindow'

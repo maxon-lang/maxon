@@ -1,0 +1,93 @@
+// A ZipWriter into memory gives the same bytes for the same entries, on every host and target and however their content
+// is split, at every effort: directories, files with content and without, an executable, a link, a name that is not ASCII,
+// times that the DOS fields or the extended timestamp alone holds, and a file of several DEFLATE blocks and more than a
+// window.
+// with: deflate_contents
+// native-only: steps
+
+typealias ZipToBytes = ZipWriter with BytesSink
+
+// Prose that compresses, noise that does not, and the prose again.
+function large() returns ByteArray
+	var bytes = prose(60000)
+	bytes.append(noise(30000, seed: 1))
+	bytes.append(prose(20000))
+	return bytes
+end 'large'
+
+function path(text String) returns ArchivePath
+	return try ArchivePath.from(text) otherwise panic("'{text}' is no name")
+end 'path'
+
+/// Begin an entry of `name` and `kind` and write `content` in pieces of `piece` bytes, an empty one before each.
+function add(mutates writer ZipToBytes, name String, consumes kind ArchiveEntryKind, content ByteArray, piece Count, bits PermissionBits = 0o644, seconds UnixSeconds = 1_000_000_001) throws ArchiveError
+	try writer.begin(ArchiveEntry.create(path(name), kind: kind, permissions: FilePermissions.bits(bits), modifiedTime: Timestamp.create(seconds, nanos: 500_000_000)))
+	var at = 0 as Count
+	while at < content.count() 'pieces'
+		let left = (content.count() - at) as Count
+		let past = (at + (left if left < piece else piece)) as Count
+		try writer.writeContent(ByteArray.create(0))
+		try writer.writeContent(try content.slice(at, endIndex: past) otherwise panic("a piece of the content"))
+		at = past
+	end 'pieces'
+end 'add'
+
+function addFile(mutates writer ZipToBytes, name String, content ByteArray, piece Count, bits PermissionBits = 0o644, seconds UnixSeconds = 1_000_000_001) throws ArchiveError
+	try add(writer, name: name, kind: ArchiveEntryKind.file(content.count() as FileSize), content: content, piece: piece, bits: bits, seconds: seconds)
+end 'addFile'
+
+function addAll(mutates writer ZipToBytes, big ByteArray, piece Count) throws ArchiveError
+	let none = ByteArray.create(0)
+	try add(writer, name: "d", kind: ArchiveEntryKind.directory, content: none, piece: piece)
+	try addFile(writer, name: "d/plain.txt", content: b"some content of a file\n", piece: piece, bits: 0o600)
+	try addFile(writer, name: "d/run.sh", content: b"#!/bin/sh\necho run\n", piece: piece, bits: 0o700)
+	try addFile(writer, name: "d/empty", content: none, piece: piece)
+	try add(writer, name: "d/link", kind: ArchiveEntryKind.symbolicLink("plain.txt"), content: none, piece: piece)
+	try add(writer, name: "d/é", kind: ArchiveEntryKind.directory, content: none, piece: piece)
+	try addFile(writer, name: "d/é/héllo-日本.txt", content: b"accent\n", piece: piece)
+	try addFile(writer, name: "d/large.bin", content: big, piece: piece)
+	try addFile(writer, name: "d/before-1980", content: b"old\n", piece: piece, seconds: -2)
+	try addFile(writer, name: "d/after-2038", content: b"new\n", piece: piece, seconds: 4_000_000_000)
+end 'addAll'
+
+function archive(effort DeflateEffort, big ByteArray, piece Count) returns ByteArray throws ArchiveError
+	var writer = ZipToBytes.over(BytesSink.create(), effort: effort)
+	try addAll(writer, big: big, piece: piece) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'archive'
+
+// The archive of one file of `content`.
+function single(consumes given ZipToBytes, content ByteArray) returns ByteArray throws ArchiveError
+	var writer = given
+	try addFile(writer, name: "a", content: content, piece: content.count()) otherwise (e) 'refused'
+		writer.abandon()
+		throw e
+	end 'refused'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'single'
+
+function main() returns ExitCode
+	let big = large()
+	for (effort, shown) in [(DeflateEffort.quick, "quick"), (DeflateEffort.normal, "normal"), (DeflateEffort.smallest, "smallest")] 'efforts'
+		let whole = try archive(effort, big: big, piece: big.count()) otherwise return 1
+		for piece in [1, 7, 4096, 65535, 65537] 'splits'
+			let split = try archive(effort, big: big, piece: piece) otherwise return 2
+			if not split.equals(whole) then print("{shown}: in pieces of {piece} the bytes differ\n")
+		end 'splits'
+		print("{shown}: {whole.count()} bytes, sha256 {Hex.encode(sha256(whole))}\n")
+	end 'efforts'
+	let left = try single(ZipToBytes.over(BytesSink.create()), content: big) otherwise return 3
+	let normal = try single(ZipToBytes.over(BytesSink.create(), effort: DeflateEffort.normal), content: big) otherwise return 4
+	print("an effort left out is normal: {left.equals(normal)}\n")
+	return 0
+end 'main'
+
+//> quick: 53853 bytes, sha256 c36d7ed472a1482242f7f4d7c5e96006d65893960a5006f44e6199c6aecaaef1
+//> normal: 50627 bytes, sha256 ec5e4ba3f8c5c4e4895d8bdaea2b5d2a40ac814d92d1b846a95e6615bc5b9b76
+//> smallest: 48297 bytes, sha256 6882bc4ef09168f9e1298784bb857b998ff121783e32c9250252bf72dc1b7e35
+//> an effort left out is normal: true

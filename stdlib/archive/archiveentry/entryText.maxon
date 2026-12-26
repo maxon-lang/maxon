@@ -1,0 +1,118 @@
+// What a reader and a writer of an archive hold alike: the texts of an entry, which are UTF-8 both ways and of no more
+// than a limit of bytes.
+
+// The most bytes of a name or of a link's target, as the archive states it, that is read or written. A longer one is no
+// host's, and costs what it is long at every entry that has it.
+let EntryTextByteLimit = 65535
+
+export enum EntryText
+	name
+	symbolicTarget
+	hardTarget
+
+	// Refuse a text of this kind of `count` bytes where that is more than the limit.
+	export function requireWithinLimit(count Count) throws ArchiveError
+		if count <= EntryTextByteLimit then return
+		throw ArchiveError.unsupported("{self.described()} of more than {EntryTextByteLimit} bytes")
+	end 'requireWithinLimit'
+
+	// What `bytes`, a text of this kind as an archive holds it, come to.
+	export function judged(bytes ByteArray) returns JudgedText throws ArchiveError
+		if not json.utf8IsWellFormed(bytes) then throw self.notUtf8()
+		let text = String.from(bytes.clone())
+		match self 'kind'
+			name then return judgedName(text)
+			symbolicTarget then return judgedSymbolicTarget(text)
+			hardTarget then return judgedHardTarget(text)
+		end 'kind'
+	end 'judged'
+
+	// The bytes that an archive is given of `text`, a text of this kind. What `judged` would refuse is refused here.
+	export function written(text String) returns ByteArray throws ArchiveError
+		if self == EntryText.symbolicTarget and not isLinkText(text) then throw ArchiveError.unsafePath(text.clone())
+		try self.requireWithinLimit(text.byteLength())
+		let bytes = text.toByteArray()
+		if not json.utf8IsWellFormed(bytes) then throw self.notUtf8()
+		return bytes
+	end 'written'
+
+	// What is thrown of a text of this kind whose bytes are no UTF-8.
+	function notUtf8() returns ArchiveError
+		return ArchiveError.unsupported("{self.described()} that is not UTF-8")
+	end 'notUtf8'
+
+	function described() returns String
+		return match self 'text'
+			name gives "an entry's name"
+			symbolicTarget gives "a symbolic link's target"
+			hardTarget gives "a hard link's target"
+		end 'text'
+	end 'described'
+end 'EntryText'
+
+// What the bytes of a name or of a link's target come to. It is a value, so that one judgement can stand for every entry
+// that has the same bytes, whatever each entry is.
+export union JudgedText
+	name(path ArchivePath)
+	link(kind ArchiveEntryKind)
+	// A name of the directory that the archive is extracted into.
+	itself(text String)
+	unsafe(text String)
+end 'JudgedText'
+
+export typealias MaybeArchivePath = core.Option with ArchivePath
+
+// The path of an entry whose name came to `judged`, or `none` for the directory that is extracted into, which is passed
+// over: only a directory may have its name.
+export function judgedPath(consumes judged JudgedText, isDirectory bool) returns MaybeArchivePath throws ArchiveError
+	var held = judged
+	match consumes held 'name'
+		name(path) then return MaybeArchivePath.some(path)
+		itself(text) then try requireOfDirectory(isDirectory, name: text)
+		unsafe(text) then throw ArchiveError.unsafePath(text.clone())
+		link panic("judgedPath: a name comes to no link")
+	end 'name'
+	return MaybeArchivePath.none
+end 'judgedPath'
+
+// Refuse a name of the directory that is extracted into for what is no directory.
+function requireOfDirectory(isDirectory bool, name String) throws ArchiveError
+	if not isDirectory then throw ArchiveError.unsafePath(name.clone())
+end 'requireOfDirectory'
+
+// The kind of a link whose target came to `judged`.
+export function judgedLink(consumes judged JudgedText) returns ArchiveEntryKind throws ArchiveError
+	var held = judged
+	match consumes held 'target'
+		link(kind) then return kind
+		unsafe(text) then throw ArchiveError.unsafePath(text.clone())
+		name or
+		itself then panic("judgedLink: a target comes to a link or is refused")
+	end 'target'
+end 'judgedLink'
+
+function judgedSymbolicTarget(consumes text String) returns JudgedText
+	if not isLinkText(text) then return JudgedText.unsafe(text)
+	return JudgedText.link(ArchiveEntryKind.symbolicLink(text))
+end 'judgedSymbolicTarget'
+
+function judgedHardTarget(consumes text String) returns JudgedText
+	let path = try ArchivePath.from(text) otherwise return JudgedText.unsafe(text)
+	return JudgedText.link(ArchiveEntryKind.hardLink(path))
+end 'judgedHardTarget'
+
+// `./` and its other spellings name the directory itself.
+function judgedName(consumes text String) returns JudgedText
+	let path = try ArchivePath.from(text) otherwise (e) 'noPath'
+		let namesItself = match e 'why'
+			empty gives not text.isEmpty()
+			absolute or
+			climbs or
+			holdsNul or
+			refusedByHost gives false
+		end 'why'
+		if namesItself then return JudgedText.itself(text)
+		return JudgedText.unsafe(text)
+	end 'noPath'
+	return JudgedText.name(path)
+end 'judgedName'

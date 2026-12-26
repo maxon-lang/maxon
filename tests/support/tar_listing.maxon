@@ -1,4 +1,4 @@
-// What a reader of an archive gives, printed, for the tests of tar.
+// What a reader of an archive gives, printed, for the tests of the archive readers.
 
 export typealias TarReaderOfBytes = TarReader with BytesSource
 
@@ -33,6 +33,9 @@ export function entryContent(mutates reader R) uses R returns ByteArray throws A
 	return content
 end 'entryContent'
 
+// A longer content is printed as its length and its CRC-32.
+let ShownContentBytes = 100
+
 // Print `entry` with its content, or with the fault of it, and then give false.
 function printEntry(mutates reader R, entry ArchiveEntry) uses R returns bool where R implements ArchiveReader
 	let content = try entryContent(reader) otherwise (e) 'unread'
@@ -41,7 +44,11 @@ function printEntry(mutates reader R, entry ArchiveEntry) uses R returns bool wh
 	end 'unread'
 	if content.isEmpty() 'bare'
 		print("{describedEntry(entry)}\n")
-	end 'bare' else 'whole'
+	end 'bare' else if content.count() > ShownContentBytes 'long'
+		var sum = Crc32.create()
+		sum.update(content)
+		print("{describedEntry(entry)}: {content.count()} bytes, CRC-32 {sum.value()}\n")
+	end 'long' else 'whole'
 		print("{describedEntry(entry)}: {String.from(content):q}\n")
 	end 'whole'
 	return true
@@ -80,3 +87,42 @@ export function printEntries(mutates reader R) uses R where R implements Archive
 	end 'entries'
 	if listed then print("end\n")
 end 'printEntries'
+
+let timeOutMessage = "the archive could not be read: the stream timed out"
+
+/// Print the entries of `reader` with the lengths of their contents, each call made again after a time-out, and give the
+/// count of the time-outs.
+export function listedThroughTimeOuts(mutates reader R) uses R returns Count where R implements ArchiveReader
+	var timeOuts = 0 as Count
+	var content = ByteArray.create(0)
+	var entry = ""
+	var reading = false
+	while true 'calls'
+		if reading 'content'
+			let chunk = try reader.readContent(100) otherwise (e) 'late'
+				if e.displayReason() != timeOutMessage then panic("{e.displayReason()}")
+				timeOuts = try timeOuts + 1 otherwise panic("fewer time-outs than a Count holds")
+				continue
+			end 'late'
+			if not chunk.isEmpty() 'more'
+				content.append(chunk)
+				continue
+			end 'more'
+			print("{entry}: {content.count()} bytes\n")
+			content.clear()
+			reading = false
+			continue
+		end 'content'
+		let given = try reader.next() otherwise (e) 'late'
+			if e.displayReason() != timeOutMessage then panic("{e.displayReason()}")
+			timeOuts = try timeOuts + 1 otherwise panic("fewer time-outs than a Count holds")
+			continue
+		end 'late'
+		match consumes given 'given'
+			some(held) then entry = describedEntry(held)
+			none then break 'calls'
+		end 'given'
+		reading = true
+	end 'calls'
+	return timeOuts
+end 'listedThroughTimeOuts'

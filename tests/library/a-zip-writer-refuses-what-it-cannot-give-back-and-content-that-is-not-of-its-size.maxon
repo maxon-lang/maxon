@@ -1,0 +1,295 @@
+// What a ZipWriter refuses. An entry that it refuses writes nothing and leaves it sound. Content that is not of its
+// entry's size, too much at once or too little at the next `begin` or at `finish`, makes the archive unusable: that
+// failure is given again, and `finish` abandons the sink. The sink is written to in chunks, so what is short reaches it
+// only at the end. An archive that would have a second end record is refused at `finish`.
+// with: failing_sink
+// with: written_entries
+
+typealias ZipOfCounted = ZipWriter with FailingSink
+
+typealias ZipOfBytes = ZipWriter with BytesSink
+
+let neverFails = 1000 as WriteNumber
+
+// The first and the last second that the extended timestamp or the DOS date holds: before the one and after the other
+// an entry has no time.
+let firstHeld = -2_147_483_648 as UnixSeconds
+
+let lastHeld = 4_354_819_199 as UnixSeconds
+
+function at(seconds UnixSeconds) returns ArchiveEntry
+	return ArchiveEntry.create(ArchivePath from "t", kind: ArchiveEntryKind.file(0), modifiedTime: Timestamp.create(seconds, nanos: 0))
+end 'at'
+
+function begin(mutates writer ZipOfCounted, entry ArchiveEntry)
+	try writer.begin(entry) otherwise (e) 'refused'
+		print("begin: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("begin: {entry.path.text.byteLength()} bytes of name\n")
+end 'begin'
+
+function content(mutates writer ZipOfCounted, bytes ByteArray)
+	try writer.writeContent(bytes) otherwise (e) 'refused'
+		print("content: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("content: {bytes.count()} bytes\n")
+end 'content'
+
+function ended(consumes writer ZipOfCounted)
+	let sink = try writer.finish() otherwise (e) 'refused'
+		print("finish: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("finished after {sink.writes} writes\n")
+	sink.abandon()
+end 'ended'
+
+function short()
+	print("-- less content than the size, met by the next entry\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	content(writer, bytes: b"ab")
+	begin(writer, entry: fileOf(ArchivePath from "b", size: 0))
+	content(writer, bytes: b"c")
+	ended(writer)
+end 'short'
+
+function shortAtTheEnd()
+	print("-- less content than the size, met by the end\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	ended(writer)
+end 'shortAtTheEnd'
+
+function long()
+	print("-- more content than the size\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	content(writer, bytes: b"abcd")
+	content(writer, bytes: b"abc")
+	ended(writer)
+end 'long'
+
+function pastAWholeContent()
+	print("-- content after all of it\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "a", size: 3))
+	content(writer, bytes: b"abc")
+	content(writer, bytes: ByteArray.create(0))
+	content(writer, bytes: b"d")
+	ended(writer)
+end 'pastAWholeContent'
+
+// A directory, a link and an empty file take no content, and none is content that they take.
+function contentWhereThereIsNone()
+	let entries = [ArchiveEntry.create(ArchivePath from "d", kind: ArchiveEntryKind.directory), symlinkTo("t"), fileOf(ArchivePath from "e", size: 0)]
+	for entry in entries 'entries'
+		print("-- content of {entry.path.text}\n")
+		var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+		begin(writer, entry: entry)
+		content(writer, bytes: ByteArray.create(0))
+		content(writer, bytes: b"a")
+		ended(writer)
+	end 'entries'
+end 'contentWhereThereIsNone'
+
+function refusals()
+	print("-- refused entries\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	content(writer, bytes: b"early")
+	content(writer, bytes: ByteArray.create(0))
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "device", kind: ArchiveEntryKind.special))
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "h", kind: ArchiveEntryKind.hardLink(ArchivePath from "a")))
+	begin(writer, entry: fileOf(ArchivePath from "a\\b", size: 0))
+	begin(writer, entry: fileOf(ArchivePath from "c:x", size: 1))
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "C:", kind: ArchiveEntryKind.directory))
+	begin(writer, entry: symlinkTo(""))
+	var holdsNul = b"a"
+	holdsNul.push(0)
+	begin(writer, entry: symlinkTo(String.from(holdsNul)))
+	begin(writer, entry: symlinkTo(String.from(b"a\xff")))
+	let unnamed = try ArchivePath.from(String.from(b"a\xff")) otherwise panic("bytes that are no text are a name")
+	begin(writer, entry: fileOf(unnamed, size: 0))
+	begin(writer, entry: at(firstHeld - 1))
+	begin(writer, entry: at(lastHeld + 1))
+	begin(writer, entry: at(firstHeld))
+	begin(writer, entry: at(lastHeld))
+	begin(writer, entry: fileOf(ArchivePath from "1:x", size: 0))
+	ended(writer)
+end 'refusals'
+
+// What a refused entry leaves behind is nothing: the archive is that of the other entries alone.
+function refusedLeaveNothing() returns ByteArray throws ArchiveError
+	var writer = ZipOfBytes.over(BytesSink.create())
+	for (refused, name) in [(false, "a"), (true, "b\\c"), (false, "d")] 'entries'
+		let entry = fileOf(try ArchivePath.from(name) otherwise panic("a sound name"), size: 0)
+		try writer.begin(entry) otherwise (e) 'left'
+			if not refused then print("{name}: {e.displayReason()}\n")
+		end 'left'
+	end 'entries'
+	try writer.begin(ArchiveEntry.create(ArchivePath from "h", kind: ArchiveEntryKind.special)) otherwise (e) 'left'
+		print("last: {e.displayReason()}\n")
+	end 'left'
+	let sink = try writer.finish()
+	return sink.finish()
+end 'refusedLeaveNothing'
+
+function soundAlone() returns ByteArray throws ArchiveError
+	var writer = ZipOfBytes.over(BytesSink.create())
+	try writer.begin(fileOf(ArchivePath from "a", size: 0)) otherwise panic("a sound entry")
+	try writer.begin(fileOf(ArchivePath from "d", size: 0)) otherwise panic("a sound entry")
+	let sink = try writer.finish()
+	return sink.finish()
+end 'soundAlone'
+
+// What is written after a `begin` that was refused is no content of the entry before it, and the writer stays sound.
+function contentOfARefusedEntry()
+	print("-- content of a refused entry\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	begin(writer, entry: fileOf(ArchivePath from "good", size: 2))
+	content(writer, bytes: b"ok")
+	begin(writer, entry: ArchiveEntry.create(ArchivePath from "device", kind: ArchiveEntryKind.special))
+	content(writer, bytes: b"x")
+	content(writer, bytes: ByteArray.create(0))
+	begin(writer, entry: fileOf(ArchivePath from "next", size: 1))
+	content(writer, bytes: b"y")
+	ended(writer)
+end 'contentOfARefusedEntry'
+
+// Both sides of the longest name and link target that zip is written with. A directory's name is stated with its `/`.
+// A file of any size can be begun.
+function longest()
+	print("-- the longest names, targets and contents\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	for length in [65535, 65536] 'lengths'
+		begin(writer, entry: fileOf(nameOf(length), size: 0))
+		begin(writer, entry: ArchiveEntry.create(nameOf(length - 1), kind: ArchiveEntryKind.directory))
+		begin(writer, entry: symlinkTo(textOf(length)))
+	end 'lengths'
+	begin(writer, entry: fileOf(ArchivePath from "huge", size: 18_446_744_073_709_551_615))
+	content(writer, bytes: b"a")
+	ended(writer)
+end 'longest'
+
+// A target that holds the start of an end record whose comment would end the file: 257 bytes follow those 22, the
+// directory entry of a name of 180 bytes and the end record, so no reader could tell which record ends the archive.
+function secondEndRecord()
+	print("-- a second end record\n")
+	var writer = ZipOfCounted.over(FailingSink.failingAt(neverFails))
+	var target = b"PK"
+	for byte in [5 as Byte, 6] 'signature'
+		target.push(byte)
+	end 'signature'
+	target.append(textOf(16).toByteArray())
+	target.push(1)
+	target.push(1)
+	begin(writer, entry: ArchiveEntry.create(nameOf(180), kind: ArchiveEntryKind.symbolicLink(String.from(target))))
+	ended(writer)
+end 'secondEndRecord'
+
+function main() returns ExitCode
+	short()
+	shortAtTheEnd()
+	long()
+	pastAWholeContent()
+	contentWhereThereIsNone()
+	refusals()
+	let left = try refusedLeaveNothing() otherwise return 1
+	let alone = try soundAlone() otherwise return 2
+	print("refused entries leave nothing: {left.equals(alone)}\n")
+	contentOfARefusedEntry()
+	longest()
+	secondEndRecord()
+	return 0
+end 'main'
+
+//> -- less content than the size, met by the next entry
+//> begin: 1 bytes of name
+//> content: 2 bytes
+//> begin: the content of "a" is not of the size of its entry
+//> content: the content of "a" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- less content than the size, met by the end
+//> begin: 1 bytes of name
+//> abandoned after 0 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- more content than the size
+//> begin: 1 bytes of name
+//> content: the content of "a" is not of the size of its entry
+//> content: the content of "a" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- content after all of it
+//> begin: 1 bytes of name
+//> content: 3 bytes
+//> content: 0 bytes
+//> content: the content of "a" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "a" is not of the size of its entry
+//> -- content of d
+//> begin: 1 bytes of name
+//> content: 0 bytes
+//> content: the content of "d" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "d" is not of the size of its entry
+//> -- content of s
+//> begin: 1 bytes of name
+//> content: 0 bytes
+//> content: the content of "s" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "s" is not of the size of its entry
+//> -- content of e
+//> begin: 1 bytes of name
+//> content: 0 bytes
+//> content: the content of "e" is not of the size of its entry
+//> abandoned after 0 writes
+//> finish: the content of "e" is not of the size of its entry
+//> -- refused entries
+//> content: not supported: content before the first entry
+//> content: not supported: content before the first entry
+//> begin: not supported: a device or a FIFO, which zip has none of
+//> begin: not supported: a hard link, which zip has none of
+//> begin: "a\\b" is not a safe name
+//> begin: "c:x" is not a safe name
+//> begin: "C:" is not a safe name
+//> begin: "" is not a safe name
+//> begin: "a\u0000" is not a safe name
+//> begin: not supported: a symbolic link's target that is not UTF-8
+//> begin: not supported: an entry's name that is not UTF-8
+//> begin: not supported: a time of -2147483649 seconds since 1970, which zip does not hold
+//> begin: not supported: a time of 4354819200 seconds since 1970, which zip does not hold
+//> begin: 1 bytes of name
+//> begin: 1 bytes of name
+//> begin: 3 bytes of name
+//> finished after 2 writes
+//> abandoned after 2 writes
+//> last: not supported: a device or a FIFO, which zip has none of
+//> refused entries leave nothing: true
+//> -- content of a refused entry
+//> begin: 4 bytes of name
+//> content: 2 bytes
+//> begin: not supported: a device or a FIFO, which zip has none of
+//> content: not supported: content of an entry that was refused
+//> content: not supported: content of an entry that was refused
+//> begin: 4 bytes of name
+//> content: 1 bytes
+//> finished after 2 writes
+//> abandoned after 2 writes
+//> -- the longest names, targets and contents
+//> begin: 65535 bytes of name
+//> begin: 65534 bytes of name
+//> begin: 1 bytes of name
+//> begin: not supported: an entry's name of more than 65535 bytes
+//> begin: not supported: an entry's name of more than 65535 bytes
+//> begin: not supported: a symbolic link's target of more than 65535 bytes
+//> begin: 4 bytes of name
+//> content: 1 bytes
+//> abandoned after 3 writes
+//> finish: the content of "huge" is not of the size of its entry
+//> -- a second end record
+//> begin: 180 bytes of name
+//> abandoned after 0 writes
+//> finish: not supported: the archive would hold a second end record

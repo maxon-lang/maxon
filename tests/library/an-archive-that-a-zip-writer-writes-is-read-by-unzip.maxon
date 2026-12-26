@@ -1,0 +1,130 @@
+// Info-ZIP's `unzip` reads what a ZipWriter writes to a file: a directory, files with and without content, an executable,
+// a link and a name that is not ASCII. It tests every content against its CRC-32, lists the mode and the name of every
+// entry, and gives each content, the link's being its target. A host without `unzip` asks nothing of the archive. Whether
+// the program was found is said on standard error, since it differs between hosts.
+// unsupported-targets: wasm32-wasi
+// native-only: foreignProgram
+//> unzip: read as written
+
+typealias ZipToFile = ZipWriter with FileSink
+
+typealias Lines = Array with String
+
+let toolDeadlineMs = 60000 as WaitDeadlineMs
+
+type Written
+	let name as String
+	let mode as String
+	let content as String
+	let entry as ArchiveEntry
+
+	static function of(name String, mode String, content String, consumes entry ArchiveEntry) returns Written
+		return Written{name: name.clone(), mode: mode.clone(), content: content.clone(), entry: entry}
+	end 'of'
+end 'Written'
+
+typealias WrittenEntries = Array with Written
+
+function path(text String) returns ArchivePath
+	return try ArchivePath.from(text) otherwise panic("'{text}' is no name")
+end 'path'
+
+function fileEntry(name String, content String, bits PermissionBits) returns Written
+	let entry = ArchiveEntry.create(path(name), kind: ArchiveEntryKind.file(content.byteLength() as FileSize), permissions: FilePermissions.bits(bits))
+	return Written.of(name, mode: "-rwxr-xr-x" if bits == 0o755 else "-rw-r--r--", content: content, entry: entry)
+end 'fileEntry'
+
+function written() returns WrittenEntries
+	let directory = Written.of("top/", mode: "drwxr-xr-x", content: "", entry: ArchiveEntry.create(path("top"), kind: ArchiveEntryKind.directory))
+	let link = Written.of("top/link", mode: "lrw-r--r--", content: "plain.txt", entry: ArchiveEntry.create(path("top/link"), kind: ArchiveEntryKind.symbolicLink("plain.txt")))
+	return [directory, fileEntry("top/plain.txt", content: "plain\n", bits: 0o644), fileEntry("top/run.sh", content: "run\n", bits: 0o755), fileEntry("top/empty", content: "", bits: 0o644), fileEntry("top/repeated.txt", content: "again and again\n".repeated(5000), bits: 0o644), link, fileEntry("top/é.txt", content: "accent\n", bits: 0o644)]
+end 'written'
+
+function writeEntries(mutates writer ZipToFile, entries WrittenEntries) throws ArchiveError
+	for item in entries 'entries'
+		try writer.begin(item.entry)
+		// A link's target is given with its entry.
+		if item.mode.startsWith("-") then try writer.writeContent(item.content.toByteArray())
+	end 'entries'
+end 'writeEntries'
+
+function write(file FilePath, entries WrittenEntries)
+	var writer = ZipToFile.over(FileSink.over(try FileWriter.open(file) otherwise panic("cannot make {file.path}")))
+	try writeEntries(writer, entries: entries) otherwise (e) 'refused'
+		panic("cannot write {file.path}: {e.displayReason()}")
+	end 'refused'
+	let sink = try writer.finish() otherwise panic("cannot end {file.path}")
+	try sink.finish().close() otherwise panic("cannot close {file.path}")
+end 'write'
+
+// What `unzip` says of the archive in `place` when asked with `arguments`, or none where the host has no such program.
+function unzip(arguments StringArray, place FilePath) returns Option with String
+	let result = try MxSubprocess.run(Executable.name("unzip"), arguments: arguments, deadline: toolDeadlineMs, workingDirectory: WorkingDirectory.at(place.clone())) otherwise (e) 'unrun'
+		match e 'why'
+			executableNotFound then return Option.none
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld then panic("unzip: {e.displayReason()}")
+		end 'why'
+	end 'unrun'
+	if not result.succeeded() then panic("unzip {arguments.joined(" ")}: {result.stdout}{result.stderr}")
+	return Option.some(result.stdout.clone())
+end 'unzip'
+
+// The lines of a listing that are entries: those that begin with a mode.
+function entryLines(listing String) returns Lines
+	var lines = Lines.create(0)
+	for line in listing.lines() 'lines'
+		if line.startsWith("-") or line.startsWith("d") or line.startsWith("l") then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'entryLines'
+
+function requireGiven(content String, item Written)
+	if content != item.content then panic("unzip gives {item.name} as {content:q}")
+end 'requireGiven'
+
+function requireRead(listing String, entries WrittenEntries, place FilePath)
+	let lines = entryLines(listing)
+	if lines.count() != entries.count() then panic("unzip lists {lines.count()} entries:\n{listing}")
+	for (at, item) in entries.enumerated() 'entries'
+		let line = try lines.get(at) otherwise panic("a line for each entry")
+		if not (line.startsWith("{item.mode} ") and line.endsWith(" {item.name}")) then panic("unzip: '{line}' is not {item.mode} {item.name}")
+		if item.mode.startsWith("d") then continue
+		match consumes unzip(["-p", "a.zip", item.name.clone()], place: place) 'given'
+			some(content) then requireGiven(content, item: item)
+			none then panic("unzip was found and then was not")
+		end 'given'
+	end 'entries'
+end 'requireRead'
+
+// Whether the host has `unzip`, which then reads the archive of `place` as `entries` were written.
+function readByUnzip(entries WrittenEntries, place FilePath) returns bool
+	if not unzip(["-tqq", "a.zip"], place: place).isSome() then return false
+	match consumes unzip(["-Z", "a.zip"], place: place) 'listed'
+		some(listing) then requireRead(listing, entries: entries, place: place)
+		none then panic("unzip was found and then was not")
+	end 'listed'
+	return true
+end 'readByUnzip'
+
+function main() returns ExitCode
+	let place = try Directory.createTemporary("maxon-zipped-*") otherwise return 1
+	let entries = written()
+	write(place.join("a.zip"), entries: entries)
+	if readByUnzip(entries, place: place) 'found'
+		printError("read by unzip\n")
+	end 'found' else 'absent'
+		printError("no unzip\n")
+	end 'absent'
+	print("unzip: read as written\n")
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

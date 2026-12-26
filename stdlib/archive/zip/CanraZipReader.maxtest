@@ -1,0 +1,253 @@
+// `ZipReader` held to what the saved spec `canra/zip` says of `read`, so far as a reader tells it: the entries it gives of
+// a sound archive, and the kind of fault it throws of any other. The codec's own test holds every field and fault to the
+// spec. A WebAssembly program opens no file, so it reads no saved spec.
+
+#if not os(Wasi)
+	// What names the module of the arrays' `joined`, so that the file sees it.
+	function canraZipReaderAnchor(anchored array.ArraySearchError)
+	end 'canraZipReaderAnchor'
+
+	typealias VectorReader = ZipReader with stream.BytesSource
+
+	typealias VectorLines = Array with String
+
+	// What a fault of a reader says of the error of the spec that it stands for.
+	function errorOf(fault archiveentry.ArchiveError) returns String
+		return match fault 'fault'
+			cutOff gives "Truncated"
+			checksum gives "CrcMismatch"
+			sizeDiffers gives "SizeMismatch"
+			unsupported(feature) gives unsupportedErrorOf(feature)
+			malformed(reason) gives malformedErrorOf(reason)
+			unread or
+			unwritten or
+			file or
+			endMissing or
+			unsafePath gives fault.displayReason()
+		end 'fault'
+	end 'errorOf'
+
+	function unsupportedErrorOf(feature String) returns String
+		if feature.contains("an encrypted entry") then return "Encrypted"
+		if feature.contains("a split archive") then return "SplitArchive"
+		if feature.contains("is not read") then return "UnsupportedMethod"
+		return feature.clone()
+	end 'unsupportedErrorOf'
+
+	function malformedErrorOf(reason String) returns String
+		if reason.contains("it is no zip archive") then return "NoEndRecord"
+		if reason.contains("differs from the directory") then return "HeaderMismatch"
+		if reason.contains("shares bytes") then return "Overlap"
+		if reason.contains("(entry '") then return "BadDeflate"
+		return "BadStructure"
+	end 'malformedErrorOf'
+
+	function describedEntry(entry archiveentry.ArchiveEntry, content ByteArray) returns String
+		let mode = match entry.permissions 'permissions'
+			bits(value) gives value as Count
+			notReported panic("an entry of a reader has its permissions")
+		end 'permissions'
+		let kind = match entry.kind 'kind'
+			file(size) gives "File {size}"
+			directory gives "Directory"
+			symbolicLink(target) gives "Symlink {target:q}"
+			hardLink or
+			special panic("zip has no such entry")
+		end 'kind'
+		return "{kind} {entry.path.text:q} {mode:o} {entry.modifiedTime.seconds} {String.from(content.clone()):q}"
+	end 'describedEntry'
+
+	// The lines of what a reader of `archive` gives: each entry, with its content where `reading`, and each fault.
+	function observed(archive ByteArray, reading bool) returns VectorLines
+		var reader = VectorReader.over(stream.BytesSource.over(archive.clone()))
+		var lines = VectorLines.create(0)
+		var whole = true
+		while whole 'entries'
+			let given = try reader.next() otherwise (fault) 'refused'
+				if errorOf(fault) == fault.displayReason() 'unsafe'
+					lines.push(fault.displayReason())
+					continue
+				end 'unsafe'
+				lines.push(errorOf(fault))
+				return lines
+			end 'refused'
+			match consumes given 'given'
+				some(entry) then whole = observeEntry(reader, entry: entry, reading: reading, lines: lines)
+				none then break 'entries'
+			end 'given'
+		end 'entries'
+		return lines
+	end 'observed'
+
+	// Add the line of `entry`, with its content where `reading`. False where the content ends in a fault, whose line it adds.
+	function observeEntry(mutates reader VectorReader, entry archiveentry.ArchiveEntry, reading bool, mutates lines VectorLines) returns bool
+		var content = ByteArray.create(0)
+		while reading 'content'
+			let chunk = try reader.readContent(7) otherwise (fault) 'damaged'
+				lines.push(errorOf(fault))
+				return false
+			end 'damaged'
+			if chunk.isEmpty() then break
+			content.append(chunk)
+		end 'content'
+		lines.push(describedEntry(entry, content: content))
+		return true
+	end 'observeEntry'
+
+	// The lines that a sound archive with these entries gives, by what `ZipReader` says of names, modes and times.
+	function expected(entries specs.SpecValues) returns VectorLines throws specs.SpecProblem
+		var lines = VectorLines.create(0)
+		for stated in entries 'entries'
+			let name = try stated.bytesAt("unicode_path") otherwise try stated.bytesAt("name")
+			if not json.utf8IsWellFormed(name) 'encoded'
+				lines.push("an entry's name that is not UTF-8")
+				return lines
+			end 'encoded'
+			let text = String.from(name.clone())
+			let kind = try stated.textAt("kind")
+			if text.contains("\\") 'separated'
+				lines.push("{text:q} is not a safe name")
+				continue
+			end 'separated'
+			let path = try archiveentry.ArchivePath.from(text) otherwise (why) 'noPath'
+				if why == archiveentry.ArchivePathError.empty and not text.isEmpty() and kind == "Directory" then continue
+				lines.push("{text:q} is not a safe name")
+				continue
+			end 'noPath'
+			let content = try stated.bytesAt("content")
+			var described = "File {content.count()}"
+			var shown = String.from(content.clone())
+			if kind == "Directory" then described = "Directory"
+			if kind == "Symlink" 'link'
+				if not archiveentry.isLinkText(shown) 'unsafeTarget'
+					lines.push("{shown:q} is not a safe name")
+					continue
+				end 'unsafeTarget'
+				described = "Symlink {shown:q}"
+				shown = ""
+			end 'link'
+			lines.push("{described} {path.text:q} {try expectedMode(stated, kind: kind):o} {try expectedSeconds(stated)} {shown:q}")
+		end 'entries'
+		return lines
+	end 'expected'
+
+	function expectedMode(stated specs.SpecValue, kind String) returns specs.SpecInteger throws specs.SpecProblem
+		if (try stated.integerAt("made_by")) / 256 == 3 then return ((try stated.integerAt("external_attributes")) / 65536) mod 512
+		return 493 if kind == "Directory" else 420
+	end 'expectedMode'
+
+	function expectedSeconds(stated specs.SpecValue) returns UnixSeconds throws specs.SpecProblem
+		let modified = try stated.integerAt("unix_mtime") otherwise return try dosSeconds(stated)
+		return modified as UnixSeconds
+	end 'expectedSeconds'
+
+	function dosSeconds(stated specs.SpecValue) returns UnixSeconds throws specs.SpecProblem
+		let statedDate = try stated.integerAt("dos_date")
+		let statedTime = try stated.integerAt("dos_time")
+		let date = try statedDate as zipformat.ZipShort otherwise panic("a date of 16 bits")
+		let time = try statedTime as zipformat.ZipShort otherwise panic("a time of 16 bits")
+		let at = try zipformat.ZipDateTime.fromDos(date, time: time) otherwise return archiveentry.DefaultModifiedSecond
+		return at.unixSeconds()
+	end 'dosSeconds'
+
+	// The error that a reader's fault stands for where the spec says `error`: a file with no end record that begins as a
+	// zip archive does is a cut one.
+	function expectedError(error String, archive ByteArray) returns String
+		if error != "NoEndRecord" then return error.clone()
+		var leading = archive.clone()
+		if leading.count() > 4 then leading.resize(4)
+		return "Truncated" if zipformat.zipMayBegin(leading) else "NoEndRecord"
+	end 'expectedError'
+
+	// A reader tells less of an archive than a vector states, so it cannot make the vector's answer: where all that it
+	// tells is what the vector states, the answer is what the vector expects, and otherwise it is what it told.
+	function readingAnswer(vector specs.SpecVector) returns specs.SpecAnswer throws specs.SpecProblem
+		let archive = try vector.given.bytesAt("archive")
+		if vector.expected.has("error") 'refused'
+			let error = try vector.expected.textAt("error")
+			let wanted = expectedError(error, archive: archive)
+			// Every local header first, as the spec has it, and only then the contents.
+			var told = lastOf(observed(archive, reading: false))
+			if told != wanted then told = lastOf(observed(archive, reading: true))
+			return specs.SpecAnswer.refuses(error if told == wanted else told)
+		end 'refused'
+		let result = try vector.expected.at("result")
+		let stated = try expected(try result.itemsAt("entries"))
+		let told = observed(archive, reading: true).joined("; ")
+		if told == stated.joined("; ") then return specs.SpecAnswer.gives(try asAnswer(result))
+		return specs.SpecAnswer.refuses(told)
+	end 'readingAnswer'
+
+	// The value that a vector states, as an answer gives it: the bytes that a field `<name>_hex` spells, under `<name>`.
+	function asAnswer(stated specs.SpecValue) returns specs.SpecValue throws specs.SpecProblem
+		match stated 'value'
+			record(fields) then return try recordAnswer(stated, fields: fields)
+			list(items) then return try listAnswer(items)
+			absent or
+			flag or
+			number or
+			text or
+			bytes then return stated.clone()
+		end 'value'
+	end 'asAnswer'
+
+	function isAbsent(value specs.SpecValue) returns bool
+		return match value 'value'
+			absent gives true
+			flag or
+			number or
+			text or
+			bytes or
+			list or
+			record gives false
+		end 'value'
+	end 'isAbsent'
+
+	function recordAnswer(record specs.SpecValue, fields specs.SpecFields) returns specs.SpecValue throws specs.SpecProblem
+		var answered = specs.SpecFields.create(0)
+		for field in fields 'fields'
+			if field.name.endsWith("_hex") 'spelled'
+				let name = field.name.sliceBytes(0, endPos: field.name.byteLength() - 4)
+				var value = specs.SpecValue.absent
+				if not isAbsent(field.value) then value = specs.SpecValue.bytes(try record.bytesAt(name))
+				answered.push(specs.SpecField.create(name.clone(), value: value))
+				continue
+			end 'spelled'
+			answered.push(specs.SpecField.create(field.name.clone(), value: try asAnswer(field.value)))
+		end 'fields'
+		return specs.SpecValue.record(answered)
+	end 'recordAnswer'
+
+	function listAnswer(items specs.SpecValues) returns specs.SpecValue throws specs.SpecProblem
+		var answered = specs.SpecValues.create(0)
+		for item in items 'items'
+			answered.push(try asAnswer(item))
+		end 'items'
+		return specs.SpecValue.list(answered)
+	end 'listAnswer'
+
+	function lastOf(lines VectorLines) returns String
+		return (try lines.last() otherwise "").clone()
+	end 'lastOf'
+
+	type ReadingAnswers implements specs.SpecAnswers
+		static function create() returns Self
+			return Self{}
+		end 'create'
+
+		function answer(mutates self, vector specs.SpecVector) returns specs.SpecAnswer throws specs.SpecProblem
+			match vector.operation 'called'
+				"read" then return try readingAnswer(vector)
+				default throws specs.SpecProblem.unanswered(vector.operation.clone())
+			end 'called'
+		end 'answer'
+	end 'ReadingAnswers'
+
+	test 'canra/zip, the reading of archives'
+		var spec = specs.SavedSpec.open("canra/zip")
+		for operation in ["crc32", "dos_time", "round_trip", "check_names"] 'others'
+			spec.leaveOut(specs.SpecSet.operation(operation.clone()), reason: "it is no reading of an archive, and the codec's test answers it")
+		end 'others'
+		spec.check(ReadingAnswers.create())
+	end 'canra/zip, the reading of archives'
+#endif

@@ -1,0 +1,243 @@
+// The entries of a directory one at a time, each with its local header and data descriptor, and its content.
+
+// Read, write and execute for the owner, the group and others, of a Unix mode.
+let ZipAccessBits = 0o777
+
+let ZipBackslashByte = 0x5C as Byte
+
+// How far the current entry has been read.
+enum ZipEntryStep
+	// There is no current entry.
+	between
+	// Its local header and data descriptor are being read.
+	header
+	// Its content is being read, which `next` does of a directory and of a symbolic link.
+	draining
+	// `next` has given it.
+	given
+end 'ZipEntryStep'
+
+// The current entry's two names: the text that the archive holds, and the path made of it.
+type ZipNamed
+	var text as String
+	var path as archiveentry.ArchivePath
+
+	static function of(consumes text String, consumes path archiveentry.ArchivePath) returns Self
+		return Self{text: text, path: path}
+	end 'of'
+end 'ZipNamed'
+
+typealias ZipMaybeNamed = core.Option with ZipNamed
+
+typealias ZipMaybeHeaderCheck = core.Option with zipformat.ZipHeaderCheck
+
+type ZipReaderEntries
+	var directory as zipformat.ZipDirectory
+	var reach as ZipEntryStep
+	// Of the current entry: the check of its header, while that is being read.
+	var pending as ZipMaybeHeaderCheck
+	var names as ZipMaybeNamed
+	var entryKind as archiveentry.ArchiveEntryKind
+	// Where its data stands, and what of its content has begun.
+	var data as zipformat.ZipRange
+	var content as zipformat.ZipContent
+	var begun as bool
+	// What `next` has read of the content of a symbolic link.
+	var target as ByteArray
+
+	static function of(consumes directory zipformat.ZipDirectory) returns Self
+		return Self{directory: directory, reach: ZipEntryStep.between, pending: ZipMaybeHeaderCheck.none, names: ZipMaybeNamed.none, entryKind: archiveentry.ArchiveEntryKind.directory, data: zipformat.ZipRange.create(0, count: 0), content: zipformat.ZipContent.create(), begun: false, target: ByteArray.create(0)}
+	end 'of'
+
+	// The next entry. A call that the store stops goes on from where it stood.
+	function next(mutates self, mutates window ZipReadWindow, mutates store Store) uses Store returns archiveentry.MaybeArchiveEntry throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		if self.reach == ZipEntryStep.given then self.reach = ZipEntryStep.between
+		while true 'entries'
+			if self.reach == ZipEntryStep.between 'fresh'
+				if not self.directory.next() then return archiveentry.MaybeArchiveEntry.none
+				try self.beginHeader()
+			end 'fresh'
+			if self.reach == ZipEntryStep.header then try self.readHeader(window, store: store)
+			if self.reach == ZipEntryStep.draining then try self.drain(window, store: store)
+			if self.reach == ZipEntryStep.given then return archiveentry.MaybeArchiveEntry.some(self.publicEntry())
+		end 'entries'
+		panic("ZipReaderEntries.next: the loop returns")
+	end 'next'
+
+	// The next bytes of the current entry's content, none where it is no file.
+	function readContent(mutates self, most stream.ReadCapacity, mutates window ZipReadWindow, mutates store Store) uses Store returns ByteArray throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		if self.reach != ZipEntryStep.given or not holdsContent(self.entryKind) then return ByteArray.create(0)
+		return try self.piece(most, window: window, store: store)
+	end 'readContent'
+
+	function beginHeader(mutates self) throws archiveentry.ArchiveError
+		let check = try self.directory.headerCheck() otherwise (e) 'refused'
+			throw zipArchiveFault(e, entry: ZipMaybeNamed.none)
+		end 'refused'
+		self.pending = ZipMaybeHeaderCheck.some(check)
+		self.reach = ZipEntryStep.header
+	end 'beginHeader'
+
+	// Read the local header and the data descriptor, and then judge the entry by its name and kind: it is then given, has a
+	// content to be read first, or is passed over.
+	function readHeader(mutates self, mutates window ZipReadWindow, mutates store Store) uses Store throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		match self.pending 'held'
+			some(mutates check) then try zipGive(check, beginsAsZip: true, window: window, store: store)
+			none then panic("ZipReaderEntries.readHeader: a header is being read")
+		end 'held'
+		var held = exchange(self.pending, value: ZipMaybeHeaderCheck.none)
+		match consumes held 'checked'
+			some(check) then try self.accept(check)
+			none then panic("ZipReaderEntries.readHeader: a header has been read")
+		end 'checked'
+	end 'readHeader'
+
+	function accept(mutates self, check zipformat.ZipHeaderCheck) throws archiveentry.ArchiveError
+		// A refusal of the name concerns this entry alone, so the next call begins with the one after it.
+		self.reach = ZipEntryStep.between
+		try self.directory.requireWithinLimit(check) otherwise (e) 'overlapping'
+			throw zipArchiveFault(e, entry: ZipMaybeNamed.none)
+		end 'overlapping'
+		self.data = check.data()
+		self.begun = false
+		self.target = ByteArray.create(0)
+		self.names = try zipNamed(self.directory.entry())
+		if not self.names.isSome() then return
+		self.entryKind = try zipKindBeforeContent(self.directory.entry())
+		self.reach = ZipEntryStep.given if holdsContent(self.entryKind) else ZipEntryStep.draining
+	end 'accept'
+
+	// Read and check the whole content of a directory or a link, and then give the entry.
+	function drain(mutates self, mutates window ZipReadWindow, mutates store Store) uses Store throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		while true 'content'
+			let piece = try self.piece(ZipReadAheadBytes as stream.ReadCapacity, window: window, store: store)
+			if piece.isEmpty() then break
+			self.target.append(piece)
+		end 'content'
+		if self.directory.entry().kind != zipformat.ZipKind.symlink 'directory'
+			self.reach = ZipEntryStep.given
+			return
+		end 'directory'
+		self.reach = ZipEntryStep.between
+		var judged = try archiveentry.EntryText.symbolicTarget.judged(self.target)
+		self.entryKind = try archiveentry.judgedLink(judged)
+		self.reach = ZipEntryStep.given
+	end 'drain'
+
+	// The next bytes of the content, at most `most`, and none once all of it has been given and found to be what the
+	// directory states.
+	function piece(mutates self, most stream.ReadCapacity, mutates window ZipReadWindow, mutates store Store) uses Store returns ByteArray throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		if not self.begun 'begin'
+			try self.content.begin(self.directory.entry()) otherwise (e) 'refused'
+				throw zipArchiveFault(e, entry: self.names)
+			end 'refused'
+			self.begun = true
+		end 'begin'
+		while true 'content'
+			let step = try self.content.next(most) otherwise (e) 'damaged'
+				throw zipArchiveFault(e, entry: self.names)
+			end 'damaged'
+			match consumes step 'step'
+				content(bytes) then return bytes
+				ended then return ByteArray.create(0)
+				needsInput then try self.feed(window, store: store)
+			end 'step'
+		end 'content'
+		panic("ZipReaderEntries.piece: the loop returns")
+	end 'piece'
+
+	// Give the content the next bytes of the entry's data, and no others.
+	function feed(mutates self, mutates window ZipReadWindow, mutates store Store) uses Store throws archiveentry.ArchiveError where Store implements stream.ByteStore
+		let unfed = self.content.unfed()
+		var most = ZipReadAheadBytes
+		if unfed < most then most = unfed as Count
+		let past = try self.data.offset + self.data.count as zipformat.ZipOffset otherwise panic("ZipReaderEntries.feed: the data is inside the file")
+		let offset = try (past - unfed as zipformat.ZipOffset) as Count otherwise panic("ZipReaderEntries.feed: no more is unfed than the data has")
+		let chunk = try window.upTo(store, offset: offset, most: most)
+		// The store holds less than it said when the header was checked.
+		if chunk.isEmpty() then throw archiveentry.ArchiveError.cutOff
+		self.content.feed(chunk)
+	end 'feed'
+
+	function publicEntry() returns archiveentry.ArchiveEntry
+		let entry = self.directory.entry()
+		return archiveentry.ArchiveEntry.create(zipNameOf(self.names).path.clone(), kind: self.entryKind.clone(), permissions: zipPermissions(entry), modifiedTime: zipModified(entry))
+	end 'publicEntry'
+end 'ZipReaderEntries'
+
+// The names of `entry`, or `none` for the directory `./`, which is passed over. A backslash is refused on every host: the
+// format forbids it, and one host reads it as a separator.
+function zipNamed(entry zipformat.ZipEntry) returns ZipMaybeNamed throws archiveentry.ArchiveError
+	let bytes = entry.judgedName()
+	var judged = try archiveentry.EntryText.name.judged(bytes)
+	if bytes.contains(ZipBackslashByte) then throw archiveentry.ArchiveError.unsafePath(String.from(bytes.clone()))
+	var path = try archiveentry.judgedPath(judged, isDirectory: entry.kind == zipformat.ZipKind.directory)
+	match consumes path 'path'
+		some(made) then return ZipMaybeNamed.some(ZipNamed.of(String.from(bytes.clone()), path: made))
+		none then return ZipMaybeNamed.none
+	end 'path'
+end 'zipNamed'
+
+function zipNameOf(entry ZipMaybeNamed) returns ZipNamed
+	match entry 'entry'
+		some(named) then return named.clone()
+		none then panic("zipNameOf: the content and the entry are those of a named one")
+	end 'entry'
+end 'zipNameOf'
+
+// The kind of `entry` as far as the directory tells it: a link's holds its target once that has been read.
+function zipKindBeforeContent(entry zipformat.ZipEntry) returns archiveentry.ArchiveEntryKind throws archiveentry.ArchiveError
+	match entry.kind 'kind'
+		file then return archiveentry.ArchiveEntryKind.file(entry.size as FileSize)
+		directory then return archiveentry.ArchiveEntryKind.directory
+		symlink then try archiveentry.EntryText.symbolicTarget.requireWithinLimit(entry.size)
+	end 'kind'
+	return archiveentry.ArchiveEntryKind.symbolicLink("")
+end 'zipKindBeforeContent'
+
+function holdsContent(kind archiveentry.ArchiveEntryKind) returns bool
+	return match kind 'kind'
+		file gives true
+		directory or
+		symbolicLink or
+		hardLink or
+		special gives false
+	end 'kind'
+end 'holdsContent'
+
+function zipPermissions(entry zipformat.ZipEntry) returns file.FilePermissions
+	match entry.unixMode() 'mode'
+		some(mode) then return file.FilePermissions.bits((mode and ZipAccessBits) as file.PermissionBits)
+		none then return file.FilePermissions.notReported
+	end 'mode'
+end 'zipPermissions'
+
+function zipModified(entry zipformat.ZipEntry) returns Timestamp
+	match entry.modified 'stamp'
+		some(seconds) then return Timestamp.fromUnixSeconds(seconds as UnixSeconds)
+		none then return zipDosModified(entry)
+	end 'stamp'
+end 'zipModified'
+
+function zipDosModified(entry zipformat.ZipEntry) returns Timestamp
+	let stated = try zipformat.ZipDateTime.fromDos(entry.dosDate, time: entry.dosTime) otherwise return Timestamp.fromUnixSeconds(archiveentry.DefaultModifiedSecond)
+	return Timestamp.fromUnixSeconds(stated.unixSeconds())
+end 'zipDosModified'
+
+// What a reader throws of `fault`, which it met in `entry` where it met it in one's content. A store that does not begin
+// as a zip archive does and has no end record is no archive; one that does has lost its end.
+function zipArchiveFault(fault zipformat.ZipFault, entry ZipMaybeNamed, beginsAsZip bool = true) returns archiveentry.ArchiveError
+	return match fault 'fault'
+		noEndRecord gives archiveentry.ArchiveError.cutOff if beginsAsZip else archiveentry.ArchiveError.malformed(fault.displayReason())
+		truncated gives archiveentry.ArchiveError.cutOff
+		badStructure or
+		headerMismatch or
+		overlap or
+		badDeflate gives archiveentry.ArchiveError.malformed(fault.displayReason())
+		splitArchive or
+		encrypted or
+		unsupportedMethod gives archiveentry.ArchiveError.unsupported(fault.displayReason())
+		sizeMismatch gives archiveentry.ArchiveError.sizeDiffers(zipNameOf(entry).path.clone())
+		crcMismatch gives archiveentry.ArchiveError.checksum(zipNameOf(entry).text.clone())
+	end 'fault'
+end 'zipArchiveFault'

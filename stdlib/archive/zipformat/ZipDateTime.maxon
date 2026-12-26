@@ -1,0 +1,103 @@
+// The date and time of MS-DOS, which every entry states in two numbers of 16 bits: to two seconds, from 1980 to 2107, and
+// with no time zone, being the local time of the machine that wrote the entry.
+
+/// Why numbers or seconds are no date and time of an entry.
+export enum ZipTimeError implements Error
+	/// The numbers name no date and time of the calendar, or the time lies outside the years that two numbers hold.
+	invalidTime
+end 'ZipTimeError'
+
+export typealias ZipYear = int(1980 to 2107)
+
+export typealias ZipHour = int(0 to 23)
+
+export typealias ZipMinute = int(0 to 59)
+
+export typealias ZipSecond = int(0 to 59)
+
+let zipFirstYear = 1980
+
+let zipDayShift = 5
+
+let zipYearShift = 9
+
+let zipMinuteShift = 5
+
+let zipHourShift = 11
+
+let zipDayBits = 0x1F
+
+let zipMonthBits = 0x0F
+
+let zipMinuteBits = 0x3F
+
+// The seconds field counts pairs of seconds.
+let zipSecondStep = 2
+
+// 1980-01-01T00:00:00 and 2107-12-31T23:59:59, in seconds since 1970 as if the fields were UTC.
+let zipFirstSecond = 315_532_800
+
+let zipLastSecond = 4_354_819_199
+
+let zipSecondsPerDay = 86400
+
+let zipSecondsPerHour = 3600
+
+let zipSecondsPerMinute = 60
+
+/// A date and time as an entry's two numbers hold them.
+export type ZipDateTime
+	export let year as ZipYear
+	/// From 1.
+	export let month as clock.CivilMonth
+	/// From 1.
+	export let day as clock.CivilDay
+	export let hour as ZipHour
+	export let minute as ZipMinute
+	export let second as ZipSecond
+	// From 1970-01-01.
+	let days as clock.UnixDays
+
+	/// The date and time that an entry's `date` and `time` name. An impossible value is refused, never carried over into
+	/// the next month or hour.
+	export static function fromDos(date ZipShort, time ZipShort) returns Self throws ZipTimeError
+		let year = try (zipFirstYear + (date shr zipYearShift)) as ZipYear otherwise panic("ZipDateTime.fromDos: seven bits of years")
+		let month = try ((date shr zipDayShift) and zipMonthBits) as clock.CivilMonth otherwise throw ZipTimeError.invalidTime
+		let day = try (date and zipDayBits) as clock.CivilDay otherwise throw ZipTimeError.invalidTime
+		let hour = try (time shr zipHourShift) as ZipHour otherwise throw ZipTimeError.invalidTime
+		let minute = try ((time shr zipMinuteShift) and zipMinuteBits) as ZipMinute otherwise throw ZipTimeError.invalidTime
+		let second = try ((time and zipDayBits) * zipSecondStep) as ZipSecond otherwise throw ZipTimeError.invalidTime
+		let date = try clock.CivilDate.create(year as clock.CivilYear, month: month, day: day) otherwise throw ZipTimeError.invalidTime
+		return Self{year: year, month: month, day: day, hour: hour, minute: minute, second: second, days: date.days()}
+	end 'fromDos'
+
+	/// The date and time that `seconds` after 1970-01-01 00:00:00 are, taken as UTC.
+	export static function fromUnixSeconds(seconds UnixSeconds) returns Self throws ZipTimeError
+		if seconds < zipFirstSecond or seconds > zipLastSecond then throw ZipTimeError.invalidTime
+		let days = (seconds / zipSecondsPerDay) as clock.UnixDays
+		let rest = seconds mod zipSecondsPerDay
+		let date = clock.CivilDate.fromDays(days)
+		let year = try date.year as ZipYear otherwise panic("ZipDateTime.fromUnixSeconds: the seconds are inside the years")
+		let hour = (rest / zipSecondsPerHour) as ZipHour
+		let minute = ((rest mod zipSecondsPerHour) / zipSecondsPerMinute) as ZipMinute
+		let second = (rest mod zipSecondsPerMinute) as ZipSecond
+		return Self{year: year, month: date.month, day: date.day, hour: hour, minute: minute, second: second, days: days}
+	end 'fromUnixSeconds'
+
+	/// The seconds since 1970-01-01 00:00:00 that these fields are, taken as UTC.
+	export function unixSeconds() returns UnixSeconds
+		return try (self.days * zipSecondsPerDay + (self.hour as UnixSeconds) * zipSecondsPerHour + (self.minute as UnixSeconds) * zipSecondsPerMinute + (self.second as UnixSeconds)) as UnixSeconds otherwise panic("ZipDateTime.unixSeconds: inside the years")
+	end 'unixSeconds'
+
+	/// The date as an entry states it.
+	export function dosDate() returns ZipShort
+		// A shift fails past the range of what it shifts, so each part is widened first.
+		let years = (self.year - zipFirstYear) as ZipShort
+		return (years shl zipYearShift) + ((self.month as ZipShort) shl zipDayShift) + (self.day as ZipShort)
+	end 'dosDate'
+
+	/// The time as an entry states it, an odd second rounded down.
+	export function dosTime() returns ZipShort
+		return (((self.hour as ZipShort) shl zipHourShift) + ((self.minute as ZipShort) shl zipMinuteShift) + (self.second as ZipShort) / zipSecondStep) as ZipShort
+	end 'dosTime'
+end 'ZipDateTime'

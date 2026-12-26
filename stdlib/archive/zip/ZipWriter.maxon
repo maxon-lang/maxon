@@ -1,0 +1,204 @@
+/// A writer of a zip archive.
+/// @category Archive
+
+// Content is deflated in slices of this size, and what is written waits for the sink until it is this much, so that what
+// waits stays small however large a write is.
+let zipChunkBytes = 65536
+
+/// Writes entries as a zip archive to its sink, which need not seek. A file's content is deflated and followed by a data
+/// descriptor. An empty file, a directory and a symbolic link, whose content is its target, are stored, with everything in
+/// the local header. ZIP64 records are written where a value needs them.
+///
+/// Each entry is stated as a Unix writer's: the permission bits are 0755 for a directory and for what anyone may execute
+/// and 0644 for every other entry, a directory's name ends in `/`, and a name that is not ASCII is stated to be UTF-8. The
+/// modification time is stated twice. The DOS date and time hold it as UTC, from 1980 to 2107 to two seconds, an earlier
+/// time as the first that they hold. The extended timestamp field holds it in whole seconds of 32 bits, from 1901 to 2038,
+/// and is left out beyond them. A fraction of a second is dropped. The same entries with the same content give the same
+/// bytes on every host, however the content is split.
+///
+/// Each entry is given by `begin`, a file's content after it by `writeContent`. The writer is linear: `finish` ends the
+/// archive and gives the sink back, and `abandon` abandons the sink.
+///
+/// What is written waits until there is a chunk of it, so a sink may refuse at a later call than the one that gave the
+/// bytes. After a write that the sink refuses, `unwritten`, and after content that is not of its entry's size,
+/// `sizeDiffers`, the archive is unusable: the sink is written to no more, and every later call throws that first failure.
+/// An entry that `begin` refuses, `unsupported` or `unsafePath`, writes nothing and leaves the writer as it was.
+public type ZipWriter uses Sink where Sink implements stream.ByteSink
+	var sink as Sink
+	var encoder as zipformat.ZipEncoder
+	var deflater as deflate.Deflater
+	// The bytes of the archive that the sink has not been given.
+	var ready as ByteArray
+	// The encoder counts the content of the entry here.
+	var begun as archiveentry.BegunEntry
+	var failure as archiveentry.KeptFailure
+
+	/// A writer to `sink`, which deflates with `effort`.
+	public static function over(consumes sink Sink, effort deflate.DeflateEffort = deflate.DeflateEffort.normal) returns Self
+		return Self{sink: sink, encoder: zipformat.ZipEncoder.create(), deflater: deflate.Deflater.create(effort), ready: ByteArray.create(0), begun: archiveentry.BegunEntry.nothing, failure: archiveentry.KeptFailure.none()}
+	end 'over'
+
+	/// Write what stands before the content of `entry`, which is all of an entry that has none. Throws `sizeDiffers` where
+	/// the entry before has less content than its size; `unsupported` for a hard link or a `special` entry, of which zip
+	/// has neither, a name or target that is not UTF-8 or has more than 65,535 bytes, a directory's name counted with the
+	/// `/` that the archive states, and a time before December 1901 or after 2107; and `unsafePath` for a name that holds a
+	/// `\` or begins with a letter and `:`, and for a symbolic link's target that is empty or holds a zero byte.
+	public function begin(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.requireContent()
+		self.begun = archiveentry.BegunEntry.refused
+		try self.writeHeader(entry)
+		self.begun = archiveentry.BegunEntry.entry(entry.path.clone())
+		try self.sendFull()
+	end 'begin'
+
+	/// Write `content`, the next bytes of the content of the entry that `begin` was last given. Where it would pass the
+	/// entry's size, none of it is written and `sizeDiffers` thrown. Content before the first entry, or of an entry that
+	/// `begin` refused, is `unsupported`, even none: nothing of it is written, and the writer stays as it was.
+	public function writeContent(mutates self, content ArrayView with Byte) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.begun.requireEntry()
+		try self.encoder.countContent(content) otherwise throw self.failure.keep(self.begun.wrongSize())
+		if content.count() == 0 then return
+		var taken = 0 as Count
+		while taken < content.count() 'slices'
+			let left = (content.count() - taken) as Count
+			let past = (taken + (left if left < zipChunkBytes else zipChunkBytes)) as Count
+			self.compress(try content.slice(taken, endIndex: past) otherwise panic("ZipWriter: a slice outside the content"))
+			taken = past
+			try self.sendFull()
+		end 'slices'
+		if not self.encoder.lacksContent() 'whole'
+			self.endEntry()
+			try self.sendFull()
+		end 'whole'
+	end 'writeContent'
+
+	/// End the archive with its directory and give the sink back. Where the last entry has less content than its size, where
+	/// a write fails, or where the archive is unusable already, the sink is abandoned and the failure thrown. An archive in
+	/// which a name or a content would be read as a second end record is `unsupported`, and the sink abandoned.
+	public function finish(destructs self) returns Sink throws archiveentry.ArchiveError
+		try self.writeEnd() otherwise (e) 'failed'
+			self.sink.abandon()
+			throw e
+		end 'failed'
+		return self.sink
+	end 'finish'
+
+	/// Abandon the sink, leaving the archive without its end.
+	public function abandon(destructs self)
+		self.sink.abandon()
+	end 'abandon'
+
+	function writeEnd(mutates self) throws archiveentry.ArchiveError
+		try self.failure.requireSound()
+		try self.requireContent()
+		let tail = try self.encoder.finish(ByteArray.create(0)) otherwise (e) 'refused'
+			match e 'refusal'
+				invalidEntry(problem) then throw archiveentry.ArchiveError.unsupported(problem.clone())
+				forbiddenName or
+				sizeDiffers then panic("ZipWriter.writeEnd: the entries have been taken")
+			end 'refusal'
+		end 'refused'
+		if not self.ready.isEmpty() then try self.send()
+		// The directory may be large, so it goes to the sink as it is.
+		try self.failure.send(tail, sink: self.sink)
+	end 'writeEnd'
+
+	// Refuse `entry`, or add what stands before its content to what waits for the sink.
+	function writeHeader(mutates self, entry archiveentry.ArchiveEntry) throws archiveentry.ArchiveError
+		var written = try zipEntryOf(entry)
+		var size = 0 as FileSize
+		var stored = ByteArray.create(0)
+		match entry.kind 'kind'
+			file(bytes) then size = bytes
+			symbolicLink(target) then stored = try archiveentry.EntryText.symbolicTarget.written(target)
+			directory or
+			hardLink or
+			special then break
+		end 'kind'
+		if size > 0 'deflated'
+			written.method = zipformat.zipDeflateMethod
+			let header = try self.encoder.beginDeflated(written, size: size as zipformat.ZipSize) otherwise (e) 'largeRefused'
+				throw zipRefusal(e, name: entry.path.text)
+			end 'largeRefused'
+			self.deflater.restart()
+			self.ready.append(header)
+			return
+		end 'deflated'
+		let header = try self.encoder.beginWhole(written, content: stored) otherwise (e) 'refused'
+			throw zipRefusal(e, name: entry.path.text)
+		end 'refused'
+		self.ready.append(header)
+		self.ready.append(stored)
+	end 'writeHeader'
+
+	// Deflate the next bytes of the entry's content.
+	function compress(mutates self, content ArrayView with Byte)
+		let before = self.ready.count()
+		self.deflater.write(content, into: self.ready)
+		countAdded(self.encoder, bytes: self.ready, before: before)
+	end 'compress'
+
+	// End the deflated entry, all of whose content is counted.
+	function endEntry(mutates self)
+		let before = self.ready.count()
+		self.deflater.finish(self.ready)
+		countAdded(self.encoder, bytes: self.ready, before: before)
+		self.ready.append(try self.encoder.end() otherwise panic("ZipWriter.endEntry: the content is counted and the extra field is short"))
+	end 'endEntry'
+
+	function sendFull(mutates self) throws archiveentry.ArchiveError
+		if self.ready.count() >= zipChunkBytes then try self.send()
+	end 'sendFull'
+
+	function send(mutates self) throws archiveentry.ArchiveError
+		try self.failure.send(self.ready, sink: self.sink)
+		self.ready.clear()
+	end 'send'
+
+	// Refuse to go past an entry that lacks content.
+	export function requireContent(mutates self) throws archiveentry.ArchiveError
+		try self.encoder.requireComplete() otherwise throw self.failure.keep(self.begun.wrongSize())
+	end 'requireContent'
+end 'ZipWriter'
+
+// Show `encoder` what has been added to `bytes` since there were `before`. It takes the two apart, so that the slice
+// borrows the bytes alone.
+function countAdded(mutates encoder zipformat.ZipEncoder, bytes ByteArray, before Count)
+	if bytes.count() == before then return
+	encoder.countData(try bytes.slice(before, endIndex: bytes.count()) otherwise panic("countAdded: the bytes only grow"))
+end 'countAdded'
+
+// `entry` as the format holds it, stored.
+function zipEntryOf(entry archiveentry.ArchiveEntry) returns zipformat.ZipNewEntry throws archiveentry.ArchiveError
+	var written = zipformat.ZipNewEntry.create(try entry.writtenName())
+	var kind = zipformat.ZipKind.file
+	match entry.kind 'kind'
+		file then break
+		directory then kind = zipformat.ZipKind.directory
+		symbolicLink then kind = zipformat.ZipKind.symlink
+		hardLink then throw archiveentry.ArchiveError.unsupported("a hard link, which zip has none of")
+		special then throw archiveentry.ArchiveError.unsupported("a device or a FIFO, which zip has none of")
+	end 'kind'
+	written.setUnixAttributes(kind, permissions: entry.writtenPermissions() as zipformat.ZipPermissions)
+	written.utf8 = not isAscii(written.name)
+	try written.setModified(entry.modifiedTime.seconds) otherwise throw archiveentry.ArchiveError.unsupported("a time of {entry.modifiedTime.seconds} seconds since 1970, which zip does not hold")
+	return written
+end 'zipEntryOf'
+
+function isAscii(text ByteArray) returns bool
+	for byte in text 'bytes'
+		if byte >= 0x80 then return false
+	end 'bytes'
+	return true
+end 'isAscii'
+
+// What is thrown where the format refuses the entry named `name`.
+function zipRefusal(refusal zipformat.ZipWriteError, name String) returns archiveentry.ArchiveError
+	match refusal 'refusal'
+		invalidEntry(problem) then return archiveentry.ArchiveError.unsupported(problem.clone())
+		forbiddenName then return archiveentry.ArchiveError.unsafePath(name.clone())
+		sizeDiffers then panic("zipRefusal: no content is counted as an entry begins")
+	end 'refusal'
+end 'zipRefusal'

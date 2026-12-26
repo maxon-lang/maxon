@@ -12,50 +12,12 @@ typealias GzipOfDribble = GzipReader with Dribble
 
 typealias TarOfGzipDribble = TarReader with GzipOfDribble
 
-let timeOutMessage = "the archive could not be read: the stream timed out"
-
-/// The entries of `reader`, each call made again after a time-out, with the count of the time-outs.
-function listed(mutates reader R) uses R returns Count where R implements ArchiveReader
-	var timeOuts = 0 as Count
-	var content = ByteArray.create(0)
-	var entry = ""
-	var reading = false
-	while true 'calls'
-		if reading 'content'
-			let chunk = try reader.readContent(100) otherwise (e) 'late'
-				if e.displayReason() != timeOutMessage then panic("{e.displayReason()}")
-				timeOuts = try timeOuts + 1 otherwise panic("fewer time-outs than a Count holds")
-				continue
-			end 'late'
-			if not chunk.isEmpty() 'more'
-				content.append(chunk)
-				continue
-			end 'more'
-			print("{entry}: {content.count()} bytes\n")
-			content.clear()
-			reading = false
-			continue
-		end 'content'
-		let given = try reader.next() otherwise (e) 'late'
-			if e.displayReason() != timeOutMessage then panic("{e.displayReason()}")
-			timeOuts = try timeOuts + 1 otherwise panic("fewer time-outs than a Count holds")
-			continue
-		end 'late'
-		match consumes given 'given'
-			some(held) then entry = describedEntry(held)
-			none then break 'calls'
-		end 'given'
-		reading = true
-	end 'calls'
-	return timeOuts
-end 'listed'
-
 function raw(piece Count) returns Count
 	let archive = try Gzip.decompress(fromHex(gnuPaxTarGz), most: 20000) otherwise panic("a sound fixture")
 	var source = Dribble.over(archive, piece: piece)
 	source.failEachPiece(StreamError.timedOut)
 	var reader = TarOfDribble.over(source)
-	let timeOuts = listed(reader)
+	let timeOuts = listedThroughTimeOuts(reader)
 	if timeOuts != reader.source.failures then print("{timeOuts} time-outs of {reader.source.failures}\n")
 	return timeOuts
 end 'raw'
@@ -64,7 +26,7 @@ function compressed(piece Count) returns Count
 	var source = Dribble.over(fromHex(gnuPaxTarGz), piece: piece)
 	source.failEachPiece(StreamError.timedOut)
 	var reader = TarOfGzipDribble.over(GzipOfDribble.over(source))
-	let timeOuts = listed(reader)
+	let timeOuts = listedThroughTimeOuts(reader)
 	if timeOuts != reader.source.source.failures then print("{timeOuts} time-outs of {reader.source.source.failures}\n")
 	return timeOuts
 end 'compressed'

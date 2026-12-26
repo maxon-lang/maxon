@@ -1087,6 +1087,9 @@ release's version as its heading when the release is cut.
 - `TarReader with Source` reads a tar archive from any `ByteSource`, a `.tar.gz` file through a `GzipReader`, and
   `TarWriter with Sink` writes one to any `ByteSink`. Their entries are `ArchiveEntry` values whose names are
   `ArchivePath`s, and their faults `ArchiveError`.
+- `ZipReader with Store` reads a zip archive from any `ByteStore`, an open file or bytes in memory, and `ZipWriter with Sink`
+  writes one to any `ByteSink`, with the same entries and faults. An archive that two readers could take for two different
+  ones is refused: a local header that differs from the directory, entries that share bytes, a second end record.
 - `Archive` handles the tar and tar.gz files on the disk: `Archive.open(path)` reads one, its format told by its first
   bytes, `Archive.list(path)` gives its entries, and `Archive.create(path, format: ArchiveFormat.tarGzip)` writes a new
   one from files, bytes and the tree of a directory, under a name (`addTree`) or at the top of the archive

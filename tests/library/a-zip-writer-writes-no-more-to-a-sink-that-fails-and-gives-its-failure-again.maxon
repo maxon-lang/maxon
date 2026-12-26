@@ -1,0 +1,113 @@
+// A ZipWriter over a sink that fails at one of its writes: the call that meets it throws `unwritten`, every later one
+// throws it again without writing, and `finish` abandons the sink once. `abandon` abandons the sink. The writer collects
+// what it writes into chunks, so a small entry reaches the sink only with a later one or at the end: a content that does
+// not shrink and a name of the longest length each fill a chunk.
+// with: deflate_contents
+// with: failing_sink
+// with: written_entries
+
+typealias ZipOfFailing = ZipWriter with FailingSink
+
+// Content that DEFLATE cannot shrink.
+let contentBytes = 100000
+
+function begun(mutates writer ZipOfFailing, entry ArchiveEntry)
+	try writer.begin(entry) otherwise (e) 'refused'
+		print("begin: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("begin: taken\n")
+end 'begun'
+
+function given(mutates writer ZipOfFailing, content ByteArray)
+	try writer.writeContent(content) otherwise (e) 'refused'
+		print("content: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("content: taken\n")
+end 'given'
+
+// A file, a directory whose header alone fills a chunk, and another file.
+function entries(mutates writer ZipOfFailing, content ByteArray)
+	begun(writer, entry: fileOf(ArchivePath from "a", size: contentBytes))
+	given(writer, content: content)
+	begun(writer, entry: ArchiveEntry.create(nameOf(65534), kind: ArchiveEntryKind.directory))
+	begun(writer, entry: fileOf(ArchivePath from "b", size: contentBytes))
+	given(writer, content: content)
+end 'entries'
+
+function failingAt(write WriteNumber, content ByteArray)
+	print("-- write {write} fails\n")
+	var writer = ZipOfFailing.over(FailingSink.failingAt(write))
+	entries(writer, content: content)
+	let sink = try writer.finish() otherwise (e) 'refused'
+		print("finish: {e.displayReason()}\n")
+		return
+	end 'refused'
+	print("finished after {sink.writes} writes\n")
+	sink.abandon()
+end 'failingAt'
+
+function main() returns ExitCode
+	let content = noise(contentBytes, seed: 1)
+	for write in [1, 2, 3, 4, 5, 100] 'writes'
+		failingAt(write, content: content)
+	end 'writes'
+	print("-- abandoned\n")
+	var writer = ZipOfFailing.over(FailingSink.failingAt(100))
+	begun(writer, entry: fileOf(ArchivePath from "a", size: 0))
+	writer.abandon()
+	return 0
+end 'main'
+
+//> -- write 1 fails
+//> begin: taken
+//> content: the archive could not be written: the stream failed: write 1
+//> begin: the archive could not be written: the stream failed: write 1
+//> begin: the archive could not be written: the stream failed: write 1
+//> content: the archive could not be written: the stream failed: write 1
+//> abandoned after 1 writes
+//> finish: the archive could not be written: the stream failed: write 1
+//> -- write 2 fails
+//> begin: taken
+//> content: taken
+//> begin: the archive could not be written: the stream failed: write 2
+//> begin: the archive could not be written: the stream failed: write 2
+//> content: the archive could not be written: the stream failed: write 2
+//> abandoned after 2 writes
+//> finish: the archive could not be written: the stream failed: write 2
+//> -- write 3 fails
+//> begin: taken
+//> content: taken
+//> begin: taken
+//> begin: taken
+//> content: the archive could not be written: the stream failed: write 3
+//> abandoned after 3 writes
+//> finish: the archive could not be written: the stream failed: write 3
+//> -- write 4 fails
+//> begin: taken
+//> content: taken
+//> begin: taken
+//> begin: taken
+//> content: taken
+//> abandoned after 4 writes
+//> finish: the archive could not be written: the stream failed: write 4
+//> -- write 5 fails
+//> begin: taken
+//> content: taken
+//> begin: taken
+//> begin: taken
+//> content: taken
+//> abandoned after 5 writes
+//> finish: the archive could not be written: the stream failed: write 5
+//> -- write 100 fails
+//> begin: taken
+//> content: taken
+//> begin: taken
+//> begin: taken
+//> content: taken
+//> finished after 5 writes
+//> abandoned after 5 writes
+//> -- abandoned
+//> begin: taken
+//> abandoned after 0 writes

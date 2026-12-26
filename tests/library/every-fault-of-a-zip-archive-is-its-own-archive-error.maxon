@@ -1,0 +1,479 @@
+// What a ZipReader says of archives that break a rule of the format, need what is not read, or name what no program
+// should be given. An unsafe name or link target concerns its entry alone and the reader goes on; every other fault is
+// given again by every later call.
+// with: tar_listing
+// with: zip_records
+
+typealias ZipReaderOfBytes = ZipReader with BytesSource
+
+function show(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = ZipReaderOfBytes.over(BytesSource.over(archive.clone()))
+	printEntries(reader)
+end 'show'
+
+/// The entries, then the same fault from `next` and `readContent`.
+function showKept(title String, archive ByteArray)
+	print("-- {title}\n")
+	var reader = ZipReaderOfBytes.over(BytesSource.over(archive.clone()))
+	printEntries(reader)
+	printEntries(reader)
+	_ = try reader.readContent(9) otherwise (e) 'kept'
+		print("readContent: {e.displayReason()}\n")
+		return
+	end 'kept'
+	print("readContent gave no fault\n")
+end 'showKept'
+
+function alpha() returns ZipRecords
+	return zipStored(b"a", content: b"alpha")
+end 'alpha'
+
+/// The archive of the one stored file `a` with `alpha` in it, whose directory stands at byte 36.
+function sound() returns ByteArray
+	return zipOf([alpha()])
+end 'sound'
+
+function one(consumes records ZipRecords) returns ByteArray
+	return zipOf([records])
+end 'one'
+
+function assembly() returns ZipAssembly
+	return ZipAssembly.of([alpha()])
+end 'assembly'
+
+function cutAt(archive ByteArray, length ElementIndex) returns ByteArray
+	var cut = archive.clone()
+	cut.resize(length)
+	return cut
+end 'cutAt'
+
+function endRecords()
+	var padded = assembly()
+	padded.prefix = b"#!/bin/sh\n"
+	padded.comment = b"a comment"
+	padded.trailing = ByteArray.create(3)
+	show("bytes in front, a comment and zeros behind", archive: padded.bytes())
+	show("an empty file", archive: ByteArray.create(0))
+	show("a file of two bytes of a zip archive", archive: b"PK")
+	show("a file that is no zip archive", archive: b"just some text\n")
+	show("zeros alone", archive: ByteArray.create(100))
+	show("cut inside the end record", archive: cutAt(sound(), length: 104))
+	show("cut inside an entry", archive: cutAt(sound(), length: 20))
+	var trailing = assembly()
+	trailing.trailing = b"x"
+	show("a byte behind the end record", archive: trailing.bytes())
+	var twice = assembly()
+	twice.comment = zipOf(ZipRecordList.create(0))
+	show("two end records that fit", archive: twice.bytes())
+end 'endRecords'
+
+function zip64Records()
+	var agreeing = assembly()
+	agreeing.zip64 = true
+	show("ZIP64 records that agree", archive: agreeing.bytes())
+	var deferring = assembly()
+	deferring.zip64 = true
+	deferring.count = ZipStated.some(65535)
+	deferring.diskCount = ZipStated.some(65535)
+	deferring.directorySize = ZipStated.some(4294967295)
+	deferring.directoryOffset = ZipStated.some(4294967295)
+	show("an end record that leaves all to the ZIP64 one", archive: deferring.bytes())
+	var disagreeing = assembly()
+	disagreeing.zip64 = true
+	disagreeing.count = ZipStated.some(2)
+	show("a count that the ZIP64 record states otherwise", archive: disagreeing.bytes())
+	var truncated = alpha()
+	truncated.listed.size = 4294967295
+	truncated.listed.extra = zipExtra(1, data: ByteArray.create(4))
+	show("a ZIP64 field that is too short", archive: one(truncated))
+	var missing = alpha()
+	missing.listed.size = 4294967295
+	show("a size left to a ZIP64 field that is not there", archive: one(missing))
+	var twice = alpha()
+	twice.listed.extra = zipExtra(1, data: ByteArray.create(8))
+	twice.listed.extra.append(zipExtra(1, data: ByteArray.create(8)))
+	show("two ZIP64 fields", archive: one(twice))
+	var local = alpha()
+	local.local.size = 4294967295
+	show("a local size left to a ZIP64 field that is not there", archive: one(local))
+	var overrun = alpha()
+	overrun.listed.extra = ByteArray from [9, 9, 200, 0, 1]
+	show("an extra field that runs past its list", archive: one(overrun))
+end 'zip64Records'
+
+function directories()
+	var many = assembly()
+	many.count = ZipStated.some(2)
+	many.diskCount = ZipStated.some(2)
+	show("a directory stated to hold more than it does", archive: many.bytes())
+	var few = assembly()
+	few.count = ZipStated.some(0)
+	few.diskCount = ZipStated.some(0)
+	show("a directory stated to hold less than it does", archive: few.bytes())
+	var counts = assembly()
+	counts.diskCount = ZipStated.some(0)
+	show("two counts that differ", archive: counts.bytes())
+	var short = assembly()
+	short.directorySize = ZipStated.some(46)
+	show("a directory size that is too small", archive: short.bytes())
+	var placed = assembly()
+	placed.directoryOffset = ZipStated.some(37)
+	show("a directory offset past the directory", archive: placed.bytes())
+end 'directories'
+
+function mismatched()
+	var name = alpha()
+	name.local.name = b"b"
+	showKept("another name in the local header", archive: zipOf([zipStored(b"first", content: b"1"), name]))
+	var method = alpha()
+	method.local.method = 8
+	show("another method", archive: one(method))
+	var flags = alpha()
+	flags.local.flags = zipUtf8Bit
+	show("another flag", archive: one(flags))
+	var crc = alpha()
+	crc.local.crc = 1
+	show("another CRC-32", archive: one(crc))
+	var size = alpha()
+	size.local.size = 4
+	show("another size", archive: one(size))
+	var compressed = alpha()
+	compressed.local.compressedSize = 4
+	show("another compressed size", archive: one(compressed))
+	var path = alpha()
+	path.local.extra = zipUnicodeExtra(b"a", path: b"b")
+	show("another Unicode Path", archive: one(path))
+	var elsewhere = alpha()
+	elsewhere.headerOffset = ZipStated.some(1)
+	show("no local header where the directory says", archive: one(elsewhere))
+	var described = alpha()
+	described.withDescriptor(true, wide: false)
+	show("a data descriptor", archive: one(described))
+	var wide = alpha()
+	wide.withDescriptor(false, wide: true)
+	show("a data descriptor of 64-bit sizes without a signature", archive: one(wide))
+	var other = alpha()
+	other.withDescriptor(true, wide: false)
+	try other.descriptor.set(4, value: 1) otherwise panic("a descriptor holds a CRC-32")
+	show("another data descriptor", archive: one(other))
+	var none = alpha()
+	none.withDescriptor(true, wide: false)
+	none.descriptor = ByteArray.create(0)
+	show("no data descriptor", archive: one(none))
+end 'mismatched'
+
+function overlapping()
+	var again = alpha()
+	again.headerOffset = ZipStated.some(0)
+	show("two entries of one local header", archive: zipOf([alpha(), again]))
+	var reaching = alpha()
+	reaching.listed.compressedSize = 10
+	show("an entry that reaches into the next", archive: zipOf([reaching, zipStored(b"b", content: b"beta")]))
+	var into = alpha()
+	into.listed.compressedSize = 10
+	into.listed.size = 10
+	into.local = into.listed.clone()
+	show("an entry that reaches into the directory", archive: one(into))
+	var past = alpha()
+	past.listed.compressedSize = 1000
+	past.listed.size = 1000
+	past.local = past.listed.clone()
+	show("data past the end of the file", archive: one(past))
+	var beyond = alpha()
+	beyond.headerOffset = ZipStated.some(5000)
+	show("a local header past the end of the file", archive: one(beyond))
+end 'overlapping'
+
+/// A deflated `a` whose data is `data`, which states the CRC-32 and the size of `alpha`.
+function streamed(consumes data ByteArray) returns ZipRecords
+	return ZipRecords.of(b"a", content: b"alpha", method: 8, data: data)
+end 'streamed'
+
+function sized(size ZipNumber, consumes records ZipRecords) returns ZipRecords
+	var changed = records
+	changed.local.size = size
+	changed.listed.size = size
+	return changed
+end 'sized'
+
+function contents()
+	show("a deflated file", archive: one(zipDeflated(b"a", content: b"alpha")))
+	var behind = zipStream(b"alpha")
+	behind.push(0)
+	show("a byte behind the last block", archive: one(streamed(behind)))
+	var cut = zipStream(b"alpha")
+	cut.resize(try (cut.count() - 1) as ElementIndex otherwise panic("a stream has bytes"))
+	show("a stream that the data ends inside", archive: one(streamed(cut)))
+	show("data that is no stream", archive: one(streamed(ByteArray from [7])))
+	showKept("a content longer than its size", archive: one(sized(4, records: zipDeflated(b"a", content: b"alpha"))))
+	show("a content shorter than its size", archive: one(sized(6, records: zipDeflated(b"a", content: b"alpha"))))
+	show("a stored entry of two sizes", archive: one(sized(4, records: alpha())))
+	var wrong = alpha()
+	wrong.local.crc = 1
+	wrong.listed.crc = 1
+	showKept("a CRC-32 that the content does not have", archive: one(wrong))
+	var empty = zipStored(b"e", content: ByteArray.create(0))
+	empty.local.crc = 1
+	empty.listed.crc = 1
+	show("an empty file with a CRC-32 that is not 0", archive: one(empty))
+end 'contents'
+
+function flagged(bits ZipNumber) returns ByteArray
+	var records = alpha()
+	records.withFlags(bits)
+	return one(records)
+end 'flagged'
+
+function unread()
+	showKept("an encrypted entry", archive: flagged(0x0001))
+	show("a strongly encrypted entry", archive: flagged(0x0040))
+	show("a patch", archive: flagged(0x0020))
+	var method = alpha()
+	method.local.method = 12
+	method.listed.method = 12
+	show("another method", archive: one(method))
+	var split = assembly()
+	split.disk = 1
+	show("a part of a split archive", archive: split.bytes())
+	var disk = alpha()
+	disk.disk = 1
+	show("an entry of another disk", archive: one(disk))
+end 'unread'
+
+function names()
+	show("a name that is not UTF-8", archive: one(zipStored(ByteArray from [0x61, 0xFF], content: b"x")))
+	var stated = zipStored(ByteArray from [0x61, 0xFF], content: b"x")
+	stated.withFlags(zipUtf8Bit)
+	show("a name that is not the UTF-8 it is stated to be", archive: one(stated))
+	var renamed = zipStored(b"s", content: b"x")
+	renamed.withExtra(zipUnicodeExtra(b"s", path: b"../y"))
+	var stale = zipStored(b"t", content: b"x")
+	stale.withExtra(zipUnicodeExtra(b"s", path: b"../y"))
+	var holdsNul = b"n"
+	holdsNul.push(0)
+	show("names that are refused", archive: zipOf([zipStored(b"../x", content: b"1"), zipStored(b"a", content: b"2"), zipStored(b"/abs", content: b"3"), zipStored(b"c\\d", content: b"4"), zipDirectoryOf(b"e\\/"), zipStored(holdsNul, content: b"5"), zipStored(ByteArray.create(0), content: b"6"), zipStored(b".", content: b"7"), zipDirectoryOf(b"./"), renamed, stale, zipStored(b"./b//c", content: b"8")]))
+end 'names'
+
+function links()
+	var deflated = zipDeflated(b"z", content: b"a/target")
+	deflated.externalAttributes = 0xA1FF0000
+	let backslashed = zipLink(b"w", target: b"a\\b")
+	var foreign = zipLink(b"f", target: b"a")
+	foreign.madeBy = 0x0014
+	var holdsNul = b"a"
+	holdsNul.push(0)
+	show("links", archive: zipOf([zipLink(b"l", target: b"../../anywhere"), deflated, backslashed, foreign, zipLink(b"empty", target: ByteArray.create(0)), zipLink(b"nul", target: holdsNul), zipLink(b"../l", target: b"a"), zipStored(b"after", content: b"1")]))
+	var long = ByteArray.create(0)
+	long.growFilled(65536, value: 0x61)
+	show("a link's target of more than 65535 bytes", archive: one(zipLink(b"l", target: long)))
+	show("a link's target that is not UTF-8", archive: one(zipLink(b"l", target: ByteArray from [0x61, 0xFF])))
+	var wrong = zipLink(b"l", target: b"a")
+	wrong.local.crc = 1
+	wrong.listed.crc = 1
+	showKept("a link's target with a wrong CRC-32", archive: one(wrong))
+	var sealed = zipLink(b"l", target: b"a")
+	sealed.withFlags(0x0001)
+	show("an encrypted link", archive: one(sealed))
+end 'links'
+
+function directoryEntries()
+	var stream = zipDirectoryOf(b"d/")
+	stream.local.method = 8
+	stream.listed.method = 8
+	stream.data = zipStream(ByteArray.create(0))
+	stream.local.compressedSize = stream.data.count() as ZipNumber
+	stream.listed.compressedSize = stream.data.count() as ZipNumber
+	show("a directory with the DEFLATE stream of nothing", archive: one(stream))
+	var full = zipDirectoryOf(b"d/")
+	full.listed.size = 1
+	show("a directory with content", archive: one(full))
+	var wrong = zipDirectoryOf(b"d/")
+	wrong.local.crc = 1
+	wrong.listed.crc = 1
+	showKept("a directory with a wrong CRC-32", archive: one(wrong))
+end 'directoryEntries'
+
+function main() returns ExitCode
+	endRecords()
+	zip64Records()
+	directories()
+	mismatched()
+	overlapping()
+	contents()
+	unread()
+	names()
+	links()
+	directoryEntries()
+	return 0
+end 'main'
+
+//> -- bytes in front, a comment and zeros behind
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- an empty file
+//> the archive is cut off
+//> -- a file of two bytes of a zip archive
+//> the archive is cut off
+//> -- a file that is no zip archive
+//> the archive is malformed: it is no zip archive: it has no end record
+//> -- zeros alone
+//> the archive is malformed: it is no zip archive: it has no end record
+//> -- cut inside the end record
+//> the archive is cut off
+//> -- cut inside an entry
+//> the archive is cut off
+//> -- a byte behind the end record
+//> the archive is cut off
+//> -- two end records that fit
+//> the archive is malformed: there is a second end record, at byte 105
+//> -- ZIP64 records that agree
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- an end record that leaves all to the ZIP64 one
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- a count that the ZIP64 record states otherwise
+//> the archive is malformed: the end record and the ZIP64 end record disagree, at byte 159
+//> -- a ZIP64 field that is too short
+//> the archive is malformed: a ZIP64 field is too short, at byte 36
+//> -- a size left to a ZIP64 field that is not there
+//> the archive is malformed: a ZIP64 value is missing, at byte 36
+//> -- two ZIP64 fields
+//> the archive is malformed: an extra field is repeated, at byte 36
+//> -- a local size left to a ZIP64 field that is not there
+//> the archive is malformed: a local header needs a ZIP64 field with both sizes, at byte 0
+//> -- an extra field that runs past its list
+//> the archive is malformed: an extra field runs past the end of its list, at byte 36
+//> -- a directory stated to hold more than it does
+//> the archive is malformed: the directory ends inside an entry, at byte 83
+//> -- a directory stated to hold less than it does
+//> the archive is malformed: the directory is longer than its entries, at byte 36
+//> -- two counts that differ
+//> the archive is malformed: the two counts of entries differ, at byte 83
+//> -- a directory size that is too small
+//> the archive is malformed: a directory entry does not begin with its signature, at byte 37
+//> -- a directory offset past the directory
+//> the archive is malformed: the directory begins before the offset it states, at byte 83
+//> -- another name in the local header
+//> file[1] first 644 315532800.000000000: "1"
+//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
+//> the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
+//> readContent: the archive is malformed: the name of the local header at byte 36 differs from the directory (entry 'a')
+//> -- another method
+//> the archive is malformed: the method of the local header at byte 0 differs from the directory (entry 'a')
+//> -- another flag
+//> the archive is malformed: a flag of the local header at byte 0 differs from the directory (entry 'a')
+//> -- another CRC-32
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> -- another size
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> -- another compressed size
+//> the archive is malformed: the CRC-32 or a size of the local header at byte 0 differs from the directory (entry 'a')
+//> -- another Unicode Path
+//> the archive is malformed: the Unicode Path of the local header at byte 0 differs from the directory (entry 'a')
+//> -- no local header where the directory says
+//> the archive is malformed: no local header is where the directory says, at byte 1
+//> -- a data descriptor
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- a data descriptor of 64-bit sizes without a signature
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- another data descriptor
+//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry 'a')
+//> -- no data descriptor
+//> the archive is malformed: the data descriptor of the entry at byte 0 differs from the directory (entry 'a')
+//> -- two entries of one local header
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> -- an entry that reaches into the next
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> -- an entry that reaches into the directory
+//> the archive is malformed: the entry at byte 0 shares bytes with another or with the directory (entry 'a')
+//> -- data past the end of the file
+//> the archive is cut off
+//> -- a local header past the end of the file
+//> the archive is cut off
+//> -- a deflated file
+//> file[5] a 644 315532800.000000000: "alpha"
+//> end
+//> -- a byte behind the last block
+//> file[5] a 644 315532800.000000000: the archive is malformed: bytes are left over after the DEFLATE stream (entry 'a')
+//> -- a stream that the data ends inside
+//> file[5] a 644 315532800.000000000: the archive is malformed: the data ends before its DEFLATE stream does (entry 'a')
+//> -- data that is no stream
+//> file[5] a 644 315532800.000000000: the archive is malformed: the compressed data is malformed: a block has the reserved type (entry 'a')
+//> -- a content longer than its size
+//> file[4] a 644 315532800.000000000: the content of "a" is not of the size of its entry
+//> the content of "a" is not of the size of its entry
+//> readContent: the content of "a" is not of the size of its entry
+//> -- a content shorter than its size
+//> file[6] a 644 315532800.000000000: the content of "a" is not of the size of its entry
+//> -- a stored entry of two sizes
+//> file[4] a 644 315532800.000000000: the content of "a" is not of the size of its entry
+//> -- a CRC-32 that the content does not have
+//> file[5] a 644 315532800.000000000: the checksum of "a" does not match
+//> the checksum of "a" does not match
+//> readContent: the checksum of "a" does not match
+//> -- an empty file with a CRC-32 that is not 0
+//> file[0] e 644 315532800.000000000: the checksum of "e" does not match
+//> -- an encrypted entry
+//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry 'a')
+//> not supported: an encrypted entry is not read (entry 'a')
+//> readContent: not supported: an encrypted entry is not read (entry 'a')
+//> -- a strongly encrypted entry
+//> file[5] a 644 315532800.000000000: not supported: an encrypted entry is not read (entry 'a')
+//> -- a patch
+//> file[5] a 644 315532800.000000000: not supported: a patch of a file is not read (entry 'a')
+//> -- another method
+//> file[5] a 644 315532800.000000000: not supported: compression method 12 is not read (entry 'a')
+//> -- a part of a split archive
+//> not supported: the zip archive is a part of a split archive, at byte 83, which is not read
+//> -- an entry of another disk
+//> not supported: the zip archive is a part of a split archive, at byte 36, which is not read
+//> -- a name that is not UTF-8
+//> not supported: an entry's name that is not UTF-8
+//> -- a name that is not the UTF-8 it is stated to be
+//> the archive is malformed: a name or comment that is stated to be UTF-8 is not, at byte 33
+//> -- names that are refused
+//> "../x" is not a safe name
+//> file[1] a 644 315532800.000000000: "2"
+//> "/abs" is not a safe name
+//> "c\\d" is not a safe name
+//> "e\\/" is not a safe name
+//> "n\u0000" is not a safe name
+//> "" is not a safe name
+//> "." is not a safe name
+//> "../y" is not a safe name
+//> file[1] t 644 315532800.000000000: "x"
+//> file[1] b/c 644 315532800.000000000: "8"
+//> end
+//> -- links
+//> symlink l -> ../../anywhere 777 315532800.000000000
+//> symlink z -> a/target 777 315532800.000000000
+//> symlink w -> a\b 777 315532800.000000000
+//> file[1] f 644 315532800.000000000: "a"
+//> "" is not a safe name
+//> "a\u0000" is not a safe name
+//> "../l" is not a safe name
+//> file[1] after 644 315532800.000000000: "1"
+//> end
+//> -- a link's target of more than 65535 bytes
+//> not supported: a symbolic link's target of more than 65535 bytes
+//> -- a link's target that is not UTF-8
+//> not supported: a symbolic link's target that is not UTF-8
+//> -- a link's target with a wrong CRC-32
+//> the checksum of "l" does not match
+//> the checksum of "l" does not match
+//> readContent: the checksum of "l" does not match
+//> -- an encrypted link
+//> not supported: an encrypted entry is not read (entry 'l')
+//> -- a directory with the DEFLATE stream of nothing
+//> directory d 755 315532800.000000000
+//> end
+//> -- a directory with content
+//> the archive is malformed: a directory states content, at byte 32
+//> -- a directory with a wrong CRC-32
+//> the checksum of "d/" does not match
+//> the checksum of "d/" does not match
+//> readContent: the checksum of "d/" does not match
