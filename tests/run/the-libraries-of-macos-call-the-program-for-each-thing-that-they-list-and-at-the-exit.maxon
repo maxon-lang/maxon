@@ -1,0 +1,190 @@
+// libSystem of macOS calls the program: a sort asks for the order of two numbers, and a search that it makes within that for two more; another sort
+// gives each question a context; a walk of a directory gives each file as a text, a record of the system and a number; the loader gives the header of
+// each image that the worker has; and a kept function is called as the process exits. A function that gives other than 0 ends a walk.
+// with: foreigners
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: foreignLibrary
+//> sorted, those of a list first: 1 5 9 -3 4 6
+//> sorted with a context, the greatest first: 9 6 5 4 1 -3, given at each question: true
+//> files: 3, directories: 2, bytes: 6
+//> a walk that ends at its first: 7, 1 seen
+//> images: there are some, each of 64 bits: true
+//> at the exit: called 1 times, exited(3)
+//> left behind: 0
+
+typealias CIntArray = Array with CInt
+
+typealias Tally = int(0 to 1000000)
+
+// What ftw says of a path: a file and a directory.
+let isFile = 0 as CInt
+
+let isDirectory = 1 as CInt
+
+// The magic number of a header of 64 bits, MH_MAGIC_64.
+let headerMagic = 0xFEEDFACF as CUint32
+
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+typealias Before = FixedArray with 96 CUint8
+
+// The start of macOS's struct stat, to its size.
+type Status
+	export let before as Before
+	export let size as CInt64
+end 'Status'
+
+// The start of a struct mach_header_64.
+type Header
+	export let magic as CUint32
+end 'Header'
+
+typealias Compare = function(mutates Mac, Cell, Cell) returns CInt
+
+typealias CompareIn = function(mutates Mac, ForeignPointer, Cell, Cell) returns CInt
+
+typealias EachFile = function(mutates Mac, String, Status, CInt) returns CInt
+
+typealias EachImage = function(mutates Mac, Header, CLong)
+
+typealias AtExit = function(mutates Mac)
+
+foreign type Mac has library "/usr/lib/libSystem.B.dylib"
+	export var files as Tally
+	export var directories as Tally
+	export var total as CInt64
+	export var good as bool
+	foreign function qsort(mutates values CIntArray, count CSize, width CSize, compare Compare)
+	foreign function qsort_r(mutates values CIntArray, count CSize, width CSize, context ForeignPointer, compare CompareIn)
+	foreign function bsearch(key Cell, values CIntArray, count CSize, width CSize, compare Compare) returns ForeignPointer
+	foreign function ftw(path String, each EachFile, descriptors CInt) returns CInt
+	foreign function _dyld_register_func_for_add_image(f ForeignPointer)
+	foreign function atexit(f ForeignPointer) returns CInt
+	foreign function exit(code CInt)
+	foreign function calloc(count CSize, bytes CSize) returns ForeignPointer
+end 'Mac'
+
+function more(n Tally) returns Tally
+	return try n + 1 otherwise panic("more than any machine has")
+end 'more'
+
+function order(a CInt, b CInt) returns CInt
+	if a < b then return -1
+	return 1 if a > b else 0
+end 'order'
+
+function ascending(mutates _ Mac, a Cell, b Cell) returns CInt
+	return order(a.value, b: b.value)
+end 'ascending'
+
+function isListed(mutates c Mac, n CInt) returns bool
+	let found = try c.bsearch(Cell.of(n), values: [1, 5, 9], count: 3, width: 4, compare: ascending) otherwise panic("bsearch")
+	return found != ForeignPointer.none
+end 'isListed'
+
+function listedFirst(mutates c Mac, a Cell, b Cell) returns CInt
+	let isFirst = isListed(c, n: a.value)
+	let isSecond = isListed(c, n: b.value)
+	if isFirst != isSecond then return -1 if isFirst else 1
+	return order(a.value, b: b.value)
+end 'listedFirst'
+
+function descending(mutates c Mac, given ForeignPointer, context ForeignPointer, a Cell, b Cell) returns CInt
+	if given != context then c.good = false
+	return order(b.value, b: a.value)
+end 'descending'
+
+function eachFile(mutates c Mac, path String, status Status, kind CInt) returns CInt
+	if kind == isFile then c.files = more(c.files)
+	if kind == isFile then c.total = try c.total + status.size otherwise panic("more bytes than were written")
+	if kind == isDirectory then c.directories = more(c.directories)
+	if path.isEmpty() then c.good = false
+	return 0
+end 'eachFile'
+
+function firstFile(mutates c Mac, _ String, _ Status, _ CInt) returns CInt
+	c.files = more(c.files)
+	return 7
+end 'firstFile'
+
+function eachImage(mutates c Mac, header Header, _ CLong)
+	c.files = more(c.files)
+	if header.magic != headerMagic then c.good = false
+end 'eachImage'
+
+function atExit(mutates c Mac)
+	c.files = more(c.files)
+end 'atExit'
+
+function printed(title String, values CIntArray)
+	print("{title}:")
+	for v in values 'values'
+		print(" {v}")
+	end 'values'
+end 'printed'
+
+function sorts(mutates c Mac) throws ForeignError
+	var values = CIntArray from [6, 9, -3, 1, 4, 5]
+	try c.qsort(values, count: 6, width: 4, compare: listedFirst)
+	printed("sorted, those of a list first", values: values)
+	print("\n")
+	let context = try c.calloc(1, bytes: 8)
+	let wanted = context.clone()
+	try c.qsort_r(values, count: 6, width: 4, context: context, compare: function(lib, given, a, b) gives descending(lib, given: given, context: wanted, a: a, b: b))
+	printed("sorted with a context, the greatest first", values: values)
+	print(", given at each question: {c.good}\n")
+end 'sorts'
+
+function walks(mutates c Mac, top FilePath) throws ForeignError
+	_ = try c.ftw(top.path, each: eachFile, descriptors: 4)
+	print("files: {c.files}, directories: {c.directories}, bytes: {c.total}\n")
+	c.files = 0
+	print("a walk that ends at its first: {try c.ftw(top.path, each: firstFile, descriptors: 4)}, ")
+	print("{c.files} seen\n")
+end 'walks'
+
+// The loader calls the function for each image that it has as it takes it, and keeps it for those that it loads later.
+function listsImages(mutates c Mac) throws ForeignError
+	c.files = 0
+	let kept = try c.keep(eachImage as EachImage)
+	try c._dyld_register_func_for_add_image(kept.pointer()) otherwise panic("the function was not registered")
+	print("images: there are some, each of 64 bits: {c.files > 0 and c.good}\n")
+	try c.release(kept)
+end 'listsImages'
+
+function exits(mutates c Mac) throws ForeignError
+	let kept = try c.keep(atExit as AtExit)
+	_ = try c.atexit(kept.pointer()) otherwise 1
+	c.files = 0
+	try c.exit(3) otherwise (e) 'ended'
+		print("at the exit: called {c.files} times, {callText(e)}\n")
+	end 'ended'
+	try c.release(kept)
+end 'exits'
+
+function written(directory FilePath, name String, content String)
+	try File.writeText(directory.join(name), content: content) otherwise panic("{name} was not written")
+end 'written'
+
+function main() returns ExitCode
+	let top = try Directory.createTemporary("mx-walked-*") otherwise panic("no directory to work in")
+	let inner = top.join("inner")
+	try Directory.createAll(inner) otherwise panic("no directory in it")
+	written(top, name: "a", content: "a")
+	written(top, name: "b", content: "bb")
+	written(inner, name: "c", content: "ccc")
+	var c = try Mac.open(0, directories: 0, total: 0, good: true) otherwise panic("open")
+	try sorts(c) otherwise panic("sorts")
+	try walks(c, top: top) otherwise panic("walks")
+	try listsImages(c) otherwise panic("lists images")
+	try exits(c) otherwise panic("exits")
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

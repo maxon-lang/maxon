@@ -473,19 +473,24 @@ function switchToScheduler(context Count, intent Count)
 	// Go's mcall throws on g0's stack: the switch would keep a place on the worker's stack for the green thread's, and the worker would
 	// go on over it.
 	if offGreenStack(context) then lockFatal("a green thread switched away while its thread is off the green thread's stack")
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
-	let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
-	shiftGreenHeap(context, g: g, arriving: false)
-	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+	#if os(Windows) or os(Linux) or os(macOS)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		__Raw.storeWord(context, offset: contextIntentOffset, value: intent)
+		let from = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		shiftGreenHeap(context, g: g, arriving: false)
+		if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'unkept'
+			switchStacks(context, from: from, onto: threadBlockSwitch(context))
+			shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+			return
+		end 'unkept'
+		shiftGreenClock(g, arriving: false)
 		switchStacks(context, from: from, onto: threadBlockSwitch(context))
+		shiftGreenClock(g, arriving: true)
 		shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
-		return
-	end 'unkept'
-	shiftGreenClock(g, arriving: false)
-	switchStacks(context, from: from, onto: threadBlockSwitch(context))
-	shiftGreenClock(g, arriving: true)
-	shiftGreenHeap(__Raw.threadContext(), g: g, arriving: true)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
 end 'switchToScheduler'
 
 // inHandler is whether the running thread, whose context it is given, runs a handler that the system called: a signal's on Linux and

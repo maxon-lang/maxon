@@ -5,16 +5,19 @@
 // with: sharedobjects
 // with: library_code
 // with: recorded_c
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
 // with: foreigners
 // with: core_limit
 // with: ends
 // with: library_search
-// unsupported-targets: x64-windows, arm64-linux, arm64-macos, wasm32-wasi
+// unsupported-targets: x64-windows, wasm32-wasi
 // native-only: foreignLibrary
-//> a handler while C runs: got 10
-//> on the stack of a signal: got 12, refused 0
-//> a child by fork: got 0, gives 1
-//> a child by vfork: got 0, gives 1
+//> a handler while C runs: the signal as due
+//> on the stack of a signal: the signal as due, refused 0
+//> a child by fork: got 0, gives 1, of 1 call of the program's
+//> a child by vfork: got 0, gives 1, of 1 call of the program's
 //> a handler while the worker waits: within protocolBroken, the call ended
 //> left behind: 0
 
@@ -22,17 +25,32 @@ typealias Handler = function(mutates Signals, CInt)
 
 typealias Numbered = function(mutates Signals, CInt64) returns CInt64
 
-// SIGUSR1, SIGUSR2 and SIGALRM.
-let userSignal = 10 as CInt
+typealias Tally = int(0 to 1000)
 
-let otherSignal = 12 as CInt
+#if os(macOS)
+	let signalLibrary = "/usr/lib/libSystem.B.dylib"
 
+	// SIGUSR1 and SIGUSR2.
+	let userSignal = 30 as CInt
+
+	let otherSignal = 31 as CInt
+#else
+	let signalLibrary = "libc.so.6"
+
+	// SIGUSR1 and SIGUSR2.
+	let userSignal = 10 as CInt
+
+	let otherSignal = 12 as CInt
+#endif
+
+// SIGALRM.
 let alarmSignal = 14 as CInt
 
 let alarmMicros = 2000 as CUint
 
-foreign type Signals has library [libraryOfCName, "libc.so.6"]
+foreign type Signals has library [libraryOfCName, signalLibrary]
 	export var got as String
+	export var runs as Tally
 	foreign function mx_forks(f Numbered, number CInt64) returns CInt64
 	foreign function mx_vforks(f Numbered, number CInt64) returns CInt64
 	foreign function mx_on_a_signal_stack(handler ForeignPointer, signal CInt) returns CInt
@@ -49,6 +67,7 @@ end 'comes'
 
 function adds(mutates c Signals, n CInt64) returns CInt64
 	c.got = "{n}"
+	c.runs = try c.runs + 1 otherwise panic("more calls than the test has")
 	return try n + 1 otherwise panic("no number of the test")
 end 'adds'
 
@@ -65,7 +84,7 @@ function whileCRuns(mutates c Signals)
 	let handler = kept(c)
 	_ = try c.signal(userSignal, handler: handler.pointer()) otherwise panic("signal")
 	_ = try c.raise(userSignal) otherwise panic("raise")
-	print("a handler while C runs: got {c.got}\n")
+	print("a handler while C runs: the signal {asDue(c.got, due: "{userSignal}")}\n")
 	released(c, handler: handler)
 end 'whileCRuns'
 
@@ -73,7 +92,7 @@ end 'whileCRuns'
 function onTheStackOfASignal(mutates c Signals)
 	let handler = kept(c)
 	let refused = try c.mx_on_a_signal_stack(handler.pointer(), signal: otherSignal) otherwise 1
-	print("on the stack of a signal: got {c.got}, refused {refused}\n")
+	print("on the stack of a signal: the signal {asDue(c.got, due: "{otherSignal}")}, refused {refused}\n")
 	released(c, handler: handler)
 end 'onTheStackOfASignal'
 
@@ -82,15 +101,16 @@ function forked(mutates c Signals)
 		print("a child by fork: {callText(e)}\n")
 		return
 	end 'failed'
-	print("a child by fork: got {c.got}, gives {gave}\n")
+	print("a child by fork: got {c.got}, gives {gave}, of {c.runs} call of the program's\n")
 end 'forked'
 
 function vforked(mutates c Signals)
+	c.runs = 0
 	let gave = try c.mx_vforks(adds, number: 41) otherwise (e) 'failed'
 		print("a child by vfork: {callText(e)}\n")
 		return
 	end 'failed'
-	print("a child by vfork: got {c.got}, gives {gave}\n")
+	print("a child by vfork: got {c.got}, gives {gave}, of {c.runs} call of the program's\n")
 end 'vforked'
 
 // waited has the alarm come again and again while a function that C called runs, until the worker has ended: one that comes while C runs is served, and
@@ -124,8 +144,8 @@ end 'sleeps'
 
 function main() returns ExitCode
 	leaveNoCore()
-	let top = libraryPlaced(libraryOfCName, image: libraryOfC())
-	var c = try Signals.open("") otherwise panic("open")
+	let top = libraryPlaced(libraryOfCName, image: imageOfC())
+	var c = try Signals.open("", runs: 0) otherwise panic("open")
 	whileCRuns(c)
 	onTheStackOfASignal(c)
 	forked(c)

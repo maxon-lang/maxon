@@ -1,22 +1,19 @@
-// The server reads a program for its own host, and a function is kept only where C can call the program (E3104 elsewhere).
-#if arch(x64)
-	// keeperSource is a program that keeps a function of its own in a library value, with statement as line 11.
-	function keeperSource(statement String) returns String
-		return "foreign type Crt has library \"ucrtbase.dll\"\n\tforeign function abs(n CInt) returns CInt\nend 'Crt'\n\nfunction called(mutates c Crt, n CInt) returns CInt\n\treturn n\nend 'called'\n\nfunction keeps(mutates c Crt) throws ForeignError\n\tlet held = try c.keep(called)\n\t{statement}\n\ttry c.release(held)\nend 'keeps'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
-	end 'keeperSource'
+// keeperSource is a program that keeps a function of its own in a library value, with statement as line 11.
+function keeperSource(statement String) returns String
+	return "foreign type Crt has library \"ucrtbase.dll\"\n\tforeign function abs(n CInt) returns CInt\nend 'Crt'\n\nfunction called(mutates c Crt, n CInt) returns CInt\n\treturn n\nend 'called'\n\nfunction keeps(mutates c Crt) throws ForeignError\n\tlet held = try c.keep(called)\n\t{statement}\n\ttry c.release(held)\nend 'keeps'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'keeperSource'
 
-	test 'completion on a library value offers what the compiler supplies, and on a kept function its pointer'
-		let supplied = try completionLabelsFor(keeperSource("c."), line: 10, character: 3, after: "`c.`")
-		try assertCompletionOffersEach(supplied, wanted: ["abs", "close", "lastError", "keep", "release"], after: "`c.`")
-		let kept = try completionLabelsFor(keeperSource("held."), line: 10, character: 6, after: "`held.`")
-		try assertCompletionOffersEach(kept, wanted: ["pointer"], after: "`held.`")
-		try Expect.isFalse(kept.contains("ended"), message: "the end of a kept function is the library value's to make, so its own method is not offered")
-	end 'completion on a library value offers what the compiler supplies, and on a kept function its pointer'
+test 'completion on a library value offers what the compiler supplies, and on a kept function its pointer'
+	let supplied = try completionLabelsFor(keeperSource("c."), line: 10, character: 3, after: "`c.`")
+	try assertCompletionOffersEach(supplied, wanted: ["abs", "close", "lastError", "keep", "release"], after: "`c.`")
+	let kept = try completionLabelsFor(keeperSource("held."), line: 10, character: 6, after: "`held.`")
+	try assertCompletionOffersEach(kept, wanted: ["pointer"], after: "`held.`")
+	try Expect.isFalse(kept.contains("ended"), message: "the end of a kept function is the library value's to make, so its own method is not offered")
+end 'completion on a library value offers what the compiler supplies, and on a kept function its pointer'
 
-	test 'hover on keep and on release shows what they take, give and throw'
-		let keep = try hoverRendering(keeperSource("print(\"\")"), line: 9, character: 19)
-		try Expect.contains(keep, needle: "function keep(mutates self, consumes f F) uses F returns Kept with F throws ForeignError", message: "the declaration of keep. It rendered: {keep}")
-		let release = try hoverRendering(keeperSource("print(\"\")"), line: 11, character: 9)
-		try Expect.contains(release, needle: "function release(mutates self, consumes kept Kept with F) uses F throws ForeignError", message: "the declaration of release. It rendered: {release}")
-	end 'hover on keep and on release shows what they take, give and throw'
-#endif
+test 'hover on keep and on release shows what they take, give and throw'
+	let keep = try hoverRendering(keeperSource("print(\"\")"), line: 9, character: 19)
+	try Expect.contains(keep, needle: "function keep(mutates self, consumes f F) uses F returns Kept with F throws ForeignError", message: "the declaration of keep. It rendered: {keep}")
+	let release = try hoverRendering(keeperSource("print(\"\")"), line: 11, character: 9)
+	try Expect.contains(release, needle: "function release(mutates self, consumes kept Kept with F) uses F throws ForeignError", message: "the declaration of release. It rendered: {release}")
+end 'hover on keep and on release shows what they take, give and throw'

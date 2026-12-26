@@ -24,40 +24,13 @@ end 'the description of E3104 names the targets of the list and the condition th
 
 // Whether the runtime of target, which serves a foreign worker or does not, is to have entry.
 function entryDue(entry ir.Rt, target ast.Target, serves bool) returns bool
-	if entry == ir.Rt.rtForeignSlots then return systemHasCallbacks(target.system)
 	// The reaper of a Linux run waits for the worker's first thread, which the system of no other needs told.
 	if entry == ir.Rt.rtForeignServerWatched or entry == ir.Rt.rtForeignServerLooked then return serves and target.system == ast.TargetSystem.linux
 	return serves
 end 'entryDue'
 
-let callbackType = "typealias Entry = function(mutates Maths, CInt)\n\nforeign type Maths has library \"m\"\n\tforeign function each(step Entry)\nend 'Maths'\n\nfunction onExit(mutates c Maths, code CInt)\n\tprint(\"\{code\}\\n\")\nend 'onExit'\n\nfunction keeps(mutates c Maths) throws ForeignError\n\tlet kept = try c.keep(onExit)\n\ttry c.release(kept)\nend 'keeps'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-test 'a function that C calls is refused where it is given on each target that calls C and is not of its own list'
-	let targets = ast.callbackTargets()
-	for target in ast.foreignTargets() 'targets'
-		let refusal = "E3104 C calls a function of the program only on {table.joinedWords(ast.targetNames(targets))}, not on {target.name()}: write this inside '#if {ast.directiveCondition(targets)}'"
-		let expected = "" if ast.targetIndex(targets, target: target).isSome() else "{refusal}\n{refusal}"
-		table.assertEqStr(errorsOf("callback", main: callbackType, store: "", target: target), expected: expected, label: "the errors on {target.name()}")
-	end 'targets'
-end 'a function that C calls is refused where it is given on each target that calls C and is not of its own list'
-
-test 'the description of E3104 names the targets on which C calls the program'
-	let described = diag.describeCode(diag.errTargetUnsupported).unwrap()
-	let wanted = "for a target other than {table.joinedWords(ast.targetNames(ast.callbackTargets()))}: write it inside `#if {ast.directiveCondition(ast.callbackTargets())}`."
-	if not described.contains(wanted) then panic("the row of E3104 in codes.tsv is to hold: {wanted}")
-end 'the description of E3104 names the targets on which C calls the program'
-
-// systemHasCallbacks is whether C calls the program on some target of a system, by which an entry says that it is missing: the others of its targets
-// are refused by the check.
-function systemHasCallbacks(system ast.TargetSystem) returns bool
-	for target in ast.callbackTargets() 'targets'
-		if target.system == system then return true
-	end 'targets'
-	return false
-end 'systemHasCallbacks'
-
 // A system may have the worker before its targets are of the list.
-test 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
+test 'the runtime of a target has every entry of a foreign worker or none, and every target of the list has them'
 	var entries = 0 as Count
 	for target in ast.knownTargets() 'targets'
 		let serves = not ir.entryMissingOn(ir.Rt.rtServeForeign, system: target.system)
@@ -71,7 +44,7 @@ test 'the runtime of a target has every entry of a foreign worker or none, the s
 		end 'entries'
 	end 'targets'
 	if entries < 100 then panic("the table has {entries} entries of a foreign worker")
-end 'the runtime of a target has every entry of a foreign worker or none, the slots that C calls where it has callbacks, and every target of the list has them'
+end 'the runtime of a target has every entry of a foreign worker or none, and every target of the list has them'
 
 let widthsSource = "typealias Longs = Array with CLong\n\ntype Pair\n\tvar tag as CUint8\n\tvar long as CLong\n\tvar next as CUint8\n\tvar unsigned as CUlong\nend 'Pair'\n\nforeign type Maths has library \"m\"\n\tforeign function fixed(a CInt32, b CUint32, c CInt64, d CUint64)\n\tforeign function named(a CInt, b CUint, c CLong, d CUlong, e CSize) returns CLong\n\tforeign function held(consumes p Pair) returns Pair\nend 'Maths'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 

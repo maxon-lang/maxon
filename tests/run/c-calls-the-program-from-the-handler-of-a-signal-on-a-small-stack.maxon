@@ -1,0 +1,63 @@
+// A handler of a signal may run on a stack of its own that is as small as a system asks or a library of C gives it, and call a function of the program from
+// it: the call is answered and stays within that stack, so the memory on both sides of it is as C left it.
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: foreigners
+// with: core_limit
+// with: library_search
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> on a small stack of a signal: answered 42, 0 bytes around the stack overwritten
+//> left behind: 0
+
+typealias Answering = function(mutates Signals, CInt) returns CInt
+
+#if os(macOS)
+	// SIGUSR1.
+	let userSignal = 30 as CInt
+
+	// MINSIGSTKSZ, below which sigaltstack refuses a stack.
+	let smallStackBytes = 32768 as CSize
+#else
+	// SIGUSR1.
+	let userSignal = 10 as CInt
+
+	// SIGSTKSZ, which C's headers give a handler's stack.
+	#if arch(arm64)
+		let smallStackBytes = 16384 as CSize
+	#else
+		let smallStackBytes = 8192 as CSize
+	#endif
+#endif
+
+foreign type Signals has library libraryOfCName
+	foreign function mx_on_a_small_stack(f Answering, value CInt, signal CInt, bytes CSize, mutates overwritten CInt) returns CInt
+end 'Signals'
+
+function answers(mutates c Signals, n CInt) returns CInt
+	return try n + 1 otherwise panic("no number of the test")
+end 'answers'
+
+// onASmallStack has C give the handler of a signal a stack of the size, with a pattern on both sides of it, and call the program from the handler.
+function onASmallStack(mutates c Signals)
+	var overwritten = 0 as CInt
+	let answered = try c.mx_on_a_small_stack(answers, value: 41, signal: userSignal, bytes: smallStackBytes, overwritten: overwritten) otherwise (e) 'ended'
+		print("on a small stack of a signal: {callText(e)}\n")
+		return
+	end 'ended'
+	print("on a small stack of a signal: answered {answered}, {overwritten} bytes around the stack overwritten\n")
+end 'onASmallStack'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(libraryOfCName, image: imageOfC())
+	var c = try Signals.open() otherwise panic("open")
+	onASmallStack(c)
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

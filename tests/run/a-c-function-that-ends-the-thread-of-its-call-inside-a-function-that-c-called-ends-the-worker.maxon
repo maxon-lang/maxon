@@ -1,0 +1,90 @@
+// A function that C calls makes a call of its own, which ends the thread that it runs on, and that is the thread of the call around it, on whose stack
+// C waits for the function. The worker ends, though another thread of the library goes on: the call inside the function says how, once, and the one
+// around it that the worker has ended. On Linux the end of a thread unwinds its stack, and ends the worker where it comes to the code that C called
+// the function by. macOS unwinds nothing there, and the worker ends by what it keeps for the end of its thread.
+// with: foreigners
+// with: library_search
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignLibrary
+//> inside the function: as due, the call around it: ended, the next call: ended
+//> the worker has ended: true
+//> the other thread was not waited for: true
+
+// How long the library's other thread sleeps, which ends the process where the program does not, so that a fault of the test is no hang, and the
+// time that is well below it.
+let sleepSeconds = 25
+
+let boundNanos = 20000000000
+
+#if os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+
+	// RTLD_DEFAULT, for which dlsym looks in everything that is loaded.
+	let everywhere = -2 as CLong
+
+	let endedInside = "exited(0)"
+#else
+	let library = "libc.so.6"
+
+	let everywhere = 0 as CLong
+
+	let endedInside = "protocolBroken"
+#endif
+
+typealias ThreadIds = Array with CUint64
+
+typealias Values = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Threads, Cell, Cell) returns CInt
+
+foreign type Threads has library library
+	export var inside as String
+	foreign function getpid() returns CInt
+	foreign function dlsym(module CLong, name String) returns ForeignPointer
+	foreign function pthread_create(mutates thread ThreadIds, attributes ForeignPointer, start ForeignPointer, argument CSize) returns CInt
+	foreign function pthread_exit(value CSize)
+	foreign function qsort(mutates values Values, count CSize, width CSize, compare Compare)
+end 'Threads'
+
+function ends(mutates c Threads, _ Cell, _ Cell) returns CInt
+	try c.pthread_exit(0) otherwise (e) 'failed'
+		c.inside = callText(e)
+		return 0
+	end 'failed'
+	c.inside = "a result"
+	return 0
+end 'ends'
+
+// next is how a call after the others ends.
+function next(mutates c Threads) returns String
+	_ = try c.getpid() otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "a result"
+end 'next'
+
+function main() returns ExitCode
+	let start = Clock.nowNanos()
+	var c = try Threads.open("nothing") otherwise panic("a worker did not start")
+	let sleep = try c.dlsym(everywhere, name: "sleep") otherwise panic("the C library has no sleep")
+	var thread = [0] as ThreadIds
+	if (try c.pthread_create(thread, attributes: ForeignPointer.none, start: sleep, argument: sleepSeconds) otherwise -1) != 0 then panic("no thread")
+	let id = try c.getpid() otherwise panic("no process of the worker")
+	var worker = try Process.open(try id as Pid otherwise panic("{id} is no process")) otherwise panic("the worker does not run")
+	var values = [2, 1] as Values
+	var around = "a result"
+	try c.qsort(values, count: 2, width: 4, compare: ends) otherwise (e) 'failed'
+		around = callText(e)
+	end 'failed'
+	let gone = try worker.hasEnded() otherwise false
+	worker.close()
+	print("inside the function: {asDue(c.inside, due: endedInside)}, the call around it: {around}, the next call: {next(c)}\n")
+	print("the worker has ended: {gone}\n")
+	print("the other thread was not waited for: {Clock.elapsedNanos(start) < boundNanos}\n")
+	c.close()
+	return 0
+end 'main'

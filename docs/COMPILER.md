@@ -6189,7 +6189,7 @@ crosses only where every field of it, at any depth, is visible at the declaratio
 A function type that a C function takes is `ForeignCrossing.callback`, and `ast.foreignCallback` judges its parts, for the
 declaration of the C function and for `keep` alike, by what the module that declares the foreign type sees. The layout of what C gives
 (`ast.CallbackLayout`) is made by the same walk, which takes a parameter that `consumes` for the runtime's own tests alone.
-`ast.hasCallbacks` says on which targets C can call the program, and on any other the check refuses a callback where it is given (`E3104`). A function given for one call is judged as a call by the caller: the index of the
+C can call the program on every target that takes a foreign type (`ast.takesForeignTypes`). A function given for one call is judged as a call by the caller: the index of the
 parameter goes in the checker's `waitParams`, as that of a parameter whose function the body calls does. One that is kept is judged after the module's bodies, with
 the requirements of an interface that requires service (`verifyKept`, `maxon-bin/check/kept.maxon`), by the same verdict
 (`refuseAsHeld`), since only then is it known what each function waits for.
@@ -6278,6 +6278,11 @@ once it has found the section to be of its own layout (`foreignLayoutVersion`) a
 image that has a worker with the build ID of its code, which the program writes in the section (`foreignImageStamp`). The stamp tells
 another version of the program, and is no check against a file that someone has changed. A worker that refuses writes why as the answer to
 request 0, and `open` fails with `workerNotStarted`.
+
+A worker that cannot go on ends with the code 127 and a line that says why. It writes the line to its standard error itself only until
+it has answered the start (`servedRefusalWritten`). From then on a library may have put a file of its own under that number, so the worker
+writes nothing: it puts the reason in the section (`servedRefused`), and the program writes the reason's line to its own standard error as
+it learns of the end, at a request or at the close (`foreignRefusalTold`).
 
 A request is a head and an **area**, both in the section that the two processes share (the `foreign` rows of `abi.tsv`). The program lays the area out as C is to find it, and the worker knows no
 types. First come the argument words, then the **list of places**, then the **blocks**, each at a multiple of 16 bytes and padded to 8:
@@ -6410,35 +6415,41 @@ its length and its bytes.
   values, calls the function with the library value it may change, and writes the result to the start of the area. It gives `foreignOk`, or
   why the function did not run (`foreignCallbackOutside`, `foreignCallbackNull`, `foreignCallbackOther` for a pointer of another worker that the function
   gave, and `foreignCrashed` for an area that is malformed, which ends the call as a malformed reply does). What it made for the function it drops on every way.
-- **The entry**, which every stub calls, is a callee of its system's convention to C: of Win64 or of System V, whose stubs are the same
-  (`maxon-bin/backend/foreignslots_x64.maxon`, where all code on x64 is that C calls a function of the program by). The internal convention keeps `rbx`,
-  `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does, and System V asks for no more than `rbx`, `rbp` and `r12` to `r15`. The entry of Win64 keeps `rsi`, `rdi`, the flags, the two words of float modes and C's
-  `errno` and `GetLastError` besides, that of System V the words of float modes and `errno`, and each clears the direction flag. It fills the record of the entry on its frame (the `foreignFrame`
-  rows): the registers of the arguments, where C's stack arguments start, and C's stack pointer, and calls `rt.foreign.entered`
-  with the slot's number, which the stub's return address says.
+- **The entry**, which every stub goes to, is a callee of its system's convention to C: of Win64, of System V or of AAPCS64. Each processor's is in a file of
+  its own (`maxon-bin/backend/foreignslots_x64.maxon` and `foreignslots_arm64.maxon`), and what they do alike in `foreignslots.maxon`. A stub of x64 calls the
+  entry, and its return address says which slot it is. One of arm64 puts the slot's number in `x16` and jumps, so `x30` and the stack pointer are as C's call
+  left them. The internal convention keeps `rbx`, `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does, System V asks for no more than `rbx`, `rbp`
+  and `r12` to `r15`, and on arm64 it keeps `x19` to `x28` and `d8` to `d15` as AAPCS64 does; the entry of arm64 never writes `x18`. Besides these the entry
+  of Win64 keeps `rsi`, `rdi`, the flags, the two words of float modes and C's `errno` and `GetLastError`, that of System V the words of float modes and
+  `errno`, and that of AAPCS64 `FPCR` and `errno`; on x64 each clears the direction flag. It fills the record of the entry on its frame (the `foreignFrame`
+  rows): the registers of the arguments (on arm64 `x8` too, which holds the address of a result in memory), where C's stack arguments start, and C's stack
+  pointer, and calls `rt.foreign.entered` with the slot's number.
 - **Nothing goes on past the entry.** On Windows its unwind data has a handler for both phases. An exception that a program raises, C++'s among them, and an unwind, by
   whatever began it, end the worker there (`rt.foreign.jumped`), before a frame of the program is left. An exception that C raises and handles
   within one callback never gets so far. A fault that C does not handle there ends the worker by its own code, as it does where no callback is around it. The unwind data is given to the system
   as the worker starts (`foreignSlotsDescribed`), and with it a debugger and the dispatch of an exception walk from the program's
   code through the entry to C's, and find in every register that Win64 has a callee keep what C had there. The entry stores
   the ones that the internal convention keeps as well for that alone, and never loads them: the frames of the program between are told by their frame pointers.
-- **On Linux the image has the frames of its code** as C's unwinder reads them (`maxon-bin/backend/frametable.maxon`): an `.eh_frame` and its header, which a
-  `PT_GNU_EH_FRAME` names. The code of the program has one row, of the frame record that its functions have, the stubs and the entry have their own. The entry's
-  tells of each instruction that moves its frame, so that a walk from the handler of a signal finds C from there too, and of `rbx` and `r12` to `r15`, which the
-  entry stores for the walk alone as that of Windows does, and
-  has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
+- **On Linux and macOS the image has the frames of its code** as C's unwinder reads them (`maxon-bin/backend/frametable.maxon`): an `.eh_frame`, which an ELF
+  image has behind a header that a `PT_GNU_EH_FRAME` names, and a Mach-O as `__TEXT,__eh_frame` alone. The code of the program has one row, of the frame
+  record that its functions have, the stubs and the entry have their own. The entry's tells of each instruction that moves its frame, so that a walk from the
+  handler of a signal finds C from there too, and of the registers that C has a callee keep and the internal convention keeps as well, `rbx` and `r12` to
+  `r15` on x64, `x19` to `x28` and the low halves of `d8` to `d15` on arm64. The frames of the runtime that lie between C's and a later call of the worker
+  from a callback push them and tell the frame record alone, so each entry stores what C had there for the walk, as that of Windows does, and its rows say
+  where. macOS's unwinder goes from a signal's frame by the frame pointer and the return register that the signal found, and reads no row for the
+  instruction that was stopped. The entry has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
   `pthread_cancel` of glibc as they leave the frames. Without the rows glibc takes the entry for the deepest frame, leaves every frame above it and ends the
   worker by `exit(0)`. musl's `pthread_exit` leaves no frame and does end it so. The code that starts the worker has no row, since C's start calls it with a
-  frame pointer of 0, and an unwinder that finds no row is at the deepest frame.
+  frame pointer of 0, and an unwinder that finds no row is at the deepest frame. macOS's `pthread_exit` and `pthread_cancel` leave no frame either, and there
+  the watch over the serving thread ends the worker. An exception past a function of the program's ends it by `rt.foreign.jumped`, which was seen on
+  macOS 27.3; a system that does not read `__eh_frame` reports a crash.
 - **A jump that unwinds nothing** gives no sign then: a later callback tells it where its record lies over that of an entry which was left, or else C's return to
   the worker, with a callback too many waited for.
 
 The link keeps the slots where a callback type names them and nowhere else, so an image without one has nothing of this. Where it has them, it also holds
-that their code and the two routines of each type reach no thread context: on Windows (`RoleReach.ofCallbacks`) as far as the functions with which the
-worker talks to the program or ends, which run with a context of the worker's, and on Linux (`RoleReach.ofCallbacksInC`), whose worker has none, with all that
-they reach. The slots are x64's alone, on Windows and Linux (`ast.hasCallbacks`): on arm64-linux
-and macOS, whose runtime has the worker too, the use of a callback type is refused as that of any entry which a target lacks is (`E3104`). Another
-processor brings a file of its stubs and its entry with its convention's registers, and shares the rest; the rows of the frames are written for arm64 too.
+that their code and the two routines of each type reach no thread context: on Windows and macOS (`RoleReach.ofCallbacks`) as far as the functions with which
+the worker talks to the program or ends, which run with a context of the worker's, and on Linux (`RoleReach.ofCallbacksInC`), whose worker has none, with all
+that they reach.
 
 The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
 C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to
@@ -7829,7 +7840,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   call is given. The check must refuse with `E3186` each case that gives the part to anything but the C function, lets C write it, changes the value in
   another argument or uses a `let` of the part after the call, and no other case. The program with a copy lent in each such case is built
   and run, and must print that C read the part as it was before the call: a compiler that read what is lent once C had started would print what the
-  function put there, or read what it had freed. A host whose programs C can call back, x64-windows or x64-linux, runs the programs, over its own C library; any other checks them for x64-windows. 100 seeds take about
+  function put there, or read what it had freed. A host that takes foreign types runs the programs, over its own C library; any other checks them for x64-windows. 100 seeds take about
   30 s. The gate runs 40.
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
@@ -8213,8 +8224,9 @@ same routines and the same image.
 - **The program's inputs.** A run is a function of the program, the seed and the plan. The corpus's model jobs take nothing
   of their host; `interp --model` and the scheduler lane of fuzz take of it only `MAXON_HASH_SEED` and `MAXON_HASH_TIER` where
   they are named, as part of the plan. All three take one `ModelPlan` (`maxon-bin/driver/modelrun.maxon`): the
-  program's one argument is its file's name alone, its environment `MAXON_HASH_SEED` and `MAXON_HASH_TIER` alone and its standard
-  input the text of its `// stdin:` directives. A program copies its argument and its environment, so each byte of them would move
+  program's one argument is its file's name alone, its environment `PATH=/usr/bin:/bin`, `MAXON_HASH_SEED` and `MAXON_HASH_TIER` alone
+  and its standard input the text of its `// stdin:` directives. A program looks a bare name up by that `PATH` and ends at the
+  model's gap of files. A program copies its argument and its environment, so each byte of them would move
   its schedule. A tier that nobody named is `aes`, which the model's processor has whatever the host's has, and a hash seed that
   nobody named is derived from the run's seed (`HashPins.ofModelRun`), 0 for a run in turn, so that two seeds give two. The
   corpus's job always runs under these derived pins, since the gate names a seed of its own for every command of the compiler;
@@ -8982,8 +8994,8 @@ are a `Count`:
 | `__Raw.foreignWorkersAddress()` | the address of `g.foreignWorkers`, the word that counts the workers of foreign types that the program has started, each of which has its number from it (see "Foreign types"); a program without a foreign type has no such word |
 | `__Raw.foreignRoleStubsAddress()` | the address of `g.foreignRoleStubs`, the link's table of the stubs that the worker of a foreign library calls C through itself (see "Foreign types"), of a program that serves foreign types |
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
-| `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows and x64-linux |
-| `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows and x64-linux |
+| `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
+| `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |

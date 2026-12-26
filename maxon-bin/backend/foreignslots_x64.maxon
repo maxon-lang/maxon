@@ -1,14 +1,11 @@
-// The code that C calls the functions of the program by, in the worker of a foreign library (rt.foreign.slots): a stub for each
-// slot, the entry that all of them call, and the handler that the system asks as it unwinds past the entry, as Go has them for its
-// callbacks (runtime/zcallback_windows.s, callbackasm1 of runtime/sys_windows_amd64.s, and PUSH_REGS_HOST_TO_ABI0 of
-// runtime/cgo/abi_amd64.h). The link keeps the section only where the program names it, which a callback type alone does.
+// The entry of the slots on x64 (foreignslots.maxon), for each system's convention, and on Windows the handler that the system asks as it
+// unwinds past the entry, as Go has them for its callbacks (runtime/zcallback_windows.s, callbackasm1 of runtime/sys_windows_amd64.s, and
+// PUSH_REGS_HOST_TO_ABI0 of runtime/cgo/abi_amd64.h). Linux has an entry with the registers of System V, as Go's crosscall2 takes them
+// (runtime/cgo/asm_amd64.s), and in the handler's place the routine that an unwinder asks at the entry's frame, its personality, whose
+// image tells the unwinder of the frames (frametable.maxon).
 //
 // The worker's image says neither that it is made for a shadow stack nor that it has a table of the targets of indirect calls (pe.maxon), so C may call
 // a stub, and the entry may drop the return address that the stub pushed.
-//
-// All code that C calls a function of the program by on x64 is here. Linux has the same stubs, an entry with the registers of System V, as Go's
-// crosscall2 takes them (runtime/cgo/asm_amd64.s), and in the handler's place the routine that an unwinder asks at the entry's frame, its
-// personality, whose image tells the unwinder of the frames (frametable.maxon). Everything else of a callback asks foreignCallPlaces.
 
 // The frame of Win64's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
 // arguments; below it the registers that Win64 has a callee keep and the internal convention does not, the flags, C's two words of
@@ -118,75 +115,36 @@ let unwindVectorSaved = 8 as Count
 // slotLeafUnwindInfo is that of code without a frame.
 let slotLeafUnwindInfo = [0x01, 0x00, 0x00, 0x00]
 
-// emitForeignSlots writes the section for a target of ast.callbackTargets, and gives the changes of its entry's frame, in their order. Windows has
-// none to tell here (runtime/windows_foreign.maxon describes its entry).
-function emitForeignSlots(mutates u CodeUnit, platform ast.Target) returns SlotFrameSteps
-	if not ast.hasCallbacks(platform) then panic("backend: C calls no function of the program on {platform.name()}")
-	match platform.system 'system'
+function emitX64ForeignSlots(mutates u CodeUnit, system ast.TargetSystem) returns SlotFrameSteps
+	match system 'system'
 		windows then emitWindowsForeignSlots(u)
 		linux then return emitSysVForeignSlots(u)
 		macos or
-		wasi then panic("backend: the slots of callbacks have no code for {platform.name()}")
+		wasi then panic("backend: the slots of callbacks have no code for x64 on {system.name}")
 	end 'system'
 	return SlotFrameSteps.create(0)
-end 'emitForeignSlots'
+end 'emitX64ForeignSlots'
 
 // emitWindowsForeignSlots writes the section, whose offsets from its symbol are constants of the runtime's too.
 function emitWindowsForeignSlots(mutates u CodeUnit)
-	let start = emitSlotStubs(u)
+	let start = emitSlotStubs(u, arch: x64Arch)
 	let unwind = emitSlotEntry(u)
-	padWithTraps(u, start: start, until: foreignSlotHandlerOffset)
+	padWithTraps(u, arch: x64Arch, start: start, until: foreignSlotHandlerOffset)
 	emitSlotHandler(u)
-	padWithTraps(u, start: start, until: foreignSlotUnwindOffset)
+	padWithTraps(u, arch: x64Arch, start: start, until: foreignSlotUnwindOffset)
 	u.asm.code.append(unwind.bytes())
-	padWithTraps(u, start: start, until: foreignSlotLeafUnwindOffset)
+	padWithTraps(u, arch: x64Arch, start: start, until: foreignSlotLeafUnwindOffset)
 	u.asm.code.append(slotLeafUnwindInfo)
-	padWithTraps(u, start: start, until: foreignSlotCodeBytes)
+	padWithTraps(u, arch: x64Arch, start: start, until: foreignSlotCodeBytes)
 end 'emitWindowsForeignSlots'
-
-// emitSlotStubs begins the section with the stub of each slot, leaves the unit where the entry that they call begins, and gives where the section does.
-function emitSlotStubs(mutates u CodeUnit) returns Count
-	u.beginSection(SectionKind.intrinsic)
-	u.defineCode(ir.rtSymbol(ir.Rt.rtForeignSlots))
-	let start = u.asm.pos()
-	let entry = u.asm.newLabel()
-	for slot in 0 upto foreignSlots 'stubs'
-		u.asm.call(entry)
-		padWithTraps(u, start: start, until: target.product(table.successor(slot as Count), b: foreignSlotStubBytes))
-	end 'stubs'
-	padWithTraps(u, start: start, until: foreignSlotEntryOffset)
-	u.asm.bind(entry)
-	return start
-end 'emitSlotStubs'
-
-// padWithTraps fills the section, which starts at start, up to an offset that a constant of the runtime's says.
-function padWithTraps(mutates u CodeUnit, start Count, until Count)
-	let finish = addCounts(start, b: until)
-	if u.asm.pos() > finish then panic("backend: the code of the callbacks' slots is longer than its room up to {until}")
-	while u.asm.pos() < finish 'traps'
-		encodeInt3(u.asm.code)
-	end 'traps'
-end 'padWithTraps'
-
-// keptByBoth is the registers of a class that a convention of C has a callee keep and that the internal convention keeps too, by their numbers in the
-// register file. The entry changes none of them, so its end loads none; it stores them because an unwinder that comes from the program's frames, which
-// are told by their frame pointers alone, finds C's values nowhere else.
-function keptByBoth(host RegMask, class RegClass) returns project.CountList
-	let kept = host and x64InternalCalleeSaved() and classMask(x64Arch, class: class)
-	var numbers = project.CountList.create(0)
-	for r in 0 upto target.x64RegisterFileSize 'registers'
-		if maskHas(kept, number: regNumOfCount(r)) then numbers.push(r)
-	end 'registers'
-	return numbers
-end 'keptByBoth'
 
 // emitSlotEntry writes the entry, which a stub calls: it is a callee of Win64 to C, and calls the runtime by the internal convention, which keeps
 // rbx, r12 to r15 and all of xmm6 to xmm15 as Win64 does. The two words of float modes are C's again at the end, whatever a function
 // that the program called in between made of them. It gives its unwind data.
 function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 	let start = u.asm.pos()
-	let vectors = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.xmm)
-	let words = keptByBoth(x64WindowsHostCalleeSaved(), class: RegClass.gpr)
+	let vectors = keptByBoth(x64Arch, system: ast.TargetSystem.windows, class: RegClass.xmm)
+	let words = keptByBoth(x64Arch, system: ast.TargetSystem.windows, class: RegClass.gpr)
 	let vectorsAt = foreignFrameBytes as Count
 	let wordsAt = addCounts(vectorsAt, b: target.product(vectors.count(), b: xmmSlotBytes))
 	// The flags end at a multiple of 16, as the return address of C's call and its rbp, rsi and rdi lie between.
@@ -308,9 +266,9 @@ let sysVSlotStateBytes = 16 as Count
 
 // emitSysVForeignSlots writes the section for x64-linux.
 function emitSysVForeignSlots(mutates u CodeUnit) returns SlotFrameSteps
-	let start = emitSlotStubs(u)
+	let start = emitSlotStubs(u, arch: x64Arch)
 	let steps = emitSysVSlotEntry(u)
-	padWithTraps(u, start: start, until: slotPersonalityOffset)
+	padWithTraps(u, arch: x64Arch, start: start, until: slotPersonalityOffset)
 	emitSysVSlotPersonality(u)
 	return steps
 end 'emitSysVForeignSlots'
@@ -330,7 +288,7 @@ function emitSysVSlotEntry(mutates u CodeUnit) returns SlotFrameSteps
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPushed, past: x64RecordPushedPast))
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPointed, past: x64RecordPointedPast))
 	u.asm.clearDirection()
-	let kept = keptByBoth(x64LinuxHostCalleeSaved(), class: RegClass.gpr)
+	let kept = keptByBoth(x64Arch, system: ast.TargetSystem.linux, class: RegClass.gpr)
 	let used = addCounts(sysVSlotStateBytes, b: addCounts(foreignFrameBytes, b: target.product(kept.count(), b: wordBytes)))
 	// The frame record lies a word past a multiple of 16.
 	let below = try target.alignUp(addCounts(used, b: wordBytes), alignment: xmmSlotBytes) - wordBytes otherwise panic("backend: an entry without a frame")
@@ -387,6 +345,3 @@ function emitSysVSlotPersonality(mutates u CodeUnit)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSysVSlotPersonality'
-
-// jumpOfNoCode is what foreignJumped gets where no exception of the system's own is what leaves the frames.
-let jumpOfNoCode = 0

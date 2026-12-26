@@ -1,0 +1,99 @@
+// A foreign library's worker looks for what it shares with its program before the program can be asked anything and before it waits for the
+// program. A program that is awake needs no wake, so a callback would reach it through a socket that the library has taken; and a socket whose
+// other end is closed reads as the program gone, which would end the worker without a word. The program's side of each is driven by hand: it is
+// held awake, or asleep, by what it writes and reads in the section.
+// with: runtime/foreigners
+// with: runtime/handcallbacks
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// deadline-ms: 30000
+// expect-stderr: maxon: a foreign library's worker has lost the
+//> before the program is asked: asked false, then exited 127
+//> before a wait: exited 127
+
+#if os(Linux) or os(macOS)
+	let takesIndex = 0 as Count
+
+	let leavesIndex = 1 as Count
+
+	// The argument word of takes: the callback's address.
+	let addressArgument = 0 as Count
+
+	let endBoundMs = 20000 as Count
+
+	// takes is a function of C: it closes what the worker shares with the program and calls the program.
+	function takes(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		closeFd(wordAt(served, offset: servedSocket))
+		closeFd(wordAt(served, offset: foreignSection))
+		return handCalled(handArgument(call, index: addressArgument), words: 0, count: 0)
+	end 'takes'
+
+	// leavesUnwoken is a function of C: once the program sleeps for the call's answer it has the section say that the program is awake, so that no
+	// wake is sent for that answer, and puts a socket whose other end is closed in the place of the worker's.
+	function leavesUnwoken(call Count) returns Count
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		let view = wordAt(served, offset: servedView)
+		let asleep = foreignAsleepFor(wordAt(served, offset: servedLastNumber))
+		while __Raw.loadAcquire(view, offset: foreignProgramSleepOffset) != asleep 'awake'
+			__Raw.spinPause()
+		end 'awake'
+		__Raw.storeRelease(view, offset: foreignProgramSleepOffset, value: foreignSideAwake)
+		let pair = __Raw.frameBuffer(pipeFdsBytes)
+		if failed(socketPairMade(pair, kind: sockStream)) then servedRefusalWritten("the test's sockets were not made\n")
+		let socket = wordAt(served, offset: servedSocket)
+		closeFd(socket)
+		if fdCopiedFrom(pipeFd(pair, writeEnd: false), lowest: socket) != socket then servedRefusalWritten("the test's socket took another number\n")
+		closeFd(pipeFd(pair, writeEnd: false))
+		closeFd(pipeFd(pair, writeEnd: true))
+		return 0
+	end 'leavesUnwoken'
+
+	function neverRun(box Count, library Count, area Count) returns Count
+		panic("the function of the program ran")
+	end 'neverRun'
+
+	// beforeAsked posts a call without a word of sleep, so that the program is owed no wake, as while it is awake, and reads in the section
+	// whether it was asked once the worker has ended.
+	function beforeAsked()
+		let worker = handWorker()
+		handKnown(worker, index: takesIndex, code: __Raw.codeAddress("takes"))
+		let callbackType = callbackTypeOf(__Raw.codeAddress("neverRun"), name: "Unasked")
+		let box = boxOf(0, captured: 0)
+		foreignEnter(worker, request: __Raw.frameBuffer(foreignRequestBytes))
+		done(worker, status: foreignBegin(worker, arguments: 1, places: 0), step: "the begin of a call")
+		done(worker, status: foreignCallbackLent(worker, at: argumentAt(addressArgument), box: box, library: 0, callbackType: callbackType), step: "the binding of a callback")
+		if not foreignBindingsTold(worker, callbacks: foreignCallbacks(worker)) then panic("no room for the binding")
+		foreignPosted(worker, kind: foreignKindCallWord, index: takesIndex)
+		let number = wordAt(worker, offset: foreignLastNumber)
+		if not foreignEndAwaited(worker, millis: endBoundMs) then panic("the worker did not end")
+		let asked = __Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignReplyNumberOffset) == number
+		foreignLeave(worker)
+		print("before the program is asked: asked {asked}, then {endingName(worker, status: callOfWords(worker, index: takesIndex, words: 1))}\n")
+		foreignClose(worker)
+		freeUncounted(box)
+		callbackTypeDropped(callbackType)
+	end 'beforeAsked'
+
+	function beforeWait()
+		let worker = handWorker()
+		handKnown(worker, index: leavesIndex, code: __Raw.codeAddress("leavesUnwoken"))
+		print("before a wait: {endingName(worker, status: callOfWords(worker, index: leavesIndex, words: 1))}\n")
+		foreignClose(worker)
+	end 'beforeWait'
+
+	function harness() returns ExitCode
+		beforeAsked()
+		beforeWait()
+		return 0
+	end 'harness'
+#else
+	function harness() returns ExitCode
+		panic("this target has no worker of a foreign library that keeps descriptors")
+	end 'harness'
+#endif
+
+function main() returns ExitCode
+	return harness()
+end 'main'

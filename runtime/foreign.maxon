@@ -26,7 +26,7 @@
 //   - in the program: foreignStarted, foreignWoken, foreignWakeAwaited, foreignEndAwaited, foreignEndedByForce, foreignEndCode,
 //     foreignEndingOf, foreignGivenBack, and foreignReplyMalformed;
 //   - in the worker: serveForeign, which starts the role and calls servedChecked and then serveRequests, requestAwaited, programWoken,
-//     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold and servedRefused;
+//     servedUnlessForked, servedSection, foreignLibraryIn, foreignFunctionIn, notFoundTold, servedRefusalWritten and servedEnded;
 //   - in both: foreignBacked, servedPages and servedPagesFreed;
 //   - the words of the two records that come before the shared ones, the section first.
 //
@@ -581,9 +581,17 @@
 	// foreignDiedPlain is the status of the request during which the worker ended, its detail the code it ended with.
 	function foreignDiedPlain(worker Count) returns Count
 		let ending = foreignEndCode(worker)
+		foreignRefusalTold(worker, ending: ending)
 		foreignEndedAs(worker, state: foreignEnded, detail: statusCodeOf(ending))
 		return foreignEndingOf(ending)
 	end 'foreignDiedPlain'
+
+	// foreignRefusalTold writes to the program's standard error why a worker that could not go on ended itself (servedRefused). The reason is
+	// believed only of the exit code that such an end gives.
+	function foreignRefusalTold(worker Count, ending Count)
+		if foreignEndingOf(ending) != foreignExited or statusCodeOf(ending) != startRefusedExitCode then return
+		write(standardErrorStream, text: foreignRefusalLine(__Raw.loadAcquire(wordAt(worker, offset: foreignView), offset: foreignEndingReasonOffset)))
+	end 'foreignRefusalTold'
 
 	// foreignReplyRead reads the reply to the request of a number and a kind whose area ends at areaEnd, counted from foreignAreaOffset, in the
 	// section at view, of which the word at committed says how much the program committed, writes what it says at answer, and gives its
@@ -689,7 +697,11 @@
 	// foreignLetEnd asks a worker for its end, waits for it for a time, and then ends one that is still there by force.
 	function foreignLetEnd(worker Count, millis Count)
 		foreignPosted(worker, kind: foreignKindClose, index: 0)
-		if not foreignEndAwaited(worker, millis: millis) then foreignEndedByForce(worker)
+		if foreignEndAwaited(worker, millis: millis) 'ended'
+			foreignRefusalTold(worker, ending: foreignEndCode(worker))
+		end 'ended' else 'still'
+			foreignEndedByForce(worker)
+		end 'still'
 	end 'foreignLetEnd'
 
 	// The worker's side, which runs on the main thread of a process that has no scheduler, no hash state and none of the program's
@@ -755,17 +767,42 @@
 
 	let foreignNoMemoryRefused = "maxon: a foreign library's worker has no memory for what it keeps\n"
 
+	let foreignSocketLost = "maxon: a foreign library's worker has lost the socket by which its program wakes it\n"
+
+	let foreignSectionLost = "maxon: a foreign library's worker has lost the file of the memory that it shares with its program\n"
+
+	let foreignStepUnknown = "maxon: a foreign library's worker does not know a step of a callback\n"
+
+	// servedRefused ends a worker that cannot go on. Until the start is answered it writes the line of its reason itself. From then on it writes
+	// nothing, since its standard error may be a file of a library's: the program says the line (foreignRefusalTold).
+	function servedRefused(reason Count)
+		let served = wordAt(__Raw.foreignWorkersAddress(), offset: 0)
+		if served != 0 then servedEnded(served, reason: reason)
+		servedRefusalWritten(foreignRefusalLine(reason))
+	end 'servedRefused'
+
+	// foreignRefusalLine is the line of a reason by which a worker that cannot go on ends, and empty for any other word.
+	function foreignRefusalLine(reason Count) returns String
+		if reason == foreignEndingSocketLost then return foreignSocketLost
+		if reason == foreignEndingSectionLost then return foreignSectionLost
+		if reason == foreignEndingRequestRefused then return foreignRequestRefused
+		if reason == foreignEndingNoMemory then return foreignNoMemoryRefused
+		if reason == foreignEndingStepUnknown then return foreignStepUnknown
+		if reason == foreignEndingRoleRefused then return foreignRoleRefused
+		return ""
+	end 'foreignRefusalLine'
+
 	// servedChecked keeps the view of the section that the worker mapped, and refuses the program unless the section is of the worker's
 	// own layout and names the build of the worker's own image, before anything of the section is acted on. A refusal is written as
 	// the reply to the start, whose text the program reads once the worker has ended.
 	function servedChecked(served Count, view Count)
 		__Raw.storeWord(served, offset: servedView, value: view)
-		if view == 0 or not servedRoomIn(served, until: foreignAreaOffset) then servedRefused(foreignRoleRefused)
+		if view == 0 or not servedRoomIn(served, until: foreignAreaOffset) then servedRefused(foreignEndingRoleRefused)
 		if wordAt(view, offset: foreignVersionOffset) == foreignLayoutVersion and wordAt(view, offset: foreignStampOffset) == foreignImageStamp() then return
 		servedReason(served, areaEnd: 0, reason: __Raw.stringBytes(foreignOtherVersion), length: __Raw.stringLength(foreignOtherVersion))
 		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: 0)
 		__Raw.storeRelease(view, offset: foreignStatusOffset, value: foreignNotStarted)
-		servedRefused(foreignOtherVersionRefused)
+		servedRefusalWritten(foreignOtherVersionRefused)
 	end 'servedChecked'
 
 	// servedRoomIn is foreignRoom of the worker's view. It asks for the section's descriptor also where the room is there: a library that took the
@@ -774,9 +811,11 @@
 		return foreignRoom(servedSection(served), view: wordAt(served, offset: servedView), committed: fieldAt(served, offset: servedCommitted), until: until)
 	end 'servedRoomIn'
 
-	// serveRequests answers the start and then serves requests until one asks for the end.
+	// serveRequests answers the start and then serves requests until one asks for the end. It keeps the record where a callback and a refusal
+	// find it before the first library is loaded.
 	function serveRequests(served Count)
 		requestReplied(served, number: 0, status: foreignOk)
+		__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
 		while true 'requests'
 			requestServed(served)
 		end 'requests'
@@ -820,7 +859,7 @@
 			requestAwaited(served)
 			foreignWakeTaken(view, sleeper: foreignWorkerSleepOffset)
 		end 'asleep'
-		if __Raw.loadAcquire(view, offset: foreignNumberOffset) != number then servedRefused(foreignRequestRefused)
+		if __Raw.loadAcquire(view, offset: foreignNumberOffset) != number then servedRefused(foreignEndingRequestRefused)
 		__Raw.storeWord(served, offset: servedLastNumber, value: number)
 		__Raw.storeWord(serving, offset: servingNumber, value: number)
 		__Raw.storeWord(serving, offset: servingKind, value: wordAt(view, offset: foreignKindOffset))
@@ -838,7 +877,7 @@
 			return foreignOk
 		end 'word'
 		if kind == foreignKindCallText then return textServed(served, serving: serving, text: callServed(served, serving: serving))
-		servedRefused(foreignRequestRefused)
+		servedRefused(foreignEndingRequestRefused)
 		return foreignOk
 	end 'requestDone'
 
@@ -883,21 +922,21 @@
 		let arguments = wordAt(view, offset: foreignArgumentCountOffset)
 		let places = wordAt(view, offset: foreignPlaceCountOffset)
 		let words = areaEnd / wordBytes
-		if start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes or areaEnd > __Raw.wrappingSub(foreignAreaBytes, right: start) then servedRefused(foreignRequestRefused)
-		if arguments > words or places > __Raw.wrappingSub(words, right: arguments) then servedRefused(foreignRequestRefused)
+		if start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes or areaEnd > __Raw.wrappingSub(foreignAreaBytes, right: start) then servedRefused(foreignEndingRequestRefused)
+		if arguments > words or places > __Raw.wrappingSub(words, right: arguments) then servedRefused(foreignEndingRequestRefused)
 		let area = fieldAt(foreignArea(view), offset: start)
 		let argumentBytes = servedEntries(arguments, each: wordBytes)
 		for i in 0 upto places 'places'
 			let at = wordAt(area, offset: __Raw.wrappingAdd(argumentBytes, right: servedEntries(i, each: wordBytes)))
-			if not isAreaWord(at, areaEnd: servedEntries(words, each: wordBytes)) then servedRefused(foreignRequestRefused)
+			if not isAreaWord(at, areaEnd: servedEntries(words, each: wordBytes)) then servedRefused(foreignEndingRequestRefused)
 			let block = wordAt(area, offset: at)
-			if block > areaEnd then servedRefused(foreignRequestRefused)
+			if block > areaEnd then servedRefused(foreignEndingRequestRefused)
 			__Raw.storeWord(area, offset: at, value: fieldAt(area, offset: block))
 		end 'places'
 		let bytes = __Raw.wrappingAdd(foreignCallArgumentsOffset, right: argumentBytes)
 		let pages = 0 if bytes <= servingCallRoom else foreignRounded(bytes, step: foreignCommitStep)
 		let call = room if pages == 0 else servedPages(pages)
-		if call == 0 then servedRefused(foreignNoMemoryRefused)
+		if call == 0 then servedRefused(foreignEndingNoMemory)
 		if arguments != 0 then servedCopied(area, target: fieldAt(call, offset: foreignCallArgumentsOffset), count: argumentBytes)
 		__Raw.storeWord(serving, offset: servingCall, value: call)
 		__Raw.storeWord(serving, offset: servingCallPages, value: pages)
@@ -932,7 +971,7 @@
 	// functionServed finds a function in the libraries, in the order they were loaded, and keeps it and its stub under its index.
 	function functionServed(served Count, serving Count) returns Count
 		let index = wordAt(serving, offset: servingIndex)
-		if index >= foreignMostWords then servedRefused(foreignRequestRefused)
+		if index >= foreignMostWords then servedRefused(foreignEndingRequestRefused)
 		let name = servedArgument(serving, index: foreignLookUpName)
 		var address = 0 as Count
 		for i in 0 upto wordAt(served, offset: servedLibraryCount) 'libraries'
@@ -955,10 +994,10 @@
 	function callServedPlain(served Count, serving Count) returns Count
 		let view = wordAt(served, offset: servedView)
 		let entry = servedEntries(wordAt(serving, offset: servingIndex), each: servedFunctionBytes)
-		if entry >= wordAt(served, offset: servedFunctions + wordBytes) then servedRefused(foreignRequestRefused)
+		if entry >= wordAt(served, offset: servedFunctions + wordBytes) then servedRefused(foreignEndingRequestRefused)
 		let functions = wordAt(served, offset: servedFunctions)
 		let address = wordAt(functions, offset: entry)
-		if address == 0 then servedRefused(foreignRequestRefused)
+		if address == 0 then servedRefused(foreignEndingRequestRefused)
 		let call = wordAt(serving, offset: servingCall)
 		let result = stubCalled(served, stub: wordAt(functions, offset: __Raw.wrappingAdd(entry, right: servedStubOffset)), call: call, address: address)
 		__Raw.storeWord(view, offset: foreignReplyErrorOffset, value: wordAt(call, offset: foreignCallLastErrorOffset))
@@ -1005,7 +1044,7 @@
 	// servedRoomOf is foreignRoomOf in the worker, which ends where the system has no memory.
 	function servedRoomOf(room Count, bytes Count) returns Count
 		let buffer = foreignRoomOf(room, bytes: bytes)
-		if buffer == 0 then servedRefused(foreignNoMemoryRefused)
+		if buffer == 0 then servedRefused(foreignEndingNoMemory)
 		return buffer
 	end 'servedRoomOf'
 

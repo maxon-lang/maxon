@@ -564,12 +564,11 @@
 	end 'servedLevel'
 
 	// requestReplied is requestRepliedPlain with what the program checks a message by: a reply names the request that it answers, and a callback the one
-	// that C runs in. The first message, the answer to the start, keeps for a callback what it finds the worker by, and has the system know the
-	// frames of the slots' code, before a library is loaded.
+	// that C runs in. The first message, the answer to the start, notes the thread that serves and has the system know the frames of the slots'
+	// code, before a library is loaded.
 	function requestReplied(served Count, number Count, status Count)
 		let view = wordAt(served, offset: servedView)
 		if number == 0 'started'
-			__Raw.storeWord(__Raw.foreignWorkersAddress(), offset: 0, value: served)
 			__Raw.storeWord(served, offset: servedThread, value: foreignThread())
 			__Raw.storeWord(view, offset: foreignCodeStartOffset, value: __Raw.codeStartAddress())
 			#if os(Windows) and arch(x64)
@@ -596,16 +595,16 @@
 		if count == 0 then return
 		__Raw.storeWord(view, offset: foreignBindingCountOffset, value: 0)
 		let start = wordAt(view, offset: foreignBindingStartOffset)
-		if count > foreignSlots or start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes then servedRefused(foreignRequestRefused)
+		if count > foreignSlots or start != foreignRounded(start, step: foreignBlockAlignment) or start > foreignAreaBytes then servedRefused(foreignEndingRequestRefused)
 		let until = __Raw.wrappingAdd(start, right: servedEntries(count, each: foreignBindingBytes))
-		if until > foreignAreaBytes then servedRefused(foreignRequestRefused)
-		if not servedRoomIn(served, until: __Raw.wrappingAdd(foreignAreaOffset, right: until)) then servedRefused(foreignNoMemoryRefused)
+		if until > foreignAreaBytes then servedRefused(foreignEndingRequestRefused)
+		if not servedRoomIn(served, until: __Raw.wrappingAdd(foreignAreaOffset, right: until)) then servedRefused(foreignEndingNoMemory)
 		let routines = servedRoomOf(fieldAt(served, offset: servedRoutines), bytes: foreignSlots * servedRoutineBytes)
 		let code = __Raw.codeStartAddress()
 		for i in 0 upto count 'bindings'
 			let binding = fieldAt(foreignArea(view), offset: __Raw.wrappingAdd(start, right: servedEntries(i, each: foreignBindingBytes)))
 			let slot = wordAt(binding, offset: foreignBindingSlotOffset)
-			if slot >= foreignSlots then servedRefused(foreignRequestRefused)
+			if slot >= foreignSlots then servedRefused(foreignEndingRequestRefused)
 			let entry = servedEntries(slot, each: servedRoutineBytes)
 			__Raw.storeWord(routines, offset: entry, value: __Raw.wrappingAdd(code, right: wordAt(binding, offset: foreignBindingEntryOffset)))
 			__Raw.storeWord(routines, offset: __Raw.wrappingAdd(entry, right: servedResultOffset), value: __Raw.wrappingAdd(code, right: wordAt(binding, offset: foreignBindingResultOffset)))
@@ -669,6 +668,11 @@
 		let until = __Raw.callCode2(entryRoutine, arg1: frame, arg2: area)
 		__Raw.storeWord(view, offset: foreignCallbackSlotOffset, value: slot)
 		__Raw.storeWord(view, offset: foreignCallbackEndOffset, value: __Raw.wrappingSub(until, right: foreignArea(view)))
+		// A program that is awake needs no wake, so a callback would reach it through a socket that the library has taken. This is the last step
+		// before it can. Linux asks for the section's descriptor as the entry is given its room (servedSection), which macOS holds by its mapping.
+		#if os(macOS)
+			_ = servedSocketKept(served)
+		#endif
 		requestReplied(served, number: number, status: foreignCallbackAsked)
 		answerAwaited(served)
 		if wordAt(view, offset: foreignAnswerStatusOffset) != foreignOk then servedEnded(served, reason: foreignEndingRefused)

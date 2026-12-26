@@ -5,7 +5,8 @@
 // has a slot of __got that dyld binds by name through a chained fixup. macOS slides every arm64 executable, so a word of
 // the data that holds an address is a chained rebase, which holds the target's offset from the image's base and which
 // dyld adds the base to. __TEXT starts at the image's base and at the start of the file, and every segment follows the one
-// before it in memory as in the file, so an address is the base plus the offset in the file.
+// before it in memory as in the file, so an address is the base plus the offset in the file. Where C calls code of the image, __TEXT also has
+// __eh_frame, the frames of the code (frametable.maxon), past __const.
 //
 // The signature is written last, when the image is written to its file, since it hashes the code and the data the link
 // places, and is named after the file, as ld64 names it.
@@ -106,7 +107,7 @@ let machoSegmentCount = 4 as Count
 
 let machoDataSegmentIndex = 2 as Count
 
-// machoTextSectionCount is the sections of __TEXT: __text and __const.
+// machoTextSectionCount is the sections of every image's __TEXT: __text and __const.
 let machoTextSectionCount = 2 as Count
 
 // An nlist_64 is a symbol of the symbol table: the offset of its name in the string table (32 bits), its type, the 1-based
@@ -201,7 +202,9 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	let hasGot = imports.count() > 0
 	let dataSectionCount = 2 if hasGot else 1
 	let dylibCommandSize = target.alignUp(target.sum(dylibCommandHeaderSize, b: target.sum(libSystemPath.byteLength(), b: 1)), alignment: dylibCommandAlignment)
-	let textCommandSize = target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: machoTextSectionCount))
+	let framed = layout.frames.isSome()
+	let textSectionCount = target.sum(machoTextSectionCount, b: 1) if framed else machoTextSectionCount
+	let textCommandSize = target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: textSectionCount))
 	let dataCommandSize = target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: dataSectionCount))
 	var commandsSize = target.sum(target.segmentCommandBaseSize, b: textCommandSize)
 	commandsSize = target.sum(commandsSize, b: target.sum(dataCommandSize, b: target.segmentCommandBaseSize))
@@ -213,7 +216,14 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	// The constants start on a vector's boundary, which a vector constant's aligned load needs.
 	let constOffset = target.alignUp(target.sum(codeOffset, b: layout.codeSize), alignment: vectorAlignment)
 	let constLength = layout.constSize if layout.constSize > 0 else machoEmptyDataBytes
-	let textSegmentSize = target.alignUp(target.sum(constOffset, b: constLength), alignment: target.machoPageBytes)
+	let base = machoTextVmAddr
+	let constEnd = target.sum(constOffset, b: constLength)
+	let framesOffset = target.alignUp(constEnd, alignment: wordBytes) if framed else constEnd
+	let frames = match layout.frames 'frames'
+		some(table) gives table.ehFrame(target.sum(base, b: framesOffset), codeAddress: target.sum(base, b: codeOffset)).bytes.clone()
+		none gives ByteArray.create(0)
+	end 'frames'
+	let textSegmentSize = target.alignUp(target.sum(framesOffset, b: frames.count()), alignment: target.machoPageBytes)
 	let dataSegmentOffset = textSegmentSize
 	let dataLength = layout.dataSize if layout.dataSize > 0 else machoEmptyDataBytes
 	let gotOffsetInData = target.alignUp(dataLength, alignment: target.machoPageBytes)
@@ -230,7 +240,6 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	let pageStarts = machoPageStarts(fixups, pages: dataSegmentSize / target.machoPageBytes)
 	let chainedFixups = buildChainedFixups(dataSegmentOffset, pageStarts: pageStarts, imports: imports)
 	let exportsTrieOffset = target.alignUp(target.sum(linkeditOffset, b: chainedFixups.count()), alignment: machoLinkeditAlignment)
-	let base = machoTextVmAddr
 	let symbols = MachOSymbols.of(layout, codeAddress: target.sum(base, b: codeOffset))
 	let symtabOffset = target.alignUp(target.sum(exportsTrieOffset, b: machoEmptyExportsTrieBytes), alignment: machoLinkeditAlignment)
 	let stringTableOffset = target.alignUp(target.sum(symtabOffset, b: symbols.table.count()), alignment: machoStringTableAlignment)
@@ -249,9 +258,10 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	target.pushU32(w, v: mhDyldLink or mhTwoLevel or mhPie)
 	target.pushU32(w, v: 0)
 	pushSegmentCommand(w, name: "__PAGEZERO", vmaddr: 0, vmsize: machoPageZeroSize, fileoff: 0, filesize: 0, prot: vmProtNone, sections: 0)
-	pushSegmentCommand(w, name: target.machoTextSegment, vmaddr: base, vmsize: textSegmentSize, fileoff: 0, filesize: textSegmentSize, prot: vmProtRead or vmProtExecute, sections: machoTextSectionCount)
+	pushSegmentCommand(w, name: target.machoTextSegment, vmaddr: base, vmsize: textSegmentSize, fileoff: 0, filesize: textSegmentSize, prot: vmProtRead or vmProtExecute, sections: textSectionCount)
 	pushSectionHeader64(w, name: "__text", segment: target.machoTextSegment, addr: target.sum(base, b: codeOffset), size: layout.codeSize, offset: codeOffset, alignment: codeBoundary(arm64Arch), flags: sAttrPureInstructions or sAttrSomeInstructions or sRegular)
 	pushSectionHeader64(w, name: "__const", segment: target.machoTextSegment, addr: target.sum(base, b: constOffset), size: constLength, offset: constOffset, alignment: vectorAlignment, flags: sRegular)
+	if framed then pushSectionHeader64(w, name: "__eh_frame", segment: target.machoTextSegment, addr: target.sum(base, b: framesOffset), size: frames.count(), offset: framesOffset, alignment: wordBytes, flags: sRegular)
 	let dataAddr = target.sum(base, b: dataSegmentOffset)
 	pushSegmentCommand(w, name: machoDataSegment, vmaddr: dataAddr, vmsize: dataSegmentSize, fileoff: dataSegmentOffset, filesize: dataSegmentSize, prot: vmProtRead or vmProtWrite, sections: dataSectionCount)
 	pushSectionHeader64(w, name: "__data", segment: machoDataSegment, addr: dataAddr, size: dataLength, offset: dataSegmentOffset, alignment: wordBytes, flags: sRegular)
@@ -316,6 +326,7 @@ function buildMachOImage(layout ImageLayout, imports NameList, stamp ImageStamp)
 	end 'commands'
 	var file = ByteArray.create(signatureOffset)
 	target.copyInto(file, at: 0, src: w)
+	if framed then target.copyInto(file, at: framesOffset, src: frames)
 	var got = ByteArray.create(0)
 	for i in 0 upto imports.count() 'got'
 		target.pushU64(got, v: dyldChainedBind or shifted(chainNext(binds, index: i), by: dyldChainedNextShift) or i)

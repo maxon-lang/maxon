@@ -7,7 +7,7 @@
 // with: runtime/handcallbacks
 // with: runtime/members
 // with: runtime/runs
-// unsupported-targets: arm64-macos, wasm32-wasi
+// unsupported-targets: wasm32-wasi
 // model-gap: files
 // deadline-ms: 30000
 //> awaits another that is called back too: returned 23
@@ -26,7 +26,14 @@
 
 let oneProcessorMode = "one"
 
-#if os(Windows) or os(Linux)
+#if os(Windows) or os(Linux) or os(macOS)
+	// macOS lets no process choose the processors it runs on, so there the run at one processor has one of the program's alone.
+	#if os(macOS)
+		let processorsChosen = false
+	#else
+		let processorsChosen = true
+	#endif
+
 	let functionIndex = 0 as Count
 
 	let bothIndex = 1 as Count
@@ -219,7 +226,7 @@ let oneProcessorMode = "one"
 		print("cancelled between the binding of two functions and the start of C: {cancelledBetween(bench)}\n")
 		let looks = wordAt(foreignCallbacks(wordAt(bench, offset: benchWorker)), offset: callbacksSpin) != 0
 		let workerLooks = wordAt(wordAt(wordAt(bench, offset: benchWorker), offset: foreignView), offset: foreignSpinOffset) != 0
-		let shared = availableProcessors() != 1 and not streq(ownArgument(1), right: oneProcessorMode)
+		let shared = availableProcessors() != 1 and not (processorsChosen and streq(ownArgument(1), right: oneProcessorMode))
 		print("looks only with a processor for the other side: {looks == shared and workerLooks == shared}\n")
 		benchEnded(bench)
 		benchEnded(other)
@@ -237,7 +244,8 @@ let oneProcessorMode = "one"
 	function modeRun() returns ExitCode
 		harness()
 		if streq(ownArgument(1), right: oneProcessorMode) then return 0
-		if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "1") or not osSetEnvironmentVariable("MAXON_AFFINITY", value: "{allowedProcessor()}") then panic("the processor was not set")
+		if not osSetEnvironmentVariable("MAXON_MAX_PROCS", value: "1") then panic("the processor was not set")
+		if processorsChosen and not osSetEnvironmentVariable("MAXON_AFFINITY", value: "{allowedProcessor()}") then panic("the processor was not set")
 		let argv = bytesWithOwnBox()
 		token(argv, text: ownPath())
 		token(argv, text: oneProcessorMode)
@@ -246,7 +254,7 @@ let oneProcessorMode = "one"
 	end 'modeRun'
 #else
 	function modeRun() returns ExitCode
-		panic("a foreign library's worker is Windows's and Linux's alone")
+		panic("this target has no worker of a foreign library")
 	end 'modeRun'
 #endif
 

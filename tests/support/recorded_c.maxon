@@ -7,10 +7,13 @@
 // 18.1.3, whose sections `.text.<function>` are the bytes:
 //   clang --target=x86_64-linux-gnu -std=c11 -O1 -fPIC -fno-plt -ffreestanding -fno-stack-protector -fcf-protection=none
 //     -fno-asynchronous-unwind-tables -ffunction-sections -c, and for arm64 --target=aarch64-linux-gnu -mcmodel=tiny with the same rest.
-// What addsLeft and addsSmallRecords add is, for Linux too, Apple clang 21.0.0's.
+// mx_gives_floats1, mx_gives_doubles1 and what addsSpills, addsRecordsGiven, addsSmallRecords and addsKeptAndLeft add are, and
+// mx_runs_on_a_small_stack, mx_on_a_small_stack and mx_takes_streams, for Linux too, Apple clang 21.0.0's, as is the arm64 of
+// mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds.
 // For macOS, run Apple clang 21.0.0 on the same file with `#define __errno_location __error` and `#define longjmp _longjmp`, which is
-// _setjmp's, before it and `__attribute__((weak))` on mx_writes_on and mx_jumps_back, whose addresses are then taken through words as
-// other libraries' are:
+// _setjmp's, before it and `__attribute__((weak))` on mx_writes_on, mx_runs_on_a_small_stack, mx_jumps_back, mx_walked,
+// mx_writes_an_instruction, mx_walks_at_a_trap, mx_calls_with_traps and what addsKnownRegisters adds, whose addresses are then taken
+// through words as other libraries' are:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
 // A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name,
@@ -30,6 +33,7 @@
 //   typedef struct { float a; int32_t b; double c; } FloatIntDouble;
 //   typedef struct { double a; float b; } DoubleFloat;
 //   typedef struct { int64_t a; double b; int32_t c; float d; } Mixed4;
+//   typedef struct { float a; } Floats1;
 //   typedef struct { float a, b; } Floats2;
 //   typedef struct { float a, b, c; } Floats3;
 //   typedef struct { float a, b, c, d; } Floats4;
@@ -73,10 +77,29 @@
 //   extern int needed_copy(void);
 //   typedef struct { int64_t (*code)(void *, int64_t, void *); void *first; int64_t number; void *last; } Step;
 //   typedef struct Fiber { void **top; void *pages; size_t bytes; void (*start)(void *); void *parameter; } Fiber;
+//   #ifdef __APPLE__
+//   typedef struct { void *stack; size_t bytes; int flags; } SignalStack;
+//   typedef struct { void (*handler)(int32_t); uint32_t mask; int flags; } SignalAction;
+//   #define PRIVATE_ANONYMOUS 0x1002
+//   #define ON_SIGNAL_STACK 0x0001
+//   #else
 //   typedef struct { void *stack; int flags; size_t bytes; } SignalStack;
 //   typedef struct { void (*handler)(int32_t); uint64_t mask[16]; int flags; void *restorer; } SignalAction;
+//   #define PRIVATE_ANONYMOUS 0x22
+//   #define ON_SIGNAL_STACK 0x08000000
+//   #endif
 //   typedef struct { uint64_t (*ip)(void *); int64_t count; uint64_t places[64]; } Walk;
+//   #ifdef __x86_64__
 //   typedef struct Traps { int (*walks)(int32_t (*)(void *, struct Traps *), struct Traps *); uint64_t (*ip)(void *), (*word)(void *, int); void (*knows)(void *); uint8_t *at[8]; uint8_t was[8]; void *frame; uint32_t frames[12]; int64_t walk, found, kept; uint64_t record[88]; } Traps;
+//   #else
+//   typedef struct { int (*walks)(int32_t (*)(void *, Walk *), Walk *); uint64_t (*ip)(void *); void (*knows)(void *); uint32_t *at[8]; uint32_t was[8]; void *frame; uint32_t frames[27]; int64_t found; } Traps;
+//   extern int getpagesize(void);
+//   #endif
+//   #ifdef __APPLE__
+//   extern unsigned int mach_task_self_, mach_thread_self(void);
+//   extern int task_threads(unsigned int, unsigned int **, unsigned int *), thread_suspend(unsigned int), thread_resume(unsigned int);
+//   extern int vm_protect(unsigned int, uint64_t, uint64_t, int, int), vm_deallocate(unsigned int, uint64_t, uint64_t), mach_port_deallocate(unsigned int, unsigned int);
+//   #endif
 //   extern void *mx_kept;
 //   extern Fiber *mx_current;
 //   extern void *malloc(size_t), *calloc(size_t, size_t);
@@ -107,9 +130,22 @@ export type RecordedFunction
 	static function of(name String, x64 StringArray, arm64 StringArray, apple StringArray) returns Self
 		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone(), apple: apple.clone()}
 	end 'of'
+
+	// reaches is whether the code of any of the processors has a relocation to a name.
+	function reaches(other String) returns bool
+		let mark = "<{other}>"
+		return anyHolds(x64, mark: mark) or anyHolds(arm64, mark: mark) or anyHolds(apple, mark: mark)
+	end 'reaches'
 end 'RecordedFunction'
 
 export typealias RecordedFunctions = Array with RecordedFunction
+
+function anyHolds(lines StringArray, mark String) returns bool
+	for line in lines 'lines'
+		if line.contains(mark) then return true
+	end 'lines'
+	return false
+end 'anyHolds'
 
 // RecordedC is recorded functions, in the order in which a library has them.
 export type RecordedC
@@ -127,7 +163,34 @@ export type RecordedC
 	function addsApart(mutates self, name String, x64 StringArray, arm64 StringArray, apple StringArray)
 		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: apple))
 	end 'addsApart'
+
+	function named(name String) returns RecordedFunction
+		for entry in functions 'functions'
+			if entry.name == name then return entry.clone()
+		end 'functions'
+		panic("no function {name} is recorded")
+	end 'named'
 end 'RecordedC'
+
+// recordedFor is the recorded functions of these names and those that their code reaches, in the order of recordedC. A library that holds no
+// more costs what those cost to write, however many are recorded.
+export function recordedFor(asked StringArray) returns RecordedC
+	let all = recordedC()
+	var names = asked.clone()
+	var at = 0 as Count
+	while at < names.count() 'reached'
+		let entry = all.named(names.get(at))
+		for other in all.functions 'others'
+			if not names.contains(other.name) and entry.reaches(other.name) then names.push(other.name.clone())
+		end 'others'
+		at = at + 1
+	end 'reached'
+	var image = RecordedC.empty()
+	for entry in all.functions 'functions'
+		if names.contains(entry.name) then image.functions.push(entry.clone())
+	end 'functions'
+	return image
+end 'recordedFor'
 
 // recordedC is every function recorded here but mx_asks_needed.
 export function recordedC() returns RecordedC
@@ -144,8 +207,11 @@ export function recordedC() returns RecordedC
 	addsCallersWithRecords(image)
 	addsWindows(image)
 	addsWhole(image)
-	addsLeft(image)
+	addsSpills(image)
+	addsRecordsGiven(image)
 	addsSmallRecords(image)
+	addsKeptAndLeft(image)
+	addsKnownRegisters(image)
 	return image
 end 'recordedC'
 
@@ -623,7 +689,7 @@ function addsCallers(mutates image RecordedC)
 	// 	int back = _setjmp(save);
 	// 	return back ? back : f(number, number, last);
 	// }
-	image.adds("mx_jumps", x64: ["41574156534881ec000200004885f6743d4889d34989f74989fe488b0500000000<mx_kept>4889e7488938ff1500000000<_setjmp>85c074044898eb0c4c89", "ff4c89fe4889da41ffd64881c4000200005b415e415fc3488b0500000000<mx_kept>488b38be77000000ff1500000000<longjmp>"], arm64: ["fd7bbda9fc5701a9fd030091f44f02a9ff0308d1a10200b408000058<mx_kept>f40300aae0030091f30302aaf50301aa000100f900000094<_setjmp>800000", "34e803002a007d409305000014e00315aae10315aae20313aa80023fd6ff030891f44f42a9fc5741a9fd7bc3a8c0035fd608000058<mx_kept>e10e8052000140f900000094<longjmp>"])
+	image.addsApart("mx_jumps", x64: ["41574156534881ec000200004885f6743d4889d34989f74989fe488b0500000000<mx_kept>4889e7488938ff1500000000<_setjmp>85c074044898eb0c4c89", "ff4c89fe4889da41ffd64881c4000200005b415e415fc3488b0500000000<mx_kept>488b38be77000000ff1500000000<longjmp>"], arm64: ["fd7bbda9fc5701a9fd030091f44f02a9ff0308d1a10200b408000058<mx_kept>f40300aae0030091f30302aaf50301aa000100f900000094<_setjmp>800000", "34e803002a007d409305000014e00315aae10315aae20313aa80023fd6ff030891f44f42a9fc5741a9fd7bc3a8c0035fd608000058<mx_kept>e10e8052000140f900000094<longjmp>"], apple: ["f657bda9f44f01a9fd7b02a9fd830091ff0308d1c10200b408000090<mx_kept>f40300aae0030091080140f9<mx_kept>f30302aaf50301aa000100f900000094<_setjmp>80000034e803002a007d409305000014e00315aae10315aae20313aa80023fd6ff030891fd7b42a9f44f41a9f657c3a8c0035fd608000090<mx_kept>e10e8052080140f9<mx_kept>000140f900000094<_longjmp>"])
 	// int64_t mx_steps(const Step *step) {
 	// 	int64_t given = 0;
 	// 	for (; step->code; step++) given = step->code(step->first, step->number, step->last);
@@ -655,13 +721,13 @@ function addsCallers(mutates image RecordedC)
 	// void *CreateFiber(size_t bytes, void (*start)(void *), void *parameter) {
 	// 	Fiber *fiber = calloc(1, sizeof(Fiber));
 	// 	fiber->bytes = bytes ? bytes : 0x40000;
-	// 	fiber->pages = mmap(0, fiber->bytes, 3, 0x22, -1, 0);
+	// 	fiber->pages = mmap(0, fiber->bytes, 3, PRIVATE_ANONYMOUS, -1, 0);
 	// 	fiber->start = start;
 	// 	fiber->parameter = parameter;
 	// 	mx_fiber_set(fiber, (char *)fiber->pages + fiber->bytes);
 	// 	return fiber;
 	// }
-	image.adds("CreateFiber", x64: ["41574156415453504989d64989f74989fcbf01000000be28000000ff1500000000<calloc>4889c34d85e4be00000400490f45f44889701031ffba03000000b9", "2200000041b8ffffffff4531c9ff1500000000<mmap>488943084c897b184c897320480343104883e0f0488d48c048890b488958e0488b03488b0d00000000<mx_fiber_starts>", "488948304889d84883c4085b415c415e415fc3"], arm64: ["fd7bbda9f65701a9f50300aa20008052f44f02a9f40301aa01058052fd030091f30302aa00000094<calloc>bf0200f18800a052f60300aa0101959a62008052", "43048052010800f9e0031faa04008012e5031faa00000094<mmap>c80a40f9d4ce01a90800088b08ed7c92098102d1c90200a9e00316aa160116f8c80240f909", "000058<mx_fiber_starts>f44f42a9f65741a9092d00f9fd7bc3a8c0035fd6"])
+	image.addsApart("CreateFiber", x64: ["41574156415453504989d64989f74989fcbf01000000be28000000ff1500000000<calloc>4889c34d85e4be00000400490f45f44889701031ffba03000000b9", "2200000041b8ffffffff4531c9ff1500000000<mmap>488943084c897b184c897320480343104883e0f0488d48c048890b488958e0488b03488b0d00000000<mx_fiber_starts>", "488948304889d84883c4085b415c415e415fc3"], arm64: ["fd7bbda9f65701a9f50300aa20008052f44f02a9f40301aa01058052fd030091f30302aa00000094<calloc>bf0200f18800a052f60300aa0101959a62008052", "43048052010800f9e0031faa04008012e5031faa00000094<mmap>c80a40f9d4ce01a90800088b08ed7c92098102d1c90200a9e00316aa160116f8c80240f909", "000058<mx_fiber_starts>f44f42a9f65741a9092d00f9fd7bc3a8c0035fd6"], apple: ["f657bda9f44f01a9f40301aaf50300aa2000805201058052fd7b02a9fd830091f30302aa00000094<calloc>bf0200f18800a052f60300aa0101959a6200805243008252010800f9e0031faa04008012e5031faa00000094<mmap>c80a40f9c00600f9d4ce01a90100088be00316aa00000094<mx_fiber_set>fd7b42a9e00316aaf44f41a9f657c3a8c0035fd6"])
 	// void DeleteFiber(Fiber *fiber) { munmap(fiber->pages, fiber->bytes); }
 	image.adds("DeleteFiber", x64: ["488b4708488b77104889c7ff2500000000<munmap>"], arm64: ["088440a9e00308aa00000014<munmap>"])
 	// int64_t mx_on_an_array(Fiber *fiber, int64_t number, const Step *steps) {
@@ -707,11 +773,32 @@ function addsCallers(mutates image RecordedC)
 	// }
 	image.adds("mx_vforks", x64: ["415653504989f64889fbc7442404ffffffffff1500000000<vfork>85c0741e89c7488d74240431d2ff1500000000<waitpid>48637c2404ffd34883c4085b41", "5ec34c89f7ffd3bf63000000ff1500000000<_exit>"], arm64: ["ffc300d1fd7b01a9fd43009108008012f44f02a9f40301aaf30300aaa8c31fb800000094<vfork>40010034e2031f2aa11300d100000094<waitpid>a0c39fb8", "60023fd6f44f42a9fd7b41a9ffc30091c0035fd6e00314aa60023fd6600c805200000094<_exit>"])
 	// int32_t mx_on_a_signal_stack(void (*f)(int32_t), int32_t signal) {
-	// 	SignalStack stack = {malloc(0x10000), 0, 0x10000};
-	// 	SignalAction action = {f, {0}, 0x08000000, 0};
+	// 	SignalStack stack = {.stack = malloc(0x10000), .bytes = 0x10000};
+	// 	SignalAction action = {.handler = f, .flags = ON_SIGNAL_STACK};
 	// 	return sigaltstack(&stack, 0) || sigaction(signal, &action, 0) || raise(signal);
 	// }
-	image.adds("mx_on_a_signal_stack", x64: ["554156534881ecc000000089f34989febf00000100ff1500000000<malloc>4889442408c74424100000000048c7442418000001000f57c00f294424200f2984", "24a00000000f298424900000000f298424800000000f294424700f294424600f294424500f294424400f2944243048c78424b0000000000000004c89742420c7", "8424a800000000000008488d7c240831f6ff1500000000<sigaltstack>bd0100000085c07523488d74242089df31d2ff1500000000<sigaction>85c0751089", "dfff1500000000<raise>31ed85c0400f95c589e84881c4c00000005b415e5dc3"], arm64: ["ff8303d1f44f0da9f40300aa2000a052fd7b0ba9fdc30291f303012af56300f93500a05200000094<malloc>00e4006fa0831ef80800a152a06300d1e1031faa", "bf031fb8b5831ff8ff4b00f9e08300ade08301ade08302ade08303ade003803df40300f9e88b00b900000094<sigaltstack>c0000035e1030091e003132ae2", "031faa00000094<sigaction>e000003420008052f44f4da9f56340f9fd7b4ba9ff830391c0035fd6e003132a00000094<raise>1f000071e0079f1af7ffff17"])
+	image.addsApart("mx_on_a_signal_stack", x64: ["554156534881ecc000000089f34989febf00000100ff1500000000<malloc>4889442408c74424100000000048c7442418000001000f57c00f294424200f2984", "24a00000000f298424900000000f298424800000000f294424700f294424600f294424500f294424400f2944243048c78424b0000000000000004c89742420c7", "8424a800000000000008488d7c240831f6ff1500000000<sigaltstack>bd0100000085c07523488d74242089df31d2ff1500000000<sigaction>85c0751089", "dfff1500000000<raise>31ed85c0400f95c589e84881c4c00000005b415e5dc3"], arm64: ["ff8303d1f44f0da9f40300aa2000a052fd7b0ba9fdc30291f303012af56300f93500a05200000094<malloc>00e4006fa0831ef80800a152a06300d1e1031faa", "bf031fb8b5831ff8ff4b00f9e08300ade08301ade08302ade08303ade003803df40300f9e88b00b900000094<sigaltstack>c0000035e1030091e003132ae2", "031faa00000094<sigaction>e000003420008052f44f4da9f56340f9fd7b4ba9ff830391c0035fd6e003132a00000094<raise>1f000071e0079f1af7ffff17"], apple: ["ff8301d1f44f04a9f40300aa2000a052f65703a9f303012a3500a052fd7b05a9fd43019100000094<malloc>e0d701a92800c0d2e0630091e1031faaff1700f9f4a300a900000094<sigaltstack>c0000035e1230091e003132ae2031faa00000094<sigaction>e000003420008052fd7b45a9f44f44a9f65743a9ff830191c0035fd6e003132a00000094<raise>1f000071e0079f1af7ffff17"])
+	// void mx_runs_on_a_small_stack(int32_t signal) {
+	// 	mx_number = ((int32_t (*)(int32_t))mx_kept)(mx_number);
+	// }
+	image.addsApart("mx_runs_on_a_small_stack", x64: ["53488b0500000000<mx_kept>488b1d00000000<mx_number>8b3bff1089035bc3"], arm64: ["fd7bbea9f30b00f9fd03009108000058<mx_kept>13000058<mx_number>080140f9600240b900013fd6600200b9f30b40f9fd7bc2a8c0035fd6"], apple: ["f44fbea9fd7b01a908000090<mx_kept>13000090<mx_number>080140f9<mx_kept>730240f9<mx_number>fd430091080140f9600240b900013fd6fd7b41a9", "600200b9f44fc2a8c0035fd6"])
+	// int32_t mx_on_a_small_stack(int32_t (*f)(int32_t), int32_t value, int32_t signal, size_t bytes, int32_t *overwritten) {
+	// 	size_t side = 0x8000, all = side + bytes + side;
+	// 	uint8_t *block = malloc(all);
+	// 	for (size_t i = 0; i < all; i++) block[i] = 0x5a;
+	// 	mx_kept = (void *)f;
+	// 	mx_number = value;
+	// 	SignalStack stack = {.stack = block + side, .bytes = bytes};
+	// 	SignalAction action = {0};
+	// 	action.handler = mx_runs_on_a_small_stack;
+	// 	action.flags = ON_SIGNAL_STACK;
+	// 	if (sigaltstack(&stack, 0) || sigaction(signal, &action, 0) || raise(signal)) return -1;
+	// 	int32_t count = 0;
+	// 	for (size_t i = 0; i < side; i++) count += (block[i] != 0x5a) + (block[all - 1 - i] != 0x5a);
+	// 	*overwritten = count;
+	// 	return mx_number;
+	// }
+	image.addsApart("mx_on_a_small_stack", x64: ["554157415641554154534881ecb80000004c89c34989cf89d54189f44989fd488db900000100ff1500000000<malloc>4989c64c89f8480500000100741331c9", "0f1f400041c6040e5a48ffc14839c875f3488b0500000000<mx_kept>4c89284c8b2d00000000<mx_number>45896500498d8600800000488944240848c74424", "10000000004c897c24180f57c00f294424200f298424a00000000f298424900000000f298424800000000f294424700f294424600f294424500f294424400f29", "44243048c78424b000000000000000488b0500000000<mx_runs_on_a_small_stack>4889442420c78424a800000000000008488d7c240831f6ff1500000000<sigaltstack>", "41bcffffffff85c0755b488d74242089ef31d2ff1500000000<sigaction>85c0754889efff1500000000<raise>85c0753c4c89f04c01f831c9ba008000000f", "1f44000031f641803e5a400f95c631ff80bc10ff7f00005a400f95c701f101f949ffc648ffca75dc890b458b65004489e04881c4b80000005b415c415d415e41", "5f5dc3"], arm64: ["ff0304d1fd7b0ba9fdc30291f96300f979404091f85f0da9f80300aae00319aaf6570ea9f50303aaf603022af44f0fa9f30304aaf703012a08000058<malloc>", "00013fd6f40300aad90000b4480b8052e90314aa390700f128150038c1ffff5400e4006f08000058<mx_kept>19000058<mx_number>b5831ff8a06300d1e103", "1faa180100f988224091370300b9a8ff3ea9e08302ade08303adff4b00f9e08301ade00b803d08000058<mx_runs_on_a_small_stack>e00300ade80300f908", "00a152e88b00b908000058<sigaltstack>00013fd66001003508000058<sigaction>e1030091e003162ae2031faa00013fd6a000003508000058<raise>e003", "162a00013fd62001003400008012f44f4fa9f96340f9f6574ea9f85f4da9fd7b4ba9ff030491c0035fd6eaff9f52e8031faae9031f2aaa020a8b8b6a68388c6a", "6a38080500914a0500d17f6901712905891a9f6901712905891a1f2140f1e1feff54690200b9200340b9e9ffff17"], apple: ["ff0302d1fa6703a979404091f85f04a9f80300aae00319aaf65705a9f50303aaf603022af44f06a9f30304aaf703012afd7b07a9fdc3019100000094<malloc>", "f40300aad90000b4480b8052e90314aa390700f128150038c1ffff5408000090<mx_kept>19000090<mx_number>e0630091080140f9<mx_kept>390340f9<mx_number>", "ff1700f9e1031faa180100f988224091370300b9e8d701a908000090<mx_runs_on_a_small_stack>080140f9<mx_runs_on_a_small_stack>e8ff00a92800", "8052e81700b900000094<sigaltstack>20010035e1230091e003162ae2031faa00000094<sigaction>80000035e003162a00000094<raise>20010034000080", "12fd7b47a9f44f46a9f65745a9f85f44a9fa6743a9ff030291c0035fd6eaff9f52e8031faae9031f2aaa020a8b8b6a68388c6a6a38080500914a0500d17f6901", "712905891a9f6901712905891a1f2140f1e1feff54690200b9200340b9e9ffff17"])
 	// int64_t mx_closes(int64_t (*f)(int64_t), int64_t number) {
 	// 	for (int file = 3; file < 256; file++) close(file);
 	// 	return f ? f(number) : number;
@@ -722,6 +809,12 @@ function addsCallers(mutates image RecordedC)
 	// 	return f ? f(number) : number;
 	// }
 	image.adds("mx_replaces", x64: ["554157415653504889f34989ffbd030000004c8b3500000000<dup2>0f1f800000000031ff89ee41ffd6ffc581fd0001000075ef4d85ff74124c89f84889df48", "83c4085b415e415f5dffe04889d84883c4085b415e415f5dc3"], arm64: ["ffc300d1f44f02a9f30301aa74008052fd7b01a9fd430091e00700f9e0031f2ae103142a00000094<dup2>940600119f02047161ffff54e10740f9c10000b4e0", "0313aaf44f42a9fd7b41a9ffc3009120001fd6e00313aaf44f42a9fd7b41a9ffc30091c0035fd6"])
+	// int64_t mx_takes_streams(int64_t (*f)(int64_t), const char *path) {
+	// 	for (int file = 0; file < 256; file++) close(file);
+	// 	for (int file = 0; file < 3; file++) open(path, 1);
+	// 	return f ? f(3) : 0;
+	// }
+	image.addsApart("mx_takes_streams", x64: ["554157415653504889f34989ff31ed4c8b3500000000<close>662e0f1f84000000000089ef41ffd6ffc581fd0001000075f1bd030000004c8b3500000000<open>", "0f1f4400004889dfbe0100000031c041ffd6ffcd75ef4d85ff74144c89f8bf030000004883c4085b415e415f5dffe031c04883c4085b415e415f5dc3"], arm64: ["fd7bbda9fd030091f50b00f9f44f02a9f30301aaf4031f2aa00f00f915000058<close>e003142aa0023fd6940600119f02047181ffff5414000058<open>75", "008052e00313aa2100805280023fd6b506007181ffff54a10f40f9c10000b4f44f42a960008052f50b40f9fd7bc3a820001fd6f44f42a9e0031faaf50b40f9fd", "7bc3a8c0035fd6"], apple: ["ffc300d1f44f01a9f30301aaf4031f2afd7b02a9fd830091e00700f9e003142a00000094<close>940600119f02047181ffff5474008052e00313aa21008052", "00000094<open>9406007181ffff54e10740f9c10000b4fd7b42a960008052f44f41a9ffc3009120001fd6fd7b42a9e0031faaf44f41a9ffc30091c0035fd6"])
 	// int32_t mx_walked(void *context, Walk *walk) {
 	// 	if (walk->count < 64) walk->places[walk->count++] = walk->ip(context);
 	// 	return 0;
@@ -740,6 +833,39 @@ function addsCallers(mutates image RecordedC)
 	// 	return 0;
 	// }
 	image.adds("mx_finds_its_caller", x64: ["41574156534889f34989feff5608482b0500000000<mx_callers>483dff01000077770fb68ba0000000b801000000d3e04898480983a80000004c89f7be0300", "0000ff5310483b8348010000754c4c89f7be06000000ff5310483b831801000075384531ff90418d770c4c89f7ff53104a3b84fb50010000752049ffc74983ff", "0475e30fb68ba0000000b801000000d3e04898480983b000000031c05b415e415fc3"], arm64: ["e0031f2ac0035fd6"])
+	// __attribute__((noinline)) int32_t mx_writes_an_instruction(uint32_t *at, uint32_t word) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	uint64_t bytes = getpagesize(), page = (uint64_t)at & -bytes;
+	// #ifdef __APPLE__
+	// 	// macOS gives no page that is written and run at once, so every other thread is stopped while one is written.
+	// 	unsigned int *threads, count, self = mach_thread_self();
+	// 	if (task_threads(mach_task_self_, &threads, &count)) return -1;
+	// 	for (unsigned int other = 0; other < count; other++)
+	// 		if (threads[other] != self) thread_suspend(threads[other]);
+	// 	int32_t refused = vm_protect(mach_task_self_, page, bytes, 0, 0x13);
+	// 	if (!refused) {
+	// 		*(volatile uint32_t *)at = word;
+	// 		__asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" : : "r"(at) : "memory");
+	// 		refused = vm_protect(mach_task_self_, page, bytes, 0, 5);
+	// 	}
+	// 	for (unsigned int other = 0; other < count; other++) {
+	// 		if (threads[other] != self) thread_resume(threads[other]);
+	// 		mach_port_deallocate(mach_task_self_, threads[other]);
+	// 	}
+	// 	vm_deallocate(mach_task_self_, (uint64_t)threads, count * sizeof *threads);
+	// 	mach_port_deallocate(mach_task_self_, self);
+	// 	return refused;
+	// #else
+	// 	if (mprotect((void *)page, bytes, 7)) return -1;
+	// 	*(volatile uint32_t *)at = word;
+	// 	__asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %0\n\tdsb ish\n\tisb" : : "r"(at) : "memory");
+	// 	return 0;
+	// #endif
+	// #endif
+	// }
+	image.addsApart("mx_writes_an_instruction", x64: ["b8fcffffffc3"], arm64: ["fd7bbea9f44f01a9fd030091f403012a08000058<getpagesize>f30300aa00013fd6017c409309000058<mprotect>e2008052e80301cb0001138a20013fd6600000340000801207000014", "740200b9337b0bd59f3b03d533750bd59f3b03d5df3f03d5f44f41a9fd7bc2a8c0035fd6"], apple: ["ff8301d1fa6701a9f85f02a9f65703a9f503012af44f04a9f40300aafd7b05a9fd43019100000094<getpagesize>f603002a00000094<mach_thread_self>17000090<mach_task_self_>f303002ae1230091f70240f9<mach_task_self_>", "e2130091e80240b9e003082a00000094<task_threads>60000034000080123f000014d67e4093e80740b9f80316cba8010034f9031faa05000014e80740b9390700913f0308eb", "e2000054e80740f9007979b81f00136b20ffff5400000094<thread_suspend>f7ffff17e00240b90103148ae20316aae3031f2a6402805200000094<vm_protect>a0010035950200b90103148a", "e20316aa347b0bd59f3b03d534750bd59f3b03d5df3f03d5e3031f2aa4008052e00240b900000094<vm_protect>e80740b9f403002a28020034f5031faa09000014e80740f9", "e00240b9017975b800000094<mach_port_deallocate>e80740b9b5060091bf0208ebe2000054e80740f9007975b81f00136ba0feff5400000094<thread_resume>f3ffff17e00240b9e10740f9027d7ed3", "00000094<vm_deallocate>e00240b9e103132a00000094<mach_port_deallocate>e003142afd7b45a9f44f44a9f65743a9f85f42a9fa6741a9ff830191c0035fd6"])
 	// void mx_walks_at_a_trap(int32_t number, void *info, uint64_t *context) {
 	// #ifdef __x86_64__
 	// 	Traps *traps = mx_kept;
@@ -751,9 +877,30 @@ function addsCallers(mutates image RecordedC)
 	// 		traps->walk = trap;
 	// 		traps->walks(mx_finds_its_caller, traps);
 	// 	}
+	// #else
+	// 	Traps *traps = mx_kept;
+	// #ifdef __APPLE__
+	// 	uint32_t *at = (uint32_t *)((uint64_t **)context)[6][34];
+	// #else
+	// 	uint32_t *at = (uint32_t *)context[55];
+	// #endif
+	// 	Walk walk;
+	// 	traps->frame = __builtin_frame_address(0);
+	// 	for (int32_t trap = 0; trap < 8; trap++) {
+	// 		if (traps->at[trap] != at) continue;
+	// 		mx_writes_an_instruction(at, traps->was[trap]);
+	// 		walk.ip = traps->ip;
+	// 		walk.count = 0;
+	// 		traps->walks(mx_walked, &walk);
+	// 		for (int32_t place = 0; place < walk.count; place++)
+	// 			if (walk.places[place] - (uint64_t)mx_calls_with_traps < 512) traps->found |= 1 << trap;
+	// 		return;
+	// 	}
+	// 	// A trap that is none of these ends the process, as one without a handler does.
+	// 	signal(number, 0);
 	// #endif
 	// }
-	image.adds("mx_walks_at_a_trap", x64: ["554889e541574156415453488b0500000000<mx_kept>488b184c8bbaa800000049ffcf4c89baa800000048896b684531e44c8b3500000000<mx_finds_its_caller>", "eb13662e0f1f84000000000049ffc44983fc0874214e397ce32075f0420fb64423604188074c89a3a00000004c89f74889deff13ebd65b415c415e415f5dc3"], arm64: ["c0035fd6"])
+	image.addsApart("mx_walks_at_a_trap", x64: ["554889e541574156415453488b0500000000<mx_kept>488b184c8bbaa800000049ffcf4c89baa800000048896b684531e44c8b3500000000<mx_finds_its_caller>", "eb13662e0f1f84000000000049ffc44983fc0874214e397ce32075f0420fb64423604188074c89a3a00000004c89f74889deff13ebd65b415c415e415f5dc3"], arm64: ["fd7bbda9fc5701a9fd030091f44f02a9ff4308d108000058<mx_kept>f4031faa130140f948dc40f97d3e00f9690e148b290d40f93f0108eb60010054940600919f2200f1", "41ffff5402000058<signal>e1031faaff430891f44f42a9fc5741a9fd7bc3a840001fd6690a148be00308aa215940b900000094<mx_writes_an_instruction>692240a9e1030091f5030091e87f00a9", "00000058<mx_walked>20013fd6e80740f91f0500f10b020054290080520a000058<mx_calls_with_traps>ab4200912921d41a03000014080500f1200100546c8540f88c010acb9ffd07f168ffff54", "6c7a40f98c0109aa6c7a00f9f7ffff17ff430891f44f42a9fc5741a9fd7bc3a8c0035fd6"], apple: ["f657bda9f44f01a9fd7b02a9fd830091ff4308d108000090<mx_kept>f4031faa080140f9<mx_kept>491840f9130140f9288940f97d3e00f9690e148b290d40f93f0108eb40010054", "940600919f2200f141ffff54e1031faaff430891fd7b42a9f44f41a9f657c3a800000014<signal>690a148be00308aa215940b900000094<mx_writes_an_instruction>692240a900000090<mx_walked>e1030091", "f5030091e87f00a9000040f9<mx_walked>20013fd6e80740f91f0500f12b020054290080520a000090<mx_calls_with_traps>ab4200912921d41a4a0140f9<mx_calls_with_traps>03000014080500f1200100546c8540f8", "8c010acb9ffd07f168ffff546c7a40f98c0109aa6c7a00f9f7ffff17ff430891fd7b42a9f44f41a9f657c3a8c0035fd6"])
 	// int32_t mx_walks_within(void) {
 	// #ifdef __x86_64__
 	// 	Traps *traps = mx_kept;
@@ -788,10 +935,42 @@ function addsCallers(mutates image RecordedC)
 	// 	mx_callers(f, traps->record);
 	// 	return traps->record[10] == 5 ? traps->found : -3;
 	// #else
-	// 	return -4;
+	// 	// The stub ends with a branch to the entry, whose 26 bits count words from it.
+	// 	uint32_t *stub = (uint32_t *)f, *entry = stub + 1 + ((int32_t)(stub[1] << 6) >> 6), *end = entry;
+	// 	while (end[0] != 0xA8C17BFD || end[1] != 0xD65F03C0) end++;
+	// 	uint32_t *at[8] = {stub, stub + 1, entry, entry + 1, entry + 2, end - 1, end, end + 1};
+	// 	uint64_t handler = (uint64_t)mx_walks_at_a_trap;
+	// 	SignalAction action;
+	// 	traps->frames[10] = (uint32_t)handler;
+	// 	traps->frames[11] = (uint32_t)(handler >> 32);
+	// 	action.handler = (void (*)(int32_t))handler;
+	// #ifdef __APPLE__
+	// 	// Its unwinder reports a frame only where something is said of it, so this function is said too.
+	// 	uint64_t caller = (uint64_t)mx_calls_with_traps;
+	// 	traps->frames[22] = (uint32_t)caller;
+	// 	traps->frames[23] = (uint32_t)(caller >> 32);
+	// 	// macOS takes one FDE, and Linux the section.
+	// 	traps->knows(traps->frames + 8);
+	// 	traps->knows(traps->frames + 20);
+	// 	action.mask = 0;
+	// 	action.flags = 0x40;
+	// #else
+	// 	traps->knows(traps->frames);
+	// 	for (int32_t word = 0; word < 16; word++) *(volatile uint64_t *)&action.mask[word] = 0;
+	// 	action.flags = 4;
+	// #endif
+	// 	mx_kept = traps;
+	// 	if (sigaction(5, &action, 0)) return -1;
+	// 	for (int32_t trap = 0; trap < 8; trap++) {
+	// 		traps->at[trap] = at[trap];
+	// 		traps->was[trap] = *at[trap];
+	// 		if (mx_writes_an_instruction(at[trap], 0xD4200000)) return -2;
+	// 	}
+	// 	if (f(5) != 5) return -3;
+	// 	return traps->found;
 	// #endif
 	// }
-	image.adds("mx_calls_with_traps", x64: ["4157415641554154534881ece00000004889f34989fe48634701488d34384883c605488d5006488d4807488d78024883c005eb186666662e0f1f840000000000", "48ffc248ffc148ffc748ffc041807c0efe5d75ec41807c0eff5975e441803c0ec375dd4c01f24c01f14c89342448897424084c8d46014c894424104883c60448", "897424184c01f748897c24204c01f04889442428488954243048894c2438488d7b704c8b3d00000000<mx_walks_at_a_trap>4c89bb8c000000ff53184c897c", "2448b8010000000f1f0048c744c4480000000048ffc04883f81175eec78424d000000004000000488b0500000000<mx_kept>488918488d742448bf05000000", "31d2ff1500000000<sigaction>89c148c7c0ffffffff85c975774531ff4c8b2500000000<mprotect>4e8b2cfc4c89ef4881e700f0ffffbe00100000ba0700", "000041ffd485c075474e896cfb20410fb645004288443b6041c64500cc49ffc74983ff0875c4488db3b80000004c89f7ff1500000000<mx_callers>48c7c0fd", "ffffff4883bb08010000057510488b83a8000000eb0748c7c0feffffff4881c4e00000005b415c415d415e415fc3"], arm64: ["60008092c0035fd6"])
+	image.addsApart("mx_calls_with_traps", x64: ["4157415641554154534881ece00000004889f34989fe48634701488d34384883c605488d5006488d4807488d78024883c005eb186666662e0f1f840000000000", "48ffc248ffc148ffc748ffc041807c0efe5d75ec41807c0eff5975e441803c0ec375dd4c01f24c01f14c89342448897424084c8d46014c894424104883c60448", "897424184c01f748897c24204c01f04889442428488954243048894c2438488d7b704c8b3d00000000<mx_walks_at_a_trap>4c89bb8c000000ff53184c897c", "2448b8010000000f1f0048c744c4480000000048ffc04883f81175eec78424d000000004000000488b0500000000<mx_kept>488918488d742448bf05000000", "31d2ff1500000000<sigaction>89c148c7c0ffffffff85c975774531ff4c8b2500000000<mprotect>4e8b2cfc4c89ef4881e700f0ffffbe00100000ba0700", "000041ffd485c075474e896cfb20410fb645004288443b6041c64500cc49ffc74983ff0875c4488db3b80000004c89f7ff1500000000<mx_callers>48c7c0fd", "ffffff4883bb08010000057510488b83a8000000eb0748c7c0feffffff4881c4e00000005b415c415d415e415fc3"], arm64: ["ff8304d1e90300aaaa7f8f52f44f11a9284d40b8f30301aaf40300aa2a18b572fd7b0ea908654093fc5f0fa9fd830391f65710a908f57ed30c01008b2b01088b", "882100910c788052eccbba7202000014081100910dc15fb8bf010a6ba1ffff540d0140b9bf010c6b41ffff54b4273ca9691100910a2100d1ab273da969210091", "60020291a92b3ea9091100d10a000058<mx_walks_at_a_trap>a9233fa9680a40f96a5600f9ea0700f900013fd608018052e92300913f6928f8082100911f2102f1a1ffff5409000058<mx_kept>", "88008052e1230091e89300b9a0008052e2031faa330100f908000058<sigaction>00013fd6600000340000809219000014f5031faa76620191b70301d1a8f27dd30184ba52", "e06a68f8c802088b00011cf8080040b9c87a35b800000094<mx_writes_an_instruction>40010035b5060091bf2200f1a1feff54a000805280023fd61f1400f1a1000054607a40f904000014", "200080920200001440008092f44f51a9f65750a9fc5f4fa9fd7b4ea9ff830491c0035fd6"], apple: ["ff4302d1e90300aaaa7f8f52f44f07a9284d40b8f30301aaf40300aa2a18b572f85f05a908654093f65706a9fd7b08a9fd03029108f57ed30c01008b2b01088b", "882100910c788052eccbba7202000014081100910dc15fb8bf010a6ba1ffff540d0140b9bf010c6b41ffff54f42701a9691100910a2100d1eb2702a969210091", "60820291e92b03a9091100d10a000090<mx_walks_at_a_trap>4a0140f9<mx_walks_at_a_trap>e92304a908000090<mx_calls_with_traps>080140f9<mx_calls_with_traps>6a5600f9ea0300f909fd60d36a0a40f968261b2940013fd6680a40f960420391", "00013fd609000090<mx_kept>0808c0d2e1030091290140f9<mx_kept>a0008052e2031faae80700f9330100f900000094<sigaction>600000340000809219000014f5031faa76620191f7430091", "a8f27dd30184ba52e06a68f8c802088b00011cf8080040b9c87a35b800000094<mx_writes_an_instruction>40010035b5060091bf2200f1a1feff54a000805280023fd61f1400f1a1000054", "607a40f904000014200080920200001440008092fd7b48a9f44f47a9f65746a9f85f45a9ff430291c0035fd6"])
 	// int32_t mx_goes_on(int version, int actions, uint64_t type, void *exception, void *context, void *parameter) {
 	// 	(void)version, (void)actions, (void)type, (void)exception, (void)context, (void)parameter;
 	// 	return 0;
@@ -821,6 +1000,8 @@ function addsCallersWithRecords(mutates image RecordedC)
 	image.adds("mx_gives_float_int_double", x64: ["534889d34889f8488d5610488d4e204c8d463049b90000000000010000bff9ffffffffd0488903f20f1143085bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa224000912380009124c00091c00080120520c0d2fd03009100013fd6600600a9f30b40f9fd7bc2a8c0035fd6"])
 	// void mx_gives_mixed4(Mixed4 (*f)(int32_t, const Mixed4 *, double, const Mixed4 *, const Mixed4 *, const Mixed4 *, int64_t, float), const Mixed4 *r, Mixed4 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
 	image.adds("mx_gives_mixed4", x64: ["534883ec204889d34889f24889f8488d4e184c8d46304c8d4e4848be000000000001000048893424488d7c2408bef9ffffffffd0488b442418488943100f104424080f11034883c4205bc3"], arm64: ["ff0301d1f31b00f9f30302aae90300aae82300912260009123c0009124200191c00080120520c0d2fd7b02a9fd83009120013fd6e083c03ce80f40f9fd7b42a96002803d680a00f9f31b40f9ff030191c0035fd6"])
+	// void mx_gives_floats1(Floats1 (*f)(int32_t, const Floats1 *, double, const Floats1 *, const Floats1 *, const Floats1 *, int64_t, float), const Floats1 *r, Floats1 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
+	image.addsApart("mx_gives_floats1", x64: ["534889d34889f8488d5604488d4e084c8d460c49b90000000000010000bff9ffffffffd0f30f11035bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa221000912320009124300091c00080120520c0d2fd03009100013fd6600200bdf30b40f9fd7bc2a8c0035fd6"], apple: ["f44fbea9f30302aae80300aa221000912320009124300091c00080120520c0d2fd7b01a9fd43009100013fd6fd7b41a9600200bdf44fc2a8c0035fd6"])
 	// void mx_gives_floats2(Floats2 (*f)(int32_t, const Floats2 *, double, const Floats2 *, const Floats2 *, const Floats2 *, int64_t, float), const Floats2 *r, Floats2 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
 	image.adds("mx_gives_floats2", x64: ["534889d34889f8488d5608488d4e104c8d461849b90000000000010000bff9ffffffffd00f13035bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa222000912340009124600091c00080120520c0d2fd03009100013fd66006002df30b40f9fd7bc2a8c0035fd6"])
 	// void mx_gives_floats3(Floats3 (*f)(int32_t, const Floats3 *, double, const Floats3 *, const Floats3 *, const Floats3 *, int64_t, float), const Floats3 *r, Floats3 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
@@ -829,6 +1010,8 @@ function addsCallersWithRecords(mutates image RecordedC)
 	image.adds("mx_gives_floats4", x64: ["534889d34889f8488d5610488d4e204c8d463049b90000000000010000bff9ffffffffd00f16c10f11035bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa224000912380009124c00091c00080120520c0d2fd03009100013fd66006002d620e012df30b40f9fd7bc2a8c0035fd6"])
 	// void mx_gives_floats5(Floats5 (*f)(int32_t, const Floats5 *, double, const Floats5 *, const Floats5 *, const Floats5 *, int64_t, float), const Floats5 *r, Floats5 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
 	image.adds("mx_gives_floats5", x64: ["534883ec204889d34889f24889f8488d4e144c8d46284c8d4e3c48be000000000001000048893424488d7c240cbef9ffffffffd08b44241c8943100f1044240c0f11034883c4205bc3"], arm64: ["ff0301d1f31b00f9f30302aae90300aae83300912250009123a0009124f00091c00080120520c0d2fd7b02a9fd83009120013fd6e0c3c03ce81f40b9fd7b42a96002803d681200b9f31b40f9ff030191c0035fd6"])
+	// void mx_gives_doubles1(Doubles1 (*f)(int32_t, const Doubles1 *, double, const Doubles1 *, const Doubles1 *, const Doubles1 *, int64_t, float), const Doubles1 *r, Doubles1 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
+	image.addsApart("mx_gives_doubles1", x64: ["534889d34889f8488d5608488d4e104c8d461849b90000000000010000bff9ffffffffd0f20f11035bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa222000912340009124600091c00080120520c0d2fd03009100013fd6600200fdf30b40f9fd7bc2a8c0035fd6"], apple: ["f44fbea9f30302aae80300aa222000912340009124600091c00080120520c0d2fd7b01a9fd43009100013fd6fd7b41a9600200fdf44fc2a8c0035fd6"])
 	// void mx_gives_doubles2(Doubles2 (*f)(int32_t, const Doubles2 *, double, const Doubles2 *, const Doubles2 *, const Doubles2 *, int64_t, float), const Doubles2 *r, Doubles2 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
 	image.adds("mx_gives_doubles2", x64: ["534889d34889f8488d5610488d4e204c8d463049b90000000000010000bff9ffffffffd0f20f1103f20f114b085bc3"], arm64: ["fd7bbea9f30b00f9f30302aae80300aa224000912380009124c00091c00080120520c0d2fd03009100013fd66006006df30b40f9fd7bc2a8c0035fd6"])
 	// void mx_gives_doubles3(Doubles3 (*f)(int32_t, const Doubles3 *, double, const Doubles3 *, const Doubles3 *, const Doubles3 *, int64_t, float), const Doubles3 *r, Doubles3 *back, double x, float y) { *back = f(-7, r, x, r + 1, r + 2, r + 3, 1LL << 40, y); }
@@ -844,7 +1027,7 @@ function addsCallersWithRecords(mutates image RecordedC)
 	// 	f(number);
 	// 	return *__errno_location();
 	// }
-	image.adds("mx_keeps_errno", x64: ["415741565389f34989fe4c8b3d00000000<__errno_location>41ffd7891889df41ffd641ffd78b005b415e415fc3"], arm64: ["fd7bbea9f44f01a9fd030091f303012af40300aa00000094<__errno_location>130000b9e003132a80023fd600000094<__errno_location>f44f41a9000040b9fd7bc2a8c0035fd6"])
+	image.addsApart("mx_keeps_errno", x64: ["415741565389f34989fe4c8b3d00000000<__errno_location>41ffd7891889df41ffd641ffd78b005b415e415fc3"], arm64: ["fd7bbea9f44f01a9fd030091f303012af40300aa00000094<__errno_location>130000b9e003132a80023fd600000094<__errno_location>f44f41a9000040b9fd7bc2a8c0035fd6"], apple: ["fd7bbea9f44f01a9fd030091f303012af40300aa00000094<__error>130000b9e003132a80023fd600000094<__error>f44f41a9000040b9fd7bc2a8c0035fd6"])
 end 'addsCallersWithRecords'
 
 // What a function of Windows of the same name does.
@@ -942,6 +1125,313 @@ function addsWhole(mutates image RecordedC)
 	image.adds("mx_faults_at_once", x64: ["c704250800000000000000c3"], arm64: ["080180521f0100b9c0035fd6"])
 end 'addsWhole'
 
+// Numbers past the registers of a function that C calls, and narrow ones in both directions.
+function addsSpills(mutates image RecordedC)
+	// double mx_gives_spills(double (*f)(int64_t, double, int32_t, float, int64_t, double, uint32_t, float, int64_t, double, int32_t, float, uint64_t, double, int32_t, float, float, int32_t, float, int64_t, double, int32_t, float, uint32_t, double, int64_t, float), const int64_t *w, const double *d) {
+	// 	return f(w[0], d[0], (int32_t)w[1], (float)d[1], w[2], d[2], (uint32_t)w[3], (float)d[3], w[4], d[4], (int32_t)w[5], (float)d[5], (uint64_t)w[6], d[6], (int32_t)w[7], (float)d[7],
+	// 		(float)d[8], (int32_t)w[8], (float)d[9], w[9], d[10], (int32_t)w[10], (float)d[11], (uint32_t)w[11], d[12], w[12], (float)d[13]);
+	// }
+	image.addsApart("mx_gives_spills", x64: ["554157415641554154534883ec684989d24989f34889f8488b3e8b7608f20f1002f20f104a08f20f5ac9498b5310f2410f105210f2410f105a18f20f5adb418b", "4b184d8b4320f2410f106220458b4b28f2410f106a28f20f5aed498b5b30f2410f107230f2410f107a38f20f5aff418b6b38f2450f104240f2450f5ac0458b73", "40f2450f104a48f2450f5ac94d8b7b48f2450f105250458b6350f2450f105a58f2450f5adb458b6b58f2450f1062604d8b5b60f2450f106a68f2450f5aedf344", "0f116c24604c895c2458f2440f1164245044896c2448f3440f115c24404489642438f2440f115424304c897c2428f3440f114c24204489742418f3440f114424", "10896c240848891c24ffd04883c4685b415c415d415e415f5dc3"], arm64: ["ffc301d1e90302aa4004406d220d416dea0301aa2415426d280040f9261d436d2140621e3045446d6340621e324d456da540621e3455466de740621e1042621e", "3142621e210840b97342621e4b3144a9b542621e4d3945a9420940f9431940b9e90300aa441140f9452940b9e00308aa461940f9473940b94a3140f9fd7b06a9", "fd830191f55300bdea2700f9f42300fdee3b00b9f33300bded2b00b9f21300fdec0f00f9f11300bdeb0b00b9f00300bd20013fd6fd7b46a9ffc30191c0035fd6"], apple: ["ff8301d1e90302aa4004406d220d416dea0301aa2415426d280040f9261d436d2140621e3045446d6340621e324d456da540621e3455466de740621e1042621e", "3142621e210840b97342621e4b3144a9b542621e4d3945a9420940f9431940b9e90300aa441140f9452940b9e00308aa461940f9473940b94a3140f9fd7b05a9", "fd430191f54300bdea1f00f9f41b00fdee2b00b9f32700bded2300b9f20f00fdec0b00f9f10b00bdeb0700b9f00300bd20013fd6fd7b45a9ff830191c0035fd6"])
+	// #define MX_PAST_BYTE(v) (0xA5A5A5A5A5A5A500ull | (uint8_t)(v))
+	// #define MX_PAST_HALF(v) (0xA5A5A5A5A5A50000ull | (uint16_t)(v))
+	// #define MX_PAST_WORD(v) (0xA5A5A5A500000000ull | (uint32_t)(v))
+	// void mx_gives_narrows(void (*f)(int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, bool, int8_t, int8_t, uint8_t, int16_t, uint16_t, int32_t, uint32_t, bool, int8_t, int16_t, uint8_t, int32_t, int8_t), const int64_t *v) {
+	// 	f((int8_t)v[0], (uint8_t)v[1], (int16_t)v[2], (uint16_t)v[3], (int32_t)v[4], (uint32_t)v[5], (bool)v[6], (int8_t)v[7], (int8_t)v[8], (uint8_t)v[9],
+	// 		(int16_t)v[10], (uint16_t)v[11], (int32_t)v[12], (uint32_t)v[13], (bool)v[14], (int8_t)v[15], (int16_t)v[16], (uint8_t)v[17], (int32_t)v[18], (int8_t)v[19]);
+	// #ifdef __APPLE__
+	// 	union {
+	// 		uint64_t words[4];
+	// 		struct { int8_t a; uint8_t b; int16_t c; uint16_t d; int32_t e; uint32_t f; bool g; int8_t h; int16_t i; uint8_t j; int32_t k; int8_t l; } at;
+	// 	} late = {{0xA5A5A5A5A5A5A5A5ull, 0xA5A5A5A5A5A5A5A5ull, 0xA5A5A5A5A5A5A5A5ull, 0xA5A5A5A5A5A5A5A5ull}};
+	// 	late.at.a = (int8_t)v[8];
+	// 	late.at.b = (uint8_t)v[9];
+	// 	late.at.c = (int16_t)v[10];
+	// 	late.at.d = (uint16_t)v[11];
+	// 	late.at.e = (int32_t)v[12];
+	// 	late.at.f = (uint32_t)v[13];
+	// 	late.at.g = (bool)v[14];
+	// 	late.at.h = (int8_t)v[15];
+	// 	late.at.i = (int16_t)v[16];
+	// 	late.at.j = (uint8_t)v[17];
+	// 	late.at.k = (int32_t)v[18];
+	// 	late.at.l = (int8_t)v[19];
+	// 	((void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))f)(
+	// 		MX_PAST_BYTE(v[0]), MX_PAST_BYTE(v[1]), MX_PAST_HALF(v[2]), MX_PAST_HALF(v[3]), MX_PAST_WORD(v[4]), MX_PAST_WORD(v[5]), MX_PAST_BYTE(v[6]), MX_PAST_BYTE(v[7]),
+	// 		late.words[0], late.words[1], late.words[2], late.words[3]);
+	// #else
+	// 	((void (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t))f)(
+	// 		MX_PAST_BYTE(v[0]), MX_PAST_BYTE(v[1]), MX_PAST_HALF(v[2]), MX_PAST_HALF(v[3]), MX_PAST_WORD(v[4]), MX_PAST_WORD(v[5]), MX_PAST_BYTE(v[6]), MX_PAST_BYTE(v[7]),
+	// 		MX_PAST_BYTE(v[8]), MX_PAST_BYTE(v[9]), MX_PAST_HALF(v[10]), MX_PAST_HALF(v[11]), MX_PAST_WORD(v[12]), MX_PAST_WORD(v[13]), MX_PAST_BYTE(v[14]), MX_PAST_BYTE(v[15]),
+	// 		MX_PAST_HALF(v[16]), MX_PAST_BYTE(v[17]), MX_PAST_WORD(v[18]), MX_PAST_BYTE(v[19]));
+	// #endif
+	// }
+	image.addsApart("mx_gives_narrows", x64: ["554157415641554154534883ec384989f648897c24300fbe3e0fb67608410fbf5610410fb74e18458b4620458b4e2831db49837e30000f95c3410fbe46384889", "442428410fbe46404889442420410fb646484889442418410fbf46504889442410410fb74658488944240831ed49837e7000400f95c5418b466048890424458b", "6e68450fbe6678450fbfbe80000000450fb69e88000000458b9690000000410fbe8698000000504152415341574154554155ff742438ff742448ff742458ff74", "2468ff742478ffb4248800000053ff9424a00000004883c470410fb63e48b900a5a5a5a5a5a5a54809cf410fb676084809ce410fb74610488d14084881c2005b", "ffff410fb74618488d8408005bffff4889442410458b4620458b4e2848bd00000000a5a5a5a54909e84909e9410fb646304809c84889442428410fb646384809", "c84889442420410fb646404809c84889442418458b66604909ec458b6e684909ed458bbe900000004909ef410fb66e484809cd410fb75e50488d040b4805005b", "ffff4889442408410fb75e58488d040b4805005bffff48890424450fb65e704909cb450fb656784909ca410fb79e800000004801cb4881c3005bffff410fb686", "880000004809c8450fb6b6980000004909ce488b4c24104156415750534152415341554154ff742440ff74245055ff742470ffb42480000000ffb42490000000", "ff9424a00000004881c4a80000005b415c415d415e415f5dc3"], arm64: ["ff8302d1281840f92eb446a9f44f09a9f40301aaf30300aa1f0100f1292844a92b3045a9e6079f1abf0100f12fb447a930c448a9242040b9252840b9283040f9", "324c40f927e0403923304079222040792120403980024039f65708a9f5079f1afd7b06a9fd830191f73b00f9f2630139f15300b9f0230139ed830079efe30039", "f5c30039ee2b00b9e82300b9ec330079eb230079ea230039e903003960023fd6acb4b4d208a094d2afb4d4d2acb4d4f280a24079826240b9836a40b9a8b4b4f2", "acb4f4f2afb4f4f2a8b4d4f281b2407904000caa40000faa62000faa83c2413985e2413989024039a8b4f4f28a2240398b2240798d3240798e02413992224139", "902240b9912a40b986c2403987e240399502417996224239979240b99462423921000caa630008aaa50008aace0108aa520208aab5020caad60208aaf7020faa", "940208aae31703a9e00b02a9200108aa62010caae40701a9410108aaa3010caa04020faa25020faac60008aae70008aaf75305a9f55b04a9ee4b00a960023fd6", "f44f49a9f73b40f9f65748a9fd7b46a9ff830291c0035fd6"], apple: ["ff4301d1f44f03a9f40301aaf30300aa881a40f98eaa46a98b3245a9f65702a91f0100f1882644a9e6079f1a5f0100f12000c0398faa47a9f6079f1a90c648a9", "212040398222c07983324079842240b9852a40b987e2c0398d3240f9954e40f9fd7b04a9fd030191f11b00b9f5730039f0530039ea270079ef470039f6430039", "ed3b0129ec0b0079eb070079e9070039e803003960023fd68ab646a9a4b4b4d2889240b98c4e40f90ba0d4d2918247a9a4b4d4f2bf0100f1881d60b389024139", "8cb644a9ef079f1a2f1e78b38e2e40f9906240b9814640f911a094d282224039891d78b30f3c70b3b1b4b4f28c024039b1b4d4f283224079a93d70b38d324079", "852240b9862a40b987c240392f1c60b3c93d60b38ee240390a820aaab0b4d4d2abb4f4f2b1b4f4f2a4b4f4f2a0b4f4d2b0b4f4f208010baa290100aaeb010baa", "800111aa410011aa620004aaa30104aaa40010aac50010aae60011aac70111aae92b00a9eb2301a960023fd6fd7b44a9f44f43a9f65742a9ff430191c0035fd6"])
+	// int64_t mx_reads_int8(int8_t (*f)(void)) { return f(); }
+	image.addsApart("mx_reads_int8", x64: ["50ffd7480fbec059c3"], arm64: ["fd7bbfa9fd03009100003fd6001c4093fd7bc1a8c0035fd6"], apple: ["fd7bbfa9fd03009100003fd6007c4093fd7bc1a8c0035fd6"])
+	// int64_t mx_reads_uint8(uint8_t (*f)(void)) { return f(); }
+	image.addsApart("mx_reads_uint8", x64: ["50ffd70fb6c059c3"], arm64: ["fd7bbfa9fd03009100003fd6001c4092fd7bc1a8c0035fd6"], apple: ["fd7bbfa9fd03009100003fd6e003002afd7bc1a8c0035fd6"])
+	// int64_t mx_reads_int16(int16_t (*f)(void)) { return f(); }
+	image.addsApart("mx_reads_int16", x64: ["50ffd7480fbfc059c3"], arm64: ["fd7bbfa9fd03009100003fd6003c4093fd7bc1a8c0035fd6"], apple: ["fd7bbfa9fd03009100003fd6007c4093fd7bc1a8c0035fd6"])
+	// int64_t mx_reads_uint16(uint16_t (*f)(void)) { return f(); }
+	image.addsApart("mx_reads_uint16", x64: ["50ffd70fb7c059c3"], arm64: ["fd7bbfa9fd03009100003fd6003c4092fd7bc1a8c0035fd6"], apple: ["fd7bbfa9fd03009100003fd6e003002afd7bc1a8c0035fd6"])
+	// int64_t mx_reads_int32(int32_t (*f)(void)) { return f(); }
+	image.adds("mx_reads_int32", x64: ["50ffd7489859c3"], arm64: ["fd7bbfa9fd03009100003fd6007c4093fd7bc1a8c0035fd6"])
+	// int64_t mx_reads_uint32(uint32_t (*f)(void)) { return f(); }
+	image.adds("mx_reads_uint32", x64: ["50ffd789c059c3"], arm64: ["fd7bbfa9fd03009100003fd6e003002afd7bc1a8c0035fd6"])
+	// int64_t mx_reads_bool(bool (*f)(void)) { return f(); }
+	image.addsApart("mx_reads_bool", x64: ["50ffd70fb6c059c3"], arm64: ["fd7bbfa9fd03009100003fd600004092fd7bc1a8c0035fd6"], apple: ["fd7bbfa9fd03009100003fd6e003002afd7bc1a8c0035fd6"])
+	// int64_t mx_reads_as_int(int32_t (*f)(void)) { return f(); }
+	image.adds("mx_reads_as_int", x64: ["50ffd7489859c3"], arm64: ["fd7bbfa9fd03009100003fd6007c4093fd7bc1a8c0035fd6"])
+end 'addsSpills'
+
+// Records by value to a function that C calls.
+function addsRecordsGiven(mutates image RecordedC)
+	// int32_t mx_by_value_floats1(Floats1 (*f)(int32_t, Floats1, double, Floats1, Floats1, Floats1, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Floats1 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (float)(sign * (20 * i + 3 * one)) / (float)(one + one);
+	// 	}
+	// 	Floats1 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a;
+	// }
+	image.addsApart("mx_by_value_floats1", x64: ["4883ec284889f8c744240c010000008b4c240c89caf7da8d3c498d3409f30f2ac64531c06666662e0f1f84000000000041f6c0014189d1440f44c9440fafcf0f", "57c9f3410f2ac9f30f5ec8f3420f114c841049ffc083c7144983f80475d2448d04cd0000000089cf0f57c9f20f2ac90f57c0f20f2ac64429c7f20f5ec84889ce", "48c1e628f30f2aea8d0c8d000000000f57c0f30f2ac1f30f5ee8f30f10442410f30f10542414f30f105c2418f30f115c2408f30f1064241cffd0f30fc2442408", "00660f7ec083e0014883c428c3"], arm64: ["ffc300d1fd7b02a9fd83009129008052e80b00fde80300aaea031faaa9c31fb8ee030091a9c35fb82c791f53eb03094b8001221e8d01090b5f0140f22f018b1a", "ef7d0d1bad510011e101221e2118201ec1792abc4a0500915f1100f1e1feff542001621e8101621e2a751e53e813412d200d094b4201221e215d58d30118611e", "6001221e0341201e0518221ee00b402d00013fd60020281efd7b42a9e80b40fde0179f1affc30091c0035fd6"], apple: ["ff0301d1fd7b03a9fdc3009129008052e923026de80300aaea031faaa9c31eb8ee330091a9c35eb82c791f53eb03094b8001221e8d01090b5f0140f22f018b1a", "ef7d0d1bad510011e101221e2118201ec1792abc4a0500915f1100f1e1feff542001621e8101621e2a751e53e893422d200d094b4201221e215d58d30118611e", "6001221e0341201e0518221ee08b412d00013fd60020281efd7b43a9e923426de0179f1aff030191c0035fd6"])
+	// int32_t mx_by_value_floats2(Floats2 (*f)(int32_t, Floats2, double, Floats2, Floats2, Floats2, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Floats2 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (float)(sign * (20 * i + 3 * one)) / (float)(one + one);
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 	}
+	// 	Floats2 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.addsApart("mx_by_value_floats2", x64: ["4883ec384889f8c744240c010000008b4c240c89caf7da8d3409f30f2ac68d3c49448d048941f7d84531c90f1f44000041f6c1014189d2440f44d14589d3440f", "afdf0f57c9f3410f2acb450fafd00f57d2f3410f2ad2f30f5ec8f3420f114ccc10f30f5ed0f3420f1154cc1449ffc183c7144183c0ec4983f90475b4448d04cd", "0000000089cf0f57c9f20f2ac90f57c0f20f2ac64429c7f20f5ec84889ce48c1e628f30f2aea8d0c8d000000000f57c0f30f2ac1f30f5ee8f20f10442410f20f", "10542418f20f105c2420f20f10642428ffd0f30f104c2420f30fc2c8000fc6c055f30fc2442424000f54c1660f7ec083e0014883c438c3"], arm64: ["ff8301d1fd7b05a9fd43019129008052e923046def730091e80300aaa9c31eb8ea031faaef110091a9c35eb82c791f532e09090beb03094b8001221e8d01090b", "ee030e4b5f0140f24a05009130018b1a5f1100f1117e0d1bad510011107e0e1bce5100512102221e0202221e2118201e4218201ee1893f2def21009141feff54", "2001621e8101621e2a751e53e8a7452d200d094be59b462d215d58d3e393442d0218611e6001221e4101221ee51b002d0541201e2641201e0718211ee087432d", "e70b00bd00013fd62020291efd7b45a90004281ee923446de0179f1aff830191c0035fd6"], apple: ["ff4301d1fd7b04a9fd03019129008052e923036def330091e80300aaa9c31eb8ea031faaef110091a9c35eb82c791f532e09090beb03094b8001221e8d01090b", "ee030e4b5f0140f24a05009130018b1a5f1100f1117e0d1bad510011107e0e1bce5100512102221e0202221e2118201e4218201ee1893f2def21009141feff54", "2001621e8101621e2a751e53e8a7432d200d094be59b442d215d58d3e393422d0218611e6001221e4101221ee51b002d0541201e2641201e0718211ee087412d", "e70b00bd00013fd62020291efd7b44a90004281ee923436de0179f1aff430191c0035fd6"])
+	// int32_t mx_by_value_floats3(Floats3 (*f)(int32_t, Floats3, double, Floats3, Floats3, Floats3, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Floats3 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (float)(sign * (20 * i + 3 * one)) / (float)(one + one);
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 		r[i].c = (float)(sign * (20 * i + 7 * one)) / (float)(one + one);
+	// 	}
+	// 	Floats3 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c;
+	// }
+	image.addsApart("mx_by_value_floats3", x64: ["55534883ec584889f8c744240c010000008b4c240c89ca8d3409f30f2ac6f7da8d3c49448d048941f7d8448d0ccd000000004129c94c8d5424284531db0f1f00", "41f6c30189d30f44d989dd0fafef0f57c9f30f2acd89dd410fafe80f57d2f30f2ad5f30f5ec8f3410f114af8f30f5ed0f3410f1152fc410fafd90f57c9f30f2a", "cbf30f5ec8f3410f110a49ffc383c7144183c0ec4183c1144983c20c4983fb04759e448d04cd0000000089cf0f57d2f20f2ad14429c70f57c0f20f2ac6f20f5e", "d04889cef30f2afa8d0c8d000000000f57c0f30f2ac148c1e628f30f5ef8f20f10442420f30f104c2428f20f105c242cf30f10642434f20f106c2438f30f1074", "2440f30f117424088b4c244c894c2418488b4c244448894c24108b4c2418488b5424105152ffd04883c410f30f10542438f30fc2d0000fc6c055f30fc244243c", "000f54c2660f7ec00f2e4c24080f9bc10f94c220ca20c20fb6c24883c4585b5dc3"], arm64: ["ff4302d1fd7b08a9fd03029129008052ea3300fdebc30091e80300aae923076dea031faa6e210091a9c31eb8a9c35eb82c791f533009090b31711d53ed03094b", "8001221e8f01090bf003104b3102094b5f0140f24a05009132018d1a5f1100f1407e0f1bef5100110100221e407e101b10520051527e111b315200110200221e", "4302221e2118201e4218201e6318201ec1093f2dc3c500bcc1fdff542001621e8101621e2a751e53e497472d200d094be6a3482d215d58d3e9ab492de94345f8", "0318611ea001221e4101221ef05f40bde80300bde9ab002df01b00bd0718211ee18b462d600140bde90b00f9e72300bd00013fd62020291efd7b48a90004281e", "e923476de8179f1a40202a1eea3340fde9179f1a0001090aff430291c0035fd6"], apple: ["ff0302d1fd7b07a9fdc3019129008052eb2b056deb730091e80300aae923066dea031faa6e210091a9c31db8a9c35db82c791f533009090b31711d53ed03094b", "8001221e8f01090bf003104b3102094b5f0140f24a05009120018d1a5f1100f1017c0f1bef5100112100221e017c101b10520051007c111b315200112200221e", "0300221e2118201e4218201e6318201ec1093f2dc3c500bcc1fdff542001621e8101621e2a751e53e417452d200d094be623462d215d58d3e92b472de90344f8", "0318611ea001221e4101221ef04b40bde80300bde9ab002d0718211ee10b442d600140bde9c300f8f09f022d00013fd62020291efd7b47a90004281ee923466d", "e8179f1a40202a1eeb2b456de9179f1a0001090aff030291c0035fd6"])
+	// int32_t mx_by_value_floats4(Floats4 (*f)(int32_t, Floats4, double, Floats4, Floats4, Floats4, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Floats4 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (float)(sign * (20 * i + 3 * one)) / (float)(one + one);
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 		r[i].c = (float)(sign * (20 * i + 7 * one)) / (float)(one + one);
+	// 		r[i].d = (float)(-sign * (20 * i + 9 * one)) / (float)(one + one);
+	// 	}
+	// 	Floats4 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c && back.d == r[2].d;
+	// }
+	image.addsApart("mx_by_value_floats4", x64: ["5541574156534883ec684889f8c744241c010000008b4c241c89ca8d3409f30f2ac6f7da8d3c49448d0489448d0ccd000000004129c9448d14c94c8d5c242c31", "db6666666666662e0f1f840000000000f6c30189d50f44e94189ee440faff70f57c9f3410f2acef30f5ec8f3410f114bf44189ee41f7de4589c7450faffe0f57", "c9f3410f2acff30f5ec8410fafe90f57d2f30f2ad5f3410f114bf8f30f5ed0f3410f1153fc450faff20f57c9f3410f2acef30f5ec8f3410f110b48ffc383c714", "4183c0144183c1144183c2144983c3104883fb040f8576ffffff448d04cd0000000089cf0f57d2f20f2ad14429c70f57c0f20f2ac6f20f5ed04889cef30f2afa", "8d0c8d000000000f57c0f30f2ac148c1e628f30f5ef8f20f10442420f20f104c2428f20f105c2430f20f10642438f20f106c2440f20f10742448440f28442450", "440f110424ffd0f30f10542440f30fc2d0000fc6c055f30fc2442444000f2e4c24480f54c20f9bc00f94c120c10fc6c9550f2e4c244c660f7ec00f9bc2400f94", "c64020d64020ce4020c6400fb6c64883c4685b415e415f5dc3"], arm64: ["ffc302d1fd7b0aa9fd83029129008052eb2b086debf30091e80300aae923096dea031faa72210091a9c31db8a9c35db82c791f5331711d532f09090bed03094b", "8001221e8e01090b3002094b3102090b5f0140f24a05009120018d1a5f1100f1017c0e1bce5100112100221e01fc0f1bef5100112200221e017c101b10520011", "00fc111b2118201e315200112300221e0400221e4218201e6318201e410a3f2d8418201e4312822c41fdff542001621e8101621e2a751e53e31b492d200d094b", "e7234b2d215d58d3e92b4c2de90347f80418611ea001221e4101221eeb434d2dea0345f8f17b40bde9ab022de7a3012debc3032de60300bd0518211ee10b482d", "600140bde94302f8ea4300f8f197052d00013fd62020291efd7b4aa90004281ee923496de8179f1a40202a1ee9179f1a60202b1eeb2b486d0801090ae013881a", "ffc30291c0035fd6"], apple: ["ffc302d1fd7b0aa9fd83029129008052eb2b086debf30091e80300aae923096dea031faa60210091a9c31db8a9c35db82c791f5331711d532f09090bed03094b", "8001221e8e01090b3002094b3102090b5f0140f24a05009121018d1a5f1100f1227c0e1bce5100114100221e22fc0f1bef5100114200221e227c101b10520011", "21fc111b2118201e315200114300221e2400221e4218201e6318201e01083f2d8418201e0310822c41fdff542001621e8101621e2a751e53e31b492d200d094b", "e7234b2d215d58d3e92b4c2de90347f80418611ea001221e4101221eeb434d2dea0345f8f17b40bde9ab022de7a3012debc3032de60300bd0518211ee10b482d", "600140bde94302f8ea4300f8f197052d00013fd62020291efd7b4aa90004281ee923496de8179f1a40202a1ee9179f1a60202b1eeb2b486d0801090ae013881a", "ffc30291c0035fd6"])
+	// int32_t mx_by_value_floats5(Floats5 (*f)(int32_t, Floats5, double, Floats5, Floats5, Floats5, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Floats5 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (float)(sign * (20 * i + 3 * one)) / (float)(one + one);
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 		r[i].c = (float)(sign * (20 * i + 7 * one)) / (float)(one + one);
+	// 		r[i].d = (float)(-sign * (20 * i + 9 * one)) / (float)(one + one);
+	// 		r[i].e = (float)(sign * (20 * i + 11 * one)) / (float)(one + one);
+	// 	}
+	// 	Floats5 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c && back.d == r[2].d && back.e == r[2].e;
+	// }
+	image.addsApart("mx_by_value_floats5", x64: ["554157415641554154534881ec080100004889f8c7442468010000008b7c24684189f841f7d88d143ff30f2ac28d347f448d0cfd000000004129f9448d14ff44", "8d1cbf428d1c5f4531f64531ff0f1f0041f6c7014489c50f44ef468d2436440fafe50f57c9f3410f2acc478d2431440fafe5468d2c33440fafedf7dd438d0c33", "0fafcd0f57d2f30f2ad1f30f5ec8f3420f118c3480000000f30f5ed0f3420f119434840000000f57c9f3410f2acc438d0c320fafcd0f57d2f30f2ad1f30f5ec8", "f3420f118c3488000000f30f5ed0f3420f1194348c0000000f57c9f3410f2acdf30f5ec8f3420f118c349000000049ffc74983c6144983fe500f8551ffffff44", "8d0cfd0000000089fe0f57c0f20f2ac70f57c9f20f2aca4429cef20f5ec14889fa48c1e2280f57c9f3410f2ac88d3cbd000000000f57d2f30f2ad7f30f5eca8b", "bc24a400000089bc24000100000f109424940000000f299424f00000008bbc24cc00000089bc24e00000000f109424bc0000000f299424d00000008bbc24e000", "0000897c24580f289424d00000000f115424488bbc24b8000000897c24400f109424a80000000f115424308bbc2400010000897c24280f289424f00000000f11", "542418488d8c24800000008b7910897c24100f10110f111424488d7c246cffd0f30f1044246c31c00f2e8424a8000000754f7a4df30f104424700f2e8424ac00", "0000753d7a3bf30f104424740f2e8424b0000000752b7a29f30f104424780f2e8424b400000075197a17f30f108424b8000000f30fc244247c00660f7ec083e0", "014881c4080100005b415c415d415e415f5dc3"], arm64: ["ffc303d1fd7b0ea9fd83039128008052a8c31fb86a018052e90300aaa8c35fb8eb031faaec031faa0d791f5300711d530f7d0a1b1009080baa5301d1ee03084b", "a001221eb101080b1200084b0000080b9f0140f221020b0b8c05009102018e1a417c011b2100221e01020b0b41fc011b2200221e41020b0b2118201e417c011b", "2300221e01000b0b41fc011b2400221ee1010b0b417c011b4218201e2500221e41010b8b6b5100917f4101f16318201e2108002d8418201ea518201e2310012d", "251000bd61fcff540001621ea101621e0b751e53ac035db8000d084b055d58d36201221eabc35bb8a8a301d1e1830191e2030191e38300910018611ec101221e", "eb7300b9ab435eb8e4030091ec5300b9eb3300b92118221e4201c03de21b803d4241c13ce213803d4281c23ce20b803d42c1c33caa835fb8e203803dea1300b9", "20013fd6a08359bca1435dbc0020211e41020054a0c359bca1835dbc0020211ec1010054a0035abca1c35dbc0020211e41010054a0435abca1035ebc0020211e", "c1000054a0835abca1435ebc0020211ee0179f1a02000014e0031f2afd7b4ea9ffc30391c0035fd6"], apple: ["ffc303d1fd7b0ea9fd83039128008052a8c31fb86a018052e90300aaa8c35fb8eb031faaec031faa0d791f5301711d530f7d0a1b1009080baa5301d1ee03084b", "a001221eb101080b2000084b2100080b9f0140f222020b0b8c05009103018e1a627c021b4100221e02020b0b62fc021b4200221e02000b0b2118201e627c021b", "4300221e22000b0b62fc021b4400221ee2010b0b627c021b4218201e4500221e42010b8b6b5100917f4101f16318201e4108002d8418201ea518201e4310012d", "451000bd61fcff540001621ea101621e0b751e53ac035db8000d084b055d58d36201221eabc35bb8a8a301d1e1830191e2030191e38300910018611ec101221e", "eb7300b9ab435eb8e4030091ec5300b9eb3300b92118221e4201c03de21b803d4241c13ce213803d4281c23ce20b803d42c1c33caa835fb8e203803dea1300b9", "20013fd6a08359bca1435dbc0020211e41020054a0c359bca1835dbc0020211ec1010054a0035abca1c35dbc0020211e41010054a0435abca1035ebc0020211e", "c1000054a0835abca1435ebc0020211ee0179f1a02000014e0031f2afd7b4ea9ffc30391c0035fd6"])
+	// int32_t mx_by_value_doubles1(Doubles1 (*f)(int32_t, Doubles1, double, Doubles1, Doubles1, Doubles1, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Doubles1 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (double)(sign * (20 * i + 3 * one)) / (double)(one + one);
+	// 	}
+	// 	Doubles1 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a;
+	// }
+	image.addsApart("mx_by_value_doubles1", x64: ["4883ec384889f8c7442404010000008b4c240489caf7da8d34498d3c09f20f2ac731ff666666662e0f1f84000000000040f6c7014189d0440f44c1440fafc60f", "57c9f2410f2ac8f20f5ec8f20f114cfc1048ffc783c6144883ff0475d38d34cd0000000089cf0f57c9f20f2ac929f7f20f5ec84889ce48c1e628f30f2aea8d0c", "8d000000000f57c0f30f2ac1f30f5ee8f20f10442410f20f10542418f20f105c2420f20f115c2408f20f10642428ffd0f20fc24424080066480f7ec083e00148", "83c438c3"], arm64: ["ff0301d1fd7b03a9fdc3009129008052e81300fde80300aaea031faaa9c31fb8ed030091a9c35fb82c791f53eb03094b8001621e8c01090b5f0140f22e018b1a", "ce7d0c1b8c510011c101621e2118601ea1792afc4a0500915f1100f1e1feff542101621e2a751e53200d094be813416d215d58d34201221e2118601e6001221e", "0341601e0518221ee00b406d00013fd60020681efd7b43a9e81340fde0179f1aff030191c0035fd6"], apple: ["ff4301d1fd7b04a9fd03019129008052e923036de80300aaea031faaa9c31eb8ed230091a9c35eb82c791f53eb03094b8001621e8c01090b5f0140f22e018b1a", "ce7d0c1b8c510011c101621e2118601ea1792afc4a0500915f1100f1e1feff542101621e2a751e53200d094be893416d215d58d34201221e2118601e6001221e", "0341601e0518221ee08b406d00013fd60020681efd7b44a9e923436de0179f1aff430191c0035fd6"])
+	// int32_t mx_by_value_doubles2(Doubles2 (*f)(int32_t, Doubles2, double, Doubles2, Doubles2, Doubles2, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Doubles2 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (double)(sign * (20 * i + 3 * one)) / (double)(one + one);
+	// 		r[i].b = (double)(-sign * (20 * i + 5 * one)) / (double)(one + one);
+	// 	}
+	// 	Doubles2 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.adds("mx_by_value_doubles2", x64: ["4883ec784889f8c744241c010000008b4c241c89caf7da8d34498d3c09f20f2ac78d3c89f7df4c8d4424384531c9669041f6c1014189d2440f44d14589d3440f", "afde0f57c9f2410f2acbf20f5ec8440fafd70f57d2f2410f2ad2f2410f1148f8f20f5ed0f2410f111049ffc183c61483c7ec4983c0104983f90475b48d34cd00", "00000089cf29f70f57d2f20f2ad1f20f5ed04889cef30f2afa8d0c8d000000000f57c0f30f2ac148c1e628f30f5ef8f20f10442430f20f104c2438f20f105c24", "40f20f10642448f20f106c2450f20f116c2428f20f10742458f20f11742420440f28442460440f110424ffd0f20fc24c242000f20fc244242800660f54c1660f", "7ec083e0014883c478c3"], arm64: ["ff0302d1fd7b07a9fdc3019129008052e923066dee630091e80300aaa9c31eb8ea031faace210091a9c35eb82c791f532d09090beb03094b8001621e8c01090b", "ed030d4b5f0140f24a0500912f018b1a5f1100f1f07d0c1b8c510011ef7d0d1bad5100510102621ee201621e2118601e4218601ec1893f6dce41009141feff54", "2101621e2a751e53200d094be8a7436d215d58d3e59b446de393426d2218601e6001221e4101221ee51b006d0541601e2641601e0718211ee087416de71300bd", "00013fd60020681efd7b47a9e8179f1a2020691ee923466de013881aff030291c0035fd6"])
+	// int32_t mx_by_value_doubles3(Doubles3 (*f)(int32_t, Doubles3, double, Doubles3, Doubles3, Doubles3, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Doubles3 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (double)(sign * (20 * i + 3 * one)) / (double)(one + one);
+	// 		r[i].b = (double)(-sign * (20 * i + 5 * one)) / (double)(one + one);
+	// 		r[i].c = (double)(sign * (20 * i + 7 * one)) / (double)(one + one);
+	// 	}
+	// 	Doubles3 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c;
+	// }
+	image.addsApart("mx_by_value_doubles3", x64: ["534881ece00000004889f8c7442464010000008b4c246489cff7df8d14498d3409f20f2ace8d3489f7de448d04cd000000004129c84c8d8c24900000004531d2", "41f6c2014189fb440f44d94489db0fafda0f57c0f20f2ac3f20f5ec1f2410f1141f04489db0fafde0f57c0f20f2ac3f20f5ec1f2410f1141f8450fafd80f57c0", "f2410f2ac3f20f5ec1f2410f110149ffc283c21483c6ec4183c0144983c1184983fa04759b8d14cd0000000089ce0f57c0f20f2ac129d6f20f5ec14889ca48c1", "e2280f57c9f30f2acf8d0c8d00000000f30f2ad1f30f5eca488b8c24d800000048894c24580f109424c80000000f11542448488b8c24c000000048894c24400f", "289424b00000000f11542430488b8c24a800000048894c24280f109424980000000f11542418488b8c249000000048894c24100f289424800000000f11142448", "8d7c2468ffd0f20f1044246831c0660f2e8424b0000000752d7a2bf20f10442470660f2e8424b8000000751a7a18f20f108424c0000000f20fc2442478006648", "0f7ec083e0014881c4e00000005bc3"], arm64: ["ff4303d1fd7b0ca9fd03039129008052ea5300fdeb030191e80300aae9230b6dea031faa6d410091a9c31eb8a9c35eb82e791f532f09090b30711d53ec03094b", "c001621ece01090bef030f4b1002094b5f0140f24a05009131018c1a5f1100f1327e0e1bce5100114102621e327e0f1bef510051317e101b105200114202621e", "2302621e2118601e4218601e6318601ea1093f6da38501fcc1fdff542101621e2a751e53200d094be497456d215d58d3e6a3466df083c83ce9ab476df14f40fd", "2318601e8001221e4101221ef11700fde9ab006de80300fd0718211ee18b446d600140fdf083813ce73300bd00013fd60020681efd7b4ca9e8179f1a2020691e", "e9234b6de813881a40206a1eea5340fde013881aff430391c0035fd6"], apple: ["ff4303d1fd7b0ca9fd03039129008052eb2b0a6debe30091e80300aae9230b6dea031faa6d410091a9c31db8a9c35db82e791f532f09090b30711d53ec03094b", "c001621ece01090bef030f4b1002094b5f0140f24a05009131018c1a5f1100f1207e0e1bce5100110100621e207e0f1bef510051317e101b105200110200621e", "2302621e2118601e4218601e6318601ea1093f6da38501fcc1fdff542101621e2a751e53200d094be417456d215d58d3e623466df003c83ce92b476df14b40fd", "2318601e8001221e4101221ef11700fde9ab006de80300fd0718211ee10b446d600140fdf083813ce73300bd00013fd60020681efd7b4ca9e8179f1a2020691e", "e9234b6de813881a40206a1eeb2b4a6de013881aff430391c0035fd6"])
+	// int32_t mx_by_value_doubles4(Doubles4 (*f)(int32_t, Doubles4, double, Doubles4, Doubles4, Doubles4, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Doubles4 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (double)(sign * (20 * i + 3 * one)) / (double)(one + one);
+	// 		r[i].b = (double)(-sign * (20 * i + 5 * one)) / (double)(one + one);
+	// 		r[i].c = (double)(sign * (20 * i + 7 * one)) / (double)(one + one);
+	// 		r[i].d = (double)(-sign * (20 * i + 9 * one)) / (double)(one + one);
+	// 	}
+	// 	Doubles4 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c && back.d == r[2].d;
+	// }
+	image.addsApart("mx_by_value_doubles4", x64: ["554156534881ec300100004889f8c784248c000000010000008b8c248c00000089cff7df8d14498d3409f20f2ace8d3489448d04cd000000004129c8448d0cc9", "4c8d9424c80000004531db0f1f44000041f6c30189fb0f44d989dd0fafea0f57c0f20f2ac5f20f5ec189ddf7dd4189f6440faff50f57d2f2410f2ad6f2410f11", "42e8f20f5ed1f2410f1152f0410fafd80f57c0f20f2ac3f20f5ec1f2410f1142f8410fafe90f57c0f20f2ac5f20f5ec1f2410f110249ffc383c21483c6144183", "c0144183c1144983c2204983fb0475808d14cd0000000089ce0f57c0f20f2ac129d6f20f5ec14889ca48c1e2280f57c9f30f2acf8d0c8d000000000f57d2f30f", "2ad1f30f5eca0f289424200100000f115424700f289424100100000f115424600f289424000100000f115424500f289424f00000000f115424400f289424b000", "00000f289c24c00000000f28a424d00000000f28ac24e00000000f116c24300f116424200f115c24100f111424488dbc2490000000ffd0f20f10842490000000", "31c0660f2e8424f000000075497a47f20f10842498000000660f2e8424f800000075337a31f20f108424a0000000660f2e842400010000751d7a1bf20f108424", "08010000f20fc28424a80000000066480f7ec083e0014881c4300100005b415e5dc3"], arm64: ["ffc304d1fd7b11a9fd43049129008052eb2b0f6debc30191e80300aae923106dea031faa71410091fc9300f9a91f00b9a91f40b92d791f5330711d532e09090b", "ec03094ba001621ead01090b0f02094b1002090b5f0140f24a05009132018c1a5f1100f1407e0d1bad5100110100621e40fe0e1bce5100110200621e407e0f1b", "ef51001152fe101b2118601e105200110300621e4402621e4218601e6318601e210a3f6d8418601e2312826c41fdff542101621e2a751e53200d094be39b486d", "e783c93cf0a34a6d215d58d3e9ab4b6df283cd3c2418601e8001221e4101221eebc74c6df37740fde9ab026df32f00fdebc7036df0a3016de60300fd0518211e", "e18b476d600140fdf283843ce783803ce56300bd00013fd60020681efd7b51a9fc9340f9e8179f1a2020691ee923506de813881a40206a1ee813881a60206b1e", "eb2b4f6de013881affc30491c0035fd6"], apple: ["ffc304d1fd7b12a9fd83049129008052eb2b0f6deba30191e80300aae923106dea031faa71410091fc6f11a9a9c31cb8a9c35cb82d791f5330711d532e09090b", "ec03094ba001621ead01090b0f02094b1002090b5f0140f24a05009120018c1a5f1100f1017c0d1bad5100112100621e01fc0e1bce5100112200621e017c0f1b", "ef51001100fc101b2118601e105200112300621e0400621e4218601e6318601e210a3f6d8418601e2312826c41fdff542101621e2a751e53200d094be31b486d", "e703c93cf0234a6d215d58d3e92b4b6df203cd3c2418601e8001221e4101221eeb474c6df37340fde9ab026df32f00fdebc7036df0a3016de60300fd0518211e", "e10b476d600140fdf283843ce783803ce56300bd00013fd60020681efd7b52a9fc6f51a9e8179f1a2020691ee923506de813881a40206a1ee813881a60206b1e", "eb2b4f6de013881affc30491c0035fd6"])
+	// int32_t mx_by_value_bytes3(Bytes3 (*f)(int32_t, Bytes3, double, Bytes3, Bytes3, Bytes3, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Bytes3 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].b[0] = (uint8_t)(20 * i + 3 * one);
+	// 		r[i].b[1] = (uint8_t)(20 * i + 5 * one);
+	// 		r[i].b[2] = (uint8_t)(20 * i + 7 * one);
+	// 	}
+	// 	Bytes3 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.b[0] == r[2].b[0] && back.b[1] == r[2].b[1] && back.b[2] == r[2].b[2];
+	// }
+	image.adds("mx_by_value_bytes3", x64: ["4883ec184889f8c7442414010000008b4c24148d14498d34898d3ccd0000000029cf41b8020000000f1f8400000000004288540406428874040742887c040880", "c2144080c6144080c7144983c0034983f80e75dc8d14cd0000000089cf29d7f20f2ac18d1409f20f2acaf20f5ec14989c949c1e12889caf7da0f57c9f30f2aca", "8d0c8d00000000f30f2ad1f30f5eca0fb64c240ac1e1100fb774240809ce0fb64c240dc1e1100fb754240b09ca440fb644241041c1e0100fb74c240e4409c144", "0fb654241341c1e210440fb74424114509d0ffd089c131c0384c240e752089cac1ea083854240f751581e10000ff00c1e9100fb654241031c039d10f94c04883", "c418c3"], arm64: ["ff8300d1fd7b01a9fd43009129008052a9c31fb8e80300aaea031faaa9c35fb8ee0300912d711d532b05090b2c09090bad01094bcf010a8b4a0d0091eb010039", "6b5100115f3100f1ec0500398c510011ed090039ad510011e1feff542a791f532001621eeb03094bec174039ed334078ee2340394101621e2a751e53ef0f4079", "f02f4039f1934078a2410caa4201221eea0b4039e3410eaa200d094b255d58d3244210aa0018611e6101221eeb03407961410aaa2118221e00013fd6e81b4039", "1f01206b41010054087c0853e91f40393f01286bc1000054085c1053e92340391f01096be0179f1a02000014e0031f2afd7b41a9ff830091c0035fd6"])
+	// int32_t mx_by_value_ints2(Ints2 (*f)(int32_t, Ints2, double, Ints2, Ints2, Ints2, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Ints2 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int32_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (int32_t)(-sign * (20 * i + 5 * one));
+	// 	}
+	// 	Ints2 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.adds("mx_by_value_ints2", x64: ["4883ec384889f8c744240c010000008b4c240c89caf7da8d34498d3c89f7df4531c066666666662e0f1f84000000000041f6c0014189d1440f44c94589ca440f", "afd6468954c410440fafcf46894cc41449ffc083c61483c7ec4983f80475d18d34cd00000000f20f2ac189cf448d0409f2410f2ac829f7f20f5ec14989c949c1", "e1280f57c9f30f2aca8d0c8d00000000f30f2ad1f30f5eca488b742410488b542418488b4c24204c8b442428ffd08b4c242031c14889c248c1ea203354242431", "c009ca0f94c04883c438c3"], arm64: ["ff0301d1fd7b03a9fdc3009129008052a9c31fb8ee230091e80300aaa9c35fb8ea031faace017eb22d09090b2c05090beb03094bed030d4b5f0140f24a050091", "2f018b1a5f1100f1f07d0c1b8c510011ef7d0d1bad510051d0bd3f29ce210091c1feff542a791f532001621e200d094be18b40a9255d58d34101621e2a751e53", "e39341a94201221e0018611e6101221e2118221e00013fd6e82b432909fc60d3fd7b43a91f01006b4001497ae0179f1aff030191c0035fd6"])
+	// int32_t mx_by_value_narrow(Narrow (*f)(int32_t, Narrow, double, Narrow, Narrow, Narrow, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Narrow r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int8_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (int16_t)(-sign * (20 * i + 5 * one));
+	// 		r[i].c = (int32_t)(sign * (20 * i + 7 * one));
+	// 	}
+	// 	Narrow back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c;
+	// }
+	image.addsApart("mx_by_value_narrow", x64: ["4883ec384889f8c744240c010000008b4c240c89caf7da8d344969f9fbff0000448d04cd000000004129c84531c9669041f6c1014189d2440f44d14589d3440f", "afde46885ccc104589d3440fafdf6646895ccc12450fafd0468954cc1449ffc183c61483c7ec4183c0144983f90475c08d34cd00000000f20f2ac189cf448d04", "09f2410f2ac829f7f20f5ec14989c949c1e1280f57c9f30f2aca8d0c8d00000000f30f2ad1f30f5eca488b742410488b542418488b4c24204c8b442428ffd048", "89c10fbed10fbe74242031c039f2751b89cac1fa100fbf74242239f2750d48c1e92031c0394c24240f94c04883c438c3"], arm64: ["ff0301d1fd7b03a9fdc3009129008052a9c31fb86cff9f52e80300aaa9c35fb8ea031faaeb031faaf02300912d7d0c1b2f711d532e05090bec03094bef01094b", "7f0140f26b05009101020a8b31018c1a7f1100f14a210091327e0e1bce510011207e0d1bad510051317e0f1bef5100113200003920040079310400b921feff54", "2a791f532001621e200d094be18b40a9255d58d34101621e2a751e53e39341a94201221e0018611e8101221e2118221e00013fd6e863c0391f81206b21010054", "e837c0791f41806bc100005408fc60d3e91f40b93f01086be0179f1a02000014e0031f2afd7b43a9ff030191c0035fd6"], apple: ["ff0301d1fd7b03a9fdc3009129008052a9c31fb86cff9f52e80300aaa9c35fb8ea031faaeb031faaf02300912d7d0c1b2f711d532e05090bec03094bef01094b", "7f0140f26b05009102020a8b31018c1a7f1100f14a210091207e0e1bce510011217e0d1bad510051317e0f1bef5100114000003941040079510400b921feff54", "2a791f532001621e200d094be18b40a9255d58d34101621e2a751e53e39341a94201221e0018611e8101221e2118221e00013fd6e863c0391f81206b21010054", "e837c0791f41806bc100005408fc60d3e91f40b93f01086be0179f1a02000014e0031f2afd7b43a9ff030191c0035fd6"])
+	// int32_t mx_by_value_intfloat(IntFloat (*f)(int32_t, IntFloat, double, IntFloat, IntFloat, IntFloat, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	IntFloat r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int32_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 	}
+	// 	IntFloat back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.adds("mx_by_value_intfloat", x64: ["4883ec384889f8c744240c010000008b4c240c89caf7da8d3c49448d048941f7d88d3409f30f2ac64531c90f1f44000041f6c1014189d2440f44d14589d3450f", "afd00f57c9f3410f2aca440fafdf46895ccc10f30f5ec8f3420f114ccc1449ffc183c7144183c0ec4983f90475c2448d04cd0000000089cf0f57c0f20f2ac10f", "57c9f20f2ace4429c7f20f5ec14989c949c1e1280f57c9f30f2aca8d0c8d00000000f30f2ad1f30f5eca488b742410488b542418488b4c24204c8b442428ffd0", "4889c148c1e920660f6ec1394424200f94c0f30f104c24240f2ec80f9bc10f94c220ca20c20fb6c24883c438c3"], arm64: ["ff0301d1fd7b03a9fdc3009129008052a9c31fb8ef230091e80300aaa9c35fb8ea031faaef017eb22b791f532e09090bec03094b6001221e6d01090bee030e4b", "5f0140f24a05009130018c1a5f1100f1117e0e1bce510051107e0d1bad5100112102221ef0c11fb82118201ee18500bc81feff542001621e6101621e2a751e53", "e18b40a9200d094b4201221ee39341a9255d58d30018611e8101221e2118221e00013fd608fc60d3e01f40bdfd7b43a90101271ee81b40b90020211e0001407a", "e0179f1aff030191c0035fd6"])
+	// int32_t mx_by_value_longint(LongInt (*f)(int32_t, LongInt, double, LongInt, LongInt, LongInt, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	LongInt r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int64_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (int32_t)(-sign * (20 * i + 5 * one));
+	// 	}
+	// 	LongInt back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.addsApart("mx_by_value_longint", x64: ["4883ec784889f8c744242c010000008b4c242c89caf7da8d3c498d3489f7de4863ff4c8d4424384531c9660f1f44000041f6c1014189d2440f44d14d63d24989", "fb4d0fafda4d8958f8440fafd645891049ffc183c6ec4883c7144983c0104983f90475cc8d34cd00000000f20f2ac189cf448d0409f2410f2ac829f7f20f5ec1", "4989c949c1e1280f57c9f30f2aca8d0c8d00000000f30f2ad1f30f5eca488b7424308b542438488b4c2440448b4424480f285424500f285c24600f115c24100f", "111424ffd0483b4424500f94c03b5424580f94c120c10fb6c14883c478c3"], arm64: ["ff0302d1fd7b06a9fd83019129008052f33b00f9ee830091e80300aaa91f00b9ea031faace210091a91f40b92b05090b2d09090b6c7d4093eb03094bed030d4b", "5f0140f24a0500912f018b1a5f1100f1f07d4093ef7d0d1bad510051907d109b8c510091cf0100b9d0811ff8ce41009181feff542a791f532001621e200d094b", "f31b44a94101621e2a751e53295d58d3e10b42a94201221ee31343a9e50313aa0018611e6101221eea2f45a9eba700a9ea0300f92118221e00013fd6e84b40b9", "1f0013ebf33b40f9fd7b46a90001417ae0179f1aff030291c0035fd6"], apple: ["ff0302d1fd7b07a9fdc3019129008052f44f06a9ee630091e80300aaa9c31eb8ea031faace210091a9c35eb82b05090b2d09090b6c7d4093eb03094bed030d4b", "5f0140f24a0500912f018b1a5f1100f1f07d4093ef7d0d1bad510051907d109b8c510091cf0100b9d0811ff8ce41009181feff542a791f532001621e200d094b", "f39b43a94101621e2a751e53295d58d3e18b41a94201221ee39342a9e50313aa0018611e6101221eeaaf44a9eba700a9ea0300f92118221e00013fd6e84340b9", "1f0013ebfd7b47a9f44f46a90001417ae0179f1aff030291c0035fd6"])
+	// int32_t mx_by_value_longs2(Longs2 (*f)(int32_t, Longs2, double, Longs2, Longs2, Longs2, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Longs2 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int64_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (int64_t)(-sign * (20 * i + 5 * one));
+	// 	}
+	// 	Longs2 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.addsApart("mx_by_value_longs2", x64: ["4883ec784889f8c744242c010000008b4c242c89caf7da8d3c498d3489f7de4863ff4c8d4424384531c9660f1f44000041f6c1014189d2440f44d14d63d24989", "fb4d0fafda4d8958f8440fafd64d63d24d891049ffc183c6ec4883c7144983c0104983f90475c98d34cd00000000f20f2ac189cf448d0409f2410f2ac829f7f2", "0f5ec14989c949c1e1280f57c9f30f2aca8d0c8d00000000f30f2ad1f30f5eca488b742430488b542438488b4c24404c8b4424480f285424500f285c24600f11", "5c24100f111424ffd04833442450483354245831c94809c20f94c189c84883c478c3"], arm64: ["ff0302d1fd7b06a9fd83019129008052f44f07a9ee630091e80300aaa9c31fb8ea031faace210091a9c35fb82b05090b2d09090b6c7d4093eb03094bed030d4b", "5f0140f24a0500912f018b1a5f1100f1f07d4093ef7d0d1bad510051907d109b8c510091ef7d4093d0bd3fa9ce41009181feff542a791f532001621e200d094b", "f3d343a94101621e2a751e53295d58d3e18b41a94201221ee39342a9e50313aae60314aa0018611e6101221eeaaf44a9eba700a9ea0300f92118221e00013fd6", "1f0013ebfd7b46a9200054faf44f47a9e0179f1aff030291c0035fd6"], apple: ["ff0302d1fd7b07a9fdc3019129008052f44f06a9ee630091e80300aaa9c31eb8ea031faace210091a9c35eb82b05090b2d09090b6c7d4093eb03094bed030d4b", "5f0140f24a0500912f018b1a5f1100f1f07d4093ef7d0d1bad510051907d109b8c510091ef7d4093d0bd3fa9ce41009181feff542a791f532001621e200d094b", "f3d343a94101621e2a751e53295d58d3e18b41a94201221ee39342a9e50313aae60314aa0018611e6101221eeaaf44a9eba700a9ea0300f92118221e00013fd6", "1f0013ebfd7b47a9200054faf44f46a9e0179f1aff030291c0035fd6"])
+	// int32_t mx_by_value_doublefloat(DoubleFloat (*f)(int32_t, DoubleFloat, double, DoubleFloat, DoubleFloat, DoubleFloat, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	DoubleFloat r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (double)(sign * (20 * i + 3 * one)) / (double)(one + one);
+	// 		r[i].b = (float)(-sign * (20 * i + 5 * one)) / (float)(one + one);
+	// 	}
+	// 	DoubleFloat back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b;
+	// }
+	image.adds("mx_by_value_doublefloat", x64: ["4883ec684889f8c7442414010000008b4c241489caf7da8d3c09f20f2ac78d3449f30f2acf8d3c89f7df4c8d4424284531c966666666662e0f1f840000000000", "41f6c1014189d2440f44d14589d3440fafde0f57d2f2410f2ad3f20f5ed0440fafd70f57dbf3410f2adaf2410f1150f8f30f5ed9f3410f111849ffc183c61483", "c7ec4983c0104983f90475b48d34cd0000000089cf29f70f57d2f20f2ad1f20f5ed04889cef30f2afa8d0c8d000000000f57c0f30f2ac148c1e628f30f5ef8f2", "0f10442420f30f104c2428f20f105c2430f30f10642438f20f106c2440f20f116c2418f30f10742448f30f11742410440f28442450440f110424ffd0660f2e44", "24180f9bc00f94c120c10f2e4c24100f9bc00f94c220c220ca0fb6c24883c468c3"], arm64: ["ffc301d1fd7b06a9fd83019129008052a9c31fb8ee630091e80300aaa9c35fb8ea031faace2100912c791f532d09090beb03094b8001621e8101221e8c01090b", "ed030d4b5f0140f24a0500912f018b1a5f1100f1f07d0c1b8c510011ef7d0d1bad5100510202621ee301221e4218601e6318211ec2811ffcc30100bdce410091", "21feff542101621e2a751e53200d094be18b41a9295d58d34201221ee39342a9e59b43a92018601e6101221eeaaf44a9eba700a9ea0300f92118221e00013fd6", "0100679ee01f40fdfd7b46a90020611e2100271ee04340bde8179f1a0020211ee013881affc30191c0035fd6"])
+	// int32_t mx_by_value_longs3(Longs3 (*f)(int32_t, Longs3, double, Longs3, Longs3, Longs3, int64_t, float)) {
+	// 	volatile int32_t seed = 1;
+	// 	int32_t one = seed;
+	// 	Longs3 r[4];
+	// 	for (int i = 0; i < 4; i++) {
+	// 		int32_t sign = i % 2 ? -one : one;
+	// 		r[i].a = (int64_t)(sign * (20 * i + 3 * one));
+	// 		r[i].b = (int64_t)(-sign * (20 * i + 5 * one));
+	// 		r[i].c = (int64_t)(sign * (20 * i + 7 * one));
+	// 	}
+	// 	Longs3 back = f(-7 * one, r[0], (double)one / (double)(one + one), r[1], r[2], r[3], (int64_t)one << 40, (float)(-one) / (float)(4 * one));
+	// 	return back.a == r[2].a && back.b == r[2].b && back.c == r[2].c;
+	// }
+	image.addsApart("mx_by_value_longs3", x64: ["534881ece00000004889f8c7442464010000008b4c246489cff7df8d34498d1489f7da448d04cd000000004129c84863f64d63c04c8d8c24900000004531d290", "41f6c2014189fb440f44d94d63db4889f3490fafdb498959f04489db0fafda4863db498959f84d0fafd84d891949ffc283c2ec4983c0144883c6144983c11849", "83fa0475bb8d1409f20f2aca8d14cd0000000089cef20f2ac129d6f20f5ec14889ca48c1e2280f57c9f30f2acf8d0c8d00000000f30f2ad1f30f5eca488b8c24", "d800000048894c24580f109424c80000000f11542448488b8c24c000000048894c24400f289424b00000000f11542430488b8c24a800000048894c24280f1094", "24980000000f11542418488b8c249000000048894c24100f289424800000000f111424488d7c2468ffd0488b4c246831c0483b8c24b00000007521488b4c2470", "483b8c24b80000007512488b4c247831c0483b8c24c00000000f94c04881c4e00000005bc3"], arm64: ["ff8304d1fd7b10a9fd03049128008052fc8b00f9e90300aaeb031faaa8c31fb8a8c35fb80a711d530c05080b1009080b4e01084baaa301d18d7d4093ce7d4093", "4f410091ec03084bf003104b7f0140f26b05009111018c1a7f1100f1327e4093317e101b10520051a07d129bad510091317e4093d27d129bce510091e0453fa9", "f28501f841feff540b791f530001621e000d084b055d58d3e1830191e20301916101621e0b751e53e8030291e3830091e40300916201221e4b0940f90018611e", "8101221eeb3b00f9ab035cf8ac835df8eb2b00f9ec1b00f92118221e4201c03de21b803d4281c13ce213803d420dc03de20b803d4281c43caa035ff8e203803d", "ea0b00f920013fd6e84340f9a9835cf81f0109eb41010054e84740f9a9035df81f0109ebc1000054e84b40f9a9835df81f0109ebe0179f1a02000014e0031f2a", "fd7b50a9fc8b40f9ff830491c0035fd6"], apple: ["ff8304d1fd7b11a9fd43049128008052fc6f10a9e90300aaeb031faaa8c31eb8a8c35eb80a711d530c05080b1009080b4e01084baae301d18d7d4093ce7d4093", "4f410091ec03084bf003104b7f0140f26b05009111018c1a7f1100f1207e4093317e101b10520051a17d009bad510091317e4093c07d009bce510091e1453fa9", "e08501f841feff540b791f530001621e000d084b055d58d3e1830191e20301916101621e0b751e53e8030291e3830091e40300916201221e4b0940f90018611e", "8101221eeb3b00f9ab035bf8ac835cf8eb2b00f9ec1b00f92118221e4201c03de21b803d4281c13ce213803d420dc03de20b803d4281c43caa035ef8e203803d", "ea0b00f920013fd6e84340f9a9835bf81f0109eb41010054e84740f9a9035cf81f0109ebc1000054e84b40f9a9835cf81f0109ebe0179f1a02000014e0031f2a", "fd7b51a9fc6f50a9ff830491c0035fd6"])
+	// int32_t mx_by_value_leftovers(int32_t (*f)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, Longs2, int64_t, Floats3, Floats3, Floats3, Floats2, float, Longs3, int64_t)) {
+	// 	volatile int32_t seed = 1;
+	// 	int64_t one = seed;
+	// 	float two = (float)(one + one);
+	// 	Longs2 pair = {8 * one, 9 * one};
+	// 	Floats3 first = {(float)(one * 1) / two, (float)(one * 3) / two, (float)(one * 5) / two};
+	// 	Floats3 second = {(float)(one * 7) / two, (float)(one * 9) / two, (float)(one * 11) / two};
+	// 	Floats3 third = {(float)(one * 13) / two, (float)(one * 15) / two, (float)(one * 17) / two};
+	// 	Floats2 small = {(float)(one * 19) / two, (float)(one * 21) / two};
+	// 	Longs3 large = {11 * one, 12 * one, 13 * one};
+	// 	return f(one, 2 * one, 3 * one, 4 * one, 5 * one, 6 * one, 7 * one, pair, 10 * one, first, second, third, small, (float)(one * 23) / two, large, 14 * one);
+	// }
+	image.addsApart("mx_by_value_leftovers", x64: ["4156534883ec784889f8c744244c0100000048637c244c488d343ff34c0f2ac64c8d14fd000000004c89542450f30f2ac7488d0cff48894c2458f3410f5ec048", "8d147ff3480f2adaf3410f5ed84c8d04bff3490f2ac84929faf3490f2ad20f14c30f57dbf3480f2ad9f3410f5ec8f3410f5ed0f3410f5ed80f14d34e8d0c470f", "57dbf3490f2ad94c8d1c97f3490f2ae34b8d1c40f3480f2af3f3410f5ed8f3410f5ee04889fb48c1e3044c8d341ff3490f2aeef3410f5ef00f14e6f3410f5ee8", "488d0c4f0f57f6f3480f2af1f3410f5ef04a8d0c87f3480f2af9f3410f5ef80f14f74c894c2460488d0cbd000000004c8d0c494c894c24684c895c24704c8d0c", "d5000000004929f90f57fff3490f2af94c8d0c764c8d34b6f3410f5ef84829f34c895c2430440f10442460440f11442420440f10442450440f1144240848895c", "24384c897424184c891424ffd04883c4785b415ec3"], arm64: ["ff0302d1fd7b07a9fdc3019129008052a9c31fb8e80300aa6b018052a0c39fb8ac0180520dec7cd301f87fd303f47ed309f07dd30b7c2b9b0000221eae0100cb", "0c7c2c9b2200008bd001229eae01008b6400008bd101229e6e028052260100cb0e7c2e9b2a01008b2600229e4100229e8200229ec300229e4401229e6501229e", "8701229ed201229eae02805245f87fd30e7c2e9b0018261ead0101cbac031ff8ac8300d1ecb703a9d301229eee028052e90300f90e7c2e9bd401229e4ef47ed3", "ab3b3ea98bf87fd32118261eeaaf00a94218261e6318261e8418261ea518261ee718261e101a261ee71b00bd311a261e521a261ef0c7032d731a261ef22b00bd", "861a261ef39b052d00013fd6fd7b47a9ff030291c0035fd6"], apple: ["ffc301d1fd7b06a9fd83019129008052a9c31fb8e80300aa6b018052a0c39fb8ac0180520dec7cd301f87fd303f47ed309f07dd30b7c2b9b0000221eae0100cb", "0c7c2c9b2200008bd001229eae01008b6400008bd101229e6e028052260100cb0e7c2e9b2a01008b2600229e4100229e8200229ec300229e4401229e6501229e", "8701229ed201229eae02805245f87fd30e7c2e9b0018261ead0101cbac031ff8ac8300d1ec3703a9d301229eee028052e90300f90e7c2e9bd401229e4ef47ed3", "ab3b3ea98bf87fd32118261eeaaf00a94218261e6318261e8418261ea518261ee718261e101a261e311a261ee743032d521a261e731a261ef14b042d861a261e", "f31b052d00013fd6fd7b46a9ffc30191c0035fd6"])
+end 'addsRecordsGiven'
+
 // Records of members narrower than 32 bits, by value in both directions.
 function addsSmallRecords(mutates image RecordedC)
 	// typedef struct { int8_t a; uint8_t b; int16_t c; uint16_t d; bool e; } Small5;
@@ -967,10 +1457,105 @@ function addsSmallRecords(mutates image RecordedC)
 	image.addsApart("mx_small1_of", x64: ["4889f8c3"], arm64: ["c0035fd6"], apple: ["c0035fd6"])
 end 'addsSmallRecords'
 
-// The functions of C that leave one of the program by a jump from the handler of a signal.
-function addsLeft(mutates image RecordedC)
+// What C keeps over a function that it calls, and a jump out of one.
+function addsKeptAndLeft(mutates image RecordedC)
+	// void mx_rounds_up(void) {
+	// #ifdef __aarch64__
+	// 	__builtin_arm_wsr64("fpcr", 0x00400000);
+	// #else
+	// 	__builtin_trap();
+	// #endif
+	// }
+	image.adds("mx_rounds_up", x64: ["0f0b"], arm64: ["0808a05208441bd5c0035fd6"])
+	// #ifdef __aarch64__
+	// #ifdef __APPLE__
+	// #define MX_SETS_X18
+	// #define MX_GIVES_X18 "ldr x11, [x10, #144]\n\tstr x11, [x10, #304]\n\t"
+	// #else
+	// #define MX_SETS_X18 "ldr x18, [x10, #144]\n\t"
+	// #define MX_GIVES_X18 "str x18, [x10, #304]\n\t"
+	// #endif
+	// __attribute__((naked)) int64_t mx_keeps_registers(int64_t (*f)(int64_t), uint64_t *record, int64_t number) {
+	// 	__asm__(
+	// 		"stp x29, x30, [sp, #-176]!\n\t"
+	// 		"mov x29, sp\n\t"
+	// 		"stp x19, x20, [sp, #16]\n\t"
+	// 		"stp x21, x22, [sp, #32]\n\t"
+	// 		"stp x23, x24, [sp, #48]\n\t"
+	// 		"stp x25, x26, [sp, #64]\n\t"
+	// 		"stp x27, x28, [sp, #80]\n\t"
+	// 		"stp d8, d9, [sp, #96]\n\t"
+	// 		"stp d10, d11, [sp, #112]\n\t"
+	// 		"stp d12, d13, [sp, #128]\n\t"
+	// 		"stp d14, d15, [sp, #144]\n\t"
+	// 		"mrs x9, fpcr\n\t"
+	// 		"stp x9, x1, [sp, #160]\n\t"
+	// 		"mov x9, x0\n\t"
+	// 		"mov x10, x1\n\t"
+	// 		"mov x0, x2\n\t"
+	// 		"ldr x11, [x10, #152]\n\t"
+	// 		"msr fpcr, x11\n\t"
+	// 		"mrs x11, fpcr\n\t"
+	// 		"str x11, [x10, #152]\n\t"
+	// 		"mov x11, sp\n\t"
+	// 		"str x11, [x10, #320]\n\t"
+	// 		"str x29, [x10, #336]\n\t"
+	// 		MX_SETS_X18
+	// 		"ldp x19, x20, [x10]\n\t"
+	// 		"ldp x21, x22, [x10, #16]\n\t"
+	// 		"ldp x23, x24, [x10, #32]\n\t"
+	// 		"ldp x25, x26, [x10, #48]\n\t"
+	// 		"ldp x27, x28, [x10, #64]\n\t"
+	// 		"ldp d8, d9, [x10, #80]\n\t"
+	// 		"ldp d10, d11, [x10, #96]\n\t"
+	// 		"ldp d12, d13, [x10, #112]\n\t"
+	// 		"ldp d14, d15, [x10, #128]\n\t"
+	// 		"blr x9\n\t"
+	// 		"ldr x10, [sp, #168]\n\t"
+	// 		"stp x19, x20, [x10, #160]\n\t"
+	// 		"stp x21, x22, [x10, #176]\n\t"
+	// 		"stp x23, x24, [x10, #192]\n\t"
+	// 		"stp x25, x26, [x10, #208]\n\t"
+	// 		"stp x27, x28, [x10, #224]\n\t"
+	// 		"stp d8, d9, [x10, #240]\n\t"
+	// 		"stp d10, d11, [x10, #256]\n\t"
+	// 		"stp d12, d13, [x10, #272]\n\t"
+	// 		"stp d14, d15, [x10, #288]\n\t"
+	// 		MX_GIVES_X18
+	// 		"mrs x11, fpcr\n\t"
+	// 		"str x11, [x10, #312]\n\t"
+	// 		"mov x11, sp\n\t"
+	// 		"str x11, [x10, #328]\n\t"
+	// 		"str x29, [x10, #344]\n\t"
+	// 		"ldr x11, [sp, #160]\n\t"
+	// 		"msr fpcr, x11\n\t"
+	// 		"ldp d14, d15, [sp, #144]\n\t"
+	// 		"ldp d12, d13, [sp, #128]\n\t"
+	// 		"ldp d10, d11, [sp, #112]\n\t"
+	// 		"ldp d8, d9, [sp, #96]\n\t"
+	// 		"ldp x27, x28, [sp, #80]\n\t"
+	// 		"ldp x25, x26, [sp, #64]\n\t"
+	// 		"ldp x23, x24, [sp, #48]\n\t"
+	// 		"ldp x21, x22, [sp, #32]\n\t"
+	// 		"ldp x19, x20, [sp, #16]\n\t"
+	// 		"ldp x29, x30, [sp], #176\n\t"
+	// 		"ret");
+	// }
+	// #else
+	// int64_t mx_keeps_registers(int64_t (*f)(int64_t), uint64_t *record, int64_t number) { __builtin_trap(); }
+	// #endif
+	image.addsApart("mx_keeps_registers", x64: ["0f0b"], arm64: ["fd7bb5a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096d09443bd5e9070aa9e90300aaea0301aae00302aa", "4b4d40f90b441bd50b443bd54b4d00f9eb0300914ba100f95da900f9524940f9535140a9555941a9576142a9596943a95b7144a94825456d4a2d466d4c35476d", "4e3d486d20013fd6ea5740f953510aa955590ba957610ca959690da95b710ea948250f6d4a2d106d4c35116d4e3d126d529900f90b443bd54b9d00f9eb030091", "4ba500f95dad00f9eb5340f90b441bd5ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9f35341a9fd7bcba8c0035fd6"], apple: ["fd7bb5a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096d09443bd5e9070aa9e90300aaea0301aae00302aa", "4b4d40f90b441bd50b443bd54b4d00f9eb0300914ba100f95da900f9535140a9555941a9576142a9596943a95b7144a94825456d4a2d466d4c35476d4e3d486d", "20013fd6ea5740f953510aa955590ba957610ca959690da95b710ea948250f6d4a2d106d4c35116d4e3d126d4b4940f94b9900f90b443bd54b9d00f9eb030091", "4ba500f95dad00f9eb5340f90b441bd5ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9f35341a9fd7bcba8c0035fd6"])
 	// void mx_jumps_back(void) { longjmp(mx_kept, 1); }
 	image.addsApart("mx_jumps_back", x64: ["50488b0500000000<mx_kept>488b38be01000000ff1500000000<longjmp>"], arm64: ["fd7bbfa908000058<mx_kept>21008052fd030091000140f900000094<longjmp>"], apple: ["fd7bbfa908000090<mx_kept>21008052fd030091080140f9<mx_kept>000140f900000094<longjmp>"])
+	// int64_t mx_calls_after_a_jump(int64_t (*f)(int64_t), int64_t deeper) {
+	// 	void *save[64];
+	// 	mx_kept = save;
+	// 	if (!_setjmp(save)) return f(1) + 100;
+	// 	volatile char *room = __builtin_alloca((size_t)deeper);
+	// 	if (deeper) room[0] = 0;
+	// 	return f(2) + 200;
+	// }
+	image.addsApart("mx_calls_after_a_jump", x64: ["554889e54156534881ec000200004989f64889fb488b0500000000<mx_kept>488dbdf0fdffff488938ff1500000000<_setjmp>85c074254889e1498d460f48", "83e0f04829c14889ccb8c8000000bf020000004d85f6740fc60100eb0ab864000000bf010000004989c6ffd34c01f0488d65f05b415e5dc3"], arm64: ["fd7bbda9fc5701a9fd030091f44f02a9ff0308d1f303009108000058<mx_kept>f40300aa60020091f50301aa000100f900000094<_setjmp>a0010034a93e00", "91e803009129ed7c92080109cb1f010091550100b40a1980524b0080521f010039e8030a2ae0030b2a07000014880c8052290080520300001408198052490080", "52e003092af50308aa80023fd60000158bbf030091f44f42a9fc5741a9fd7bc3a8c0035fd6"], apple: ["f657bda9f44f01a9fd7b02a9fd830091ff0308d108000090<mx_kept>f3030091f40300aa080140f9<mx_kept>60020091f50301aa000100f900000094<_setjmp>", "a0010034a93e0091e803009129ed7c92080109cb1f010091550100b40a1980524b0080521f010039e8030a2ae0030b2a07000014880c80522900805203000014", "0819805249008052e003092af50308aa80023fd60000158bbf8300d1fd7b42a9f44f41a9f657c3a8c0035fd6"])
 	// int64_t mx_jumps_out_while_it_waits(int64_t (*f)(int64_t), int32_t number, const char *told) {
 	// 	void *save[64];
 	// 	mx_kept = save;
@@ -1002,4 +1587,69 @@ function addsLeft(mutates image RecordedC)
 	// 	return 1;
 	// }
 	image.addsApart("mx_jumps_out_as_it_takes_a_result", x64: ["4156534881ec080200004889fb488b0500000000<mx_kept>4989e64c8930488b3500000000<mx_jumps_back>bf0b000000ff1500000000<signal>4c89f7ff", "1500000000<_setjmp>b9f710000085c0751431c089c741be01000000be01000000ffd34c89f14889c84881c4080200005b415ec3"], arm64: ["fd7bbda9fc0b00f9fd030091f44f02a9ff0308d108000058<mx_kept>f4030091f30300aa60018052140100f901000058<mx_jumps_back>08000058<signal>", "00013fd608000058<_setjmp>e00314aa00013fd680000034e81e8252e003082a0800001429008052e8031faaf203092ae90313aae00312aa20013fd6e00312aa", "ff030891f44f42a9fc0b40f9fd7bc3a8c0035fd6"], apple: ["fc6fbda9f44f01a9fd7b02a9fd830091ff0308d108000090<mx_kept>f403009101000090<mx_jumps_back>080140f9<mx_kept>f30300aa60018052140100f9", "210040f9<mx_jumps_back>00000094<signal>e00314aa00000094<_setjmp>80000034e81e8252e003082a0800001429008052e8031faaf403092ae90313aa", "e00314aa20013fd6e00314aaff030891fd7b42a9f44f41a9fc6fc3a8c0035fd6"])
-end 'addsLeft'
+end 'addsKeptAndLeft'
+
+// A walk from a function that C calls reads the registers that C keeps, at C's frame.
+function addsKnownRegisters(mutates image RecordedC)
+	// typedef struct { int (*walks)(int (*)(void *, void *), void *); uint64_t (*ip)(void *); uint64_t (*reg)(void *, int); int (*fpreg)(void *, int, double *); void (*knows)(void *); uint64_t x[10]; uint64_t d[8]; uint32_t frames[21]; int64_t found; } Registers;
+	// int64_t mx_calls_with_known_registers(int64_t (*f)(int64_t)), of an assembler's text for arm64, and on x64 a return of -4:
+	// 	stp x29, x30, [sp, #-160]!; mov x29, sp; stp x19, x20, [sp, #16]; stp x21, x22, [sp, #32]; stp x23, x24, [sp, #48]; stp x25, x26, [sp, #64]
+	// 	stp x27, x28, [sp, #80]; stp d8, d9, [sp, #96]; stp d10, d11, [sp, #112]; stp d12, d13, [sp, #128]; stp d14, d15, [sp, #144]; mov x9, x0
+	// 	mov x19, #0x1919; mov x20, #0x2020; mov x21, #0x2121; mov x22, #0x2222; mov x23, #0x2323; mov x24, #0x2424
+	// 	mov x25, #0x2525; mov x26, #0x2626; mov x27, #0x2727; mov x28, #0x2828; mov x10, #0x0808; fmov d8, x10
+	// 	mov x10, #0x0909; fmov d9, x10; mov x10, #0x1010; fmov d10, x10; mov x10, #0x1111; fmov d11, x10
+	// 	mov x10, #0x1212; fmov d12, x10; mov x10, #0x1313; fmov d13, x10; mov x10, #0x1414; fmov d14, x10
+	// 	mov x10, #0x1515; fmov d15, x10; mov x0, #5; blr x9; ldp d14, d15, [sp, #144]; ldp d12, d13, [sp, #128]
+	// 	ldp d10, d11, [sp, #112]; ldp d8, d9, [sp, #96]; ldp x27, x28, [sp, #80]; ldp x25, x26, [sp, #64]; ldp x23, x24, [sp, #48]; ldp x21, x22, [sp, #32]
+	// 	ldp x19, x20, [sp, #16]; ldp x29, x30, [sp], #160; ret
+	image.addsApart("mx_calls_with_known_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bb6a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096de90300aa332383d2140484d2352484d2564484d2", "776484d2988484d2b9a484d2dac484d2fbe484d21c0585d20a0181d24801679e2a2181d24901679e0a0282d24a01679e2a2282d24b01679e4a4282d24c01679e", "6a6282d24d01679e8a8282d24e01679eaaa282d24f01679ea00080d220013fd6ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9", "f35341a9fd7bcaa8c0035fd6"], apple: ["fd7bb6a9fd030091f35301a9f55b02a9f76303a9f96b04a9fb7305a9e827066dea2f076dec37086dee3f096de90300aa332383d2140484d2352484d2564484d2", "776484d2988484d2b9a484d2dac484d2fbe484d21c0585d20a0181d24801679e2a2181d24901679e0a0282d24a01679e2a2282d24b01679e4a4282d24c01679e", "6a6282d24d01679e8a8282d24e01679eaaa282d24f01679ea00080d220013fd6ee3f496dec37486dea2f476de827466dfb7345a9f96b44a9f76343a9f55b42a9", "f35341a9fd7bcaa8c0035fd6"])
+	// int mx_sees_a_frame(void *context, void *given) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	Registers *seen = given;
+	// 	if (seen->ip(context) - (uint64_t)mx_calls_with_known_registers >= 204) return 0;
+	// 	for (int i = 0; i < 10; i++) seen->x[i] = seen->reg(context, 19 + i);
+	// 	for (int i = 0; i < 8; i++)
+	// #ifdef __APPLE__
+	// 		seen->fpreg(context, 72 + i, (double *)&seen->d[i]);
+	// #else
+	// 		seen->d[i] = seen->reg(context, 72 + i);
+	// #endif
+	// 	seen->found = 1;
+	// 	return 0;
+	// #endif
+	// }
+	image.addsApart("mx_sees_a_frame", x64: ["b8fcffffffc3"], arm64: ["fd7bbca9280440f9f70b00f9fd030091f65702a9f44f03a9f30301aaf40300aa00013fd608000058<mx_calls_with_known_registers>080008cb1f2d03f1e8020054b5008052680a40f9a13a0011", "e00314aa00013fd6607a35f8b5060091bf3e00f121ffff54f5031faa76e2019117098052680a40f9a102172ae00314aa00013fd6c07a35f8b5060091bf2200f1", "21ffff5428008052688a00f9f44f43a9e0031f2af65742a9f70b40f9fd7bc4a8c0035fd6"], apple: ["f85fbca9280440f9f65701a9f44f02a9f30301aaf40300aafd7b03a9fdc3009100013fd608000090<mx_calls_with_known_registers>080140f9<mx_calls_with_known_registers>080008cb1f2d03f108030054b5008052680a40f9", "a13a0011e00314aa00013fd6607a35f8b5060091bf3e00f121ffff54f6031faa75e2019117098052680e40f9c102172ae00314aae20315aa00013fd6d6060091", "b5220091df2200f101ffff5428008052688a00f9fd7b43a9e0031f2af44f42a9f65741a9f85fc4a8c0035fd6"])
+	// int mx_reads_registers(void) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	Registers *seen = mx_kept;
+	// 	seen->walks(mx_sees_a_frame, seen);
+	// 	__asm__ volatile("" : : : "memory");
+	// 	return 0;
+	// #endif
+	// }
+	image.addsApart("mx_reads_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bbfa908000058<mx_kept>fd030091010140f9280040f900000058<mx_sees_a_frame>00013fd6e0031f2afd7bc1a8c0035fd6"], apple: ["fd7bbfa908000090<mx_kept>00000090<mx_sees_a_frame>fd030091080140f9<mx_kept>010140f9280040f9000040f9<mx_sees_a_frame>00013fd6e0031f2afd7bc1a8c0035fd6"])
+	// int64_t mx_holds_registers(int64_t (*f)(int64_t), Registers *seen) {
+	// #ifdef __x86_64__
+	// 	return -4;
+	// #else
+	// 	uint64_t walker = (uint64_t)mx_reads_registers, holder = (uint64_t)mx_calls_with_known_registers;
+	// 	seen->frames[8] = (uint32_t)walker;
+	// 	seen->frames[9] = (uint32_t)(walker >> 32);
+	// 	seen->frames[14] = (uint32_t)holder;
+	// 	seen->frames[15] = (uint32_t)(holder >> 32);
+	// 	mx_kept = seen;
+	// #ifdef __APPLE__
+	// 	seen->knows(seen->frames + 6);
+	// 	seen->knows(seen->frames + 12);
+	// #else
+	// 	seen->knows(seen->frames);
+	// #endif
+	// 	return mx_calls_with_known_registers(f);
+	// #endif
+	// }
+	image.addsApart("mx_holds_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bbea9f30b00f9f30300aafd03009108000058<mx_reads_registers>00000058<mx_calls_with_known_registers>09fd60d328d800b908fc60d320f000b920e002910a000058<mx_kept>29dc00b9291040f928f400b9410100f9", "20013fd6e00313aa01000058<mx_calls_with_known_registers>f30b40f9fd7bc2a820001fd6"], apple: ["f44fbea9fd7b01a908000090<mx_reads_registers>09000090<mx_calls_with_known_registers>080140f9<mx_reads_registers>290140f9<mx_calls_with_known_registers>f40300aa20400391fd430091f30301aa0afd60d328d800b928fd60d329f000b909000090<mx_kept>290140f9<mx_kept>", "2adc00b92a1040f928f400b9210100f940013fd6681240f960a2039100013fd6fd7b41a9e00314aaf44fc2a800000014<mx_calls_with_known_registers>"])
+end 'addsKnownRegisters'

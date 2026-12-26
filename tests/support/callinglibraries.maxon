@@ -1,10 +1,14 @@
-// The libraries of a test whose C calls the program: the same few functions of C, for Windows as a DLL of callbackcode.maxon's code and for Linux as a
-// shared object of recorded_c.maxon's, each the which_copy of its library.
+// The libraries of a test whose C calls the program: the same few functions of C, for Windows as a DLL of callbackcode.maxon's code and for Linux and
+// macOS as the library of recorded_library.maxon, each the which_copy of its library.
 // with: dlls
 // with: callbackcode
 // with: sharedobjects
 // with: library_code
 // with: recorded_c
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: library_search
 
 // CallingC is a function of C that calls the function it is given.
 export enum CallingC
@@ -30,7 +34,8 @@ end 'CallingC'
 
 	export let stackOverflow = "crashed(3221225725)"
 
-	export function libraryCalling(by CallingC) returns ByteArray
+	// Windows' own libraries have what also names, so a DLL takes nothing from it.
+	export function libraryCalling(by CallingC, also StringArray = StringArray.create(0)) returns ByteArray
 		return dllRunning(match by 'by'
 			passes gives passingCode()
 			passesFromALargeFrame gives passingFromALargeFrameCode()
@@ -41,20 +46,30 @@ end 'CallingC'
 		end 'by')
 	end 'libraryCalling'
 #else
-	export let cLibrary = "libc.so.6"
+	#if os(macOS)
+		export let cLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		export let cLibrary = "libc.so.6"
+	#endif
 
 	export let badAddress = "crashed(11)"
 
 	export let stackOverflow = "crashed(11)"
 
-	export function libraryCalling(by CallingC) returns ByteArray
-		return soRunning(match by 'by'
+	// What the lists of fibers.maxon call beside mx_steps, which outside Windows no other library has.
+	let besideSteps = ["ConvertThreadToFiber", "CreateFiber", "SwitchToFiber", "DeleteFiber", "_beginthread", "mx_on_an_array"]
+
+	export function libraryCalling(by CallingC, also StringArray = StringArray.create(0)) returns ByteArray
+		var beside = also.clone()
+		if by == CallingC.steps then beside.append(besideSteps)
+		let name = match by 'by'
 			passes gives "mx_passes"
 			passesFromALargeFrame gives "mx_passes_from_a_large_frame"
 			callsSecond gives "mx_calls_second"
 			callsItself gives "mx_calls_itself"
 			jumps gives "mx_jumps"
 			steps gives "mx_steps"
-		end 'by')
+		end 'by'
+		return imageRunning(name, also: beside)
 	end 'libraryCalling'
 #endif

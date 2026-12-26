@@ -10030,17 +10030,18 @@ end 'main'
 
 A C function that takes a function, as `qsort` takes its comparison, is given one of the program's. The function runs in the
 program, never in the worker: while the call of C runs, C's call comes back to the program, the function answers it, and C goes
-on. C can call a program on x64-windows and x64-linux. On any other target a C function that takes a function, and `keep`, are
-**E3104**, so a program that is built for more targets has them inside `#if os(Windows) or os(Linux) and arch(x64)`.
+on. C can call a program on every [target of a foreign type](#targets-of-a-foreign-type).
 
 ```maxon
 #if os(Windows)
 	let cLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let cLibrary = "/usr/lib/libSystem.B.dylib"
 #else
 	let cLibrary = "libc.so.6"
 #endif
 
-#if os(Windows) or os(Linux) and arch(x64)
+#if os(Windows) or os(Linux) or os(macOS)
 	typealias CIntArray = Array with CInt
 
 	// The layout of a C int behind a pointer.
@@ -10056,7 +10057,7 @@ on. C can call a program on x64-windows and x64-linux. On any other target a C f
 #endif
 
 function main() returns ExitCode
-	#if os(Windows) or os(Linux) and arch(x64)
+	#if os(Windows) or os(Linux) or os(macOS)
 		var c = try Libc.open() otherwise return 1
 		var values = CIntArray from [5, -3, 9, 1]
 		try c.qsort(values, count: 4, width: 4, compare: function(_, a, b) gives -1 if a.value < b.value else 1) otherwise (e) 'failed'
@@ -10080,6 +10081,9 @@ it may change. The parameters after it are what C gives. Anything else is **E393
 | the first parameter | `mutates` the foreign type. In the body of a generic foreign type write a typealias with `mutates Self`, and outside it name the instance, as `mutates Win32 with Screen` |
 | a parameter after it | what a C function may be lent: a number, a `bool`, a record, a text, a `ForeignPointer`, a foreign pointer, or an `Option` that stands for [null](#null). It has no convention: the function gets a copy. An array is a `ForeignPointer`, since C gives an address and no length |
 | the result | nothing, a number, a `bool`, a record by value, a `ForeignPointer` or a foreign pointer. A text or an array is refused, since C would hold a pointer whose end nobody knows |
+
+The function type that C declares must not be variadic, which is not refused, since nothing in a declaration tells one: on macOS
+the function does not find variadic arguments, which Apple passes on the stack.
 
 What C gives is checked before the function runs, and what the function gives before C gets it. What does not fit **ends the worker**,
 since C waits for an answer and there is none to give: the call that C ran in fails with the error of the table, every call around it
@@ -10122,9 +10126,10 @@ the value to go on, and no service that is asked can call back into it. In a mes
 that may wait on another party is **E3221**, as
 [everywhere](#holders-never-wait).
 
-**What a call by C costs** is about 0.3 microseconds there and back on Windows, and about 1.3 on Linux, a system call included,
-where C calls again at once: a `qsort` of 10,000 numbers takes about 40 milliseconds on Windows and about 150 on Linux. After 20
-microseconds without a message each side sleeps, and the next call or answer then costs about 10 on Windows.
+**What a call by C costs** is about 0.3 microseconds there and back on Windows, 0.4 on macOS, and about 1.3 on Linux, a system
+call included, where C calls again at once: a `qsort` of 10,000 numbers takes about 40 milliseconds on Windows, 50 on macOS and
+about 150 on Linux. After 20 microseconds without a message each side sleeps, and the next call or answer then costs about 10 on
+Windows.
 
 #### Kept Functions
 
@@ -10273,8 +10278,11 @@ function that was called during it. What breaks this ends the worker, and the ca
 
 - a call from a thread that C started;
 - a `longjmp` or an exception of C's past a function of the program's, or, with glibc, the end of the thread by `pthread_exit` within one;
-- on Linux a call from a handler of a signal that came while no code of C's ran, as while C waits for a function of the program's;
+- on Linux and macOS a call from a handler of a signal that came while no code of C's ran, as while C waits for a function of the program's;
 - a call of C that returns while a function that was called during it still waits, or that returns on another thread than it was called on.
+
+That an exception ends the worker so on macOS was seen on macOS 27.3; a system that does not read the program's table of its frames reports
+such an end as `crashed`.
 
 Where C jumps out of a call that a function of the program's made, by `longjmp` for example, and then calls back again, the function may
 run again for each such call before the worker is ended. No answer of C's is taken, and the call that C left fails with `protocolBroken`.
@@ -10287,7 +10295,7 @@ needs nothing more. The functions of the program are answered in the order of on
 each was called on. So a fiber on which a function waits may be left for others and must be gone back to, and the function answered, before the
 call around it returns. A call that returns first, as after the fiber was deleted or was left for good, fails with `protocolBroken`. A
 fiber that comes to its end ends its thread, as Windows has it, and with the thread the worker: the call fails with `exited`. `lastError`
-is that of the fiber on which C returned. On Linux a stack that C switches to by itself, as with `swapcontext`, is such a fiber.
+is that of the fiber on which C returned. On Linux and macOS a stack that C switches to by itself, as with `swapcontext`, is such a fiber.
 
 ### Errors of a Call
 
@@ -10573,8 +10581,8 @@ value in range is the right one. A library whose thread reads the worker's own s
 with the program, or swaps a descriptor as the worker uses it can hang its own call. So can a library on macOS that ends the
 thread of the call in a way that C's library does not see, while another of its threads goes on: by `thread_terminate`
 or the bare system call that ends a thread, after it has cleared thread-specific values that are not its own, or where a
-destructor of such a value starts that other thread in the last round of them. The call then waits until the
-worker's process has ended.
+destructor of such a value starts that other thread in the last round of them. Such a call is held until the worker's
+process ends, which it need not do by itself: the call can then be held for as long as the program runs.
 
 A process that the library starts belongs to the worker: one that still runs is ended by `close`, or by the end of the
 program, so a library cannot leave a server or a viewer running. macOS is the exception: there the close of a foreign

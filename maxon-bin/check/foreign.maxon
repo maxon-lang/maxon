@@ -5,16 +5,11 @@
 // declaration, and is whether it did.
 function refusesForeignTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList) returns bool
 	if ast.foreignCallsAvailable(p, reads: c.reads) then return false
-	failForeignTarget(c, p: p, ms: ms, at: td.id, runs: "'{td.name}' is a foreign type, whose calls into a C library run", targets: ast.foreignTargets(), fix: "declare it", errs: errs)
+	let compiled = p.targetReadBy(c.reads).clone()
+	let targets = ast.foreignTargets()
+	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errTargetUnsupported, cause: diag.ErrorCause.targetLacksEntry, msg: "'{td.name}' is a foreign type, whose calls into a C library run only on {table.joinedWords(ast.targetNames(targets))}, not on {compiled.name()}: declare it inside '#if {ast.directiveCondition(targets)}'", errs: errs)
 	return true
 end 'refusesForeignTarget'
-
-// failForeignTarget refuses at the node at what runs, as runs says, on the targets alone (E3104); fix is what the program does inside
-// the `#if` that names them.
-function failForeignTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, runs String, targets ast.TargetList, fix String, mutates errs diag.ErrorList)
-	let compiled = p.targetReadBy(c.reads).clone()
-	checkFailCaused(c.modID, off: offsetOf(c, p: p, ms: ms, node: at), code: diag.errTargetUnsupported, cause: diag.ErrorCause.targetLacksEntry, msg: "{runs} only on {table.joinedWords(ast.targetNames(targets))}, not on {compiled.name()}: {fix} inside '#if {ast.directiveCondition(targets)}'", errs: errs)
-end 'failForeignTarget'
 
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, and its
 // `keep` and `release`. They stand before the other types' declarations ask what a value of it lacks.
@@ -168,24 +163,18 @@ function refuseUncrossed(mutates c Checker, p ast.Project, ms ast.ModuleState, f
 	end 'result'
 end 'refuseUncrossed'
 
-// failCrossing refuses at the node at what crossing says does not cross, and a callback on a target where C cannot call the program.
+// failCrossing refuses at the node at what crossing says does not cross.
 function failCrossing(mutates c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, crossing ast.ForeignCrossing, mutates errs diag.ErrorList)
 	match crossing 'crossing'
 		byValue or
 		address or
 		elements or
 		text or
-		pointer then return
-		callback then refuseCallbackTarget(c, p: p, ms: ms, at: at, errs: errs)
+		pointer or
+		callback then return
 		refused(fault) then failFault(c, p: p, ms: ms, from: from, at: at, fault: fault, errs: errs)
 	end 'crossing'
 end 'failCrossing'
-
-// refuseCallbackTarget refuses at the node at a function that C calls where C cannot call a program for the target.
-function refuseCallbackTarget(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, mutates errs diag.ErrorList)
-	if p.targetAnswerBy(c.reads, test: function(target ast.Target) gives ast.hasCallbacks(target)) then return
-	failForeignTarget(c, p: p, ms: ms, at: at, runs: "C calls a function of the program", targets: ast.callbackTargets(), fix: "write this", errs: errs)
-end 'refuseCallbackTarget'
 
 // failFault refuses what fault says does not cross, as a consequence where an error refused its type already.
 function failFault(c Checker, p ast.Project, ms ast.ModuleState, from ast.ForeignScope, at ast.NodeID, fault ast.ForeignFault, mutates errs diag.ErrorList)
