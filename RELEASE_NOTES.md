@@ -855,6 +855,9 @@ release's version as its heading when the release is cut.
   macOS, where 0.7.0 threw `accessDenied`, and `Directory.delete` of one throws `deleteFailed` and leaves it, where 0.7.0 removed
   it.
   Fix: remove a link with `File.delete`, and keep `Directory.delete` for a directory.
+- On Windows `File.delete` of a file, or of a link to one, spelled with a separator at its end (`a.txt\`) throws `notFound`, as
+  on Linux and macOS, where 0.7.0 threw `failed`; `Directory.delete` of such a path throws `notFound` too.
+  Fix: match `notFound` there, or take the separator off to delete the entry.
 - On Windows `File.info` and `File.mode` report a reparse point that is no link as itself, `irregular` where it is a file: an app
   execution alias under `WindowsApps` threw `failed`. The page file, which threw `busy`, has its size, its times and the kind
   `regular`. A path on a server that is not there is `notFound`, where it was `failed`.

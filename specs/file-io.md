@@ -1083,7 +1083,8 @@ end 'main'
 <!-- unsupported-targets: wasm32-wasi -->
 `File.delete` removes a link as one entry, whether it names a file, a directory or nothing, and what it names stays as it was. On
 Windows a junction is such a link too; a symbolic link there takes an elevated or a developer's process, and the case says on
-standard error where it could make none. The case prints only what differs from that.
+standard error where it could make none. A file, or a link to one, spelled with a separator at its end is `notFound`, and
+stays. The case prints only what differs from that.
 ```maxon
 let linkToolDeadlineMs = 30000 as WaitDeadlineMs
 
@@ -1150,6 +1151,17 @@ function judge(link FilePath)
 	if answer != "done" or there then print("{link.filename()}: File.delete answered {answer}, the link there {there}\n")
 end 'judge'
 
+// A separator at the end asks for a directory, which a file and a link to one are not.
+function judgeSeparated(entry FilePath)
+	let closed = try FilePath.from("{entry.path}/") otherwise panic("{entry.path}/ is no path")
+	var answer = "done"
+	try File.delete(closed) otherwise (e) 'refused'
+		answer = e.name.clone()
+	end 'refused'
+	let there = entryThere(entry)
+	if answer != "notFound" or not there then print("{entry.filename()}/: File.delete answered {answer}, the entry there {there}\n")
+end 'judgeSeparated'
+
 function expectKept(path FilePath)
 	let text = try File.readText(path) otherwise "(unread)"
 	if text != "kept" then print("{path.filename()} holds '{text}'\n")
@@ -1166,6 +1178,8 @@ function main() returns ExitCode
 		plantJunctions(base, links: links)
 	#endif
 	plantSymbolicLinks(base, links: links)
+	judgeSeparated(base.join("file"))
+	if entryThere(base.join("file-link")) then judgeSeparated(base.join("file-link"))
 	for link in links 'each'
 		judge(link)
 	end 'each'

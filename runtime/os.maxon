@@ -1985,22 +1985,42 @@ end 'osPathFrom'
 		enterBlocking()
 		let handle = createFile(widePath, access: deleteAccess, security: noSecurity, disposition: openExisting, flags: fileFlagOpenReparsePoint or fileFlagBackupSemantics, win32Address: __Raw.addressOf(win32))
 		exitBlocking()
-		if handle == invalidHandle 'refused'
-			// An entry that another process holds refuses an open for deletion as a sharing violation whichever its kind, so a
-			// look after the refusal says whether the kind is the refusal.
-			if win32 == win32SharingViolation 'held'
-				var kind as ModeKind
-				let there = entryAt(widePath, followLinks: false, kind: kind)
-				if there and not takenByDelete(kind, takesDirectory: takesDirectory) then return wrongKindError(takesDirectory)
-			end 'held'
-			return win32
-		end 'refused'
+		if handle == invalidHandle then return refusedDeleteError(widePath, takesDirectory: takesDirectory, win32: win32)
 		let record = __Raw.frameBuffer(statRecordBytes)
 		win32 = handleRecord(handle, record: record)
 		if win32 == 0 then win32 = disposedEntry(handle, record: record, takesDirectory: takesDirectory)
 		_ = closeFileHandle(handle, writes: false)
 		return win32
 	end 'deletedEntry'
+
+	// refusedDeleteError is the Win32 error of a delete whose open for deletion of a wide path was refused with win32, where a
+	// look after the refusal chooses it. It may cut the path's end.
+	function refusedDeleteError(widePath Count, takesDirectory bool, win32 Count) returns Count
+		// An entry that another process holds refuses an open for deletion as a sharing violation whichever its kind.
+		if win32 == win32SharingViolation 'held'
+			var kind as ModeKind
+			let there = entryAt(widePath, followLinks: false, kind: kind)
+			if there and not takenByDelete(kind, takesDirectory: takesDirectory) then return wrongKindError(takesDirectory)
+			return win32
+		end 'held'
+		// A separator asks for a directory: after a file, or a link to one, nothing is named, as ENOTDIR says on Linux and
+		// macOS. Windows' error there can be that of a name no file system holds, so the entry is judged and not the number.
+		if cutFromNonDirectory(widePath) then return win32PathNotFound
+		return win32
+	end 'refusedDeleteError'
+
+	// cutFromNonDirectory cuts the separators that end a wide path, and is whether there were any and what is before them is an
+	// entry without the directory attribute: a file, or a link made as a file's, whatever it names.
+	function cutFromNonDirectory(widePath Count) returns bool
+		var units = wideLength(widePath)
+		if units == 0 or not isPathSeparator(unitAt(widePath, index: units - 1)) then return false
+		while units > 0 and isPathSeparator(unitAt(widePath, index: units - 1)) 'separators'
+			units = units - 1
+		end 'separators'
+		storeUnit(widePath, index: units, value: 0)
+		let record = __Raw.frameBuffer(statRecordBytes)
+		return statAt(widePath, followSurrogates: false, record: record) == 0 and (__Raw.loadWord(record, offset: statRecordAttributesOffset) and fileAttributeDirectory) == 0
+	end 'cutFromNonDirectory'
 
 	// disposedEntry has the entry of a handle, whose stat record is record, deleted where its kind is the one asked for, and
 	// gives 0 or the Win32 error of the refusal, a disposition's by RtlNtStatusToDosError as Go's NTStatus.Errno makes it.
