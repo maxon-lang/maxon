@@ -9597,7 +9597,8 @@ nothing.
 - **Finding the return.** By the map: at a `ret`, above a leaf's pushes or in x30, and else in the chain of frame records; on
   x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
   libSystem's code or in a function on the worker's stack, is judged and followed by the record alone (`stopFinding`), so an ask that lands in
-  the shortest call is taken as that call's function returns; one in a library's code without a record is left alone. Only a word that is certainly a live return is written. In arm64's
+  the shortest call is taken as that call's function returns; one in a library's code without a record is left alone. Only a word that is certainly a live return is written: on arm64 none at the call of `rt.moreStack` in an entry check,
+  whose own return is no longer taken from x30. In arm64's
   prologues and epilogues, and in a routine that has given its frame back before it jumps on, the return found may be one
   further out, and the next ask moves the change to the nearer one. No return is changed that would leave the stack without
   the room of a stop.

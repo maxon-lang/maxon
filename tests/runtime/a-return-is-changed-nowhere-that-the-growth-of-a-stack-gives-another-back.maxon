@@ -1,0 +1,47 @@
+// On arm64 a function's entry check keeps the return in a register of its own before it calls rt.moreStack, which gives it back in the link register
+// from there. An ask of the monitor's that finds a function of the runtime's between the two instructions may not change the link register: the
+// function would return by the address that was kept, and the green thread would end with a return that says that it is changed.
+// with: runtime/frames
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, wasm32-wasi
+//> the return is kept: the return in the link register is changed, and noted
+//> rt.moreStack is called: nothing is changed
+//> the body is gone on to: the return in the link register is changed, and noted
+//> the check starts: the return in the link register is changed, and noted
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	// An ask of the monitor's would change a return of its own.
+	_ = schedPin()
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+	stackStands()
+	// The growing part lies before the function's entry: three instructions, of which the second is the call.
+	let entry = __Raw.codeAddress("lock2")
+	if codeKindAt(entry) != codeLeaf then panic("the function has no entry check")
+	testAt("the return is kept", instruction: __Raw.wrappingSub(entry, right: 12))
+	testAt("rt.moreStack is called", instruction: __Raw.wrappingSub(entry, right: 8))
+	testAt("the body is gone on to", instruction: __Raw.wrappingSub(entry, right: 4))
+	testAt("the check starts", instruction: entry)
+	return 0
+end 'main'
+
+// testAt says what an ask changes that finds the green thread at an instruction, with a return into the program's code in the link register.
+function testAt(place String, instruction Count)
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	let link = __Raw.frameBuffer(wordBytes)
+	let own = __Raw.codeAddress("testAt")
+	__Raw.storeWord(link, offset: 0, value: own)
+	let said = stopAtReturn(context, g: g, instruction: instruction, stackPointer: callersFrame(), framePointer: 0, link: link)
+	let held = __Raw.loadWord(link, offset: 0)
+	let noted = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+	__Raw.storeRelease(g, offset: greenReturnSlotOffset, value: noReturnSlot)
+	if said and held == __Raw.returnPreemptAddress() and noted == returnSlotLink 'changed'
+		print("{place}: the return in the link register is changed, and noted\n")
+	end 'changed' else if not said and held == own and noted == noReturnSlot 'left'
+		print("{place}: nothing is changed\n")
+	end 'left' else 'wrong'
+		print("{place}: said {said}, held {held}, noted {noted}\n")
+	end 'wrong'
+end 'testAt'

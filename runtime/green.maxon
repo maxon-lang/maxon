@@ -1467,6 +1467,13 @@ function resumeAt(pc Count, sp Count)
 end 'resumeAt'
 
 #if os(Windows) or os(Linux) or os(macOS)
+	#if arch(arm64)
+		// arm64Call is bl, under the mask that leaves out where it goes.
+		let arm64Call = 0x94000000 as Count
+
+		let arm64CallMask = 0xFC000000 as Count
+	#endif
+
 	// noSavedLink is where a stop keeps the link register of the code it stopped on x64, which has none.
 	let noSavedLink = 0 as Count
 
@@ -1496,7 +1503,13 @@ end 'resumeAt'
 		end 'called' else if (row and codeRowKindMask) != codeOutside 'image'
 			#if arch(arm64)
 				if codeKindAt(__Raw.loadWord(link, offset: 0)) == codeOpaque then return false
-				if (row and codeRowKindMask) == codeLeaf or __Raw.loadWord32(instruction, offset: 0) == arm64Return then place = link
+				let code = __Raw.loadWord32(instruction, offset: 0)
+				if (row and codeRowKindMask) == codeLeaf or code == arm64Return 'linked'
+					// A leaf's one call is the entry check's of rt.moreStack. The instruction before it has put the return in the register that
+					// rt.moreStack gives it back from, so a change of the link register there would be lost.
+					if (code and arm64CallMask) == arm64Call then return false
+					place = link
+				end 'linked'
 			#else
 				place = x64OwnReturn(row, start: __Raw.wrappingAdd(codeFirst(__Raw.codeMapAddress()), right: row shr codeRowStartShift), instruction: instruction, stackPointer: stackPointer)
 			#endif
