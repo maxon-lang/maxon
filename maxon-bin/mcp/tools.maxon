@@ -20,6 +20,8 @@ let FilterArgument = "filter"
 
 let OnlyArgument = "only"
 
+let VectorArgument = "vector"
+
 let ShardArgument = "shard"
 
 let NetworkArgument = "network"
@@ -92,11 +94,13 @@ enum SchemaKey
 end 'SchemaKey'
 
 // ToolKind is how a call of a tool runs: as a child `maxon <command>`, as a child language server that answers one question
-// of a source file's project, answered in the server, or as a command of the client's debug session.
+// of a source file's project, answered in the server, as a flow of saved specs in the server, or as a command of the client's
+// debug session.
 union ToolKind
 	child(command ChildCommand)
 	question(asked commandline.LspQuestion)
 	lookupErrorCode
+	spec(tool SpecTool)
 	debug(tool DebugTool)
 end 'ToolKind'
 
@@ -144,6 +148,7 @@ enum ArgumentKind
 	environment
 	workerCount
 	symbolQuery
+	searchPage
 
 	// schemaType is the JSON Schema type that says what the value is.
 	function schemaType() returns String
@@ -158,7 +163,8 @@ enum ArgumentKind
 			threadId or
 			frameNumber or
 			coordinate or
-			workerCount gives "integer"
+			workerCount or
+			searchPage gives "integer"
 			fractionalSeconds gives "number"
 		end 'kind'
 	end 'schemaType'
@@ -185,12 +191,23 @@ type Tool
 
 	static function make(consumes kind ToolKind, consumes name String, consumes description String, consumes arguments Arguments) returns Tool
 		var all = arguments
-		all.push(Argument.make(TimeoutArgument, kind: ArgumentKind.seconds, description: "Seconds the compiler this call runs may take before its whole process tree is ended and the call answers an error (default {DefaultTimeoutSeconds}, {FewestTimeoutSeconds}-{MostTimeoutSeconds}).", required: false))
+		all.push(Argument.make(TimeoutArgument, kind: ArgumentKind.seconds, description: "{timeoutText(kind)} (default {DefaultTimeoutSeconds}, {FewestTimeoutSeconds}-{MostTimeoutSeconds}).", required: false))
 		return Self{kind: kind, name: name, description: description, arguments: all}
 	end 'make'
 end 'Tool'
 
 typealias Tools = Array with Tool
+
+// timeoutText is what a call's deadline ends, by how the call runs.
+function timeoutText(kind ToolKind) returns String
+	return match kind 'kind'
+		child or
+		question gives "Seconds the compiler this call runs may take before its whole process tree is ended and the call answers an error"
+		debug gives "Seconds this call may take before the debug session's whole process tree is ended and the call answers an error"
+		spec gives "Seconds this call may take before its requests to canra.dev are stopped and the call answers an error"
+		lookupErrorCode gives "Seconds, as for every tool; this call is answered at once and never reaches them"
+	end 'kind'
+end 'timeoutText'
 
 function text(consumes name String, consumes description String, required bool = false) returns Argument
 	return Argument.make(name, kind: ArgumentKind.text, description: description, required: required)
@@ -232,12 +249,13 @@ function toolRoster() returns Tools
 	var tools = Tools.create(0)
 	tools.push(Tool.make(ToolKind.child(ChildCommand.build), name: "build", description: "Build a Maxon project, source file or inline snippet with `maxon build`.", arguments: [text(PathArgument, description: "Source file or project directory to build; the working directory of the server when neither it nor `source` is given."), text(SourceArgument, description: "Inline Maxon source to build instead of a path, staged outside every project and removed with what the build wrote when the call ends unless `output` names a place."), text(OutputArgument, description: "Output executable path (--output=<path>)."), text(TargetArgument, description: "Target to compile for (--target=<cpu>-<os>)."), flag(EmitIrArgument, description: "Also write the IR (--emit-ir)."), flag(RebuildArgument, description: "Compile even where the build record finds the output up to date (--rebuild).")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.execute), name: "execute", description: "Compile and run a Maxon program or inline snippet with `maxon execute`.", arguments: [text(PathArgument, description: "The .maxon file or directory to run."), text(SourceArgument, description: "Inline Maxon source to run instead of a path, staged outside every project and removed when the call ends."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched.")]))
-	tools.push(Tool.make(ToolKind.child(ChildCommand.test), name: "test", description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), filterArgument("Substrings selecting tests by name or file, each passed as `--filter=<pattern>`.")]))
+	tools.push(Tool.make(ToolKind.child(ChildCommand.test), name: "test", description: "Run a Maxon project's tests with `maxon test --json`, answering its report.", arguments: [text(PathArgument, description: "Project directory, or one `.maxtest` file; the working directory of the server when absent."), filterArgument("Substrings selecting tests by name or file, each passed as `--filter=<pattern>`."), text(VectorArgument, description: "The id of one vector of a saved Canra spec, to have each test that checks a spec run it alone (`--vector=<id>`); an id that no spec ran is an error.")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.specTest), name: "spec_test", description: "Run Maxon spec tests with `maxon spec-test`, answering structured pass/fail counts from its saved results.", arguments: specTestArguments()))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.fmt), name: "fmt", description: "Format Maxon source in place with `maxon fmt`, or format an inline snippet and answer it as `formatted`.", arguments: [text(PathArgument, description: "File or directory to format in place."), text(SourceArgument, description: "Inline Maxon source to format and answer rather than write.")]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.check), name: "check", description: "Check a Maxon program for errors with `maxon check`, writing nothing.", arguments: [text(PathArgument, description: "The .maxon file or directory to check.", required: true)]))
 	tools.push(Tool.make(ToolKind.child(ChildCommand.dumpIr), name: "dump_ir", description: "Answer the IR a Maxon program compiles to for the host, the text `maxon build --emit-ir` writes, as `ir`; the build is written outside the project and removed.", arguments: [text(PathArgument, description: "The .maxon file or directory to compile.", required: true)]))
 	tools.push(Tool.make(ToolKind.lookupErrorCode, name: LookupToolName, description: LookupToolDescription, arguments: [text(CodeArgument, description: CodeArgumentDescription, required: true)]))
+	tools.append(specTools())
 	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.references), name: "references", description: "Find every resolved use, in the program and its files of tests, of the name at a position in a source file. Returns LSP locations and `incompleteModules`, the modules that may hide uses.", arguments: referencesArguments()))
 	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.incomingCalls), name: "incoming_calls", description: "List the callers, those in files of tests too, of the function, method or requirement at a position in a source file, with the ranges of their calls; `detail` says how a caller reaches it other than by writing its name. The callers of a generic library function are those for every type. `incompleteModules` names the modules that may hide more.", arguments: positionArguments()))
 	tools.push(Tool.make(ToolKind.question(commandline.LspQuestion.outgoingCalls), name: "outgoing_calls", description: "List what the function, method or requirement at a position in a source file calls, with the ranges of the calls; `detail` says how a callee is reached other than by writing its name. `incompleteModules` names the modules that may hide more.", arguments: positionArguments()))
@@ -315,6 +333,7 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 		coordinate then putIntegerBounds(schema, doc: doc, least: 0, most: LastCoordinate)
 		environment then schema.putNode(SchemaKey.additionalProperties.rawValue, node: textValueSchema(doc))
 		workerCount then putIntegerBounds(schema, doc: doc, least: debugger.fewestWorkers as JsonInt, most: debugger.mostWorkers as JsonInt)
+		searchPage then putIntegerBounds(schema, doc: doc, least: specregistry.firstSearchPage as JsonInt, most: specregistry.lastSearchPage as JsonInt)
 		text or
 		symbolQuery then schema.putNumber(doc, key: SchemaKey.minLength.rawValue, number: 1)
 		flag then break

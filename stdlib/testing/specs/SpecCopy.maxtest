@@ -23,6 +23,20 @@ test 'a text is written with what a terminal would obey as escapes'
 	try testing.Expect.equal(__SpecCopy.printable("a\tb\rc\x7f\u200e \"\\\{\}\u00e9"), expected: "a\\u0009b\\u000Dc\\u007F\\u200E \"\\\{\}\u00e9")
 end 'a text is written with what a terminal would obey as escapes'
 
+test 'a spec\'s name is at most 100 bytes'
+	try testing.Expect.isTrue(__SpecCopy.isName("own/{"n".repeated(100)}"))
+	try testing.Expect.isFalse(__SpecCopy.isName("own/{"n".repeated(101)}"))
+end 'a spec\'s name is at most 100 bytes'
+
+test 'a refusal cuts the name and the version that it quotes'
+	let long = "n".repeated(1000)
+	let cut = "{"n".repeated(76)}..."
+	let misnamed = copyRefusal(fenced(echoLine("a", text: "x", expected: "x")), spec: "own/{long}", version: "1")
+	try testing.Expect.isTrue(misnamed.startsWith("\"own/{cut}\" is no spec: "), message: misnamed)
+	let misversioned = copyRefusal(fenced(echoLine("a", text: "x", expected: "x")), spec: "own/x", version: long)
+	try testing.Expect.isTrue(misversioned.startsWith("\"{"n".repeated(80)}...\" is no version: "), message: misversioned)
+end 'a refusal cuts the name and the version that it quotes'
+
 // The text that the bytes are, whether or not they are UTF-8.
 function textOfBytes(digits String) returns String
 	return String.from(try hex.Hex.decode(digits) otherwise panic("{digits} is not hexadecimal"))
@@ -134,13 +148,26 @@ end 'the ids that a newer copy adds, removes and states otherwise are told apart
 		end 'state'
 	end 'heldCopy'
 
-	// What `save` refuses of the copy, or `saved`.
+	// The mark of the files that the project of root has of the copy's spec.
+	function markOf(root filepath.FilePath, copy __SpecCopy) returns String throws __SpecStoreProblem
+		return try __SpecCopy.mark(root, spec: "{copy.owner}/{copy.name}")
+	end 'markOf'
+
+	// What `save` refuses of the copy over the files that are there, or `saved`.
 	function saveRefusal(copy __SpecCopy, root filepath.FilePath) returns String
-		_ = try copy.save(root) otherwise (problem) 'refused'
+		let mark = try markOf(root, copy: copy) otherwise (problem) 'unmarked'
+			return problem.reason()
+		end 'unmarked'
+		return saveOverRefusal(copy, root: root, mark: mark)
+	end 'saveRefusal'
+
+	// What `save` refuses of the copy over the files of the mark, or `saved`.
+	function saveOverRefusal(copy __SpecCopy, root filepath.FilePath, mark String, lockWaitMs Count = 1000) returns String
+		_ = try copy.save(root, over: mark, lockWaitMs: lockWaitMs) otherwise (problem) 'refused'
 			return problem.reason()
 		end 'refused'
 		return "saved"
-	end 'saveRefusal'
+	end 'saveOverRefusal'
 
 	function savedNamesOf(root filepath.FilePath) returns String
 		let names = try __SpecCopy.savedNames(root) otherwise (problem) 'refused'
@@ -174,6 +201,7 @@ end 'the ids that a newer copy adds, removes and states otherwise are told apart
 			return match problem 'which'
 				refused(why) gives "refused: {why}"
 				failed(why) gives "failed: {why}"
+				changed(why) gives "changed: {why}"
 			end 'which'
 		end 'refused'
 		return "held"
@@ -207,29 +235,41 @@ end 'the ids that a newer copy adds, removes and states otherwise are told apart
 		removeScratch(root)
 	end 'what is saved and not taken is refused, with no copy to use'
 
-	// Only a POSIX system is known to answer a name that is too long with an error of its own.
+	// Making a link on Windows takes a privilege that a test does not have.
 	#if not os(Windows)
 		test 'an error of the file system is told from a refusal'
 			let root = savedRoot("failed")
-			let problem = heldOrProblem(root, spec: "own/{"x".repeated(300)}")
+			// A link to itself is a path that the system does not follow to an end.
+			let loop = root.join("loop")
+			try file.Link.create(loop.clone(), target: "loop") otherwise panic("no link is made")
+			let problem = heldOrProblem(loop, spec: "own/x")
 			try testing.Expect.isTrue(problem.startsWith("failed: ") and problem.contains(" cannot be read ("), message: problem)
 			removeScratch(root)
 		end 'an error of the file system is told from a refusal'
 	#endif
 
+	// The directory plain and a file in it have the root expected.
+	function expectRoot(plain filepath.FilePath, expected filepath.FilePath, message String, file String = __file__, line SourceLineNumber = __line__) throws testing.TestFailure
+		for start in [plain.clone(), plain.join("main.maxon")] 'starts'
+			try testing.Expect.equal(__SpecCopy.root(start).path, expected: expected.path, message: "{message}, from {start.filename()}", file: file, line: line)
+		end 'starts'
+	end 'expectRoot'
+
 	test 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
 		let root = scratchDirectory("root")
 		let plain = root.join("plain")
 		createDirectories(plain)
-		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: plain.path, message: "no marker anywhere above")
+		writeFile(plain.join("main.maxon"), content: "")
+		try expectRoot(plain, expected: plain, message: "no marker anywhere above")
 		saveGoodSpec(root)
-		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: root.path)
+		try expectRoot(plain, expected: root, message: "saved specs above")
 		createDirectories(plain.join("odd.maxproj"))
-		try testing.Expect.equal(__SpecCopy.root(plain).path, expected: root.path, message: "a directory is no project file")
+		try expectRoot(plain, expected: root, message: "a directory is no project file")
 		writeFile(plain.join("app.maxproj"), content: "")
 		let below = plain.join("src")
 		createDirectories(below)
 		try testing.Expect.equal(__SpecCopy.root(below).path, expected: plain.path)
+		try expectRoot(plain, expected: plain, message: "its own project file")
 		removeScratch(root)
 	end 'the root is the first directory upward that holds saved specs or a project file, and the start where none does'
 
@@ -304,7 +344,8 @@ end 'the ids that a newer copy adds, removes and states otherwise are told apart
 		try testing.Expect.equal(published.contentHash, expected: "fe98afa7c6f23c137a0627704ae059ccf7038d5323773d18cb9483332eeede3d")
 		let root = scratchDirectory("written")
 		let copy = try __SpecCopy.of(published.text, spec: "canra/pem", version: published.version) otherwise panic("the published text is refused")
-		let written = try copy.save(root) otherwise (problem) 'refused'
+		let mark = try markOf(root, copy: copy) otherwise panic("no file is there to mark")
+		let written = try copy.save(root, over: mark) otherwise (problem) 'refused'
 			panic("{problem.reason()}")
 		end 'refused'
 		let folder = root.join(".canra").join("specs").join("canra").join("pem")
@@ -391,6 +432,62 @@ end 'the ids that a newer copy adds, removes and states otherwise are told apart
 		end 'kept'
 		removeScratch(root)
 	end 'a save takes a .gitattributes in which no line after its own rewrites bytes'
+
+	test 'a save writes nothing over files that are not those of its mark'
+		let root = scratchDirectory("changed")
+		let first = copyOf(echoLines(["a"]))
+		let second = copyOf(echoLines(["b"]), version: "2")
+		let changed = "the saved files of own/x are not those that were checked"
+		let unsaved = try markOf(root, copy: first) otherwise panic("no file is there to mark")
+		try testing.Expect.equal(saveRefusal(first, root: root), expected: "saved")
+		try testing.Expect.equal(saveOverRefusal(second, root: root, mark: unsaved), expected: changed)
+		let saved = try markOf(root, copy: first) otherwise panic("the saved files are marked")
+		writeFile(savedDirectory(root).join("x.spec.md"), content: "edited\n")
+		try testing.Expect.equal(saveOverRefusal(second, root: root, mark: saved), expected: changed)
+		try testing.Expect.equal(textAt(savedDirectory(root).join("x.spec.md")), expected: "edited\n")
+		let edited = try markOf(root, copy: first) otherwise panic("the edited files are marked")
+		try File.delete(savedDirectory(root).join("metadata.json")) otherwise panic("no metadata to delete")
+		try testing.Expect.equal(saveOverRefusal(second, root: root, mark: edited), expected: changed)
+		removeScratch(root)
+	end 'a save writes nothing over files that are not those of its mark'
+
+	test 'a save waits a bounded time for the lock of the saved specs and then writes nothing'
+		let root = scratchDirectory("locked")
+		let first = copyOf(echoLines(["a"]))
+		try testing.Expect.equal(saveRefusal(first, root: root), expected: "saved")
+		let folder = root.join(".canra").join(".lock")
+		// Git sees nothing of a folder whose `.gitignore` ignores all of it.
+		try testing.Expect.equal(textAt(folder.join(".gitignore")), expected: "*\n")
+		let path = folder.join("lock")
+		let attempt = try filelock.FileLock.tryAcquire(path, kind: filelock.FileLockKind.exclusive) otherwise panic("the lock is not taken")
+		let held = match consumes attempt 'attempt'
+			acquired(lock) gives lock
+			heldByAnother gives panic("a save left the lock held")
+		end 'attempt'
+		let second = copyOf(echoLines(["b"]), version: "2")
+		let mark = try markOf(root, copy: second) otherwise panic("the saved files are marked")
+		try testing.Expect.equal(saveOverRefusal(second, root: root, mark: mark, lockWaitMs: 60), expected: "another writer holds {path.path}, so nothing is written: run it again")
+		try expectState(root, expected: "held own/x@1")
+		try held.release() otherwise panic("the lock is not given up")
+		try testing.Expect.equal(saveOverRefusal(second, root: root, mark: mark), expected: "saved")
+		removeScratch(root)
+	end 'a save waits a bounded time for the lock of the saved specs and then writes nothing'
+
+	test 'damaged metadata and a .gitattributes are quoted cut'
+		let root = scratchDirectory("quoted")
+		let long = "1".repeated(1000)
+		let cut = "{"1".repeated(80)}..."
+		saveSpec(root, metadata: metadataText("own", name: "x", version: long, contentHash: "ab"))
+		let versioned = stateOf(root, spec: "own/x")
+		try testing.Expect.contains(versioned, needle: "states the version \"{cut}\", which is none. ")
+		saveSpec(root, metadata: metadataText(long, name: "x", version: "1", contentHash: "ab"))
+		let named = stateOf(root, spec: "own/x")
+		try testing.Expect.contains(named, needle: "is the metadata of the spec \"{cut}\". ")
+		let attributes = root.join(".canra").join(".gitattributes")
+		writeFile(attributes, content: "* -text\n*{long} text\n")
+		try testing.Expect.contains(saveRefusal(copyOf(echoLines(["a"])), root: root), needle: "has the line `*{"1".repeated(79)}...` after `* -text`")
+		removeScratch(root)
+	end 'damaged metadata and a .gitattributes are quoted cut'
 
 	// What `save` does before it writes: only there does the system itself decide the name.
 	#if os(Windows)

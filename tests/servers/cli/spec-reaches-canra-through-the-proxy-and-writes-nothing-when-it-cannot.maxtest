@@ -6,8 +6,6 @@ let ProxiedOutdatedCaseDirName = "cli-spec-outdated-through-a-proxy-that-refuses
 
 let ProxiedUpdateCaseDirName = "cli-spec-update-of-a-spec-that-is-not-saved"
 
-let CanraTunnelRequest = "CONNECT canra.dev:443 HTTP/1.1"
-
 // A project file marks the tree as the root that specs are saved below.
 function specProject(caseDirName String, files harness.TreeFileArray) returns harness.CommandCase
 	var all = [harness.TreeFile.make("app.maxproj", content: "")]
@@ -18,13 +16,13 @@ end 'specProject'
 // expectUnreachable runs the command against a proxy that refuses it, and holds it to asking for a tunnel to canra.dev, to
 // no answer on standard output, to the one line that says why and to a project left as it was.
 function expectUnreachable(staged harness.CommandCase, arguments StringArray, verb String) throws TestFailure
-	var proxy = refusingProxy()
+	var proxy = harness.proxyListener()
 	let port = proxy.port()
-	let running = async staged.runWithEnvironment(arguments.clone(), overrides: proxiedEnvironment(port))
-	let asked = refusedRequestLine(proxy)
+	let running = async staged.runWithEnvironment(arguments.clone(), overrides: harness.proxiedEnvironment(port))
+	let asked = harness.refusedRequestLine(proxy)
 	let ran = await running
 	try proxy.close() otherwise ignore
-	try Expect.equal(asked, expected: CanraTunnelRequest)
+	try Expect.equal(asked, expected: harness.CanraTunnelRequest)
 	try staged.expectRun(ran, exitCode: 2, stdout: "", stderr: "maxon spec {verb}: canra.dev cannot be reached: the proxy answered 502\n", what: "`maxon spec {verb}` through a proxy that refuses")
 	staged.discard()
 end 'expectUnreachable'
@@ -38,15 +36,15 @@ test 'add writes nothing where canra.dev cannot be reached'
 end 'add writes nothing where canra.dev cannot be reached'
 
 test 'outdated prints no row where canra.dev cannot be reached'
-	let saved = savedSpecFilesOf("own", name: "enc", text: savedCapitalSpec(), hashed: savedCapitalSpec())
+	let saved = harness.savedSpecFilesOf("own", name: "enc", text: harness.savedCapitalSpec(), hashed: harness.savedCapitalSpec())
 	try expectUnreachable(specProject(ProxiedOutdatedCaseDirName, files: saved), arguments: ["spec", "outdated"], verb: "outdated")
 end 'outdated prints no row where canra.dev cannot be reached'
 
 test 'update refuses a spec that is not saved, naming add, and asks nothing'
 	let staged = specProject(ProxiedUpdateCaseDirName, files: harness.TreeFileArray.create(0))
-	var proxy = refusingProxy()
-	let ran = staged.runWithEnvironment(["spec", "update", "own/enc"], overrides: proxiedEnvironment(proxy.port()))
-	try Expect.isTrue(nothingReached(proxy), message: "`maxon spec update` of a spec that is not saved connected to the proxy")
+	var proxy = harness.proxyListener()
+	let ran = staged.runWithEnvironment(["spec", "update", "own/enc"], overrides: harness.proxiedEnvironment(proxy.port()))
+	try Expect.isTrue(harness.nothingReached(proxy), message: "`maxon spec update` of a spec that is not saved connected to the proxy")
 	try proxy.close() otherwise ignore
 	let folder = "{harness.TreePlaceholder}/.canra/specs/own/enc"
 	try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "maxon spec update: no saved spec own/enc: {folder} holds no metadata.json: run `maxon spec add own/enc`\n", what: "`maxon spec update` of a spec that is not saved")

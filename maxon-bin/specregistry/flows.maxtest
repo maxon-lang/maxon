@@ -35,11 +35,6 @@ function scratch() returns FilePath
 	return try TestScratch.outsideCheckout() otherwise panic("flows test: the test runs under no maxon test")
 end 'scratch'
 
-function saveCopy(root FilePath, spec String, version String, text String)
-	let copy = try __SpecCopy.of(text, spec: spec, version: version) otherwise panic("flows test: the text is no spec")
-	_ = try copy.save(root) otherwise panic("flows test: the copy cannot be saved")
-end 'saveCopy'
-
 function projectWith(name String, spec String = "own/spec", version String = "1", text String = "") returns FilePath
 	let root = projectNamed(name)
 	saveCopy(root, spec: spec, version: version, text: firstText() if text.isEmpty() else text.clone())
@@ -155,8 +150,11 @@ end 'movedResult'
 
 // ----- Each flow, as text -----
 
-function addText(mutates registry Registry, root FilePath, version Option with String) returns String
-	let report = try addSpec(registry, root: root, request: AddRequest.make("own/spec", version: version.clone())) otherwise (fault) 'none'
+function addText(mutates registry Registry, root FilePath, version Option with String, spec String = "own/spec") returns String
+	let request = try AddRequest.make(spec.clone(), version: version.clone()) otherwise (fault) 'refused'
+		return faultText(fault)
+	end 'refused'
+	let report = try addSpec(registry, root: root, request: request) otherwise (fault) 'none'
 		return faultText(fault)
 	end 'none'
 	let outcome = match report.outcome 'outcome'
@@ -184,7 +182,8 @@ function statusLine(status SpecStatus) returns String
 		quarantined or
 		unknownSpec or
 		edited or
-		unfinished gives ""
+		unfinished or
+		changedMeanwhile gives ""
 		foreign(folder) gives " {folder}"
 		outdated(latest, behind) gives " {latest} behind {behind.joined(separator: ",")}"
 		replaced(latest, added, removed, changed) gives " {latest} added {added.joined(separator: ",")} removed {removed.joined(separator: ",")} changed {changed.joined(separator: ",")}"
@@ -253,7 +252,7 @@ end 'noAnswers'
 
 // A call of one flow, `version` and `only` being empty where the line names none.
 union AskedFlow
-	add(version String)
+	add(version String, spec String)
 	outdated
 	update(only String)
 	search(words StringArray, page SearchPageNumber)
@@ -266,7 +265,7 @@ end 'givenText'
 function flowText(consumes registry Registry, root FilePath, asked AskedFlow) returns String
 	var asking = registry
 	return match asked 'flow'
-		add(version) gives addText(asking, root: root, version: givenText(version))
+		add(version, spec) gives addText(asking, root: root, version: givenText(version), spec: spec)
 		outdated gives outdatedText(asking, root: root)
 		update(only) gives updateText(asking, root: root, only: givenText(only))
 		search(words, page) gives searchText(asking, words: words, page: page)
@@ -281,8 +280,8 @@ function run(root FilePath, asked AskedFlow, answers ScriptedAnswers) returns Ex
 	return Exchange.make(await call, requests: requestLines(requests))
 end 'run'
 
-function added(root FilePath, answers ScriptedAnswers, version String = "") returns Exchange
-	return run(root, asked: AskedFlow.add(version.clone()), answers: answers)
+function added(root FilePath, answers ScriptedAnswers, version String = "", spec String = "own/spec") returns Exchange
+	return run(root, asked: AskedFlow.add(version.clone(), spec: spec.clone()), answers: answers)
 end 'added'
 
 function compared(root FilePath, answers ScriptedAnswers) returns Exchange
@@ -333,7 +332,7 @@ test 'add saves the latest version of a spec that is not saved'
 	let text = firstText()
 	let exchange = added(root, answers: downloadAnswers(factsOf(), version: "1", text: text))
 	try expectExchange(exchange, outcome: addedText("saved", version: "1", text: text), requests: "{factsLine}\n{listLine()}\n{downloadLines("1")}")
-	Expect.equal(diskOf(root), expected: ".canra/.gitattributes: * -text\n\n.canra/specs/own/spec/metadata.json: \{\n  \"owner\": \"own\",\n  \"name\": \"spec\",\n  \"version\": \"1\",\n  \"content_hash\": \"{hashOf(text)}\"\n\}\n\n.canra/specs/own/spec/spec.spec.md: {text}")
+	Expect.equal(diskOf(root), expected: ".canra/.gitattributes: * -text\n\n.canra/.lock/.gitignore: *\n\n.canra/.lock/lock: \n.canra/specs/own/spec/metadata.json: \{\n  \"owner\": \"own\",\n  \"name\": \"spec\",\n  \"version\": \"1\",\n  \"content_hash\": \"{hashOf(text)}\"\n\}\n\n.canra/specs/own/spec/spec.spec.md: {text}")
 	removeProject(root)
 end 'add saves the latest version of a spec that is not saved'
 
@@ -362,6 +361,17 @@ test 'update refuses a named spec that is not saved, before any request'
 	Expect.equal(updated(root, answers: noAnswers()).outcome, expected: "exit 0")
 	removeProject(root)
 end 'update refuses a named spec that is not saved, before any request'
+
+// ----- What is no spec and no version -----
+
+test 'add refuses a spec or version that breaks the rules before any request'
+	let root = projectNamed("add-misnamed")
+	let rules = " is no spec: write `<owner>/<name>`, an owner of 3 to 40 small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of at most 100 small letters, digits and `-` that starts with a letter"
+	try expectExchange(added(root, answers: noAnswers(), spec: "Own/spec"), outcome: "2: \"Own/spec\"{rules}", requests: "")
+	try expectExchange(added(root, answers: noAnswers(), version: "1/.."), outcome: "2: \"1/..\" is no version: it is 1 to 64 letters, digits, `.` and `-` that start with a letter or a digit", requests: "")
+	Expect.equal(diskOf(root), expected: "")
+	removeProject(root)
+end 'add refuses a spec or version that breaks the rules before any request'
 
 // ----- Saved, the same version -----
 
@@ -602,14 +612,19 @@ test 'update is an error offline and writes nothing'
 	removeProject(root)
 end 'update is an error offline and writes nothing'
 
-// `update` in a project at `root` that holds `own/a` and `own/b`, both outdated, replaces the first and meets `stop` where
-// it asks of the second, which ends it with `fault`.
-function expectStoppedAtSecond(root FilePath, stop ScriptedAnswer, fault String) throws TestFailure
+// The script of an `update` in a project at `root`, which is made to hold `own/a` and `own/b`, both outdated: it replaces the
+// first and meets `stop` where it asks of the second.
+function stoppedAtSecond(root FilePath, stop ScriptedAnswer) returns ScriptedAnswers
 	saveCopy(root, spec: "own/a", version: "1", text: firstText())
 	saveCopy(root, spec: "own/b", version: "1", text: firstText())
 	var answers = downloadAnswers(results([newerResult(spec: "own/a"), newerResult(spec: "own/b")]), version: "2", text: secondText())
 	answers.push(stop.clone())
-	let exchange = updated(root, answers: answers)
+	return answers
+end 'stoppedAtSecond'
+
+// That `update` ends with `fault`.
+function expectStoppedAtSecond(root FilePath, stop ScriptedAnswer, fault String) throws TestFailure
+	let exchange = updated(root, answers: stoppedAtSecond(root, stop: stop))
 	try expectExchange(exchange, outcome: "own/a@1 replaced 2 added new removed gone changed differs\nstopped {fault}\nexit 2", requests: "{outdatedPost(["own/a", "own/b"])}\n{listLine(spec: "own/a")}\nGET /specs/own/a/2.md\nGET {blobPath}\n{listLine(spec: "own/b")}")
 end 'expectStoppedAtSecond'
 
@@ -734,9 +749,11 @@ end 'a spec that was saved half way is a row of outdated and update, and add sav
 // Only a POSIX system is known to answer a name that is too long with an error of its own.
 #if not os(Windows)
 	test 'an error of the file system is no answer, and no row'
-		let root = projectWith("unreadable")
-		let spec = "own/{"x".repeated(300)}"
-		let refused = updated(root, answers: noAnswers(), only: spec)
+		let root = projectNamed("unreadable")
+		// A link to itself is a path that the system does not follow to an end.
+		let loop = root.join("loop")
+		try Link.create(loop.clone(), target: "loop") otherwise panic("flows test: no link is made")
+		let refused = updated(loop, answers: noAnswers(), only: "own/spec")
 		Expect.isTrue(refused.outcome.startsWith("2: ") and refused.outcome.contains(" cannot be read ("), message: refused.outcome)
 		Expect.equal(refused.requests, expected: "")
 		removeProject(root)
@@ -855,7 +872,8 @@ test 'the ids of an update are reported as they are and listed for text with the
 		unreadable or
 		hashDiffers or
 		unpublishable or
-		unfinished then panic("flows test: {statusLine(row.status)}")
+		unfinished or
+		changedMeanwhile then panic("flows test: {statusLine(row.status)}")
 	end 'status'
 	removeProject(root)
 end 'the ids of an update are reported as they are and listed for text with their escapes'
@@ -891,6 +909,167 @@ test 'a search row whose name is no registry name fails the search'
 	let exchange = searched(["x"], answers: [searchAnswer(searchRow("own", name: "../x", quarantined: "false"), total: "1", page: "1", pages: "1")])
 	try expectExchange(exchange, outcome: "2: canra.dev answered with no `name` that can be read", requests: "GET /api/search?q=x&page=1")
 end 'a search row whose name is no registry name fails the search'
+
+// ----- The documents of the reports -----
+
+// A document begins as the server begins it, with a member of the caller's own.
+function documentStart(mutates doc JsonDoc) returns jsonrpc.ObjectBuilder
+	var fields = jsonrpc.ObjectBuilder.create()
+	fields.putText(doc, key: "tool", text: "t")
+	return fields
+end 'documentStart'
+
+function writtenText(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder) returns String
+	let object = fields.finish(doc)
+	doc.root = object
+	return Json.stringify(doc)
+end 'writtenText'
+
+function quoted(text String) returns String
+	var doc = JsonDoc.create()
+	let node = doc.add(JsonNode.stringNode(text.clone()))
+	doc.root = node
+	return Json.stringify(doc)
+end 'quoted'
+
+function putFlow(mutates registry Registry, mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, root FilePath, asked AskedFlow) throws SpecFault
+	match asked 'flow'
+		add(version, spec) then putAddReport(doc, fields: fields, report: try addSpec(registry, root: root, request: try AddRequest.make(spec.clone(), version: givenText(version))), bounds: ReportBounds.whole)
+		outdated then putSpecRows(doc, fields: fields, rows: try outdatedSpecs(registry, root: root), bounds: ReportBounds.whole)
+		update(only) then putSpecRows(doc, fields: fields, rows: try updateSpecs(registry, root: root, only: givenText(only)), bounds: ReportBounds.whole)
+		search(words, page) then putSearchPage(doc, fields: fields, found: try searchSpecs(registry, words: words, page: page))
+	end 'flow'
+end 'putFlow'
+
+function flowDocument(consumes registry Registry, root FilePath, asked AskedFlow) returns String
+	var asking = registry
+	var doc = JsonDoc.create()
+	var fields = documentStart(doc)
+	try putFlow(asking, doc: doc, fields: fields, root: root, asked: asked) otherwise (fault) 'none'
+		return faultText(fault)
+	end 'none'
+	return writtenText(doc, fields: fields)
+end 'flowDocument'
+
+// The document of one flow against a script, the address of the scripted server written as `REGISTRY`.
+function flowReport(root FilePath, asked AskedFlow, answers ScriptedAnswers) returns String
+	let listener = scriptedListener()
+	var registry = scriptedRegistry(listener)
+	let base = registry.base.clone()
+	let call = async flowDocument(registry, root: root, asked: asked)
+	_ = serveScript(listener, answers: answers)
+	let document = await call
+	return document.replace(base, with: "REGISTRY")
+end 'flowReport'
+
+function replacedRowDocument(spec String) returns String
+	return "\{\"spec\":\"{spec}\",\"version\":\"1\",\"status\":\"replaced\",\"latest\":\"2\",\"added\":[\"new\"],\"removed\":[\"gone\"],\"changed\":[\"differs\"]\}"
+end 'replacedRowDocument'
+
+test 'each flow answers the document that the command and the server write'
+	let hits = "{searchRow("Own", name: "spec", quarantined: "false")},{searchRow("own", name: "other", quarantined: "true")}"
+	let found = flowReport(scratch(), asked: AskedFlow.search(["a b"], page: 1), answers: [searchAnswer(hits, total: "2", page: "1", pages: "1")])
+	Expect.equal(found, expected: "\{\"tool\":\"t\",\"query\":\"a b\",\"page\":1,\"pages\":1,\"total\":2,\"specs\":[\{\"owner\":\"own\",\"name\":\"spec\",\"version\":\"1\",\"quarantined\":false\},\{\"owner\":\"own\",\"name\":\"other\",\"version\":\"1\",\"quarantined\":true\}]\}")
+	let root = projectNamed("document")
+	let text = firstText()
+	let added = flowReport(root, asked: AskedFlow.add("", spec: "own/spec"), answers: downloadAnswers(factsOf(), version: "1", text: text))
+	Expect.equal(added, expected: "\{\"tool\":\"t\",\"outcome\":\"saved\",\"spec\":\"own/spec\",\"version\":\"1\",\"path\":{quoted(savedSpecFile(root).path)},\"contentHash\":\"{hashOf(text)}\",\"vectors\":3,\"functions\":[\"echo\"],\"headings\":[\{\"line\":1,\"level\":1,\"text\":\"Synthetic\"\},\{\"line\":3,\"level\":2,\"text\":\"Vectors\"\}],\"page\":\"REGISTRY/specs/own/spec\",\"notice\":\"{specNotice}\"\}")
+	let compared = flowReport(root, asked: AskedFlow.outdated, answers: [results([newerResult()]), listOf("1", text: text)])
+	Expect.equal(compared, expected: "\{\"tool\":\"t\",\"root\":{quoted(root.path)},\"specs\":[\{\"spec\":\"own/spec\",\"version\":\"1\",\"status\":\"outdated\",\"latest\":\"2\",\"behind\":[\"2\"],\"fix\":\"maxon spec update own/spec\"\}]\}")
+	let updated = flowReport(root, asked: AskedFlow.update(""), answers: downloadAnswers(results([newerResult()]), version: "2", text: secondText()))
+	Expect.equal(updated, expected: "\{\"tool\":\"t\",\"root\":{quoted(root.path)},\"specs\":[{replacedRowDocument("own/spec")}]\}")
+	removeProject(root)
+end 'each flow answers the document that the command and the server write'
+
+test 'a stopped update\'s document says it is not whole'
+	let root = projectNamed("document-stopped")
+	let document = flowReport(root, asked: AskedFlow.update(""), answers: stoppedAtSecond(root, stop: scriptedAnswer("500 Internal Server Error")))
+	Expect.equal(document, expected: "\{\"tool\":\"t\",\"root\":{quoted(root.path)},\"specs\":[{replacedRowDocument("own/a")}],\"stopped\":\"canra.dev answered 500\"\}")
+	removeProject(root)
+end 'a stopped update\'s document says it is not whole'
+
+test 'a bounded document holds the first entries of a list, cuts a heading and counts what it leaves out'
+	let bounds = ReportBounds.bounded(2, mostTextBytes: 5, mostMessageBytes: 5)
+	// A name of exactly the most bytes is kept.
+	let names = ["abcde", "toolongname", "b", "c"]
+	var headings = AddHeadings.create(0)
+	headings.push(AddHeading.make(1, level: 1, text: "abcdefg"))
+	headings.push(AddHeading.make(2, level: 2, text: "ab"))
+	headings.push(AddHeading.make(3, level: 3, text: "cd"))
+	let report = AddReport.make(AddOutcome.saved, spec: "own/x", version: "1", path: "p", contentHash: "h", vectors: 1, functions: names.clone(), headings: headings, page: "u")
+	var doc = JsonDoc.create()
+	var fields = documentStart(doc)
+	putAddReport(doc, fields: fields, report: report, bounds: bounds)
+	Expect.equal(writtenText(doc, fields: fields), expected: "\{\"tool\":\"t\",\"outcome\":\"saved\",\"spec\":\"own/x\",\"version\":\"1\",\"path\":\"p\",\"contentHash\":\"h\",\"vectors\":1,\"functions\":[\"abcde\",\"b\"],\"functionsOmitted\":2,\"headings\":[\{\"line\":1,\"level\":1,\"text\":\"abcde\"\},\{\"line\":2,\"level\":2,\"text\":\"ab\"\}],\"headingsOmitted\":1,\"page\":\"u\",\"notice\":\"{specNotice}\"\}")
+	var rows = SpecRowList.create(0)
+	rows.push(SpecRow.make("own/a", version: Option.some("1"), status: SpecStatus.replaced("2", added: names.clone(), removed: StringArray.create(0), changed: ["toolongname"])))
+	rows.push(SpecRow.make("own/b", version: Option.some("1"), status: SpecStatus.outdated("4", behind: ["4", "3", "2"])))
+	var listed = JsonDoc.create()
+	var members = documentStart(listed)
+	putSpecRows(listed, fields: members, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: Option.none), bounds: bounds)
+	Expect.equal(writtenText(listed, fields: members), expected: "\{\"tool\":\"t\",\"root\":\"r\",\"specs\":[\{\"spec\":\"own/a\",\"version\":\"1\",\"status\":\"replaced\",\"latest\":\"2\",\"added\":[\"abcde\",\"b\"],\"addedOmitted\":2,\"removed\":[],\"changed\":[],\"changedOmitted\":1\},\{\"spec\":\"own/b\",\"version\":\"1\",\"status\":\"outdated\",\"latest\":\"4\",\"behind\":[\"4\",\"3\"],\"behindOmitted\":1,\"fix\":\"maxon spec update own/b\"\}]\}")
+end 'a bounded document holds the first entries of a list, cuts a heading and counts what it leaves out'
+
+test 'a bounded document cuts the reason of a row and the message of what stopped a listing'
+	var rows = SpecRowList.create(0)
+	rows.push(SpecRow.make("own/a", version: Option.none, status: SpecStatus.unreadable("its reason", replacement: Option.none)))
+	rows.push(SpecRow.make("own/b", version: Option.some("1"), status: SpecStatus.unpublishable("2", reason: "why\u00e9 not", page: "u")))
+	var doc = JsonDoc.create()
+	var fields = documentStart(doc)
+	putSpecRows(doc, fields: fields, rows: SpecRows.make("r", savedFolder: "f", specs: rows, stopped: Option.some(SpecFault.localFailure("stopped here"))), bounds: ReportBounds.bounded(2, mostTextBytes: 5, mostMessageBytes: 4))
+	// A cut falls between characters.
+	Expect.equal(writtenText(doc, fields: fields), expected: "\{\"tool\":\"t\",\"root\":\"r\",\"specs\":[\{\"spec\":\"own/a\",\"status\":\"unreadable\",\"reason\":\"its ...\"\},\{\"spec\":\"own/b\",\"version\":\"1\",\"status\":\"unpublishable\",\"latest\":\"2\",\"reason\":\"why\u00e9...\"\}],\"stopped\":\"stop...\"\}")
+end 'a bounded document cuts the reason of a row and the message of what stopped a listing'
+
+// ----- Changed while it was downloaded -----
+
+let changedFault = "1: own/spec changed while it was downloaded: run it again"
+
+// The answers of a download whose text is held until `meanwhile` has run.
+function heldDownload(first ScriptedAnswer, version String, text String, consumes meanwhile ScriptedMeanwhile) returns ScriptedAnswers
+	return [first.clone(), listOf(version, text: text), redirectFor(text), heldBack(textFor(text), meanwhile: meanwhile)]
+end 'heldDownload'
+
+function editByHand(root FilePath)
+	writeSaved(savedSpecFile(root), content: "edited by hand\n")
+end 'editByHand'
+
+// A second `add`, of the latest version, from its first request to its report.
+function addSecondVersion(root FilePath)
+	let text = secondText()
+	let exchange = added(root, answers: downloadAnswers(factsOf(version: "2"), version: "2", text: text))
+	if exchange.outcome != addedText("saved", version: "2", text: text) then panic("flows test: the second add answers {exchange.outcome}")
+end 'addSecondVersion'
+
+test 'an add held at its download writes nothing over what another add saved meanwhile'
+	let root = projectNamed("raced-add")
+	let other = root.clone()
+	let exchange = added(root, answers: heldDownload(factsOf(), version: "1", text: firstText(), meanwhile: function() gives addSecondVersion(other)))
+	try expectExchange(exchange, outcome: changedFault, requests: "{factsLine}\n{listLine()}\n{downloadLines("1")}")
+	Expect.equal(diskOf(root), expected: diskHolding("raced-add-expected", version: "2", text: secondText()))
+	removeProject(root)
+end 'an add held at its download writes nothing over what another add saved meanwhile'
+
+test 'add keeps an edit made to the saved copy while it downloaded'
+	let root = projectWith("raced-edit")
+	let edited = root.clone()
+	let exchange = added(root, answers: heldDownload(factsOf(version: "2"), version: "2", text: secondText(), meanwhile: function() gives editByHand(edited)), version: "2")
+	try expectExchange(exchange, outcome: changedFault, requests: "{factsLine}\n{listLine()}\n{downloadLines("2")}")
+	Expect.equal(try File.readText(savedSpecFile(root)) otherwise "", expected: "edited by hand\n")
+	removeProject(root)
+end 'add keeps an edit made to the saved copy while it downloaded'
+
+test 'update keeps a spec that was edited while it downloaded, a row of every spec and a refusal of the named one'
+	let row = "own/spec@1 changedMeanwhile => maxon spec update own/spec\nexit 1"
+	for only in ["", "own/spec"] 'each'
+		let root = projectWith("raced-update")
+		let edited = root.clone()
+		let exchange = updated(root, answers: heldDownload(results([newerResult()]), version: "2", text: secondText(), meanwhile: function() gives editByHand(edited)), only: only)
+		try expectExchange(exchange, outcome: row.clone() if only.isEmpty() else changedFault, requests: "{outdatedPost(["own/spec"])}\n{listLine()}\n{downloadLines("2")}", message: only)
+		Expect.equal(try File.readText(savedSpecFile(root)) otherwise "", expected: "edited by hand\n", message: only)
+		removeProject(root)
+	end 'each'
+end 'update keeps a spec that was edited while it downloaded, a row of every spec and a refusal of the named one'
 
 // ----- The command line -----
 
@@ -935,7 +1114,7 @@ test 'a command line that asks for nothing is refused'
 end 'a command line that asks for nothing is refused'
 
 test 'a word that breaks the rules of a name or a version is refused with them'
-	let rules = " is no spec: write `<owner>/<name>`, an owner of 3 to 40 small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of small letters, digits and `-` that starts with a letter"
+	let rules = " is no spec: write `<owner>/<name>`, an owner of 3 to 40 small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of at most 100 small letters, digits and `-` that starts with a letter"
 	for word in ["spec", "Own/spec", "ab/x", "own/x/y", "own/..", ""] 'eachWord'
 		Expect.equal(parsedText(["add", word.clone()]), expected: "2: \"{word}\"{rules}", message: word)
 		Expect.equal(parsedText(["update", word.clone()]), expected: "2: \"{word}\"{rules}", message: word)

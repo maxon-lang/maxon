@@ -1,14 +1,32 @@
 let unreadableDirectoryExitCode = 1 as ExitCode
 
-// workingDirectory is the directory the compiler runs in. One that cannot be read is the environment's fault, which no
-// command can go on without, so the compiler ends there and names the fix.
-export function workingDirectory() returns FilePath
+// The working directory is gone, or may not be read: the environment's fault, whose message names the fix.
+export union UnreadableWorkingDirectory implements Error
+	refused(why String)
+
+	export function message() returns String
+		return match self 'directory'
+			refused(why) gives "the working directory cannot be read ({why}): change to a directory that exists"
+		end 'directory'
+	end 'message'
+end 'UnreadableWorkingDirectory'
+
+// currentDirectory is the one reader of the directory the compiler runs in, for a caller that goes on where it cannot be
+// read, as a server does.
+export function currentDirectory() returns FilePath throws UnreadableWorkingDirectory
 	#if bootstrap(true)
 		return Directory.currentPath()
 	#else
 		return try Directory.currentPath() otherwise (refused) 'unreadable'
-			printError("maxon: the working directory cannot be read ({refused}): change to a directory that exists\n")
-			Process.exit(unreadableDirectoryExitCode)
+			throw UnreadableWorkingDirectory.refused("{refused}")
 		end 'unreadable'
 	#endif
+end 'currentDirectory'
+
+// workingDirectory is the directory the compiler runs in. No command can go on without it, so the compiler ends there.
+export function workingDirectory() returns FilePath
+	return try currentDirectory() otherwise (problem) 'unreadable'
+		printError("maxon: {problem.message()}\n")
+		Process.exit(unreadableDirectoryExitCode)
+	end 'unreadable'
 end 'workingDirectory'

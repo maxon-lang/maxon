@@ -12,6 +12,24 @@ let metadataFileName = "metadata.json"
 
 let gitAttributesFileName = ".gitattributes"
 
+// The folder below `.canra` that holds the lock of the saved specs. Its `.gitignore` ignores all that it holds, itself too,
+// so git sees none of it.
+let lockDirectory = ".lock"
+
+let lockFileName = "lock"
+
+let gitIgnoreFileName = ".gitignore"
+
+let ignoreAllLine = "*"
+
+// How long a save waits for another writer, whose turn takes a few file writes, and how often it asks again.
+let mostLockWaitMs = 10000
+
+let lockRetryMs = 20
+
+// What a mark says of a file that is not there.
+let noFileMark = "-"
+
 // Without it, git may rewrite the line endings of a saved spec on Windows, whose hash then fails.
 let keptBytesAttribute = "* -text"
 
@@ -47,6 +65,10 @@ let minimumOwnerBytes = 3
 let maximumOwnerBytes = 40
 
 let maximumVersionBytes = 64
+
+// The registry states no bound. This one is several times the longest name published, and keeps the spec file, and the file
+// written beside it, within the 255 bytes that a file system takes for a name.
+let maximumNameBytes = 100
 
 let ownerNameSeparator = "/"
 
@@ -129,9 +151,9 @@ function isOwnerName(owner String) returns bool
 	return isSmallLetterOrDigit(owner.byteAt(last))
 end 'isOwnerName'
 
-// The registry's rule of a spec's name: `[a-z][a-z0-9-]*`.
+// The registry's rule of a spec's name, `[a-z][a-z0-9-]*`, within `maximumNameBytes`.
 function isSpecFileName(name String) returns bool
-	if name.isEmpty() or kindOfByte(name.byteAt(0)) != ByteKind.smallLetter then return false
+	if name.isEmpty() or name.byteLength() > maximumNameBytes or kindOfByte(name.byteAt(0)) != ByteKind.smallLetter then return false
 	for byte in name.bytes() 'each'
 		if not isSmallLetterOrDigit(byte) and byte != SpecByte.hyphen then return false
 	end 'each'
@@ -152,7 +174,7 @@ end 'requiredSpecName'
 
 // The refusal of a text that fails the registry's rules of names.
 function noSpecNamed(name String) returns __SpecStoreProblem
-	return refusedStore("{name:q} is no spec: write `<owner>/<name>`, an owner of {minimumOwnerBytes} to {maximumOwnerBytes} small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of small letters, digits and `-` that starts with a letter")
+	return refusedStore("{shownAround(name, from: 0):q} is no spec: write `<owner>/<name>`, an owner of {minimumOwnerBytes} to {maximumOwnerBytes} small letters, digits, `-` and `_` that starts with a letter and ends with a letter or a digit, and a name of at most {maximumNameBytes} small letters, digits and `-` that starts with a letter")
 end 'noSpecNamed'
 
 // Refuses a spec whose owner or name is no name of a file by rules: Windows opens a device for some names in whatever
@@ -318,8 +340,8 @@ function metadataOf(text String, named SpecName) returns SpecMetadata throws Jso
 	let name = try textOf(member(fields, key: specNameKey), what: "'{specNameKey}'")
 	let contentHash = try textOf(member(fields, key: hashKey), what: "'{hashKey}'")
 	let stated = "{owner}{ownerNameSeparator}{name}"
-	if stated != named.spelling() then throw JsonDefect.found("is the metadata of the spec {stated:q}")
-	if not __SpecCopy.isVersion(version) then throw JsonDefect.found("states the version {version:q}, which is none")
+	if stated != named.spelling() then throw JsonDefect.found("is the metadata of the spec {shownAround(stated, from: 0):q}")
+	if not __SpecCopy.isVersion(version) then throw JsonDefect.found("states the version {shownAround(version, from: 0):q}, which is none")
 	return SpecMetadata.stated(version, contentHash: contentHash)
 end 'metadataOf'
 
@@ -347,7 +369,7 @@ function holdsKeptBytesAttribute(path filepath.FilePath) returns bool throws __S
 	end 'lines'
 	if not kept then throw refusedStore("{path.path} lacks the line `{keptBytesAttribute}`, which keeps Windows checkouts byte for byte: add it")
 	match consumes overriding 'later'
-		some(line) then throw refusedStore("{path.path} has the line `{line}` after `{keptBytesAttribute}`, and git takes the last line that matches a file: put `{keptBytesAttribute}` last")
+		some(line) then throw refusedStore("{path.path} has the line `{shownAround(line, from: 0)}` after `{keptBytesAttribute}`, and git takes the last line that matches a file: put `{keptBytesAttribute}` last")
 		none then return true
 	end 'later'
 end 'holdsKeptBytesAttribute'
@@ -395,6 +417,43 @@ function setsConversion(words StringArray) returns bool
 	end 'attributes'
 	return false
 end 'setsConversion'
+
+// What a mark says of one file of a saved spec.
+function fileMark(path filepath.FilePath) returns String throws __SpecStoreProblem
+	if not try holdsEntry(path, kind: file.FileKind.regular) then return noFileMark
+	return hex.Hex.encode(sha2.sha256(try boundedBytes(path, fix: "remove it")))
+end 'fileMark'
+
+// The lock that one writer of the saved specs of root holds at a time, in this process or another. The system gives it up
+// when a process ends, however it ends. Its file is never deleted: a writer that had opened a deleted one would hold a
+// lock that keeps nobody out.
+function lockedSpecs(root filepath.FilePath, waitMs Count) returns filelock.FileLock throws __SpecStoreProblem
+	var folder = root.join(canraDirectory)
+	_ = try holdsEntry(folder, kind: file.FileKind.directory)
+	folder = folder.join(lockDirectory)
+	_ = try holdsEntry(folder, kind: file.FileKind.directory)
+	try Directory.createAll(folder) otherwise (refusal) 'unmade'
+		throw failedStore("{folder.path} cannot be made ({refusal.name}): move away what is in its way")
+	end 'unmade'
+	let gitIgnore = folder.join(gitIgnoreFileName)
+	if not try holdsEntry(gitIgnore, kind: file.FileKind.regular) then try writeWhole(gitIgnore, text: "{ignoreAllLine}\n")
+	let path = folder.join(lockFileName)
+	_ = try holdsEntry(path, kind: file.FileKind.regular)
+	var waited = 0 as Count
+	while true 'untilFree'
+		let attempt = try filelock.FileLock.tryAcquire(path, kind: filelock.FileLockKind.exclusive) otherwise (refusal) 'unlocked'
+			throw failedStore("{path.path} cannot be locked ({refusal.name}), so nothing is written: make it writable")
+		end 'unlocked'
+		match consumes attempt 'attempt'
+			acquired(lock) then return lock
+			heldByAnother then break
+		end 'attempt'
+		if waited >= waitMs then throw failedStore("another writer holds {path.path}, so nothing is written: run it again")
+		sleep.sleep(lockRetryMs as sleep.Milliseconds)
+		waited = try waited + lockRetryMs otherwise panic("specs: a wait past its range")
+	end 'untilFree'
+	panic("specs: the wait for a lock ends inside its loop")
+end 'lockedSpecs'
 
 // Puts the text at path whole: a reader finds the file that was there or the new one, never a part of either.
 function writeWhole(path filepath.FilePath, text String) throws __SpecStoreProblem

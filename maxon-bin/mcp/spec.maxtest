@@ -1,0 +1,374 @@
+// The spec tools without canra.dev: reports and refusals made in memory, calls that are refused before any request, calls of a
+// project that has saved nothing, which ask nothing, and calls of a registry on the loopback that refuses or never answers.
+
+let specClient = 1 as ClientId
+
+let specLoopback = "127.0.0.1"
+
+let specDeadlineMs = 60000 as DurationMs
+
+// Below the 30 seconds that a flow gives a request, so a wait that ends within it was stopped.
+let mostStopMs = 20000 as DurationMs
+
+function specSession() returns Session
+	var session = unitSession()
+	session.openClient(specClient)
+	return session
+end 'specSession'
+
+function specScratch(name String) returns FilePath
+	let area = try TestScratch.outsideCheckout() otherwise panic("spec test: the test runs under no maxon test")
+	let dir = area.join(name)
+	makeSpecDirectory(dir)
+	return dir
+end 'specScratch'
+
+function makeSpecDirectory(dir FilePath)
+	try Directory.createAll(dir.clone()) otherwise (failure) 'unmade'
+		panic("spec test: {dir.path} cannot be made: {failure.name}")
+	end 'unmade'
+end 'makeSpecDirectory'
+
+function writeEmptyFile(path FilePath)
+	try File.writeText(path.clone(), content: "") otherwise (failure) 'unwritten'
+		panic("spec test: {path.path} cannot be written: {failure.name}")
+	end 'unwritten'
+end 'writeEmptyFile'
+
+function removeSpecScratch(dir FilePath)
+	for stuck in Directory.removeTree(dir.clone()) 'stuck'
+		panic("spec test: {stuck.path} is not removed")
+	end 'stuck'
+end 'removeSpecScratch'
+
+function specListener() returns TcpListener
+	return try TcpListener.bind(specLoopback, port: 0) otherwise (failure) 'unbound'
+		panic("spec test: no listener on the loopback: {failure.name}")
+	end 'unbound'
+end 'specListener'
+
+function specRegistry(listener TcpListener) returns specregistry.Registry
+	return specregistry.Registry.at("http://{specLoopback}:{listener.port()}", agent: "maxon/test")
+end 'specRegistry'
+
+function callId(number String) returns jsonrpc.RequestId
+	return jsonrpc.RequestId.number(number.clone())
+end 'callId'
+
+function jsonText(text String) returns String
+	var doc = JsonDoc.create()
+	let root = doc.add(JsonNode.stringNode(text.clone()))
+	doc.root = root
+	return Json.stringify(doc)
+end 'jsonText'
+
+function structuredText(reply jsonrpc.Reply) returns String
+	return match reply 'reply'
+		answered(doc, result) gives structuredOf(doc, result: result)
+		failed or
+		deferred panic("spec test: a report is answered")
+	end 'reply'
+end 'structuredText'
+
+// The structured content with whether the answer is an error before it.
+function structuredOf(doc JsonDoc, result JsonNodeId) returns String
+	var structured = doc.clone()
+	structured.root = try doc.getChild(result, key: "structuredContent") otherwise panic("spec test: an answer with no structured content")
+	let isError = try doc.getBool(result, key: "isError") otherwise panic("spec test: an answer that says nothing of an error")
+	return "error {isError}: {Json.stringify(structured)}"
+end 'structuredOf'
+
+function callText(tool String, arguments String, id String = "1") returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":\{\"name\":\"{tool}\",\"arguments\":{arguments}\}\}"
+end 'callText'
+
+function takeSpecEvent(mutates session Session)
+	match consumes session.events.next() 'event'
+		specAnswered(key, outcome) then session.specAnswered(key, outcome: outcome)
+		tick then session.ticked()
+		arrival(given) then given.discard()
+		output or
+		debugLine or
+		idleSweep or
+		stdinEnded or
+		signalled or
+		signalEnded then panic("spec test: an event of no spec call")
+	end 'event'
+end 'takeSpecEvent'
+
+// Hands the session its events up to the first answers they make, or, where the session holds no spec call any more, none.
+function specReplies(mutates session Session) returns OutgoingReplies
+	while session.specCalls.count() > 0 and session.replies.count() == 0 'events'
+		takeSpecEvent(session)
+	end 'events'
+	return session.takeReplies()
+end 'specReplies'
+
+function endSpecSession(consumes session Session)
+	var ending = session
+	ending.abandonAll()
+	ending.events.dropEmpty()
+end 'endSpecSession'
+
+// The text of the answer of a `tools/call`, whether it comes at once or from a flow.
+function answerOfCall(tool String, arguments String) returns String
+	var session = specSession()
+	var answer = ""
+	match consumes receive(session, methods: sessionMethods(), client: specClient, text: callText(tool, arguments: arguments)) 'handled'
+		reply(answered) then answer = answered
+		deferred then answer = joinedReplies(specReplies(session))
+		silent or
+		peerResponse then panic("spec test: a request with no answer")
+	end 'handled'
+	endSpecSession(session)
+	return answer
+end 'answerOfCall'
+
+function joinedReplies(replies OutgoingReplies) returns String
+	var texts = StringArray.create(0)
+	for reply in replies 'eachReply'
+		texts.push(reply.text.clone())
+	end 'eachReply'
+	return texts.joined(separator: "\n")
+end 'joinedReplies'
+
+// ----- The answers -----
+
+test 'spec_add answers its report as data, its headings and lists bounded'
+	var functions = StringArray.create(0)
+	var headings = specregistry.AddHeadings.create(0)
+	for at in 0 upto MostSpecListEntries + 2 'many'
+		functions.push("f{at}")
+		headings.push(specregistry.AddHeading.make(at + 1, level: 2, text: "h{"x".repeated(MostSpecTextBytes)}"))
+	end 'many'
+	functions.set(0, value: "f".repeated(MostSpecTextBytes + 1))
+	let report = specregistry.AddReport.make(specregistry.AddOutcome.saved, spec: "own/x", version: "1", path: "/p/x.spec.md", contentHash: "ab", vectors: 3, functions: functions, headings: headings, page: "https://canra.dev/s/own/x")
+	let answered = structuredText(addReply("spec_add", report: report))
+	try Expect.isTrue(answered.startsWith("error false: \{\"tool\":\"spec_add\",\"outcome\":\"saved\",\"spec\":\"own/x\",\"version\":\"1\",\"path\":\"/p/x.spec.md\",\"contentHash\":\"ab\",\"vectors\":3,\"functions\":[\"f1\","), message: answered.sliceBytes(0, endPos: 300).clone())
+	try Expect.contains(answered, needle: "\"f500\"],\"functionsOmitted\":2,\"headings\":[\{\"line\":1,\"level\":2,\"text\":\"h{"x".repeated(MostSpecTextBytes - 1)}\"\}")
+	try Expect.contains(answered, needle: ",\"headingsOmitted\":2,\"page\":\"https://canra.dev/s/own/x\",\"notice\":{jsonText(specregistry.specNotice)}\}")
+end 'spec_add answers its report as data, its headings and lists bounded'
+
+test 'spec_outdated answers rows to act on without isError, and a stopped listing with it'
+	let row = specregistry.SpecRow.make("own/x", version: Option.some("1"), status: specregistry.SpecStatus.outdated("2", behind: ["2"]))
+	var rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.none)
+	let listed = "\{\"tool\":\"spec_outdated\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"outdated\",\"latest\":\"2\",\"behind\":[\"2\"],\"fix\":\"maxon spec update own/x\"\}]"
+	try Expect.equal(structuredText(rowsReply("spec_outdated", rows: rows)), expected: "error false: {listed}\}")
+	rows.stopped = Option.some(specregistry.SpecFault.unreachable("no connection could be made"))
+	try Expect.equal(structuredText(rowsReply("spec_outdated", rows: rows)), expected: "error true: {listed},\"stopped\":\"canra.dev cannot be reached: no connection could be made\"\}")
+end 'spec_outdated answers rows to act on without isError, and a stopped listing with it'
+
+test 'spec_search answers its page of matches'
+	let found = specregistry.SearchPage.make("a b", page: 2, pages: 2, total: 21, specs: [specregistry.SearchHit.make("own", name: "x", version: "1", quarantined: true)])
+	try Expect.equal(structuredText(searchReply("spec_search", found: found)), expected: "error false: \{\"tool\":\"spec_search\",\"query\":\"a b\",\"page\":2,\"pages\":2,\"total\":21,\"specs\":[\{\"owner\":\"own\",\"name\":\"x\",\"version\":\"1\",\"quarantined\":true\}]\}")
+end 'spec_search answers its page of matches'
+
+test 'a refused spec call answers the fault\'s message as its error'
+	let listener = specListener()
+	let registry = specRegistry(listener)
+	try listener.close() otherwise panic("spec test: the listener does not close")
+	let outcome = specOutcome(registry, ask: SpecAsk.search("words", page: 1))
+	let answered = structuredText(specReply("spec_search", outcome: outcome, stoppedAt: Option.none))
+	try Expect.equal(answered, expected: "error true: \{\"tool\":\"spec_search\",\"error\":\"canra.dev cannot be reached: no connection could be made\"\}")
+end 'a refused spec call answers the fault\'s message as its error'
+
+test 'the error of a spec tool, a row\'s reason and what stopped a listing are cut'
+	let long = "r".repeated(MostSpecMessageBytes * 2)
+	let cut = "{"r".repeated(MostSpecMessageBytes)}..."
+	try Expect.equal(structuredText(specFailure("spec_add", problem: long)), expected: "error true: \{\"tool\":\"spec_add\",\"error\":\"{cut}\"\}")
+	let row = specregistry.SpecRow.make("own/x", version: Option.none, status: specregistry.SpecStatus.unreadable(long.clone(), replacement: Option.none))
+	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.some(specregistry.SpecFault.localFailure(long.clone())))
+	let answered = structuredText(rowsReply("spec_update", rows: rows))
+	try Expect.contains(answered, needle: "\"reason\":\"{cut}\"")
+	try Expect.contains(answered, needle: "\"stopped\":\"{cut}\"")
+	// A refusal made before any flow quotes what the call gave.
+	let refused = answerOfCall("spec_outdated", arguments: "\{\"path\":{jsonText(long)}\}")
+	// The answer holds its document twice, as text and as data.
+	try Expect.isTrue(refused.byteLength() < MostSpecMessageBytes * 3, message: "{refused.byteLength()} bytes")
+	try Expect.contains(refused, needle: "rrr...\"")
+end 'the error of a spec tool, a row\'s reason and what stopped a listing are cut'
+
+test 'a flow that gave its report past the deadline answers it, rows that are not whole saying so'
+	let late = "the call ran past its deadline of 5 ms, and its requests to canra.dev were stopped"
+	let report = specregistry.AddReport.make(specregistry.AddOutcome.saved, spec: "own/x", version: "1", path: "/p/x.spec.md", contentHash: "ab", vectors: 1, functions: ["f"], headings: specregistry.AddHeadings.create(0), page: "u")
+	let added = structuredText(specReply("spec_add", outcome: SpecOutcome.added(report), stoppedAt: Option.some(5)))
+	try Expect.isTrue(added.startsWith("error false: \{\"tool\":\"spec_add\",\"outcome\":\"saved\","), message: added)
+	let row = specregistry.SpecRow.make("own/x", version: Option.some("1"), status: specregistry.SpecStatus.current)
+	let whole = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row.clone()], stopped: Option.none)
+	let finished = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(whole), stoppedAt: Option.some(5)))
+	try Expect.equal(finished, expected: "error false: \{\"tool\":\"spec_update\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"current\"\}]\}")
+	let rows = specregistry.SpecRows.make("/p", savedFolder: "/p/.canra/specs", specs: [row], stopped: Option.some(specregistry.SpecFault.localFailure("cancelled")))
+	let listed = structuredText(specReply("spec_update", outcome: SpecOutcome.listed(rows), stoppedAt: Option.some(5)))
+	try Expect.equal(listed, expected: "error true: \{\"tool\":\"spec_update\",\"root\":\"/p\",\"specs\":[\{\"spec\":\"own/x\",\"version\":\"1\",\"status\":\"current\"\}],\"stopped\":\"{late}\"\}")
+	let none = structuredText(specReply("spec_update", outcome: SpecOutcome.refused("canra.dev cannot be reached"), stoppedAt: Option.some(5)))
+	try Expect.equal(none, expected: "error true: \{\"tool\":\"spec_update\",\"error\":\"{late}\"\}")
+end 'a flow that gave its report past the deadline answers it, rows that are not whole saying so'
+
+test 'spec_search takes the pages that the registry\'s client takes'
+	let past = specregistry.lastSearchPage as Count + 1
+	let answer = answerOfCall("spec_search", arguments: "\{\"query\":\"x\",\"page\":{past}\}")
+	try Expect.contains(answer, needle: "a whole number from {specregistry.firstSearchPage} to {specregistry.lastSearchPage}\"")
+end 'spec_search takes the pages that the registry\'s client takes'
+
+// ----- What a call asks -----
+
+test 'spec_update refuses a spec that breaks the naming rules'
+	let answer = answerOfCall("spec_update", arguments: "\{\"spec\":\"own/x@1\"\}")
+	try Expect.contains(answer, needle: "\"error\":\"\\\"own/x@1\\\" is no spec: write `<owner>/<name>`, ")
+	try Expect.contains(answer, needle: "\"isError\":true")
+end 'spec_update refuses a spec that breaks the naming rules'
+
+test 'spec_search refuses a query of no word and a page outside its range'
+	try Expect.contains(answerOfCall("spec_search", arguments: "\{\"query\":\" \\n\"\}"), needle: "\"error\":\"'query' holds no word\"")
+	for page in ["0", "100001", "1.5"] 'outside'
+		try Expect.contains(answerOfCall("spec_search", arguments: "\{\"query\":\"x\",\"page\":{page}\}"), needle: "\"error\":\"'page' is not a page's number, a whole number from 1 to 100000\"")
+	end 'outside'
+end 'spec_search refuses a query of no word and a page outside its range'
+
+test 'a spec call starts from its path, else the working directory, and refuses a path that names nothing'
+	let project = specScratch("start")
+	let below = project.join("src")
+	makeSpecDirectory(below)
+	writeEmptyFile(project.join("app.maxproj"))
+	let source = below.join("main.maxon")
+	writeEmptyFile(source)
+	for start in [project.clone(), below, source] 'starts'
+		let answer = answerOfCall("spec_outdated", arguments: "\{\"path\":{jsonText(start.path)}\}")
+		try Expect.contains(answer, needle: "\"structuredContent\":\{\"tool\":\"spec_outdated\",\"root\":{jsonText(project.path)},\"specs\":[]\},\"isError\":false")
+	end 'starts'
+	let here = match plannedSpec("spec_outdated", arguments: "\{\}") 'ask'
+		outdated(root) gives root.clone()
+		search or
+		add or
+		update panic("spec test: spec_outdated asks its own flow")
+	end 'ask'
+	try Expect.equal(here.path, expected: __SpecCopy.root(table.workingDirectory()).path)
+	let missing = jsonText(project.join("missing").path)
+	let refusal = "\"error\":\"'path' names no file or directory: "
+	try Expect.contains(answerOfCall("spec_outdated", arguments: "\{\"path\":{missing}\}"), needle: refusal)
+	try Expect.contains(answerOfCall("spec_update", arguments: "\{\"path\":{missing}\}"), needle: refusal)
+	try Expect.contains(answerOfCall("spec_add", arguments: "\{\"spec\":\"own/x\",\"path\":{missing}\}"), needle: refusal)
+	removeSpecScratch(project)
+end 'a spec call starts from its path, else the working directory, and refuses a path that names nothing'
+
+function plannedSpec(name String, arguments String) returns SpecAsk
+	let doc = try Json.parse(arguments) otherwise panic("spec test: the arguments are no JSON")
+	for tool in toolRoster() 'tools'
+		if tool.name != name then continue 'tools'
+		match consumes callPlanOf(tool, doc: doc, arguments: doc.root) 'plan'
+			spec(ask, _) then return ask
+			refused(problem) then panic("spec test: {name} is refused: {problem}")
+			child or
+			lookup or
+			debug then panic("spec test: {name} is no spec tool")
+		end 'plan'
+	end 'tools'
+	panic("spec test: no tool {name}")
+end 'plannedSpec'
+
+// ----- A call in flight -----
+
+// A session whose one call, of id 1, waits for the answer of a registry that takes the connection and says nothing.
+function waitingSession(listener TcpListener, deadlineMs DurationMs = specDeadlineMs) returns Session
+	var session = specSession()
+	session.activeClient = Option.some(specClient)
+	let reply = session.startSpec(callId("1"), tool: "spec_search", ask: SpecAsk.search("words", page: 1), deadlineMs: deadlineMs, registry: specRegistry(listener))
+	session.activeClient = Option.none
+	match reply 'reply'
+		deferred then return session
+		answered or
+		failed then panic("spec test: a spec call is answered by its flow")
+	end 'reply'
+end 'waitingSession'
+
+test 'the session answers another call while a spec call waits, and a cancel stops the spec call with no answer'
+	var listener = specListener()
+	var session = waitingSession(listener)
+	// The connection is made once the flow has run up to its wait for an answer.
+	var asked = try listener.accept() otherwise (failure) 'nobody'
+		panic("spec test: the flow does not connect: {failure.name}")
+	end 'nobody'
+	let other = match consumes receive(session, methods: sessionMethods(), client: specClient, text: callText("lookup_error_code", arguments: "\{\"code\":\"E3014\"\}", id: "2")) 'handled'
+		reply(answer) gives answer
+		deferred or
+		silent or
+		peerResponse gives ""
+	end 'handled'
+	try Expect.contains(other, needle: "\"isError\":false")
+	try Expect.equal(session.specCalls.count() as Count, expected: 1)
+	let started = Clock.nowMs()
+	session.cancel(CallOwner.of(specClient, id: callId("1")))
+	try Expect.equal(session.takeCancelled().count() as Count, expected: 1)
+	try Expect.equal(specReplies(session).count() as Count, expected: 0)
+	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the cancel did not stop the request")
+	try asked.close() otherwise ignore
+	try listener.close() otherwise ignore
+	endSpecSession(session)
+end 'the session answers another call while a spec call waits, and a cancel stops the spec call with no answer'
+
+test 'a spec call past its deadline answers that its requests were stopped, also after a late cancel'
+	let listener = specListener()
+	var session = waitingSession(listener, deadlineMs: 1)
+	let started = Clock.nowMs()
+	while session.specCalls.count() == 1 and session.specCalls.get(0).fate == CallFate.running 'untilLate'
+		takeSpecEvent(session)
+	end 'untilLate'
+	session.cancel(CallOwner.of(specClient, id: callId("1")))
+	try Expect.equal(session.takeCancelled().count() as Count, expected: 0)
+	let answer = joinedReplies(specReplies(session))
+	try Expect.contains(answer, needle: "\"structuredContent\":\{\"tool\":\"spec_search\",\"error\":\"the call ran past its deadline of 1 ms, and its requests to canra.dev were stopped\"\},\"isError\":true")
+	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the deadline did not stop the request")
+	try listener.close() otherwise ignore
+	endSpecSession(session)
+end 'a spec call past its deadline answers that its requests were stopped, also after a late cancel'
+
+// The answers of an `update` of `own/a` and `own/b`, both outdated, up to where `own/a` has the text of its version 2.
+function answersUpToTheFirstReplaced(text String) returns specregistry.ScriptedAnswers
+	let hash = Hex.encode(sha256(text.toByteArray()))
+	let results = "\{\"results\":[\{\"owner\":\"own\",\"name\":\"a\",\"status\":\"outdated\",\"latest\":\"2\",\"behind\":[\"2\"]\},\{\"owner\":\"own\",\"name\":\"b\",\"status\":\"outdated\",\"latest\":\"2\",\"behind\":[\"2\"]\}]\}"
+	let versions = "\{\"items\":[\{\"version\":\"2\",\"content_hash\":\"{hash}\"\}],\"total\":1,\"page\":1,\"totalPages\":1\}"
+	let hashField = "X-Content-SHA256: {hash}\r\n"
+	return [specregistry.scriptedAnswer("200 OK", body: results), specregistry.scriptedAnswer("200 OK", body: versions), specregistry.scriptedAnswer("302 Found", fields: "Location: /blob/a\r\n{hashField}"), specregistry.scriptedAnswer("200 OK", body: text, fields: hashField)]
+end 'answersUpToTheFirstReplaced'
+
+function specTextOfVector(id String) returns String
+	return "```test-vectors\n\{\"id\": \"{id}\", \"function\": \"f\", \"input\": \{\"args\": \{\}\}, \"expected\": \{\"result\": null\}, \"tags\": []\}\n```\n"
+end 'specTextOfVector'
+
+test 'an update that its deadline stops answers the rows of what it replaced'
+	let project = specScratch("late-update")
+	specregistry.saveCopy(project, spec: "own/a", version: "1", text: specTextOfVector("old"))
+	specregistry.saveCopy(project, spec: "own/b", version: "1", text: specTextOfVector("old"))
+	var listener = specregistry.scriptedListener()
+	var session = specSession()
+	session.activeClient = Option.some(specClient)
+	_ = session.startSpec(callId("1"), tool: "spec_update", ask: SpecAsk.update(project.clone(), only: Option.none), deadlineMs: specDeadlineMs, registry: specregistry.Registry.at(specregistry.scriptedBase(listener), agent: "maxon/test"))
+	session.activeClient = Option.none
+	var requests = specregistry.answerScript(listener, answers: answersUpToTheFirstReplaced(specTextOfVector("new")))
+	// The second spec is asked of once the first is replaced, and the call is late from then on.
+	var asked = specregistry.takeRequest(listener, into: requests)
+	session.specCalls.get(0).request.deadlineMs = 1
+	let answer = joinedReplies(specReplies(session))
+	let rows = "\"specs\":[\{\"spec\":\"own/a\",\"version\":\"1\",\"status\":\"replaced\",\"latest\":\"2\",\"added\":[\"new\"],\"removed\":[\"old\"],\"changed\":[]\}],\"stopped\":\"the call ran past its deadline of 1 ms, and its requests to canra.dev were stopped\"\},\"isError\":true"
+	try Expect.contains(answer, needle: rows)
+	try asked.close() otherwise ignore
+	try listener.close() otherwise ignore
+	endSpecSession(session)
+	removeSpecScratch(project)
+end 'an update that its deadline stops answers the rows of what it replaced'
+
+test 'the end of the client and the end of the server stop a spec call with no answer'
+	let listener = specListener()
+	let started = Clock.nowMs()
+	var left = waitingSession(listener)
+	left.endClient(specClient)
+	try Expect.equal(specReplies(left).count() as Count, expected: 0)
+	endSpecSession(left)
+	var closing = waitingSession(listener)
+	closing.abandonAll()
+	try Expect.equal(closing.specCalls.count() as Count, expected: 0)
+	try Expect.equal(closing.takeReplies().count() as Count, expected: 0)
+	closing.events.dropEmpty()
+	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the end did not stop the request")
+	try listener.close() otherwise ignore
+end 'the end of the client and the end of the server stop a spec call with no answer'

@@ -1,0 +1,95 @@
+let LookupBesideCaseDirName = "mcp-spec-call-waiting-beside-a-lookup"
+
+let DeadlineSpecCaseDirName = "mcp-spec-call-past-its-deadline"
+
+let CancelledSpecCaseDirName = "mcp-spec-call-cancelled"
+
+let ClientEndCaseDirName = "mcp-spec-call-waiting-at-the-clients-end"
+
+let WaitingCallId = 2
+
+let BesideCallId = 3
+
+let SpecDeadlineSeconds = 1 as Count
+
+let SpecDeadlineProblem = "the call ran past its deadline of 1000 ms, and its requests to canra.dev were stopped"
+
+let BesideLookupArguments = "\{\"code\":\"E3014\"\}"
+
+// waitingCall makes the call over a server of its own, behind a proxy that takes the request of the call and answers
+// nothing: the server, the proxy, the connection that holds the request and the line that the request began with.
+function waitingCall(staged harness.CommandCase, tool String, argumentsJson String) returns (McpSession, TcpListener, TcpClient, String) throws TestFailure
+	var proxy = harness.proxyListener()
+	var session = proxiedSession(staged, port: proxy.port())
+	try session.sendWaitingCall(WaitingCallId, tool: tool, argumentsJson: argumentsJson) otherwise (failure) 'answered'
+		try proxy.close() otherwise ignore
+		throw failure
+	end 'answered'
+	let (held, asked) = harness.heldRequest(proxy)
+	return (session, proxy, held, asked)
+end 'waitingCall'
+
+// discardWaiting ends what waitingCall made beside the server: the call asked canra.dev and wrote nothing.
+function discardWaiting(consumes proxy TcpListener, consumes held TcpClient, staged harness.CommandCase, asked String) throws TestFailure
+	try held.close() otherwise ignore
+	try proxy.close() otherwise ignore
+	harness.expectTree(staged.tree, tree: staged.files, what: "a spec call that canra.dev never answered")
+	staged.discard()
+	try Expect.equal(asked, expected: harness.CanraTunnelRequest)
+end 'discardWaiting'
+
+test 'lookup_error_code is answered while a spec call waits on canra.dev'
+	let staged = savedSpecProject(LookupBesideCaseDirName)
+	let (served, proxy, held, asked) = try waitingCall(staged, tool: SpecOutdatedTool, argumentsJson: pathArgument(staged.tree))
+	var session = served
+	let beside = session.call(BesideCallId, tool: LookupTool, argumentsJson: BesideLookupArguments)
+	let code = session.close()
+	try discardWaiting(proxy, held: held, staged: staged, asked: asked)
+	try Expect.equal(responseId(beside), expected: BesideCallId, message: "the answer beside a waiting `{SpecOutdatedTool}` is not the lookup's: {Json.stringify(beside)}")
+	try Expect.isFalse(toolCallIsError(beside), message: "`{LookupTool}` beside a waiting spec call failed: {toolCallText(beside)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'lookup_error_code is answered while a spec call waits on canra.dev'
+
+test 'a spec call past its deadline is answered so, and its request to canra.dev is stopped'
+	let staged = savedSpecProject(DeadlineSpecCaseDirName)
+	let (served, proxy, held, asked) = try waitingCall(staged, tool: SpecUpdateTool, argumentsJson: argumentsOf([pathMember(staged.tree), secondsMember(SpecDeadlineSeconds)]))
+	var session = served
+	var waiting = held
+	let late = session.response()
+	let closed = harness.closedByPeer(waiting)
+	let code = session.close()
+	try discardWaiting(proxy, held: waiting, staged: staged, asked: asked)
+	try Expect.equal(responseId(late), expected: WaitingCallId)
+	try Expect.isTrue(toolCallIsError(late), message: "a call past its deadline was answered as a success: {toolCallText(late)}")
+	try Expect.equal(structuredText(late, key: "tool"), expected: SpecUpdateTool)
+	try Expect.equal(toolRefusal(late), expected: SpecDeadlineProblem)
+	try Expect.isTrue(closed, message: "the server answered the deadline and left its request to canra.dev open")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec call past its deadline is answered so, and its request to canra.dev is stopped'
+
+test 'a cancelled spec call closes its request to canra.dev and is not answered'
+	let staged = savedSpecProject(CancelledSpecCaseDirName)
+	let (served, proxy, held, asked) = try waitingCall(staged, tool: SpecAddTool, argumentsJson: argumentsOf([textMember("spec", value: "own/other"), pathMember(staged.tree)]))
+	var session = served
+	var waiting = held
+	session.send(cancelledNotification(WaitingCallId))
+	let closed = harness.closedByPeer(waiting)
+	session.send(methodRequest(BesideCallId, method: PingMethod))
+	let next = session.response()
+	let (code, rest) = session.closeAndReadRest()
+	try discardWaiting(proxy, held: waiting, staged: staged, asked: asked)
+	try Expect.isTrue(closed, message: "a cancelled call left its request to canra.dev open")
+	try Expect.equal(responseId(next), expected: BesideCallId, message: "a cancelled call was answered: {Json.stringify(next)}")
+	try Expect.equal(rest, expected: "", message: "the server wrote an answer of the cancelled call")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a cancelled spec call closes its request to canra.dev and is not answered'
+
+test 'the end of the client while a spec call waits on canra.dev ends the server'
+	let staged = savedSpecProject(ClientEndCaseDirName)
+	let (served, proxy, held, asked) = try waitingCall(staged, tool: SpecSearchTool, argumentsJson: argumentsOf([textMember("query", value: "base64")]))
+	var session = served
+	// The wait for the exit is bounded below the compiler's own bound of a request, so a server that waits the call out fails.
+	let code = session.close()
+	try discardWaiting(proxy, held: held, staged: staged, asked: asked)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'the end of the client while a spec call waits on canra.dev ends the server'

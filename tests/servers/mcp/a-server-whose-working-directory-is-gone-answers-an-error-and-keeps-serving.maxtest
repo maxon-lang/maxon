@@ -1,0 +1,48 @@
+// A system that keeps a directory in use while it is a process's working directory cannot take it from a server.
+#if not os(Windows)
+	let GoneDirectoryCaseDirName = "mcp-working-directory-gone"
+
+	let GoneDirectoryName = "gone"
+
+	// The shell enters the directory and becomes the server, so the server's working directory is one that the case removes.
+	let EnterThenServeScript = "cd \"$1\" && exec \"$0\" mcp"
+
+	let GoneDirectoryProblem = "the working directory cannot be read (notFound): change to a directory that exists"
+
+	let GoneCallId = 2
+
+	// Each reads the working directory: for no path, for a path relative to it, for a question's path and for the program
+	// that a debug session starts.
+	function callsFromNoDirectory() returns (StringArray, StringArray)
+		let relative = textMember("path", value: "app.maxon")
+		let tools = [SpecOutdatedTool, SpecOutdatedTool, "test", "check", WorkspaceSymbolsTool, "debug_start"]
+		let arguments = ["\{\}", argumentsOf([relative.clone()]), "\{\}", argumentsOf([relative.clone()]), argumentsOf([textMember("query", value: "main"), relative.clone()]), argumentsOf([relative.clone()])]
+		return (tools, arguments)
+	end 'callsFromNoDirectory'
+
+	test 'each call that needs a working directory that is gone answers why, and the server keeps serving'
+		let staged = harness.CommandCase.stagedIn(GoneDirectoryCaseDirName, files: harness.TreeFileArray.create(0))
+		let gone = staged.tree.join(GoneDirectoryName)
+		try Directory.createAll(gone.clone()) otherwise panic("{gone.path} is not made")
+		let shell = try FilePath.from("/bin/sh") otherwise panic("a path with no NUL")
+		var session = McpSession.startedBy(shell, arguments: ["-c", EnterThenServeScript, "{harness.testedCompilerPath().path}", "{gone.path}"], environment: staged.environment())
+		session.handshake()
+		try Directory.delete(gone) otherwise panic("the directory is not removed")
+		let (tools, arguments) = callsFromNoDirectory()
+		var answers = McpResponses.create(0)
+		for (at, tool) in tools.enumerated() 'calls'
+			answers.push(session.call(GoneCallId, tool: tool, argumentsJson: arguments.get(at)))
+		end 'calls'
+		session.send(methodRequest(GoneCallId, method: PingMethod))
+		let pinged = session.response()
+		let code = session.close()
+		staged.discard()
+		for (at, tool) in tools.enumerated() 'answered'
+			let answer = answers.get(at)
+			try Expect.isTrue(toolCallIsError(answer), message: "`{tool}` was answered as a success: {toolCallText(answer)}")
+			try Expect.equal(toolRefusal(answer), expected: GoneDirectoryProblem, message: "`{tool}` given {arguments.get(at)} did not say why")
+		end 'answered'
+		try Expect.equal(responseId(pinged), expected: GoneCallId)
+		try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	end 'each call that needs a working directory that is gone answers why, and the server keeps serving'
+#endif

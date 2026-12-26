@@ -71,6 +71,7 @@ union SessionEvent
 	arrival(arrival Arrival)
 	output(key CallKey, stream OutputStream, text String)
 	debugLine(key CallKey, reader ChildOutputReader, read jsonrpc.OutputLine)
+	specAnswered(key CallKey, outcome SpecOutcome)
 	tick
 	idleSweep
 	stdinEnded(broken Option with String)
@@ -80,7 +81,64 @@ end 'SessionEvent'
 
 typealias SessionEvents = Array with Promise with SessionEvent
 
-// CallFate is what ends a running call's child: its own exit, its deadline, or the server.
+// EventSource is whose work an awaited event ends: a spec call's, which AwaitedEvents.stopSpec stops, or another's, which is
+// stopped, where it is, by what it reads from.
+union EventSource
+	session
+	specCall(key CallKey)
+end 'EventSource'
+
+typealias EventSources = Array with EventSource
+
+// AwaitedEvents are the events that the session waits for, each with its source at the same place: push and next alone add and
+// remove one.
+type AwaitedEvents
+	var pending as SessionEvents
+	var sources as EventSources
+
+	static function none() returns AwaitedEvents
+		return Self{pending: SessionEvents.create(0), sources: EventSources.create(0)}
+	end 'none'
+
+	function push(mutates self, consumes event Promise with SessionEvent, consumes source EventSource)
+		self.pending.push(event)
+		self.sources.push(source)
+	end 'push'
+
+	// next is the first of the events to come.
+	function next(mutates self) returns SessionEvent
+		let at = self.pending.awaitAny() as Count
+		_ = try self.sources.remove(at) otherwise panic("AwaitedEvents.next: an event with no source")
+		let event = try self.pending.remove(at) otherwise panic("AwaitedEvents.next: an event past those awaited")
+		return await event
+	end 'next'
+
+	function isEmpty() returns bool
+		return self.pending.isEmpty()
+	end 'isEmpty'
+
+	// stopSpec ends the waits of the spec call's coroutine, whose event then comes promptly: it is asked and not cancelled,
+	// since an event may hold what must be ended.
+	function stopSpec(mutates self, key CallKey)
+		for at in 0 upto self.sources.count() 'sources'
+			let isIts = match self.sources.get(at) 'source'
+				specCall(held) gives held == key
+				session gives false
+			end 'source'
+			if not isIts then continue 'sources'
+			let event = try self.pending.get(at) otherwise panic("AwaitedEvents.stopSpec: a source with no event")
+			event.requestCancel()
+			return
+		end 'sources'
+		panic("AwaitedEvents.stopSpec: a spec call in flight whose event is not awaited")
+	end 'stopSpec'
+
+	function dropEmpty(consumes self)
+		self.pending.dropEmpty()
+	end 'dropEmpty'
+end 'AwaitedEvents'
+
+// CallFate is what ends a running call: its own end, its deadline, or the server.
 enum CallFate
 	running
 	timedOut
@@ -349,17 +407,18 @@ type Session
 	var clients as Clients
 	var activeClient as Option with ClientId
 	var calls as RunningCalls
+	var specCalls as SpecCalls
 	var cancelled as CallOwners
 	// replies are the answers of deferred calls, delivered once the event that answered them has been handled.
 	var replies as OutgoingReplies
-	var events as SessionEvents
+	var events as AwaitedEvents
 	var nextKey as CallKey
 	var ticking as bool
 	var gates as project.WorkGates
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), cancelled: CallOwners.create(0), replies: OutgoingReplies.create(0), events: SessionEvents.create(0), nextKey: 0, ticking: false, gates: project.WorkGates.none(), scratch: scratch}
+		return Self{tools: toolRoster(), clients: Clients.create(0), activeClient: Option.none, calls: RunningCalls.create(0), specCalls: SpecCalls.create(0), cancelled: CallOwners.create(0), replies: OutgoingReplies.create(0), events: AwaitedEvents.none(), nextKey: 0, ticking: false, gates: project.WorkGates.none(), scratch: scratch}
 	end 'make'
 
 	function openClient(mutates self, id ClientId)
@@ -434,12 +493,6 @@ type Session
 		end 'active'
 	end 'currentClient'
 
-	function nextEvent(mutates self) returns SessionEvent
-		let at = self.events.awaitAny() as Count
-		let pending = try self.events.remove(at) otherwise panic("Session.nextEvent: an event past the session's")
-		return await pending
-	end 'nextEvent'
-
 	function placeOf(key CallKey) returns Count
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).key == key then return at
@@ -481,12 +534,12 @@ type Session
 	function startIn(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		let subject = subjectPathOf(plan.subject, callDir: callDir)
 		let arguments = childArguments(plan, subjectWord: subjectWordOf(plan.command, subject: subject), scratchDir: callDir, results: plan.product.resultsPath(callDir))
-		return self.spawnFor(pathOrHere(subject), request: request, role: role, arguments: arguments, key: key, callDir: callDir)
+		return self.spawnFor(subject, request: request, role: role, arguments: arguments, key: key, callDir: callDir)
 	end 'startIn'
 
 	// spawnFor spawns a call's child on the compiler that answers for path, or is why it did not start, its scratch directory
 	// then removed.
-	function spawnFor(mutates self, path FilePath, consumes request CallRequest, consumes role CallRole, arguments StringArray, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
+	function spawnFor(mutates self, path Option with FilePath, consumes request CallRequest, consumes role CallRole, arguments StringArray, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		match consumes compilerFor(path) 'chosen'
 			compiler(chosen) then return self.spawnChild(request, role: role, arguments: arguments, compiler: chosen, key: key, callDir: callDir)
 			refused(problem) then return refusedCall(callDir, problem: problem)
@@ -523,16 +576,49 @@ type Session
 			buildsDebuggee gives false
 		end 'role'
 		if readsLines 'lines'
-			self.events.push(async readDebugLine(stdout, key: key))
+			self.events.push(async readDebugLine(stdout, key: key), source: EventSource.session)
 		end 'lines' else 'whole'
-			self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard))
+			self.events.push(async outputEvent(stdout, key: key, stream: OutputStream.standard), source: EventSource.session)
 		end 'whole'
-		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
+		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors), source: EventSource.session)
 		let tool = request.tool.clone()
 		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir))
 		self.armTick()
 		return Option.none
 	end 'spawnChild'
+
+	// startSpec runs a spec call's flow beside the session, which answers the call when the flow has ended.
+	function startSpec(mutates self, id jsonrpc.RequestId, tool String, consumes ask SpecAsk, deadlineMs DurationMs, consumes registry specregistry.Registry) returns jsonrpc.Reply
+		let key = self.takeKey()
+		self.specCalls.push(SpecCall.make(key, request: CallRequest.make(CallOwner.of(self.currentClient(), id: id.clone()), tool: tool.clone(), since: Clock.nowMs(), deadlineMs: deadlineMs)))
+		self.events.push(async specEvent(registry, ask: ask, key: key), source: EventSource.specCall(key))
+		self.armTick()
+		return jsonrpc.Reply.deferred
+	end 'startSpec'
+
+	// stopSpecCalls stops the requests of the spec calls at stopped, whose flows then end at their next wait and are answered as
+	// becomes says.
+	function stopSpecCalls(mutates self, stopped CallPlaces, becomes CallFate)
+		for at in stopped 'stopped'
+			if at >= self.specCalls.count() then panic("Session.stopSpecCalls: a spec call past the session's")
+			specCalls.get(at).fate = becomes
+			let key = self.specCalls.get(at).key
+			self.events.stopSpec(key)
+		end 'stopped'
+	end 'stopSpecCalls'
+
+	function specAnswered(mutates self, key CallKey, consumes outcome SpecOutcome)
+		var place = Option.none as Option with Count
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			if self.specCalls.get(at).key == key then place = Option.some(at)
+		end 'specCalls'
+		let call = try self.specCalls.remove(place.unwrap()) otherwise panic("Session.specAnswered: a spec call the session does not hold")
+		match call.fate 'fate'
+			running then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.none)))
+			timedOut then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.some(call.request.deadlineMs))))
+			ended then return
+		end 'fate'
+	end 'specAnswered'
 
 	// debugCall runs a call of a debug tool on the client's debug session; every answer but a refusal of the call itself comes
 	// through replies.
@@ -635,7 +721,7 @@ type Session
 
 	function launchExecutable(mutates self, consumes request CallRequest, at FilePath, run DebugRun) returns Option with Unstarted
 		let key = self.takeKey()
-		return self.spawnFor(at, request: request, role: CallRole.debugs, arguments: run.arguments("{at.path}"), key: key, callDir: Option.none)
+		return self.spawnFor(Option.some(at.clone()), request: request, role: CallRole.debugs, arguments: run.arguments("{at.path}"), key: key, callDir: Option.none)
 	end 'launchExecutable'
 
 	// settleDebugStart gives the output the replaced session left to the child a debug_start started, or answers the
@@ -670,7 +756,7 @@ type Session
 	function armTick(mutates self)
 		if self.ticking then return
 		self.ticking = true
-		self.events.push(async tickEvent())
+		self.events.push(async tickEvent(), source: EventSource.session)
 	end 'armTick'
 
 	// ticked ends each call past its request's deadline, and ticks on while a clock runs or a gate holds an answer.
@@ -688,6 +774,16 @@ type Session
 			end 'late'
 			if self.calls.get(at).isTimed() then runs = true
 		end 'calls'
+		var lateSpecs = CallPlaces.create(0)
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			if self.specCalls.get(at).fate != CallFate.running then continue 'specCalls'
+			if self.specCalls.get(at).request.isLate() 'late'
+				lateSpecs.push(at)
+				continue 'specCalls'
+			end 'late'
+			runs = true
+		end 'specCalls'
+		self.stopSpecCalls(lateSpecs, becomes: CallFate.timedOut)
 		self.settleClosed(closed)
 		// Removing a call shifts every later place, so settle first and retry held answers from the end.
 		while held.count() > 0 'retry'
@@ -724,7 +820,7 @@ type Session
 	end 'debugLineArrived'
 
 	function takeDebugLine(mutates self, at Count, key CallKey, consumes reader ChildOutputReader, consumes text String)
-		self.events.push(async readDebugLine(reader, key: key))
+		self.events.push(async readDebugLine(reader, key: key), source: EventSource.session)
 		if at >= self.calls.count() then panic("Session.takeDebugLine: a call past the session's")
 		match consumes calls.get(at).takeDebugLine(text) 'answer'
 			some(reply) then self.replies.push(reply)
@@ -825,6 +921,13 @@ type Session
 				closed.push(at)
 			end 'cancelled'
 		end 'calls'
+		var stopped = CallPlaces.create(0)
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			if not self.specCalls.get(at).isRunningFor(owner) then continue 'specCalls'
+			self.cancelled.push(owner.clone())
+			stopped.push(at)
+		end 'specCalls'
+		self.stopSpecCalls(stopped, becomes: CallFate.ended)
 		self.settleClosed(closed)
 	end 'cancel'
 
@@ -837,6 +940,11 @@ type Session
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).client == client and calls.get(at).abandoned() then closed.push(at)
 		end 'calls'
+		var stopped = CallPlaces.create(0)
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			if self.specCalls.get(at).request.owner.belongsTo(client) then stopped.push(at)
+		end 'specCalls'
+		self.stopSpecCalls(stopped, becomes: CallFate.ended)
 		self.settleClosed(closed)
 		var kept = OutgoingReplies.create(0)
 		for reply in self.replies.drain() 'replies'
@@ -849,15 +957,21 @@ type Session
 		end 'found'
 	end 'endClient'
 
-	// abandonAll ends every running call's tree, takes every request and drains remaining events without answering.
+	// abandonAll ends every running call's tree, stops every spec call's requests, without which the drain would wait them out,
+	// takes every request and drains remaining events without answering.
 	function abandonAll(mutates self)
 		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
 			if calls.get(at).abandoned() then closed.push(at)
 		end 'calls'
+		var stopped = CallPlaces.create(0)
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			stopped.push(at)
+		end 'specCalls'
+		self.stopSpecCalls(stopped, becomes: CallFate.ended)
 		self.settleClosed(closed)
-		while self.events.count() > 0 'drain'
-			match consumes self.nextEvent() 'event'
+		while not self.events.isEmpty() 'drain'
+			match consumes self.events.next() 'event'
 				arrival(given) then given.discard()
 				idleSweep or
 				stdinEnded or
@@ -865,6 +979,7 @@ type Session
 				signalEnded then break
 				output(key, stream, text) then self.finishOutput(key, stream: stream, text: text)
 				debugLine(key, reader, read) then self.debugLineArrived(key, reader: reader, read: read)
+				specAnswered(key, outcome) then self.specAnswered(key, outcome: outcome)
 				tick then self.ticked()
 			end 'event'
 		end 'drain'
@@ -948,9 +1063,12 @@ union Chosen
 	refused(problem String)
 end 'Chosen'
 
-// compilerFor is the compiler that answers for path: the slot compiler of the checkout it is inside, or the server's own.
-function compilerFor(path FilePath) returns Chosen
-	var dir = path.clone() if path.isAbsolute() else table.workingDirectory().join("{path.path}")
+// compilerFor is the compiler that answers for subject, the working directory where a call names none: the slot compiler
+// of the checkout it is inside, or the server's own.
+function compilerFor(subject Option with FilePath) returns Chosen
+	var dir = try climbStart(subject) otherwise (problem) 'unreadable'
+		return Chosen.refused(problem.message())
+	end 'unreadable'
 	while true 'climb'
 		if checkout.isCheckout(dir) 'checkout'
 			match checkout.answererOf(dir) 'answerer'
@@ -964,6 +1082,20 @@ function compilerFor(path FilePath) returns Chosen
 	let own = try Process.executablePath() otherwise return Chosen.refused(checkout.imageGoneText.clone())
 	return Chosen.compiler(own)
 end 'compilerFor'
+
+function climbStart(subject Option with FilePath) returns FilePath throws table.UnreadableWorkingDirectory
+	match subject 'subject'
+		some(path) then return path.clone() if path.isAbsolute() else (try table.currentDirectory()).join("{path.path}")
+		none then return try table.currentDirectory()
+	end 'subject'
+end 'climbStart'
+
+// `path` made absolute. A relative one is read against the working directory, which a session may lose.
+function absolutePathOf(path String) returns String throws table.UnreadableWorkingDirectory
+	if project.isAbsolutePath(path) then return project.absolutePath(path)
+	let here = try table.currentDirectory()
+	return project.absolutePath(FilePath.joinedSpelling(here.path, name: path))
+end 'absolutePathOf'
 
 function slotChosen(consumes slot FilePath) returns Chosen
 	if not File.exists(slot) then return Chosen.refused(checkout.noSlotText)
@@ -1010,13 +1142,13 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	var session = Session.make(serverScratch(scratches))
 	active.initializeSession(session)
 	active.announce()
-	session.events.push(async signalEvent(alarm.handle))
+	session.events.push(async signalEvent(alarm.handle), source: EventSource.session)
 	active.startBackgroundWatches(session.events)
-	session.events.push(active.listen())
+	session.events.push(active.listen(), source: EventSource.session)
 	var ending = Option.none as Option with ExitCode
 	var streamEnded = false
 	while not ending.isSome() 'events'
-		let event = session.nextEvent()
+		let event = session.events.next()
 		ending = stepSessionEvent(session, active: active, methods: methods, streamEnded: streamEnded, event: event)
 	end 'events'
 	let code = ending.unwrap()
@@ -1047,6 +1179,7 @@ function handleEvent(mutates session Session, mutates active Transport, methods 
 		arrival(given) then return handleArrival(session, transport: active, methods: methods, arrival: given, streamEnded: streamEnded)
 		output(key, stream, text) then session.finishOutput(key, stream: stream, text: text)
 		debugLine(key, reader, read) then session.debugLineArrived(key, reader: reader, read: read)
+		specAnswered(key, outcome) then session.specAnswered(key, outcome: outcome)
 		tick then session.ticked()
 		idleSweep then active.handleIdleSweep(session)
 		stdinEnded(broken) then return endStdinWatch(streamEnded, broken: broken)
@@ -1082,7 +1215,7 @@ end 'handleArrival'
 
 function dispatchHttpArrival(mutates session Session, mutates transport Transport, methods SessionMethods, consumes arrival HttpArrival)
 	handleHttpArrival(session, transport: transport, methods: methods, arrival: arrival)
-	session.events.push(transport.listen())
+	session.events.push(transport.listen(), source: EventSource.session)
 end 'dispatchHttpArrival'
 
 function dispatchArrival(mutates session Session, mutates transport Transport, methods SessionMethods, client ClientId, text String)
@@ -1093,7 +1226,7 @@ function dispatchArrival(mutates session Session, mutates transport Transport, m
 		peerResponse then break
 	end 'handled'
 	_ = session.takeCancelled()
-	session.events.push(transport.listen())
+	session.events.push(transport.listen(), source: EventSource.session)
 end 'dispatchArrival'
 
 function endStdio(mutates session Session, mutates streamEnded bool, code ExitCode) returns Option with ExitCode
@@ -1171,6 +1304,7 @@ function answerToolsCall(mutates session Session, call jsonrpc.Call) returns jso
 	match consumes planned 'planned'
 		child(plan) then return session.start(call.id, tool: name, plan: plan)
 		lookup(code) then return lookupErrorCode(code)
+		spec(ask, deadlineMs) then return session.startSpec(call.id, tool: name, ask: ask, deadlineMs: deadlineMs, registry: specregistry.Registry.canra())
 		debug(ask, deadlineMs) then return session.debugCall(call.id, tool: name, ask: ask, deadlineMs: deadlineMs)
 		refused(problem) then return refusalOf(session, kind: tool.kind, name: name, problem: problem)
 	end 'planned'
@@ -1183,6 +1317,7 @@ function refusalOf(session Session, kind ToolKind, name String, problem String) 
 		child or
 		question or
 		lookupErrorCode gives toolFailure(name, problem: problem)
+		spec gives specFailure(name, problem: problem)
 	end 'kind'
 end 'refusalOf'
 
@@ -1194,7 +1329,7 @@ function noticeCancelled(mutates session Session, call jsonrpc.Call)
 	end 'id'
 end 'noticeCancelled'
 
-// toolFailure is a tool's answer to a call it refuses before any child runs.
+// toolFailure is a tool's answer to a call that it refuses, or that a spec's flow gives no report.
 function toolFailure(tool String, problem String) returns jsonrpc.Reply
 	var doc = JsonDoc.create()
 	var structured = answerOf(tool, doc: doc)
@@ -1333,13 +1468,6 @@ function dirOf(callDir Option with FilePath) returns FilePath
 		none panic("mcp: a call that stages a file has no scratch directory")
 	end 'call'
 end 'dirOf'
-
-function pathOrHere(subject Option with FilePath) returns FilePath
-	return match subject 'subject'
-		some(at) gives at.clone()
-		none gives table.workingDirectory()
-	end 'subject'
-end 'pathOrHere'
 
 function isSource(subject Subject) returns bool
 	return match subject 'subject'

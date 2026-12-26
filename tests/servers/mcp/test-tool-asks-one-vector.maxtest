@@ -1,0 +1,32 @@
+let OneVectorCaseDirName = "mcp-test-tool-asks-one-vector"
+
+// Writes the id of each vector it is asked, so that the report shows which were.
+let ConnectingTests = "type CapitalAnswers implements SpecAnswers\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\tfunction answer(mutates self, vector SpecVector) returns SpecAnswer throws SpecProblem\n\t\tlet data = try vector.given.textAt(\"data\")\n\t\tprintError(\"asked \{vector.id\} \")\n\t\treturn SpecAnswer.gives(SpecValue.text(data.toUpper()))\n\tend 'answer'\nend 'CapitalAnswers'\n\ntest 'a saved spec'\n\tvar spec = try SavedSpec.open(\"own/enc\")\n\tspec.leaveOut(SpecSet.vectors([\"c\"]), reason: \"no c\")\n\tspec.check(CapitalAnswers.create())\nend 'a saved spec'\n"
+
+let OneVectorOutput = "\"output\":\"asked a \""
+
+let OneVectorSpecs = "\"specs\":[\{\"name\":\"own/enc\",\"vectors\":3,\"passed\":1,\"failed\":0,\"outcome\":\"held\",\"leftOut\":1,\"reasons\":[\{\"kind\":\"left-out\",\"count\":1,\"reason\":\"no c\"\}]\}]"
+
+let UnknownVectorSpecs = "\"specs\":[\{\"name\":\"own/enc\",\"vectors\":3,\"passed\":0,\"failed\":0,\"outcome\":\"held\",\"leftOut\":1,\"reasons\":[\{\"kind\":\"left-out\",\"count\":1,\"reason\":\"no c\"\}]\}]"
+
+let UnknownVectorNotRun = "no spec that ran has vector zz"
+
+test 'test with a vector asks that vector alone of the saved specs, and an id that no spec has is an error'
+	let staged = harness.stagedBesideSavedSpec(OneVectorCaseDirName, beside: [harness.TreeFile.make("specs.maxtest", content: ConnectingTests)])
+	var session = McpSession.start()
+	session.handshake()
+	let one = session.call(2, tool: TestTool, argumentsJson: argumentsOf([pathMember(staged.tree), textMember("vector", value: "a")]))
+	let unknown = session.call(3, tool: TestTool, argumentsJson: argumentsOf([pathMember(staged.tree), textMember("vector", value: "zz")]))
+	let code = session.close()
+	staged.discard()
+	try Expect.isFalse(toolCallIsError(one), message: "`{TestTool}` of one vector failed: {toolCallText(one)}")
+	try Expect.equal(structuredInt(one, key: ExitCodeKey), expected: 0)
+	try Expect.contains(Json.stringify(one), needle: OneVectorOutput, message: "another vector than the one asked was asked, or none was: {toolCallText(one)}")
+	try Expect.contains(Json.stringify(one), needle: OneVectorSpecs, message: "the counts and reasons of the spec are not beside the test: {toolCallText(one)}")
+	try Expect.isTrue(toolCallIsError(unknown), message: "`{TestTool}` of a vector that no spec has was answered as a success: {toolCallText(unknown)}")
+	try Expect.equal(structuredInt(unknown, key: ExitCodeKey), expected: 1)
+	let report = structuredChild(unknown, key: "report")
+	try Expect.equal(try unknown.getString(report, key: "vectorNotRun") otherwise panic("the report does not say that the vector did not run: {toolCallText(unknown)}"), expected: UnknownVectorNotRun)
+	try Expect.contains(Json.stringify(unknown), needle: UnknownVectorSpecs, message: "the counts and reasons of the spec are not beside the test: {toolCallText(unknown)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'test with a vector asks that vector alone of the saved specs, and an id that no spec has is an error'

@@ -216,6 +216,12 @@ test 'a search asks for the words encoded and names the program, and nothing of 
 	Expect.equal(requests.joined(), expected: "GET /api/search?q=a%20b%20c%2Bd%26%C3%A9%20_-.~&page=2 HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: maxon/test\r\n\r\n")
 end 'a search asks for the words encoded and names the program, and nothing of the project'
 
+test 'the registry of canra.dev names the compiler as its agent'
+	let registry = Registry.canra()
+	Expect.equal(registry.base, expected: "https://canra.dev")
+	Expect.equal(registry.agent, expected: "{commandline.programName}/{commandline.compilerVersion}")
+end 'the registry of canra.dev names the compiler as its agent'
+
 test 'a page past the end is an empty one'
 	let exchange = searchFrom(["json"], page: 2, answers: [json("\{\"specs\":[],\"total\":3,\"page\":2,\"perPage\":20,\"totalPages\":1\}")])
 	Expect.equal(exchange.outcome, expected: "page 2 of 1, total 3")
@@ -457,7 +463,7 @@ end 'a redirect to another origin or another place is refused, and its Location 
 
 // The loopback server speaks no TLS, so the registry here is the real one and the answer is made.
 test 'a redirect from https to http is refused'
-	let registry = Registry.canra(testAgent)
+	let registry = Registry.canra()
 	let requested = "https://canra.dev/specs/own/spec/1.md"
 	Expect.equal(followOutcome(registry, requested: requested, location: "http://canra.dev{blobPath}"), expected: "2: canra.dev redirected the request to another place")
 	Expect.equal(followOutcome(registry, requested: requested, location: blobPath), expected: "https://canra.dev{blobPath}")
@@ -493,6 +499,13 @@ test 'a redirect to the address of a spec that is no registry name is malformed 
 	Expect.equal(exchange.requests, expected: factsLine)
 	Expect.equal(factsFrom([redirectTo("/api/specs/é\u202E/spec")]).outcome, expected: "2: canra.dev redirected to the address of a spec that is no `<owner>/<name>`: /api/specs/é\\u202E/spec")
 end 'a redirect to the address of a spec that is no registry name is malformed and shows it escaped'
+
+test 'a fault that quotes what the registry names cuts it'
+	let location = "/api/specs/Bad.Owner/spec{"a".repeated(1000)}"
+	Expect.equal(factsFrom([redirectTo(location)]).outcome, expected: "2: canra.dev redirected to the address of a spec that is no `<owner>/<name>`: /api/specs/Bad.Owner/spec{"a".repeated(55)}...")
+	let moved = ",\"moved_to\":\"own/{"n".repeated(1000)}\""
+	Expect.equal(standingFrom(resultOf("own/a", status: "current", more: moved)), expected: "2: canra.dev answered with a `moved_to` that is no `<owner>/<name>`: own/{"n".repeated(76)}...")
+end 'a fault that quotes what the registry names cuts it'
 
 // ----- The text of a version -----
 
@@ -589,9 +602,37 @@ end 'a page of a search that is not the one asked, or that its counts contradict
 test 'a page of a search with more specs than a page holds is malformed'
 	let two = "{searchRow("own", name: "a")},{searchRow("own", name: "b")}"
 	Expect.equal(secondPageOf(searchAnswer(two, total: "3", page: "2", pages: "2", perPage: "1")), expected: "2: canra.dev answered with 2 specs on a page of 1")
-	Expect.equal(secondPageOf(searchAnswer(two, total: "102", page: "2", pages: "2", perPage: "101")), expected: "2: canra.dev states 101 specs to a page of a search, more than 100")
-	Expect.equal(secondPageOf(searchAnswer(two, total: "102", page: "2", pages: "2", perPage: "100")), expected: "own/a@1 quarantined false;own/b@1 quarantined false;page 2 of 2, total 102")
+	Expect.equal(secondPageOf(searchAnswer(two, total: "22", page: "2", pages: "2", perPage: "21")), expected: "2: canra.dev states 21 specs to a page of a search, more than 20")
+	Expect.equal(secondPageOf(searchAnswer(two, total: "22", page: "2", pages: "2", perPage: "20")), expected: "own/a@1 quarantined false;own/b@1 quarantined false;page 2 of 2, total 22")
+	var rows = StringArray.create(0)
+	for at in 0 upto 21 'tooMany'
+		rows.push(searchRow("own", name: "a{at}"))
+	end 'tooMany'
+	Expect.equal(secondPageOf(searchAnswer(rows.joined(separator: ","), total: "42", page: "2", pages: "3")), expected: "2: canra.dev answered with 21 specs on a page of 20")
 end 'a page of a search with more specs than a page holds is malformed'
+
+test 'a search row with a name past the most bytes of one is malformed'
+	let answer = searchAnswer(searchRow("own", name: "n".repeated(101)), total: "21", page: "2", pages: "2")
+	Expect.equal(secondPageOf(answer), expected: "2: canra.dev answered with no `name` that can be read")
+end 'a search row with a name past the most bytes of one is malformed'
+
+test 'search words past the most bytes of them are refused before any request'
+	let taken = searchFrom(["x".repeated(498), "y".repeated(501)], page: 1, answers: [searchAnswer("", total: "0", page: "1", pages: "0")])
+	Expect.equal(taken.outcome, expected: "page 1 of 0, total 0")
+	let refused = searchFrom(["x".repeated(499), "y".repeated(501)], page: 1, answers: ScriptedAnswers.create(0))
+	Expect.equal(refused.outcome, expected: "2: the search words are 1001 bytes, and a search takes at most 1000")
+	Expect.equal(refused.requests, expected: "")
+end 'search words past the most bytes of them are refused before any request'
+
+test 'a text of a megabyte is encoded for a query in a time that its length sets'
+	let text = "a b".repeated(350000)
+	let started = Clock.nowMs()
+	let encoded = queryEncoded(text)
+	let elapsed = Clock.elapsedMs(started)
+	Expect.equal(encoded.byteLength(), expected: 1750000)
+	// Copying the text for each of its bytes takes minutes.
+	Expect.isTrue(elapsed < 5000, message: "{elapsed} ms")
+end 'a text of a megabyte is encoded for a query in a time that its length sets'
 
 // ----- What is read of a spec -----
 

@@ -3,20 +3,35 @@
 
 export typealias SearchPageNumber = int(1 to 100000)
 
-let firstSearchPage = 1 as SearchPageNumber
+// The bounds of the range above, which can name no constant.
+export let firstSearchPage = 1 as SearchPageNumber
+
+export let lastSearchPage = 100000 as SearchPageNumber
 
 let specVersionSeparator = "@"
 
 // Any version that passes its rule, for a line or a word that names none.
 let anyVersion = "0"
 
-// What `add` is asked to save: a spec, and the version where the line names one.
+// What `add` is asked to save: a spec, and the version where one is named, both held to the registry's rules.
 export type AddRequest
-	export var spec as String
-	export var version as Option with String
+	export let spec as String
+	export let version as Option with String
 
-	export static function make(consumes spec String, consumes version Option with String) returns Self
-		return Self{spec: spec, version: version}
+	export static function make(consumes spec String, consumes version Option with String) returns Self throws SpecFault
+		#if bootstrap(true)
+			// The library of the seed has no rule of a spec's name.
+			throw SpecFault.unbuilt
+		#else
+			let refusal = match version 'named'
+				some(named) gives namingRefusal(spec, version: named)
+				none gives namingRefusal(spec)
+			end 'named'
+			match consumes refusal 'broken'
+				some(reason) then throw refusedWords(reason)
+				none then return Self{spec: spec, version: version}
+			end 'broken'
+		#endif
 	end 'make'
 end 'AddRequest'
 
@@ -81,33 +96,24 @@ function searchPageOf(page Option with String) returns SearchPageNumber throws S
 end 'searchPageOf'
 
 function pageNumberOf(text String) returns SearchPageNumber throws SpecFault
-	let refusal = "`{commandline.pageFlagPrefix}` takes a whole number from 1 to 100000, not {text:q}"
+	let refusal = "`{commandline.pageFlagPrefix}` takes a whole number from {firstSearchPage} to {lastSearchPage}, not {text:q}"
 	let number = try Count.fromDigits(text) otherwise throw refusedWords(refusal)
 	return try number as SearchPageNumber otherwise throw refusedWords(refusal)
 end 'pageNumberOf'
 
-#if bootstrap(true)
-	// The library of the seed has no rule of a spec's name.
-	function addRequestOf(word String) returns AddRequest throws SpecFault
-		throw SpecFault.unbuilt
-	end 'addRequestOf'
-#else
-	// `<owner>/<name>[@<version>]` of one word, by the registry's rules.
-	function addRequestOf(word String) returns AddRequest throws SpecFault
-		let parts = word.split(specVersionSeparator)
-		let spec = try parts.get(0) otherwise panic("addRequestOf: a split has a part")
-		var version = Option.none as Option with String
-		var stated = anyVersion
-		if parts.count() > 1 'named'
-			stated = (try word.cutPrefix("{spec}{specVersionSeparator}") otherwise panic("addRequestOf: the word begins with its first part")).clone()
-			version = Option.some(stated.clone())
-		end 'named'
-		match consumes namingRefusal(spec, version: stated) 'broken'
-			some(reason) then throw refusedWords(reason)
-			none then return AddRequest.make(spec.clone(), version: version)
-		end 'broken'
-	end 'addRequestOf'
+// The request that one word `<owner>/<name>[@<version>]` states.
+function addRequestOf(word String) returns AddRequest throws SpecFault
+	let parts = word.split(specVersionSeparator)
+	let spec = try parts.get(0) otherwise panic("addRequestOf: a split has a part")
+	var version = Option.none as Option with String
+	if parts.count() > 1 'named'
+		let stated = try word.cutPrefix("{spec}{specVersionSeparator}") otherwise panic("addRequestOf: the word begins with its first part")
+		version = Option.some(stated.clone())
+	end 'named'
+	return try AddRequest.make(spec.clone(), version: version)
+end 'addRequestOf'
 
+#if not bootstrap(true)
 	// The library's words where `spec` is no `<owner>/<name>` or `version` is no version, and none where both rules hold.
 	export function namingRefusal(spec String, version String = anyVersion) returns Option with String
 		if __SpecCopy.isName(spec) and __SpecCopy.isVersion(version) then return Option.none
@@ -120,7 +126,7 @@ end 'pageNumberOf'
 #endif
 
 function refusedWords(problem String) returns SpecFault
-	return SpecFault.refusedCommandLine(problem.clone())
+	return SpecFault.refusedRequest(problem.clone())
 end 'refusedWords'
 
 function versioned(spec String, version String) returns String

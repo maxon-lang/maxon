@@ -26,6 +26,15 @@ function canraFailure(root String) returns Option with String
 	return Option.none
 end 'canraFailure'
 
+function expectCanraPasses(root String)
+	let outcome = canraFailure(root)
+	sys.removeTree(root)
+	match outcome 'outcome'
+		none then return
+		some(text) then panic("a valid tree failed:\n{text}")
+	end 'outcome'
+end 'expectCanraPasses'
+
 function expectCanraFails(root String, saying StringArray)
 	let outcome = canraFailure(root)
 	sys.removeTree(root)
@@ -47,13 +56,20 @@ end 'the repository canra directory passes'
 
 test 'a minimal valid synthetic canra tree passes'
 	let root = writeCanraTree("acme", name: "demo-1", specBytes: canraSampleSpecOf("demo-1", version: "1").toByteArray(), metaOwner: "acme", metaName: "demo-1", version: "1", hashOverride: Option.none)
-	let outcome = canraFailure(root)
-	sys.removeTree(root)
-	match outcome 'outcome'
-		none then return
-		some(text) then panic("valid synthetic tree failed:\n{text}")
-	end 'outcome'
+	expectCanraPasses(root)
 end 'a minimal valid synthetic canra tree passes'
+
+test 'the lock that a writer of saved specs leaves passes'
+	let root = writeCanraTree("acme", name: "demo", specBytes: canraSampleSpecOf("demo", version: "1").toByteArray(), metaOwner: "acme", metaName: "demo", version: "1", hashOverride: Option.none)
+	try sys.makeDirectories(sys.inRoot(root, path: canraLockDirectory)) otherwise panic("cannot create {canraLockDirectory}")
+	expectCanraPasses(root)
+end 'the lock that a writer of saved specs leaves passes'
+
+test 'a name past 100 bytes fails'
+	let name = "a".repeated(101)
+	let root = writeCanraTree("acme", name: name.clone(), specBytes: canraSampleSpecOf(name, version: "1").toByteArray(), metaOwner: "acme", metaName: name.clone(), version: "1", hashOverride: Option.none)
+	expectCanraFails(root, saying: ["invalid spec directory name `{name}`"])
+end 'a name past 100 bytes fails'
 
 test 'an owner is 3 to 40 small letters, digits, - and _ that starts with a letter and ends with a letter or a digit'
 	let specBytes = canraSampleSpecOf("demo", version: "1").toByteArray()

@@ -30,6 +30,14 @@ public let FmtTool = "fmt"
 
 public let LookupTool = "lookup_error_code"
 
+public let SpecSearchTool = "spec_search"
+
+public let SpecAddTool = "spec_add"
+
+public let SpecOutdatedTool = "spec_outdated"
+
+public let SpecUpdateTool = "spec_update"
+
 public let PingMethod = "ping"
 
 public let TimeoutSecondsArgument = "timeoutSeconds"
@@ -37,6 +45,9 @@ public let TimeoutSecondsArgument = "timeoutSeconds"
 public let DeadlineMarker = "ran past its deadline"
 
 let EndOfInputExitMessage = "the server must exit 0 at the end of its input"
+
+// The id of the ping sent behind a call that is to wait; no call of a case has it.
+let WaitingPingId = 100
 
 public typealias RequestId = int(1 to i64.max)
 
@@ -162,8 +173,13 @@ public type McpSession
 	public var managed as ManagedServer
 
 	public static function start(binary FilePath = harness.testedCompilerPath(), environment Environment = Environment.inherit) returns McpSession
-		return Self{managed: ManagedServer.spawn([harness.McpCommandWord], binary: binary, environment: environment, label: "McpSession")}
+		return Self.startedBy(binary, arguments: [harness.McpCommandWord], environment: environment)
 	end 'start'
+
+	// startedBy is start of a server that `binary` with these arguments becomes, or runs.
+	public static function startedBy(binary FilePath, arguments StringArray, environment Environment = Environment.inherit) returns McpSession
+		return Self{managed: ManagedServer.spawn(arguments, binary: binary, environment: environment, label: "McpSession")}
+	end 'startedBy'
 
 	public function trySend(line String) throws McpClientError
 		try self.managed.process.writeStdinLine(line) otherwise (e) 'writeFailed'
@@ -210,13 +226,53 @@ public type McpSession
 		return self.response()
 	end 'call'
 
+	// sendWaitingCall sends a call that is to wait, and a ping behind it: the ping's answer comes first only where the call is
+	// not answered yet. Where the call is answered at once, the server is ended and the case fails with that answer.
+	public function sendWaitingCall(mutates self, id RequestId, tool String, argumentsJson String) throws TestFailure
+		self.send(toolCallRequest(id, tool: tool, argumentsJson: argumentsJson))
+		self.send(methodRequest(WaitingPingId, method: PingMethod))
+		let first = self.response()
+		if responseId(first) != WaitingPingId 'answered'
+			self.managed.abort()
+			throw failTest("`{tool}` was answered where it was to wait on canra.dev: {Json.stringify(first)}")
+		end 'answered'
+	end 'sendWaitingCall'
+
 	// close ends the session as a client does, by the end of its input, and is the server's exit code.
 	public function close(mutates self) returns ExitInt
 		return try self.managed.stop() otherwise (failure) 'notExited'
 			panic("{failure.message()}")
 		end 'notExited'
 	end 'close'
+
+	// closeAndReadRest is close, and what the server wrote that was not read yet.
+	public function closeAndReadRest(mutates self) returns (ExitInt, String)
+		let code = try self.managed.closeAndWait() otherwise (failure) 'notExited'
+			self.managed.abort()
+			panic("{failure.message()}")
+		end 'notExited'
+		let rest = try self.managed.readRemainingStdout() otherwise (failure) 'unread'
+			self.managed.abort()
+			panic("{failure.message()}")
+		end 'unread'
+		self.managed.finish(false)
+		return (code, rest)
+	end 'closeAndReadRest'
 end 'McpSession'
+
+// proxiedSession is a session, past its handshake, of a server in the case's environment whose requests to canra.dev go to
+// the proxy at port.
+public function proxiedSession(staged harness.CommandCase, port NetworkPort) returns McpSession
+	var session = McpSession.start(environment: staged.environmentWith(harness.proxiedEnvironment(port)))
+	session.handshake()
+	return session
+end 'proxiedSession'
+
+// savedSpecProject is a project that has the saved spec `own/enc`, so that each tool that reads saved specs has one to ask
+// about. Its project file marks it as the root that specs are saved below.
+public function savedSpecProject(caseDirName String) returns harness.CommandCase
+	return harness.stagedBesideSavedSpec(caseDirName, beside: [harness.TreeFile.make("app.maxproj", content: "")])
+end 'savedSpecProject'
 
 // answeredSession sends the requests over session, each without waiting for an answer to the one before it, and is the
 // session, which a coroutine gives back, with as many answers.
@@ -396,12 +452,16 @@ public function argumentsOf(members StringArray) returns String
 	return "\{{joined}\}"
 end 'argumentsOf'
 
+public function textMember(name String, value String) returns String
+	return "\"{name}\":{Json.quote(value)}"
+end 'textMember'
+
 public function pathMember(file FilePath) returns String
-	return "\"path\":{Json.quote("{file.path}")}"
+	return textMember("path", value: "{file.path}")
 end 'pathMember'
 
 public function outputMember(file FilePath) returns String
-	return "\"output\":{Json.quote("{file.path}")}"
+	return textMember("output", value: "{file.path}")
 end 'outputMember'
 
 public function rebuildMember(rebuild bool) returns String
@@ -417,7 +477,7 @@ public function pathArgument(file FilePath) returns String
 end 'pathArgument'
 
 public function sourceMember(source String) returns String
-	return "\"source\":{Json.quote(source)}"
+	return textMember("source", value: source)
 end 'sourceMember'
 
 public function sourceArgument(source String) returns String

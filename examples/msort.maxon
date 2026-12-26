@@ -406,6 +406,8 @@ end 'textsOf'
 function sortRows(lines LineArray, settings SortSettings) returns RowArray
 	var rows = rowsFrom(lines, maker: settings.keyMaker())
 	let reverse = settings.reverse
+	// A `Sorter` runs this inside a message, which may call through no function value but a closure written at the call:
+	// `settings.comparator()` would be refused here.
 	rows.sortBy(function(left Row, right Row) gives compareRows(left, right: right, reverse: reverse))
 	return rows
 end 'sortRows'
@@ -491,6 +493,7 @@ function sortedChunks(lines LineArray, settings SortSettings, workers WorkerCoun
 		let remaining = try (workers - slot) as WorkerCount otherwise panic("out of range")
 		let share = try (lines.count() - first) / remaining otherwise panic("out of range")
 		let stop = try first + share otherwise panic("out of range")
+		// The send hands the chunk to the sorter, so its strings are copies: `lines` keeps its own.
 		var chunk = LineArray.create(0)
 		chunk.reserve(share)
 		for position in first upto stop 'eachLine'
@@ -514,6 +517,8 @@ function rowAt(rows RowArray, position LineCount) returns Row
 	return (try rows.get(position) otherwise panic("rowAt: every caller checks the position against count()")).clone()
 end 'rowAt'
 
+// Joining runs that are already ordered is not a sort, and the library has no call for it: this is the program's one
+// piece of sorting machinery. It is stable as `sort` is, since an equal key takes the left run.
 function mergedPair(left RowArray, right RowArray, compare RowComparator) returns RowArray
 	var merged = RowArray.create(0)
 	merged.reserve(left.count() + right.count())

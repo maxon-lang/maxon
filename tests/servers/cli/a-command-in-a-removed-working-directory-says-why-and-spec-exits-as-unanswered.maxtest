@@ -1,0 +1,29 @@
+// A system that keeps a directory in use while it is a process's working directory cannot take it from a command.
+#if not os(Windows)
+	let RemovedDirectoryCaseDirName = "cli-removed-working-directory"
+
+	let RemovedDirectoryName = "gone"
+
+	// The shell enters the directory, removes it and becomes the compiler.
+	let EnterRemoveThenRunScript = "cd \"$1\" && rmdir \"$1\" && shift && exec \"$0\" \"$@\""
+
+	let RemovedDirectoryProblem = "the working directory cannot be read (notFound): change to a directory that exists"
+
+	function ranInRemovedDirectory(staged harness.CommandCase, words StringArray) returns MxCollectedOutput
+		let gone = staged.tree.join(RemovedDirectoryName)
+		try Directory.createAll(gone.clone()) otherwise panic("{gone.path} is not made")
+		let shell = try FilePath.from("/bin/sh") otherwise panic("a path with no NUL")
+		var arguments = ["-c", EnterRemoveThenRunScript, "{harness.testedCompilerPath().path}", "{gone.path}"]
+		arguments.append(words.clone())
+		return harness.spawnIn(Executable.path(shell), arguments: arguments, staged: staged.tree, what: "maxon {words.joined(" ")}", environment: staged.environment())
+	end 'ranInRemovedDirectory'
+
+	test 'spec gives no answer with exit 2, and a command that needs the directory ends with exit 1'
+		let staged = harness.CommandCase.stagedIn(RemovedDirectoryCaseDirName, files: harness.TreeFileArray.create(0))
+		let asked = ranInRemovedDirectory(staged, words: ["spec", "outdated"])
+		try staged.expectRun(asked, exitCode: 2, stdout: "", stderr: "maxon spec outdated: {RemovedDirectoryProblem}\n", what: "`maxon spec outdated` in a removed directory")
+		let built = ranInRemovedDirectory(staged, words: ["build"])
+		try staged.expectRun(built, exitCode: 1, stdout: "", stderr: "maxon: {RemovedDirectoryProblem}\n", what: "`maxon build` in a removed directory")
+		staged.discard()
+	end 'spec gives no answer with exit 2, and a command that needs the directory ends with exit 1'
+#endif

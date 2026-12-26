@@ -1,0 +1,47 @@
+let RefusedSpecCaseDirName = "mcp-spec-tools-through-a-proxy-that-refuses"
+
+let UnreachableRefusal = "canra.dev cannot be reached: the proxy answered 502"
+
+let RefusedCallId = 2
+
+// SpecCall is one call of a spec tool.
+type SpecCall
+	export let tool as String
+	export let arguments as String
+
+	static function make(tool String, members StringArray) returns SpecCall
+		return Self{tool: tool.clone(), arguments: argumentsOf(members)}
+	end 'make'
+end 'SpecCall'
+
+test 'each spec tool that cannot reach canra.dev answers why as an error and writes nothing'
+	let staged = savedSpecProject(RefusedSpecCaseDirName)
+	let project = pathMember(staged.tree)
+	let calls = [SpecCall.make(SpecSearchTool, members: [textMember("query", value: "base64"), "\"page\":2"]), SpecCall.make(SpecAddTool, members: [textMember("spec", value: "own/other"), textMember("version", value: "1"), project.clone()]), SpecCall.make(SpecOutdatedTool, members: [project.clone()]), SpecCall.make(SpecUpdateTool, members: [project.clone()]), SpecCall.make(SpecUpdateTool, members: [textMember("spec", value: "own/enc"), project.clone()])]
+	var proxy = harness.proxyListener()
+	var session = proxiedSession(staged, port: proxy.port())
+	var answers = McpResponses.create(0)
+	var askedLines = StringArray.create(0)
+	for call in calls 'calls'
+		try session.sendWaitingCall(RefusedCallId, tool: call.tool, argumentsJson: call.arguments) otherwise (failure) 'answered'
+			try proxy.close() otherwise ignore
+			throw failure
+		end 'answered'
+		askedLines.push(harness.refusedRequestLine(proxy))
+		answers.push(session.response())
+	end 'calls'
+	let code = session.close()
+	try proxy.close() otherwise ignore
+	harness.expectTree(staged.tree, tree: staged.files, what: "the spec tools behind a proxy that refuses")
+	staged.discard()
+	for (at, call) in calls.enumerated() 'answered'
+		let answer = answers.get(at)
+		try Expect.equal(askedLines.get(at), expected: harness.CanraTunnelRequest, message: "`{call.tool}` asked the proxy for something else")
+		try Expect.equal(responseId(answer), expected: RefusedCallId)
+		try Expect.isTrue(toolCallIsError(answer), message: "`{call.tool}` was answered as a success: {toolCallText(answer)}")
+		try Expect.equal(structuredText(answer, key: "tool"), expected: call.tool)
+		try Expect.equal(toolRefusal(answer), expected: UnreachableRefusal, message: "`{call.tool}` did not answer why it has no answer")
+		try expectTextCopyMatchesStructured(answer)
+	end 'answered'
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'each spec tool that cannot reach canra.dev answers why as an error and writes nothing'

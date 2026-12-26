@@ -1,0 +1,234 @@
+// The tools of saved specs, which do in the server what `maxon spec` does: each call is a flow of `specregistry`, run as a
+// coroutine of the session's green thread, so the loop serves the other calls while the flow's requests wait.
+
+let SpecArgument = "spec"
+
+let VersionArgument = "version"
+
+let PageArgument = "page"
+
+// How much of the text that a spec or the registry wrote an answer holds.
+let MostSpecListEntries = 500 as Count
+
+let MostSpecTextBytes = 200 as Count
+
+// How much of a refusal or a row's reason an answer holds: more than one with its paths takes.
+let MostSpecMessageBytes = 2000 as Count
+
+enum SpecTool
+	search
+	add
+	outdated
+	update
+end 'SpecTool'
+
+// SpecAsk is what a call asks of a flow, its spec and version held to their rules, and the root of the project it works on.
+union SpecAsk
+	search(query String, page specregistry.SearchPageNumber)
+	add(root FilePath, request specregistry.AddRequest)
+	outdated(root FilePath)
+	update(root FilePath, only Option with String)
+end 'SpecAsk'
+
+// SpecCall is a spec call in flight. A call that a cancel or the end of its client ended stays, with no answer to give, until
+// its coroutine has ended.
+type SpecCall
+	var key as CallKey
+	var request as CallRequest
+	var fate as CallFate
+
+	static function make(key CallKey, consumes request CallRequest) returns SpecCall
+		return Self{key: key, request: request, fate: CallFate.running}
+	end 'make'
+
+	function isRunningFor(owner CallOwner) returns bool
+		return self.fate == CallFate.running and self.request.owner.sameAs(owner)
+	end 'isRunningFor'
+end 'SpecCall'
+
+typealias SpecCalls = Array with SpecCall
+
+// ----- The tools -----
+
+function specTools() returns Tools
+	var tools = Tools.create(0)
+	tools.push(Tool.make(ToolKind.spec(SpecTool.search), name: "spec_search", description: "Search canra.dev for a spec of a function that the standard library lacks, as `maxon spec search` does. A Canra spec states how functions behave and gives test vectors. Answers a page of matches, each with its `owner`, `name`, latest `version` and whether it is `quarantined`, which `spec_add` refuses.", arguments: [text(QueryArgument, description: "The words to find, as one text.", required: true), Argument.make(PageArgument, kind: ArgumentKind.searchPage, description: "The page of the matches to answer (default {specregistry.firstSearchPage}, {specregistry.firstSearchPage}-{specregistry.lastSearchPage}).", required: false)]))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.add), name: "spec_add", description: "Save a Canra spec in the project, as `maxon spec add` does: an exact copy below `.canra/specs`, pinned by version and hash, for a `.maxtest` file to check a function against. Answers the saved file's `path`, its `functions`, its count of `vectors` and the line of each of its `headings`, never its text: read the file. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The spec to save, `<owner>/<name>`.", required: true), text(VersionArgument, description: "The version to save; the latest when absent."), specPathArgument()]))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.outdated), name: "spec_outdated", description: "Compare each saved spec of the project with what canra.dev has, as `maxon spec outdated` does, writing nothing. Each row of `specs` says where one stands as `status`, and `fix` names the command that acts on it.", arguments: [specPathArgument()]))
+	tools.push(Tool.make(ToolKind.spec(SpecTool.update), name: "spec_update", description: "Replace each saved spec of the project that canra.dev has a newer version of, or one, as `maxon spec update` does. A replaced row names the ids of the vectors `added`, `removed` and `changed`; then run `test`. {specregistry.specNotice}", arguments: [text(SpecArgument, description: "The one spec to update, `<owner>/<name>`; every saved spec when absent."), specPathArgument()]))
+	return tools
+end 'specTools'
+
+function specPathArgument() returns Argument
+	return text(PathArgument, description: "A directory or file of the project whose saved specs are read and written; the working directory of the server when absent.")
+end 'specPathArgument'
+
+// ----- What a call asks -----
+
+function specPlanOf(which SpecTool, doc JsonDoc, given JsonNodeId) returns CallPlan
+	let ask = try specAskOf(which, doc: doc, given: given) otherwise (fault) 'refused'
+		return CallPlan.refused(fault.message())
+	end 'refused'
+	return CallPlan.spec(ask, deadlineMs: deadlineOf(doc, given: given))
+end 'specPlanOf'
+
+function specAskOf(which SpecTool, doc JsonDoc, given JsonNodeId) returns SpecAsk throws specregistry.SpecFault
+	match which 'tool'
+		search then return SpecAsk.search(try specQueryOf(doc, given: given), page: searchPageOf(doc, given: given))
+		add then return SpecAsk.add(try specRootOf(doc, given: given), request: try specregistry.AddRequest.make(textOf(doc, given: given, name: SpecArgument), version: givenTextOf(doc, given: given, name: VersionArgument)))
+		outdated then return SpecAsk.outdated(try specRootOf(doc, given: given))
+		update then return SpecAsk.update(try specRootOf(doc, given: given), only: try updatedSpecOf(doc, given: given))
+	end 'tool'
+end 'specAskOf'
+
+function specQueryOf(doc JsonDoc, given JsonNodeId) returns String throws specregistry.SpecFault
+	let query = textOf(doc, given: given, name: QueryArgument)
+	if query.trim().isEmpty() then throw specregistry.SpecFault.refusedRequest("'{QueryArgument}' holds no word")
+	return query
+end 'specQueryOf'
+
+function searchPageOf(doc JsonDoc, given JsonNodeId) returns specregistry.SearchPageNumber
+	if not doc.hasChild(given, key: PageArgument) then return specregistry.firstSearchPage
+	return try wholeOf(doc, given: given, name: PageArgument) as specregistry.SearchPageNumber otherwise panic("searchPageOf: '{PageArgument}' was checked to be a page")
+end 'searchPageOf'
+
+function updatedSpecOf(doc JsonDoc, given JsonNodeId) returns Option with String throws specregistry.SpecFault
+	match givenTextOf(doc, given: given, name: SpecArgument) 'named'
+		some(spec) then return Option.some((try specregistry.AddRequest.make(spec.clone(), version: Option.none)).spec.clone())
+		none then return Option.none
+	end 'named'
+end 'updatedSpecOf'
+
+function givenTextOf(doc JsonDoc, given JsonNodeId, name String) returns Option with String
+	if not doc.hasChild(given, key: name) then return Option.none
+	return Option.some(textOf(doc, given: given, name: name))
+end 'givenTextOf'
+
+function specRootOf(doc JsonDoc, given JsonNodeId) returns FilePath throws specregistry.SpecFault
+	#if bootstrap(true)
+		throw specregistry.SpecFault.unbuilt
+	#else
+		match givenTextOf(doc, given: given, name: PathArgument) 'start'
+			some(named) then return __SpecCopy.root(try existingPathOf(named))
+			none then return __SpecCopy.root(try specregistry.workingDirectory())
+		end 'start'
+	#endif
+end 'specRootOf'
+
+#if not bootstrap(true)
+	// A path that names nothing is refused, since `spec_add` would make its directories.
+	function existingPathOf(named String) returns FilePath throws specregistry.SpecFault
+		let absolute = try absolutePathOf(named) otherwise (problem) 'unreadable'
+			throw specregistry.SpecFault.localFailure(problem.message())
+		end 'unreadable'
+		let path = try FilePath.from(absolute) otherwise throw specregistry.SpecFault.refusedRequest("'{PathArgument}' is not a path")
+		if not File.exists(path) then throw specregistry.SpecFault.refusedRequest("'{PathArgument}' names no file or directory: {named}")
+		return path
+	end 'existingPathOf'
+#endif
+
+// ----- The answers -----
+
+// What a spec call's flow came to. The session words the answer once it knows how the call ended.
+union SpecOutcome
+	found(page specregistry.SearchPage)
+	added(report specregistry.AddReport)
+	listed(rows specregistry.SpecRows)
+	refused(problem String)
+end 'SpecOutcome'
+
+function specEvent(consumes registry specregistry.Registry, consumes ask SpecAsk, key CallKey) returns SessionEvent
+	return SessionEvent.specAnswered(key, outcome: specOutcome(registry, ask: ask))
+end 'specEvent'
+
+// specOutcome runs the flow that a call asks for. An answer 429 refuses the call at once, since a call has no way to say that
+// it waits.
+function specOutcome(consumes registry specregistry.Registry, ask SpecAsk) returns SpecOutcome
+	var asked = registry
+	asked.mostPausedSeconds = 0
+	return try flowOutcome(asked, ask: ask) otherwise (fault) 'refused'
+		return SpecOutcome.refused(fault.message())
+	end 'refused'
+end 'specOutcome'
+
+function flowOutcome(mutates registry specregistry.Registry, ask SpecAsk) returns SpecOutcome throws specregistry.SpecFault
+	match ask 'ask'
+		search(query, page) then return SpecOutcome.found(try specregistry.searchSpecs(registry, words: [query.clone()], page: page))
+		add(root, request) then return SpecOutcome.added(try specregistry.addSpec(registry, root: root, request: request))
+		outdated(root) then return SpecOutcome.listed(try specregistry.outdatedSpecs(registry, root: root))
+		update(root, only) then return SpecOutcome.listed(try specregistry.updateSpecs(registry, root: root, only: only))
+	end 'ask'
+end 'flowOutcome'
+
+// specReply is the answer of a call of tool. `stoppedAt` is the deadline of a call that ran past it and had its requests
+// stopped: the report that the flow gave all the same is answered, since it says what was written, rows that are not whole
+// saying that the deadline ended them, and a flow that gave none is that refusal alone.
+function specReply(tool String, consumes outcome SpecOutcome, stoppedAt Option with DurationMs) returns jsonrpc.Reply
+	match consumes outcome 'outcome'
+		found(page) then return searchReply(tool, found: page)
+		added(report) then return addReply(tool, report: report)
+		listed(rows) then return listedReply(tool, rows: rows, stoppedAt: stoppedAt)
+		refused(problem) then return refusedReply(tool, problem: problem, stoppedAt: stoppedAt)
+	end 'outcome'
+end 'specReply'
+
+function listedReply(tool String, consumes rows specregistry.SpecRows, stoppedAt Option with DurationMs) returns jsonrpc.Reply
+	if not rows.stopped.isSome() then return rowsReply(tool, rows: rows)
+	var listing = rows
+	match stoppedAt 'late'
+		some(deadlineMs) then listing.stopped = Option.some(specregistry.SpecFault.localFailure(specDeadlineProblem(deadlineMs)))
+		none then break
+	end 'late'
+	return rowsReply(tool, rows: listing)
+end 'listedReply'
+
+function refusedReply(tool String, problem String, stoppedAt Option with DurationMs) returns jsonrpc.Reply
+	return match stoppedAt 'late'
+		some(deadlineMs) gives specFailure(tool, problem: specDeadlineProblem(deadlineMs))
+		none gives specFailure(tool, problem: problem)
+	end 'late'
+end 'refusedReply'
+
+// Every error of a spec tool: its message holds a path, a word of the call or a fault's quote.
+function specFailure(tool String, problem String) returns jsonrpc.Reply
+	return toolFailure(tool, problem: specBounds().message(problem))
+end 'specFailure'
+
+function specDeadlineProblem(deadlineMs DurationMs) returns String
+	return "the call ran past its deadline of {deadlineMs} ms, and its requests to canra.dev were stopped"
+end 'specDeadlineProblem'
+
+function searchReply(tool String, found specregistry.SearchPage) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var structured = answerOf(tool, doc: doc)
+	specregistry.putSearchPage(doc, fields: structured, found: found)
+	return toolReply(structured, doc: doc, isError: false)
+end 'searchReply'
+
+function addReply(tool String, report specregistry.AddReport) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var structured = answerOf(tool, doc: doc)
+	specregistry.putAddReport(doc, fields: structured, report: report, bounds: specBounds())
+	return toolReply(structured, doc: doc, isError: false)
+end 'addReply'
+
+// rowsReply is an error only where the listing is not whole: a row to act on is an answer.
+function rowsReply(tool String, rows specregistry.SpecRows) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var structured = answerOf(tool, doc: doc)
+	specregistry.putSpecRows(doc, fields: structured, rows: rows, bounds: specBounds())
+	return toolReply(structured, doc: doc, isError: rows.stopped.isSome())
+end 'rowsReply'
+
+function specBounds() returns specregistry.ReportBounds
+	return specregistry.ReportBounds.bounded(MostSpecListEntries, mostTextBytes: MostSpecTextBytes, mostMessageBytes: MostSpecMessageBytes)
+end 'specBounds'
+
+function specOutgoing(request CallRequest, consumes answer jsonrpc.Reply) returns OutgoingReply
+	let text = match consumes answer 'answer'
+		answered(doc, result) gives jsonrpc.resultResponseText(request.owner.id, doc: doc, result: result)
+		failed or
+		deferred panic("specOutgoing: a spec call answers a tool's result")
+	end 'answer'
+	return OutgoingReply.make(request.owner.clone(), text: text)
+end 'specOutgoing'

@@ -20,8 +20,11 @@ let mostVersionPages = 2000 as RegistryCount
 // The most that canra.dev takes in one request.
 let mostSpecsAskedAtOnce = 50 as Count
 
-// canra.dev puts 20 on a page; one that states far more would have a search print whatever it sends.
-let mostSearchRows = 100 as RegistryCount
+// canra.dev puts 20 on a page, as the documents say; one that states more would have a search print whatever it sends.
+let mostSearchRows = 20 as RegistryCount
+
+// Far more than the words of a search take, and few enough for the address of a request.
+let mostQueryBytes = 1000 as Count
 
 // A longer pause than this is the user's to wait out.
 let longestPauseSeconds = 60 as Count
@@ -96,8 +99,9 @@ export type Registry
 	var waitOut as PauseHandler
 	var pausedSeconds as PauseSeconds
 
-	export static function canra(consumes agent String) returns Self
-		return Registry.at(canraBase, agent: agent)
+	// canra.dev, asked in the compiler's own name.
+	export static function canra() returns Self
+		return Registry.at(canraBase, agent: "{commandline.programName}/{commandline.compilerVersion}")
 	end 'canra'
 
 	// The registry at `base`, a scheme, a host and a port: for a test's server.
@@ -112,7 +116,9 @@ export type Registry
 
 	#if not bootstrap(true)
 		function search(mutates self, words StringArray, page SearchPageNumber) returns SearchListing throws SpecFault
-			let query = queryEncoded(words.joined(separator: " "))
+			let asked = words.joined(separator: " ")
+			if asked.byteLength() > mostQueryBytes then throw SpecFault.refusedRequest("the search words are {asked.byteLength()} bytes, and a search takes at most {mostQueryBytes}")
+			let query = queryEncoded(asked)
 			let reply = try self.apiReply(HttpMethod.get, path: "/api/search?q={query}&page={page}", body: "", spec: Option.none)
 			return try searchListingOf(try successBody(reply), page: page as RegistryCount)
 		end 'search'
@@ -389,7 +395,7 @@ end 'sleepPause'
 	function movedFault(asked String, path String, location String) returns SpecFault
 		return match consumes addressedSpecOf(path) 'other'
 			spec(found) gives redirectedElsewhere() if found == asked else SpecFault.moved(asked.clone(), newSpec: found)
-			unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {__SpecCopy.printable(location)}")
+			unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {__SpecCopy.printable(__SpecCopy.shortened(location))}")
 			noSpec gives redirectedElsewhere()
 		end 'other'
 	end 'movedFault'
@@ -437,12 +443,16 @@ end 'sleepPause'
 
 	// Every byte that RFC 3986 does not keep for itself stays, and each other one is percent-encoded.
 	function queryEncoded(text String) returns String
-		var encoded = ""
+		var encoded = ByteArray.create(0)
 		for b in text.bytes() 'eachByte'
 			let unreserved = isLowerByte(b) or isUpperByte(b) or isDigitByte(b) or b == '-' or b == '.' or b == '_' or b == '~'
-			encoded = "{encoded}{String.from([b])}" if unreserved else "{encoded}%{b:02X}"
+			if unreserved 'kept'
+				encoded.push(b)
+			end 'kept' else 'escaped'
+				encoded.append("%{b:02X}".toByteArray())
+			end 'escaped'
 		end 'eachByte'
-		return encoded
+		return String.from(encoded)
 	end 'queryEncoded'
 
 	function isLowerByte(b Byte) returns bool
@@ -656,7 +666,7 @@ end 'sleepPause'
 		let member = try doc.getChild(node, key: "moved_to") otherwise return Option.none
 		if doc.get(member).kind == JsonKind.jsonNull then return Option.none
 		let text = try textMember(doc, node: node, key: "moved_to")
-		let unreadable = SpecFault.malformed("answered with a `moved_to` that is no `<owner>/<name>`: {__SpecCopy.printable(text)}")
+		let unreadable = SpecFault.malformed("answered with a `moved_to` that is no `<owner>/<name>`: {__SpecCopy.printable(__SpecCopy.shortened(text))}")
 		let parts = text.split(specSeparator)
 		if parts.count() != 2 then throw unreadable
 		let owner = parts.get(0)

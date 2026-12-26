@@ -1,0 +1,37 @@
+let GuideDocument = "examples/AGENTS.md"
+
+let InstructionsKey = "instructions"
+
+let SourceOrderMarkers = ["the standard library first", "a Canra spec", "a design of your own"]
+
+let SentenceEnd = ". "
+
+test 'the guide and the initialize instructions name the library, then a Canra spec, then a design, with the notice'
+	let initialized = answerOf(initializeRequest(1))
+	let instructions = try initialized.getString(resultNode(initialized), key: InstructionsKey) otherwise panic("the initialize result has no `{InstructionsKey}`: {Json.stringify(initialized)}")
+	try expectSourceOrder(instructions, what: "the initialize instructions")
+	let guide = harness.checkoutDocumentText(GuideDocument)
+	try expectSourceOrder(guide, what: GuideDocument)
+	let listed = listTools()
+	let notice = lastSentenceOf(toolDescription(listed, toolName: SpecAddTool))
+	try Expect.equal(lastSentenceOf(toolDescription(listed, toolName: SpecUpdateTool)), expected: notice, message: "`{SpecUpdateTool}` does not end with the notice of `{SpecAddTool}`")
+	try Expect.isTrue(harness.outputLines(guide).contains(notice), message: "{GuideDocument} has no line that is the notice `{SpecAddTool}` ends with: {notice}")
+	try Expect.isTrue(harness.outputLines(instructions).contains(notice), message: "the initialize instructions have no line that is the notice `{SpecAddTool}` ends with: {notice}")
+end 'the guide and the initialize instructions name the library, then a Canra spec, then a design, with the notice'
+
+// expectSourceOrder holds text to naming each place a function comes from, each first after the one before it.
+function expectSourceOrder(text String, what String) throws TestFailure
+	var earlier = 0 as Count
+	for marker in SourceOrderMarkers 'places'
+		let found = try text.findFirst(marker) otherwise throw failTest("{what} does not name `{marker}`: {text}")
+		let at = found.bytePos() as Count
+		try Expect.isTrue(at >= earlier, message: "{what} names `{marker}` before the place that goes ahead of it: {text}")
+		earlier = at
+	end 'places'
+end 'expectSourceOrder'
+
+function lastSentenceOf(text String) returns String
+	let sentences = text.split(SentenceEnd)
+	let last = try sentences.count() - 1 otherwise panic("a split text has a part")
+	return (try sentences.get(last) otherwise panic("a split text has a last part")).clone()
+end 'lastSentenceOf'

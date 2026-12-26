@@ -2264,14 +2264,17 @@
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:
   each call's `path` chooses the compiler that answers it (a path inside a checkout of the compiler runs that checkout's compiler,
-  any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`
-  and the `debug_*` tools is a child `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
-  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. Calls run at once. Over `--http`
+  any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`,
+  the four spec tools (`spec_search`, `spec_add`, `spec_outdated`, `spec_update`) and the `debug_*` tools is a child
+  `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
+  serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. `lookup_error_code` and the spec
+  tools are answered by the server's own code, so a panic in one ends the server; a spec tool's requests run while other calls
+  are answered, and a deadline or `notifications/cancelled` stops them. Calls run at once. Over `--http`
   (loopback Streamable HTTP on `127.0.0.1` at `/mcp`), calls across all sessions run concurrently rather than one at a time, a
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
-  `400`, and session ids are 32 lowercase hex characters minted from 16 bytes of `Random`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code` and
-  `version` (maxon's `info`), `breaking_changes`, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
+  `400`, and session ids are 32 lowercase hex characters minted from 16 bytes of `Random`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code`,
+  `version` (maxon's `info`), `breaking_changes`, the four spec tools, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
   in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;

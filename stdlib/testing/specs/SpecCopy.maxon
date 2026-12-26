@@ -13,12 +13,14 @@ public type __SpecCopy
 		return Self{owner: owner, name: name, version: version, contentHash: contentHash, text: text}
 	end 'make'
 
-	// The first directory from start upward that holds saved specs or a project file, and start where none does.
+	// The first directory from start upward that holds saved specs or a project file, and start where none does. A start that
+	// is a file stands for its directory.
 	public static function root(start filepath.FilePath) returns filepath.FilePath
-		var at = start.clone()
+		let first = directoryOf(start)
+		var at = first.clone()
 		while true 'up'
 			if holdsSpecRoot(at) then return at
-			at = try at.parent() otherwise return start.clone()
+			at = try at.parent() otherwise return first
 		end 'up'
 		return at
 	end 'root'
@@ -117,16 +119,30 @@ public type __SpecCopy
 		end 'states'
 	end 'saved'
 
+	// A text that is the same exactly while the two files of the saved spec are, whatever they hold. `save` is given the one
+	// taken before the state was read, so a change between the two reads as one too.
+	public static function mark(root filepath.FilePath, spec String) returns String throws __SpecStoreProblem
+		let named = try requiredSpecName(spec)
+		if not try holdsDirectories(root, steps: named.steps()) then return "{noFileMark} {noFileMark}"
+		let metadataFile = named.folder(root).join(metadataFileName)
+		return "{try fileMark(named.specFile(root))} {try fileMark(metadataFile)}"
+	end 'mark'
+
 	// The copy of a published text, which is refused where the reader of vectors refuses it.
 	public static function of(text String, spec String, version String) returns __SpecCopy throws SpecProblem
 		let named = try requiredSpecName(spec) otherwise (problem) 'misnamed'
 			throw asSpecProblem(problem)
 		end 'misnamed'
-		if not __SpecCopy.isVersion(version) then throw unreadableSpec("{version:q} is no version: it is 1 to {maximumVersionBytes} letters, digits, `.` and `-` that start with a letter or a digit")
+		if not __SpecCopy.isVersion(version) then throw unreadableSpec("{shownAround(version, from: 0):q} is no version: it is 1 to {maximumVersionBytes} letters, digits, `.` and `-` that start with a letter or a digit")
 		_ = try specVectorsOf(text, name: spec)
 		let contentHash = hex.Hex.encode(sha2.sha256(text.toByteArray()))
 		return Self.make(named.owner.clone(), name: named.spec.clone(), version: version.clone(), contentHash: contentHash, text: text.clone())
 	end 'of'
+
+	// The door of `shownAround` for what quotes such a text from outside this module: it is cut at its start.
+	public static function shortened(text String, mostBytes Count = shownBytes) returns String
+		return shownAround(text, from: 0, mostBytes: mostBytes)
+	end 'shortened'
 
 	// Text that came from a file, a path or an answer, as a message writes it: it can hold what a terminal obeys, what breaks
 	// a line, turns the direction of the text or shows nothing, each written as `\uXXXX` or, past four digits,
@@ -172,15 +188,34 @@ public type __SpecCopy
 		return __SpecChanges.make(added, removed: removed, changed: changed)
 	end 'changesFrom'
 
-	// Writes the copy into the project of root and gives the spec's file. A name that the system keeps for a device, a link
-	// from `.canra` down, a folder that Canra's own tool wrote, damaged metadata and a `.gitattributes` that does not keep
-	// the bytes are refused before anything is written.
-	public function save(root filepath.FilePath) returns filepath.FilePath throws __SpecStoreProblem
+	// Writes the copy into the project of root and gives the spec's file, over the files that `mark` names and no others.
+	// A name that the system keeps for a device, a link from `.canra` down, changed files, a folder that Canra's own tool
+	// wrote, damaged metadata and a `.gitattributes` that does not keep the bytes are refused, with nothing of the spec
+	// written. The files are compared and replaced under one lock of the project's saved specs, for which a save waits
+	// `lockWaitMs`.
+	public function save(root filepath.FilePath, over String, lockWaitMs Count = mostLockWaitMs) returns filepath.FilePath throws __SpecStoreProblem
 		let named = SpecName.make(owner.clone(), spec: name.clone())
 		// First, since the system may answer for a device where a file of the name is asked.
 		try requireFileNames(named, rules: filepath.hostPathRules())
+		// Asked before the lock is made too, so that a project whose `.gitattributes` is refused has nothing written at all.
+		let attributes = root.join(canraDirectory).join(gitAttributesFileName)
+		let there = try holdsDirectories(root, steps: [canraDirectory])
+		if there then _ = try holdsKeptBytesAttribute(attributes)
+		let lock = try lockedSpecs(root, waitMs: lockWaitMs)
+		let specFile = try self.replaceFiles(root, named: named, over: over) otherwise (problem) 'unsaved'
+			try lock.release() otherwise ignore
+			throw problem
+		end 'unsaved'
+		try lock.release() otherwise ignore
+		return specFile
+	end 'save'
+
+	// What `save` does while it holds the lock.
+	function replaceFiles(root filepath.FilePath, named SpecName, over String) returns filepath.FilePath throws __SpecStoreProblem
 		let spec = named.spelling()
 		let folder = named.folder(root)
+		let now = try __SpecCopy.mark(root, spec: spec)
+		if now != over then throw __SpecStoreProblem.changed(__SpecCopy.printable("the saved files of {spec} are not those that were checked"))
 		match consumes try __SpecCopy.saved(root, spec: spec) 'there'
 			foreign then throw __SpecStoreProblem.refused(try __SpecCopy.foreignReason(root, spec: spec))
 			absent or
@@ -198,20 +233,23 @@ public type __SpecCopy
 		// Last, so a save that stops before it never reads as a whole copy of the new text.
 		try writeWhole(folder.join(metadataFileName), text: metadataText(owner, name: name, version: version, contentHash: contentHash))
 		return specFile
-	end 'save'
+	end 'replaceFiles'
 end '__SpecCopy'
 
 // Why the store gives no saved spec, or saves none. A reason may be shown as it is.
 public union __SpecStoreProblem implements Error
 	// What is saved, or what was asked, is not taken as it stands.
 	refused(reason String)
-	// The file system gave an error.
+	// The file system gave an error, or another writer kept its lock.
 	failed(reason String)
+	// The files that a save was to replace are not those of its mark.
+	changed(reason String)
 
 	public function reason() returns String
 		return match self 'problem'
 			refused(why) gives why.clone()
 			failed(why) gives why.clone()
+			changed(why) gives why.clone()
 		end 'problem'
 	end 'reason'
 end '__SpecStoreProblem'
@@ -239,6 +277,12 @@ public type __SpecChanges
 end '__SpecChanges'
 
 typealias IdTexts = map.Map with (String, String)
+
+function directoryOf(start filepath.FilePath) returns filepath.FilePath
+	if Directory.isDirectory(start) or not File.exists(start) then return start.clone()
+	let (holder, _) = start.holderAndName()
+	return holder.orWorkingDirectory()
+end 'directoryOf'
 
 // The state of a spec whose metadata is whole: held where the file of its version has the hash that is stated.
 function copyState(named SpecName, specFile filepath.FilePath, isThere bool, consumes version String, contentHash String) returns __SavedState throws __SpecStoreProblem

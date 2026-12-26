@@ -50,7 +50,7 @@ This file holds what binds EVERY tree in the repository. The compiler is a proje
 own build, gates and traps, and those rules load with it:
 
 - **`maxon-bin/AGENTS.md`** — the compiler (`maxon-bin/`, written in Maxon and compiling itself) and every tree it
-  builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/` and `tools/`.
+  builds and checks: `runtime/`, `stdlib/`, `specs/`, `tests/`, `tools/` and `examples/`.
   It says how to build it (`.\tools\gate.ps1 build`, `./tools/gate.sh build`: the fetched seed builds C1, C1 builds
   `maxon-bin/.maxon/maxon`), the gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`), landing (`gate land`), the seed (the `seed-*`
   pre-release `tools/scripts/seed-tag` pins, renewed by `tools/seed.ps1` or `tools/seed.sh`) and the targets. **Where it and this file differ, it wins

@@ -43,11 +43,12 @@ type ChildPlan
 	end 'make'
 end 'ChildPlan'
 
-// CallPlan is how a call of a tool runs: a child, an answer of the server's own, a command of the client's debug session, or
-// the problem that refuses it.
+// CallPlan is how a call of a tool runs: a child, an answer of the server's own, a flow of saved specs, a command of the
+// client's debug session, or the problem that refuses it.
 union CallPlan
 	child(plan ChildPlan)
 	lookup(code String)
+	spec(ask SpecAsk, deadlineMs DurationMs)
 	debug(ask DebugAsk, deadlineMs DurationMs)
 	refused(problem String)
 end 'CallPlan'
@@ -75,6 +76,7 @@ function callPlanOf(tool Tool, doc JsonDoc, arguments JsonNodeId) returns CallPl
 		child(command) gives planOf(tool, command: command, doc: doc, arguments: arguments)
 		question(asked) gives questionPlanOf(asked, doc: doc, arguments: arguments)
 		lookupErrorCode gives CallPlan.lookup(textOf(doc, given: arguments, name: CodeArgument))
+		spec(which) gives specPlanOf(which, doc: doc, given: arguments)
 		debug(which) gives debugPlanOf(which, doc: doc, given: arguments)
 	end 'kind'
 end 'callPlanOf'
@@ -98,15 +100,18 @@ end 'planOf'
 // parent selects the compiler by the same path and owns the deadline.
 function questionPlanOf(asked commandline.LspQuestion, doc JsonDoc, arguments JsonNodeId) returns CallPlan
 	let path = try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path")
-	let options = [commandline.relayedFlag, "{commandline.questionFlag}{questionText(asked, doc: doc, given: arguments)}"]
+	let question = try questionText(asked, doc: doc, given: arguments) otherwise (problem) 'unreadable'
+		return CallPlan.refused(problem.message())
+	end 'unreadable'
+	let options = [commandline.relayedFlag, "{commandline.questionFlag}{question}"]
 	return CallPlan.child(ChildPlan.make(ChildCommand.question, subject: Subject.path(path), deadlineMs: deadlineOf(doc, given: arguments), output: BuildOutput.chosen, product: Product.nothing, options: options, programArguments: StringArray.create(0)))
 end 'questionPlanOf'
 
-function questionText(asked commandline.LspQuestion, doc JsonDoc, given JsonNodeId) returns String
+function questionText(asked commandline.LspQuestion, doc JsonDoc, given JsonNodeId) returns String throws table.UnreadableWorkingDirectory
 	var question = JsonDoc.create()
 	var fields = jsonrpc.ObjectBuilder.create()
 	fields.putText(question, key: commandline.questionKey, text: asked.name)
-	fields.putText(question, key: PathArgument, text: project.absolutePath(textOf(doc, given: given, name: PathArgument)))
+	fields.putText(question, key: PathArgument, text: try absolutePathOf(textOf(doc, given: given, name: PathArgument)))
 	match asked 'asked'
 		references then putUsesQuestion(fields, question: question, doc: doc, given: given)
 		incomingCalls or
@@ -193,6 +198,7 @@ function valueProblem(argument Argument, doc JsonDoc, given JsonNodeId) returns 
 		coordinate gives isWholeWithin(doc, given: given, name: argument.name, least: 0, most: LastCoordinate)
 		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
 		workerCount gives isWholeWithin(doc, given: given, name: argument.name, least: debugger.fewestWorkers as JsonInt, most: debugger.mostWorkers as JsonInt)
+		searchPage gives isWholeWithin(doc, given: given, name: argument.name, least: specregistry.firstSearchPage as JsonInt, most: specregistry.lastSearchPage as JsonInt)
 		symbolQuery gives kind == JsonKind.jsonString and not doc.get(value).stringValue.isEmpty()
 	end 'kind'
 	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
@@ -222,6 +228,7 @@ function kindPhrase(kind ArgumentKind) returns String
 		coordinate gives "a whole number from 0 to {LastCoordinate}"
 		environment gives "an object whose values are text"
 		workerCount gives "a whole number of processors, {debugger.fewestWorkers}-{debugger.mostWorkers}"
+		searchPage gives "a page's number, a whole number from {specregistry.firstSearchPage} to {specregistry.lastSearchPage}"
 		symbolQuery gives "text to search for: give a part of the name to find, since an empty one matches every declaration"
 	end 'kind'
 end 'kindPhrase'
@@ -300,6 +307,7 @@ function optionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
 	for name in listOf(doc, given: given, name: OnlyArgument) 'only'
 		words.push("{commandline.onlyFlag}{name}")
 	end 'only'
+	if doc.hasChild(given, key: VectorArgument) then words.push("{commandline.testVectorFlagPrefix}{textOf(doc, given: given, name: VectorArgument)}")
 	if doc.hasChild(given, key: ShardArgument) then words.push("{commandline.shardFlag}{textOf(doc, given: given, name: ShardArgument)}")
 	if doc.hasChild(given, key: SinceArgument) then words.push("{commandline.sinceFlag}{textOf(doc, given: given, name: SinceArgument)}")
 	if flagOf(doc, given: given, name: NetworkArgument) then words.push(commandline.networkFlag)

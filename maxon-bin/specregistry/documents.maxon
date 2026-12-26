@@ -1,0 +1,210 @@
+// The JSON of the reports, which `maxon spec --json` prints and the MCP server answers: each writer appends its report's
+// members to an object that the caller begins and finishes in its own document. Ids, function names and headings are the
+// spec's own text, written as they are and bounded only where the caller says.
+
+// How much of the text that others wrote a document takes.
+export union ReportBounds
+	whole
+	// At most `mostEntries` in a list, a heading's text cut at `mostTextBytes`, and a longer id or name left out, since a
+	// cut one would be another. A list that leaves entries out states how many in `<key>Omitted`. A refusal's message is cut
+	// at `mostMessageBytes`.
+	bounded(mostEntries Count, mostTextBytes Count, mostMessageBytes Count)
+
+	// A refusal's message, or the reason a row gives, as a document holds it.
+	export function message(text String) returns String
+		#if bootstrap(true)
+			// The library of the seed has no bound to cut with, and a build by it has no report to write.
+			return text.clone()
+		#else
+			return match self 'bounds'
+				whole gives text.clone()
+				bounded(_, _, mostMessageBytes) gives __SpecCopy.shortened(text, mostBytes: mostMessageBytes)
+			end 'bounds'
+		#endif
+	end 'message'
+
+	function hasRoom(held Count) returns bool
+		return match self 'bounds'
+			whole gives true
+			bounded(mostEntries, _, _) gives held < mostEntries
+		end 'bounds'
+	end 'hasRoom'
+
+	function admits(name String) returns bool
+		return match self 'bounds'
+			whole gives true
+			bounded(_, mostTextBytes, _) gives name.byteLength() <= mostTextBytes
+		end 'bounds'
+	end 'admits'
+
+	// A cut is by bytes: a saved spec is ASCII.
+	function cut(text String) returns String
+		return match self 'bounds'
+			whole gives text.clone()
+			bounded(_, mostTextBytes, _) gives text.sliceBytes(0, endPos: min(text.byteLength(), mostTextBytes)).clone()
+		end 'bounds'
+	end 'cut'
+end 'ReportBounds'
+
+// ----- search -----
+
+export function putSearchPage(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, found SearchPage)
+	var hits = JsonNodeIdArray.create(0)
+	for hit in found.specs 'eachHit'
+		hits.push(hitNode(doc, hit: hit))
+	end 'eachHit'
+	fields.putText(doc, key: "query", text: found.query)
+	putCount(doc, fields: fields, key: "page", count: found.page as Count)
+	putCount(doc, fields: fields, key: "pages", count: found.pages as Count)
+	putCount(doc, fields: fields, key: "total", count: found.total as Count)
+	fields.put(doc, key: "specs", node: JsonNode.arrayNode(hits))
+end 'putSearchPage'
+
+function hitNode(mutates doc JsonDoc, hit SearchHit) returns JsonNodeId
+	var members = jsonrpc.ObjectBuilder.create()
+	members.putText(doc, key: "owner", text: hit.owner)
+	members.putText(doc, key: "name", text: hit.name)
+	members.putText(doc, key: "version", text: hit.version)
+	members.putBool(doc, key: "quarantined", flag: hit.quarantined)
+	return members.finish(doc)
+end 'hitNode'
+
+// ----- add -----
+
+export function putAddReport(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, report AddReport, bounds ReportBounds)
+	match report.outcome 'outcome'
+		saved then fields.putText(doc, key: "outcome", text: "saved")
+		unchanged then fields.putText(doc, key: "outcome", text: "unchanged")
+		replaced then fields.putText(doc, key: "outcome", text: "replaced")
+	end 'outcome'
+	fields.putText(doc, key: "spec", text: report.spec)
+	fields.putText(doc, key: "version", text: report.version)
+	match report.outcome 'earlier'
+		replaced(earlier) then fields.putText(doc, key: "replacedVersion", text: earlier)
+		saved or
+		unchanged then break
+	end 'earlier'
+	fields.putText(doc, key: "path", text: report.path)
+	fields.putText(doc, key: "contentHash", text: report.contentHash)
+	putCount(doc, fields: fields, key: "vectors", count: report.vectors)
+	putNames(doc, fields: fields, key: "functions", names: report.functions, bounds: bounds)
+	putHeadings(doc, fields: fields, headings: report.headings, bounds: bounds)
+	fields.putText(doc, key: "page", text: report.page)
+	fields.putText(doc, key: "notice", text: specNotice)
+end 'putAddReport'
+
+function putHeadings(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, headings AddHeadings, bounds ReportBounds)
+	var items = JsonNodeIdArray.create(0)
+	for heading in headings 'eachHeading'
+		if not bounds.hasRoom(items.count()) then break 'eachHeading'
+		var members = jsonrpc.ObjectBuilder.create()
+		putCount(doc, fields: members, key: "line", count: heading.line)
+		putCount(doc, fields: members, key: "level", count: heading.level as Count)
+		members.putText(doc, key: "text", text: bounds.cut(heading.text))
+		items.push(members.finish(doc))
+	end 'eachHeading'
+	putList(doc, fields: fields, key: "headings", items: items, held: headings.count())
+end 'putHeadings'
+
+// ----- outdated and update -----
+
+// `stopped` is there only where the listing is not whole.
+export function putSpecRows(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, rows SpecRows, bounds ReportBounds)
+	var items = JsonNodeIdArray.create(0)
+	for row in rows.specs 'eachRow'
+		items.push(rowNode(doc, row: row, bounds: bounds))
+	end 'eachRow'
+	fields.putText(doc, key: "root", text: rows.root)
+	fields.put(doc, key: "specs", node: JsonNode.arrayNode(items))
+	match rows.stopped 'early'
+		some(fault) then fields.putText(doc, key: "stopped", text: bounds.message(fault.message()))
+		none then break
+	end 'early'
+end 'putSpecRows'
+
+function rowNode(mutates doc JsonDoc, row SpecRow, bounds ReportBounds) returns JsonNodeId
+	var members = jsonrpc.ObjectBuilder.create()
+	members.putText(doc, key: "spec", text: row.spec)
+	members.putOptionalText(doc, key: "version", text: row.version)
+	members.putText(doc, key: "status", text: row.status.name())
+	members.putOptionalText(doc, key: "latest", text: latestOf(row))
+	match row.status 'status'
+		outdated(_, behind) then putNames(doc, fields: members, key: "behind", names: behind, bounds: bounds)
+		replaced(_, added, removed, changed) then putChanges(doc, fields: members, added: added, removed: removed, changed: changed, bounds: bounds)
+		moved(newSpec) then members.putText(doc, key: "movedTo", text: newSpec)
+		hashDiffers(registryHash, contentHash) then putHashes(doc, fields: members, registryHash: registryHash, contentHash: contentHash)
+		unreadable(reason, _) then members.putText(doc, key: "reason", text: bounds.message(reason))
+		unpublishable(_, reason, _) then members.putText(doc, key: "reason", text: bounds.message(reason))
+		current or
+		quarantined or
+		unknownSpec or
+		unknownVersion or
+		edited or
+		foreign or
+		unfinished or
+		changedMeanwhile then break
+	end 'status'
+	members.putOptionalText(doc, key: "fix", text: row.fix())
+	return members.finish(doc)
+end 'rowNode'
+
+// The version that a row names beside the saved one.
+function latestOf(row SpecRow) returns Option with String
+	return match row.status 'status'
+		outdated(latest, _) gives Option.some(latest.clone())
+		replaced(latest, _, _, _) gives Option.some(latest.clone())
+		unpublishable(latest, _, _) gives Option.some(latest.clone())
+		unreadable(_, replacement) gives replacement.clone()
+		unknownVersion(missing) gives unlistedLatest(row.version, missing: missing)
+		current or
+		quarantined or
+		moved or
+		unknownSpec or
+		edited or
+		foreign or
+		hashDiffers or
+		unfinished or
+		changedMeanwhile gives Option.none
+	end 'status'
+end 'latestOf'
+
+// A list of versions may lack the latest one that the registry names, which is then not the saved one.
+function unlistedLatest(saved Option with String, missing String) returns Option with String
+	return match saved 'saved'
+		some(version) gives Option.none if version == missing else Option.some(missing.clone())
+		none gives Option.some(missing.clone())
+	end 'saved'
+end 'unlistedLatest'
+
+function putChanges(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, added StringArray, removed StringArray, changed StringArray, bounds ReportBounds)
+	putNames(doc, fields: fields, key: "added", names: added, bounds: bounds)
+	putNames(doc, fields: fields, key: "removed", names: removed, bounds: bounds)
+	putNames(doc, fields: fields, key: "changed", names: changed, bounds: bounds)
+end 'putChanges'
+
+function putHashes(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, registryHash String, contentHash String)
+	fields.putText(doc, key: "registryHash", text: registryHash)
+	fields.putText(doc, key: "contentHash", text: contentHash)
+end 'putHashes'
+
+// ----- Numbers and lists -----
+
+function putCount(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, key String, count Count)
+	fields.put(doc, key: key, node: JsonNode.numberNode(count as JsonFloat))
+end 'putCount'
+
+// Ids, function names or versions, none of them cut.
+function putNames(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, key String, names StringArray, bounds ReportBounds)
+	var items = JsonNodeIdArray.create(0)
+	for name in names 'eachName'
+		if bounds.hasRoom(items.count()) and bounds.admits(name) then items.push(doc.add(JsonNode.stringNode(name.clone())))
+	end 'eachName'
+	putList(doc, fields: fields, key: key, items: items, held: names.count())
+end 'putNames'
+
+// The list under `key`, which holds `items` of the `held` entries of the report.
+function putList(mutates doc JsonDoc, mutates fields jsonrpc.ObjectBuilder, key String, consumes items JsonNodeIdArray, held Count)
+	let omitted = try held - items.count() otherwise panic("putList: a list holds no more entries than its report")
+	fields.put(doc, key: key, node: JsonNode.arrayNode(items))
+	if omitted > 0 then putCount(doc, fields: fields, key: "{key}Omitted", count: omitted)
+end 'putList'

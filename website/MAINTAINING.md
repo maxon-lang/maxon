@@ -219,7 +219,9 @@ build fails on a file or a region that is not there. A snippet is a whole progra
 `examples and benchmarks` compiles; a region is how a page shows a part of one.
 
 **The tour quotes `examples/wc.maxon` by line range.** Each `TourStep` also gives `starts`, the text its first line
-begins with, and the build fails when the line says something else, so an edit that moves the lines is caught.
+begins with, and the build fails when the line says something else, so an edit that moves the lines is caught. It holds a
+range's first line alone: an edit inside a range moves its end with nothing failing, so re-range the tour with the edit.
+The program carries no comments, because the tour says so.
 
 **The documents' blocks are checked by the step `samples`** (`tools/gate/suites/samples.maxon`), in every tracked `.md`
 and `.mdx` file but those it excludes: the specs and test corpora, the blog's posts, which are dated records, and the

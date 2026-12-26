@@ -3,7 +3,7 @@
 
 let doneExitCode = 0 as ExitCode
 
-// An answer to act on: a refusal that running the command again does not change.
+// An answer to act on: a refusal, or a saved spec that is not current.
 let actionExitCode = 1 as ExitCode
 
 let noAnswerExitCode = 2 as ExitCode
@@ -21,6 +21,8 @@ export union SpecFault implements Error
 	unknownVersion(spec String, version String)
 	otherVersionSaved(spec String, saved String, latest String)
 	hashDiffers(spec String, version String)
+	// The saved files are not those that were checked before the download.
+	changedMeanwhile(spec String)
 	// The words of these four are the library's: a spec of which nothing is saved, one whose file is not the one saved,
 	// a folder of Canra's own tool, and saved files that cannot be taken.
 	notSaved(reason String)
@@ -31,7 +33,7 @@ export union SpecFault implements Error
 	unreadableCopy(spec String, version String, reason String, latest String)
 	unpublishable(spec String, version String, reason String, page String)
 	localFailure(reason String)
-	refusedCommandLine(problem String)
+	refusedRequest(problem String)
 	unbuilt
 
 	export function message() returns String
@@ -47,6 +49,7 @@ export union SpecFault implements Error
 			unknownVersion(spec, version) gives "canra.dev has no version {version} of {spec}"
 			otherVersionSaved(spec, saved, latest) gives "{spec}@{saved} is saved already: run `{specLine(commandline.specUpdateVerb, operand: spec)}` or `{specLine(commandline.specAddVerb, operand: versioned(spec, version: latest))}`"
 			hashDiffers(spec, version) gives "canra.dev now states another hash for `{spec}@{version}` than the saved copy has: run `{specLine(commandline.specOutdatedVerb)}`"
+			changedMeanwhile(spec) gives "{spec} changed while it was downloaded: run it again"
 			notSaved(reason) gives reason.clone()
 			edited(reason) gives reason.clone()
 			foreign(reason) gives reason.clone()
@@ -54,7 +57,7 @@ export union SpecFault implements Error
 			unreadableCopy(spec, version, reason, latest) gives "the saved `{versioned(spec, version: version)}` no longer reads ({reason}): replace it with `{specLine(commandline.specAddVerb, operand: versioned(spec, version: latest))}`"
 			unpublishable(spec, version, reason, page) gives "canra.dev publishes `{spec}@{version}`, but it cannot be saved: {reason}. Nothing was written; report it at {page}"
 			localFailure(reason) gives reason.clone()
-			refusedCommandLine(problem) gives problem.clone()
+			refusedRequest(problem) gives problem.clone()
 			unbuilt gives "this compiler was built by the bootstrap seed, whose library lacks `{commandline.programName} {commandline.specCommandName}`: build it with `./tools/gate.sh build`"
 		end 'fault'
 	end 'message'
@@ -67,6 +70,7 @@ export union SpecFault implements Error
 			unknownVersion or
 			otherVersionSaved or
 			hashDiffers or
+			changedMeanwhile or
 			notSaved or
 			edited or
 			foreign or
@@ -79,11 +83,18 @@ export union SpecFault implements Error
 			rateLimited or
 			unexpectedStatus or
 			localFailure or
-			refusedCommandLine or
+			refusedRequest or
 			unbuilt gives noAnswerExitCode
 		end 'fault'
 	end 'exitCode'
 end 'SpecFault'
+
+// The working directory, which a spec verb finds its project from: one that cannot be read gives no answer.
+export function workingDirectory() returns FilePath throws SpecFault
+	return try table.currentDirectory() otherwise (problem) 'unreadable'
+		throw SpecFault.localFailure(problem.message())
+	end 'unreadable'
+end 'workingDirectory'
 
 function rateLimitText(seconds Option with String) returns String
 	let limited = "canra.dev is limiting the rate of requests: try again"
