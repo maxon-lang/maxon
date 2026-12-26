@@ -1855,6 +1855,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 22:47:02 | dbf9f4ee | A replaced file keeps its owner and group on Linux and macOS | 497315 | 9136 | 8620 | 8370 | 24971556 | 1882.0 | 1973.3 | eric-pc x64-windows | Lint +17.1% since 96e129da | 4918 | 117379 | 1.7 | 1.9 | 0.5 | 25085 | — | 243798273667 (index 96.782655, per 1000 lines) |
 | 2026-12-26 22:57:22 | 334599f7 | The guide to Canra specs shows a session, and says what is sent and what the hash proves | 497315 | 9100 | 8422 | 8421 | 24971556 | 1873.8 | 1967.5 | eric-pc x64-windows | Lint +16.9% since 96e129da | 4989 | 117379 | 3.4 | 0.1 | 1.7 | 25036 | — | 243836664667 (index 96.781121, dbf9f4ee) |
 | 2026-12-26 23:01:19 | 834f773e | The saved copy of canra/tls is version 3 | 497315 | 9208 | 8604 | 8323 | 24971556 | 1886.7 | 1979.1 | eric-pc x64-windows | Lint +15.7% since 96e129da | 5015 | 117379 | 4.0 | 2.4 | 1.6 | 24778 | — | 243972552328 (index 96.831647, 334599f7) |
+| 2026-12-26 23:18:08 | b111aafd | CI checks the saved Canra specs every week and keeps one issue of what is out of date | 497315 | 9004 | 8473 | 8226 | 24971556 | 1872.5 | 1966.9 | eric-pc x64-windows | Lint +15.9% since 96e129da | 4975 | 117379 | 3.4 | 1.4 | 1.0 | 24824 | — | 243761154300 (index 96.721022, 834f773e) |
 
 ## Accepted rises
 
@@ -2869,6 +2870,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 22:47:02 | dbf9f4ee | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 15515 | 1133.2 | 1.998 | 2.08 | 1.82 | — | 33277244 | 2.000 |
 | 2026-12-26 22:57:22 | 334599f7 | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 14906 | 1136.1 | 1.998 | 1.84 | 1.76 | — | 33277244 | 2.000 |
 | 2026-12-26 23:01:19 | 834f773e | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 15296 | 1134.2 | 1.998 | 1.68 | 1.73 | — | 33277244 | 2.000 |
+| 2026-12-26 23:18:08 | b111aafd | eric-pc x64-windows | 6 | 50691682 | 10954.6 | 15359 | 1132.2 | 1.998 | 2.31 | 1.87 | — | 33277244 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
