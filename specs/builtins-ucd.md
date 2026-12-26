@@ -172,10 +172,10 @@ function categoryOf(cp Codepoint) returns GeneralCategory
 		let rangeStart = try (entry and 2097151) as Codepoint otherwise panic("out of range")
 		let rangeEnd = try ((entry shr 21) and 2097151) as Codepoint otherwise panic("out of range")
 		if cp < rangeStart 'left'
-			hi = try mid - 1 otherwise panic("out of range")
+			hi = mid - 1
 		end 'left' else 'notLeft'
 			if cp > rangeEnd 'right'
-				lo = try mid + 1 otherwise panic("out of range")
+				lo = mid + 1
 			end 'right' else 'found'
 				return (entry shr 42) and 31
 			end 'found'

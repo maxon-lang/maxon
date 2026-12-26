@@ -1137,7 +1137,7 @@ typealias Num = int(i64.min to i64.max)
 
 function sourceKeepsItsOwnType(p Num) returns Num
 	let w = p as Wide
-	return try ((w shr 60) as Num) - (p shr 60) otherwise panic("out of range")
+	return ((w shr 60) as Num) - (p shr 60)
 end 'sourceKeepsItsOwnType'
 
 function castToSigned(v Wide) returns Num

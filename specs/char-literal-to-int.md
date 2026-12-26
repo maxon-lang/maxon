@@ -4312,6 +4312,55 @@ function run(f MakeIndex) returns Index
 	return f()
 end 'run'
 
+function shiftBy(n Index)
+	print("{'a' shl n} {'a' shr n}\n")
+	let t = Four.create(value: 7)
+	print("{t.get(('a' shr 5) as ElementIndex)}\n")
+	print("{t.get(('a' shr n) as ElementIndex)}\n")
+end 'shiftBy'
+
+function main() returns ExitCode
+	shiftBy(2 as Index)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/char-literal-to-int/error.shift-var.maxon:36:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+```
+
+<!-- test: error.shift-const -->
+The constant form of `error.shift-var`: `let n = 2 as Index` is known at compile time, so `'a' shr n` is `24`, outside the four indices of `Four`.
+```maxon
+typealias Index = int(0 to 3)
+
+typealias Word = int(i64.min to i64.max)
+
+typealias Full = int(0 to u64.max)
+
+typealias Pat = bits(64)
+
+typealias Pat8 = bits(8)
+
+typealias Byt = int(0 to 255)
+
+typealias Real = float(0.0 to 1.0)
+
+typealias Four = FixedArray with 4 Count
+
+typealias Indexes = Array with Index
+
+typealias Words = Array with Word
+
+typealias MakeIndex = function() returns Index
+
+function idx(v Index) returns Index
+	return v
+end 'idx'
+
+function run(f MakeIndex) returns Index
+	return f()
+end 'run'
+
 function main() returns ExitCode
 	let n = 2 as Index
 	print("{'a' shl n} {'a' shr n}\n")
@@ -4322,7 +4371,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.shift-var.maxon:37:15: throwing function requires try: 'get' — its index is not proven inside the fixed array's 4 elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to 3)`
+error E3005: specs/char-literal-to-int/error.shift-const.maxon:37:28: Value 24 is outside the range of the indices of 'FixedArray with 4' (int(0 to 3))
 ```
 
 <!-- test: error.svc-field -->
