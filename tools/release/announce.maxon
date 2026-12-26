@@ -1,0 +1,231 @@
+// `release announce`: what the website says of a release, written from RELEASE_NOTES.md: the post that announces it, the page
+// of every release's notes, and the version that the download links are built from. It commits nothing: the files go with the
+// release's branch, and the site is built from the tag.
+
+let announceDryRunFlag = "--dry-run"
+
+let announceWebsiteDirectory = "website"
+
+let announceBlogDirectory = "website/src/content/docs/blog"
+
+let announceNotesDirectory = "website/src/content/docs/docs"
+
+let announceNotesPage = "website/src/content/docs/docs/release-notes.md"
+
+let announceVersionModule = "website/src/version.ts"
+
+let announceIntroductionPath = "/docs/getting-started/introduction/"
+
+// What the version module declares the version with, and what ends it.
+let announceDeclaration = "RELEASE_VERSION = '"
+
+let announceDeclarationEnd = "'"
+
+union AnnounceError implements Error
+	noNotes(cause String, version String)
+	noDate(said String)
+	missing(path String)
+	noDeclaration
+	postExists(path String)
+	unreadable(path String)
+	unwritten(path String)
+
+	function message() returns String
+		return match self 'error'
+			noNotes(cause, version) gives "{cause}\nrelease: {releaseNotesFile} has no section for {version} — write it before announcing"
+			noDate(said) gives "release: today's date cannot be read: {said}"
+			missing(path) gives "release: '{path}' does not exist"
+			noDeclaration gives "release: '{announceVersionModule}' does not declare RELEASE_VERSION in the expected shape"
+			postExists(path) gives "release: {path} already exists; not overwriting"
+			unreadable(path) gives "release: cannot read {path}"
+			unwritten(path) gives "release: cannot write {path}"
+		end 'error'
+	end 'message'
+end 'AnnounceError'
+
+// The host's own command for today's date where it is, as YYYY-MM-DD: the library tells the time in UTC alone.
+function announceDateRequest() returns ProcessRequest
+	#if os(Windows)
+		return ProcessRequest.of("powershell", arguments: ["-NoProfile", "-NonInteractive", "-Command", "(Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)"])
+	#else
+		return ProcessRequest.of("date", arguments: ["+%Y-%m-%d"])
+	#endif
+end 'announceDateRequest'
+
+function announceToday(mutates processes P) uses P returns String throws AnnounceError where P implements ProcessDoor
+	match processes.run(announceDateRequest()) 'ran'
+		ran(result) then return try announceDateOf(result)
+		notFound(program) then throw AnnounceError.noDate("{program} is not on PATH")
+		failed(reason) then throw AnnounceError.noDate(reason.clone())
+	end 'ran'
+end 'announceToday'
+
+function announceDateOf(result ProcessResult) returns String throws AnnounceError
+	if not result.succeeded() then throw AnnounceError.noDate(result.stderr.trim().clone())
+	return result.stdout.trim().clone()
+end 'announceDateOf'
+
+// The post, which is never written again once it is published: it links to the installation page and holds no instruction
+// that a later release changes.
+function announcePost(version ReleaseVersion, date String, body String) returns String
+	let lines = ["---", "title: Maxon {version.number}", "description: Release notes for Maxon {version.number} — what changed in the compiler and standard library.", "date: {date}", "tags:", "  - release", "excerpt: Maxon {version.number} is out. Here's what changed.", "---", "", "**Maxon {version.number} is released.** Archives for every supported target are on the", "[GitHub releases page]({releasesUrl()}/tag/{version.tag()}).", "", "## What changed", "", body.clone(), "", "## Install", "", "To install Maxon or upgrade an existing install, see [Installation]({installationPath}), which also", "shows how to install a specific release.", ""]
+	return lines.joined(separator: "\n")
+end 'announcePost'
+
+// The page of every release, written whole each time: its own head, and RELEASE_NOTES.md from the first release's heading to
+// the end, without the contributors' preamble above it.
+function announcePage(notes String) returns String
+	let head = ["---", "title: Release notes", "description: Every released version of the Maxon compiler and standard library, what changed in it, and how to fix what it broke.", "---", "", "Every released version, newest first.", "", "Maxon breaks compatibility whenever a change makes the language better ([why]({announceIntroductionPath})), and", "every breaking change below carries its fix. The first build of a project with a new release lists the", "ones since the release that last built it, and the MCP `breaking_changes` tool answers the same.", "", "Downloads for each release are on the", "[GitHub releases page]({releasesUrl()}), and the install instructions are in", "[Installation]({installationPath}).", "", ""]
+	var entries = StringArray.create(0)
+	var inside = false
+	for line in notes.split("\n") 'lines'
+		if line.startsWith(sectionMark) then inside = true
+		if inside then entries.push(line.clone())
+	end 'lines'
+	return "{head.joined(separator: "\n")}{entries.joined(separator: "\n")}"
+end 'announcePage'
+
+type Announcement
+	var post as String
+	var page as String
+
+	static function make(post String, page String) returns Self
+		return Self{post: post.clone(), page: page.clone()}
+	end 'make'
+end 'Announcement'
+
+function announcementOf(root String, version ReleaseVersion, date String) returns Announcement throws AnnounceError
+	let body = try releaseNotesSection(root, version: version.number) otherwise (error) 'unwritten'
+		throw AnnounceError.noNotes(error.message(), version: version.number.clone())
+	end 'unwritten'
+	let notes = try releaseNotesText(root) otherwise (error) 'unread'
+		throw AnnounceError.noNotes(error.message(), version: version.number.clone())
+	end 'unread'
+	return Announcement.make(announcePost(version, date: date, body: body), page: announcePage(notes))
+end 'announcementOf'
+
+// The line with its declared version set to this one, none where it declares none.
+function announceDeclared(line String, version String) returns Option with String
+	let found = try line.findFirst(announceDeclaration) otherwise return Option.none
+	let start = try found.bytePos() + announceDeclaration.byteLength() otherwise panic("announceDeclared: a mark lies inside its line")
+	let rest = line.sliceBytes(start, endPos: line.byteLength())
+	let closing = try rest.findFirst(announceDeclarationEnd) otherwise return Option.none
+	return Option.some("{line.sliceBytes(0, endPos: start)}{version}{rest.sliceBytes(closing.bytePos(), endPos: rest.byteLength())}")
+end 'announceDeclared'
+
+// The version module declaring this version, none where no line of it declares one.
+function announceModuleWith(text String, version String) returns Option with String
+	var lines = StringArray.create(0)
+	var declares = false
+	for line in text.split("\n") 'lines'
+		let declared = announceDeclared(line, version: version)
+		if declared.isSome() then declares = true
+		match declared 'line'
+			some(changed) then lines.push(changed.clone())
+			none then lines.push(line.clone())
+		end 'line'
+	end 'lines'
+	if not declares then return Option.none
+	return Option.some(lines.joined(separator: "\n"))
+end 'announceModuleWith'
+
+function announcePath(root String, name String) returns FilePath
+	return try FilePath.from(FilePath.joinedSpelling(root, name: name)) otherwise panic("announcePath: {name} is a path of the program's own")
+end 'announcePath'
+
+function announceWrite(root String, name String, text String) throws AnnounceError
+	try writeWholeFile(announcePath(root, name: name), content: text.toByteArray()) otherwise throw AnnounceError.unwritten(name.clone())
+end 'announceWrite'
+
+// Writes the three files and gives the post's path. Every check comes before the first write, so that a refusal changes
+// nothing, and the post is written last: its presence is what refuses another run.
+function announceWriteAll(root String, version ReleaseVersion, files Announcement) returns String throws AnnounceError
+	for directory in [announceBlogDirectory, announceNotesDirectory] 'directories'
+		if not Directory.exists(announcePath(root, name: directory)) then throw AnnounceError.missing(directory.clone())
+	end 'directories'
+	let modulePath = announcePath(root, name: announceVersionModule)
+	if not File.exists(modulePath) then throw AnnounceError.missing(announceVersionModule.clone())
+	let declared = try File.readText(modulePath) otherwise throw AnnounceError.unreadable(announceVersionModule.clone())
+	var module as String
+	match announceModuleWith(declared, version: version.number) 'module'
+		some(changed) then module = changed.clone()
+		none then throw AnnounceError.noDeclaration
+	end 'module'
+	let post = "{announceBlogDirectory}/{version.postSlug()}.md"
+	if File.exists(announcePath(root, name: post)) then throw AnnounceError.postExists(post.clone())
+	try announceWrite(root, name: announceNotesPage, text: files.page)
+	try announceWrite(root, name: announceVersionModule, text: module)
+	try announceWrite(root, name: post, text: files.post)
+	return post
+end 'announceWriteAll'
+
+union AnnounceRequest
+	help
+	refused(message String)
+	announce(version ReleaseVersion, dryRun bool)
+end 'AnnounceRequest'
+
+function announceUsage() returns StringArray
+	return ["release announce <X.Y.Z> [{announceDryRunFlag}]", "    write the website's post, release notes page and download version for the release, from {releaseNotesFile};", "    {announceDryRunFlag} prints the post and the page and writes nothing"]
+end 'announceUsage'
+
+function announceRequest(args StringArray) returns AnnounceRequest
+	var named = Option.none as Option with String
+	var dryRun = false
+	for arg in args 'arguments'
+		if arg == announceDryRunFlag 'dry'
+			dryRun = true
+		end 'dry' else if isHelpFlag(arg) 'help'
+			return AnnounceRequest.help
+		end 'help' else if arg.startsWith("-") 'unknown'
+			return AnnounceRequest.refused(unknownArgumentMessage(arg))
+		end 'unknown' else 'version'
+			named = Option.some(arg.clone())
+		end 'version'
+	end 'arguments'
+	match named 'named'
+		some(word) then return announceRequestFor(word, dryRun: dryRun)
+		none then return AnnounceRequest.refused("release: pass the released version, e.g. release announce 0.1.1")
+	end 'named'
+end 'announceRequest'
+
+function announceRequestFor(word String, dryRun bool) returns AnnounceRequest
+	match consumes ReleaseVersion.parse(word) 'parsed'
+		some(version) then return AnnounceRequest.announce(version, dryRun: dryRun)
+		none then return AnnounceRequest.refused(notAVersionMessage(word))
+	end 'parsed'
+end 'announceRequestFor'
+
+function runAnnounce(args StringArray, root String, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	match announceRequest(args) 'request'
+		help then return saidUsage(announceUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		announce(version, dryRun) then return announceRelease(root, version: version, dryRun: dryRun, processes: processes, terminal: terminal)
+	end 'request'
+end 'runAnnounce'
+
+function announceRelease(root String, version ReleaseVersion, dryRun bool, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	try announceFiles(root, version: version, dryRun: dryRun, processes: processes, terminal: terminal) otherwise (error) 'refused'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'refused'
+	return exitOK
+end 'announceRelease'
+
+function announceFiles(root String, version ReleaseVersion, dryRun bool, mutates processes P, mutates terminal T) uses P, T throws AnnounceError where P implements ProcessDoor, T implements Terminal
+	let date = try announceToday(processes)
+	let files = try announcementOf(root, version: version, date: date)
+	if dryRun 'shown'
+		let rule = "───────────────────────── {announceNotesPage} ─────────────────────────"
+		let shown = "{files.post}\n{rule}\n\n{files.page}"
+		terminal.say(try shown.cutSuffix("\n") otherwise shown)
+		return
+	end 'shown'
+	let post = try announceWriteAll(root, version: version, files: files)
+	terminal.say("release: wrote {post}\nrelease: wrote {announceNotesPage}\nrelease: set RELEASE_VERSION to {version.number} in {announceVersionModule}")
+	terminal.say("\nrelease: three files written and nothing committed. Commit them on the release branch:\n  git add {announceWebsiteDirectory} && git commit -m 'website: Maxon {version.number}'")
+end 'announceFiles'
+
+function announceVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runAnnounce(args, root: runRoot, processes: doors.processes, terminal: doors.terminal)
+end 'announceVerb'

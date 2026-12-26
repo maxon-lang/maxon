@@ -1,0 +1,80 @@
+// `release dispatch`, over a process door that records: no test can start the real gh.
+
+function dispatchCommand(workflow String, tag String) returns String
+	return "gh workflow run {workflow}.yml --ref {tag}"
+end 'dispatchCommand'
+
+// A door that answers each downstream workflow's start at the tag with success.
+function dispatchGh(tag String) returns ScriptedProcesses
+	var gh = ScriptedProcesses.make()
+	for workflow in downstreamWorkflows 'workflows'
+		gh.on(dispatchCommand(workflow, tag: tag))
+	end 'workflows'
+	return gh
+end 'dispatchGh'
+
+function dispatched(mutates gh ScriptedProcesses, args StringArray) returns VerbResult
+	var terminal = RecordedTerminal.make()
+	let status = runDispatch(args, processes: gh, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'dispatched'
+
+function dispatchStarted(workflows StringArray, tag String) returns String
+	var lines = StringArray.create(0)
+	for workflow in workflows 'workflows'
+		lines.push("release: started {workflow}.yml at {tag}\n")
+	end 'workflows'
+	return lines.joined()
+end 'dispatchStarted'
+
+test 'every downstream workflow is started at the tag, in the list\'s order'
+	var gh = dispatchGh("v0.7.0")
+	let run = dispatched(gh, args: ["v0.7.0"])
+	try run.expect(0, stdout: dispatchStarted(["website", "homebrew", "docker", "vscode-extension", "install-script"], tag: "v0.7.0"), stderr: "")
+	Expect.equal(gh.commands(), expected: "gh workflow run website.yml --ref v0.7.0\ngh workflow run homebrew.yml --ref v0.7.0\ngh workflow run docker.yml --ref v0.7.0\ngh workflow run vscode-extension.yml --ref v0.7.0\ngh workflow run install-script.yml --ref v0.7.0")
+end 'every downstream workflow is started at the tag, in the list\'s order'
+
+test 'a workflow that does not start is reported, the others are still started, and the run fails'
+	var gh = ScriptedProcesses.make()
+	for workflow in downstreamWorkflows 'workflows'
+		if workflow == "homebrew" 'refused'
+			gh.on(dispatchCommand(workflow, tag: "v1.2.3-rc.1"), stderr: "could not create workflow dispatch event: HTTP 422\n", status: 1)
+		end 'refused' else 'accepted'
+			gh.on(dispatchCommand(workflow, tag: "v1.2.3-rc.1"), stdout: "https://example.invalid/runs/1\n")
+		end 'accepted'
+	end 'workflows'
+	let run = dispatched(gh, args: ["v1.2.3-rc.1"])
+	Expect.equal(run.status, expected: 1)
+	Expect.equal(run.errors, expected: "could not create workflow dispatch event: HTTP 422\nrelease: homebrew.yml was not started at v1.2.3-rc.1\n")
+	Expect.contains(run.output, needle: "https://example.invalid/runs/1\nrelease: started website.yml at v1.2.3-rc.1\n")
+	Expect.contains(run.output, needle: "release: started install-script.yml at v1.2.3-rc.1\n")
+	Expect.equal(gh.requests.count(), expected: downstreamWorkflows.count())
+	try gh.script.expectAllGiven()
+end 'a workflow that does not start is reported, the others are still started, and the run fails'
+
+test 'with no gh, and where gh does not run to an end, each workflow is reported'
+	var gh = ScriptedProcesses.make()
+	gh.onMissing(dispatchCommand("website", tag: "v0.7.0"))
+	gh.onFailure(dispatchCommand("homebrew", tag: "v0.7.0"), reason: "no end in time")
+	for workflow in ["docker", "vscode-extension", "install-script"] 'workflows'
+		gh.on(dispatchCommand(workflow, tag: "v0.7.0"))
+	end 'workflows'
+	let run = dispatched(gh, args: ["v0.7.0"])
+	try run.expect(1, stdout: dispatchStarted(["docker", "vscode-extension", "install-script"], tag: "v0.7.0"), stderr: "release: the GitHub CLI (gh) is not on PATH\nrelease: website.yml was not started at v0.7.0\nrelease: no end in time\nrelease: homebrew.yml was not started at v0.7.0\n")
+end 'with no gh, and where gh does not run to an end, each workflow is reported'
+
+test 'what is no version tag is refused and starts nothing'
+	for word in ["0.7.0", "main", "release/0.7.0", "refs/tags/v0.7.0", "vfoo", "v0.7", ""] 'words'
+		var gh = ScriptedProcesses.make()
+		let run = dispatched(gh, args: [word.clone()])
+		Expect.equal(run.status, expected: 2, message: word)
+		Expect.equal(run.errors, expected: "release: \"{word}\" is not a version tag — pass vX.Y.Z, e.g. v0.2.2\n", message: word)
+		Expect.equal(gh.requests.count(), expected: 0, message: word)
+	end 'words'
+	var gh = ScriptedProcesses.make()
+	Expect.equal(dispatched(gh, args: StringArray.create(0)).errors, expected: "release: pass the release's tag, e.g. release dispatch v0.2.2\n")
+	Expect.equal(dispatched(gh, args: ["v0.7.0", "v0.6.0"]).errors, expected: "release: unknown argument 'v0.6.0' (see --help)\n")
+	Expect.equal(dispatched(gh, args: ["--ref"]).errors, expected: "release: unknown argument '--ref' (see --help)\n")
+	Expect.startsWith(dispatched(gh, args: ["-h"]).output, needle: "release dispatch <vX.Y.Z>\n")
+	Expect.equal(gh.requests.count(), expected: 0)
+end 'what is no version tag is refused and starts nothing'

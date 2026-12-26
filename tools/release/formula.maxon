@@ -1,0 +1,318 @@
+// `release formula`: the Homebrew formula of a release, from the archives in dist/ of every target whose channels hold
+// homebrew. It writes dist/homebrew/maxon.rb and publishes nothing: the formula carries the SHA-256 of each archive, so it is
+// generated and never committed beside the source.
+
+let formulaChannel = "homebrew"
+
+let formulaInputDirectory = "dist"
+
+let formulaDirectory = "dist/homebrew"
+
+let formulaFileName = "maxon.rb"
+
+let formulaArchivePrefix = "maxon-"
+
+// The width of a target's column in the listing of what the formula was made from.
+let formulaTargetWidth = 12
+
+// The operating systems and the cpus, each in the order of its blocks.
+let formulaSystems = ["macos", "linux"]
+
+let formulaCpus = ["x64", "arm64"]
+
+union FormulaError implements Error
+	noSystemBlock(system String)
+	noCpuBlock(cpu String)
+	noCpuSymbol(cpu String)
+	noTarget
+	noArchiveExtension(target String, cause String)
+	targets(cause String)
+	unsearchable(target String)
+	noArchive(target String, pattern String)
+	severalVersions(versions String, example String)
+	unreadable(path String)
+	unwritten(path String)
+
+	function message() returns String
+		return match self 'error'
+			noSystemBlock(system) gives "release: the formula has no block for the operating system '{system}'"
+			noCpuBlock(cpu) gives "release: the formula has no block for the cpu '{cpu}'"
+			noCpuSymbol(cpu) gives "release: the formula has no architecture symbol for the cpu '{cpu}'"
+			noTarget gives "release: {tablePath} lists no target in the {formulaChannel} channel"
+			noArchiveExtension(target, cause) gives "{cause}\nrelease: {target} has no archive extension in {tablePath}"
+			targets(cause) gives cause.clone()
+			unsearchable(target) gives "release: could not search {formulaInputDirectory} for the {target} archive"
+			noArchive(target, pattern) gives "release: no {target} archive ({pattern}) in {formulaInputDirectory} — download the release's archives first"
+			severalVersions(versions, example) gives "release: {formulaInputDirectory} holds archives of more than one version ({versions}) — name the one to make the formula of, e.g. release formula {example}"
+			unreadable(path) gives "release: cannot read {path}"
+			unwritten(path) gives "release: cannot write {path}"
+		end 'error'
+	end 'message'
+end 'FormulaError'
+
+function formulaSystemBlock(system String) returns String throws FormulaError
+	if system == "macos" then return "on_macos"
+	if system == "linux" then return "on_linux"
+	throw FormulaError.noSystemBlock(system.clone())
+end 'formulaSystemBlock'
+
+function formulaCpuBlock(cpu String) returns String throws FormulaError
+	if cpu == "x64" then return "on_intel"
+	if cpu == "arm64" then return "on_arm"
+	throw FormulaError.noCpuBlock(cpu.clone())
+end 'formulaCpuBlock'
+
+// What Homebrew's `depends_on arch:` calls the cpu.
+function formulaCpuSymbol(cpu String) returns String throws FormulaError
+	if cpu == "x64" then return "x86_64"
+	if cpu == "arm64" then return "arm64"
+	throw FormulaError.noCpuSymbol(cpu.clone())
+end 'formulaCpuSymbol'
+
+// A target of the channel, its name `cpu-system`, with what the formula calls its parts and the archive that it names.
+type FormulaTarget
+	var name as String
+	var system as String
+	var systemBlock as String
+	var cpu as String
+	var cpuBlock as String
+	var cpuSymbol as String
+	var archiveSuffix as String
+
+	static function make(name String, system String, systemBlock String, cpu String, cpuBlock String, cpuSymbol String, archiveSuffix String) returns Self
+		return Self{name: name.clone(), system: system.clone(), systemBlock: systemBlock.clone(), cpu: cpu.clone(), cpuBlock: cpuBlock.clone(), cpuSymbol: cpuSymbol.clone(), archiveSuffix: archiveSuffix.clone()}
+	end 'make'
+end 'FormulaTarget'
+
+typealias FormulaTargets = Array with FormulaTarget
+
+// The target of the name, split at its first `-`, every part of which the formula has a block for.
+function formulaTargetOf(name String, archiveSuffix String) returns FormulaTarget throws FormulaError
+	let parts = name.split("-")
+	let cpu = try parts.first() otherwise panic("formulaTargetOf: a split gives a piece")
+	let system = wordsFrom(parts, first: 1).joined(separator: "-")
+	let systemBlock = try formulaSystemBlock(system)
+	let cpuBlock = try formulaCpuBlock(cpu)
+	let cpuSymbol = try formulaCpuSymbol(cpu)
+	return FormulaTarget.make(name, system: system, systemBlock: systemBlock, cpu: cpu, cpuBlock: cpuBlock, cpuSymbol: cpuSymbol, archiveSuffix: archiveSuffix)
+end 'formulaTargetOf'
+
+// The targets of the channel, in the order of the formula's blocks.
+function formulaTargets(targets ReleaseTargets) returns FormulaTargets throws FormulaError
+	var listed = FormulaTargets.create(0)
+	for target in targets 'targets'
+		if not target.channels.contains(formulaChannel) then continue 'targets'
+		listed.push(try formulaTargetOf(target.name, archiveSuffix: target.archiveSuffix))
+	end 'targets'
+	if listed.count() == 0 then throw FormulaError.noTarget
+	var ordered = FormulaTargets.create(0)
+	for system in formulaSystems 'systems'
+		for cpu in formulaCpus 'cpus'
+			for target in listed 'listed'
+				if target.system == system and target.cpu == cpu then ordered.push(target.clone())
+			end 'listed'
+		end 'cpus'
+	end 'systems'
+	return ordered
+end 'formulaTargets'
+
+// The homebrew targets that a release is packaged for, those a CI host runs: a row of the channel that none runs has no
+// archive to make a formula of.
+function formulaReleaseTargets(root String) returns FormulaTargets throws FormulaError
+	let targets = try releaseTargets(root) otherwise (error) 'unlisted'
+		match error 'why'
+			noArchive(target) then throw FormulaError.noArchiveExtension(target.clone(), cause: error.message())
+			table or
+			noneNative then throw FormulaError.targets(error.message())
+		end 'why'
+	end 'unlisted'
+	try formulaRefuseUnreleased(root)
+	return try formulaTargets(targets)
+end 'formulaReleaseTargets'
+
+function formulaRefuseUnreleased(root String) throws FormulaError
+	let table = try TargetTable.read(root) otherwise (error) 'unread'
+		throw FormulaError.targets("release: {error.text()}")
+	end 'unread'
+	let unreleased = try table.rowsWhere(["{channelsColumn}{assignmentMark}{formulaChannel}", crossSelector.clone()]) otherwise (error) 'unread'
+		throw FormulaError.targets("release: {error.text()}")
+	end 'unread'
+	let row = try unreleased.first() otherwise return
+	let at = try table.columnAt(targetColumn) otherwise (error) 'unnamed'
+		throw FormulaError.targets("release: {error.text()}")
+	end 'unnamed'
+	throw FormulaError.noArchiveExtension(cellOf(row, column: at), cause: "release: {cellOf(row, column: at)} is not a target that a release is packaged for")
+end 'formulaRefuseUnreleased'
+
+// The version that an archive's name carries, none where the name is no archive of the target.
+function formulaVersionOf(fileName String, target FormulaTarget) returns Option with String
+	let named = try fileName.cutPrefix(formulaArchivePrefix) otherwise return Option.none
+	let version = try named.cutSuffix("-{target.name}.{target.archiveSuffix}") otherwise return Option.none
+	if version.isEmpty() then return Option.none
+	return Option.some(version.clone())
+end 'formulaVersionOf'
+
+// The versions whose archive of the target dist/ holds.
+function formulaVersionsOf(root String, target FormulaTarget) returns StringArray throws FormulaError
+	let dist = try FilePath.from(FilePath.joinedSpelling(root, name: formulaInputDirectory)) otherwise throw FormulaError.unsearchable(target.name.clone())
+	let entries = try Directory.list(dist, endingIn: ".{target.archiveSuffix}") otherwise throw FormulaError.unsearchable(target.name.clone())
+	var versions = StringArray.create(0)
+	for entry in entries 'entries'
+		if Directory.exists(entry) then continue 'entries'
+		match formulaVersionOf(entry.filename(), target: target) 'version'
+			some(version) then versions.push(version.clone())
+			none then continue 'entries'
+		end 'version'
+	end 'entries'
+	return versions
+end 'formulaVersionsOf'
+
+typealias FormulaVersions = Array with StringArray
+
+function formulaPattern(target FormulaTarget, version String) returns String
+	return "{formulaArchivePrefix}{version}-{target.name}.{target.archiveSuffix}"
+end 'formulaPattern'
+
+// The one version that dist/ holds an archive of, for any target.
+function formulaOnlyVersion(targets FormulaTargets, held FormulaVersions) returns String throws FormulaError
+	var found = StringArray.create(0)
+	for versions in held 'targets'
+		for version in versions 'versions'
+			if not found.contains(version) then found.push(version.clone())
+		end 'versions'
+	end 'targets'
+	found.sort()
+	if found.count() == 0 'empty'
+		let first = try targets.first() otherwise panic("formulaOnlyVersion: the channel has a target")
+		throw FormulaError.noArchive(first.name.clone(), pattern: formulaPattern(first, version: "*"))
+	end 'empty'
+	if found.count() > 1 then throw FormulaError.severalVersions(found.joined(separator: ", "), example: found.last().clone())
+	return found.first().clone()
+end 'formulaOnlyVersion'
+
+// The version the formula is made of: the one asked for, or else the only one that dist/ holds. Every target has to have its
+// archive of it.
+function formulaVersion(targets FormulaTargets, held FormulaVersions, asked Option with String) returns String throws FormulaError
+	var version as String
+	match asked 'asked'
+		some(named) then version = named.clone()
+		none then version = try formulaOnlyVersion(targets, held: held)
+	end 'asked'
+	for (i, target) in targets.enumerated() 'listed'
+		let versions = try held.get(i) otherwise panic("formulaVersion: the versions of each target")
+		if not versions.contains(version) then throw FormulaError.noArchive(target.name.clone(), pattern: formulaPattern(target, version: version))
+	end 'listed'
+	return version
+end 'formulaVersion'
+
+function formulaHash(path FilePath) returns String throws FormulaError
+	let bytes = try File.readBinary(path) otherwise throw FormulaError.unreadable(path.path.clone())
+	return Hex.encode(sha256(bytes))
+end 'formulaHash'
+
+// The block of one operating system: the download of each cpu it is built for, and where that is one cpu alone, the demand
+// for it, so that Homebrew refuses the other rather than finding no download.
+function formulaSystemLines(root String, system String, targets FormulaTargets, version String) returns StringArray throws FormulaError
+	var served = FormulaTargets.create(0)
+	for target in targets 'targets'
+		if target.system == system then served.push(target.clone())
+	end 'targets'
+	var lines = StringArray.create(0)
+	if served.count() == 0 then return lines
+	lines.push("  {served.first().systemBlock} do")
+	if served.count() == 1 then lines.push("    depends_on arch: :{served.first().cpuSymbol}")
+	for target in served 'served'
+		let file = formulaPattern(target, version: version)
+		let path = try FilePath.from(FilePath.joinedSpelling(root, name: "{formulaInputDirectory}/{file}")) otherwise throw FormulaError.unreadable(file.clone())
+		lines.push("    {target.cpuBlock} do")
+		lines.push("      url \"{releasesUrl()}/download/v{version}/{file}\"")
+		lines.push("      sha256 \"{try formulaHash(path)}\"")
+		lines.push("    end")
+	end 'served'
+	lines.push("  end")
+	lines.push("")
+	return lines
+end 'formulaSystemLines'
+
+function formulaText(root String, targets FormulaTargets, version String) returns String throws FormulaError
+	var lines = ["# Generated by tools/installer/homebrew/generate.sh — do not edit by hand.", "class Maxon < Formula", "  desc \"Systems language whose compiler is written in itself\"", "  homepage \"{siteUrl}\"", "  license any_of: [\"MIT\", \"Apache-2.0\"]", ""]
+	for system in formulaSystems 'systems'
+		lines.append(try formulaSystemLines(root, system: system, targets: targets, version: version))
+	end 'systems'
+	lines.append(formulaInstallLines())
+	return "{lines.joined(separator: "\n")}\n"
+end 'formulaText'
+
+// What the formula does once it has the archive, and how Homebrew tests it.
+function formulaInstallLines() returns StringArray
+	return ["  def install", "    # ⛔ THE COMPILER, ITS STANDARD LIBRARY AND ITS RUNTIME MUST STAY SIBLINGS. `maxon` finds `stdlib/`", "    # and `runtime/` by walking up from its own executable, so installing the binary into `bin` on its", "    # own would leave it unable to compile at all. The whole tree goes into libexec, and `bin/maxon` is", "    # a symlink to it — the compiler resolves that link, so the walk starts in the real prefix.", "    libexec.install Dir[\"*\"]", "    bin.install_symlink libexec/\"maxon\"", "  end", "", "  test do", "    (testpath/\"hello.maxon\").write <<~MAXON", "      typealias ExitCode = int(0 to 255)", "", "      function main() returns ExitCode", "      \\tprint(\"hello\\\\n\")", "      \\treturn 0", "      end 'main'", "    MAXON", "", "    assert_match version.to_s, shell_output(\"#\{bin\}/maxon version\")", "    system bin/\"maxon\", \"build\", testpath/\"hello.maxon\", \"--output=#\{testpath\}/hello\"", "    assert_equal \"hello\\n\", shell_output(testpath/\"hello\")", "  end", "end"]
+end 'formulaInstallLines'
+
+function formulaPath() returns String
+	return "{formulaDirectory}/{formulaFileName}"
+end 'formulaPath'
+
+// What the verb says once the formula is written.
+function formulaReport(targets FormulaTargets, version String) returns String
+	var lines = ["release: wrote {formulaPath()} for {version}"]
+	for target in targets 'targets'
+		var label = "{target.name}:"
+		while label.byteLength() < formulaTargetWidth 'padded'
+			label = "{label} "
+		end 'padded'
+		lines.push("  {label} {formulaPattern(target, version: version)}")
+	end 'targets'
+	lines.push("")
+	lines.push("⚠ The release must be live before the formula resolves. To publish it:")
+	lines.push("    commit this file to maxon-lang/homebrew-tap as Formula/maxon.rb")
+	lines.push("  then it installs with:")
+	lines.push("    brew install maxon-lang/tap/maxon")
+	return lines.joined(separator: "\n")
+end 'formulaReport'
+
+function writeFormula(root String, asked Option with String) returns String throws FormulaError
+	let targets = try formulaReleaseTargets(root)
+	var held = FormulaVersions.create(0)
+	for target in targets 'targets'
+		held.push(try formulaVersionsOf(root, target: target))
+	end 'targets'
+	let version = try formulaVersion(targets, held: held, asked: asked)
+	let text = try formulaText(root, targets: targets, version: version)
+	let formula = try pathInMadeDirectory(FilePath.joinedSpelling(root, name: formulaDirectory), name: formulaFileName) otherwise throw FormulaError.unwritten(formulaPath())
+	try writeWholeFile(formula, content: text.toByteArray()) otherwise throw FormulaError.unwritten(formulaPath())
+	return formulaReport(targets, version: version)
+end 'writeFormula'
+
+function formulaUsage() returns StringArray
+	return ["release formula [<X.Y.Z>]", "    write {formulaPath()} from the release's archives in {formulaInputDirectory}/; with no version, of the one version they have"]
+end 'formulaUsage'
+
+function runFormula(args StringArray, root String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	let unasked = Option.none as Option with String
+	match oneWord(args) 'asked'
+		help then return saidUsage(formulaUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		nothing then return sayFormula(root, asked: unasked, terminal: terminal)
+		word(text) then return formulaOfWord(root, word: text, terminal: terminal)
+	end 'asked'
+end 'runFormula'
+
+function formulaOfWord(root String, word String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	match consumes ReleaseVersion.parse(word) 'parsed'
+		some(version) then return sayFormula(root, asked: Option.some(version.number.clone()), terminal: terminal)
+		none then return refusedArguments(notAVersionMessage(word), terminal: terminal)
+	end 'parsed'
+end 'formulaOfWord'
+
+function sayFormula(root String, asked Option with String, mutates terminal T) uses T returns ExitCode where T implements Terminal
+	let said = try writeFormula(root, asked: asked) otherwise (error) 'unmade'
+		terminal.complain(error.message())
+		return exitFailed
+	end 'unmade'
+	terminal.say(said)
+	return exitOK
+end 'sayFormula'
+
+function formulaVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runFormula(args, root: runRoot, terminal: doors.terminal)
+end 'formulaVerb'

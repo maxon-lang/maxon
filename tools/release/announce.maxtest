@@ -1,0 +1,190 @@
+// `release announce`, over a tree of its own: every check, each leaving every file as it was, and what it writes.
+
+let announceTestNotes = "# Release notes\n\nFor contributors.\n\n## 0.7.0 — 2026-12-23\n\n### Added\n\n- `a` and $b\n\n## 0.6.0 — 2026-12-05\n\n- older\n"
+
+let announceTestModule = "// The version.\nexport const RELEASE_VERSION = '0.6.0';\n"
+
+let announceTestOldPage = "old page\n"
+
+let announceTestPost = "website/src/content/docs/blog/maxon-0-7-0.md"
+
+// A date command that answers with the day.
+function announceClockOf(day String) returns ScriptedProcesses
+	var processes = ScriptedProcesses.make()
+	processes.on(announceDateRequest().commandText(), stdout: "{day}\n")
+	return processes
+end 'announceClockOf'
+
+// A tree as announce finds one, with the blog's and the pages' directories.
+function announceTree() returns TestRepository
+	let tree = TestRepository.make()
+	tree.write("RELEASE_NOTES.md", text: announceTestNotes)
+	tree.write("website/src/content/docs/blog/maxon-0-6-0.md", text: "published\n")
+	tree.write("website/src/content/docs/docs/release-notes.md", text: announceTestOldPage)
+	tree.write("website/src/version.ts", text: announceTestModule)
+	return tree
+end 'announceTree'
+
+function announceRun(tree TestRepository, args StringArray) returns VerbResult
+	var processes = announceClockOf("2026-12-26")
+	var terminal = RecordedTerminal.make()
+	let status = runAnnounce(args, root: tree.path(), processes: processes, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'announceRun'
+
+let announceNoFile = "(no file)"
+
+// The text of a file of the tree, or `announceNoFile`.
+function announceShown(tree TestRepository, name String) returns String
+	let path = try FilePath.from(FilePath.joinedSpelling(tree.path(), name: name)) otherwise panic("announceShown: no path")
+	if not File.exists(path) then return announceNoFile.clone()
+	return try File.readText(path) otherwise panic("announceShown: cannot read {name}")
+end 'announceShown'
+
+// What the three files that announce writes hold.
+function expectFiles(tree TestRepository, post String, page String, module String) throws TestFailure
+	try Expect.equal(announceShown(tree, name: announceTestPost), expected: post)
+	try Expect.equal(announceShown(tree, name: announceNotesPage), expected: page)
+	try Expect.equal(announceShown(tree, name: announceVersionModule), expected: module)
+end 'expectFiles'
+
+// The tree is as announce found it: no post, the page and the module unchanged.
+function expectNothingWritten(tree TestRepository, module String) throws TestFailure
+	try expectFiles(tree, post: announceNoFile, page: announceTestOldPage, module: module)
+end 'expectNothingWritten'
+
+function expectAnnounceRefusal(tree TestRepository, errors String) throws TestFailure
+	let run = announceRun(tree, args: ["0.7.0"])
+	try run.expect(1, stdout: "", stderr: errors)
+end 'expectAnnounceRefusal'
+
+function expectRefusedAnnouncement(tree TestRepository, errors String, module String) throws TestFailure
+	try expectAnnounceRefusal(tree, errors: errors)
+	try expectNothingWritten(tree, module: module)
+	tree.remove()
+end 'expectRefusedAnnouncement'
+
+function announceRemove(tree TestRepository, name String)
+	let path = try FilePath.from(FilePath.joinedSpelling(tree.path(), name: name)) otherwise panic("announceRemove: no path")
+	_ = Directory.removeTree(path)
+end 'announceRemove'
+
+let announceExpectedPost = "---\ntitle: Maxon 0.7.0\ndescription: Release notes for Maxon 0.7.0 — what changed in the compiler and standard library.\ndate: 2026-12-26\ntags:\n  - release\nexcerpt: Maxon 0.7.0 is out. Here's what changed.\n---\n\n**Maxon 0.7.0 is released.** Archives for every supported target are on the\n[GitHub releases page](https://github.com/maxon-lang/maxon/releases/tag/v0.7.0).\n\n## What changed\n\n### Added\n\n- `a` and $b\n\n## Install\n\nTo install Maxon or upgrade an existing install, see [Installation](/docs/getting-started/installation/), which also\nshows how to install a specific release.\n"
+
+let announceExpectedPage = "---\ntitle: Release notes\ndescription: Every released version of the Maxon compiler and standard library, what changed in it, and how to fix what it broke.\n---\n\nEvery released version, newest first.\n\nMaxon breaks compatibility whenever a change makes the language better ([why](/docs/getting-started/introduction/)), and\nevery breaking change below carries its fix. The first build of a project with a new release lists the\nones since the release that last built it, and the MCP `breaking_changes` tool answers the same.\n\nDownloads for each release are on the\n[GitHub releases page](https://github.com/maxon-lang/maxon/releases), and the install instructions are in\n[Installation](/docs/getting-started/installation/).\n\n## 0.7.0 — 2026-12-23\n\n### Added\n\n- `a` and $b\n\n## 0.6.0 — 2026-12-05\n\n- older\n"
+
+test 'the post, the page and the version are written, and nothing else is said'
+	let tree = announceTree()
+	let run = announceRun(tree, args: ["v0.7.0"])
+	try run.expect(0, stdout: "release: wrote {announceTestPost}\nrelease: wrote website/src/content/docs/docs/release-notes.md\nrelease: set RELEASE_VERSION to 0.7.0 in website/src/version.ts\n\nrelease: three files written and nothing committed. Commit them on the release branch:\n  git add website && git commit -m 'website: Maxon 0.7.0'\n", stderr: "")
+	try expectFiles(tree, post: announceExpectedPost, page: announceExpectedPage, module: "// The version.\nexport const RELEASE_VERSION = '0.7.0';\n")
+	tree.remove()
+end 'the post, the page and the version are written, and nothing else is said'
+
+test 'a dry run prints the post and the page, asks for no website and writes nothing'
+	let tree = announceTree()
+	announceRemove(tree, name: announceWebsiteDirectory)
+	let run = announceRun(tree, args: ["0.7.0", "--dry-run"])
+	try run.expect(0, stdout: "{announceExpectedPost}\n───────────────────────── website/src/content/docs/docs/release-notes.md ─────────────────────────\n\n{announceExpectedPage}", stderr: "")
+	try expectFiles(tree, post: announceNoFile, page: announceNoFile, module: announceNoFile)
+	tree.remove()
+end 'a dry run prints the post and the page, asks for no website and writes nothing'
+
+test 'the command line is one version and --dry-run, or a request for help'
+	let tree = announceTree()
+	let usage = "release: pass the released version, e.g. release announce 0.1.1\n"
+	Expect.equal(announceRun(tree, args: StringArray.create(0)).errors, expected: usage)
+	Expect.equal(announceRun(tree, args: ["--dry-run"]).errors, expected: usage)
+	Expect.equal(announceRun(tree, args: ["0.7.0", "--dry"]).errors, expected: "release: unknown argument '--dry' (see --help)\n")
+	Expect.equal(announceRun(tree, args: ["0.7"]).errors, expected: "release: \"0.7\" is not a version — pass X.Y.Z, e.g. 0.2.2\n")
+	for args in [["--dry"], ["0.7"], StringArray.create(0)] 'refused'
+		Expect.equal(announceRun(tree, args: args.clone()).status, expected: 2)
+	end 'refused'
+	let help = announceRun(tree, args: ["-h"])
+	Expect.equal(help.status, expected: 0)
+	Expect.startsWith(help.output, needle: "release announce <X.Y.Z> [--dry-run]\n")
+	try expectNothingWritten(tree, module: announceTestModule)
+	tree.remove()
+end 'the command line is one version and --dry-run, or a request for help'
+
+test 'a version with no section in the release notes is not announced'
+	let tree = announceTree()
+	tree.write("RELEASE_NOTES.md", text: "## 0.6.0 — 2026-12-05\n\n- older\n")
+	try expectRefusedAnnouncement(tree, errors: "release: RELEASE_NOTES.md has no entry for 0.7.0 — write one before releasing\n  `release notes --commits-since` lists what has landed since the last release.\nrelease: RELEASE_NOTES.md has no section for 0.7.0 — write it before announcing\n", module: announceTestModule)
+end 'a version with no section in the release notes is not announced'
+
+test 'a site with no blog directory, no pages directory or no version module is refused before anything is written'
+	let noBlog = announceTree()
+	announceRemove(noBlog, name: announceBlogDirectory)
+	try expectRefusedAnnouncement(noBlog, errors: "release: 'website/src/content/docs/blog' does not exist\n", module: announceTestModule)
+	let noPages = announceTree()
+	announceRemove(noPages, name: announceNotesDirectory)
+	try expectAnnounceRefusal(noPages, errors: "release: 'website/src/content/docs/docs' does not exist\n")
+	try expectFiles(noPages, post: announceNoFile, page: announceNoFile, module: announceTestModule)
+	noPages.remove()
+	let noModule = announceTree()
+	let path = try FilePath.from(FilePath.joinedSpelling(noModule.path(), name: announceVersionModule)) otherwise panic("no path")
+	try File.delete(path) otherwise panic("cannot delete the module")
+	try expectAnnounceRefusal(noModule, errors: "release: 'website/src/version.ts' does not exist\n")
+	try expectFiles(noModule, post: announceNoFile, page: announceTestOldPage, module: announceNoFile)
+	noModule.remove()
+end 'a site with no blog directory, no pages directory or no version module is refused before anything is written'
+
+test 'a version module that declares no version in the expected shape is refused'
+	for module in ["export const VERSION = '0.6.0';\n", "export const RELEASE_VERSION = \"0.6.0\";\n", "export const RELEASE_VERSION = '0.6.0\n"] 'modules'
+		let tree = announceTree()
+		tree.write(announceVersionModule, text: module)
+		try expectRefusedAnnouncement(tree, errors: "release: 'website/src/version.ts' does not declare RELEASE_VERSION in the expected shape\n", module: module.clone())
+	end 'modules'
+end 'a version module that declares no version in the expected shape is refused'
+
+test 'a post that exists is not overwritten, and nothing else is written'
+	let tree = announceTree()
+	tree.write(announceTestPost, text: "edited by hand\n")
+	try expectAnnounceRefusal(tree, errors: "release: {announceTestPost} already exists; not overwriting\n")
+	try expectFiles(tree, post: "edited by hand\n", page: announceTestOldPage, module: announceTestModule)
+	tree.remove()
+end 'a post that exists is not overwritten, and nothing else is written'
+
+test 'a file that cannot be written leaves no post, so the run can be made again'
+	let tree = announceTree()
+	announceRemove(tree, name: announceNotesPage)
+	tree.write("{announceNotesPage}/in-the-way", text: "")
+	try expectAnnounceRefusal(tree, errors: "release: cannot write website/src/content/docs/docs/release-notes.md\n")
+	Expect.equal(announceShown(tree, name: announceTestPost), expected: announceNoFile)
+	Expect.equal(announceShown(tree, name: announceVersionModule), expected: announceTestModule)
+	announceRemove(tree, name: announceNotesPage)
+	Expect.equal(announceRun(tree, args: ["0.7.0"]).status, expected: 0)
+	try expectFiles(tree, post: announceExpectedPost, page: announceExpectedPage, module: "// The version.\nexport const RELEASE_VERSION = '0.7.0';\n")
+	tree.remove()
+end 'a file that cannot be written leaves no post, so the run can be made again'
+
+test 'a date that cannot be read refuses the announcement'
+	for failing in ["missing", "refused"] 'ways'
+		let tree = announceTree()
+		var processes = ScriptedProcesses.make()
+		if failing == "missing" 'missing'
+			processes.onMissing(announceDateRequest().commandText())
+		end 'missing' else 'refused'
+			processes.on(announceDateRequest().commandText(), stderr: "date: no clock\n", status: 1)
+		end 'refused'
+		var terminal = RecordedTerminal.make()
+		Expect.equal(runAnnounce(["0.7.0"], root: tree.path(), processes: processes, terminal: terminal), expected: 1, message: failing)
+		Expect.startsWith(terminal.errors, needle: "release: today's date cannot be read: ", message: failing)
+		try expectNothingWritten(tree, module: announceTestModule)
+		tree.remove()
+	end 'ways'
+end 'a date that cannot be read refuses the announcement'
+
+test 'the host\'s own date command answers with YYYY-MM-DD'
+	var processes = LiveProcesses.make()
+	let day = try announceToday(processes) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+	let parts = day.split("-")
+	Expect.equal(parts.count(), expected: 3, message: day)
+	for (i, part) in parts.enumerated() 'parts'
+		Expect.isTrue(isMadeOf(part, bytes: decimalDigits), message: day)
+		Expect.equal(part.byteLength(), expected: 4 if i == 0 else 2, message: day)
+	end 'parts'
+end 'the host\'s own date command answers with YYYY-MM-DD'
