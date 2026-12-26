@@ -187,9 +187,13 @@
 	// as Go's netpoll makes it: its none says that nothing has come.
 	function eventQueueWait(context Count, scheduler Count, events Count, delay Count) returns Count
 		let queue = __Raw.loadWord(scheduler, offset: schedEventQueueOffset)
-		var got = keventTake(queue, events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
-		while waitEndedEarly(got) and delay == takeEventsNoWait 'again'
-			got = keventTake(queue, events: events, slots: eventSlots, timeout: eventWaitArgument(context, delay: delay))
+		let time = eventWaitArgument(context, delay: delay)
+		let waits = delay != takeEventsNoWait
+		if waits then markAsleep(context)
+		var got = keventTake(queue, events: events, slots: eventSlots, timeout: time)
+		if waits then markAwake(context)
+		while waitEndedEarly(got) and not waits 'again'
+			got = keventTake(queue, events: events, slots: eventSlots, timeout: time)
 		end 'again'
 		if waitEndedEarly(got) then return 0
 		if failed(got) then panic("the event queue's wait failed")
@@ -275,7 +279,10 @@
 	// does an expiry of an earlier arm that such a signal left pending.
 	function monitorTimerSleep(queue Count, micros Count)
 		criticalTimerArm(queue, key: monitorTimerKey, nanos: try micros * nanosPerMicro otherwise panic("a sleep of the monitor past a word of nanoseconds"))
+		let context = __Raw.threadContext()
+		markAsleep(context)
 		let got = keventTake(queue, events: __Raw.frameBuffer(macosKeventBytes), slots: oneEvent, timeout: noTimeout)
+		markAwake(context)
 		if failed(got) and not waitEndedEarly(got) then panic("the monitor's wait on its timer failed")
 	end 'monitorTimerSleep'
 

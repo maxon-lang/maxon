@@ -248,6 +248,22 @@
 		return read
 	end 'readExceptionPorts'
 
+	// receivedWithin is mach_msg's receive of one message on a port into a buffer of exceptionBufferBytes, for at most timeoutMs.
+	// A signal breaks the receive off (MACH_RCV_INTERRUPT), and it is made again for the time that is left, as Go's notetsleep
+	// asks again (timeLeft): mach_msg left to itself asks again with the whole timeout, so that under signals nearer each other
+	// than that it never ends.
+	function receivedWithin(buffer Count, port Count, timeoutMs Count) returns Count
+		let context = __Raw.threadContext()
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: try timeoutMs * nanosPerMilli otherwise panic("a receive's time past a word of nanoseconds"))
+		var millis = timeoutMs
+		while true 'receive'
+			let received = machResult(__Raw.callImport7("mach_msg", arg1: buffer, arg2: macosMachRcvMsg or macosMachRcvTimeout or macosMachRcvInterrupt, arg3: 0, arg4: exceptionBufferBytes, arg5: port, arg6: millis, arg7: ownPort))
+			if received != macosMachRcvInterrupted and (received != macosMachRcvTimedOut or millis == 0) then return received
+			millis = waitMillis(timeLeft(context, deadline: deadline))
+		end 'receive'
+		panic("a receive of an exception left its loop")
+	end 'receivedWithin'
+
 	// receiveException waits at most timeoutMs milliseconds, in the blocking bracket, for one exception message on the
 	// claim's port, and writes it to event (eventThreadOffset...): the thread's port, a send right the caller now holds, the
 	// exception, its two codes (0 for one it does not carry) and the reply port, a send-once right the caller holds until it
@@ -256,7 +272,7 @@
 	function receiveException(port Count, event Count, timeoutMs Count) returns Count
 		let buffer = allocUncounted(exceptionBufferBytes)
 		enterBlocking()
-		let received = machResult(__Raw.callImport7("mach_msg", arg1: buffer, arg2: macosMachRcvMsg or macosMachRcvTimeout, arg3: 0, arg4: exceptionBufferBytes, arg5: port, arg6: timeoutMs, arg7: ownPort))
+		let received = receivedWithin(buffer, port: port, timeoutMs: timeoutMs)
 		exitBlocking()
 		if received != machSuccessCode 'none'
 			freeUncounted(buffer)

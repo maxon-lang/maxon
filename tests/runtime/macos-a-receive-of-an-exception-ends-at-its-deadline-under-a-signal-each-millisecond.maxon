@@ -1,0 +1,77 @@
+// On macOS a signal breaks off a Mach receive, and mach_msg asks again with its whole timeout unless it is told to hand the break
+// to its caller (MACH_RCV_INTERRUPT). A profile signals the runtime's threads many times a second, so the receive of a debugger's
+// exception has to ask for the time that is left itself. A thread of the test's own sends main's thread the preemption signal each
+// millisecond while the receive waits on a port that nothing is sent to. It stops testSignalNanos after the receive began: a
+// receive that begins its whole time again at each signal ends only then.
+//> a receive of an exception that none comes for: held
+
+let testTimeoutMs = 200 as Count
+
+let testSignalNanos = 2000000000 as Count
+
+let testSignalMicros = 1000 as Count
+
+// Fewer than this and the receive was held under no signals to speak of.
+let testFewestSignals = 5 as Count
+
+// The words of the test: main's thread, the time until which it is signalled, how many signals it has been sent and whether the
+// signaller is to end.
+let testThreadOffset = 0 as Count
+
+let testUntilOffset = 8 as Count
+
+let testSentOffset = 16 as Count
+
+let testStopOffset = 24 as Count
+
+let testBytes = 32 as Count
+
+// The room of the record that the receive writes an exception to.
+let testEventBytes = 64 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	let words = keep(testBytes)
+	__Raw.storeWord(words, offset: testThreadOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+	var port = 0 as Count
+	if machResult(__Raw.callImport3("mach_port_allocate", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: macosMachPortRightReceive, arg3: __Raw.addressOf(port))) != machSuccessCode then panic("no port was made")
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testSignals"), argument: words)
+	let event = keep(testEventBytes)
+	let began = monotonicNanos()
+	__Raw.storeRelease(words, offset: testUntilOffset, value: __Raw.wrappingAdd(began, right: testSignalNanos))
+	let received = receiveException(port and lowHalfMask, event: event, timeoutMs: testTimeoutMs)
+	let took = __Raw.wrappingSub(monotonicNanos(), right: began)
+	let signals = __Raw.loadAcquire(words, offset: testSentOffset)
+	__Raw.storeRelease(words, offset: testStopOffset, value: set)
+	var verdict = "held"
+	if received != macosMachRcvTimedOut 'other'
+		verdict = "gave {received}"
+	end 'other' else if took < testTimeoutMs * nanosPerMilli 'early'
+		verdict = "ended early, after {took / nanosPerMicro} us"
+	end 'early' else if took >= testSignalNanos 'late'
+		verdict = "lasted past the signals, {took / nanosPerMilli} ms"
+	end 'late' else if signals < testFewestSignals 'quiet'
+		verdict = "had {signals} signals"
+	end 'quiet'
+	write(standardOutputStream, text: "a receive of an exception that none comes for: {verdict}\n")
+	return 0
+end 'main'
+
+function testSignals(context Count)
+	let words = testThreadArgument(context)
+	while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'signalling'
+		if monotonicNanos() < __Raw.loadAcquire(words, offset: testUntilOffset) 'asked'
+			signalThread(__Raw.loadWord(words, offset: testThreadOffset), signal: preemptionSignal)
+			_ = __Raw.atomicAdd(words, offset: testSentOffset, value: 1)
+		end 'asked'
+		sleepMicros(context, micros: testSignalMicros)
+	end 'signalling'
+	endTestThread(context)
+end 'testSignals'
+
+// Mach messages are macOS's.
+// with: runtime/signals
+// with: runtime/threads
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi

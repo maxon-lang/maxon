@@ -1,0 +1,456 @@
+// On macOS a thread that sleeps in a wait of the runtime's own holds 1 in its context's word contextAsleepOffset, which another
+// thread reads, and any other thread holds 0: one that computes, one in a call of the program's own that waits, one in a take of the
+// event queue that does not wait, and a new thread on the context of one that ended. A row is a party held in one state: a row of a
+// sleep passes once testSteadyReads reads in a row find the mark, and a row of no sleep where none of that many reads finds it. A
+// green thread that sleeps holds its processor, so a program of one processor runs no row and says what each must say.
+//> an idle worker in its park: asleep
+//> a green thread waiting for a runtime lock: asleep
+//> the same inside a function on the worker's stack: asleep
+//> a green thread in a timed sleep on a note: asleep
+//> a green thread in sleepMicros: asleep
+//> the same inside a function on the worker's stack: asleep
+//> the thread that waits in the event queue: asleep
+//> the monitor on its timer: asleep
+//> the monitor in its deep rest: asleep
+//> a green thread that takes events without a wait: awake
+//> a green thread in a read of an empty pipe: awake
+//> a green thread that computes: awake
+//> a new thread on the context of one that ended: awake
+//> main's thread as the drain waits: asleep
+
+let testSteadyReads = 1000 as Count
+
+let testAwakeReads = 20000 as Count
+
+let testReadPause = 100 as Count
+
+// How long a row looks for its state: the rows that all fail end within the runner's deadline.
+let testRowNanos = 500000000 as Count
+
+// How long the timed sleep on the note would last were it not woken.
+let testNoteNanos = 5000000000 as Count
+
+let testNapMicros = 100000 as Count
+
+// The sleep whose timer keeps a thread in the event queue's wait while its row looks.
+let testPolledNanos = 600000000 as Count
+
+// The record of a row: the party's context, the word that ends it, the word it sleeps on, what it says once it is done, a pipe's
+// two ends and a mark it read.
+let testContextOffset = 0 as Count
+
+let testStopOffset = 8 as Count
+
+let testWordOffset = 16 as Count
+
+let testDoneOffset = 24 as Count
+
+let testPipeOffset = 32 as Count
+
+let testMarkOffset = 40 as Count
+
+let testRowBytes = 48 as Count
+
+// Where a pipe's two ends stand in the word that the system writes them in.
+let testReadEndMask = 0xFFFFFFFF as Count
+
+let testWriteEndShift = 32 as Count
+
+let testBusyNanos = 5000000 as Count
+
+let testBusyGreens = 4 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) < 2 'one'
+		testSayAll()
+		return 0
+	end 'one'
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	testIdleWorkers(scheduler)
+	testLockSleep("a green thread waiting for a runtime lock", code: __Raw.codeAddress("testLocker"))
+	testLockSleep("the same inside a function on the worker's stack", code: __Raw.codeAddress("testNestedLocker"))
+	testNoteSleep()
+	testNap("a green thread in sleepMicros", code: __Raw.codeAddress("testNapper"))
+	testNap("the same inside a function on the worker's stack", code: __Raw.codeAddress("testNestedNapper"))
+	testPoller(scheduler)
+	testMonitorOnTimer(scheduler)
+	testMonitorAtRest(scheduler)
+	testNoWaitTake()
+	testPipeRead()
+	testCompute()
+	testReusedContext(scheduler)
+	testDrain()
+	return 0
+end 'main'
+
+function testSayAll()
+	testSay("an idle worker in its park", asleep: true)
+	testSay("a green thread waiting for a runtime lock", asleep: true)
+	testSay("the same inside a function on the worker's stack", asleep: true)
+	testSay("a green thread in a timed sleep on a note", asleep: true)
+	testSay("a green thread in sleepMicros", asleep: true)
+	testSay("the same inside a function on the worker's stack", asleep: true)
+	testSay("the thread that waits in the event queue", asleep: true)
+	testSay("the monitor on its timer", asleep: true)
+	testSay("the monitor in its deep rest", asleep: true)
+	testSay("a green thread that takes events without a wait", asleep: false)
+	testSay("a green thread in a read of an empty pipe", asleep: false)
+	testSay("a green thread that computes", asleep: false)
+	testSay("a new thread on the context of one that ended", asleep: false)
+	testSay("main's thread as the drain waits", asleep: true)
+end 'testSayAll'
+
+function testSay(row String, asleep bool)
+	let state = "asleep" if asleep else "awake"
+	write(standardOutputStream, text: "{row}: {state}\n")
+end 'testSay'
+
+function testMark(context Count) returns Count
+	return __Raw.loadAcquire(context, offset: contextAsleepOffset)
+end 'testMark'
+
+// testAsleep is whether testSteadyReads reads in a row find a thread's mark within testRowNanos: one brief sleep for a lock is no
+// such run.
+function testAsleep(context Count) returns bool
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	var found = 0 as Count
+	while found < testSteadyReads 'reads'
+		found = __Raw.wrappingAdd(found, right: 1) if testMark(context) == set else 0 as Count
+		if monotonicNanos() >= deadline then return false
+		procyield(testReadPause)
+	end 'reads'
+	return true
+end 'testAsleep'
+
+// testMarked is whether any of testAwakeReads reads finds a thread's mark.
+function testMarked(context Count) returns bool
+	for _ in 0 upto testAwakeReads 'reads'
+		if testMark(context) != unset then return true
+		procyield(testReadPause)
+	end 'reads'
+	return false
+end 'testMarked'
+
+function testSpin(nanos Count)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+	while monotonicNanos() < deadline 'spin'
+		procyield(testReadPause)
+	end 'spin'
+end 'testSpin'
+
+function testStarted(code Count, row Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: row)
+	greenReady(g)
+	return g
+end 'testStarted'
+
+// testParty is the context of a row's party, once it has said it, holding its processor meanwhile.
+function testParty(row Count) returns Count
+	while __Raw.loadAcquire(row, offset: testContextOffset) == 0 'unsaid'
+		procyield(testReadPause)
+	end 'unsaid'
+	return __Raw.loadAcquire(row, offset: testContextOffset)
+end 'testParty'
+
+function testSaid(row Count)
+	__Raw.storeRelease(row, offset: testContextOffset, value: __Raw.threadContext())
+end 'testSaid'
+
+function testBusy(g Count) returns Count
+	testSpin(testBusyNanos)
+	return 0
+end 'testBusy'
+
+// Workers that ran a green thread and then found no work stop with no processor.
+function testIdleWorkers(scheduler Count)
+	let greens = keep(testBusyGreens * wordBytes)
+	for i in 0 upto testBusyGreens 'starts'
+		let g = testStarted(__Raw.codeAddress("testBusy"), row: 0)
+		__Raw.storeWord(greens, offset: frameWordsBytes(i), value: g)
+	end 'starts'
+	for i in 0 upto testBusyGreens 'ends'
+		_ = greenAwait(__Raw.loadWord(greens, offset: frameWordsBytes(i)))
+	end 'ends'
+	testSpin(testBusyNanos)
+	let own = __Raw.threadContext()
+	var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	var stopped = 0 as Count
+	var all = true
+	while context != noThread 'threads'
+		if context != own and __Raw.loadAcquire(context, offset: contextStoppedOffset) == set 'idle'
+			stopped = __Raw.wrappingAdd(stopped, right: 1)
+			if not testAsleep(context) then all = false
+		end 'idle'
+		context = __Raw.loadWord(context, offset: contextAllNextOffset)
+	end 'threads'
+	testSay("an idle worker in its park", asleep: all and stopped > 0)
+end 'testIdleWorkers'
+
+function testLocker(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	testLockOnce(row)
+	return 0
+end 'testLocker'
+
+function testNestedLocker(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testLockOnce"), arg1: row)
+	return 0
+end 'testNestedLocker'
+
+function testLockOnce(row Count) returns Count
+	lock(row, offset: testWordOffset)
+	unlock(row, offset: testWordOffset)
+	return 0
+end 'testLockOnce'
+
+function testLockSleep(name String, code Count)
+	let row = keep(testRowBytes)
+	lock(row, offset: testWordOffset)
+	let g = testStarted(code, row: row)
+	let asleep = testAsleep(testParty(row))
+	unlock(row, offset: testWordOffset)
+	_ = greenAwait(g)
+	testSay(name, asleep: asleep)
+end 'testLockSleep'
+
+function testNoteSleeper(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	_ = notetsleep(row, offset: testWordOffset, nanos: testNoteNanos)
+	return 0
+end 'testNoteSleeper'
+
+function testNoteSleep()
+	let row = keep(testRowBytes)
+	let g = testStarted(__Raw.codeAddress("testNoteSleeper"), row: row)
+	let asleep = testAsleep(testParty(row))
+	notewakeup(row, offset: testWordOffset)
+	_ = greenAwait(g)
+	testSay("a green thread in a timed sleep on a note", asleep: asleep)
+end 'testNoteSleep'
+
+// A signal of preemption ends a sleep early, so it is made again.
+function testNaps(row Count) returns Count
+	while __Raw.loadAcquire(row, offset: testStopOffset) == unset 'naps'
+		sleepMicros(__Raw.threadContext(), micros: testNapMicros)
+	end 'naps'
+	return 0
+end 'testNaps'
+
+function testNapper(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	_ = testNaps(row)
+	return 0
+end 'testNapper'
+
+function testNestedNapper(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testNaps"), arg1: row)
+	return 0
+end 'testNestedNapper'
+
+function testNap(name String, code Count)
+	let row = keep(testRowBytes)
+	let g = testStarted(code, row: row)
+	let asleep = testAsleep(testParty(row))
+	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	_ = greenAwait(g)
+	testSay(name, asleep: asleep)
+end 'testNap'
+
+function testPolled(g Count) returns Count
+	greenSleep(testPolledNanos)
+	return 0
+end 'testPolled'
+
+// The thread that waits in the event queue holds no processor and is on no list of idle threads.
+function testInTake(scheduler Count, context Count) returns bool
+	if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 then return false
+	if __Raw.loadAcquire(context, offset: contextStoppedOffset) != unset then return false
+	return __Raw.loadAcquire(context, offset: contextProcOffset) == noProc
+end 'testInTake'
+
+function testPoller(scheduler Count)
+	let g = testStarted(__Raw.codeAddress("testPolled"), row: 0)
+	let own = __Raw.threadContext()
+	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	var asleep = false
+	while not asleep and monotonicNanos() < deadline 'looks'
+		var context = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while context != noThread 'threads'
+			if context != own and context != monitor and testInTake(scheduler, context: context) 'taker'
+				asleep = testAsleep(context) and testInTake(scheduler, context: context)
+				break 'threads'
+			end 'taker'
+			context = __Raw.loadWord(context, offset: contextAllNextOffset)
+		end 'threads'
+		procyield(testReadPause)
+	end 'looks'
+	_ = greenAwait(g)
+	testSay("the thread that waits in the event queue", asleep: asleep)
+end 'testPoller'
+
+// While main holds a processor the monitor rests on its timer between its rounds. It may still be on its way out of a deep rest
+// that main's take of a processor ended, so the row looks once a round has stored the scheduler's clock.
+function testMonitorOnTimer(scheduler Count)
+	let clock = __Raw.loadAcquire(scheduler, offset: schedClockOffset)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	while __Raw.loadAcquire(scheduler, offset: schedClockOffset) == clock and monotonicNanos() < deadline 'roundless'
+		procyield(testReadPause)
+	end 'roundless'
+	testSay("the monitor on its timer", asleep: testAsleep(__Raw.loadWord(scheduler, offset: schedMonitorOffset)))
+end 'testMonitorOnTimer'
+
+// Main in a blocking call holds no processor, so the monitor can rest until it is woken.
+function testMonitorAtRest(scheduler Count)
+	let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
+	enterBlocking()
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	while __Raw.loadAcquire(scheduler, offset: schedMonitorWaitingOffset) == unset and monotonicNanos() < deadline 'awake'
+		procyield(testReadPause)
+	end 'awake'
+	let asleep = testAsleep(monitor) and __Raw.loadAcquire(scheduler, offset: schedMonitorWaitingOffset) != unset
+	exitBlocking()
+	testSay("the monitor in its deep rest", asleep: asleep)
+end 'testMonitorAtRest'
+
+// The takes are of a queue of the row's own, which a record that holds its descriptor where the scheduler's does stands for.
+function testTaker(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	let queue = checkedInt(__Raw.callImport0("kqueue"))
+	if failed(queue) then panic("no queue was made")
+	let record = keep(schedEventQueueOffset + wordBytes)
+	__Raw.storeWord(record, offset: schedEventQueueOffset, value: queue)
+	let events = keep(eventSlots * macosKeventBytes)
+	testSaid(row)
+	while __Raw.loadAcquire(row, offset: testStopOffset) == unset 'takes'
+		if eventQueueWait(__Raw.threadContext(), scheduler: record, events: events, delay: takeEventsNoWait) != 0 then panic("an empty queue gave events")
+	end 'takes'
+	closeFd(queue)
+	return 0
+end 'testTaker'
+
+function testNoWaitTake()
+	let row = keep(testRowBytes)
+	let g = testStarted(__Raw.codeAddress("testTaker"), row: row)
+	let marked = testMarked(testParty(row))
+	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	_ = greenAwait(g)
+	testSay("a green thread that takes events without a wait", asleep: marked)
+end 'testNoWaitTake'
+
+function testPipeReader(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	let ends = __Raw.loadWord(row, offset: testPipeOffset)
+	testSaid(row)
+	enterBlocking()
+	let got = __Raw.callImport3("read", arg1: ends and testReadEndMask, arg2: __Raw.wrappingAdd(row, right: testWordOffset), arg3: 1)
+	exitBlocking()
+	if got != 1 then panic("the read of the pipe gave {got}")
+	__Raw.storeRelease(row, offset: testDoneOffset, value: set)
+	return 0
+end 'testPipeReader'
+
+function testPipeRead()
+	let row = keep(testRowBytes)
+	if __Raw.callImport1("pipe", arg1: __Raw.wrappingAdd(row, right: testPipeOffset)) != 0 then panic("no pipe was made")
+	let ends = __Raw.loadWord(row, offset: testPipeOffset)
+	let g = testStarted(__Raw.codeAddress("testPipeReader"), row: row)
+	let context = testParty(row)
+	testSpin(testBusyNanos)
+	let marked = testMarked(context)
+	if __Raw.loadAcquire(row, offset: testDoneOffset) != unset then panic("the read of an empty pipe ended")
+	if sysWrite(ends shr testWriteEndShift, data: __Raw.wrappingAdd(row, right: testPipeOffset), length: 1) != 1 then panic("the pipe was not written")
+	_ = greenAwait(g)
+	closeFd(ends and testReadEndMask)
+	closeFd(ends shr testWriteEndShift)
+	testSay("a green thread in a read of an empty pipe", asleep: marked)
+end 'testPipeRead'
+
+function testComputer(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	testSaid(row)
+	while __Raw.loadAcquire(row, offset: testStopOffset) == unset 'computes'
+		procyield(testReadPause)
+	end 'computes'
+	return 0
+end 'testComputer'
+
+function testCompute()
+	let row = keep(testRowBytes)
+	let g = testStarted(__Raw.codeAddress("testComputer"), row: row)
+	let marked = testMarked(testParty(row))
+	__Raw.storeRelease(row, offset: testStopOffset, value: set)
+	_ = greenAwait(g)
+	testSay("a green thread that computes", asleep: marked)
+end 'testCompute'
+
+// A green thread that finishes pinned ends its thread.
+function testEnder(g Count) returns Count
+	_ = schedPin()
+	return 0
+end 'testEnder'
+
+// The context of an ended thread is marked by hand, and the thread started on it again reads its own mark before it does anything.
+function testReusedContext(scheduler Count)
+	let row = keep(testRowBytes)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	var context = noThread
+	while context == noThread 'ending'
+		if monotonicNanos() >= deadline then panic("no thread ended")
+		_ = greenAwait(testStarted(__Raw.codeAddress("testEnder"), row: 0))
+		testSpin(testBusyNanos)
+		context = takeEndedThread(scheduler)
+	end 'ending'
+	__Raw.storeRelease(context, offset: contextAsleepOffset, value: set)
+	renewThread(context)
+	setThreadStart(context, machine: takeThreadNumber(scheduler), proc: noProc, spinning: false)
+	__Raw.storeWord(context, offset: contextTestArgumentOffset, value: row)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("testRenewed"))
+	startThread(context)
+	sleepUntil(scheduler, record: row, offset: testDoneOffset, bits: set, value: set)
+	testSay("a new thread on the context of one that ended", asleep: __Raw.loadAcquire(row, offset: testMarkOffset) != unset)
+end 'testReusedContext'
+
+function testRenewed(context Count)
+	let row = testThreadArgument(context)
+	__Raw.storeRelease(row, offset: testMarkOffset, value: testMark(context))
+	setAndWake(schedulerOfThread(), round: row, offset: testDoneOffset)
+	endTestThread(context)
+end 'testRenewed'
+
+// testAfterMain outlives main on another thread than main's, which then stops for the drain's end.
+function testAfterMain(g Count) returns Count
+	let row = greenArgument(g, index: 0)
+	let main = __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
+	if __Raw.threadContext() == main then panic("the green thread that outlives main runs on main's thread")
+	__Raw.storeRelease(row, offset: testDoneOffset, value: set)
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
+	while __Raw.loadAcquire(main, offset: contextStoppedOffset) == unset and monotonicNanos() < deadline 'running'
+		procyield(testReadPause)
+	end 'running'
+	testSay("main's thread as the drain waits", asleep: testAsleep(main))
+	return 0
+end 'testAfterMain'
+
+function testDrain()
+	let row = keep(testRowBytes)
+	_ = testStarted(__Raw.codeAddress("testAfterMain"), row: row)
+	while __Raw.loadAcquire(row, offset: testDoneOffset) == unset 'starting'
+		procyield(testReadPause)
+	end 'starting'
+end 'testDrain'
+
+// The mark is macOS's.
+// with: runtime/rounds
+// with: runtime/threads
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi

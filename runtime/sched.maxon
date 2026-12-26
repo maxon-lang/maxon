@@ -2131,6 +2131,20 @@ function osyield()
 	#endif
 end 'osyield'
 
+#if os(macOS)
+	// markAsleep and markAwake stand right before and right after every wait of the runtime's own that sleeps, Go's mp.blocked
+	// (lock_sema.go), so that a thread that reads the word of a context (contextAsleepOffset) can leave a sleeper unsignalled. The
+	// stores are plain on purpose: the word publishes nothing, and a reader that sees either value late skips one thread or signals
+	// one sleeper, and reads nothing of the thread on the mark's strength.
+	function markAsleep(context Count)
+		__Raw.storeWord(context, offset: contextAsleepOffset, value: set)
+	end 'markAsleep'
+
+	function markAwake(context Count)
+		__Raw.storeWord(context, offset: contextAsleepOffset, value: unset)
+	end 'markAwake'
+#endif
+
 // semaBlock is the block of the running thread's context, which holds its sema (Go's semacreate, made with the block).
 function semaBlock(context Count) returns Count
 	let block = threadBlock(context)
@@ -2159,7 +2173,10 @@ function semasleep(block Count)
 		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
 		if holdStands(testHoldSemaMutex) then semaMutexHold()
 		while not takeSemaCount(block) 'sleep'
+			let context = __Raw.threadContext()
+			markAsleep(context)
 			_ = __Raw.callImport2("pthread_cond_wait", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex)
+			markAwake(context)
 		end 'sleep'
 		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 	#endif
@@ -2392,7 +2409,9 @@ end 'shortWaitsHeld'
 			end 'spent'
 			__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
 			__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
+			markAsleep(context)
 			_ = __Raw.callImport3("pthread_cond_timedwait_relative_np", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex, arg3: time)
+			markAwake(context)
 		end 'sleep'
 		panic("a timed sleep on a thread's condition left its loop")
 	end 'semasleepFor'
@@ -2629,12 +2648,15 @@ function setThreadStart(context Count, machine Count, proc Count, spinning bool)
 	__Raw.storeRelease(context, offset: contextSpinningOffset, value: set if spinning else unset)
 end 'setThreadStart'
 
-// renewThread makes the context of a thread that has ended a new thread's, which starts as a worker and has no signal pending. The ended
-// one left it with no processor, no green thread and no handle, and what initThread made once is kept. The signal stack goes back to
-// the system here, by a thread that does not stand on it: every start of a thread maps one.
+// renewThread makes the context of a thread that has ended a new thread's, which starts as a worker, has no signal pending and is
+// not marked asleep. The ended one left it with no processor, no green thread and no handle, and what initThread made once is kept.
+// The signal stack goes back to the system here, by a thread that does not stand on it: every start of a thread maps one.
 function renewThread(context Count)
 	#if os(Linux) or os(macOS)
 		unmapSignalStack(context)
+	#endif
+	#if os(macOS)
+		markAwake(context)
 	#endif
 	__Raw.storeWord(context, offset: contextStartCodeOffset, value: workerLoop)
 	__Raw.storeRelease(context, offset: contextSignalPendingOffset, value: unset)
