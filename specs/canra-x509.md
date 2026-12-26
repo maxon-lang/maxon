@@ -22,11 +22,12 @@ verify, SHA-1 with RSA among them. `X509.parse` reads such a certificate, with `
 `sha1WithRsaEncryption`, or `X509KeyAlgorithm.unknown`, and the algorithm is refused where a signature is checked:
 systems trust roots that are signed by themselves with SHA-1, a signature that nothing checks.
 
-The spec's `blob` lines are data: a text `@name` is the hexadecimal text of a whole blob, and `@name[start:end]` that of
-its bytes from `start` up to `end`.
+The spec's `blob` lines are data: a text `@name` is the hexadecimal text of a whole blob, its parts joined in increasing
+order, and `@name[start:end]` that of its bytes from `start` up to `end`.
 
-The case leaves out what the library cannot express: a purpose that `X509Purpose` does not name, and the post-quantum
-part of the spec, ML-DSA and ML-KEM with their `InvalidKeyUsage`, by the tags that name its algorithms.
+The case leaves out, class by class, a purpose that `X509Purpose` does not name, and the post-quantum part of the spec,
+ML-DSA and ML-KEM with their `InvalidKeyUsage`, which the library lacks, by the tags that name its algorithms. A class of
+ML-DSA or ML-KEM is left out whole, also where a vector's answer does not turn on the algorithm.
 
 ## Tests
 
@@ -35,6 +36,22 @@ part of the spec, ML-DSA and ML-KEM with their `InvalidKeyUsage`, by the tags th
 <!-- covers: stdlib/crypto/x509, stdlib/crypto/x509error -->
 ```maxon
 typealias BlobTexts = Map with (String, String)
+
+// One part of a blob, as a line of the spec states it.
+type BlobPart
+	let name as String
+	let part as SpecInteger
+	let digits as String
+
+	static function of(line SpecVector) returns Self throws SpecProblem
+		let name = try line.given.textAt("name")
+		let part = try line.given.integerAt("part")
+		let digits = try line.given.textAt("data_hex")
+		return Self{name: name, part: part, digits: digits}
+	end 'of'
+end 'BlobPart'
+
+typealias BlobParts = Array with BlobPart
 
 type X509Answers implements SpecAnswers
 	static function create() returns Self
@@ -263,12 +280,20 @@ function purposeOf(given SpecValue) returns X509Purpose throws SpecProblem
 	end 'purpose'
 end 'purposeOf'
 
-function appendBlob(mutates blobs BlobTexts, line SpecVector) throws SpecProblem
-	let name = try line.given.textAt("name")
-	let data = try line.given.textAt("data_hex")
-	let before = try blobs.get(name) otherwise ""
-	blobs.upsert(name.clone(), value: "{before}{data}")
-end 'appendBlob'
+// Each blob of the spec by its name: its parts, joined in increasing order.
+function blobTexts(lines SpecVectors) returns BlobTexts throws SpecProblem
+	var parts = BlobParts.create(0)
+	for line in lines 'eachLine'
+		parts.push(try BlobPart.of(line))
+	end 'eachLine'
+	parts.sortBy(function(left BlobPart, right BlobPart) gives left.part.compare(right.part))
+	var blobs = BlobTexts.create()
+	for part in parts 'eachPart'
+		let before = try blobs.get(part.name) otherwise ""
+		blobs.upsert(part.name.clone(), value: "{before}{part.digits}")
+	end 'eachPart'
+	return blobs
+end 'blobTexts'
 
 function resolved(text String, blobs BlobTexts) returns String
 	if not text.startsWith("@") then return text.clone()
@@ -290,10 +315,7 @@ end 'digitsBefore'
 
 function checkX509() throws TestFailure
 	var spec = try SavedSpec.of(SpecText, name: "canra/x509")
-	var blobs = BlobTexts.create()
-	for line in spec.dataOf("blob") 'eachBlobLine'
-		try appendBlob(blobs, line: line) otherwise panic("a blob line has a name and data")
-	end 'eachBlobLine'
+	let blobs = try blobTexts(spec.dataOf("blob")) otherwise panic("a blob line has a name, a part and data")
 	spec.rewriteTexts(function(text String) gives resolved(text, blobs: blobs))
 	spec.leaveOut(SpecSet.argument("purpose", value: "codeSigning"), reason: "X509Purpose names no other purpose, so the call does not compile")
 	for algorithm in ["ml-dsa", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87", "ml-kem-512", "ml-kem-768", "ml-kem-1024"] 'eachPostQuantumTag'

@@ -23,6 +23,12 @@ typealias FloatTextDigit = int(0 to 9)
 
 typealias FloatTextDigits = Array with FloatTextDigit
 
+// The most digits every whole number of which is below 2^53, so that a double holds it exactly, and FloatTextWhole the
+// whole numbers of so many digits.
+let floatTextExactDigits = 15 as Count
+
+typealias FloatTextWhole = int(0 to 999999999999999)
+
 let floatTextLimbMask = 4294967295 as Count
 
 let floatTextLimbBits = 32 as Count
@@ -226,6 +232,8 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 	if not floatTextDigitAt(text, at: mantissaStart) then throw ParseError.invalidFormat
 	var cursor = mantissaStart
 	var digits = FloatTextLimbs.create(0)
+	// The digits as a number, while they are no more than floatTextExactDigits.
+	var whole = 0 as FloatTextWhole
 	var significant = 0 as Count
 	var fractionDigits = 0 as Count
 	var pastPoint = false
@@ -237,6 +245,7 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 			let d = (c - ParseByte.zero.rawValue) as FloatTextLimb
 			if significant > 0 or d != 0 'counted'
 				significant = try significant + 1 otherwise throw ParseError.invalidFormat
+				if significant <= floatTextExactDigits then whole = try whole * 10 + (d as FloatTextWhole) otherwise panic("FloatText: a whole number is past its digits")
 				if significant <= floatTextKeptDigits 'kept'
 					floatTextMulAdd(digits, m: 10, add: d)
 				end 'kept' else if d != 0 'dropped'
@@ -274,6 +283,11 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 	end 'exponent'
 	let sign = floatTextSignBit if negative else 0
 	if digits.count() == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
+	// The double is the number itself, with no big-number division.
+	if exp10 == 0 and fractionDigits == 0 and significant <= floatTextExactDigits 'exact'
+		let exact = floatTextUnsigned(__Builtins.floatToBits(whole as FullRangeFloat))
+		return FloatTextRead.create(exact or sign, pastRange: false, endAt: cursor)
+	end 'exact'
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - (fractionDigits as FullRangeInt) + (significant as FullRangeInt) otherwise panic("FloatText: a magnitude is past the word")
 	if magnitude > floatTextOverflowMagnitude 'over'
@@ -395,7 +409,7 @@ end 'floatTextShift'
 
 // floatTextRound is the bits of the double nearest num / den, ties to even, for a num and a den that are not 0; past
 // f64.max it fails.
-function floatTextRound(num FloatTextLimbs, den FloatTextLimbs) returns Count throws FloatTextFailure
+function floatTextRound(consumes num FloatTextLimbs, consumes den FloatTextLimbs) returns Count throws FloatTextFailure
 	var e0 = try (floatTextBitLength(num) - floatTextBitLength(den)) as FloatTextExponent otherwise panic("FloatText: a bit length is past its bound")
 	if e0 >= 0 'up'
 		if floatTextCompare(num, b: floatTextShl(den, n: floatTextShift(e0))) < 0 then e0 = e0 - 1
@@ -409,12 +423,12 @@ function floatTextRound(num FloatTextLimbs, den FloatTextLimbs) returns Count th
 	if e0 < floatTextMinNormalExponent then p = e0 + floatTextUnitExponent
 	if p < 0 then return 0
 	let k = try (p - 1 - e0) as FloatTextExponent otherwise panic("FloatText: a scale is past its bound")
-	var n = num.clone()
-	var d = den.clone()
+	var n = num
+	var d = den
 	if k >= 0 'scaleUp'
-		n = floatTextShl(num, n: floatTextShift(k))
+		n = floatTextShl(n, n: floatTextShift(k))
 	end 'scaleUp' else 'scaleDown'
-		d = floatTextShl(den, n: floatTextShift(-k))
+		d = floatTextShl(d, n: floatTextShift(-k))
 	end 'scaleDown'
 	var q = 0 as Count
 	var i = floatTextShift(p)

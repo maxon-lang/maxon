@@ -38,6 +38,8 @@ typealias DataFunctions = map.Map with (String, String)
 
 typealias DataCounts = map.Map with (String, Count)
 
+typealias SpecValueTest = function(SpecValue) returns bool
+
 let nothingFits = "nothing fits it"
 
 // What parts the field names of a path in the name that a set by argument states.
@@ -205,9 +207,9 @@ function isArgument(field String, name String) returns bool
 	end 'spelled'
 end 'isArgument'
 
-function argumentsOf(vector SpecVector) returns SpecFields
+function argumentsOf(vector SpecVector) returns borrowed SpecFields
 	match vector.given 'given'
-		record(fields) then return fields.clone()
+		record(fields) then return fields
 		default panic("specs: the reader takes a vector's arguments from an object alone")
 	end 'given'
 end 'argumentsOf'
@@ -216,42 +218,40 @@ function isPath(name String) returns bool
 	return name.contains(pathSeparator)
 end 'isPath'
 
-// The values that the name of a set by argument leads to in the arguments of a vector: a field for each part of the name,
-// through records.
-function argumentsAt(vector SpecVector, name String) returns SpecValues
-	var reached = SpecValues.create(0)
-	reached.push(vector.given.clone())
-	for part in name.split(pathSeparator) 'parts'
-		var found = SpecValues.create(0)
-		addFieldsOfEach(reached, name: part, found: found)
-		reached = found
-	end 'parts'
-	return reached
-end 'argumentsAt'
+// The parts of the name of a set by argument, split once for all the vectors that the set is asked of.
+function argumentPath(set SpecSet) returns StringArray
+	return match set 'set'
+		argument(name, _) gives name.split(pathSeparator)
+		operation or
+		error or
+		tag or
+		vectors gives StringArray.create(0)
+	end 'set'
+end 'argumentPath'
 
-// Adds the fields of the name that each of the values has. A list stands for each of its items.
-function addFieldsOfEach(values SpecValues, name String, mutates found SpecValues)
-	for value in values 'each'
-		match value 'kind'
-			record(fields) then addFieldsNamed(fields, name: name, found: found)
-			list(items) then addFieldsOfEach(items, name: name, found: found)
-			absent or
-			flag or
-			number or
-			text or
-			bytes then continue 'each'
-		end 'kind'
-	end 'each'
-end 'addFieldsOfEach'
+// Whether a value passes that the parts of a path, from the one at `part` on, lead to from a value: a field for each part,
+// through records. A list stands for each of its items.
+function anyReached(value SpecValue, path StringArray, part ElementIndex, passes SpecValueTest) returns bool
+	if part == path.count() then return passes(value)
+	return match value 'kind'
+		record(fields) gives anyReachedThrough(fields, path: path, part: part, passes: passes)
+		list(items) gives items.containsWhere(function(item SpecValue) gives anyReached(item, path: path, part: part, passes: passes))
+		absent or
+		flag or
+		number or
+		text or
+		bytes gives false
+	end 'kind'
+end 'anyReached'
 
-function addFieldsNamed(fields SpecFields, name String, mutates found SpecValues)
-	for field in fields 'each'
-		if isArgument(field.name, name: name) then found.push(field.value.clone())
-	end 'each'
-end 'addFieldsNamed'
+function anyReachedThrough(fields SpecFields, path StringArray, part ElementIndex, passes SpecValueTest) returns bool
+	let name = try path.get(part) otherwise panic("specs: a path holds the part")
+	let next = try part + 1 otherwise panic("specs: a place past its range")
+	return fields.containsWhere(function(field SpecField) gives isArgument(field.name, name: name) and anyReached(field.value, path: path, part: next, passes: passes))
+end 'anyReachedThrough'
 
-function givesArgument(vector SpecVector, name String, value String) returns bool
-	return argumentsAt(vector, name: name).containsWhere(function(found SpecValue) gives isWrittenAs(found, text: value))
+function givesArgument(vector SpecVector, path StringArray, value String) returns bool
+	return anyReached(vector.given, path: path, part: 0, passes: function(found SpecValue) gives isWrittenAs(found, text: value))
 end 'givesArgument'
 
 // A list is written as each of its items is.
@@ -276,63 +276,39 @@ function expectsError(vector SpecVector, name String) returns bool
 	return sameErrorName(stated, b: name)
 end 'expectsError'
 
-function takes(set SpecSet, vector SpecVector) returns bool
+// `path` is the set's `argumentPath`.
+function takes(set SpecSet, path StringArray, vector SpecVector) returns bool
 	return match set 'set'
 		operation(name) gives vector.operation == name
-		argument(name, value) gives givesArgument(vector, name: name, value: value)
+		argument(_, value) gives givesArgument(vector, path: path, value: value)
 		error(name) gives expectsError(vector, name: name)
 		tag(name) gives vector.tags.contains(name)
 		vectors(ids) gives ids.contains(vector.id)
 	end 'set'
 end 'takes'
 
-// How many calls a line of the connecting file fits, and how many of those it takes.
-type LineUse
-	var fits = 0 as Count
-	var taken = 0 as Count
-
-	static function create() returns Self
-		return Self{}
-	end 'create'
-end 'LineUse'
-
-typealias LineUses = Array with LineUse
-
+// A call is left out by the first line that takes it.
 function leaveOutCalls(mutates plan SpecPlan, lines LeftOutLines)
-	var counted = LineUses.create(0)
-	for _ in 0 upto lines.count() 'each'
-		counted.push(LineUse.create())
-	end 'each'
-	for mutates call in plan.calls 'calls'
-		leaveOutCall(call, lines: lines, counted: counted)
-	end 'calls'
-	var place = 0 as ElementIndex
-	for line in lines 'judged'
-		let use = try counted.get(place) otherwise panic("specs: a line has its use")
-		if use.taken == 0 then plan.problems.push("leaveOut of {describedSet(line.set)} takes no vector: {whyNothingIsTaken(plan, set: line.set, fits: use.fits)}")
-		nameUnknownIds(plan, set: line.set)
-		place = try place + 1 otherwise panic("specs: a place past its range")
-	end 'judged'
-end 'leaveOutCalls'
-
-function leaveOutCall(mutates call SpecCall, lines LeftOutLines, mutates counted LineUses)
 	var place = 0 as ElementIndex
 	for line in lines 'each'
-		if takes(line.set, vector: call.vector) 'fits'
-			var use = (try counted.get(place) otherwise panic("specs: a line has its use")).clone()
-			use.fits = try use.fits + 1 otherwise panic("specs: more vectors than a count holds")
-			if not call.leftOutBy.isSome() 'first'
-				use.taken = try use.taken + 1 otherwise panic("specs: more vectors than a count holds")
-				call.leftOutBy = core.Option.some(place)
-			end 'first'
-			try counted.set(place, value: use) otherwise panic("specs: a line has its use")
-		end 'fits'
+		let path = argumentPath(line.set)
+		var fitsSome = false
+		var takesSome = false
+		for mutates call in plan.calls 'calls'
+			if not takes(line.set, path: path, vector: call.vector) then continue 'calls'
+			fitsSome = true
+			if call.leftOutBy.isSome() then continue 'calls'
+			takesSome = true
+			call.leftOutBy = core.Option.some(place)
+		end 'calls'
+		if not takesSome then plan.problems.push("leaveOut of {describedSet(line.set)} takes no vector: {whyNothingIsTaken(plan, set: line.set, fitsSome: fitsSome)}")
+		nameUnknownIds(plan, set: line.set)
 		place = try place + 1 otherwise panic("specs: a place past its range")
 	end 'each'
-end 'leaveOutCall'
+end 'leaveOutCalls'
 
-function whyNothingIsTaken(plan SpecPlan, set SpecSet, fits Count) returns String
-	if fits > 0 then return "earlier lines take all that fit it"
+function whyNothingIsTaken(plan SpecPlan, set SpecSet, fitsSome bool) returns String
+	if fitsSome then return "earlier lines take all that fit it"
 	match set 'set'
 		argument(name, _) then return whyNoArgumentIsTaken(plan, name: name)
 		operation or
@@ -349,8 +325,9 @@ function whyNoArgumentIsTaken(plan SpecPlan, name String) returns String
 end 'whyNoArgumentIsTaken'
 
 function anyCallGives(plan SpecPlan, name String) returns bool
+	let path = name.split(pathSeparator)
 	for call in plan.calls 'calls'
-		if not argumentsAt(call.vector, name: name).isEmpty() then return true
+		if anyReached(call.vector.given, path: path, part: 0, passes: function(_ SpecValue) gives true) then return true
 	end 'calls'
 	return false
 end 'anyCallGives'

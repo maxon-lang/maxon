@@ -29,7 +29,14 @@ end 'TlsLoopbackTrace'
 
 type TlsReplay
 	static function run(mutates endpoint Endpoint, inbound ByteArrays, writes ByteArrays, closeNotify bool) uses Endpoint returns TlsReplayTrace throws TlsHandshakeError where Endpoint implements TlsEndpoint
-		var outbound = endpoint.session().takeRecords()
+		var outbound = ByteArrays.create(0)
+		try runInto(endpoint, inbound: inbound, writes: writes, closeNotify: closeNotify, outbound: outbound)
+		return TlsReplayTrace.of(endpoint.session(), outbound: outbound)
+	end 'run'
+
+	// The records that the endpoint sends go to the caller's `outbound`, so that those of a failing run outlive it.
+	static function runInto(mutates endpoint Endpoint, inbound ByteArrays, writes ByteArrays, closeNotify bool, mutates outbound ByteArrays) uses Endpoint throws TlsHandshakeError where Endpoint implements TlsEndpoint
+		outbound.append(endpoint.session().takeRecords())
 		var written = false
 		for record in inbound 'eachRecord'
 			try endpoint.receive(record)
@@ -45,8 +52,7 @@ type TlsReplay
 			try endpoint.session().close()
 			outbound.append(endpoint.session().takeRecords())
 		end 'closing'
-		return TlsReplayTrace.of(endpoint.session(), outbound: outbound)
-	end 'run'
+	end 'runInto'
 end 'TlsReplay'
 
 type TlsLoopback

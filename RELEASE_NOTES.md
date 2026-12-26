@@ -792,6 +792,10 @@ release's version as its heading when the release is cut.
   directoryName that is not a valid Name, where 0.7.0 read the certificate. `X509.verify` refuses such a leaf as
   `invalidCertificate` and leaves such a root or intermediate out.
   Fix: reissue the certificate with a well-formed directoryName.
+- `X509.parse` reads a certificate whose authorityKeyIdentifier holds an authorityCertSerialNumber that is empty or is no
+  minimal INTEGER, where 0.7.0 threw `X509Error.invalidEncoding`, and `X509.verify` takes such a certificate where 0.7.0
+  refused it as a leaf and left it out as a root or an intermediate.
+  Fix: where a program or a test relies on the refusal of such a certificate, expect it to be read.
 
 #### JSON
 
