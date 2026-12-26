@@ -1,0 +1,55 @@
+// A program holds values of types whose names start with `__`: a service's handle and owner, and what
+// `float.bitsFromText` answers. Only the type's name is kept from it (E3185): the members of plain names are offered and
+// described to it, but for the doors of the raw surface.
+
+// The lines of the program, counted from 0, and a character of each name asked about on them.
+let RequestStopLine = 15
+
+let RequestStopCharacter = 8
+
+let AfterHandleDot = 8
+
+let OwnerStopLine = 19
+
+let AfterOwnerDot = 7
+
+let OwnerStopCharacter = 7
+
+let BitsCaseLine = 24
+
+let OverflowCaseLine = 25
+
+let CaseCharacter = 2
+
+let FloatTextFileTail = "stdlib/text/parsable/FloatText.maxon"
+
+test 'completion offers a program the members of a service owner it holds'
+	let members = try completionLabelsFor(programOfHeldValues(), line: OwnerStopLine, character: AfterOwnerDot, after: "`owner.`, a parameter declared `Counter.owner`")
+	try assertCompletionOffersEach(members, wanted: ["stop"], after: "`owner.`")
+end 'completion offers a program the members of a service owner it holds'
+
+test 'completion offers a program no raw door of a service handle it holds'
+	let members = try completionLabelsFor(programOfHeldValues(), line: RequestStopLine, character: AfterHandleDot, after: "`handle.`, a parameter declared `Counter.handle`")
+	try assertCompletionOffersEach(members, wanted: ["requestStop", "isStopRequested", "stopped"], after: "`handle.`")
+	try Expect.isFalse(completionOffersLabel(members, label: "mostQueued"), message: "completion after `handle.` offered `mostQueued`, which the compiler refuses a program as raw surface (E3185).")
+end 'completion offers a program no raw door of a service handle it holds'
+
+test 'hover describes to a program the members of the values it holds'
+	try expectHoverRendersAtUri(TestDocumentUri, source: programOfHeldValues(), line: RequestStopLine, character: RequestStopCharacter, needle: "function requestStop()", note: "`requestStop` is a call of every service handle.")
+	try expectHoverRendersAtUri(TestDocumentUri, source: programOfHeldValues(), line: OwnerStopLine, character: OwnerStopCharacter, needle: "function stop(consumes self)", note: "`stop` is the call of a service owner.")
+	try expectHoverRendersAtUri(TestDocumentUri, source: programOfHeldValues(), line: BitsCaseLine, character: CaseCharacter, needle: "bits(value FullRangeInt)", note: "`bits` is a case of what `float.bitsFromText` answers.")
+	try expectHoverRendersAtUri(TestDocumentUri, source: programOfHeldValues(), line: OverflowCaseLine, character: CaseCharacter, needle: "overflow", note: "`overflow` is a case of what `float.bitsFromText` answers.")
+end 'hover describes to a program the members of the values it holds'
+
+test 'definition lands on the case of a library type that a program matches'
+	let directory = stagedCorpusDirectory("definition-lands-on-a-held-values-case")
+	let probe = probeCorpusDefinition(directory, fileName: harness.StagedProgramFileName, content: programOfHeldValues(), line: BitsCaseLine, character: CaseCharacter)
+	// `bits` is the union's first case, on the line under the union's own.
+	let declared = treeLineDeclaring(harness.checkoutFile(FloatTextFileTail), name: "__FloatTextResult") + 1
+	try expectDefinitionInFile(probe, fileTail: FloatTextFileTail, startLine: declared, note: "`bits` is declared by the union that `float.bitsFromText` answers.")
+	harness.discardStagedDir(directory)
+end 'definition lands on the case of a library type that a program matches'
+
+function programOfHeldValues() returns String
+	return "typealias Tally = int(0 to u64.max)\n\nservice Counter has stopPolicy Drain\n\tvar count as Tally\n\n\tstatic function create() returns Self\n\t\treturn Self\{count: 0\}\n\tend 'create'\n\n\texport function total() returns Tally\n\t\treturn self.count\n\tend 'total'\nend 'Counter'\n\nfunction asked(handle Counter.handle)\n\thandle.requestStop()\nend 'asked'\n\nfunction ended(consumes owner Counter.owner)\n\towner.stop()\nend 'ended'\n\nfunction main() returns ExitCode\n\tmatch float.bitsFromText(\"1.5\") 'read'\n\t\tbits(_) then return 0\n\t\toverflow then return 2\n\t\tmalformed then return 3\n\tend 'read'\nend 'main'\n"
+end 'programOfHeldValues'

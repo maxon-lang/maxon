@@ -513,6 +513,79 @@ end 'main'
 3
 ```
 
+<!-- test: a-program-writes-the-plain-members-of-values-whose-types-are-of-the-reserved-space -->
+A program holds values of types whose names start with `__`: a service's handle and owner, what `float.bitsFromText`
+answers, and the error of a built-in lookup. Only such a name is kept from it: their members of plain names are written
+as those of any value are, and none is refused.
+```maxon
+typealias Tally = int(0 to u64.max)
+
+service Counter has stopPolicy Drain
+	var count as Tally
+
+	static function create() returns Self
+		return Self{count: 0}
+	end 'create'
+
+	export function bump(mutates self, by Tally)
+		self.count = try self.count + by otherwise panic("overflow")
+	end 'bump'
+
+	export function total() returns Tally
+		return self.count
+	end 'total'
+end 'Counter'
+
+enum Color
+	red
+	green
+end 'Color'
+
+function asked(handle Counter.handle) returns Tally
+	let twin = handle.clone()
+	try twin.bump(2) otherwise panic("the counter takes a message")
+	_ = handle.isStopRequested()
+	return try await handle.total() otherwise 0
+end 'asked'
+
+function ended(consumes owner Counter.owner) returns Tally
+	let total = asked(owner.handle)
+	let handle = owner.handle.clone()
+	let done = handle.stopped()
+	handle.requestStop()
+	owner.stop()
+	await done
+	return total
+end 'ended'
+
+function bitsOf(text String) returns String
+	match float.bitsFromText(text) 'read'
+		bits(value) then return "{value}"
+		overflow then return "overflow"
+		malformed then return "malformed"
+	end 'read'
+end 'bitsOf'
+
+function lookedUp(name String) returns String
+	let color = try Color.fromName(name) otherwise (e) 'unknown'
+		return "{e.name} {e.ordinal} {e == __EnumLookupError.noSuchCaseName}"
+	end 'unknown'
+	return color.name
+end 'lookedUp'
+
+function main() returns ExitCode
+	let counter = spawn Counter.create()
+	print("{ended(counter)} {bitsOf("1.5")} {bitsOf("x")} {lookedUp("red")} {lookedUp("blue")}")
+	return 0
+end 'main'
+```
+```stdout
+2 4609434218613702656 malformed red noSuchCaseName 1 true
+```
+```exitcode
+0
+```
+
 <!-- test: reserved-space-functions-reach-a-user-program-through-their-primitive-static-spelling -->
 **THE POSITIVE CONTROL ON THE *CALL*-SIDE RULE, AND IT IS THE HALF THE FOUR REFUSALS ABOVE LEAVE
 UNSTATED.** `user-file-cannot-call-a-reserved-name` pins that `__int_fromString("42")` is refused from

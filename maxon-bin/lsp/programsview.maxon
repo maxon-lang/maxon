@@ -1,43 +1,41 @@
-// What a document outside the library tiers is offered and shown of the library and the compiler: nothing of a name that the
-// check refuses it (ast.keptFromPrograms), nor of a member of such a type.
+// What a document outside the library tiers is offered and shown of the library and the compiler: what it may write. A
+// name kept from programs (ast.keptFromPrograms) is neither offered nor described, and nor is a member written on one, as
+// in `__SpecCopy.isName`. A value of a type of such a name keeps its members of plain names: only the type's name is kept.
+// A door of the raw surface is kept whatever its name.
 
-// keptOfOwner is whether name, of the type owner (ast.noType for a declaration of none), is kept from programs.
-function keptOfOwner(p ast.Project, owner ast.TypeID, name String) returns bool
-	if ast.keptFromPrograms(name) then return true
-	return owner != ast.noType and ast.keptFromPrograms(typeEntryOf(p, t: owner).name)
-end 'keptOfOwner'
-
-// typeKeptFromPrograms is whether the type t is kept from programs, its members with it.
+// typeKeptFromPrograms is whether the name of the type t is kept from programs, and with it what is reached on that name.
 function typeKeptFromPrograms(p ast.Project, t ast.TypeID) returns bool
-	return keptOfOwner(p, owner: t, name: typeEntryOf(p, t: t).name)
+	return ast.keptFromPrograms(typeEntryOf(p, t: t).name)
 end 'typeKeptFromPrograms'
 
 // methodKeptFromPrograms is whether a program is offered no call of the method func: one of a kept name, or a door of the
 // raw surface, which the compiler refuses a program (E3185) whatever its name.
 function methodKeptFromPrograms(p ast.Project, func ast.FuncID) returns bool
 	if check.rawDoorOf(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), target: func).isSome() then return true
-	let entry = funcEntryOf(p, func: func)
-	return keptOfOwner(p, owner: entry.ownerTy, name: entry.name)
+	return ast.keptFromPrograms(funcEntryOf(p, func: func).name)
 end 'methodKeptFromPrograms'
 
-// referentKeptFromPrograms is whether a program's hover describes nothing of the referent.
-function referentKeptFromPrograms(p ast.Project, referent Referent) returns bool
-	return match referent 'referent'
-		type(t) gives typeKeptFromPrograms(p, t: t)
-		field(owner, index) gives keptOfOwner(p, owner: owner, name: (try typeEntryOf(p, t: owner).fields.get(index) otherwise panic("referentKeptFromPrograms: a field past its type's")).name)
-		caseOf(owner, index) gives keptOfOwner(p, owner: owner, name: (try typeEntryOf(p, t: owner).cases.get(index) otherwise panic("referentKeptFromPrograms: a case past its type's")).name)
-		function(func) gives keptOfOwner(p, owner: funcEntryOf(p, func: func).ownerTy, name: funcEntryOf(p, func: func).name)
-		declaration(module, node) gives isKeptDeclaration(p, module: module, node: node)
-		// A program names no local by a reserved name (E2051), and a view is no name of one.
+// siteKeptFromPrograms is whether a program's hover describes nothing of the name at site in module.
+function siteKeptFromPrograms(p ast.Project, module Count, site NameSite) returns bool
+	let tree = share(p.moduleAt(module).tree)
+	if ast.keptFromPrograms(tree.text.sliceBytes(site.at, endPos: site.until)) or isWrittenOnKeptName(tree, node: site.node) then return true
+	return match site.referent 'referent'
+		function(func) gives methodKeptFromPrograms(p, func: func)
+		// Every view is a door of the raw surface.
+		view gives true
+		declaration or
 		local or
-		view gives false
+		type or
+		field or
+		caseOf gives false
 	end 'referent'
-end 'referentKeptFromPrograms'
+end 'siteKeptFromPrograms'
 
-function isKeptDeclaration(p ast.Project, module diag.ModuleID, node ast.NodeID) returns bool
-	let source = moduleOf(p, id: module)
-	return match consumes declaredAt(source, at: nameStartOf(source.tree, id: node)) 'declared'
-		some(declared) gives ast.namesReserved(declared.owner.clone(), name: declared.name)
+// isWrittenOnKeptName is whether node is a member written on a name that is kept from programs.
+function isWrittenOnKeptName(tree ast.Tree, node ast.NodeID) returns bool
+	if tree.kindOf(node) != ast.NodeKind.memberExpr then return false
+	return match ast.useNameStart(tree, id: ast.memberExprObj(tree, id: node)) 'holder'
+		some(at) gives ast.keptFromPrograms(tree.text.sliceBytes(at, endPos: ast.nameEnd(tree, at: at)))
 		none gives false
-	end 'declared'
-end 'isKeptDeclaration'
+	end 'holder'
+end 'isWrittenOnKeptName'
