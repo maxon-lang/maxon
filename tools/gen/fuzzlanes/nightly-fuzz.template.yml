@@ -105,10 +105,34 @@ jobs:
   # (`bin/ci workflows`); what they share is the action nightly-fuzz-compiler. A Windows runner's git converts line
   # endings (its system config has core.autocrlf=true), and the repository's files are as committed. Its long paths are already on
   # (LongPathsEnabled), and git is asked for them too.
+  # The tests of the runtime and the programs of the corpus in the move mode, where every entry check of a green thread moves its
+  # stack (--move-stacks=1): the run fails where no stack moved, and names the cases that say why the mode cannot judge them
+  # (`// move-gap:`).
+  move-stacks:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Run the corpus with stacks that move
+        timeout-minutes: 75
+        shell: bash
+        run: '"$FUZZ_COMPILER" corpus tests/runtime tests/run --move-stacks=1'
 @@jobs@@
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, @@needs@@]
+    needs: [prepare, cross-built-compiler, move-stacks, @@needs@@]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

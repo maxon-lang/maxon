@@ -862,6 +862,9 @@ type CorpusOptions
 	var workerCounts as project.CountList
 	// stackMoves is what MAXON_MOVE_STACKS is set to for each executable alone (commandline.moveStacksFlag), 0 for a run that sets none.
 	var stackMoves as Count
+	// moveCountFile is the file that each executable of a run that moves stacks appends how often it moved one to
+	// (MAXON_MOVE_COUNT_FILE), in the scratch of the run that supervises the workers; "" for a run that moves none.
+	var moveCountFile as String
 	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
 	var pins as HashPins
 	// workingDirectory is where the spec tests' programs run (madeRunDirectory), one for the run. A program of the corpus runs in
@@ -892,13 +895,16 @@ type CorpusOptions
 	var runCache as String
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
+		return CorpusOptions{base: base, compiler: Option.none, verbose: false, updatePositions: false, behavioursOnly: false, skipsModel: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), choice: RunnerChoice.runs(TargetRunner.native), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, comparesDebugInfo: false, sanitizes: false, workerCounts: project.CountList.create(0), stackMoves: 0, moveCountFile: "", pins: HashPins.forRun(), workingDirectory: inheritedDirectory, sanitizedDirectory: inheritedDirectory, deadlineMs: Option.none, honours: RunHonours.nothing(), scheduled: ScheduledDir.none, worker: Option.none, shard: SuiteShard.whole(), runCache: ""}
 	end 'new'
 
 	// programAssignments are the assignments (NAME=VALUE) that the run makes for each executable alone.
 	function programAssignments() returns StringArray
 		var assignments = StringArray.create(0)
-		if stackMoves > 0 then assignments.push("{ir.moveStacksVariable}={stackMoves}")
+		if stackMoves > 0 'moves'
+			assignments.push("{ir.moveStacksVariable}={stackMoves}")
+			if not moveCountFile.isEmpty() then assignments.push("{ir.moveCountFileVariable}={moveCountFile}")
+		end 'moves'
 		return assignments
 	end 'programAssignments'
 
@@ -1405,7 +1411,9 @@ function superviseCorpus(options CorpusOptions) returns ExitCode throws ast.Outp
 	let runScratch = try corpusScratch(options)
 	var settings = WorkerSettings.create(0)
 	tellRunCache(runScratch, settings: settings)
-	let code = supervised(TestRun.corpus(options, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
+	var counted = options.clone()
+	if counted.stackMoves > 0 then counted.moveCountFile = tellMoveCountFile(runScratch, settings: settings)
+	let code = supervised(TestRun.corpus(counted, settings: settings), runScratch: runScratch, pins: options.pins, commandLine: options.base.commandLine)
 	let unrecorded = writeScheduledRecord(options)
 	if unrecorded.isSome() then return refusedCorpus(unrecorded.unwrap())
 	return code
@@ -1433,6 +1441,7 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
 	corpus.runCache = toldRunCache(told)
+	corpus.moveCountFile = toldMoveCountFile(told)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
 	if unready.isSome() 'refused'

@@ -534,6 +534,14 @@ end 'FuzzOptions'
 
 let movedSeedEvery = 4 as Count
 
+// movedRunDeadlineMs is the deadline of an executable whose stacks move, which takes several times as long as one whose stacks
+// do not.
+let movedRunDeadlineMs = 20000 as Count
+
+function runDeadlineOf(moves Count) returns Count
+	return movedRunDeadlineMs if moves > 0 else testRunDeadlineMs
+end 'runDeadlineOf'
+
 // movedStacksAssignments are what the environment of an executable holds for moves of its stacks, nothing where moves is 0.
 function movedStacksAssignments(moves Count) returns StringArray
 	var assignments = StringArray.create(0)
@@ -932,8 +940,8 @@ end 'GeneratedExecution'
 // executedGenerated runs the executable of a generated program under the deadline of every program the driver runs
 // (runExecutable), as the run numbered serial under pins and with the assignments of environment. A program that leaves a
 // process running has no output to judge, and one that outlives the deadline is noted in tally.
-function executedGenerated(exe String, pins HashPins, serial Count, environment StringArray, mutates tally FuzzTally) returns GeneratedExecution
-	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: serial, runEnd: Option.none)
+function executedGenerated(exe String, pins HashPins, serial Count, environment StringArray, mutates tally FuzzTally, deadlineMs Count = testRunDeadlineMs) returns GeneratedExecution
+	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial, runEnd: Option.none)
 	return generatedExecution(run, exe: exe, tally: tally)
 end 'executedGenerated'
 
@@ -949,7 +957,7 @@ end 'generatedExecution'
 // compareExecutable runs the executable of a generated program (executedGenerated) and compares it with the interpreter's
 // outcome.
 function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count, moves Count, mutates tally FuzzTally) returns NativeCheck
-	return match consumes executedGenerated(exe, pins: pins, serial: serial, environment: movedStacksAssignments(moves), tally: tally) 'run'
+	return match consumes executedGenerated(exe, pins: pins, serial: serial, environment: movedStacksAssignments(moves), tally: tally, deadlineMs: runDeadlineOf(moves)) 'run'
 		ran(out) gives compareRun(out, outcome: outcome)
 		noOutput(why, started) gives NativeCheck.differs(why, ran: started)
 		overran gives NativeCheck.overran()

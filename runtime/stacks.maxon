@@ -96,12 +96,18 @@ let stackChanges = 2 as Count
 	// retiredStacks is how many of the stacks that a move left are kept, out of reach, before the first of them goes back to the system.
 	let retiredStacks = 64 as Count
 
-	// The ring of them: how many there have been, and then the span of each kept one, in the order they came.
+	// The ring of them: how many there have been, then the span of each kept one, in the order they came, and then how many of
+	// all of them a move of a stack left; the others are of green threads that ended.
 	let retiredCountOffset = 0 as Count
 
 	let retiredFirstOffset = 8 as Count
 
-	let retiredRingBytes = (64 + 1) * wordBytes
+	let movedCountOffset = (64 + 1) * wordBytes
+
+	let retiredRingBytes = (64 + 2) * wordBytes
+
+	// moveCountPathBytes is the most of MAXON_MOVE_COUNT_FILE that is read.
+	let moveCountPathBytes = 4096 as Count
 
 	// stackGrown gives the running green thread a stack with room for a function whose check found too little, by rt.moreStack: wanted is the
 	// place that has to lie above the limit, and lowest the lowest address of the stack that holds anything. It gives how far the stack has
@@ -138,6 +144,7 @@ let stackChanges = 2 as Count
 		if not stacksStand(scheduler, context: context) 'left'
 			if stackMoves(scheduler) != 0 'moved'
 				retireStack(scheduler, span: span)
+				_ = __Raw.atomicAdd(__Raw.loadWord(scheduler, offset: schedRetiredStacksOffset), offset: movedCountOffset, value: 1)
 			end 'moved' else if not cacheStack(context, span: span) 'grown'
 				shareStack(context, scheduler: scheduler, span: span)
 			end 'grown'
@@ -279,7 +286,36 @@ let stackChanges = 2 as Count
 		if moves == 0 then return
 		__Raw.storeWord(scheduler, offset: schedRetiredStacksOffset, value: keep(retiredRingBytes))
 		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: moves)
+		keepMoveCountFile(scheduler)
 	end 'moveStacksReady'
+
+	// keepMoveCountFile keeps the path that MAXON_MOVE_COUNT_FILE names for the end of the run, where it names one.
+	function keepMoveCountFile(scheduler Count)
+		let room = __Raw.frameBuffer(moveCountPathBytes)
+		let length = osEnvironmentBytes(moveCountFileVariable, room: room, capacity: moveCountPathBytes)
+		if length == 0 then return
+		let box = keep(__Raw.wrappingAdd(length, right: wordBytes))
+		__Raw.storeWord(box, offset: 0, value: length)
+		copyBytes(room, target: __Raw.wrappingAdd(box, right: wordBytes), count: length)
+		__Raw.storeWord(scheduler, offset: schedMoveCountFileOffset, value: box)
+	end 'keepMoveCountFile'
+
+	// writeMoveCount appends how many times a stack of the run moved, as one word in one write, to the file that
+	// MAXON_MOVE_COUNT_FILE named, so that runs that share the file each add theirs. A file that cannot be opened gets nothing.
+	function writeMoveCount(scheduler Count)
+		let box = __Raw.loadWord(scheduler, offset: schedMoveCountFileOffset)
+		if box == 0 then return
+		let ring = __Raw.loadWord(scheduler, offset: schedRetiredStacksOffset)
+		let word = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(word, offset: 0, value: __Raw.loadAcquire(ring, offset: movedCountOffset))
+		var error as Count
+		error = 0
+		let file = openLogFile(__Raw.wrappingAdd(box, right: wordBytes), length: __Raw.loadWord(box, offset: 0), osErrorAddress: __Raw.addressOf(error))
+		if file == 0 then return
+		let slot = __Raw.frameBuffer(slotBytes * wordBytes)
+		initSlot(slot, handle: file)
+		_ = writeSlot(slot, data: word, length: wordBytes)
+	end 'writeMoveCount'
 
 	// retireStack puts the stack of a span that nobody has any more, a dump neither (stacksStand), out of everybody's reach, so that a use of an
 	// address of it is a fault, and has one that has been so for retiredStacks others go back to the system. Only a stack with a mapping of its own is retired (takeStack).

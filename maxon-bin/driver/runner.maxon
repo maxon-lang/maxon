@@ -402,6 +402,30 @@ type CompilerDeaths
 	end 'summary'
 end 'CompilerDeaths'
 
+// movesCounted is the sum of the words that the executables of a run wrote to file, one each (MAXON_MOVE_COUNT_FILE), 0 where
+// none did.
+function movesCounted(file String) returns Count
+	let path = try FilePath.from(file) otherwise panic("test: a file of moves of no path")
+	let bytes = try File.readBinary(path) otherwise return 0
+	var moves = 0 as Count
+	var at = 0 as Count
+	while at + countedWordBytes <= bytes.count() 'words'
+		var word = 0 as Count
+		var place = countedWordBytes
+		while place > 0 'bytes'
+			place = table.predecessor(place)
+			let index = try at + place otherwise panic("test: a file of moves past memory")
+			let byte = try bytes.get(index) otherwise panic("test: a byte past the file of moves")
+			word = try word * 256 + byte as Count otherwise panic("test: a count of moves past the largest number")
+		end 'bytes'
+		moves = try moves + word otherwise panic("test: more moves than a number holds")
+		at = at + countedWordBytes
+	end 'words'
+	return moves
+end 'movesCounted'
+
+let countedWordBytes = 8 as Count
+
 // The start of each line of the summary of a run of the corpus that names a program skipped for the run or the host, with why.
 // The gate reads these lines, since a run that skips a program exits 0.
 let forRunOrHostPrefix = "skipped for this run or host: "
@@ -416,6 +440,9 @@ type CorpusTally
 	var leftOut as Count
 	var byHand as ast.StringList
 	var forRunOrHost as ast.StringList
+	// moveCountFile is the file that the executables of a run that moves stacks count their moves in (CorpusOptions), "" for
+	// a run that moves none.
+	var moveCountFile as String
 	// pins are the run's hash pins, which every program of it is given and each failure names.
 	var pins as HashPins
 	var slowest as Slowest
@@ -430,7 +457,7 @@ type CorpusTally
 	var modelNanos as Count
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -491,6 +518,14 @@ type CorpusTally
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		if modelRuns > 0 then print("{counted(modelRuns, one: "run", many: "runs")} on the machine model, {millisText(modelNanos)} ms summed\n")
 		slowest.report()
+		if not moveCountFile.isEmpty() 'moved'
+			let moves = movesCounted(moveCountFile)
+			print("{moves} stack moves\n")
+			if moves == 0 'still'
+				print("no stack moved, so the run proves nothing of the move mode\n")
+				return diagnosticsExitCode
+			end 'still'
+		end 'moved'
 		if failures.count() == 0 and not deaths.happened() then return 0
 		return diagnosticsExitCode
 	end 'finish'
