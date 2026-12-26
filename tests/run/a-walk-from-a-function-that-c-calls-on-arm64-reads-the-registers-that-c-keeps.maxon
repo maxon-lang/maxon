@@ -14,9 +14,6 @@
 //> registers that read otherwise than C left them:
 
 #if os(macOS)
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 18 as CInt
-
 	let unwinder = "/usr/lib/libSystem.B.dylib"
 
 	// The name by which the unwinder gives a register of floating point, which its _Unwind_GetGR does not.
@@ -30,9 +27,6 @@
 		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
 	end 'Walked'
 #else
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 6 as CInt
-
 	let unwinder = "libgcc_s.so.1"
 
 	let floatReader = "_Unwind_GetGR"
@@ -45,6 +39,9 @@
 		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
 	end 'Walked'
 #endif
+
+extension Walked implements LoaderOfC
+end 'Walked'
 
 // What C has in x19 to x28 and in d8 to d15 as it calls.
 let keptWords = [0x1919, 0x2020, 0x2121, 0x2222, 0x2323, 0x2424, 0x2525, 0x2626, 0x2727, 0x2828]
@@ -100,8 +97,12 @@ function walked(mutates c Walked, mutates seen Registers) returns CInt64 throws 
 end 'walked'
 
 function said(mutates c Walked)
-	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded) otherwise panic("no unwinder")
-	var seen = Registers.by(try c.dlsym(loaded, name: "_Unwind_Backtrace") otherwise panic("no walks"), ip: try c.dlsym(loaded, name: "_Unwind_GetIP") otherwise panic("no ip"), register: try c.dlsym(loaded, name: "_Unwind_GetGR") otherwise panic("no register"), floatRegister: try c.dlsym(loaded, name: floatReader) otherwise panic("no float register"), knows: try c.dlsym(loaded, name: "__register_frame") otherwise panic("no frames"))
+	let walks = codeIn(c, library: unwinder, name: "_Unwind_Backtrace")
+	let ip = codeIn(c, library: unwinder, name: "_Unwind_GetIP")
+	let register = codeIn(c, library: unwinder, name: "_Unwind_GetGR")
+	let floatRegister = codeIn(c, library: unwinder, name: floatReader)
+	let knows = codeIn(c, library: unwinder, name: "__register_frame")
+	var seen = Registers.by(walks, ip: ip, register: register, floatRegister: floatRegister, knows: knows)
 	let number = try walked(c, seen: seen) otherwise (e) 'failed'
 		print("{callText(e)}\n")
 		return

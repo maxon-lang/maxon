@@ -22,9 +22,6 @@
 //> ret: true, with its registers: true
 //> the function of the program: true, with its registers: true
 
-// RTLD_NOW and RTLD_NOLOAD.
-let alreadyLoaded = 6 as CInt
-
 let unwinder = "libgcc_s.so.1"
 
 let walkedFrom = ["the call of the stub", "push rbp", "mov rbp, rsp", "the first after them", "mov rsp, rbp", "pop rbp", "pop rcx", "ret", "the function of the program"]
@@ -86,17 +83,19 @@ foreign type Walked has library [recordedLibraryName, unwinder, "libc.so.6", "li
 	foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
 end 'Walked'
 
+extension Walked implements LoaderOfC
+end 'Walked'
+
 function walksWithin(mutates c Walked, number CInt64) returns CInt64
 	_ = try c.mx_walks_within() otherwise panic("no walk from the function of the program")
 	return number
 end 'walksWithin'
 
 function said(mutates c Walked) throws ForeignError
-	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded)
-	let walks = try c.dlsym(loaded, name: "_Unwind_Backtrace")
-	let ip = try c.dlsym(loaded, name: "_Unwind_GetIP")
-	let word = try c.dlsym(loaded, name: "_Unwind_GetGR")
-	var traps = Traps.by(walks, ip: ip, word: word, knows: try c.dlsym(loaded, name: "__register_frame"))
+	let walks = codeIn(c, library: unwinder, name: "_Unwind_Backtrace")
+	let ip = codeIn(c, library: unwinder, name: "_Unwind_GetIP")
+	let word = codeIn(c, library: unwinder, name: "_Unwind_GetGR")
+	var traps = Traps.by(walks, ip: ip, word: word, knows: codeIn(c, library: unwinder, name: "__register_frame"))
 	let found = try c.mx_calls_with_traps(walksWithin, traps: traps)
 	if found < 0 then print("no walks: {found}\n")
 	for (index, name) in walkedFrom.enumerated() 'walks'

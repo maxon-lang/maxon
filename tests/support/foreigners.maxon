@@ -31,6 +31,35 @@ export function asExpected(given String, expected String, word String) returns S
 	return word.clone() if given == expected else given.clone()
 end 'asExpected'
 
+// nonNull is an address that C gave, which is null where C has none to give: that fails no call.
+export function nonNull(consumes address ForeignPointer, reason String) returns ForeignPointer
+	if address == ForeignPointer.none then panic("{reason}")
+	return address
+end 'nonNull'
+
+#if os(Linux) or os(macOS)
+	let loadNow = 2 as CInt
+
+	// LoaderOfC is a library value that declares the loader's functions.
+	export interface LoaderOfC
+		function dlopen(mutates self, name String, mode CInt) returns ForeignPointer throws ForeignError
+		function dlsym(mutates self, library ForeignPointer, name String) returns ForeignPointer throws ForeignError
+	end 'LoaderOfC'
+
+	// codeIn is the address of a function of a library that the worker has loaded by the same name. It does not ask by RTLD_NOLOAD, which on macOS
+	// compares paths alone and misses a library whose directory was reached by a link, as /var is one. Without it the loader knows the file again.
+	export function codeIn(mutates loader T, library String, name String) uses T returns ForeignPointer where T implements LoaderOfC
+		let asked = try loader.dlopen(library, mode: loadNow) otherwise (e) 'failed'
+			panic("dlopen of {library}: {callText(e)}")
+		end 'failed'
+		let loaded = nonNull(asked, reason: "{library} is not loaded")
+		let code = try loader.dlsym(loaded, name: name) otherwise (e) 'failed'
+			panic("dlsym of {name}: {callText(e)}")
+		end 'failed'
+		return nonNull(code, reason: "{library} has no {name}")
+	end 'codeIn'
+#endif
+
 export extension FixedArray where Element implements Stringable
 	// listed is the elements with a space between each two.
 	export function listed() returns String
