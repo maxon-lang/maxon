@@ -2668,7 +2668,10 @@
   subreaper for its runs, and its own waits are unchanged. The reaper exits once the run is released and has no child left, so a
   program that makes many runs keeps no process for a run whose tree is gone. A reaper ended from outside before it relayed the
   child's status makes the run's answer `statusLost`, deterministically (the order of the relay's records decides), and an end of
-  such a run reaches only what descends from the child; one ended after it relayed the status leaves the run's answer as it was,
+  such a run reaches only what descends from the child. A deadline that finds no status asks the child's own pidfd: a child that had
+  exited by then is the run's exit, whose status the run waits for, five seconds at most, and a reaper that relays none by then (one
+  stopped from outside) makes the answer `statusLost` too
+  (`tests/runtime/a-run-whose-deadline-comes-before-its-child-s-exit-is-relayed-answers-the-exit.maxon`). One ended after it relayed the status leaves the run's answer as it was,
   and the child, where no wait had reaped it, is reaped by the next subreaper (or init). The reaper is the same executable, whose
   image holds the reaper's life only where the program starts a child. The argument its start passes first is reserved (the control byte 0x01, then `maxon-reaper`; a
   program started with it that starts no child, or without both of the reaper's descriptors open, exits with 127 and a message that
@@ -2808,7 +2811,7 @@
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
   unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
   given only for a Linux run whose reaper was ended from outside before it relayed the child's status (the status went to the next
-  subreaper), where maxon gives them only where its own debugger or test harness reaps a child, which nothing of its library or
+  subreaper), or did not relay it within five seconds of a deadline that came after the exit, where maxon gives them only where its own debugger or test harness reaps a child, which nothing of its library or
   spec tests does (they name them only in arms of a match); the program waits for no other child's status. `subprocessKill` and
   `subprocessSendSignal` stay absent as built-ins, as in maxon, whose compiler does not provide them and whose library and spec tests
   call neither, and the bare `subp*` names stay unprovided; what ends or signals a process of any id is the rows `processSignal` and

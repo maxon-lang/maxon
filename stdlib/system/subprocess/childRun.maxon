@@ -34,23 +34,19 @@ function awaitChildEnd(mutates pump ChildPump, child StreamingSubprocess, mutate
 	return deadlineReached(child)
 end 'awaitChildEnd'
 
-// The run's deadline ends it (StreamingSubprocess.endAtDeadline). A child that had exited by then is the run's exit, and a stream
-// that a process still held then reads as held, which makes the run's outcome outputHeld (fedOutcomeOf); one that still ran, and an
-// exit whose tree the end could not end, are the deadline's, as the runtime's verdict of a run answers the tree's survival over the
-// output it held.
+// The run's deadline ends it (StreamingSubprocess.endAtDeadline), which decides whether the child had exited by then. One that had is the
+// run's exit, and a stream that a process still held then reads as held, which makes the run's outcome outputHeld (fedOutcomeOf); one
+// that still ran, and an exit whose tree the end could not end, are the deadline's, as the runtime's verdict of a run answers the
+// tree's survival over the output it held.
 function deadlineReached(child StreamingSubprocess) returns ChildEnd
-	let exit = child.pollExit()
-	let tree = child.endAtDeadline()
-	let treeEnded = match tree 'tree'
-		ended gives true
-		survived or
-		refused or
-		unconfirmed gives false
-	end 'tree'
-	return match exit 'exit'
-		ended(status) gives ChildEnd.ended(status.clone()) if treeEnded else ChildEnd.deadline(tree)
-		running or
-		reapedElsewhere gives ChildEnd.deadline(tree)
+	match child.endedAtDeadline() 'end'
+		afterExit then break
+		deadline(tree) then return ChildEnd.deadline(tree.clone())
+	end 'end'
+	return match child.pollExit() 'exit'
+		ended(status) gives ChildEnd.ended(status.clone())
+		reapedElsewhere gives ChildEnd.reapedElsewhere
+		running panic("deadlineReached: a child that had exited by the deadline runs")
 	end 'exit'
 end 'deadlineReached'
 

@@ -80,7 +80,7 @@
 
 	let resultTreeNotEnded = 3 as Count
 
-	// A child whose status went to another process (runStatusLost): a Linux run whose reaper ended before it relayed it.
+	// A child whose status is lost (runStatusLost).
 	let resultReapedElsewhere = 4 as Count
 
 	// A child that ran on, or whose output did, when a cancel of the coroutine that waited for it ended the wait (cancelEnd).
@@ -1156,6 +1156,9 @@
 
 	let endTreeRefused = 0xFFFFFFFFFFFFFFFC as Count
 
+	// The answer of a deadline's end that ended the tree after the child's exit (subprocessEndAtDeadline).
+	let endTreeAfterExit = 1 as Count
+
 	// subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 or -4 when part of the
 	// tree still runs after the bound that the end is given (treeNotEnded), and -1 for a word that names no live
 	// child, for an attached child whose wait has given its result, or for a kill that the system refused (its error recorded). It may
@@ -1176,8 +1179,9 @@
 
 	// subprocessEndAtDeadline ends a streaming child's run as a deadline that the caller keeps has come (deadlineEnd): the child's tree
 	// is ended and both output streams with what their pipes hold, and where the child had exited by then, a stream whose pipe a process
-	// still held is held (outputHeld), which its read answers. It gives subprocessEndTree's answers, -1 for an attached child too, whose
-	// collect keeps its own deadline.
+	// still held is held (outputHeld), which its read answers. It gives subprocessEndTree's answers, but endTreeAfterExit for a tree it
+	// ended where the child had exited by then, which no later poll tells from a child that the end ended; and -1 for an attached child
+	// too, whose collect keeps its own deadline.
 	function subprocessEndAtDeadline(handle Count) returns Count
 		let child = streamingHold(handle)
 		if child == 0 'none'
@@ -1185,8 +1189,9 @@
 			return noHandle
 		end 'none'
 		let wait = childWait(child)
-		deadlineEnd(wait, afterExit: childSettled(wait))
-		var answer = 0 as Count
+		let exited = exitedByDeadline(wait)
+		deadlineEnd(wait, afterExit: exited)
+		var answer = endTreeAfterExit if exited else 0
 		if wordAt(wait, offset: waitSurvivedOffset) != 0 then answer = treeNotEnded(endRefusalOf(wait))
 		childDrop(child)
 		return answer

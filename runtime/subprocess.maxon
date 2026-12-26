@@ -120,7 +120,8 @@
 
 	let foundRelative = 10
 
-	// runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it.
+	// runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it, or
+	// had not relayed it by the bound that a deadline waits for it (statusAwaited).
 	function runStatusLost(wait Count) returns bool
 		return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
 	end 'runStatusLost'
@@ -158,9 +159,9 @@
 	// exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
 	// tree stands (endClaim), whether part of it was still running after that, whether a look at the child has taken its status
 	// (isReaped), what the last end of the tree (endTree) says of what still ran after its bound (on Windows how many processes, on macOS
-	// whether the end was not complete, on Linux that of an end from the child down), the dump grace in milliseconds
-	// (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
-	// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what an end of the child's run left
+	// whether the end was not complete, on Linux the same, for a run whose reaper says nothing of it: treeEnded), the dump grace in
+	// milliseconds (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once
+	// the child's status is lost (noEntry until then: runStatusLost), what an end of the child's run left
 	// (runEndedTree), what the end of the tree at the child's exit left (exitEnd: the room and the length of its report, its verdict and
 	// the id of a process it did not end), the launcher route of the child (subprocessLauncherRoute: a record of its program and
 	// arguments, 0 for none) and what the end it made came to (routeEnded), the key of the user entry that a wait for the run
@@ -1197,6 +1198,16 @@
 		return true
 	end 'childSettled'
 
+	// exitedByDeadline is childSettled asked as a run's deadline comes, and the one place that says which of the two came first. On Linux
+	// the child may have exited and its reaper not have said so yet, which a deadline, unlike any other look, waits for (statusAwaited).
+	// Elsewhere this process asks the system for the child's exit itself, which has the status with it.
+	function exitedByDeadline(wait Count) returns bool
+		#if os(Linux)
+			if not isReaped(wait) then statusAwaited(wait)
+		#endif
+		return childSettled(wait)
+	end 'exitedByDeadline'
+
 	// exitSeenSettled is childSettled that takes nothing of the child (childExitSeen): its status stays for a wait for it or a poll to take,
 	// which reaps it (childExited), and its pid stays its own until then or its release.
 	function exitSeenSettled(wait Count) returns bool
@@ -1330,7 +1341,8 @@
 	// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
 	// nothing of the run (runReached does), which is asked before every wait, and a deadline ends the run only where it had passed before
 	// that look (looked): what the run had come to by then may be taken after the timer, and Go's exec.Cmd.Wait reports a process that
-	// had exited by its context's end so too. A cancel of the green thread cancelledWith (noGreen for none) ends the wait.
+	// had exited by its context's end so too. A deadline that finds the child exited (exitedByDeadline) ends a wait for the exit as the exit
+	// does. A cancel of the green thread cancelledWith (noGreen for none) ends the wait.
 	//
 	// A deadline that has ended the run ends the wait, which it says, though the child's status may not be had: a tracer that has not
 	// collected the child's end holds it, or the child outlived the end of its tree. The status is looked for once, by childSettled,
@@ -1365,6 +1377,7 @@
 			let status = eventWaitAttached(entryOfKey(key), deadline: park, parent: cancelledWith)
 			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'run'
 			if status != eventExpired then return false
+			if until != untilOutputEnded and exitedByDeadline(wait) then return true
 			deadlineEnd(wait, afterExit: until == untilOutputEnded)
 			_ = childSettled(wait)
 			return true

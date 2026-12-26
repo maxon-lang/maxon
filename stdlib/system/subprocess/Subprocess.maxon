@@ -370,7 +370,8 @@ end 'OutputDestination'
 /// reaper (the runtime's process that holds the run's tree, named `maxon-reaper`) was ended from outside before it relayed the
 /// child's status: an end of that run's tree then reaches only what descends from the child. A reaper ended from outside after
 /// it relayed the status leaves the run's answer as it was, and the child is reaped by the next subreaper (or init), not by the
-/// run's release.
+/// run's release. It is also a run whose deadline came after the child's exit while the reaper, stopped from outside or starved of
+/// its processor, did not relay the status within 5 seconds more.
 ///
 /// `outputHeld` is a run whose deadline came after its child had exited, while a process other than the child
 /// still held the write end of its `stdout`, its `stderr` or both (`streams`; an error merged onto the output is
@@ -1822,9 +1823,19 @@ public type StreamingSubprocess is noncopyable
 	/// It answers what `endTree` answers. A read of a streaming child parks until its pipe ends or its run does, which
 	/// this, `endTree`, a `RunEnd`, a `wait` deadline and `release()` make; the child's exit alone ends no read.
 	public function endAtDeadline() returns process.TreeEnd
-		if released then return process.TreeEnd.unconfirmed("the child was released")
-		return treeEndOf(__Builtins.subprocessEndAtDeadline(try handle as FullRangeInt otherwise panic("out of range")))
+		return match self.endedAtDeadline() 'end'
+			afterExit gives process.TreeEnd.ended
+			deadline(tree) gives tree.clone()
+		end 'end'
 	end 'endAtDeadline'
+
+	// `endAtDeadline`, with whether the child had exited by then, which `pollExit` does not tell once the end has ended the child.
+	function endedAtDeadline() returns DeadlineEnd
+		if released then return DeadlineEnd.deadline(process.TreeEnd.unconfirmed("the child was released"))
+		let rc = __Builtins.subprocessEndAtDeadline(try handle as FullRangeInt otherwise panic("out of range"))
+		if rc == EndTreeAfterExitAnswer then return DeadlineEnd.afterExit
+		return DeadlineEnd.deadline(treeEndOf(rc))
+	end 'endedAtDeadline'
 
 	/// Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree` first ask the child
 	/// for the dump of its runtime's state and wait up to the grace for it to exit, so a Maxon program writes its dump to the
@@ -2094,6 +2105,13 @@ union StreamingWait
 	cancelled
 end 'StreamingWait'
 
+// What the end of a streaming child's run at its deadline came to: the tree has ended and the child had exited by the deadline; or the
+// answer of the end where the child still ran then, or where part of the tree still runs, whenever the child exited.
+union DeadlineEnd
+	afterExit
+	deadline(tree process.TreeEnd)
+end 'DeadlineEnd'
+
 /// What `pollExit` found: the child is still running, its status went to another process, or how it ended.
 public union ExitPoll
 	running
@@ -2144,6 +2162,8 @@ let WaitCancelledAnswer = -8
 let ReapedElsewhereAnswer = -4
 
 let EndTreeEndedAnswer = 0
+
+let EndTreeAfterExitAnswer = 1
 
 let EndTreeUnconfirmedAnswer = -1
 
@@ -2224,7 +2244,8 @@ let ResultHeldStderr = 2
 
 let ResultHeldBoth = 3
 
-// treeEndOf is the TreeEnd of what an end of a streaming child's tree answered (subprocessEndTree, subprocessEndAtDeadline).
+// treeEndOf is the TreeEnd of what an end of a streaming child's tree answered (subprocessEndTree, and subprocessEndAtDeadline but for
+// EndTreeAfterExitAnswer).
 function treeEndOf(rc FullRangeInt) returns process.TreeEnd
 	if rc == EndTreeEndedAnswer then return process.TreeEnd.ended
 	if rc == EndTreeUnconfirmedAnswer then return process.TreeEnd.unconfirmed(lastErrorMessage())

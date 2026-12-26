@@ -1,0 +1,235 @@
+// On Linux a run's child is reaped by the run's reaper, a process of its own, which relays the child's status to the run. A deadline that
+// comes when the child has exited and its status is not relayed yet comes after the exit: the run waits for the status and answers
+// that a process holds its output. A reaper that does not relay it within the wait's bound leaves an exit whose status is not known,
+// which the run answers as a lost status: neither a status nor a child that still ran.
+//
+// The child, a shell, starts a process that holds its output and exits with 7 once the test lets it go, by when the test has stopped the
+// run's reaper (SIGSTOP). The run's deadline finds no status and waits for it, where the test holds it after a look that saw none
+// (testHoldLooked): there the reaper goes on, and the wait only once the reaper has relayed the status; or the reaper stays stopped, and
+// the wait goes on past its bound, a short one (testShortTreeEnd). So no speed of the machine decides an answer: a trial whose deadline
+// comes before all is set says nothing, and is made again with twice the time. Each other ends with the child and the reaper reaped.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/looks
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> a collected run whose reaper relays late: its output was held, and its child exited with 7
+//> a fed run whose reaper relays late: its output was held, and its child exited with 7
+//> a collected run whose reaper relays nothing: its child's status is lost
+//> a fed run whose reaper relays nothing: its child's status is lost
+
+let AnchorLine = "anchor"
+
+let FeedLine = "go"
+
+let LeavesLine = "leaves"
+
+// The child reads the line that its run writes it first, so the run has its record of the child once the child comes to the test.
+let LeaverSteps = "echo anchor; read line; sleep 600 & \"$0\" await \"$1\" leaves; exit 7"
+
+let ChildCode = 7
+
+let FirstDeadlineMs = 500 as Count
+
+// The bound of a look for a state whose absence only the runner's deadline is to end.
+let UnboundedNanos = 600000 * nanosPerMilli
+
+enum Door
+	collected
+	fed
+end 'Door'
+
+enum Relay
+	late
+	never
+end 'Relay'
+
+// The record that a run's green thread shares with main: what it is to run, and what the run came to.
+let RunDoorOffset = 0 as Count
+
+let RunDeadlineOffset = 8 as Count
+
+let RunPortOffset = 16 as Count
+
+let RunCameToOffset = 24 as Count
+
+let RunBytes = 32 as Count
+
+// What a run came to.
+let CameToHeld = 1 as Count
+
+let CameToLost = 2 as Count
+
+let CameToTimeout = 3 as Count
+
+let CameToTreeNotEnded = 4 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	print("a collected run whose reaper relays late: {answerOf(Door.collected, relay: Relay.late)}\n")
+	print("a fed run whose reaper relays late: {answerOf(Door.fed, relay: Relay.late)}\n")
+	print("a collected run whose reaper relays nothing: {answerOf(Door.collected, relay: Relay.never)}\n")
+	print("a fed run whose reaper relays nothing: {answerOf(Door.fed, relay: Relay.never)}\n")
+	return 0
+end 'main'
+
+function answerOf(door Door, relay Relay) returns String
+	var deadlineMs = FirstDeadlineMs
+	while true 'trials'
+		let cameTo = trial(door, relay: relay, deadlineMs: deadlineMs)
+		if cameTo == CameToHeld then return "its output was held, and its child exited with {ChildCode}"
+		if cameTo == CameToLost then return "its child's status is lost"
+		if cameTo == CameToTimeout then return "its deadline came while its child ran"
+		if cameTo == CameToTreeNotEnded then return "its tree was not ended"
+		deadlineMs = __Raw.wrappingAdd(deadlineMs, right: deadlineMs)
+	end 'trials'
+	panic("the trials end only with an answer")
+end 'answerOf'
+
+// trial makes one run and gives what it came to, or unset where it was not held as the case asks (heldAtDeadline).
+function trial(door Door, relay Relay, deadlineMs Count) returns Count
+	let scheduler = schedulerOfThread()
+	let rendezvous = rendezvousOpen()
+	let record = alloc(RunBytes)
+	__Raw.storeWord(record, offset: RunDoorOffset, value: set if door == Door.fed else unset)
+	__Raw.storeWord(record, offset: RunDeadlineOffset, value: deadlineMs)
+	__Raw.storeWord(record, offset: RunPortOffset, value: decimalOf(portOfRendezvous(rendezvous)))
+	__Raw.storeWord(record, offset: RunCameToOffset, value: unset)
+	let earliestDeadline = runDeadline(deadlineMs)
+	let runner = startHelper(__Raw.codeAddress("runMain"), argument: record)
+	// The run comes itself once it has answered, where its deadline ended the child before that came.
+	let comer = memberMet(rendezvous, step: "the child of the run, or the run's answer")
+	var slot = 0 as Count
+	let child = childFrom(handleTable(), from: __Raw.addressOf(slot))
+	var isHeld = false
+	if child == 0 'answered'
+		memberLetGo(comer)
+	end 'answered' else 'runs'
+		let run = wordAt(child, offset: childRunOffset)
+		let pid = wordAt(waitOf(run), offset: waitPidOffset)
+		let reaperPid = wordAt(waitOf(run), offset: waitReaperOffset)
+		let leaver = osProcessOpen(pid, start: 0, check: 0)
+		let reaper = osProcessOpen(reaperPid, start: 0, check: 0)
+		// Before the deadline the reaper holds the child and the run the reaper, so the ids that were opened are their own.
+		if not failed(leaver) and not failed(reaper) and monotonicNanos() < earliestDeadline 'own'
+			isHeld = heldAtDeadline(run, leaver: leaver, reaper: reaper, reaperPid: reaperPid, comer: comer, relay: relay, earliestDeadline: earliestDeadline)
+			if not isHeld then _ = osProcessSignalOpen(reaper, number: continueSignal)
+		end 'own' else 'late'
+			memberLetGo(comer)
+		end 'late'
+		childDrop(child)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		_ = greenAwait(runner)
+		// A run whose status never comes has answered while its reaper is stopped.
+		if isHeld 'waitedFor'
+			_ = osProcessSignalOpen(reaper, number: continueSignal)
+			_ = lookUntil(UnsignalledState.reapedByAnother(pid), withinNanos: UnboundedNanos)
+			_ = lookUntil(UnsignalledState.reapedByAnother(reaperPid), withinNanos: UnboundedNanos)
+		end 'waitedFor'
+		if not failed(leaver) then osProcessClose(leaver)
+		if not failed(reaper) then osProcessClose(reaper)
+	end 'runs'
+	if child == 0 then _ = greenAwait(runner)
+	rendezvousClose(rendezvous)
+	let cameTo = __Raw.loadWord(record, offset: RunCameToOffset)
+	free(record)
+	return cameTo if isHeld else unset
+end 'trial'
+
+// heldAtDeadline stops the reaper, lets the child exit and holds the run at its deadline's wait for the status, all before the deadline,
+// and then has the status relayed, or the wait's bound pass. It says whether it did: where the deadline may have come before all was
+// set, or the hold found a look before the deadline, the run's answer says nothing.
+function heldAtDeadline(run Count, leaver Count, reaper Count, reaperPid Count, comer Count, relay Relay, earliestDeadline Count) returns bool
+	let scheduler = schedulerOfThread()
+	_ = osProcessSignalOpen(reaper, number: stopSignal)
+	let isStopped = lookUntil(UnsignalledState.stoppedNotOurs(reaperPid), withinNanos: leftUntil(earliestDeadline, now: monotonicNanos()))
+	memberLetGo(comer)
+	if not isStopped or not lookUntil(UnsignalledState.exitOver(leaver), withinNanos: leftUntil(earliestDeadline, now: monotonicNanos())) then return false
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldLooked)
+	if relay == Relay.never then testHoldsChange(scheduler, clear: 0, add: testShortTreeEnd)
+	if monotonicNanos() >= earliestDeadline then return false
+	if not awaitHeld(testHoldLooked) then panic("the run answered with no look past its deadline")
+	if monotonicNanos() < earliestDeadline then return false
+	if relay == Relay.never 'never'
+		greenSleep(shortTreeEndMs * nanosPerMilli)
+		return true
+	end 'never'
+	_ = osProcessSignalOpen(reaper, number: continueSignal)
+	_ = lookUntil(UnsignalledState.statusRelayed(run), withinNanos: UnboundedNanos)
+	return true
+end 'heldAtDeadline'
+
+function runMain(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let deadlineMs = try __Raw.loadWord(record, offset: RunDeadlineOffset) as WaitDeadlineMs otherwise panic("the run has no deadline")
+	let port = "{__Raw.loadWord(record, offset: RunPortOffset)}"
+	let isFed = __Raw.loadWord(record, offset: RunDoorOffset) != unset
+	let cameTo = fedCameTo(port, deadlineMs: deadlineMs) if isFed else collectedCameTo(port, deadlineMs: deadlineMs)
+	__Raw.storeWord(record, offset: RunCameToOffset, value: cameTo)
+	tellTest(port, line: "answered")
+	return 0
+end 'runMain'
+
+function shell() returns Executable
+	return Executable.path(try FilePath.from("/bin/sh") otherwise panic("the shell has no path"))
+end 'shell'
+
+function leaverArguments(port String) returns StringArray
+	return ["-c", LeaverSteps.clone(), ownPath(), port.clone()]
+end 'leaverArguments'
+
+function collectedCameTo(port String, deadlineMs WaitDeadlineMs) returns Count
+	var configuration = Configuration.create(shell(), deadline: deadlineMs)
+	configuration.arguments = leaverArguments(port)
+	configuration.standardInput = InputSource.bytes("{FeedLine}\n")
+	let output = try configuration.run() otherwise (e) 'ended'
+		return match e 'error'
+			outputHeld(_, status, _, _, _) gives heldCameTo(status)
+			statusLost gives CameToLost
+			timeout gives CameToTimeout
+			treeNotEnded gives CameToTreeNotEnded
+			executableNotFound or
+			foundRelativeToWorkingDirectory or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge panic("the run failed: {e.displayReason()}")
+		end 'error'
+	end 'ended'
+	panic("nothing held the run's output: {output.status.description()}")
+end 'collectedCameTo'
+
+function fedCameTo(port String, deadlineMs WaitDeadlineMs) returns Count
+	let outcome = try runChildFedAfterLine(shell(), argv: leaverArguments(port), workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
+		panic("the run failed: {e.displayReason()}")
+	end 'failed'
+	return match outcome 'outcome'
+		outputHeld(_, report) gives match report.ending 'held'
+			ended(status) gives heldCameTo(status)
+			reapedElsewhere or
+			deadline or
+			waitFailed panic("a run whose output was held ended otherwise than by its child's exit")
+		end 'held'
+		ran(report) gives match report.ending 'ran'
+			reapedElsewhere gives CameToLost
+			deadline(tree) gives match tree 'tree'
+				ended gives CameToTimeout
+				survived or
+				refused or
+				unconfirmed gives CameToTreeNotEnded
+			end 'tree'
+			ended(status) panic("nothing held the run's output: {status.description()}")
+			waitFailed(refusal) panic("the wait of the run failed: {refusal.displayReason()}")
+		end 'ran'
+	end 'outcome'
+end 'fedCameTo'
+
+function heldCameTo(status TerminationStatus) returns Count
+	return match status 'status'
+		exited(code) gives CameToHeld if code == ChildCode else panic("the child exited with {code}")
+		signalled(number) panic("a signal {number} ended the child")
+	end 'status'
+end 'heldCameTo'

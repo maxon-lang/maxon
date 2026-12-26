@@ -738,11 +738,28 @@
 		return hostEnded(child)
 	end 'relayExited'
 
+	// statusAwaited waits, at a run's deadline, for the STATUS of a child that its pidfd says has exited and whose reaper has not relayed
+	// it: the exit came before the deadline, though the relay alone would say that the child runs. It returns at once for a child that
+	// runs, and for one whose status a tracer holds (childOver), which no relay brings. Go's Process.pidWait (os/exec_unix.go) goes on in
+	// the same way from the exit that it sees (blockUntilWaitable) to the wait4 that gives the status, with no bound, since Go reaps the
+	// child itself. The reaper here is another process, which may be stopped, so this wait has the bound of an end of a tree
+	// (treeEndDeadline). Past it the exit is certain and its status unknown, which is what a lost status says (markLost), and it stays
+	// lost though the reaper relay it later, so that every later wait and look gives one answer. The last look and the mark are made under
+	// one hold of the look at the child, so no STATUS is read between them.
+	function statusAwaited(wait Count)
+		let child = wordAt(wait, offset: waitChildOffset)
+		if endedNow(wait) or not hostEnded(child) then return
+		if lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk()) then return
+		mutexLock(wait, offset: waitLookLockOffset)
+		if not relayExited(wait, child: child) then markLost(wait, child: child)
+		mutexUnlock(wait, offset: waitLookLockOffset)
+	end 'statusAwaited'
+
 	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
 	function markLost(wait Count, child Count)
 		let watch = hostWatch(child)
-		if watch == noEntry then panic("cannot watch the child of a run whose reaper was ended")
+		if watch == noEntry then panic("cannot watch the child of a run whose status is lost")
 		recordLook(wait, fact: waitLostKeyOffset, value: entryKey(watch))
 		if evicted(entryOfWord(wait, offset: waitProcessKeyOffset)) then eventEvict(watch)
 	end 'markLost'
@@ -756,13 +773,17 @@
 		return false
 	end 'endedNow'
 
+	// What an end that left part of the tree, or did not finish, keeps in waitSweptOffset where the run's reaper was there: the reaper may
+	// say yet that nothing runs any more, which only a run whose status is not lost asks it (treeWatched).
+	let sweptUnlessSaid = 2 as Count
+
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
 	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
 	// reaper is the walk's root, never stopped or killed: its run's answer is its STATUS. Where the reaper was ended from outside
 	// (statusLost), the end reaches what it can from the child down, the child the root it kills, and what the end before it left running
-	// (waitRemainedOffset), which is below no process of the run's once the child has ended. No reaper says then that the tree has ended,
-	// so the end's verdict does (waitSweptOffset). One that names keeps what it ended in the wait (noteLeft). It gives 0: no signal goes
-	// by an id.
+	// (waitRemainedOffset), which is below no process of the run's once the child has ended. What the end's verdict says is kept
+	// (waitSweptOffset) for a run whose reaper says nothing of the tree (treeEnded). One that names keeps what it ended in the wait
+	// (noteLeft). It gives 0: no signal goes by an id.
 	function endTree(wait Count, names bool) returns Count
 		let deadline = treeEndDeadline()
 		var opened = 0 as Count
@@ -777,7 +798,8 @@
 		__Raw.storeWord(wait, offset: waitRefusedOffset, value: refused)
 		if names then noteLeft(wait, found: found, verdict: verdict, unended: unended)
 		if not lost and verdict == leftEnded then __Raw.storeRelease(runOfWait(wait), offset: runTreeWalkedOffset, value: set)
-		__Raw.storeWord(wait, offset: waitSweptOffset, value: set if lost and verdict != leftEnded else unset)
+		let unswept = set if lost else sweptUnlessSaid
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset if verdict == leftEnded else unswept)
 		__Raw.storeWord(wait, offset: waitRemainedOffset, value: foundKept(found, complete: verdict == leftEnded))
 		if not lost then memberRelease(reaper)
 		return 0
@@ -803,8 +825,8 @@
 
 	// treeWatched is treeAwaited's wait on its watch of the relay, which no cancel ends: a cancelled coroutine still waits out the
 	// trees it asks to end. Where the kernel gave no watch (noEntry), for a child whose exit only a look brings about
-	// (exitOwedToLooks) and after a wake that is neither an event nor the deadline, it looks with pauses between. Where the reaper
-	// was ended from outside before the child's status, the child's end is the tree's (memberEnded).
+	// (exitOwedToLooks) and after a wake that is neither an event nor the deadline, it looks with pauses between. Where the child's
+	// status is lost, the child's end is the tree's (memberEnded), and the last end of the tree says the rest (treeEnded).
 	function treeWatched(wait Count, watch Count, deadline Count) returns bool
 		var asked = false
 		while true 'wait'
@@ -875,10 +897,12 @@
 		return not isReaped(wait) and traceRunKept(wait)
 	end 'exitOwedToLooks'
 
-	// treeEnded is whether the tree came to its end within treeEndBoundMs (treeAwaited), and, where no reaper was there to say so, the
-	// last end of it was complete (waitSweptOffset).
+	// treeEnded is whether the tree came to its end within treeEndBoundMs (treeAwaited), and, where no reaper said so, the last end of it
+	// was complete (waitSweptOffset): the reaper was ended, or the child's status is lost, when the wait for the tree asks it nothing.
 	function treeEnded(wait Count) returns bool
-		return treeAwaited(wait) and wordAt(wait, offset: waitSweptOffset) == unset
+		if not treeAwaited(wait) then return false
+		let swept = wordAt(wait, offset: waitSweptOffset)
+		return swept == unset or (swept == sweptUnlessSaid and wordAt(wait, offset: waitLostKeyOffset) == noEntry)
 	end 'treeEnded'
 
 	// letRunGo lets a run go, and gives back the child's identity and the run's entries. Whether the run read the child's STATUS is the

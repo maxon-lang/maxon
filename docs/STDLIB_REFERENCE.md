@@ -4476,13 +4476,14 @@ outlive the run is ended by the `RunEnd`'s `end()` before the cancel or in place
 `Process.endDescendants()`.
 
 `statusLost(stdout, stderr)` is what `MxSubprocess.run` and `StreamingSubprocess.wait` throw for a
-child that has ended while another process took its exit status, so the status is unavailable, before any
-deadline fired; once a deadline has fired the answer is `timeout` or `treeNotEnded` wherever the status went. It carries the
+child that has ended while another process took its exit status, so the status is unavailable. A deadline that fires while the
+child runs answers `timeout` or `treeNotEnded` wherever the status went. It carries the
 output `run` collected; `wait` throws empty fields. Whether the status is available
 depends on whether the child finished dying before the process holding it, such as a debugger's stub, let it go.
 On Linux it is also the answer of a run whose reaper was ended from outside before it relayed the child's status
 (the reaper's report of the child's exit comes first, so the answer never depends on timing), and an end of that run's
-tree then reaches only what descends from the child.
+tree then reaches only what descends from the child. It is also the answer of a run whose deadline came after the child's exit while
+the reaper, stopped from outside or starved of its processor, did not relay the status within 5 seconds more.
 
 | Method | Returns | Description |
 |--------|---------|-------------|
@@ -4770,7 +4771,7 @@ union ChildEnd
 end 'ChildEnd'
 ```
 
-How a fed run's child ended: with its [status](#terminationstatus), with its status taken by another process, at the run's deadline (also where a
+How a fed run's child ended: with its [status](#terminationstatus), with its status lost ([`statusLost`](#mxsubprocesserror)), at the run's deadline (also where a
 `RunEnd` ended the run), with `tree` the answer of the end of the child's tree that ended it, or with a wait that failed.
 
 ### ChildRunReport
