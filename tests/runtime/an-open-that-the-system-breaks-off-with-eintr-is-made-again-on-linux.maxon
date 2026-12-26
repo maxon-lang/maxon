@@ -1,0 +1,74 @@
+// A file system may answer a signal with EINTR itself, as a FUSE daemon or a CIFS server does, which SA_RESTART does not cover, so an open of the
+// runtime's that ends with EINTR is made again until the system says something else (syscall4Retrying). Here the kernel hands each open of the
+// test's thread that has the test's mode to another thread of the test's to answer (callsHandedOver), which gives the first ones EINTR and lets the next go on.
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the open gives a file: yes
+//> opens answered with EINTR before it: 3
+
+#if os(Linux)
+	// testMode tells the test's open from any other: an open that makes no file has no use for it.
+	let testMode = 83 as Count
+
+	let testRefusals = 3 as Count
+
+	// The words that the test's threads share: the descriptor of the calls handed over, how many were answered with EINTR, and whether one was let go on.
+	let testCallsOffset = 0 as Count
+
+	let testRefusedOffset = 8 as Count
+
+	let testOverOffset = 16 as Count
+
+	let testWordsBytes = 24 as Count
+
+	// The place of an openat's mode among its arguments, 0 for the first.
+	let testModeArgument = 3 as Count
+
+	function testAnswers(context Count)
+		let words = testThreadArgument(context)
+		let calls = __Raw.loadWord(words, offset: testCallsOffset)
+		var refused = 0 as Count
+		var over = false
+		while not over 'answers'
+			let last = refused == testRefusals
+			if handedCallAnswered(calls, errno: 0 if last else eintr) 'taken'
+				if last then over = true
+				if not last then refused = __Raw.wrappingAdd(refused, right: 1)
+			end 'taken'
+		end 'answers'
+		__Raw.storeWord(words, offset: testRefusedOffset, value: refused)
+		countTold(words, offset: testOverOffset)
+		endTestThread(context)
+	end 'testAnswers'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		// The filter is of the one OS thread.
+		_ = schedPin()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testCallsOffset, value: callsHandedOver(linuxSysOpenat, argument: testModeArgument, value: testMode))
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAnswers"), argument: words)
+		var fd = openPath("/", flags: linuxOpenReadOnly, mode: testMode)
+		print("the open gives a file: {"no, errno {errnoOf(fd)}" if failed(fd) else "yes"}\n")
+		// Where the runtime gave up, the other thread still waits for the opens that it is to answer.
+		let path = cPathOf("/")
+		while interrupted(fd) 'left'
+			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: linuxOpenReadOnly, arg4: testMode)
+		end 'left'
+		freeUncounted(path)
+		awaitCount(words, offset: testOverOffset, count: 1)
+		print("opens answered with EINTR before it: {__Raw.loadWord(words, offset: testRefusedOffset)}\n")
+		if not failed(fd) then closeFd(fd)
+		closeFd(__Raw.loadWord(words, offset: testCallsOffset))
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'

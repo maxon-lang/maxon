@@ -122,7 +122,7 @@
 	//
 	// missed is how many further periods a signal of the thread's own timer stands for: the kernel looks at the thread's clock at its own tick, and
 	// sends one signal for the periods that went by until the thread takes it. Go ignores that count. No other signal has it: one of kill holds
-	// the sender's user in the same place.
+	// the sender's user in the same place. The kernel's count is never below 0, but another process of the user may forge a timer's signal with any.
 	function profileSignalCounts(context Count, signalContext Count, sets missed Count) returns bool
 		missed = 0
 		let info = signalInfoAddress(signalContext)
@@ -130,7 +130,8 @@
 		let timer = cpuTimerIn(__Raw.loadAcquire(context, offset: contextCpuTimerOffset))
 		if code == linuxSiTimer 'timer'
 			if timer != __Raw.wrappingAdd(__Raw.loadWord32(info, offset: linuxSiginfoTimerIdOffset), right: 1) then return false
-			missed = __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset)
+			let overrun = __Raw.loadWord32(info, offset: linuxSiginfoOverrunOffset)
+			if (overrun and intSignBit) == 0 then missed = overrun
 			return true
 		end 'timer'
 		return code != linuxSiKernel or timer == 0

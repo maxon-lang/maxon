@@ -5,7 +5,8 @@
 // earlier profile's, which Linux before 6.13 delivers after its deletion, though the thread has a timer again.
 //
 // A signal of the thread's own timer says how many further periods it stands for, which are lost samples. One of any other sender is not asked, whatever
-// lies in that place, where a process's signal has the sender's user: here each signal has the same number there.
+// lies in that place, where a process's signal has the sender's user: here each signal has the same number there. A number below 0, which no timer
+// of the kernel's gives but another process of the user may forge, stands for none.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/signals
@@ -15,6 +16,7 @@
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> with no timer: a timer's signal 0, another timer's 0, the itimer's 1, a process's 1, a thread's 1
 //> with a timer: a timer's signal 1 and 1000 lost, another timer's 0, the itimer's 0, a process's 1, a thread's 1
+//> with a timer: its signal with a count of -1: 1
 
 #if os(Linux)
 	// testTimer is the id of the thread's timer, where it has one, of which none is made, so that none signals the thread.
@@ -22,14 +24,17 @@
 
 	let testOverrun = 1000 as Count
 
+	// -1 in 32 bits.
+	let testForged = 0xFFFFFFFF as Count
+
 	// The si_code of a signal of kill, and of one of tgkill, as pthread_kill sends it: -6 in 32 bits.
 	let testProcess = 0 as Count
 
 	let testThread = 0xFFFFFFFA as Count
 
 	// testSamplesBy is how many samples a signal of a sender of the si_code, and of the timer where it is one, is, and how many it adds to the lost.
-	function testSamplesBy(profile Count, registers Count, code Count, timer Count) returns String
-		stoppedBy(registers, code: code, timer: timer, overrun: testOverrun)
+	function testSamplesBy(profile Count, registers Count, code Count, timer Count, overrun Count = testOverrun) returns String
+		stoppedBy(registers, code: code, timer: timer, overrun: overrun)
 		let before = samplesTaken(profile)
 		let lostBefore = samplesLostOf(profile)
 		_ = profileSignalled(registers)
@@ -63,6 +68,7 @@ function main() returns ExitCode
 		let word = __Raw.loadAcquire(context, offset: contextCpuTimerOffset)
 		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: word or shiftedUp(testTimer + 1, bits: cpuTimerShift))
 		testSay(profile, registers: registers, name: "with a timer")
+		print("with a timer: its signal with a count of -1: {testSamplesBy(profile, registers: registers, code: linuxSiTimer, timer: testTimer, overrun: testForged)}\n")
 		__Raw.storeWord(context, offset: contextCpuTimerOffset, value: word)
 		ringProfileEnded(profile)
 	#endif

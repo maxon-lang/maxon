@@ -10480,7 +10480,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   nobody saw where, so no sample is charged with it. On macOS they are the periods past the ten that a thread's calls may be owed. The report's `samples:` are those
   taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. The count is what the program knows of, and
   no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; a tick that macOS's ticker left out because it was
-  late; and what a thread on macOS is still owed as the profile stops.
+  late; and what a thread on macOS is still owed as the profile stops. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
+  profile stops, so many short threads lose a little each: of 50 threads of 4 ms at 1000 samples a second, about 20 of 205 samples due.
 - **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
   period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far
   off, nothing or all in place of a fifth, while the total is right and no sample is lost.
