@@ -1,0 +1,48 @@
+// What the ticker of a CPU profile on macOS counts as lost goes into the profile's file before the next sample, or at the profile's end where none comes after it.
+// A ticker may count for its last tick once the profile's end is written: that is of no later profile. The test counts in the ticker's place, in
+// profiles whose ticker looks at no thread.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> with no sample: 0 samples, 7 lost
+//> before a sample: 1 samples, 5 lost, told first
+//> after the end of the last one: 0 samples, 0 lost
+
+let testPath = "tells.mxcpu"
+
+let testLooksNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		// A program that waits has the scheduler, whose record holds the profile's.
+		sleepMs(0)
+		testTells("with no sample", counts: 7, samples: 0)
+		testTells("before a sample", counts: 5, samples: 1)
+		_ = __Raw.atomicAdd(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTickLostOffset, value: 9)
+		testTells("after the end of the last one", counts: 0, samples: 0)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testTells(name String, counts Count, samples Count)
+		let profile = cpuProfileMade(schedulerOfThread())
+		let mark = __Raw.wrappingAdd(profile, right: cpuProfileTickMarkOffset)
+		let was = __Raw.loadAcquire(mark, offset: 0)
+		cpuProfileBegun(testPath)
+		if not lookUntil(UnsignalledState.storedAtNoCall(mark, was: was), withinNanos: testLooksNanos) then panic("the ticker never started")
+		if counts != 0 then _ = __Raw.atomicAdd(profile, offset: cpuProfileTickLostOffset, value: counts)
+		for _ in 0 upto samples 'samples'
+			signalOwnThread(profileSignal)
+		end 'samples'
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		print("{name}: {recordsOf(first, past: past, tag: mxcpuRecSample)} samples, {lostTold(first, past: past)} lost{", told first" if samples != 0 and __Raw.loadWord(first, offset: mxcpuRecTagOffset) == mxcpuRecLost else ""}\n")
+		fileRemoved(testPath)
+	end 'testTells'
+#endif

@@ -1,0 +1,137 @@
+// The ticker of a CPU profile on macOS leaves out the ticks whose time passes while it does not run, as macOS has it seldom run in a program that
+// it holds in the background. What a thread computes meanwhile is lost samples: nobody saw where the time went, but the system says that it was used.
+// So the samples and the lost ones together are the periods that the thread used. A thread that sleeps meanwhile loses none, nor
+// does one that waits in a read. The test holds the ticker in the middle of a tick for a time that the thread that computes ends.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/systempipes
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> what the thread computed while the ticker was held is lost: yes
+//> its samples and the lost ones are the periods that it used: yes
+//> the profile tells the lost ones: yes
+//> a thread that slept meanwhile has lost none: yes
+//> a thread that waited in a read has lost none: yes
+
+let testPath = "leaves.mxcpu"
+
+let testRate = 1000 as Count
+
+// The processor time that the thread uses while the ticker is held.
+let testHeldNanos = 150000000 as Count
+
+// testAfterPart is the part of the work of that time that the thread does once the ticker looks again: for a few ticks, since on a machine with more
+// work than processors each of those finds the thread as chance has it.
+let testAfterPart = 4 as Count
+
+let testWork = 100 as Count
+
+// testSlack is how many periods the counts and the time used may be apart: the ones before the ticker's first look at the thread, after its last
+// and at the end of the hold, whose signal comes too late to count, a part of one that the thread is still owed, and on a
+// machine with more work than processors some of the few ticks outside the hold, which find the thread as chance has it.
+let testSlack = 10 as Count
+
+let testContextOffset = 0 as Count
+
+let testGoOffset = 8 as Count
+
+let testUsedOffset = 16 as Count
+
+let testSleeperOffset = 24 as Count
+
+let testWorkerOffset = 32 as Count
+
+let testWordsBytes = 40 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		testLeft()
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testLeft()
+		let scheduler = schedulerOfThread()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		let pipe = pipeReaderMade()
+		ticksTallied()
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let reader = lotStarted(__Raw.codeAddress("pipeReaderMain"), argument: pipe, count: 1)
+		let waiting = awaitWaitingThread(__Raw.wrappingAdd(pipe, right: pipeReaderContextOffset), withinNanos: testLooksNanos)
+		__Raw.storeWord(words, offset: testWorkerOffset, value: lotStarted(__Raw.codeAddress("testComputes"), argument: words, count: 1))
+		let sleeps = lotStarted(__Raw.codeAddress("testSleeps"), argument: words, count: 1)
+		let sleeper = awaitWaitingThread(__Raw.wrappingAdd(words, right: testSleeperOffset), withinNanos: testLooksNanos)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: testLooksNanos) then panic("the green thread never ran")
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		testHoldsChange(scheduler, clear: 0, add: testHoldTick)
+		awaitTickHeld(scheduler, thread: thread)
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		_ = lotAwaited(sleeps, count: 1)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let period = tickPeriod(testRate)
+		let lost = ticksLost(thread, rate: testRate)
+		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: [__Raw.codeAddress("testSleeps")])
+		let used = periodsOf(__Raw.loadWord(words, offset: testUsedOffset), period: period)
+		let held = periodsOf(testHeldNanos, period: period)
+		reportIs("what the thread computed while the ticker was held is lost", ok: __Raw.wrappingAdd(lost, right: testSlack) >= held)
+		let together = __Raw.wrappingAdd(samples, right: lost)
+		let whole = __Raw.wrappingAdd(together, right: testSlack) >= used and together <= __Raw.wrappingAdd(used, right: testSlack)
+		reportIs("its samples and the lost ones are the periods that it used", ok: whole)
+		reportIs("the profile tells the lost ones", ok: lost != 0 and lostTold(first, past: past) >= lost)
+		reportIs("a thread that slept meanwhile has lost none", ok: ticksLost(sleeper, rate: testRate) == 0)
+		reportIs("a thread that waited in a read has lost none", ok: ticksLost(waiting, rate: testRate) == 0)
+		if not whole 'apart'
+			print("{samples} samples and {lost} lost of {used} periods\n")
+			printTicks(testRate)
+		end 'apart'
+		pipeReaderFed(pipe)
+		_ = lotAwaited(reader, count: 1)
+		pipeReaderClosed(pipe)
+		fileRemoved(testPath)
+	end 'testLeft'
+
+	// testComputes computes, once the ticker is held, for a time that the ticker does not see, and for some ticks more after it has let the ticker go. It makes
+	// no call while the ticker looks: one that the ticker finds in a call is asked about whether ticks were left out or not.
+	function testComputes(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		let began = threadCpuTime()
+		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'waits'
+			procyield(testWork)
+		end 'waits'
+		let until = __Raw.wrappingAdd(threadCpuTime(), right: testHeldNanos)
+		var works = 0 as Count
+		while threadCpuTime() < until 'held'
+			procyield(testWork)
+			works = __Raw.wrappingAdd(works, right: 1)
+		end 'held'
+		testHoldsChange(schedulerOfThread(), clear: testHoldTick or testTickHeld, add: 0)
+		for _ in 0 upto works / testAfterPart 'after'
+			procyield(testWork)
+		end 'after'
+		__Raw.storeRelease(words, offset: testUsedOffset, value: __Raw.wrappingSub(threadCpuTime(), right: began))
+		_ = schedUnpin()
+		return 0
+	end 'testComputes'
+
+	// testSleeps waits on a thread of its own until the one that computes ends, which is asleep meanwhile.
+	function testSleeps(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		_ = schedPin()
+		__Raw.storeRelease(words, offset: testSleeperOffset, value: __Raw.threadContext())
+		_ = lotAwaited(__Raw.loadWord(words, offset: testWorkerOffset), count: 1)
+		_ = schedUnpin()
+		return 0
+	end 'testSleeps'
+#endif

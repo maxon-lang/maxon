@@ -10441,7 +10441,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **What sends SIGPROF on macOS** (`macos_cputicker.maxon`). A thread of the runtime's own, the ticker, that starts and ends with
   the profile. Go has `setitimer` do it, but macOS gives that signal to whichever thread enters the system next, which charges work to the wait
   after it (golang/go#57722). The ticker has every signal blocked and macOS's real-time policy, and its deadlines stand a period apart
-  however late it wakes; one that passes while a tick lasts is left out. At each tick it looks at every thread that runs green threads and
+  however late it wakes; of those that have passed as it wakes it makes the last and leaves the others out, and what the threads used meanwhile is lost samples. A program
+  that macOS holds in the background (`taskpolicy -b`) gets few samples, about one in ten, since macOS has the ticker run as seldom there as the rest of the program. At each tick it looks at every thread that runs green threads and
   has the profile's mark. One in a sleep of the runtime's own (`contextAsleepOffset`), as an idle
   thread is, gets no signal and no question.
 - **A thread in a call, on macOS,** is sampled by what it used. `thread_info` gives its processor time, and its calls are owed that time less a
@@ -10450,19 +10451,25 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   a thread that reads a pipe was said to run for twice as long as it ran. What is owed stops at ten periods, so that no run of samples
   tells of a call that is over; the whole periods past them are lost samples. A thread that had used nothing since the last question is not asked about for 10 ms while it stands in that call; its time
   is still owed.
+- **Ticks left out, on macOS.** The ticker counts them, and each thread's context holds as many as are told of it (`contextLeftOutOffset`). At the second tick after some were left out it asks the
+  system about a thread in no call too, which it does otherwise only as it first meets one: the signal of the first has the system know what the thread used. The whole periods that the thread has come to owe since the last
+  question, one for each tick left out at most, are lost samples (`missedPeriods`) and not owed to a later call. A thread that sleeps is asked once it is awake, and one that used nothing has lost none.
 - **A thread in no call, on macOS,** is signalled at each tick without a question, and its handler judges by the time
   that the signal took (`tickCounts`). A thread that has a processor takes it within 0.3 ms, but for a few; one that is ready takes it once it has a processor again,
   milliseconds later, and that is no sample. So on a Mac with more work than processors the total is about the time used, as on Linux.
 - **What the ticker costs.** With 16 threads that compute or stand in reads, it takes up to 1% of one processor at the usual 100 samples a
-  second, and up to 4.3% at 1000. An idle thread costs it a look at the thread's word, some 30
+  second, and up to 4.4% at 1000. An idle thread costs it a look at the thread's word, some 30
   instructions: a thousand of them, with nothing else to look at, take 3 to 4% of a performance core at its full clock at 1000 samples a second,
   and under 1% at 100. A tick does the same work wherever it runs, so the share is as large as the core is slow: up to twice that where macOS
-  clocks a performance core low, as it does on a machine with little to do, and four times that or more on an efficiency core.
+  clocks a performance core low, as it does on a machine with little to do, and about four times that on an efficiency core. macOS runs the ticker of a
+  program that computes on the performance cores, and often that of a program that waits on the efficiency cores, where it still comes to its ticks in time. The ticker of a program held in the background
+  runs on efficiency cores too, but leaves out most of its ticks, and takes less than 1% with those 16 threads at either rate.
 - **A thread that ends beside the ticker.** The ticker holds a thread (`contextTickHoldOffset`) while it reads the mark, asks and signals, and
   passes over one that it finds held. A thread takes its mark away, takes the hold and gives it back before it ends, so whichever of the two had the hold
   first, no signal and no question goes to a pthread that has ended. A start or a stop that goes over the threads meanwhile takes no hold and
-  gives no mark to a thread that has none. The thread waits for two calls of the ticker's at most, which wait for
-  nothing, and for the ticker's turn at the profile's spin word, and the ticker never waits for a thread. A system that refuses the ticker one of the calls ends the program, since it would be
+  gives no mark to a thread that has none. The thread waits for a few calls of the ticker's at most, which wait for
+  nothing, and the ticker never waits for a thread: it counts lost samples in a word of its own, by an atomic add, and the next record of lost ones takes them in (`ticksLostTaken`), since
+  the thread that holds the profile's spin word may have no processor for a tenth of a second. A system that refuses the ticker one of the calls ends the program, since it would be
   such a pthread.
 - **The last signal of a ticker.** A stop does not wait for the ticker, so a signal of its may come once the next profile has given the thread its
   mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
@@ -10481,10 +10488,11 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **Lost samples** are those that were due and not taken, whatever the reason, in one count (`samplesLost`): the ring was full, or the system told of several
   periods at once. Linux looks at a thread's timer at its own tick, and sends one signal for all the periods that have gone by. That is one
   sample, as in Go, and the further periods, which the signal of the thread's own timer has in `si_overrun` and which Go ignores, are lost: the time went by, but
-  nobody saw where, so no sample is charged with it. On macOS they are the periods past the ten that a thread's calls may be owed. The report's `samples:` are those
+  nobody saw where, so no sample is charged with it. On macOS they are the periods that a thread used while ticks were left out, and those past the ten that a thread's calls may be owed. The report's `samples:` are those
   taken, and `lost:` stands beside them; the shares are of both, and the row `[lost samples]` is the part that has no place. The count is what the program knows of, and
-  no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; a tick that macOS's ticker left out because it was
-  late; and what a thread on macOS is still owed as the profile stops. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
+  no upper bound. Not told are the periods of a thread that the system refused a timer, since `ITIMER_PROF` gives no count; and on macOS
+  what a thread is still owed as the profile stops, and what it used before the ticker's first question about it and after the last: a period where the ticker comes in time, and up to a few tenths of a second
+  in a program held in the background. Nor is, on Linux, what a thread used since the kernel last looked at its clock, as the thread ends or the
   profile stops, so many short threads lose a little each: of 50 threads of 4 ms at 1000 samples a second, about 20 of 205 samples due.
 - **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
   period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far

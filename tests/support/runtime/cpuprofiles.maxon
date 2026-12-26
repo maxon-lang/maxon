@@ -109,7 +109,7 @@
 
 		// printTicks prints what the ticker counted of each thread that it signalled or asked about, once the profile has stopped: its samples outside
 		// calls and in them, the signals that gave none, since the thread took them late or two as one, and the samples that its calls were still
-		// owed and that the cap dropped.
+		// owed and that were lost.
 		export function printTicks(rate Count)
 			let tally = __Raw.loadWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTallyOffset)
 			let period = tickPeriod(rate)
@@ -119,11 +119,21 @@
 				if thread == noThread then return
 				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWord(row, offset: tallySettledOffset), right: __Raw.loadWord(thread, offset: contextSampledOffset)), period: period)
 				let dropped = __Raw.wrappingSub(__Raw.loadWord(row, offset: tallyOutsideOffset), right: outside)
-				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyInsideOffset)}; dropped late {dropped}; owed {periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)}, capped {periodsOf(__Raw.loadWord(row, offset: tallyCappedOffset), period: period)}\n")
+				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyInsideOffset)}; dropped late {dropped}; owed {periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)}, lost {periodsOf(__Raw.loadWord(row, offset: tallyLostOffset), period: period)}\n")
 			end 'rows'
 		end 'printTicks'
 
-		function periodsOf(nanos Count, period Count) returns Count
+		// ticksLost is how many samples the ticker of a profile that has stopped counted as lost for a thread, where ticksTallied had it count.
+		export function ticksLost(thread Count, rate Count) returns Count
+			let tally = __Raw.loadWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTallyOffset)
+			for i in 0 upto tallyRows 'rows'
+				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
+				if __Raw.loadWord(row, offset: tallyThreadOffset) == thread then return periodsOf(__Raw.loadWord(row, offset: tallyLostOffset), period: tickPeriod(rate))
+			end 'rows'
+			return 0
+		end 'ticksLost'
+
+		export function periodsOf(nanos Count, period Count) returns Count
 			return try nanos / period otherwise panic("a profile's period is above 0")
 		end 'periodsOf'
 
@@ -205,15 +215,19 @@
 
 	// samplesLostOf is how many samples a profile has lost, in a ring that has not come round, those that no record has yet among them.
 	export function samplesLostOf(profile Count) returns Count
-		var lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
-		var at = ringRecords(profile)
-		let past = ringPast(profile)
+		return __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLostOffset), right: lostTold(ringRecords(profile), past: ringPast(profile)))
+	end 'samplesLostOf'
+
+	// lostTold is how many lost samples the records from one up to past tell of.
+	export function lostTold(first Count, past Count) returns Count
+		var lost = 0 as Count
+		var at = first
 		while at < past 'records'
 			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecLost then lost = __Raw.wrappingAdd(lost, right: __Raw.loadWord(at, offset: mxcpuLostCountOffset))
 			at = recordAfter(at)
 		end 'records'
 		return lost
-	end 'samplesLostOf'
+	end 'lostTold'
 
 	// lostThrough is how many samples were lost with those of samplesThrough: the periods that a signal stands for beside its own have their record right
 	// before its sample, where the ring has had room for every one.
