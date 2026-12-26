@@ -1,0 +1,254 @@
+// Offline integrity check for vendored Canra specifications under .canra/.
+
+let canraDirectory = ".canra"
+
+let canraGitattributes = ".gitattributes"
+
+let canraGitattributesRule = "* -text"
+
+let canraSpecsDirectory = "specs"
+
+let canraSpecExtension = ".spec.md"
+
+let canraMetadataFile = "metadata.json"
+
+let canraMaxOwnerLength = 39 as Count
+
+let canraHashLength = 64 as Count
+
+let canraFrontMatterFence = "+++"
+
+let asciiTab = 0x09 as Byte
+
+let asciiLF = 0x0A as Byte
+
+let asciiCR = 0x0D as Byte
+
+let asciiSpace = 0x20 as Byte
+
+let asciiHyphen = 0x2D as Byte
+
+let asciiZero = 0x30 as Byte
+
+let asciiNine = 0x39 as Byte
+
+let asciiUpperA = 0x41 as Byte
+
+let asciiUpperZ = 0x5A as Byte
+
+let asciiLowerA = 0x61 as Byte
+
+let asciiLowerF = 0x66 as Byte
+
+let asciiLowerZ = 0x7A as Byte
+
+let asciiTilde = 0x7E as Byte
+
+function isAsciiDigit(b Byte) returns bool
+	return b >= asciiZero and b <= asciiNine
+end 'isAsciiDigit'
+
+function isAsciiLower(b Byte) returns bool
+	return b >= asciiLowerA and b <= asciiLowerZ
+end 'isAsciiLower'
+
+function isAsciiUpper(b Byte) returns bool
+	return b >= asciiUpperA and b <= asciiUpperZ
+end 'isAsciiUpper'
+
+function isLowerHexDigit(b Byte) returns bool
+	return isAsciiDigit(b) or (b >= asciiLowerA and b <= asciiLowerF)
+end 'isLowerHexDigit'
+
+function isValidCanraOwner(name String) returns bool
+	let bytes = name.toByteArray()
+	if bytes.isEmpty() or bytes.count() > canraMaxOwnerLength then return false
+	for b in bytes 'bytes'
+		if not isAsciiLower(b) and not isAsciiUpper(b) and not isAsciiDigit(b) and b != asciiHyphen then return false
+	end 'bytes'
+	return true
+end 'isValidCanraOwner'
+
+function isValidCanraName(name String) returns bool
+	let bytes = name.toByteArray()
+	if bytes.isEmpty() then return false
+	if not isAsciiLower(bytes.get(0)) then return false
+	for (i, b) in bytes.enumerated() 'bytes'
+		if i == 0 then continue 'bytes'
+		if not isAsciiLower(b) and not isAsciiDigit(b) and b != asciiHyphen then return false
+	end 'bytes'
+	return true
+end 'isValidCanraName'
+
+function isValidCanraHash(hash String) returns bool
+	let bytes = hash.toByteArray()
+	if bytes.count() != canraHashLength then return false
+	for b in bytes 'bytes'
+		if not isLowerHexDigit(b) then return false
+	end 'bytes'
+	return true
+end 'isValidCanraHash'
+
+function isValidCanraVersion(version String) returns bool
+	let bytes = version.toByteArray()
+	if bytes.isEmpty() then return false
+	if bytes.get(0) == asciiZero then return false
+	for b in bytes 'bytes'
+		if not isAsciiDigit(b) then return false
+	end 'bytes'
+	return true
+end 'isValidCanraVersion'
+
+function hasGitattributesRule(text String) returns bool
+	for line in text.lines() 'lines'
+		if line.trim() == canraGitattributesRule then return true
+	end 'lines'
+	return false
+end 'hasGitattributesRule'
+
+function requireExactPair(root String, dirRel String, firstName String, firstIsDir bool, secondName String, secondIsDir bool) throws sys.Failure
+	var hasFirst = false
+	var hasSecond = false
+	for entry in try sys.sortedNames(sys.inRoot(root, path: dirRel)) 'entries'
+		let entryRel = "{dirRel}/{entry}"
+		let isDir = Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: entryRel)))
+		if entry == firstName 'first'
+			if isDir != firstIsDir then throw sys.fail("{canraSpecsStep}: {entryRel} must be a {"directory" if firstIsDir else "file, not a directory"}")
+			hasFirst = true
+		end 'first' else if entry == secondName 'second'
+			if isDir != secondIsDir then throw sys.fail("{canraSpecsStep}: {entryRel} must be a {"directory" if secondIsDir else "file, not a directory"}")
+			hasSecond = true
+		end 'second' else 'stray'
+			throw sys.fail("{canraSpecsStep}: unexpected entry {entryRel} inside {dirRel}/")
+		end 'stray'
+	end 'entries'
+	if not hasFirst then throw sys.fail("{canraSpecsStep}: {dirRel}/{firstName}{"/" if firstIsDir else ""} is missing")
+	if not hasSecond then throw sys.fail("{canraSpecsStep}: {dirRel}/{secondName}{"/" if secondIsDir else ""} is missing")
+end 'requireExactPair'
+
+function checkCanraSpecs(root String) throws sys.Failure
+	let canraPath = sys.inRoot(root, path: canraDirectory)
+	if not Directory.isDirectory(try sys.pathOf(canraPath)) then throw sys.fail("{canraSpecsStep}: {canraDirectory}/ is missing")
+	try requireExactPair(root, dirRel: canraDirectory, firstName: canraGitattributes, firstIsDir: false, secondName: canraSpecsDirectory, secondIsDir: true)
+	let attrRel = "{canraDirectory}/{canraGitattributes}"
+	let specsRel = "{canraDirectory}/{canraSpecsDirectory}"
+	let attrText = try sys.readText(sys.inRoot(root, path: attrRel))
+	if not hasGitattributesRule(attrText) then throw sys.fail("{canraSpecsStep}: {attrRel} must contain `{canraGitattributesRule}`")
+	for owner in try sys.sortedNames(sys.inRoot(root, path: specsRel)) 'owners'
+		let ownerRel = "{specsRel}/{owner}"
+		if not Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: ownerRel))) then throw sys.fail("{canraSpecsStep}: unexpected file {ownerRel} inside {specsRel}/")
+		if not isValidCanraOwner(owner) then throw sys.fail("{canraSpecsStep}: invalid owner directory name `{owner}` at {ownerRel}")
+		try checkCanraOwner(root, owner: owner, ownerRel: ownerRel)
+	end 'owners'
+end 'checkCanraSpecs'
+
+function checkCanraOwner(root String, owner String, ownerRel String) throws sys.Failure
+	for name in try sys.sortedNames(sys.inRoot(root, path: ownerRel)) 'names'
+		let specDirRel = "{ownerRel}/{name}"
+		if not Directory.isDirectory(try sys.pathOf(sys.inRoot(root, path: specDirRel))) then throw sys.fail("{canraSpecsStep}: unexpected file {specDirRel} inside {ownerRel}/")
+		if not isValidCanraName(name) then throw sys.fail("{canraSpecsStep}: invalid spec directory name `{name}` at {specDirRel}")
+		try checkCanraSpecDir(root, owner: owner, name: name, specDirRel: specDirRel)
+	end 'names'
+end 'checkCanraOwner'
+
+type CanraMetadata
+	var version as String
+	var contentHash as String
+
+	static function make(consumes version String, consumes contentHash String) returns CanraMetadata
+		return CanraMetadata{version: version, contentHash: contentHash}
+	end 'make'
+end 'CanraMetadata'
+
+function checkCanraSpecDir(root String, owner String, name String, specDirRel String) throws sys.Failure
+	let specFile = "{name}{canraSpecExtension}"
+	try requireExactPair(root, dirRel: specDirRel, firstName: specFile, firstIsDir: false, secondName: canraMetadataFile, secondIsDir: false)
+	let specRel = "{specDirRel}/{specFile}"
+	let metaRel = "{specDirRel}/{canraMetadataFile}"
+	let meta = try parseCanraMetadata(root, owner: owner, name: name, metaRel: metaRel)
+	try checkCanraSpecFile(root, specRel: specRel, expectedName: name, expectedVersion: meta.version, expectedHash: meta.contentHash)
+end 'checkCanraSpecDir'
+
+function parseCanraMetadata(root String, owner String, name String, metaRel String) returns CanraMetadata throws sys.Failure
+	let text = try sys.readText(sys.inRoot(root, path: metaRel))
+	let doc = try Json.parse(text) otherwise throw sys.fail("{canraSpecsStep}: {metaRel} is not valid JSON")
+	let metaOwner = try doc.getString(doc.root, key: "owner") otherwise throw sys.fail("{canraSpecsStep}: {metaRel} must have a string `owner`")
+	if metaOwner != owner then throw sys.fail("{canraSpecsStep}: {metaRel} has owner `{metaOwner}`, expected `{owner}`")
+	let metaName = try doc.getString(doc.root, key: "name") otherwise throw sys.fail("{canraSpecsStep}: {metaRel} must have a string `name`")
+	if metaName != name then throw sys.fail("{canraSpecsStep}: {metaRel} has name `{metaName}`, expected `{name}`")
+	let version = try doc.getString(doc.root, key: "version") otherwise throw sys.fail("{canraSpecsStep}: {metaRel} must have a string `version`")
+	if not isValidCanraVersion(version) then throw sys.fail("{canraSpecsStep}: {metaRel} has invalid `version` `{version}`: expected a positive integer string")
+	let contentHash = try doc.getString(doc.root, key: "content_hash") otherwise throw sys.fail("{canraSpecsStep}: {metaRel} must have a string `content_hash`")
+	if not isValidCanraHash(contentHash) then throw sys.fail("{canraSpecsStep}: {metaRel} has invalid `content_hash` `{contentHash}`: expected {canraHashLength} lowercase hex characters")
+	return CanraMetadata.make(version, contentHash: contentHash)
+end 'parseCanraMetadata'
+
+function parseTomlStringValue(raw String) returns Option with String
+	let trimmed = raw.trim()
+	if not trimmed.startsWith("\"") or not trimmed.endsWith("\"") then return Option.none
+	let bytes = trimmed.toByteArray()
+	if bytes.count() < 2 then return Option.none
+	let stop = (bytes.count() - 1) as ElementIndex
+	let inner = try bytes.slice(1, endIndex: stop).toArray() otherwise return Option.none
+	return Option.some(String.from(inner))
+end 'parseTomlStringValue'
+
+function requireFrontMatterField(found Option with String, field String, expected String, specRel String) throws sys.Failure
+	let actual = match found 'value'
+		some(text) gives text.clone()
+		none throws sys.fail("{canraSpecsStep}: {specRel} front matter is missing string `{field}`")
+	end 'value'
+	if actual != expected then throw sys.fail("{canraSpecsStep}: {specRel} front matter has {field} `{actual}`, expected `{expected}` (from {canraMetadataFile})")
+end 'requireFrontMatterField'
+
+function checkCanraFrontMatter(text String, specRel String, expectedName String, expectedVersion String) throws sys.Failure
+	var started = false
+	var closed = false
+	var inTopLevel = true
+	var frontName = Option.none as Option with String
+	var frontVersion = Option.none as Option with String
+	for line in text.lines() 'lines'
+		let trimmed = line.trim()
+		if not started 'open'
+			if trimmed != canraFrontMatterFence then throw sys.fail("{canraSpecsStep}: {specRel} must start with `{canraFrontMatterFence}` front matter")
+			started = true
+			continue 'lines'
+		end 'open'
+		if trimmed == canraFrontMatterFence 'close'
+			closed = true
+			break 'lines'
+		end 'close'
+		if trimmed.startsWith("[") 'section'
+			inTopLevel = false
+			continue 'lines'
+		end 'section'
+		if not inTopLevel then continue 'lines'
+		if trimmed.startsWith("name") and trimmed.contains("=") 'nameLine'
+			let parts = trimmed.split("=")
+			if parts.count() == 2 and parts.get(0).trim() == "name" then frontName = parseTomlStringValue(parts.get(1))
+		end 'nameLine' else if trimmed.startsWith("version") and trimmed.contains("=") 'versionLine'
+			let parts = trimmed.split("=")
+			if parts.count() == 2 and parts.get(0).trim() == "version" then frontVersion = parseTomlStringValue(parts.get(1))
+		end 'versionLine'
+	end 'lines'
+	if not closed then throw sys.fail("{canraSpecsStep}: {specRel} has unclosed `{canraFrontMatterFence}` front matter")
+	try requireFrontMatterField(frontName, field: "name", expected: expectedName, specRel: specRel)
+	try requireFrontMatterField(frontVersion, field: "version", expected: expectedVersion, specRel: specRel)
+end 'checkCanraFrontMatter'
+
+function checkCanraSpecFile(root String, specRel String, expectedName String, expectedVersion String, expectedHash String) throws sys.Failure
+	let bytes = try sys.readBytes(sys.inRoot(root, path: specRel))
+	for (i, b) in bytes.enumerated() 'bytes'
+		if b == asciiCR 'cr'
+			throw sys.fail("{canraSpecsStep}: {specRel} contains a carriage return (0x0d) at byte {i}: git changed its line ends to CRLF; ensure {canraDirectory}/{canraGitattributes} has `{canraGitattributesRule}` and re-checkout with `git checkout -- {canraDirectory}`")
+		end 'cr'
+		if b != asciiTab and b != asciiLF and (b < asciiSpace or b > asciiTilde) 'disallowed'
+			throw sys.fail("{canraSpecsStep}: {specRel} contains disallowed byte 0x{Hex.encode([b])} at byte {i}: only printable ASCII (0x20..0x7e), tab (0x09), and LF (0x0a) are allowed")
+		end 'disallowed'
+	end 'bytes'
+	let actualHash = Hex.encode(sha256(bytes))
+	if actualHash != expectedHash 'mismatch'
+		throw sys.fail("{canraSpecsStep}: {specRel} content_hash mismatch: expected {expectedHash} (from {canraMetadataFile}), got {actualHash}")
+	end 'mismatch'
+	try checkCanraFrontMatter(String.from(bytes), specRel: specRel, expectedName: expectedName, expectedVersion: expectedVersion)
+end 'checkCanraSpecFile'

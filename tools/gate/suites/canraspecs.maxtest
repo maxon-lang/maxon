@@ -1,0 +1,122 @@
+function canraSampleSpecOf(name String, version String) returns String
+	return "+++\nname = \"{name}\"\nversion = \"{version}\"\n+++\n\n# Sample\n\tline two\n"
+end 'canraSampleSpecOf'
+
+function writeCanraTree(owner String, name String, specBytes ByteArray, metaOwner String, metaName String, version String, hashOverride Option with String) returns String
+	let root = try sys.scratchDirectory("gate-canra-") otherwise panic("no scratch directory")
+	let canraDir = sys.inRoot(root, path: canraDirectory)
+	let specDirRel = "{canraDirectory}/{canraSpecsDirectory}/{owner}/{name}"
+	let specDir = sys.inRoot(root, path: specDirRel)
+	try sys.makeDirectories(specDir) otherwise panic("cannot create {specDir}")
+	try sys.writeText(FilePath.joinedSpelling(canraDir, name: canraGitattributes), text: "{canraGitattributesRule}\n") otherwise panic("cannot write .gitattributes")
+	try sys.writeBytes(FilePath.joinedSpelling(specDir, name: "{name}{canraSpecExtension}"), data: specBytes) otherwise panic("cannot write spec")
+	let hash = match hashOverride 'override'
+		some(h) gives h.clone()
+		none gives Hex.encode(sha256(specBytes))
+	end 'override'
+	let meta = "\{\n  \"owner\": \"{metaOwner}\",\n  \"name\": \"{metaName}\",\n  \"version\": \"{version}\",\n  \"content_hash\": \"{hash}\"\n\}\n"
+	try sys.writeText(FilePath.joinedSpelling(specDir, name: canraMetadataFile), text: meta) otherwise panic("cannot write metadata.json")
+	return root
+end 'writeCanraTree'
+
+function canraFailure(root String) returns Option with String
+	try checkCanraSpecs(root) otherwise (error) 'failed'
+		return Option.some(error.text())
+	end 'failed'
+	return Option.none
+end 'canraFailure'
+
+function expectCanraFails(root String, saying StringArray)
+	let outcome = canraFailure(root)
+	sys.removeTree(root)
+	let message = match outcome 'outcome'
+		none gives panic("expected {canraSpecsStep} to fail, but it passed")
+		some(text) gives text.clone()
+	end 'outcome'
+	for part in saying 'parts'
+		if not message.contains(part) then panic("expected \"{part}\" in failure:\n{message}")
+	end 'parts'
+end 'expectCanraFails'
+
+test 'the repository canra directory passes'
+	match canraFailure(repositoryRoot) 'outcome'
+		none then return
+		some(text) then panic("repository .canra/ failed:\n{text}")
+	end 'outcome'
+end 'the repository canra directory passes'
+
+test 'a minimal valid synthetic canra tree passes'
+	let root = writeCanraTree("acme", name: "demo-1", specBytes: canraSampleSpecOf("demo-1", version: "1").toByteArray(), metaOwner: "acme", metaName: "demo-1", version: "1", hashOverride: Option.none)
+	let outcome = canraFailure(root)
+	sys.removeTree(root)
+	match outcome 'outcome'
+		none then return
+		some(text) then panic("valid synthetic tree failed:\n{text}")
+	end 'outcome'
+end 'a minimal valid synthetic canra tree passes'
+
+test 'one changed byte fails and names the file and both hashes'
+	let original = canraSampleSpecOf("demo", version: "1").toByteArray()
+	let expectedHash = Hex.encode(sha256(original))
+	let modified = "+++\nname = \"demo\"\nversion = \"1\"\n+++\n\n# Sample\n\tline twO\n".toByteArray()
+	let actualHash = Hex.encode(sha256(modified))
+	let root = writeCanraTree("canra", name: "demo", specBytes: modified, metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.some(expectedHash.clone()))
+	expectCanraFails(root, saying: [".canra/specs/canra/demo/demo.spec.md", expectedHash, actualHash])
+end 'one changed byte fails and names the file and both hashes'
+
+function expectMissingCanraFileFails(missingRel String)
+	let root = writeCanraTree("canra", name: "demo", specBytes: canraSampleSpecOf("demo", version: "1").toByteArray(), metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	sys.remove(sys.inRoot(root, path: missingRel))
+	expectCanraFails(root, saying: [missingRel.clone(), "missing"])
+end 'expectMissingCanraFileFails'
+
+test 'a spec without metadata.json fails'
+	expectMissingCanraFileFails(".canra/specs/canra/demo/metadata.json")
+end 'a spec without metadata.json fails'
+
+test 'metadata.json without its spec file fails'
+	expectMissingCanraFileFails(".canra/specs/canra/demo/demo.spec.md")
+end 'metadata.json without its spec file fails'
+
+function expectCanraTreeFails(specBytes ByteArray, metaOwner String, metaName String, version String, saying StringArray)
+	let root = writeCanraTree("canra", name: "demo", specBytes: specBytes, metaOwner: metaOwner, metaName: metaName, version: version, hashOverride: Option.none)
+	expectCanraFails(root, saying: saying)
+end 'expectCanraTreeFails'
+
+test 'directory name mismatch, owner mismatch, and stray file in spec directory fail'
+	let specBytes = canraSampleSpecOf("demo", version: "1").toByteArray()
+	expectCanraTreeFails(specBytes.clone(), metaOwner: "canra", metaName: "other", version: "1", saying: [".canra/specs/canra/demo/metadata.json", "other", "demo"])
+	expectCanraTreeFails(specBytes.clone(), metaOwner: "other", metaName: "demo", version: "1", saying: [".canra/specs/canra/demo/metadata.json", "other", "canra"])
+	let stray = writeCanraTree("canra", name: "demo", specBytes: specBytes, metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	try sys.writeText(sys.inRoot(stray, path: ".canra/specs/canra/demo/extra.txt"), text: "stray\n") otherwise panic("cannot write stray file")
+	expectCanraFails(stray, saying: ["unexpected entry", ".canra/specs/canra/demo/extra.txt"])
+end 'directory name mismatch, owner mismatch, and stray file in spec directory fail'
+
+test 'front matter version or name mismatch and numeric metadata version fail'
+	expectCanraTreeFails(canraSampleSpecOf("demo", version: "1").toByteArray(), metaOwner: "canra", metaName: "demo", version: "2", saying: [".canra/specs/canra/demo/demo.spec.md", "version", "`1`", "`2`"])
+	expectCanraTreeFails(canraSampleSpecOf("other", version: "1").toByteArray(), metaOwner: "canra", metaName: "demo", version: "1", saying: [".canra/specs/canra/demo/demo.spec.md", "name", "`other`", "`demo`"])
+	let specBytes = canraSampleSpecOf("demo", version: "1").toByteArray()
+	let numRoot = writeCanraTree("canra", name: "demo", specBytes: specBytes.clone(), metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	let numericMeta = "\{\n  \"owner\": \"canra\",\n  \"name\": \"demo\",\n  \"version\": 1,\n  \"content_hash\": \"{Hex.encode(sha256(specBytes))}\"\n\}\n"
+	try sys.writeText(sys.inRoot(numRoot, path: ".canra/specs/canra/demo/metadata.json"), text: numericMeta) otherwise panic("cannot write numeric metadata.json")
+	expectCanraFails(numRoot, saying: [".canra/specs/canra/demo/metadata.json", "string `version`"])
+end 'front matter version or name mismatch and numeric metadata version fail'
+
+test 'non-ASCII and control bytes fail naming file, offset, and byte value'
+	var highByte = canraSampleSpecOf("demo", version: "1").toByteArray()
+	let highOffset = highByte.count()
+	highByte.push(0x80 as Byte)
+	let highRoot = writeCanraTree("canra", name: "demo", specBytes: highByte, metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	expectCanraFails(highRoot, saying: [".canra/specs/canra/demo/demo.spec.md", "0x80", "byte {highOffset}"])
+	var nulByte = canraSampleSpecOf("demo", version: "1").toByteArray()
+	let nulOffset = nulByte.count()
+	nulByte.push(0x00 as Byte)
+	let nulRoot = writeCanraTree("canra", name: "demo", specBytes: nulByte, metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	expectCanraFails(nulRoot, saying: [".canra/specs/canra/demo/demo.spec.md", "0x00", "byte {nulOffset}"])
+end 'non-ASCII and control bytes fail naming file, offset, and byte value'
+
+test 'a carriage return fails explaining git line-ending rewrite and how to mend it'
+	let crlf = "+++\r\nname = \"demo\"\r\nversion = \"1\"\r\n+++\r\n".toByteArray()
+	let root = writeCanraTree("canra", name: "demo", specBytes: crlf, metaOwner: "canra", metaName: "demo", version: "1", hashOverride: Option.none)
+	expectCanraFails(root, saying: [".canra/specs/canra/demo/demo.spec.md", "git changed its line ends to CRLF", "* -text", "git checkout -- .canra"])
+end 'a carriage return fails explaining git line-ending rewrite and how to mend it'

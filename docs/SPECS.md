@@ -580,3 +580,28 @@ What a case must pin:
   disturbed attempt and retrying to a cap, so a real regression fails every attempt (`sched-preempt`'s
   `a-main-preempted-between-two-spawns-runs-the-earlier-one-first`, `netpoll-socket`'s
   `n-concurrent-reads-do-not-serialise`). Never loosen the pin to a tolerance.
+
+## Saved Canra specs
+
+Exact copies of published [Canra](https://canra.dev) specifications for standard-library primitives are saved under
+`.canra/specs/<owner>/<name>/`, with `<name>.spec.md` and `metadata.json` (`owner`, `name`, `version`,
+`content_hash`). `.canra/.gitattributes` sets `* -text` so checkouts on Windows keep the exact bytes. The gate
+verifies the layout, ASCII-only bytes (no carriage returns), and SHA-256 hashes offline whenever `.canra/` changes.
+
+| Spec | Stdlib | Maxon cases |
+|---|---|---|
+| `sha-2` | `stdlib/crypto/sha2/Sha2.maxon` | `specs/sha2.md` |
+| `hmac` | `stdlib/crypto/sha2/Hmac.maxon`, `stdlib/crypto/sha2/Hkdf.maxon` | `specs/hmac.md`, `specs/hkdf.md` |
+| `base64` | `stdlib/text/base64/Base64.maxon` | `specs/base64.md` |
+| `pem` | `stdlib/crypto/pem/Pem.maxon` | `specs/pem.md` |
+| `secure-random-bytes` | `stdlib/random/Random.maxon` | `specs/random.md` |
+| `aes` | `stdlib/crypto/aes/Aes.maxon`, `stdlib/crypto/aes/AesBitsliced.maxon`, `stdlib/crypto/aes/AesGcm.maxon` | `specs/aes.md`, `specs/aes-gcm.md` |
+| `chacha20-poly1305` | `stdlib/crypto/chacha/ChaCha20.maxon`, `stdlib/crypto/poly1305/Poly1305.maxon`, `stdlib/crypto/poly1305/ChaCha20Poly1305.maxon` | `specs/chacha20.md`, `specs/poly1305.md`, `specs/chacha20-poly1305.md` |
+| `x25519` | `stdlib/crypto/curves/Curve25519.maxon` | `specs/x25519.md` |
+| `ed25519` | `stdlib/crypto/curves/Curve25519.maxon` | `specs/ed25519.md` |
+| `ecdh` | `stdlib/crypto/curves/NistCurves.maxon` | `specs/ecdh.md` |
+| `ecdsa` | `stdlib/crypto/curves/NistCurves.maxon` | `specs/ecdsa.md` |
+| `rsa` | `stdlib/crypto/rsa/Rsa.maxon` | `specs/rsa.md` |
+| `x509` | `stdlib/crypto/x509/X509.maxon` | `specs/x509.md` |
+| `tls` | `stdlib/net/tls/Tls13KeySchedule.maxon`, `stdlib/net/tls/Tls12Prf.maxon`, `stdlib/net/tls/TlsRecordProtection.maxon`, `stdlib/net/tls/TlsHandshakeMessage.maxon`, `stdlib/net/tls/TlsClientHandshake.maxon`, `stdlib/net/tls/TlsServerHandshake.maxon`, `stdlib/net/tls/Tls12ClientFlow.maxon`, `stdlib/net/tls/Tls12ServerFlow.maxon` | `specs/tls13-key-schedule.md`, `specs/tls12-prf.md`, `specs/tls-record.md`, `specs/tls-handshake-codec.md`, `specs/tls-handshake.md`, `specs/tls-handshake-negotiation.md`, `specs/tls-handshake-server.md`, `specs/tls12-handshake.md`, `specs/tls12-handshake-server.md` |
+

@@ -2,9 +2,7 @@
 name = "sha-2"
 version = "1"
 title = "SHA-2 Hash Functions (SHA-256, SHA-384, SHA-512)"
-status = "draft"
 keywords = ["hash", "digest", "sha256", "sha384", "sha512", "cryptography"]
-difficulty = "moderate"
 
 [api]
 functions = ["sha256", "sha384", "sha512", "sha256_init", "sha384_init", "sha512_init", "update", "finalize"]
@@ -312,6 +310,35 @@ K512 = [
 
 1. MAY offer a separate operation that copies a state, so a common prefix is hashed once; the copy MUST be independent of the original.
 
+## Edge Cases
+
+- **No error vectors.** Every byte string is a valid message, so SHA-2 has no error case. The vectors tagged `edge` stand in for error vectors: the empty message, zero chunks, empty chunks, and the padding boundaries.
+- **Empty message.** `sha256("")` is `e3b0c442...b855`. The padded message is one block: `0x80`, zeros, and a zero length field.
+- **Padding boundary.** A message whose last block has at most `block_size - length_field_size - 1` bytes (55 for SHA-256, 111 for SHA-384/512) pads within that block. One more byte (56 or 112) needs an extra block of padding. A message that exactly fills a block (64 or 128) is followed by a whole padding block.
+- **Chunks that straddle a block.** A chunk that completes a pending partial block and continues into the next MUST be split correctly; the `split-at-block-end` and `split-mid-block` vectors cover this.
+- **Zero chunks and empty chunks.** `init` followed directly by `finalize` is the empty-message digest. Empty chunks anywhere in the sequence MUST be no-ops.
+- **Use after finalize.** Not expressible as a vector: the behaviour is the loud failure in the `finalize()` contract.
+- **Very long messages.** The length field is 64 bits (SHA-256) or 128 bits (SHA-384/512) of bit count. A byte count held in a 64-bit integer covers every practical message for SHA-256 up to 2^61 - 1 bytes; SHA-384/512 MUST still write a 16-byte length field, with the upper 8 bytes holding `byte_count >> 61`.
+
+## Implementation Notes
+
+- **The million-'a' vector.** RFC 6234 (TEST3) also publishes the digest of 1,000,000 repetitions of `"a"`. Its message exceeds the 10,000-character string limit of the vector format, so it is not a vector; a test suite SHOULD generate the message and check these digests:
+  - SHA-256: `cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0`
+  - SHA-384: `9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985`
+  - SHA-512: `e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b`
+- **Endianness.** Message words, the length field and the output are all big-endian. On little-endian hardware, reading the block as native words is the most common bug; the `abc` vector catches it.
+- **Overflow.** Every addition is modulo 2^32 or 2^64. In languages that trap on overflow, use explicit wrapping addition.
+- **Rotation, not shift.** `ROTR` and `SHR` differ only in what fills the vacated bits; mixing them up passes no vector.
+- **Buffering.** Process full blocks straight from the caller's chunk when the pending buffer is empty, and copy only the remainder; this avoids a copy per byte.
+- **Truncation for SHA-384.** SHA-384 uses the SHA-512 compression function with `H384` and outputs only `H[0..5]`. Truncating a SHA-512 digest (computed from `H512`) to 48 bytes gives a different value, which is not SHA-384.
+- **Timing.** SHA-2 has no data-dependent branches or table lookups, so a straightforward implementation does not leak its input through timing. Keep it that way: no early exits on input content.
+
+## References
+
+- [FIPS 180-4 -- Secure Hash Standard (SHS)](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf) -- the governing standard: padding (5.1), parsing (5.2), initial values (5.3), constants (4.2) and computation (6.2, 6.4, 6.5).
+- [RFC 6234 -- US Secure Hash Algorithms (SHA and SHA-based HMAC and HKDF)](https://www.rfc-editor.org/rfc/rfc6234.html) -- reference C code and the test digests used here (section 8.5).
+- [NIST CAVP Secure Hashing test vectors](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing) -- the `ShortMsg` byte-oriented response files that supply the empty and padding-boundary vectors.
+
 ## Test Vectors
 
 All messages and digests are lowercase hex. One-shot vectors call `sha256`, `sha384` or `sha512` with a `data_hex` argument.
@@ -410,32 +437,3 @@ Their vectors pass the list as `chunks_hex`, a list of hex strings; an empty lis
 {"id": "sha512-chunked-008", "function": "sha512_chunked", "input": {"args": {"chunks_hex": ["c13e6ca3abb893aa5f82c4a8ef754460628af6b75af02168f45b72f8f09e45ed127c203bc7bb80ff0c7bd96f8cc6d8110868eb2cfc01037d8058992a6cf2effc", "bfe498c842e53a2e68a793867968ba18efc4a78b21cdf6a11e5de821dcabab14921ddb33625d48a13baffad6fe8272dbdf4433bd0f7b813c981269c388f001"]}}, "expected": {"result_hex": "6e56f77f6883d0bd4face8b8d557f144661989f66d51b1fe4b8fc7124d66d9d20218616fea1bcf86c08d63bf8f2f21845a3e519083b937e70aa7c358310b5a7c"}, "tags": ["padding-boundary", "edge"]}
 {"id": "sha512-chunked-009", "function": "sha512_chunked", "input": {"args": {"chunks_hex": ["61", "62", "63", "64", "65", "66", "67", "68", "62", "63", "64", "65", "66", "67", "68", "69", "63", "64", "65", "66", "67", "68", "69", "6a", "64", "65", "66", "67", "68", "69", "6a", "6b", "65", "66", "67", "68", "69", "6a", "6b", "6c", "66", "67", "68", "69", "6a", "6b", "6c", "6d", "67", "68", "69", "6a", "6b", "6c", "6d", "6e", "68", "69", "6a", "6b", "6c", "6d", "6e", "6f", "69", "6a", "6b", "6c", "6d", "6e", "6f", "70", "6a", "6b", "6c", "6d", "6e", "6f", "70", "71", "6b", "6c", "6d", "6e", "6f", "70", "71", "72", "6c", "6d", "6e", "6f", "70", "71", "72", "73", "6d", "6e", "6f", "70", "71", "72", "73", "74", "6e", "6f", "70", "71", "72", "73", "74", "75"]}}, "expected": {"result_hex": "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"}, "tags": ["byte-at-a-time"]}
 ```
-
-## Edge Cases
-
-- **No error vectors.** Every byte string is a valid message, so SHA-2 has no error case. The vectors tagged `edge` stand in for error vectors: the empty message, zero chunks, empty chunks, and the padding boundaries.
-- **Empty message.** `sha256("")` is `e3b0c442...b855`. The padded message is one block: `0x80`, zeros, and a zero length field.
-- **Padding boundary.** A message whose last block has at most `block_size - length_field_size - 1` bytes (55 for SHA-256, 111 for SHA-384/512) pads within that block. One more byte (56 or 112) needs an extra block of padding. A message that exactly fills a block (64 or 128) is followed by a whole padding block.
-- **Chunks that straddle a block.** A chunk that completes a pending partial block and continues into the next MUST be split correctly; the `split-at-block-end` and `split-mid-block` vectors cover this.
-- **Zero chunks and empty chunks.** `init` followed directly by `finalize` is the empty-message digest. Empty chunks anywhere in the sequence MUST be no-ops.
-- **Use after finalize.** Not expressible as a vector: the behaviour is the loud failure in the `finalize()` contract.
-- **Very long messages.** The length field is 64 bits (SHA-256) or 128 bits (SHA-384/512) of bit count. A byte count held in a 64-bit integer covers every practical message for SHA-256 up to 2^61 - 1 bytes; SHA-384/512 MUST still write a 16-byte length field, with the upper 8 bytes holding `byte_count >> 61`.
-
-## Implementation Notes
-
-- **The million-'a' vector.** RFC 6234 (TEST3) also publishes the digest of 1,000,000 repetitions of `"a"`. Its message exceeds the 10,000-character string limit of the vector format, so it is not a vector; a test suite SHOULD generate the message and check these digests:
-  - SHA-256: `cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0`
-  - SHA-384: `9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985`
-  - SHA-512: `e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b`
-- **Endianness.** Message words, the length field and the output are all big-endian. On little-endian hardware, reading the block as native words is the most common bug; the `abc` vector catches it.
-- **Overflow.** Every addition is modulo 2^32 or 2^64. In languages that trap on overflow, use explicit wrapping addition.
-- **Rotation, not shift.** `ROTR` and `SHR` differ only in what fills the vacated bits; mixing them up passes no vector.
-- **Buffering.** Process full blocks straight from the caller's chunk when the pending buffer is empty, and copy only the remainder; this avoids a copy per byte.
-- **Truncation for SHA-384.** SHA-384 uses the SHA-512 compression function with `H384` and outputs only `H[0..5]`. Truncating a SHA-512 digest (computed from `H512`) to 48 bytes gives a different value, which is not SHA-384.
-- **Timing.** SHA-2 has no data-dependent branches or table lookups, so a straightforward implementation does not leak its input through timing. Keep it that way: no early exits on input content.
-
-## References
-
-- [FIPS 180-4 -- Secure Hash Standard (SHS)](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf) -- the governing standard: padding (5.1), parsing (5.2), initial values (5.3), constants (4.2) and computation (6.2, 6.4, 6.5).
-- [RFC 6234 -- US Secure Hash Algorithms (SHA and SHA-based HMAC and HKDF)](https://www.rfc-editor.org/rfc/rfc6234.html) -- reference C code and the test digests used here (section 8.5).
-- [NIST CAVP Secure Hashing test vectors](https://csrc.nist.gov/projects/cryptographic-algorithm-validation-program/secure-hashing) -- the `ShortMsg` byte-oriented response files that supply the empty and padding-boundary vectors.

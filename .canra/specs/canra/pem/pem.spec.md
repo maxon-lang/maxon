@@ -2,9 +2,7 @@
 name = "pem"
 version = "1"
 title = "PEM Textual Encoding (RFC 7468)"
-status = "draft"
 keywords = ["pem", "encoding", "certificates", "keys", "rfc7468", "base64"]
-difficulty = "easy"
 
 [api]
 functions = ["decode", "encode"]
@@ -150,6 +148,35 @@ encode(label: String, data: Bytes) -> String | PemError
 
 1. Callers SHOULD use the labels of RFC 7468 section 4 (`CERTIFICATE`, `X509 CRL`, `CERTIFICATE REQUEST`, `PKCS7`, `CMS`, `PRIVATE KEY`, `ENCRYPTED PRIVATE KEY`, `ATTRIBUTE CERTIFICATE`, `PUBLIC KEY`) for those formats.
 
+## Edge Cases
+
+- **Two blocks with different labels.** Both are returned, in order, each with its own label (`decode-006`).
+- **Zero blocks.** Plain text and the empty string give `[]`, not an error.
+- **Empty body.** `-----BEGIN X509 CRL-----` followed directly by `-----END X509 CRL-----` is a block with empty bytes.
+- **Empty label.** `-----BEGIN -----` is a valid boundary with label `""`.
+- **Hyphen inside a label.** `A-B` is a valid label: a single `-` between two label characters is allowed, so `encode` accepts it.
+- **Round trip.** `decode-017` is exactly what `encode` writes for a 100-byte body, three body lines long, and decodes to that label and those bytes.
+- **Malformed BEGIN line.** `-----BEGIN CERTIFICATE----- trailing` is not a boundary, so it and the lines after it are explanatory text until a valid BEGIN line; a stray END line outside a block is also text. A text containing only such lines gives `[]`.
+- **Malformed END line.** Inside a block, `-----END PUBLIC KEY----` (four hyphens) is `LabelMismatch`, because the line begins `-----END ` but is not the matching boundary.
+- **Missing END before the next BEGIN.** `UnterminatedBlock`, not a merged body.
+- **Encrypted legacy keys.** `Proc-Type: 4,ENCRYPTED` and `DEK-Info:` lines are `InvalidBody`.
+- **Padding mid-body.** Two base64 strings concatenated inside one block (`AA==` then `AAEC`) are `InvalidBody`.
+- **Encode boundaries.** 48 bytes make exactly one 64-character line; 49 bytes make a 64-character line and a 4-character line; 0 bytes make no body line.
+
+## Implementation Notes
+
+- **Reuse the strict base64 decoder.** Remove whitespace from the body first, then decode it in one call; do not decode line by line, which mishandles lines whose length is not a multiple of 4.
+- **Scan, do not regex the whole text.** A line-oriented scanner with a two-state machine (outside, inside) is linear and gives exact error positions. A single multi-line regex tends to be quadratic on hostile input and to merge blocks.
+- **Bounds.** A PEM file can be large (a CA bundle holds hundreds of certificates). Keep decoding linear in the input size.
+- **Label check on encode.** Reject a label containing a line break, `--`, a leading or trailing space or hyphen, or a control character; otherwise a caller-supplied label could inject an extra boundary.
+- **Secrets.** Private keys pass through `decode`; overwrite intermediate buffers when the bytes are secret.
+
+## References
+
+- [RFC 7468 -- Textual Encodings of PKIX, PKCS, and CMS Structures](https://www.rfc-editor.org/rfc/rfc7468.html) -- the governing specification: section 2 (general rules), section 3 (ABNF, including the strict format of figure 3), sections 5 to 13 (labels and examples).
+- [RFC 4648 -- The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648.html) -- the base64 alphabet and padding.
+- [RFC 1421 -- Privacy Enhancement for Internet Electronic Mail](https://www.rfc-editor.org/rfc/rfc1421.html) -- the original PEM, whose encapsulated headers are out of scope.
+
 ## Test Vectors
 
 `text` and expected strings are JSON strings: `\n` is LF, `\r` is CR, `\t` is tab. A decode result is a list of objects with `label` and `bytes_hex` (lowercase hex of `bytes`). Encode takes `label` and `data_hex`.
@@ -224,32 +251,3 @@ encode(label: String, data: Bytes) -> String | PemError
 {"id": "encode-err-005", "function": "encode", "input": {"args": {"label": "LINE\nBREAK", "data_hex": "00"}}, "expected": {"error": "InvalidLabel"}, "tags": ["control-character"]}
 {"id": "encode-err-006", "function": "encode", "input": {"args": {"label": "TAB\tLABEL", "data_hex": "00"}}, "expected": {"error": "InvalidLabel"}, "tags": ["control-character"]}
 ```
-
-## Edge Cases
-
-- **Two blocks with different labels.** Both are returned, in order, each with its own label (`decode-006`).
-- **Zero blocks.** Plain text and the empty string give `[]`, not an error.
-- **Empty body.** `-----BEGIN X509 CRL-----` followed directly by `-----END X509 CRL-----` is a block with empty bytes.
-- **Empty label.** `-----BEGIN -----` is a valid boundary with label `""`.
-- **Hyphen inside a label.** `A-B` is a valid label: a single `-` between two label characters is allowed, so `encode` accepts it.
-- **Round trip.** `decode-017` is exactly what `encode` writes for a 100-byte body, three body lines long, and decodes to that label and those bytes.
-- **Malformed BEGIN line.** `-----BEGIN CERTIFICATE----- trailing` is not a boundary, so it and the lines after it are explanatory text until a valid BEGIN line; a stray END line outside a block is also text. A text containing only such lines gives `[]`.
-- **Malformed END line.** Inside a block, `-----END PUBLIC KEY----` (four hyphens) is `LabelMismatch`, because the line begins `-----END ` but is not the matching boundary.
-- **Missing END before the next BEGIN.** `UnterminatedBlock`, not a merged body.
-- **Encrypted legacy keys.** `Proc-Type: 4,ENCRYPTED` and `DEK-Info:` lines are `InvalidBody`.
-- **Padding mid-body.** Two base64 strings concatenated inside one block (`AA==` then `AAEC`) are `InvalidBody`.
-- **Encode boundaries.** 48 bytes make exactly one 64-character line; 49 bytes make a 64-character line and a 4-character line; 0 bytes make no body line.
-
-## Implementation Notes
-
-- **Reuse the strict base64 decoder.** Remove whitespace from the body first, then decode it in one call; do not decode line by line, which mishandles lines whose length is not a multiple of 4.
-- **Scan, do not regex the whole text.** A line-oriented scanner with a two-state machine (outside, inside) is linear and gives exact error positions. A single multi-line regex tends to be quadratic on hostile input and to merge blocks.
-- **Bounds.** A PEM file can be large (a CA bundle holds hundreds of certificates). Keep decoding linear in the input size.
-- **Label check on encode.** Reject a label containing a line break, `--`, a leading or trailing space or hyphen, or a control character; otherwise a caller-supplied label could inject an extra boundary.
-- **Secrets.** Private keys pass through `decode`; overwrite intermediate buffers when the bytes are secret.
-
-## References
-
-- [RFC 7468 -- Textual Encodings of PKIX, PKCS, and CMS Structures](https://www.rfc-editor.org/rfc/rfc7468.html) -- the governing specification: section 2 (general rules), section 3 (ABNF, including the strict format of figure 3), sections 5 to 13 (labels and examples).
-- [RFC 4648 -- The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648.html) -- the base64 alphabet and padding.
-- [RFC 1421 -- Privacy Enhancement for Internet Electronic Mail](https://www.rfc-editor.org/rfc/rfc1421.html) -- the original PEM, whose encapsulated headers are out of scope.
