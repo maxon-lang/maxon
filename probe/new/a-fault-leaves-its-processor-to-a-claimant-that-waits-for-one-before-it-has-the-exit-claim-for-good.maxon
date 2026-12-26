@@ -1,0 +1,71 @@
+// A panic that has just taken the exit claim comes back from its blocking call to no processor, and says that it has the claim for good only
+// once it runs again. A green thread that faults meanwhile waits for the claim without its processor, which the panic needs: every other is
+// kept by a green thread that never ends, as where there is one processor.
+// with: runtime/lots
+// with: runtime/threads
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic at
+// expect-stderr: : the panic wins
+//> a panic waits for a processor
+
+// What the panic, the thread with the claim and the green threads that keep the processors share: whether the thread has the claim, how many
+// green threads keep a processor, and whether the claim is given back.
+let testHeldOffset = 0 as Count
+
+let testKeepingOffset = 8 as Count
+
+let testGivenOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+// The number of the green thread that faults, in its lot.
+let testFaulting = 1 as Count
+
+function main() returns ExitCode
+	write(standardOutputStream, text: "a panic waits for a processor\n")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+	let words = keep(testWordsBytes)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolds"), argument: words)
+	while __Raw.loadAcquire(words, offset: testHeldOffset) == unset 'held'
+		__Raw.spinPause()
+	end 'held'
+	let failed = greenSpawn(__Raw.codeAddress("testFails"))
+	greenSetArgument(failed, index: 0, value: words)
+	greenReady(failed)
+	_ = greenAwait(failed)
+	return 0
+end 'main'
+
+// testHolds has the exit claim until the green threads that the panic started keep every processor, the panic's too, whose call the
+// monitor took it from.
+function testHolds(context Count)
+	let scheduler = schedulerOf(context)
+	let words = testThreadArgument(context)
+	lock(scheduler, offset: schedExitClaimOffset)
+	__Raw.storeRelease(words, offset: testHeldOffset, value: set)
+	while __Raw.loadAcquire(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
+		__Raw.spinPause()
+	end 'keeping'
+	unlock(scheduler, offset: schedExitClaimOffset)
+	__Raw.storeRelease(words, offset: testGivenOffset, value: set)
+	endTestThread(context)
+end 'testHolds'
+
+function testFails(g Count) returns Count
+	_ = lotStarted(__Raw.codeAddress("testKeeps"), argument: greenArgument(g, index: 0), count: procCount(schedulerOfThread()))
+	panic("the panic wins")
+end 'testFails'
+
+// testKeeps keeps its processor, and one of the lot faults once the panic is queued for a processor.
+function testKeeps(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	let words = greenArgument(g, index: lotArgument)
+	_ = __Raw.atomicAdd(words, offset: testKeepingOffset, value: 1)
+	let faulting = greenArgument(g, index: lotNumberArgument) == testFaulting
+	while not faulting or __Raw.loadAcquire(words, offset: testGivenOffset) == unset or not globalQueued(scheduler) 'keeps'
+		__Raw.spinPause()
+	end 'keeps'
+	return __Raw.loadWord(0, offset: 0)
+end 'testKeeps'
