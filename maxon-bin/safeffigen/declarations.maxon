@@ -1,0 +1,233 @@
+// The text of each declaration of the file, by the shapes of its parts.
+
+extension Shapes
+	// requireFunction throws where a function is left out whatever its types are.
+	function requireFunction(id Count, found FoundLibrary) throws LeftOut
+		let f = table.itemAt(d.functions, at: id)
+		if f.isInline then throw LeftOut.because("is an inline function")
+		if not found.exported.has(f.symbol) then throw LeftOut.because("is not in {cheader.shownName(libraryFile)}")
+		if ast.isReservedName(f.symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {calledThroughC}")
+		if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: f.symbol) then throw LeftOut.because("has a name that Maxon cannot write, {calledThroughC}")
+		if ast.takenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: f.symbol).isSome() then throw LeftOut.because("has the name of a member that every foreign type has, {calledThroughC}")
+		let refused = self.signatureRefusal(d.types.signatureAt(f.signature))
+		if refused.isSome() then throw LeftOut.because(refused.unwrap())
+		if f.undecided.isSome() then throw LeftOut.because(self.undecidedText(f.undecided.clone().unwrap()))
+	end 'requireFunction'
+
+	function functionShape(id Count, mutates reach Reach) returns ForeignFunction throws LeftOut
+		let f = table.itemAt(d.functions, at: id)
+		let count = d.types.signatureAt(f.signature).parameters.count()
+		var ofC = StringArray.create(0)
+		for at in 0 upto count 'names'
+			ofC.push((try d.parameterNames(f, at: at).get(0) otherwise "").clone())
+		end 'names'
+		let names = namesAt(syntax.NamedPlace.parameter, names: ofC, fallback: "parameter")
+		var parts = ForeignParts.create(0)
+		for at in 0 upto count 'parameters'
+			let name = table.itemAt(names, at: at).clone()
+			var part = try self.parameterPart(id, at: at, name: name, reach: reach)
+			part.name = name
+			parts.push(part)
+		end 'parameters'
+		return ForeignFunction.make(f.symbol.clone(), parameters: parts, result: namedResult(try self.functionResult(id, reach: reach)))
+	end 'functionShape'
+
+	// name gives an item its name in the file.
+	function name(mutates self, key ItemKey, written String)
+		fileNames.insert(key.text(), value: written.clone())
+	end 'name'
+
+	// madeText is a name for what C has none for, before it is one that nothing else has.
+	function madeText(made MadeName) returns String
+		let holder = fileNames.getOr(made.holder, fallback: "").clone() if made.isItem else made.holder.clone()
+		return "{holder}_{made.part}"
+	end 'madeText'
+
+	// itemText is an item's declaration, which asks for those that it names. Its notes go to notes.
+	function itemText(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String
+		try 'item'
+			return match item.key.kind 'kind'
+				foreignPointer gives self.foreignPointerDeclaration(item.key.number, name: name, notes: notes)
+				alias gives "{self.typedefAliasText(try item.key.number as cheader.CTypedefId otherwise panic("safeffigen: a typedef past its range"), name: name)}\n"
+				enumeration gives self.enumDeclaration(enumIdOf(item.key), name: name)
+				enumerator gives try self.enumeratorText(enumIdOf(item.key), at: item.key.at, name: name, reach: reach)
+				macro gives try self.macroText(table.itemAt(macros, at: item.key.number), name: name, reach: reach)
+				record gives try self.recordDeclaration(item, name: name, reach: reach, notes: notes)
+				arrayRecord gives try self.arrayDeclaration(item, name: name, reach: reach)
+				callback or
+				callbackOf gives try self.callbackDeclaration(item, name: name, reach: reach, notes: notes)
+			end 'kind'
+		end 'item' otherwise (left) 'left'
+			match left 'why'
+				because(why) then panic("safeffigen: '{item.key.text()}' cannot be written: {why}")
+			end 'why'
+		end 'left'
+	end 'itemText'
+
+	function foreignPointerDeclaration(number Count, name String, mutates notes ForeignFile) returns String
+		let id = recordIdOf(number)
+		if d.types.recordAt(id).isDefined then notes.assumptions.push(ForeignNote.of(name, text: "{self.recordText(id)} is of a header that is not the library's own: it is an address here, which nothing reads"))
+		return "foreign pointer {name}\n"
+	end 'foreignPointerDeclaration'
+
+	function enumDeclaration(id cheader.CEnumId, name String) returns String
+		let integer = d.types.enumAt(id).integer
+		return "{self.aliasText(name, integer: integer, base: self.integerText(integer))}\n"
+	end 'enumDeclaration'
+
+	function enumeratorText(id cheader.CEnumId, at Count, name String, mutates reach Reach) returns String throws LeftOut
+		let value = table.itemAt(d.types.enumAt(id).enumerators, at: at).value.clone()
+		return numberConstant(name, value: value, isHex: false, typeText: try self.enumText(id, reach: reach))
+	end 'enumeratorText'
+
+	// macroText is a macro's constant, of the type that C gives it.
+	function macroText(macro cheader.COwnMacro, name String, mutates reach Reach) returns String throws LeftOut
+		match macro.value 'value'
+			integer(value, written, isHex) then return numberConstant(name, value: value, isHex: isHex, typeText: try self.constantType(written, reach: reach))
+			floating(bits, isSingle) then return "let {name} = {ast.floatText(bits)} as {ast.ForeignScalar.CFloat.name if isSingle else ast.ForeignScalar.CDouble.name}\n"
+			text(bytes) then return "let {name} = {literalText(bytes)}\n"
+			refused(why) then throw LeftOut.because(why.clone())
+			hasParameters then throw LeftOut.because("a macro with parameters")
+		end 'value'
+	end 'macroText'
+
+	function constantType(written cheader.CIntegerType, mutates reach Reach) returns String throws LeftOut
+		return match written 'type'
+			plain(integer) gives self.integerText(integer)
+			size gives ast.ForeignScalar.CSize.name
+			named(typedef, integer) gives try self.typedefConstantType(typedef, integer: integer, reach: reach)
+		end 'type'
+	end 'constantType'
+
+	function typedefConstantType(typedef cheader.CTypedefId, integer cheader.CInteger, mutates reach Reach) returns String throws LeftOut
+		self.seeTypedef(typedef, reach: reach)
+		let named = try self.typedefText(typedef, reach: reach)
+		if named.isSome() then return named.unwrap()
+		return textOr(try self.numberText(d.types.typedefAt(typedef).typeId, reach: reach), fallback: self.integerText(integer))
+	end 'typedefConstantType'
+
+	function recordDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
+		let id = recordIdOf(item.key.number)
+		let held = d.types.recordAt(id).clone()
+		var wanted = WantedNames.create(0)
+		for (at, field) in held.fields.enumerated() 'names'
+			wanted.push(WantedName.ofC(field.name, fallback: fieldName(field, at: at as Count), place: syntax.NamedPlace.field))
+		end 'names'
+		var scope = ScopeNames.new()
+		let names = scope.give(wanted, takes: function(place syntax.NamedPlace, field String) gives takesField(place, name: field))
+		var lines = StringArray.create(0)
+		for (at, field) in held.fields.enumerated() 'fields'
+			let written = table.itemAt(names, at: at as Count).clone()
+			let text = try self.fieldText(field.typeId, made: MadeName.inItem(item.key, part: fieldName(field, at: at as Count), within: d.types.recordText(id), isNamed: not field.name.isEmpty()), reach: reach)
+			lines.push("\tvar {written} as {text}\n")
+			let to = d.types.pointedAt(field.typeId)
+			if not to.isSome() then continue 'fields'
+			if self.isPlainChar(to.clone().unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a text; where C only reads the record, `{textText}` is valid"))
+			if d.types.isFunction(to.unwrap()) then notes.assumptions.push(ForeignNote.ofPart(name, part: written, text: "a function: `keep(f).pointer()` or `ForeignPointer.none`"))
+		end 'fields'
+		return "{commentLine(self.recordComment(item, id: id))}\ntype {name}\n{lines.joined()}end '{name}'\n"
+	end 'recordDeclaration'
+
+	function recordComment(item Item, id cheader.CRecordId) returns String
+		if not item.name.isEmpty() then return d.types.recordText(id)
+		if not item.made.isNamed then return "a struct with no name of {item.made.within}"
+		return "struct {item.made.part} of {item.made.within}"
+	end 'recordComment'
+
+	// parameterOf is the parameter that item is made for.
+	function parameterOf(item Item) returns cheader.CParameter
+		let f = table.itemAt(d.functions, at: item.key.number)
+		return table.itemAt(d.types.signatureAt(f.signature).parameters, at: item.key.at).clone()
+	end 'parameterOf'
+
+	function parameterComment(item Item) returns String
+		let parameter = self.parameterOf(item)
+		return "{d.types.namedText(parameter.written, inner: parameter.name)} of {table.itemAt(d.functions, at: item.key.number).name}"
+	end 'parameterComment'
+
+	function arrayDeclaration(item Item, name String, mutates reach Reach) returns String throws LeftOut
+		let parameter = self.parameterOf(item)
+		return "{commentLine(self.parameterComment(item))}\ntype {name}\n\tvar values as {try self.fieldText(parameter.written, made: item.made, reach: reach)}\nend '{name}'\n"
+	end 'arrayDeclaration'
+
+	function callbackDeclaration(item Item, name String, mutates reach Reach, mutates notes ForeignFile) returns String throws LeftOut
+		var signature as cheader.CSignatureId
+		var comment as String
+		if item.key.kind == ItemKind.callback 'typedef'
+			let held = d.types.typedefAt(try item.key.number as cheader.CTypedefId otherwise panic("safeffigen: a typedef past its range"))
+			signature = self.calledSignature(held.typeId)
+			comment = d.types.namedText(held.typeId, inner: held.name)
+		end 'typedef' else 'own'
+			signature = self.calledSignature(self.parameterOf(item).typeId)
+			comment = self.parameterComment(item)
+		end 'own'
+		var written = try self.callbackShape(signature, key: item.key, name: name, reach: reach)
+		written.result = namedResult(written.result.clone())
+		let questions = noteParts(written, notes: notes)
+		var parts = StringArray.create(0)
+		parts.push("mutates {typeName}")
+		for part in written.parameters 'parameters'
+			parts.push(part.typeText.clone())
+		end 'parameters'
+		let text = "{commentLine("{comment}{questions}")}\ntypealias {name} = function({parts.joined(separator: ", ")}){resultText(written)}\n"
+		notes.callbacks.push(written)
+		return text
+	end 'callbackDeclaration'
+
+	// calledSignature is that of a function type or of a pointer to one.
+	function calledSignature(id cheader.CTypeId) returns cheader.CSignatureId
+		let own = d.types.signatureOf(id)
+		if own.isSome() then return own.unwrap()
+		return d.types.signatureOf(d.types.pointedAt(id).unwrap()).unwrap()
+	end 'calledSignature'
+
+	// isNaming is whether a typedef only names a record, an enum or a foreign pointer, which the file has or lists by its own name.
+	function isNaming(id cheader.CTypedefId, reach Reach) returns bool
+		let held = d.types.typedefAt(id)
+		return match d.types.node(held.typeId).form.clone() 'form'
+			record or
+			enumeration gives true
+			pointer(to) gives self.namesWrittenPointer(to, reach: reach)
+			void or
+			integer or
+			float32 or
+			float64 or
+			array or
+			function or
+			typedef or
+			undecided gives false
+		end 'form'
+	end 'isNaming'
+
+	function namesWrittenPointer(to cheader.CTypeId, reach Reach) returns bool
+		let record = d.types.recordOf(to)
+		return record.isSome() and reach.has(ItemKey.of(ItemKind.foreignPointer, number: record.unwrap() as Count))
+	end 'namesWrittenPointer'
+end 'Shapes'
+
+function namedResult(consumes result Option with ForeignPart) returns Option with ForeignPart
+	if not result.isSome() then return Option.none
+	var part = result.unwrap()
+	part.name = resultWords.clone()
+	return Option.some(part)
+end 'namedResult'
+
+function takesField(place syntax.NamedPlace, name String) returns bool
+	return syntax.takesName(place, name: name) and not ast.takenName(ast.TypeKind.record, foreign: ast.ForeignKind.ordinary, name: name).isSome()
+end 'takesField'
+
+function recordIdOf(number Count) returns cheader.CRecordId
+	return try number as cheader.CRecordId otherwise panic("safeffigen: a record past its range")
+end 'recordIdOf'
+
+function enumIdOf(key ItemKey) returns cheader.CEnumId
+	return try key.number as cheader.CEnumId otherwise panic("safeffigen: an enum past its range")
+end 'enumIdOf'
+
+// numberConstant is a constant of a number, in the digits of the header's literal where that is one of base 16.
+function numberConstant(name String, value ast.I128, isHex bool, typeText String) returns String
+	if typeText == boolText then return "let {name} = {"false" if value.isZero() else "true"}\n"
+	let sign = "-" if value.isNeg() else ""
+	let number = "{sign}0x{value.magnitude():X}" if isHex else value.toString()
+	return "let {name} = {number} as {typeText}\n"
+end 'numberConstant'

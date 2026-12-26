@@ -822,13 +822,14 @@ are declared after its `)`, is refused by name too.
 | is not decided | the header does not settle it, or the reader does not know a construct; a line says why |
 | is in no given header | no given header declares a function of that name, and another function of its type is in one |
 
-A function that agrees may carry a **condition**, a line `agrees if ...` for something that no header says and no declaration
-can put right, which is a question for the library's documentation: whether C writes through a pointer that a declaration
-cannot mark `mutates`, whether a number is an address, whether a `ForeignPointer` is a function of the type the header gives,
-and whether C reaches the flexible array at a record's end. A condition on a field of a record is said once, under the first
-function that uses the record, and holds for every function that does: the summary counts each of them as agreeing on a
-condition. A record whose fields C's record holds under other names, two or more of one type, gets a line that lists the pairs
-of names, which changes no answer: a swap could hide there.
+A function that agrees may carry a **condition**, a line `agrees if ...` for something that no header says, which is a
+question for the library's documentation: whether C writes through a pointer that the header lets it write through and
+that the declaration lends for C to read (where it does, the line names the word to write), whether a number is an
+address, whether a `ForeignPointer` is a function of the type the header gives, and whether C reaches the flexible array
+at a record's end. A condition on a field of a record is said once, under the first function that uses the record, and
+holds for every function that does: the summary counts each of them as agreeing on a condition. A record whose fields
+C's record holds under other names, two or more of one type, gets a line that lists the pairs of names, which changes no
+answer: a swap could hide there.
 
 **What agreement does not say** is what no header shows: how many elements lie behind a pointer and which parameter counts
 them, what a `void *` points at, whether a text ends in a zero, whether a pointer may be null, who frees it or how long C keeps

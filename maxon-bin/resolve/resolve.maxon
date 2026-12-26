@@ -201,9 +201,12 @@ function closeBlock(mutates r Resolver, labelRef diag.U32)
 end 'closeBlock'
 
 function isDeclVisible(r Resolver, p ast.Project, ref ast.DeclRef) returns bool
-	if ref.module == r.modID or ref.module == diag.stdlibID then return true
-	return ast.declVisibleFrom(p, ref: ref, from: r.modID)
+	return isRefVisible(p, ref: ref, from: r.modID)
 end 'isDeclVisible'
+
+function isRefVisible(p ast.Project, ref ast.DeclRef, from diag.ModuleID) returns bool
+	return ref.module == from or ref.module == diag.stdlibID or ast.declVisibleFrom(p, ref: ref, from: from)
+end 'isRefVisible'
 
 // hiddenMessage is the message for naming, from the resolver's module, a declaration that isDeclVisible refused and that
 // exists for the module (ast.isConcealed), which the caller has asked.
@@ -375,16 +378,27 @@ end 'scriptlibLookup'
 // layerLookup is the first declaration of name that the module sees among those of declarers, modules of a layer below the
 // program's: a miss where another module of the program declares the name where the module sees it, whose declaration it then is.
 function layerLookup(r Resolver, p ast.Project, declarers ast.ModuleIDList, name String) returns LookupResult
+	let shown = shownAmong(p, declarers: declarers, name: name, from: r.modID)
+	if not shown.isSome() or programDeclares(r, p: p, name: name) then return LookupResult.miss()
+	return LookupResult.hit(shown.unwrap())
+end 'layerLookup'
+
+// shownAmong is the first declaration of name among those of declarers that the module from sees.
+function shownAmong(p ast.Project, declarers ast.ModuleIDList, name String, from diag.ModuleID) returns Option with ast.DeclRef
 	for module in declarers 'declarers'
 		let declared = ast.declarationNamed(p, module: module, name: name)
-		if not declared.isSome() then continue 'declarers'
-		let ref = declared.unwrap()
-		if not isDeclVisible(r, p: p, ref: ref) then continue 'declarers'
-		if programDeclares(r, p: p, name: name) then return LookupResult.miss()
-		return LookupResult.hit(ref)
+		if declared.isSome() and isRefVisible(p, ref: declared.clone().unwrap(), from: from) then return declared
 	end 'declarers'
-	return LookupResult.miss()
-end 'layerLookup'
+	return Option.none
+end 'shownAmong'
+
+// isSeenBare is whether the module from, one of a program, sees something by the bare name that no module of the program declares: a
+// built-in, or what a package or the standard library shows (bareLookup). A declaration of the module's own would take its place.
+export function isSeenBare(p ast.Project, name String, from diag.ModuleID) returns bool
+	if isPrimTypeName(name) or isTablesTypeName(name) or p.stdlib.names.has(name) then return true
+	if shownAmong(p, declarers: p.names().scriptlibDeclarers(name), name: name, from: from).isSome() then return true
+	return shownAmong(p, declarers: p.names().libraryDeclarers(name), name: name, from: from).isSome()
+end 'isSeenBare'
 
 // libraryLookup is the public declaration named name of a module of the standard library, for a module of the program: the
 // library's modules are layers that name each other qualified, as any modules do, and a program sees all of their public

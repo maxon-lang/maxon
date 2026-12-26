@@ -1,0 +1,66 @@
+// Which names a declaration may take, asked of the parser itself by whatever writes declarations from names of another language.
+
+// NamedPlace is a place of a declaration that takes a name.
+export enum NamedPlace
+	typeName
+	constant
+	field
+	// parameter is one of a foreign function that is lent, where no word of a convention stands before the name.
+	parameter
+	foreignFunction
+
+	// declaration is a file whose one declaration of the place is called name.
+	function declaration(name String) returns String
+		return match self 'place'
+			typeName gives "type {name}\n\tvar x as X\nend\n"
+			constant gives "let {name} = 1\n"
+			field gives "type T\n\tvar {name} as X\nend\n"
+			parameter gives "foreign type T has library \"l\"\n\tforeign function f({name} X)\nend\n"
+			foreignFunction gives "foreign type T has library \"l\"\n\tforeign function {name}()\nend\n"
+		end 'place'
+	end 'declaration'
+end 'NamedPlace'
+
+// takesName is whether a declaration at place may be called name. A keyword is one at some places, `_` at none, and a name that is
+// reserved for the compiler or that nothing could read is none.
+export function takesName(place NamedPlace, name String) returns bool
+	if name.isEmpty() or name == "_" or ast.isReservedName(name) then return false
+	for at in 0 upto name.byteLength() 'letters'
+		if not ast.isIdentByte(name.byteAt(at)) then return false
+	end 'letters'
+	let first = name.byteAt(0)
+	if first >= '0' and first <= '9' then return false
+	if not ast.isReserved(name) then return true
+	// An operand `Self` is the type, so no body reads a parameter of the name.
+	if place == NamedPlace.parameter and name == "Self" then return false
+	return match parseFile(diag.stdlibID, path: "name", text: place.declaration(name), everyBranch: false) 'parsed'
+		ok(module) gives declaredNameAt(module, place: place) == name
+		err(_, _) gives false
+		recovered(_, _) gives false
+	end 'parsed'
+end 'takesName'
+
+// declaredNameAt is what the parser read as the name at place: the word before a parameter's type may be a convention's.
+function declaredNameAt(module ast.ParsedModule, place NamedPlace) returns String
+	let declared = try module.decls.get(0) otherwise return ""
+	return match declared 'declared'
+		constDecl(constant) gives constant.name.clone()
+		typeDecl(written) gives nameWithin(written, place: place)
+		funcDecl(_) gives ""
+		enumDecl(_) gives ""
+		unionDecl(_) gives ""
+		aliasDecl(_) gives ""
+		interfaceDecl(_) gives ""
+		extensionDecl(_) gives ""
+	end 'declared'
+end 'declaredNameAt'
+
+function nameWithin(written ast.TypeDecl, place NamedPlace) returns String
+	return match place 'place'
+		typeName or
+		constant gives written.name.clone()
+		field gives (try written.fields.get(0) otherwise return "").name.clone()
+		parameter gives (try (try written.methods.get(0) otherwise return "").params.get(0) otherwise return "").name.clone()
+		foreignFunction gives (try written.methods.get(0) otherwise return "").name.clone()
+	end 'place'
+end 'nameWithin'

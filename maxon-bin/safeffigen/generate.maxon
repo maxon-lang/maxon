@@ -1,0 +1,97 @@
+// The declarations of a C library: which functions, types and constants of its header are written, their order, and the file.
+
+// GenerationRequest is what a command line asks.
+export type GenerationRequest implements Cloneable
+	// header and libraryFile are the names of the files, without their directories: the text is the same wherever they are.
+	let header as String
+	let libraryFile as String
+	let typeName as String
+	// defines are the macros as the command line writes them, and only the patterns of the functions that are written, or nothing for
+	// all: `*` is any run of characters, and every other character itself.
+	export var defines as StringArray
+	export var only as StringArray
+
+	export static function make(consumes header String, consumes libraryFile String, consumes typeName String) returns GenerationRequest
+		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0)}
+	end 'make'
+
+	function wants(name String) returns bool
+		if only.isEmpty() then return true
+		for pattern in only 'patterns'
+			if matchesPattern(name, pattern: pattern) then return true
+		end 'patterns'
+		return false
+	end 'wants'
+end 'GenerationRequest'
+
+// matchesPattern is whether a pattern gives the whole of a name.
+function matchesPattern(name String, pattern String) returns bool
+	var at = 0 as Count
+	var next = 0 as Count
+	// star is the place after the last `*`, and tried how much of the name that one took, which grows where the rest does not fit.
+	var star = Option.none as Option with Count
+	var tried = 0 as Count
+	while at < name.byteLength() 'name'
+		if next < pattern.byteLength() and pattern.byteAt(next) == '*' 'any'
+			next = table.successor(next)
+			star = Option.some(next)
+			tried = at
+			continue 'name'
+		end 'any'
+		if next < pattern.byteLength() and pattern.byteAt(next) == name.byteAt(at) 'same'
+			next = table.successor(next)
+			at = table.successor(at)
+			continue 'name'
+		end 'same'
+		if not star.isSome() then return false
+		tried = table.successor(tried)
+		at = tried
+		next = star.clone().unwrap()
+	end 'name'
+	while next < pattern.byteLength() and pattern.byteAt(next) == '*' 'rest'
+		next = table.successor(next)
+	end 'rest'
+	return next == pattern.byteLength()
+end 'matchesPattern'
+
+// generate writes the declarations of what the headers of listing declare and the library exports. bare is a program that declares
+// nothing, for the target, parsed with the library and its names indexed: no name of the file may take the place of one that such a
+// program sees.
+export function generate(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project) returns GeneratedDeclarations
+	if listing.declarations.refusal.isSome() then return GeneratedDeclarations.refused(listing.declarations.refusal.clone().unwrap().describe())
+	if not takesTopName(bare, place: syntax.NamedPlace.typeName, name: request.typeName) then return GeneratedDeclarations.refused("'{request.typeName}' cannot be the name of the foreign type: it is no name of a type, or it is one that every program sees")
+	let found = try libraryFor(library, fileName: request.libraryFile, target: listing.declarations.cTarget.rawValue) otherwise (none) 'noLibrary'
+		return match none 'why'
+			because(why) gives GeneratedDeclarations.refused(why.clone())
+		end 'why'
+	end 'noLibrary'
+	let unmatched = unmatchedPattern(listing.declarations, request: request)
+	if unmatched.isSome() then return GeneratedDeclarations.refused("'{unmatched.unwrap()}' matches no function that the library's own headers declare")
+	var writer = Writer.of(listing, request: request, found: found)
+	writer.find()
+	if not writer.nameItems(bare) then return GeneratedDeclarations.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
+	writer.write()
+	return GeneratedDeclarations.written(exchange(writer.file, value: ForeignFile.empty()))
+end 'generate'
+
+function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationRequest) returns Option with String
+	for pattern in request.only 'patterns'
+		var isMatched = false
+		for f in d.functions 'functions'
+			if not matchesPattern(f.name, pattern: pattern) or not d.isOwn(f.place) then continue 'functions'
+			isMatched = true
+			break 'functions'
+		end 'functions'
+		if not isMatched then return Option.some(pattern.clone())
+	end 'patterns'
+	return Option.none
+end 'unmatchedPattern'
+
+// takesTopName is whether a declaration at the top of the file may have the name: one that it could take from another file of its
+// directory, whatever that names by it, or that is a mark, is none.
+function takesTopName(bare ast.Project, place syntax.NamedPlace, name String) returns bool
+	for mark in ForeignMark.allCases 'marks'
+		if mark.rawValue == name then return false
+	end 'marks'
+	return syntax.takesName(place, name: name) and not resolve.isSeenBare(bare, name: name, from: bare.rootModule)
+end 'takesTopName'

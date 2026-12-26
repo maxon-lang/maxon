@@ -1,0 +1,172 @@
+// What a header and a library give: the declarations as one file of Maxon, and what a caller says of them and writes beside them.
+
+export union GeneratedDeclarations
+	written(file ForeignFile)
+	// refused is why nothing is written.
+	refused(why String)
+end 'GeneratedDeclarations'
+
+export type ForeignFile
+	export var text as String
+	// assumptions are each reading that the header does not settle and the text takes, marks each place that the user decides, and
+	// leftOuts what the header declares and the text lacks.
+	export var assumptions as ForeignNotes
+	export var marks as ForeignNotes
+	export var leftOuts as ForeignNotes
+	// functions are the foreign functions of the text, in its order, and callbacks its typealiases of functions that C calls, whose
+	// first parameter, the library, is not among the parameters.
+	export var functions as ForeignFunctions
+	export var callbacks as ForeignFunctions
+
+	static function empty() returns ForeignFile
+		return ForeignFile{text: "", assumptions: ForeignNotes.create(0), marks: ForeignNotes.create(0), leftOuts: ForeignNotes.create(0), functions: ForeignFunctions.create(0), callbacks: ForeignFunctions.create(0)}
+	end 'empty'
+end 'ForeignFile'
+
+// ForeignNote is a sentence about a declaration of the text or of the header, or about the whole file where subject is none, and about
+// one parameter, field or result of it where part is one.
+export type ForeignNote
+	export let subject as Option with String
+	export let part as Option with String
+	export let text as String
+
+	static function of(subject String, consumes text String) returns ForeignNote
+		return ForeignNote{subject: Option.some(subject.clone()), part: Option.none, text: text}
+	end 'of'
+
+	static function ofPart(subject String, part String, consumes text String) returns ForeignNote
+		return ForeignNote{subject: Option.some(subject.clone()), part: Option.some(part.clone()), text: text}
+	end 'ofPart'
+
+	static function ofFile(consumes text String) returns ForeignNote
+		return ForeignNote{subject: Option.none, part: Option.none, text: text}
+	end 'ofFile'
+
+	// sentence is the note with what it is of before it.
+	export function sentence() returns String
+		var of = StringArray.create(0)
+		if subject.isSome() then of.push(subject.clone().unwrap())
+		if part.isSome() then of.push(part.clone().unwrap())
+		if of.isEmpty() then return text.clone()
+		return "{of.joined(separator: ", ")}: {text}"
+	end 'sentence'
+end 'ForeignNote'
+
+export typealias ForeignNotes = Array with ForeignNote
+
+export type ForeignFunction
+	export let name as String
+	export var parameters as ForeignParts
+	// result is called `the result`.
+	export var result as Option with ForeignPart
+
+	static function make(consumes name String, consumes parameters ForeignParts, consumes result Option with ForeignPart) returns ForeignFunction
+		return ForeignFunction{name: name, parameters: parameters, result: result}
+	end 'make'
+end 'ForeignFunction'
+
+export typealias ForeignFunctions = Array with ForeignFunction
+
+// ForeignPart is a parameter or a result as the text writes it: typeText is the mark's word where it has one, whose choices are what
+// may stand there instead.
+export type ForeignPart
+	export var name as String
+	export let convention as ast.Convention
+	export let typeText as String
+	export let mark as Option with ForeignMark
+	export let choices as ForeignChoices
+	let assumption as Option with String
+
+	static function plain(consumes typeText String) returns ForeignPart
+		return ForeignPart.passed(ast.Convention.convLet, typeText: typeText)
+	end 'plain'
+
+	static function passed(convention ast.Convention, consumes typeText String) returns ForeignPart
+		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Option.none, choices: ForeignChoices.create(0), assumption: Option.none}
+	end 'passed'
+
+	static function assumed(convention ast.Convention, consumes typeText String, consumes assumption String) returns ForeignPart
+		return ForeignPart{name: "", convention: convention, typeText: typeText, mark: Option.none, choices: ForeignChoices.create(0), assumption: Option.some(assumption)}
+	end 'assumed'
+
+	static function marked(mark ForeignMark, consumes choices ForeignChoices, consumes assumption Option with String = Option.none) returns ForeignPart
+		return ForeignPart{name: "", convention: ast.Convention.convLet, typeText: mark.rawValue.clone(), mark: Option.some(mark), choices: choices, assumption: assumption}
+	end 'marked'
+
+	// question asks which of the choices it is, where the part has a mark.
+	function question() returns String
+		var shown = StringArray.create(0)
+		for choice in choices 'choices'
+			shown.push(choice.shown())
+		end 'choices'
+		return "{joinedChoices(shown)}?"
+	end 'question'
+
+	// parameterText is the part as a parameter.
+	export function parameterText() returns String
+		return "{conventionWord(convention)}{name} {typeText}"
+	end 'parameterText'
+end 'ForeignPart'
+
+export typealias ForeignParts = Array with ForeignPart
+
+// ForeignMark is a type name that nothing declares, which stands where a wrong guess would run and be wrong.
+export enum ForeignMark
+	pointer = "DecidePointer"
+	owner = "DecideOwner"
+	callback = "DecideCallback"
+	anyType = "DecideType"
+end 'ForeignMark'
+
+// OwnDeclaration is a declaration that the user writes for a choice.
+export union OwnDeclaration
+	none
+	record
+	// recordOf is a record with one field of the type.
+	recordOf(fieldType String)
+	foreignPointer
+end 'OwnDeclaration'
+
+// ForeignChoice is what may stand in place of a mark. typeText lacks the name of the user's own declaration, which ends it.
+export type ForeignChoice
+	export let convention as ast.Convention
+	export let typeText as String
+	export let own as OwnDeclaration
+	let meaning as String
+
+	static function of(convention ast.Convention, consumes typeText String, meaning String) returns ForeignChoice
+		return ForeignChoice{convention: convention, typeText: typeText, own: OwnDeclaration.none, meaning: meaning.clone()}
+	end 'of'
+
+	static function yours(convention ast.Convention, consumes typeText String, consumes own OwnDeclaration, meaning String) returns ForeignChoice
+		return ForeignChoice{convention: convention, typeText: typeText, own: own, meaning: meaning.clone()}
+	end 'yours'
+
+	function shown() returns String
+		let words = "{conventionWord(convention)}{typeText}".trim().clone()
+		let quoted = "" if words.isEmpty() else "`{words}`"
+		let named = match own 'own'
+			none gives ""
+			record gives "a record of yours"
+			recordOf(fieldType) gives "a record of yours with one `{fieldType}` field"
+			foreignPointer gives "a `foreign pointer` of yours"
+		end 'own'
+		let space = " " if not quoted.isEmpty() and not named.isEmpty() else ""
+		return "{quoted}{space}{named} ({meaning})"
+	end 'shown'
+end 'ForeignChoice'
+
+export typealias ForeignChoices = Array with ForeignChoice
+
+function conventionWord(convention ast.Convention) returns String
+	return "" if convention == ast.Convention.convLet else "{convention.keyword()} "
+end 'conventionWord'
+
+// joinedChoices are the parts of a question: `a, b or c`.
+function joinedChoices(parts StringArray) returns String
+	let last = (try parts.last() otherwise panic("safeffigen: a question with no choice")).clone()
+	if parts.count() == 1 then return last
+	var before = parts.clone()
+	before.truncate(table.predecessor(parts.count()))
+	return "{before.joined(separator: ", ")} or {last}"
+end 'joinedChoices'

@@ -16,9 +16,11 @@ end 'shownName'
 // CTextRoom is how much of a type its text may still write.
 type CTextRoom
 	var parts as Count
+	// isNamed is whether each parameter stands with its name.
+	let isNamed as bool
 
-	static function full() returns CTextRoom
-		return CTextRoom{parts: mostShownParts}
+	static function full(isNamed bool = false) returns CTextRoom
+		return CTextRoom{parts: mostShownParts, isNamed: isNamed}
 	end 'full'
 
 	// take is whether there is room for one more, which it takes.
@@ -59,6 +61,12 @@ extension CTypes
 		return self.spelled(id, inner: inner, room: room)
 	end 'declaredText'
 
+	// namedText is declaredText with the names of the parameters of each function type in it.
+	export function namedText(id CTypeId, inner String) returns String
+		var room = CTextRoom.full(isNamed: true)
+		return self.spelled(id, inner: inner, room: room)
+	end 'namedText'
+
 	function spelled(id CTypeId, inner String, mutates room CTextRoom) returns String
 		if not room.take() then return "..." if inner.isEmpty() else "... {inner}"
 		let held = self.node(id)
@@ -73,7 +81,7 @@ extension CTypes
 			undecided(why) gives specifiedText(self.undecidedAt(why).subject, node: held, inner: inner)
 			pointer(to) gives self.spelled(to, inner: self.pointerText(to, node: held, inner: inner), room: room)
 			array(element, length) gives self.spelled(element, inner: "{inner}[{lengthText(length)}]", room: room)
-			function(signature) gives self.functionText(signature, inner: inner, room: room)
+			function(signature) gives self.functionText(signature, inner: inner, names: StringArray.create(0), room: room)
 		end 'form'
 	end 'spelled'
 
@@ -96,7 +104,13 @@ extension CTypes
 		end 'form'
 	end 'pointerText'
 
-	function functionText(id CSignatureId, inner String, mutates room CTextRoom) returns String
+	// namedFunctionText is namedText of a function, whose own parameters names calls.
+	function namedFunctionText(id CSignatureId, name String, names StringArray) returns String
+		var room = CTextRoom.full(isNamed: true)
+		return self.functionText(id, inner: shownName(name), names: names, room: room)
+	end 'namedFunctionText'
+
+	function functionText(id CSignatureId, inner String, names StringArray, mutates room CTextRoom) returns String
 		let signature = self.signatureAt(id)
 		var parameters = StringArray.create(0)
 		// The result, whose text is made after those of the parameters, keeps its place.
@@ -107,7 +121,8 @@ extension CTypes
 				parameters.push("{left} more")
 				break 'parameters'
 			end 'cut'
-			parameters.push(self.spelled(parameter.written, inner: "", room: room))
+			let own = parameter.name.clone() if room.isNamed else ""
+			parameters.push(self.spelled(parameter.written, inner: shownName(try names.get(at) otherwise own), room: room))
 		end 'parameters'
 		if hasRoom then room.parts = table.successor(room.parts)
 		if signature.isVariadic then parameters.push("...")

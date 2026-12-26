@@ -1,0 +1,50 @@
+// The one rule of names, at each place that takes one, and what a header's own text is in a comment and in a literal.
+
+function givenNames(names StringArray, place syntax.NamedPlace) returns String
+	return namesAt(place, names: names, fallback: "unnamed").joined(separator: " ")
+end 'givenNames'
+
+test 'a name that the header has too stays with the header at each place, in both orders'
+	for place in [syntax.NamedPlace.typeName, syntax.NamedPlace.constant, syntax.NamedPlace.field] 'places'
+		try Expect.equal(givenNames(["type", "type_"], place: place), expected: "type__ type_")
+		try Expect.equal(givenNames(["type_", "type"], place: place), expected: "type_ type__")
+	end 'places'
+	try Expect.equal(givenNames(["self", "self_"], place: syntax.NamedPlace.parameter), expected: "self__ self_")
+	try Expect.equal(givenNames(["self_", "self"], place: syntax.NamedPlace.parameter), expected: "self_ self__")
+	try Expect.equal(givenNames(["__x", "x", "_x"], place: syntax.NamedPlace.field), expected: "x_ x _x")
+end 'a name that the header has too stays with the header at each place, in both orders'
+
+test 'a parameter keeps a keyword that no convention and no receiver is'
+	try Expect.equal(givenNames(["type", "end", "let", "Self", "mutates", "sets", "consumes", "from"], place: syntax.NamedPlace.parameter), expected: "type end let Self_ mutates_ sets_ consumes_ from")
+end 'a parameter keeps a keyword that no convention and no receiver is'
+
+test 'a name with nothing that Maxon can write is made of its place'
+	try Expect.equal(givenNames(["", "_", "___", "__3d", "a$b", "$$a"], place: syntax.NamedPlace.field), expected: "unnamed1 unnamed2 unnamed3 _3d a_b a")
+end 'a name with nothing that Maxon can write is made of its place'
+
+test 'a pattern gives the whole of a name'
+	for pattern in ["*", "sqlite3_*", "*_open*", "sqlite3_open_v2", "s*3*v2", "**v2"] 'given'
+		try Expect.isTrue(matchesPattern("sqlite3_open_v2", pattern: pattern))
+	end 'given'
+	for pattern in ["", "sqlite3", "*open", "?qlite3_open_v2", "sqlite3_open_v2_*", "*v3"] 'other'
+		try Expect.isTrue(not matchesPattern("sqlite3_open_v2", pattern: pattern))
+	end 'other'
+end 'a pattern gives the whole of a name'
+
+test 'no text of a header ends the comment or the literal that it stands in'
+	try Expect.equal(commentLine("a\nb\r\tc\u2028d\u202Ee"), expected: "// a?b??c?d?e")
+	try Expect.equal(literalText("a\nb\"\\\{x\}\u2028\u202E\x01"), expected: "\"a\\nb\\\"\\\\\\\{x\\\}\\u2028\\u202E\\u0001\"")
+end 'no text of a header ends the comment or the literal that it stands in'
+
+test 'a long list goes on to more lines'
+	var names = StringArray.create(0)
+	for at in 0 upto 30 'names'
+		names.push("function_{at}")
+	end 'names'
+	let lines = listLines("is variadic", names: names)
+	try Expect.isTrue(lines.count() > 1)
+	for line in lines 'lines'
+		try Expect.isTrue(line.byteLength() <= mostLineBytes)
+	end 'lines'
+	try Expect.equal(lines.joined(separator: " ").replace("//   ", with: ""), expected: "// - is variadic: {names.joined(separator: ", ")}")
+end 'a long list goes on to more lines'

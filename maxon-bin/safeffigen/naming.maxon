@@ -1,0 +1,102 @@
+// The names of one scope: the top of the file, the fields of a record, or the parameters of a function. C's own stand as they are
+// wherever they can be written, and one rule makes every other name.
+
+// NameTest is whether a place takes a name, whatever else its scope holds.
+typealias NameTest = function(syntax.NamedPlace, String) returns bool
+
+// WantedName is a declaration's name before it has one.
+type WantedName
+	let name as String
+	// isC is whether C has the name, or whether the generator made it of others.
+	let isC as bool
+	// fallback stands for a name with nothing left of it.
+	let fallback as String
+	let place as syntax.NamedPlace
+
+	static function ofC(name String, consumes fallback String, place syntax.NamedPlace) returns WantedName
+		return WantedName{name: name.clone(), isC: true, fallback: fallback, place: place}
+	end 'ofC'
+
+	static function made(consumes name String, place syntax.NamedPlace) returns WantedName
+		return WantedName{name: name.clone(), isC: false, fallback: name, place: place}
+	end 'made'
+end 'WantedName'
+
+let underscoreByte = 0x5F as Byte
+
+typealias WantedNames = Array with WantedName
+
+// ScopeNames are the names that a scope has given.
+type ScopeNames
+	var taken as table.StringMap with bool
+
+	static function new() returns ScopeNames
+		return ScopeNames{taken: table.StringMap.new()}
+	end 'new'
+
+	function take(mutates self, name String)
+		taken.insert(name.clone(), value: true)
+	end 'take'
+
+	function isFree(name String, place syntax.NamedPlace, takes NameTest) returns bool
+		return not taken.has(name) and takes(place, name)
+	end 'isFree'
+
+	// give is the name of each of the wanted ones, no two alike. A name of C's that stands as it is has the first right to its
+	// spelling, wherever another that has to change comes before it.
+	function give(mutates self, wanted WantedNames, takes NameTest) returns StringArray
+		var given = StringArray.create(0)
+		for one in wanted 'own'
+			let stands = one.isC and self.isFree(one.name, place: one.place, takes: takes)
+			if stands then self.take(one.name)
+			given.push(one.name.clone() if stands else "")
+		end 'own'
+		for (at, one) in wanted.enumerated() 'others'
+			if not table.itemAt(given, at: at as Count).isEmpty() then continue 'others'
+			let name = self.renamed(one, takes: takes)
+			self.take(name)
+			table.setItemAt(given, at: at as Count, value: name)
+		end 'others'
+		return given
+	end 'give'
+
+	function renamed(wanted WantedName, takes NameTest) returns String
+		var name = writableName(wanted.name)
+		if name.isEmpty() then name = wanted.fallback.clone()
+		while not self.isFree(name, place: wanted.place, takes: takes) 'refused'
+			name = "{name}_"
+		end 'refused'
+		return name
+	end 'renamed'
+end 'ScopeNames'
+
+// writableName is a name of C in the letters of Maxon's, without the leading underscores that Maxon reserves: `fd` for `__fd`, and
+// nothing for a name of underscores alone. A digit cannot start a name, so `__3d` is `_3d`.
+function writableName(name String) returns String
+	var letters = ByteArray.create(0)
+	for at in 0 upto name.byteLength() 'bytes'
+		let b = name.byteAt(at)
+		letters.push(b if ast.isIdentByte(b) else underscoreByte)
+	end 'bytes'
+	let written = String.from(letters)
+	var from = 0 as Count
+	while from < written.byteLength() and written.byteAt(from) == '_' 'underscores'
+		from = table.successor(from)
+	end 'underscores'
+	if from == written.byteLength() then return ""
+	let first = written.byteAt(from)
+	let isDigit = first >= '0' and first <= '9'
+	if from == 0 then return "_{written}" if isDigit else written
+	if from == 1 then return written
+	return written.sliceBytes(table.predecessor(from) if isDigit else from, endPos: written.byteLength()).clone()
+end 'writableName'
+
+// namesAt are the names of one scope of place, which C calls names, and fallback with its number where C gives none.
+function namesAt(place syntax.NamedPlace, names StringArray, fallback String) returns StringArray
+	var wanted = WantedNames.create(0)
+	for (at, name) in names.enumerated() 'names'
+		wanted.push(WantedName.ofC(name, fallback: "{fallback}{table.successor(at as Count)}", place: place))
+	end 'names'
+	var scope = ScopeNames.new()
+	return scope.give(wanted, takes: function(taken syntax.NamedPlace, name String) gives syntax.takesName(taken, name: name))
+end 'namesAt'

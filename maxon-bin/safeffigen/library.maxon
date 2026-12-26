@@ -1,0 +1,72 @@
+// What the library's file gives: the names that it exports for the target, and the name that the system finds it by.
+
+type FoundLibrary
+	// exported is each name with the place of its library among names, and names those that `has library` takes, in the file's order.
+	var exported as table.StringMap with Count
+	var names as StringArray
+	var assumption as Option with String
+
+	static function new() returns FoundLibrary
+		return FoundLibrary{exported: table.StringMap.new(), names: StringArray.create(0), assumption: Option.none}
+	end 'new'
+
+	// take keeps the exports of the library at a place among names.
+	function take(mutates self, exports ast.StringList, from Count)
+		for name in exports 'names'
+			if not exported.has(name) then exported.insert(name.clone(), value: from)
+		end 'names'
+	end 'take'
+end 'FoundLibrary'
+
+// NoLibrary is why a file cannot stand behind the foreign type.
+union NoLibrary implements Error
+	because(why String)
+end 'NoLibrary'
+
+// libraryFor reads what file, called fileName, gives for the target.
+function libraryFor(file objects.LibraryFile, fileName String, target String) returns FoundLibrary throws NoLibrary
+	var images = objects.LibraryImages.create(0)
+	for image in file.images 'images'
+		if image.targetName() == target then images.push(image.clone())
+	end 'images'
+	if images.isEmpty() then throw NoLibrary.because("'{fileName}' holds no library for {target}")
+	if file.format == objects.LibraryFormat.archive then return try archivedLibraries(images, fileName: fileName)
+	var found = FoundLibrary.new()
+	let first = table.itemAt(images, at: 0)
+	match file.format 'format'
+		pe then found.names.push(fileName.clone())
+		elf then found.names.push(textOr(first.ownName.clone(), fallback: fileName))
+		macho or
+		tbd then nameInstalled(found, installName: first.ownName, fileName: fileName)
+		archive then panic("safeffigen: an archive is read as one library")
+	end 'format'
+	for image in images 'exports'
+		found.take(image.names, from: 0)
+	end 'exports'
+	return found
+end 'libraryFor'
+
+// nameInstalled names a library of macOS by its install name where that is a path, which dyld opens as it is.
+function nameInstalled(mutates found FoundLibrary, installName Option with String, fileName String)
+	if installName.isSome() 'installed'
+		let name = installName.clone().unwrap()
+		if name.startsWith("/") 'absolute'
+			found.names.push(name)
+			return
+		end 'absolute'
+		found.assumption = Option.some("the library calls itself '{cheader.shownName(name)}', and the worker has no rpath: '{fileName}' is looked for where dyld looks for a plain name")
+	end 'installed'
+	found.names.push(fileName.clone())
+end 'nameInstalled'
+
+// archivedLibraries are the DLLs that an import library is of. An archive of objects alone is a static library.
+function archivedLibraries(images objects.LibraryImages, fileName String) returns FoundLibrary throws NoLibrary
+	var found = FoundLibrary.new()
+	for image in images 'images'
+		if not image.ownName.isSome() then continue 'images'
+		found.names.push(image.ownName.clone().unwrap())
+		found.take(image.names, from: table.predecessor(found.names.count()))
+	end 'images'
+	if found.names.isEmpty() then throw NoLibrary.because("'{fileName}' is a static library, which `has library` cannot name yet (E3931): give the dynamic library")
+	return found
+end 'archivedLibraries'

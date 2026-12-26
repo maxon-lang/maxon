@@ -20,7 +20,7 @@ let takesAddress = "C takes an address"
 
 let readsOnly = "C only reads it; write no word"
 
-let mayWrite = "C may write to it; write 'mutates'"
+let whereWritten = "; where it does, write 'mutates'"
 
 // compareValue adds to r what keeps the parameter or result here from being C's there.
 function compareValue(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, here Crossing, there CUse, place ReadingPlace)
@@ -192,19 +192,31 @@ function compareBehind(mutates r FunctionReading, run HeaderRun, d cheader.Heade
 	if isConst and direction != CrossingDirection.lent then r.differ(place, reason: readsOnly if here.isRecord or here.isAddress() else "C only reads it; write a record or an Array")
 	if not d.types.isVoid(to) 'bytes'
 		if undecideBehind(r, d: d, id: to, place: place) then return
+		let isArray = standsForArray(d.types, here: here, to: to, there: there)
 		var at = place.clone()
 		// C is who sets the address, so what a condition says of it is what C gives.
 		if here.isAddress() and direction == CrossingDirection.given then at.isGivenByC = true
-		compareBytes(r, run: run, d: d, here: here, id: to, place: at, rule: BytesRule.several)
-		if not place.isGivenByC then compareCount(r, types: d.types, here: here, to: to, count: there.count, place: place)
+		compareBytes(r, run: run, d: d, here: here, id: there.written if isArray else to, place: at, rule: BytesRule.several)
+		if not isArray and not place.isGivenByC then compareCount(r, types: d.types, here: here, to: to, count: there.count, place: place)
 	end 'bytes'
 	if isConst or direction != CrossingDirection.lent then return
-	if mayChange 'changed'
-		r.differ(place, reason: mayWrite)
-	end 'changed' else 'copied'
-		askOfValue(r, types: d.types, condition: HeaderCondition.writesNothing, place: place, typeId: there.typeId)
-	end 'copied'
+	askWhetherWritten(r, types: d.types, mayChange: mayChange, place: place, typeId: there.typeId)
 end 'compareBehind'
+
+// standsForArray is whether a record of more than one element is compared with the whole array that the header writes, whose
+// elements, of the type to, are records, arrays or addresses.
+function standsForArray(types cheader.CTypes, here CrossingValue, to cheader.CTypeId, there CUse) returns bool
+	if not here.isRecord or not there.count.isSome() then return false
+	let scalar = types.scalarOf(to)
+	if scalar.isSome() and scalar.unwrap() != ast.CType.pointer then return false
+	return here.size > types.sizeOf(to).unwrap()
+end 'standsForArray'
+
+// askWhetherWritten adds the condition of an address that is lent and that C could write to: a header says that C may, and only the
+// library's documentation that it does. mayChange is whether the declaration could have `mutates`.
+function askWhetherWritten(mutates r FunctionReading, types cheader.CTypes, mayChange bool, place ReadingPlace, typeId cheader.CTypeId)
+	askOfValue(r, types: types, condition: HeaderCondition.writesNothing, place: place, typeId: typeId, advice: whereWritten if mayChange else "")
+end 'askWhetherWritten'
 
 // valueAdvice is why the address of a value is not C's type id, which is no pointer.
 function valueAdvice(types cheader.CTypes, here CrossingValue, id cheader.CTypeId, place ReadingPlace) returns String
@@ -237,7 +249,7 @@ function compareElements(mutates r FunctionReading, run HeaderRun, d cheader.Hea
 		if undecideBehind(r, d: d, id: to, place: place) then return
 		compareBytes(r, run: run, d: d, here: here, id: to, place: place, rule: BytesRule.one)
 	end 'bytes'
-	if isLent and not isConst then r.differ(place, reason: mayWrite)
+	if isLent and not isConst then askWhetherWritten(r, types: d.types, mayChange: true, place: place, typeId: id)
 end 'compareElements'
 
 // TextAt is what a type of C is to a text of the program's.
@@ -289,10 +301,10 @@ end 'hasScalar'
 
 function compareText(mutates r FunctionReading, run HeaderRun, d cheader.HeaderDeclarations, wide bool, id cheader.CTypeId, place ReadingPlace)
 	let unit = run.wideUnit.clone() if wide else narrowUnit
-	let advice = "{writesPastText}; write 'mutates' and an Array with {unit}"
+	let advice = "; where it does, write 'mutates' and an Array with {unit}"
 	match textAt(d.types, run: run, id: id, wide: wide) 'text'
 		characters(isConst) then compareCharacters(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
-		bytes(isConst) then compareUntyped(r, isConst: isConst, advice: advice, place: place)
+		bytes(isConst) then compareUntyped(r, types: d.types, isConst: isConst, id: id, advice: advice, place: place)
 		other then r.differ(place, reason: "")
 		undecided(why) then undecideType(r, d: d, place: place, why: why, isWhole: false)
 	end 'text'
@@ -300,19 +312,15 @@ end 'compareText'
 
 function compareCharacters(mutates r FunctionReading, types cheader.CTypes, isConst bool, id cheader.CTypeId, advice String, place ReadingPlace)
 	if isConst or place.isForeignResult() then return
-	if place.isGivenByC 'copied'
-		askOfValue(r, types: types, condition: HeaderCondition.writesNothing, place: place, typeId: id)
-	end 'copied' else 'filled'
-		r.differ(place, reason: advice)
-	end 'filled'
+	askOfValue(r, types: types, condition: HeaderCondition.writesNothing, place: place, typeId: id, advice: "" if place.isGivenByC else advice.clone())
 end 'compareCharacters'
 
 // compareUntyped compares a text with `void *`.
-function compareUntyped(mutates r FunctionReading, isConst bool, advice String, place ReadingPlace)
+function compareUntyped(mutates r FunctionReading, types cheader.CTypes, isConst bool, id cheader.CTypeId, advice String, place ReadingPlace)
 	if place.isGivenByC 'unknown'
 		r.differ(place, reason: unknownText)
 	end 'unknown' else 'given'
-		if not isConst then r.differ(place, reason: advice)
+		compareCharacters(r, types: types, isConst: isConst, id: id, advice: advice, place: place)
 	end 'given'
 end 'compareUntyped'
 

@@ -1,0 +1,59 @@
+// A function of C whose result is an enum may give a number that no member names. The alias that `maxon safeffi generate` writes for an
+// enum has the whole range of its C type, so the call gives the number and does not fail with outOfRange. C's rotations of a 64-bit word
+// by 0 give their argument back, whose low bits are the enum.
+// with: foreigners
+// with: sharedobjects
+// with: recorded_c
+// with: recorded_library
+// with: library_code
+// with: dylibs
+// with: arm64_callees
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> red: 0, a member
+//> blue: 6, a member
+//> between: 3
+//> past the last: 2147483647
+//> the first of the type: -2147483648
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#else
+	// No library of Linux or macOS has the rotations, which the one that the test writes does.
+	let library = recordedLibraryName
+#endif
+
+typealias color = int(i32.min to i32.max) implements CInt
+
+let RED = 0 as color
+
+let BLUE = 6 as color
+
+foreign type Colors has library library
+	foreign function _rotl64(word CUint64, by CInt) returns color
+
+	function given(mutates self, word CUint64) returns String
+		let c = try self._rotl64(word, by: 0) otherwise (e) 'failed'
+			return callText(e)
+		end 'failed'
+		return "{c}, a member" if c == RED or c == BLUE else "{c}"
+	end 'given'
+end 'Colors'
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let recorded = recordedLibraryPlaced()
+	#endif
+	var colors = try Colors.open() otherwise panic("a worker did not start")
+	print("red: {colors.given(0)}\n")
+	print("blue: {colors.given(6)}\n")
+	print("between: {colors.given(3)}\n")
+	print("past the last: {colors.given(0x7FFFFFFF)}\n")
+	print("the first of the type: {colors.given(0x80000000)}\n")
+	colors.close()
+	#if os(Linux) or os(macOS)
+		recordedLibraryRemoved(recorded)
+	#endif
+	return 0
+end 'main'

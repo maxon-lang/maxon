@@ -157,19 +157,16 @@ end 'addressFit'
 
 function textFieldFit(types cheader.CTypes, run HeaderRun, id cheader.CTypeId, wide bool, isGivenByC bool) returns PartFit
 	return match textAt(types, run: run, id: id, wide: wide) 'text'
-		characters(isConst) gives textLent(isConst, isGivenByC: isGivenByC)
-		bytes(isConst) gives PartFit.differs(unknownText) if isGivenByC else textLent(isConst, isGivenByC: isGivenByC)
+		characters(isConst) gives textLent(isConst)
+		bytes(isConst) gives PartFit.differs(unknownText) if isGivenByC else textLent(isConst)
 		other gives PartFit.differs("")
 		undecided(why) gives PartFit.undecided(why)
 	end 'text'
 end 'textFieldFit'
 
-function textLent(isConst bool, isGivenByC bool) returns PartFit
-	if isConst then return PartFit.fits
-	return PartFit.asks(HeaderCondition.writesNothing) if isGivenByC else PartFit.differs(writesPastText)
+function textLent(isConst bool) returns PartFit
+	return PartFit.fits if isConst else PartFit.asks(HeaderCondition.writesNothing)
 end 'textLent'
-
-let writesPastText = "C may write past the text"
 
 let unknownText = "C does not say that a text is there; write a ForeignPointer"
 
@@ -501,7 +498,7 @@ function askOfPart(mutates r FunctionReading, d cheader.HeaderDeclarations, muta
 	let asks = match condition 'condition'
 		isAddress gives "{field} is an address: {here.text} here, {there.text(d.types)} there"
 		functionType gives "the function {place.giver()} {field} has the type {codeText(d.types, id: typeId)}"
-		writesNothing gives "C expects nothing to be written to {field}: {here.text} here, {there.text(d.types)} there"
+		writesNothing gives "{place.untouched()} {field}: {here.text} here, {there.text(d.types)} there"
 		isNoAddress or
 		flexibleTail gives panic("driver: a part of a value agrees on the condition {condition.name}")
 	end 'condition'
@@ -510,13 +507,13 @@ function askOfPart(mutates r FunctionReading, d cheader.HeaderDeclarations, muta
 end 'askOfPart'
 
 // askOfValue adds the condition on which an address at place is C's value of the type typeId.
-function askOfValue(mutates r FunctionReading, types cheader.CTypes, condition HeaderCondition, place ReadingPlace, typeId cheader.CTypeId)
+function askOfValue(mutates r FunctionReading, types cheader.CTypes, condition HeaderCondition, place ReadingPlace, typeId cheader.CTypeId, advice String = "")
 	let own = r.position.clone()
 	let asks = match condition 'condition'
 		isAddress gives "{place.asked} is an address: {place.sides()}"
 		functionType gives "the function {place.giver()} {place.asked} has the type {codeText(types, id: typeId)}"
 		isNoAddress gives "{place.asked} is never an address: {place.sides()}"
-		writesNothing gives "C writes nothing to {place.asked}: {place.sides()}" if not place.isGivenByC else "C expects nothing to be written to {place.asked}: {place.sides()}"
+		writesNothing gives "{place.untouched()} {place.asked}: {place.sides()}{advice}"
 		flexibleTail gives panic("driver: a value that is no record has no tail")
 	end 'condition'
 	r.depend(condition, asks: asks, place: place, at: own)

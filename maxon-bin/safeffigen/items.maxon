@@ -1,0 +1,160 @@
+// The declarations that the foreign functions need, found from the functions down: a name is asked for wherever a shape writes one, and
+// what is asked for is written.
+
+enum ItemKind
+	foreignPointer
+	// alias is a typedef of a number, and enumeration a C enum.
+	alias
+	enumeration
+	enumerator
+	macro
+	record
+	// arrayRecord is the record of a parameter's array of a written size.
+	arrayRecord
+	// callback is a function type by its typedef, and callbackOf the one that a parameter writes itself.
+	callback
+	callbackOf
+
+	// group is where the item stands in the file, before the items of a greater one.
+	function group() returns Count
+		return match self 'kind'
+			foreignPointer gives 0
+			alias or
+			enumeration or
+			enumerator or
+			macro gives 1
+			record or
+			arrayRecord gives 2
+			callback or
+			callbackOf gives 3
+		end 'kind'
+	end 'group'
+end 'ItemKind'
+
+// ItemKey is the declaration of C that an item stands for: the number of a record, an enum, a typedef or a macro, or of a function, and
+// at the place of a parameter or an enumerator in it.
+type ItemKey implements Cloneable
+	let kind as ItemKind
+	let number as Count
+	let at as Count
+
+	static function of(kind ItemKind, number Count, at Count = 0) returns ItemKey
+		return ItemKey{kind: kind, number: number, at: at}
+	end 'of'
+
+	function text() returns String
+		return "{kind.name} {number} {at}"
+	end 'text'
+end 'ItemKey'
+
+// MadeName is a name for what C has none for, of the declaration that it is in and its own name there: of a function, or of another item.
+type MadeName implements Cloneable
+	let holder as String
+	let isItem as bool
+	let part as String
+	// within is the declaration that it is in as C calls it, and isNamed whether C gives it a name there.
+	let within as String
+	let isNamed as bool
+
+	static function inFunction(called String, part String) returns MadeName
+		return MadeName{holder: called.clone(), isItem: false, part: part.clone(), within: called.clone(), isNamed: true}
+	end 'inFunction'
+
+	static function inItem(key ItemKey, part String, within String, isNamed bool) returns MadeName
+		return MadeName{holder: key.text(), isItem: true, part: part.clone(), within: within.clone(), isNamed: isNamed}
+	end 'inItem'
+end 'MadeName'
+
+type Item implements Cloneable
+	let key as ItemKey
+	// name is C's own, or empty.
+	let name as String
+	let made as MadeName
+	let place as cheader.Place
+
+	static function make(consumes key ItemKey, name String, made MadeName, place cheader.Place) returns Item
+		return Item{key: key, name: name.clone(), made: made.clone(), place: place}
+	end 'make'
+end 'Item'
+
+typealias Items = Array with Item
+
+typealias TypedefMarks = table.IntMap with bool
+
+typealias TypedefIds = Array with cheader.CTypedefId
+
+// RecordVerdict is why no record of Maxon's is a record of C's, or none, and how many numbers it holds.
+type RecordVerdict implements Cloneable
+	let why as Option with String
+	let numbers as Count
+
+	static function make(consumes why Option with String, numbers Count) returns RecordVerdict
+		return RecordVerdict{why: why, numbers: numbers}
+	end 'make'
+end 'RecordVerdict'
+
+typealias RecordVerdicts = table.IntMap with RecordVerdict
+
+// ReachMark is how much a Reach was asked for at a time.
+type ReachMark
+	let asked as Count
+	let typedefs as Count
+
+	static function make(asked Count, typedefs Count) returns ReachMark
+		return ReachMark{asked: asked, typedefs: typedefs}
+	end 'make'
+end 'ReachMark'
+
+// Reach is what the shapes asked for. What a function that is left out asked for is taken back.
+type Reach
+	var asked as Items
+	// typedefs are those that a shape was written through.
+	var typedefs as TypedefIds
+	var items as Items
+	var places as table.StringMap with Count
+	var seenTypedefs as TypedefMarks
+	var verdicts as RecordVerdicts
+
+	static function new() returns Reach
+		return Reach{asked: Items.create(0), typedefs: TypedefIds.create(0), items: Items.create(0), places: table.StringMap.new(), seenTypedefs: TypedefMarks.new(), verdicts: RecordVerdicts.new()}
+	end 'new'
+
+	function ask(mutates self, consumes item Item)
+		asked.push(item)
+	end 'ask'
+
+	function see(mutates self, id cheader.CTypedefId)
+		typedefs.push(id)
+	end 'see'
+
+	function mark() returns ReachMark
+		return ReachMark.make(asked.count(), typedefs: typedefs.count())
+	end 'mark'
+
+	function backTo(mutates self, mark ReachMark)
+		asked.truncate(mark.asked)
+		typedefs.truncate(mark.typedefs)
+	end 'backTo'
+
+	// keep makes items of what was asked for, each once.
+	function keep(mutates self)
+		for id in typedefs 'typedefs'
+			seenTypedefs.insert(id as Count, value: true)
+		end 'typedefs'
+		for item in asked.clone() 'asked'
+			self.add(item)
+		end 'asked'
+		self.backTo(ReachMark.make(0, typedefs: 0))
+	end 'keep'
+
+	function add(mutates self, item Item)
+		let text = item.key.text()
+		if places.has(text) then return
+		places.insert(text, value: items.count())
+		items.push(item.clone())
+	end 'add'
+
+	function has(key ItemKey) returns bool
+		return places.has(key.text())
+	end 'has'
+end 'Reach'

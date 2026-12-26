@@ -168,25 +168,38 @@ end 'funcTypeRefs'
 
 // declareFuncAlias gives a typealias of a function type its type. One at the top of a module, or in the body of a type or an
 // extension that is not generic, is a brand, as in maxon: a name an author chose to tell two shapes apart. One in the body of
-// a generic type spells the signature that its instances share, and is not.
+// a generic type spells the signature that its instances share, and is not. Of the faults of its places the first is reported, and of
+// the rest those that keepHidden keeps, as for the signature of a function.
 function declareFuncAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, a ast.AliasDecl, ref ast.DeclRef, mutates errs diag.ErrorList)
 	let selfTy = aliasSelf(p, ms: ms, a: a, ref: ref)
 	let paramsRef = ast.funcTypeParamsRef(ms.tree(), id: a.fn)
 	var params = ast.TypeIDList.create(0)
 	var convs = ast.ConventionList.create(0)
+	var faults = diag.ErrorList.create(0)
+	var isRefused = false
 	for i in 0 upto ms.tree().listLen(paramsRef) 'params'
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
-		let t = resolvePlaceType(c, p: p, ms: ms, tr: ast.funcTypeParamType(ms.tree(), id: param), selfTy: selfTy, place: "a parameter of a function type", errs: errs)
-		if t == ast.noType then return
+		let t = resolvePlaceType(c, p: p, ms: ms, tr: ast.funcTypeParamType(ms.tree(), id: param), selfTy: selfTy, place: "a parameter of a function type", errs: faults)
+		isRefused = isRefused or t == ast.noType
 		params.push(t)
 		convs.push(ast.parseConvention(ast.funcTypeParamConvention(ms.tree(), id: param)))
 	end 'params'
 	var result = p.builtins.voidTy
 	let ret = ast.funcTypeReturns(ms.tree(), id: a.fn)
 	if ret != 0 'returns'
-		result = resolvePlaceType(c, p: p, ms: ms, tr: ret, selfTy: selfTy, place: "the result of a function type", errs: errs)
-		if result == ast.noType then return
+		result = resolvePlaceType(c, p: p, ms: ms, tr: ret, selfTy: selfTy, place: "the result of a function type", errs: faults)
+		isRefused = isRefused or result == ast.noType
 	end 'returns'
+	var rest = diag.ErrorList.create(0)
+	for (at, fault) in faults.enumerated() 'faults'
+		if at == 0 'first'
+			errs.push(fault.clone())
+		end 'first' else 'later'
+			rest.push(fault.clone())
+		end 'later'
+	end 'faults'
+	keepHidden(p, rest: rest, errs: errs)
+	if isRefused then return
 	var shape = ast.FuncShape.make(convs, mutatesCaptures: ast.funcTypeCapturesRef(ms.tree(), id: a.fn) != 0)
 	if selfTy == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: selfTy)).typeParams.count() == 0 'brand'
 		shape.brand = ast.FuncBrand.make("{ast.declKey(ref)}", name: a.name.clone())
