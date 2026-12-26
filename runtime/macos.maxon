@@ -693,6 +693,15 @@
 		return 0
 	end 'currentDirectoryRead'
 
+	// currentDirectoryFailure is the errno that reading the working directory fails with, or 0.
+	function currentDirectoryFailure() returns Count
+		let buffer = allocUncounted(pathRoomBytes)
+		var length as Count
+		let failure = currentDirectoryRead(buffer, length: length)
+		freeUncounted(buffer)
+		return failure
+	end 'currentDirectoryFailure'
+
 	// osClockNanos is the monotonic clock in nanoseconds.
 	function osClockNanos() returns Count
 		let reading = monotonicNanos()
@@ -798,34 +807,46 @@
 		return result
 	end 'linkThenUnlink'
 
-	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: the file
-	// opened with O_EVTONLY, which asks no access to read it and opens a directory as it opens a file, every link along the
-	// path followed, and its fd asked for its path by F_GETPATH, as maxon's runtime asks, which writes up to MAXPATHLEN bytes
-	// and a terminator. It sets the error word with a __ManagedDirectoryError's case and gives 0 where the open is refused or
-	// the fd names no path.
+	// directoryResolve is the physical path of the file that the bytes of a byte array name, as a new byte array: every link
+	// along the path followed, as getattrlist's ATTR_CMN_FULLPATH answers. It opens nothing, so it waits for no writer of a
+	// FIFO and asks no access to the file. A relative path asks for the working directory first, as realpath does: in one that
+	// has been removed it names nothing, though getattrlist would answer. It sets the error word with a __ManagedDirectoryError's
+	// case and gives 0 where the path cannot be resolved.
 	function directoryResolve(path Count, errorAddress Count) returns Count
 		let cPath = cPathOfBytes(collectionData(path), length: collectionLength(path))
+		if not isPathSeparator(__Raw.loadByte(cPath, offset: 0) as Count) 'relative'
+			let failure = currentDirectoryFailure()
+			if failure != 0 'nowhere'
+				freeUncounted(cPath)
+				endWithError(errorAddress, osError: failure, table: resolveFailures())
+				return 0
+			end 'nowhere'
+		end 'relative'
+		let asked = allocUncounted(macosAttrListBytes)
+		for at in 0 upto macosAttrListBytes / wordBytes 'clear'
+			__Raw.storeWord(asked, offset: at * wordBytes, value: 0)
+		end 'clear'
+		__Raw.storeWord32(asked, offset: 0, value: macosAttrBitMapCount)
+		__Raw.storeWord32(asked, offset: macosAttrListCommonOffset, value: macosAttrCommonFullPath)
+		let answer = allocUncounted(macosAttrAnswerBytes)
 		enterBlocking()
-		let fd = checkedInt(__Raw.callImport3("open", arg1: cPath, arg2: macosOpenEventOnly, arg3: 0))
+		var result = checkedInt(__Raw.callImport5("getattrlist", arg1: cPath, arg2: asked, arg3: answer, arg4: macosAttrAnswerBytes, arg5: 0))
+		while interrupted(result) 'again'
+			result = checkedInt(__Raw.callImport5("getattrlist", arg1: cPath, arg2: asked, arg3: answer, arg4: macosAttrAnswerBytes, arg5: 0))
+		end 'again'
 		exitBlocking()
+		freeUncounted(asked)
 		freeUncounted(cPath)
-		if failed(fd) 'refused'
-			endWithError(errorAddress, osError: errnoOf(fd), table: resolveFailures())
+		if failed(result) 'refused'
+			freeUncounted(answer)
+			endWithError(errorAddress, osError: errnoOf(result), table: resolveFailures())
 			return 0
 		end 'refused'
-		let buffer = allocUncounted(macosPathBytes)
-		enterBlocking()
-		let result = fdControl(fd, command: macosFcntlGetPath, argument: buffer)
-		closeFd(fd)
-		exitBlocking()
-		if failed(result) 'unnamed'
-			freeUncounted(buffer)
-			failWith(errorAddress, errorCase: managedDirectoryResolveFailed)
-			return 0
-		end 'unnamed'
+		let name = __Raw.wrappingAdd(answer, right: macosAttrAnswerNameOffset)
+		let text = __Raw.wrappingAdd(name, right: __Raw.loadWord32(name, offset: 0))
 		let bytes = bytesWithOwnBox()
-		appendBytesOf(bytes, address: buffer, length: cLength(buffer))
-		freeUncounted(buffer)
+		appendBytesOf(bytes, address: text, length: cLength(text))
+		freeUncounted(answer)
 		succeed(errorAddress)
 		return bytes
 	end 'directoryResolve'

@@ -812,6 +812,13 @@ release's version as its heading when the release is cut.
   0.7.0 followed 40. A relative path in a removed working directory throws `notFound`, where 0.7.0 gave a path ending
   ` (deleted)`, and one below a directory that the process may not search throws `accessDenied`.
   Fix: none, but give search permission on the directories above the working directory where a relative path is resolved.
+- On macOS `FilePath.resolvedPhysically()` asks the system for the path without opening the file. It names a file that the
+  program may not read and a socket, where 0.7.0 threw `accessDenied` and `failed`, and a FIFO, where 0.7.0 waited for
+  a writer, for ever where none came. A `/dev/fd/N` path, `/dev/stdin` among them, is answered as `realpath` answers it,
+  `/dev/fd/N`, where 0.7.0 gave the path of the file that was open there, or threw `failed` where that was a pipe.
+  A relative path in a removed working directory throws `notFound`, where 0.7.0 gave the path the directory had.
+  Fix: none for a file that was refused before. Where the path of the file behind a standard stream was wanted, give the
+  program that file's path.
 - On Windows a write that replaces a hidden or a system file succeeds and keeps the file's attributes: `File.writeText`,
   `File.writeBinary`, `FileWriter.open` and a child's `OutputDestination.file`, where 0.7.0 refused each with access denied.
   Fix: none needed. A program that relied on the refusal checks the attribute itself before it writes.

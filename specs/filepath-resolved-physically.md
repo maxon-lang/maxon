@@ -13,7 +13,7 @@ category: stdlib
 followed, every `..` is taken against the directory the walk has reached (so after a link it climbs out of the
 link's target, not out of the link's name), and a relative path is taken against the working directory. Two
 spellings of one file answer the same path, which is what makes the result a key where `normalize()` — lexical,
-and blind to links — is not.
+and blind to links — is not. The file need not be readable, and a FIFO is named without waiting for its other end.
 
 The path has to exist. A path that names nothing throws `PathResolveError.notFound`; one the process may not
 look up throws `accessDenied`; any other refusal (a link loop, a name too long for the host) is `failed`. On Linux
@@ -122,7 +122,7 @@ false
 ```
 
 <!-- test: filepath-resolved-physically-keeps-the-callers-registers -->
-Values the caller holds across several `resolvedPhysically` calls are still intact after them: the open that
+Values the caller holds across several `resolvedPhysically` calls are still intact after them: on Windows the open that
 begins a resolve passes stack arguments, and the frame has to reserve room for them.
 ```maxon
 function main() returns ExitCode
@@ -293,6 +293,35 @@ true
 true
 /
 notFound
+```
+
+<!-- test: resolved-physically-names-a-fifo-and-a-file-that-may-not-be-read -->
+<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+A resolve asks for a name alone: a file that its owner may not read is named, and so is a FIFO that nobody writes, at once.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	let scratch = try Directory.createTemporary("resolved-physically-named") otherwise return 1
+	let root = try scratch.resolvedPhysically() otherwise return 2
+	let shell = try FilePath.from("/bin/sh") otherwise return 3
+	let made = try MxSubprocess.run(Executable.path(shell.clone()), arguments: ["-c", "cd '{root.path}' && mkfifo pipe && : > locked && chmod 000 locked"], deadline: childRunDeadlineMs) otherwise return 4
+	if not made.succeeded() then return 5
+	let pipe = try root.join("pipe").resolvedPhysically() otherwise return 6
+	let locked = try root.join("locked").resolvedPhysically() otherwise return 7
+	print("{pipe.equals(root.join("pipe"))}\n")
+	print("{locked.equals(root.join("locked"))}\n")
+	let cleaned = try MxSubprocess.run(Executable.path(shell), arguments: ["-c", "rm -rf '{root.path}'"], deadline: childRunDeadlineMs) otherwise return 8
+	if not cleaned.succeeded() then return 9
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+true
+true
 ```
 
 <!-- test: resolved-physically-refuses-a-loop-of-links -->
