@@ -1767,6 +1767,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 10:18:26 | 2ae42ed1 | The lint reads a library module that a later target settled as moved | 483252 | 9653 | 8455 | 8240 | 23857828 | 1802.1 | 1895.9 | eric-pc x64-windows | Lint +248.0% | 4952 | 110199 | 5.7 | 3.0 | 0.8 | 71950 | — | 235238791880 (index 97.632800, a61b30a1) |
 | 2026-12-26 10:22:32 | f3209bc1 | A symbolic link is made and a directory is held open on x64 Windows | 483341 | 9034 | 8304 | 8041 | 23862052 | 1806.4 | 1898.2 | eric-pc x64-windows | Lint +68.9% since 2ae42ed1 | 4832 | 111005 | 5.0 | 1.2 | 1.4 | 34968 | — | 235301781066 (index 97.536481, 2ae42ed1) |
 | 2026-12-26 10:28:22 | 1faf454d | Describe the single Maxon Plan board and its four statuses in contributing docs | 483341 | 8891 | 8468 | 8025 | 23862052 | 1803.3 | 1898.3 | eric-pc x64-windows | Lint +68.4% since 2ae42ed1 | 4921 | 111005 | 8.6 | 1.6 | 1.0 | 34880 | — | 235174703324 (index 97.586843, f3209bc1) |
+| 2026-12-26 10:35:34 | 0312f884 | TarReader and TarWriter read and write tar archives over any source or sink | 483341 | 9069 | 8102 | 8039 | 23862052 | 1805.6 | 1897.9 | eric-pc x64-windows | Lint +69.6% since 2ae42ed1 | 4873 | 111024 | 0.6 | 0.8 | 1.0 | 35123 | — | 235360830959 (index 97.718750, 1faf454d) |
 
 ## Accepted rises
 
@@ -2693,6 +2694,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 10:18:26 | 2ae42ed1 | eric-pc x64-windows | 6 | 50173980 | 10962.5 | 15109 | 1132.1 | 1.998 | 2.21 | 1.86 | — | 32994330 | 2.000 |
 | 2026-12-26 10:22:32 | f3209bc1 | eric-pc x64-windows | 6 | 50296622 | 10974.0 | 14750 | 1134.4 | 1.998 | 2.33 | 1.85 | — | 32994330 | 2.000 |
 | 2026-12-26 10:28:22 | 1faf454d | eric-pc x64-windows | 6 | 50296622 | 10974.0 | 14765 | 1124.0 | 1.998 | 2.28 | 1.82 | — | 32994330 | 2.000 |
+| 2026-12-26 10:35:34 | 0312f884 | eric-pc x64-windows | 6 | 50333231 | 10976.6 | 14703 | 1121.9 | 1.998 | 2.41 | 1.85 | — | 33027655 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
