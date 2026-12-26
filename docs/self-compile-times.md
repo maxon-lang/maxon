@@ -1780,6 +1780,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 12:02:02 | 4df9aacd | A test runs the vectors of a saved Canra spec against a program's own functions | 485461 | 8990 | 8229 | 8281 | 23968548 | 1824.8 | 1910.2 | eric-pc x64-windows | Lint +67.6% since 2ae42ed1 | 4912 | 111443 | 6.1 | 1.0 | 1.3 | 34858 | — | 235069796482 (index 97.739543, 96db23e9) |
 | 2026-12-26 12:34:11 | 410ff31d | A program's CPU profile of itself: the return of any stop, the handler, the walk, the ring and its writer | 485766 | 8837 | 8536 | 8257 | 23978212 | 1819.5 | 1910.1 | eric-pc x64-windows | Lint +68.1% since 2ae42ed1 | 4900 | 112252 | 3.1 | 1.2 | 0.9 | 35030 | — | 235137674161 (index 97.585642, per 1000 lines) |
 | 2026-12-26 12:56:54 | 49954e73 | Arrays of linear values in several fields are each drained with no dropEmpty() | 486083 | 8938 | 8257 | 8046 | 24002788 | 1818.2 | 1913.0 | eric-pc x64-windows | Lint +68.2% since 2ae42ed1 | 4907 | 112252 | 4.6 | 1.0 | 2.4 | 35074 | — | 235497368026 (index 97.780680, 410ff31d) |
+| 2026-12-26 13:21:11 | 12227088 | The macro probe reads no name in a file's name, and drops comments without moving lines | 486083 | 8933 | 8075 | 8043 | 24002788 | 1796.8 | 1912.5 | eric-pc x64-windows | Lint +68.3% since 2ae42ed1 | 4875 | 112252 | 3.7 | 2.4 | 2.6 | 35095 | — | 235493675808 (index 97.827461, 49954e73) |
 
 ## Accepted rises
 
@@ -2719,6 +2720,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 12:02:02 | 4df9aacd | eric-pc x64-windows | 6 | 50313783 | 10914.3 | 14656 | 1133.1 | 1.998 | 2.02 | 1.80 | — | 33044574 | 2.000 |
 | 2026-12-26 12:34:11 | 410ff31d | eric-pc x64-windows | 6 | 50355728 | 10935.7 | 15031 | 1126.3 | 1.998 | 1.76 | 1.75 | — | 33044587 | 2.000 |
 | 2026-12-26 12:56:54 | 49954e73 | eric-pc x64-windows | 6 | 50422631 | 10936.8 | 14968 | 1130.9 | 1.998 | 2.37 | 1.89 | — | 33105719 | 2.000 |
+| 2026-12-26 13:21:11 | 12227088 | eric-pc x64-windows | 6 | 50422631 | 10936.8 | 15343 | 1136.8 | 1.998 | 2.16 | 1.84 | — | 33105719 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
