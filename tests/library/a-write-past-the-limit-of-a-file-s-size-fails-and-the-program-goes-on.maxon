@@ -1,0 +1,62 @@
+// A write past the limit that the process has for a file's size fails as one on a full disk does, `FileWriteError.failed`, and
+// the program goes on: Linux and macOS send SIGXFSZ for it, which ends a process that has not ignored it, and the runtime
+// ignores it from its start. This program runs itself through `sh` under a limit that its writes pass. Windows has no such
+// limit that a program without privilege can set.
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignProgram
+//> writeText: failed
+//> append: failed
+//> createText: failed, left false
+//> done
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// The shell counts the limit in blocks of 512 or 1024 bytes; the content is far past it either way.
+let limitedScript = "ulimit -f 100 && exec \"$0\" child \"$1\""
+
+let contentBytes = 2_000_000
+
+function written(path FilePath, content String) returns String
+	try File.writeText(path, content: content) otherwise (e) 'unwritten'
+		return e.name
+	end 'unwritten'
+	return "written"
+end 'written'
+
+function appended(path FilePath, content String) returns String
+	var writer = try FileWriter.openAppend(path) otherwise return "not opened"
+	try writer.writeAllText(content) otherwise (e) 'unwritten'
+		return e.name
+	end 'unwritten'
+	return "written"
+end 'appended'
+
+function created(path FilePath, content String) returns String
+	try File.createText(path, content: content) otherwise (e) 'unwritten'
+		return "{e.name}, left {File.exists(path)}"
+	end 'unwritten'
+	return "written"
+end 'created'
+
+function child(place FilePath) returns ExitCode
+	let content = "x".repeated(contentBytes)
+	print("writeText: {written(place.join("written"), content: content)}\n")
+	print("append: {appended(place.join("appended"), content: content)}\n")
+	print("createText: {created(place.join("created"), content: content)}\n")
+	print("done\n")
+	return 0
+end 'child'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(FilePath.init(args.get(2)))
+	let place = try Directory.createTemporary("maxon-file-size-limit-*") otherwise return 1
+	let own = try Process.executablePath() otherwise return 2
+	let run = try MxSubprocess.run(Executable.name("sh"), arguments: ["-c", limitedScript.clone(), own.path.clone(), place.path.clone()], deadline: childRunDeadlineMs) otherwise (e) 'unrun'
+		panic("sh: {e.displayReason()}")
+	end 'unrun'
+	if not run.succeeded() then panic("the child failed: {run.stdout}{run.stderr}")
+	print(run.stdout)
+	_ = Directory.removeTree(place)
+	return 0
+end 'main'

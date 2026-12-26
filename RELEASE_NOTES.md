@@ -839,6 +839,12 @@ release's version as its heading when the release is cut.
 
 #### Files
 
+- On Linux and macOS a write past the process's limit of a file's size (`ulimit -f`) fails with an error,
+  `FileWriteError.failed` from the file writers, where 0.7.0 ended the program by `SIGXFSZ` (status 153 in a shell) and nothing
+  after the write ran. A `print` to a file at the limit is dropped, as one to a full disk is, and a `SIGXFSZ` sent to the
+  program from outside is ignored. A child still starts with the default action.
+  Fix: handle the error of the write, such as the one `File.writeText` throws, and end the program there where it should
+  not go on.
 - One `readSome` of a file gives at most 16 MiB, where 0.7.0 gave as many bytes as were asked for
   (`reader.source.readSome(20000000)`).
   Fix: read until `readSome` gives an empty array, or use `readToEnd`, `readBytes` or `File.readRange`.

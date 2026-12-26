@@ -105,14 +105,10 @@
 	let mostFramesBytes = mxcpuMostFrames * wordBytes
 
 	#if os(Linux)
-		let fileTooLongSignal = linuxSigxfsz
-
 		// profileFileFlags opens a new file for the profile, never one behind a link. What is written goes to its end wherever a failed
 		// write left the offset (endFailed).
 		let profileFileFlags = (linuxOpenCreateNew or linuxOpenNoFollow or linuxOpenAppend) as Count
 	#else
-		let fileTooLongSignal = macosSigxfsz
-
 		let profileFileFlags = (macosOpenCreateNew or macosOpenNoFollow or macosOpenAppend) as Count
 	#endif
 
@@ -589,13 +585,12 @@
 
 	// profileWriterMain is the writer, Go's profileWriter on a thread of its own: it writes what the ring holds every profileWritePeriod until
 	// the stop asks, or a write fails, then the end record, and closes the file. It is on no list of the threads that run green threads, so
-	// neither a deadlock's search, nor the exit, nor a freeze of the world waits for it. It blocks SIGPROF, and SIGXFSZ, by which Linux ends
-	// a process whose file grows past its limit.
+	// neither a deadlock's search, nor the exit, nor a freeze of the world waits for it. It blocks SIGPROF.
 	//
 	// The note is its last use of the profile, which a new start may have from there on, and every signal is blocked before it, as endThread
 	// blocks them.
 	function profileWriterMain(context Count)
-		if not changeSignalMask(signalMaskAdds, set: signalSetBit(profileSignal) or signalSetBit(fileTooLongSignal)) then panic("cannot block the signals of the thread that writes a CPU profile")
+		if not changeSignalMask(signalMaskAdds, set: signalSetBit(profileSignal)) then panic("cannot block SIGPROF on the thread that writes a CPU profile")
 		let scheduler = schedulerOf(context)
 		let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
 		var error = 0 as Count
@@ -647,7 +642,8 @@
 	end 'ringTaken'
 
 	// profileWritten appends bytes to the file, which has at so far, and gives 0 or the errno. A write past the process's limit of a file is not
-	// tried, but is the failure that it would be: macOS sends its SIGXFSZ to the process, which some other thread would take and end it by.
+	// tried, but is the failure that it would be: the system would send SIGXFSZ for the runtime's own write, which a watch of the
+	// program's would be given.
 	function profileWritten(profile Count, at Count, data Count, length Count) returns Count
 		let limit = __Raw.frameBuffer(fileLimitBytes)
 		if not failed(readFileLimit(limit, resource: fileSizeResource)) and __Raw.wrappingAdd(at, right: length) > __Raw.loadWord(limit, offset: 0) then return efbig

@@ -41,8 +41,14 @@ standard error and exits with code 2 before `main` runs.
 
 On Linux and macOS a write to standard output or standard error whose reader has gone ends the program by
 `SIGPIPE`, which a shell reports as status 141. A write to any other closed pipe, such as a child's stdin,
-fails with an error the program can handle, and a `SIGPIPE` sent to the program from outside is ignored. A
-child the program starts begins with the default `SIGPIPE` action.
+fails with an error the program can handle, and a `SIGPIPE` sent to the program from outside is ignored.
+
+A write past the process's limit of a file's size (`ulimit -f`) fails with an error the program can handle,
+`FileWriteError.failed` from the library's file writers, and a `SIGXFSZ` sent to the program from outside is
+ignored; a `print` to a file at the limit is dropped, as one to a full disk is. Windows has no such limit and no
+such signal: a write that a disk or a quota refuses fails with the same error.
+
+A child the program starts begins with the default actions of `SIGPIPE` and `SIGXFSZ`.
 
 ### Files and Projects
 

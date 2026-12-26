@@ -1,0 +1,54 @@
+// A watch takes SIGXFSZ, which the runtime ignores from its start: a write past the limit of a file's size fails and the watch
+// has the signal. After the watch's cancel the signal is ignored again, so that the next such write only fails.
+// with: runtime/signals
+// unsupported-targets: x64-windows, wasm32-wasi
+// The machine model models no file and no limit of a file's size, so the case writes a file first, which the model ends at.
+// model-gap: files
+//> ignored at the start: true
+//> a write past the limit: failed, and the watch has the signal: true
+//> after the watch: ignored true, a write past the limit: failed
+
+// SIGXFSZ's number, on Linux and on macOS.
+let testSignal = 25 as Count
+
+// testWaitMs bounds the wait for a signal that the watch did not get.
+let testWaitMs = 10000 as Count
+
+let testLimitBytes = 4096
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testWritten("within")
+		testLimited()
+		print("ignored at the start: {osInterruptIgnored(testSignal)}\n")
+		let watch = osInterruptWatch(signalBit(testSignal), record: 0)
+		let first = testWritten("past".repeated(testLimitBytes))
+		let got = osInterruptNext(watch, ms: testWaitMs)
+		print("a write past the limit: {first}, and the watch has the signal: {got == testSignal}\n")
+		_ = osInterruptCancel(watch)
+		let second = testWritten("past".repeated(testLimitBytes))
+		print("after the watch: ignored {osInterruptIgnored(testSignal)}, a write past the limit: {second}\n")
+		try File.delete(testFile()) otherwise panic("the case's file was not deleted")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testLimited()
+		let limit = __Raw.frameBuffer(fileLimitBytes)
+		if failed(readFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not told")
+		__Raw.storeWord(limit, offset: 0, value: testLimitBytes)
+		if failed(writeFileLimit(limit, resource: fileSizeResource)) then panic("the limit of a file was not set")
+	end 'testLimited'
+
+	function testFile() returns FilePath
+		return try FilePath.from("limited") otherwise panic("the case's path is no path")
+	end 'testFile'
+
+	function testWritten(content String) returns String
+		try File.writeText(testFile(), content: content) otherwise (e) 'unwritten'
+			return e.name
+		end 'unwritten'
+		return "written"
+	end 'testWritten'
+#endif

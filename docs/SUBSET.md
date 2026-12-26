@@ -4274,8 +4274,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   or the one `Process.setExitCode` set last before `main` returned. A panic of another thread before the exit still ends the
   process with 1. On Linux and macOS a write to standard output or error whose reader has gone ends the process by SIGPIPE
   (status 141 in a shell), whatever action of SIGPIPE it inherited, as a Go program and maxon's end; the runtime ignores SIGPIPE
-  from the start, so a write to any other pipe or socket whose reader has gone fails with an error, and a child gets the default
-  action back (`runtime/output.maxon`, `endOnBrokenStandardStream`). In an executable that counts its allocations (every test's)
+  from the start, so a write to any other pipe or socket whose reader has gone fails with an error, and ignores SIGXFSZ, so a
+  write past the limit of a file's size (`ulimit -f`) fails with an error; a child gets the default actions back
+  (`runtime/output.maxon`, `writeProgramSlot`; `runtime/startroles.maxon`, `ignoreStartSignals`). In an executable that counts its allocations (every test's)
   `main`'s return changes only what may start, until the end of the program is decided: no message starts, and everything else
   belongs to something that has started, and goes on. A message is a service's factory, a sent message or a posted one (a timer's, a
   socket's, a watch's); one that has not started as `main` returns never starts, whether it is queued on an idle service, queued

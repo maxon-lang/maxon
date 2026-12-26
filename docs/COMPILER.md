@@ -10501,7 +10501,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **Work between many short waits is misjudged on Linux.** The kernel looks at a thread's clock at its own tick, so work that many very short waits break off is counted low, and the work
   beside it high: about 10 points high beside reads of a pipe at 100 samples a second, against the thread's own clock, and the same by a bare timer of the kernel's with no profile.
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
-  every 100 ms and when the stop asks, blocks SIGPROF and SIGXFSZ, and ends with the profile, whose next start uses its record again once the
+  every 100 ms and when the stop asks, blocks SIGPROF, and ends with the profile, whose next start uses its record again once the
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is
   cut to its whole records with an end that says aborted where
   the system takes one, and the stop gives the error. A close that a signal breaks off is no failure, since the file is closed and has every

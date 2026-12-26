@@ -1,0 +1,38 @@
+// A child starts with the default action of each signal that the runtime ignores from its start, SIGPIPE and SIGXFSZ, as a
+// program started by Go's os/exec gets them, whether the program that starts it was itself started with them ignored or not: an
+// ignored action survives an execve, so a child that kept it could not die of the signal. The program runs itself again under a
+// shell that ignores both (`trap '' PIPE XFSZ`, then exec). Each of the two runs starts, for each signal, a shell that sends
+// itself the signal: a shell handed the default is ended by it, and its parent reports 128 + the signal's number.
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignProgram
+//> PIPE: status=141
+//> XFSZ: status=153
+//> PIPE: status=141
+//> XFSZ: status=153
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// sendsItself starts, for each signal, a shell that sends itself the signal, and prints how it ended.
+function sendsItself(shell FilePath) returns ExitCode
+	for signal in ["PIPE", "XFSZ"] 'signals'
+		var argv = StringArray.create(0)
+		argv.append(["-c", "sh -c 'kill -{signal} $$; echo survived'; echo \"{signal}: status=$?\""])
+		let result = try MxSubprocess.run(Executable.path(shell.clone()), arguments: argv, deadline: childRunDeadlineMs) otherwise return 3
+		print(result.stdout)
+	end 'signals'
+	return 0
+end 'sendsItself'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let shell = try FilePath.from("/bin/sh") otherwise return 2
+	if args.count() > 1 and args.get(1) == "child" then return sendsItself(shell)
+	let atStart = sendsItself(shell)
+	if atStart != 0 then return atStart
+	let me = try Process.executablePath() otherwise return 4
+	var argv = StringArray.create(0)
+	argv.append(["-c", "trap '' PIPE XFSZ; exec \"$0\" child", me.path])
+	let result = try MxSubprocess.run(Executable.path(shell.clone()), arguments: argv, deadline: childRunDeadlineMs) otherwise return 5
+	print(result.stdout)
+	return 0
+end 'main'
