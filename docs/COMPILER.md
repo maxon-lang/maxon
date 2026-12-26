@@ -9495,7 +9495,7 @@ code without a check takes at most 128 bytes under the last check, and any other
 itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf`). It ends the compiler with the chain of
 calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
 address a program may take is listed in `takenCodeOf`. The stubs of foreign functions, which only the link's table of them names, run
-on no such stack: the worker of the library runs them, and calls C from where it stands. Every place that makes an address of an offset of a unit's code asks `LinkUnit.placed`.
+on no such stack: the worker of the library runs them, and calls C from where it stands. Every place that makes an address of an offset of a unit's code asks `placedWithin`: the copy of the sections with the facts of each at hand, everything else through `LinkUnit.placed`.
 `--keep-entry-checks` has the link keep them all in a program with the scheduler, for a test (`CheckedFunctions.all`).
 
 **The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's

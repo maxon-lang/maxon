@@ -280,6 +280,61 @@ test 'a chain that is too deep has its check in the function that runs least'
 	end 'chances'
 end 'a chain that is too deep has its check in the function that runs least'
 
+test 'the check goes on the chain of the calls that take the most, though an earlier call takes less'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 32, calls: ["flat", "a"])
+		code.checked("flat", stack: 8, calls: noCalls)
+		code.checked("a", stack: 64, calls: ["shallow", "b"])
+		code.checked("shallow", stack: 8, calls: noCalls)
+		code.checked("b", stack: 64, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "b", label: "a deep call after a shallow one")
+	end 'archs'
+end 'the check goes on the chain of the calls that take the most, though an earlier call takes less'
+
+test 'a chain too deep for a stop is followed, though another call takes more of the whole room'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.u.preemptible = false
+		code.checked(checkRoot, stack: 16, calls: ["runtime", "program"])
+		code.checked("runtime", stack: 200, calls: noCalls)
+		code.u.preemptible = true
+		code.checked("program", stack: 120, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "program", label: "a caller of the runtime that a stop may land under")
+	end 'archs'
+end 'a chain too deep for a stop is followed, though another call takes more of the whole room'
+
+// The first runs more often than the root, which so gives up on it and keeps its own check before it looks under the second.
+test 'of two calls that take as much the first is followed'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 16, calls: ["often", "often", "once"])
+		code.checked("often", stack: 120, calls: noCalls)
+		code.checked("once", stack: 120, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: checkRoot, label: "two calls as deep as each other")
+	end 'archs'
+end 'of two calls that take as much the first is followed'
+
+// mid is settled while x has no check, so what was settled for it is more than its calls take once the chain through p has x keep one.
+test 'the chain under a section goes by what its calls take now, not by what was settled for it'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 0, calls: ["mid", "p", "p", "p", "q"])
+		code.checked("mid", stack: 40, calls: ["x", "y"])
+		code.lastCall(CallChance.rarely)
+		code.checked("p", stack: 80, calls: ["x"])
+		code.lastCall(CallChance.rarely)
+		code.checked("q", stack: 80, calls: ["mid"])
+		code.checked("x", stack: 64, calls: noCalls)
+		code.checked("y", stack: 16, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "x y", label: "a section under two chains")
+	end 'archs'
+end 'the chain under a section goes by what its calls take now, not by what was settled for it'
+
 test 'a caller that takes more than the room of a stop keeps its check where one may land in the check of its callee'
 	// The caller is as a thunk of many arguments, which no stop lands in.
 	for arch in checkArchs 'archs'
@@ -467,6 +522,7 @@ enum RoomFault
 	noStopRoom
 	unasked
 	askedCut
+	deeperCaller
 end 'RoomFault'
 
 function hasCutFault(fault RoomFault) returns bool
@@ -475,7 +531,8 @@ function hasCutFault(fault RoomFault) returns bool
 		recursion or
 		deepSlowPath or
 		unnamed or
-		askedCut gives true
+		askedCut or
+		deeperCaller gives true
 		unasked or
 		deepHand or
 		silent or
@@ -485,6 +542,13 @@ function hasCutFault(fault RoomFault) returns bool
 		noStopRoom gives false
 	end 'fault'
 end 'hasCutFault'
+
+// twoCallersOfOne writes b and then c, which takes more, and d, which both call.
+function twoCallersOfOne(mutates code CheckedCode)
+	code.checked("b", stack: 40, calls: ["d"])
+	code.checked("c", stack: 80, calls: ["d"])
+	code.checked("d", stack: 64, calls: noCalls)
+end 'twoCallersOfOne'
 
 // proveFault proves the room of a link with the fault. A fault of the choice is made by cutting the checks of a and b whatever it chose.
 function proveFault(fault RoomFault)
@@ -502,7 +566,8 @@ function proveFault(fault RoomFault)
 		asksTooLittle or
 		noStopRoom or
 		unasked or
-		askedCut then break 'root'
+		askedCut or
+		deeperCaller then break 'root'
 	end 'root'
 	match fault 'callee'
 		deepChain then code.checked("a", stack: 64, calls: ["b"])
@@ -517,6 +582,7 @@ function proveFault(fault RoomFault)
 		noStopRoom then code.uncheckedRoutine("a", callee: "b")
 		unasked then code.checked("a", stack: 8, calls: noCalls)
 		askedCut then code.asking("a", stack: 8, calls: noCalls)
+		deeperCaller then code.checked("a", stack: 8, calls: ["b", "c"])
 	end 'callee'
 	if fault == RoomFault.unasked then code.u.setSectionAsks()
 	match fault 'under'
@@ -532,6 +598,7 @@ function proveFault(fault RoomFault)
 		noStopRoom then code.checked("b", stack: 136, calls: noCalls)
 		unasked or
 		askedCut then code.checked("b", stack: 8, calls: noCalls)
+		deeperCaller then twoCallersOfOne(code)
 	end 'under'
 	if fault == RoomFault.deepHand then code.plain("under", kind: SectionKind.intrinsic, stack: 408, calls: noCalls)
 	if fault == RoomFault.silent then (try code.u.sections.get(2) otherwise panic("no hand-written code")).stackKnown = false
@@ -540,7 +607,9 @@ function proveFault(fault RoomFault)
 	if hasCutFault(fault) 'cut'
 		proveRoom(linked, arch: code.arch)
 		// The deep slow path is the one of b, which keeps its check.
-		let cuts = [1 as Count] if fault == RoomFault.deepSlowPath else [1, 2]
+		var cuts = [1 as Count, 2]
+		if fault == RoomFault.deepSlowPath then cuts = [1]
+		if fault == RoomFault.deeperCaller then cuts = [1, 2, 3, 4]
 		for s in cuts 'sections'
 			if linkAt(linked.links, i: 0).hasCheck(s) then try (try linked.links.get(0) otherwise panic("no unit")).cut.set(s, value: true) otherwise panic("a section past the unit's")
 		end 'sections'
@@ -594,6 +663,10 @@ end 'a chain of hand-written code past 800 bytes is refused, naming the chain'
 test 'what a check calls is held to the room that a chain without checks leaves it'
 	expectRoomRefused(RoomFault.deepSlowPath, expected: "link: a -> b -> {checkSlowPath} takes 808 bytes under the last check of the stack, past the 800 there are for it")
 end 'what a check calls is held to the room that a chain without checks leaves it'
+
+test 'a refusal names the chain through the caller that takes the most, though another call is looked at first'
+	expectRoomRefused(RoomFault.deeperCaller, expected: "link: a -> c -> d takes 152 bytes under the last check of the stack, past the 128 there are for it")
+end 'a refusal names the chain through the caller that takes the most, though another call is looked at first'
 
 test 'hand-written code on a stack that grows has to say what it takes'
 	expectRoomRefused(RoomFault.silent, expected: "link: hand may run on a stack that grows, and says nothing of what it takes of it")
@@ -811,6 +884,22 @@ test 'the map of the code has a check as a leaf of its own, and no row of a cut 
 		end 'ways'
 	end 'archs'
 end 'the map of the code has a check as a leaf of its own, and no row of a cut one'
+
+test 'an offset outside its section has no place in the image'
+	for (option, before) in ["stops-at-an-offset-before-its-section": true, "stops-at-an-offset-past-its-section": false] 'sides'
+		if startedWith(option) 'child'
+			var code = CheckedCode.new(ast.TargetArch.x64)
+			code.checked("one", stack: 8, calls: noCalls)
+			code.checked("two", stack: 8, calls: noCalls)
+			let l = PlacedUnit.of(code.u, arch: ast.TargetArch.x64, cuts: true).link().clone()
+			let second = l.sectionAt(1).code
+			let at = l.placed(1, offset: table.predecessor(second)) if before else l.placed(0, offset: table.successor(second))
+			print("{at}\n")
+			return
+		end 'child'
+		expectPanicOfSecondRun(option, expected: "link: an offset of the code outside its section")
+	end 'sides'
+end 'an offset outside its section has no place in the image'
 
 // describedChecks are the lines of the unit u, described with every check or with none.
 function describedChecks(u CodeUnit, arch ast.TargetArch, cuts bool) returns CodeLines

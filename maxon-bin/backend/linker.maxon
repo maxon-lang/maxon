@@ -142,13 +142,9 @@ type LinkUnit
 		return try self.sectionAt(table.successor(at)).code - self.keptStart(at) otherwise panic("link: a section that ends before it starts")
 	end 'keptLength'
 
-	// placed is where in the image's code an offset of the unit's code in a live section is, or the section's end. An offset in a check
-	// that the link cut is at the start of the section's body, so a range of code becomes what is left of it.
-	// Everything that makes an address of an offset of a unit's code asks it here.
+	// placed is where in the image's code an offset of the unit's code in a live section is, or the section's end (placedWithin).
 	function placed(at Count, offset Count) returns Count
-		if offset < self.sectionAt(at).code or offset > self.sectionAt(table.successor(at)).code then panic("link: an offset of the code outside its section")
-		let kept = maxOf(offset, b: self.keptStart(at))
-		return try codeBase + self.codeAtAt(at) + (kept - self.keptStart(at)) otherwise panic("link: code past memory")
+		return placedWithin(offset, code: self.sectionAt(at).code, finish: self.sectionAt(table.successor(at)).code, kept: self.keptStart(at), start: self.placedStart(at))
 	end 'placed'
 
 	// placedStart is where in the image's code a live section starts.
@@ -166,6 +162,14 @@ type LinkUnit
 end 'LinkUnit'
 
 typealias LinkUnitList = Array with LinkUnit
+
+// placedWithin is where in the image's code an offset of a unit's code is, for a section whose code runs from code up to finish, which the
+// image holds from kept on and starts at start. An offset in a check that the link cut is at the start of the section's body, so a range of
+// code becomes what is left of it. Everything that makes an address of an offset of a unit's code asks it here.
+function placedWithin(offset Count, code Count, finish Count, kept Count, start Count) returns Count
+	if offset < code or offset > finish then panic("link: an offset of the code outside its section")
+	return try start + (maxOf(offset, b: kept) - kept) otherwise panic("link: code past memory")
+end 'placedWithin'
 
 // LiveSection is a section of a unit that the mark has found and not yet read.
 type LiveSection
@@ -1447,13 +1451,14 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		let finish = l.sectionAt(s + 1).clone()
 		let from = l.keptStart(s)
 		let to = finish.code
-		encodeTraps(code, arch: arch, bytes: try l.placedStart(s) - code.count() otherwise panic("link: sections out of the order of their places"))
+		let start = l.placedStart(s)
+		encodeTraps(code, arch: arch, bytes: try start - code.count() otherwise panic("link: sections out of the order of their places"))
 		appendRange(code, src: u.asm.code, begin: from, finish: to)
 		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'
 			let fixup = u.asm.dataFixupAt(j).clone()
 			if fixup.pos < from or fixup.pos >= to then continue 'dataFixups'
 			let destination = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
-			linkPatch(code, kind: fixup.kind, pos: l.placed(s, offset: fixup.pos), textRva: image.textRva, target: destination)
+			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: destination)
 		end 'dataFixups'
 		for j in begin.importFixups upto finish.importFixups 'importFixups'
 			let fixup = u.asm.importFixupAt(j).clone()
@@ -1461,7 +1466,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			let index = imports.slotOf(fixup.name)
 			if index >= image.importSlots then panic("link: a call of an import that the executable has no slot for")
 			let slot = try index * importSlotBytes otherwise panic("link: an import past memory")
-			linkPatch(code, kind: fixup.kind, pos: l.placed(s, offset: fixup.pos), textRva: image.textRva, target: try image.iatRva + slot otherwise panic("link: an address past the image"))
+			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: try image.iatRva + slot otherwise panic("link: an address past the image"))
 		end 'importFixups'
 		for j in begin.symbolFixups upto finish.symbolFixups 'symbolFixups'
 			let fixup = u.asm.symbolFixupAt(j).clone()
@@ -1471,7 +1476,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			if fixup.addend != 0 and entersCheck(links, t: destination) then panic("link: a reference past the start of {fixup.symbol}, which has an entry check")
 			let address = targetRva(links, t: destination, image: image, places: places)
 			let reached = try address + fixup.addend otherwise panic("link: an address past the image")
-			linkPatch(code, kind: fixup.kind, pos: l.placed(s, offset: fixup.pos), textRva: image.textRva, target: reached)
+			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: reached)
 		end 'symbolFixups'
 	end 'sections'
 end 'copyAndPatch'

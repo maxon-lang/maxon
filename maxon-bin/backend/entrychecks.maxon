@@ -59,7 +59,7 @@ let arm64LinksBit = 0x80 as Count
 // that may still hold one.
 function chanceOf(runs CallRunList, fixup Count, mutates run Count) returns CallChance
 	while run < runs.count() 'runs'
-		let here = runs.get(run).clone()
+		let here = runs.get(run)
 		if fixup < here.endAt then return here.chance if fixup >= here.first else CallChance.usual
 		run = table.successor(run)
 	end 'runs'
@@ -144,15 +144,27 @@ type CheckNeed
 		return CheckNeed{stops: stops, toStop: taken if stops else 0, all: taken}
 	end 'of'
 
+	// ofKept is what a call takes of a function that keeps its check: a stop may land in the check, and the check may have the stack grown.
+	static function ofKept(returnBytes Count, growth Count, stops bool) returns CheckNeed
+		return CheckNeed{stops: stops, toStop: returnBytes if stops else 0, all: addCounts(growth, b: returnBytes)}
+	end 'ofKept'
+
 	// under is this need of code that is called with taken bytes of its caller's on the stack.
 	function under(taken Count) returns CheckNeed
 		return CheckNeed{stops: stops, toStop: addCounts(toStop, b: taken) if stops else 0, all: addCounts(all, b: taken)}
 	end 'under'
 
-	// most is the need of code that has either.
-	function most(other CheckNeed) returns CheckNeed
-		return CheckNeed{stops: stops or other.stops, toStop: maxOf(toStop, b: other.toStop), all: maxOf(all, b: other.all)}
-	end 'most'
+	// take has this need hold that of a call too, whose callee needs callee and is called with taken bytes of the caller's on the stack. It
+	// says whether the call's chains are deeper than all that were held, to the last place of a stop (toStops) or of all.
+	function take(mutates self, callee CheckNeed, taken Count, toStops bool) returns bool
+		let stopAt = addCounts(callee.toStop, b: taken) if callee.stops else 0
+		let whole = addCounts(callee.all, b: taken)
+		let deeper = ((callee.stops and not stops) or stopAt > toStop) if toStops else whole > all
+		stops = stops or callee.stops
+		toStop = maxOf(toStop, b: stopAt)
+		all = maxOf(all, b: whole)
+		return deeper
+	end 'take'
 
 	// isTooDeep is whether the chains have no room under one check, and isTooDeepToStop whether it is the room of a stop that they lack.
 	function isTooDeep() returns bool
@@ -162,12 +174,6 @@ type CheckNeed
 	function isTooDeepToStop() returns bool
 		return stops and toStop > uncheckedChainBytes
 	end 'isTooDeepToStop'
-
-	// takesAsMuch is whether another need is as large, to the last place of a stop or of all.
-	function takesAsMuch(other CheckNeed, toStops bool) returns bool
-		if toStops then return stops == other.stops and toStop == other.toStop
-		return all == other.all
-	end 'takesAsMuch'
 end 'CheckNeed'
 
 // CallWeight is how often code runs, as an estimate from the shape of the calls: 1 is once.
@@ -235,17 +241,22 @@ type CheckChoice
 	var kept as BoolList
 	// stopped is whether a stop may land in the section, as in all of the program's own code: its stack counts among that of functions.
 	var stopped as BoolList
-	// growers are the code that the checks call to have a stack grown, and growth the most that they take of it, once they are settled.
+	// growers are the code that the checks call to have a stack grown.
 	var growers as project.CountList
-	var growth as Count
-	// needs is what the code of a section takes of the stack below its caller's down to the next checks, once it is settled.
+	// keptStopped and keptUnstopped are what a call takes of a function that keeps its check, by whether a stop may land in it. They count no
+	// growth of the stack until the growers are settled.
+	var keptStopped as CheckNeed
+	var keptUnstopped as CheckNeed
+	// needs is what the code of a section takes of the stack below its caller's down to the next checks, once it is settled. A cut rewrites it
+	// for the sections of its chain alone, so another's may be more than needOf now counts: deepestUnder counts a section's calls again.
 	var needs as Array with CheckNeed
 	var settled as BoolList
 
 	static function made(links LinkUnitList, units LinkUnits, defined LinkTargetList, arch ast.TargetArch) returns CheckChoice
 		var count as Count
 		let firstOf = firstSections(links, count: count)
-		var choice = CheckChoice{returnBytes: returnAddressBytes(arch), firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), weights: CallWeights.create(0), runs: CallWeights.create(0), taken: falses(count), comesBack: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), stopped: BoolList.create(0), growers: project.CountList.create(0), growth: 0, needs: Array.filled(count, value: CheckNeed.of(0, stops: false)), settled: falses(count)}
+		let returnBytes = returnAddressBytes(arch)
+		var choice = CheckChoice{returnBytes: returnBytes, firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), weights: CallWeights.create(0), runs: CallWeights.create(0), taken: falses(count), comesBack: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), stopped: BoolList.create(0), growers: project.CountList.create(0), keptStopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: true), keptUnstopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: false), needs: Array.filled(count, value: CheckNeed.of(0, stops: false)), settled: falses(count)}
 		// seen is, for each section, the place among callees of the last call of it, one past, by which a function's second call of it is found.
 		var seen = zeros(count)
 		for u in 0 upto links.count() 'read'
@@ -298,7 +309,7 @@ type CheckChoice
 		var run = 0 as Count
 		for s in 0 upto l.liveCode.count() 'sections'
 			let n = callsFrom.count()
-			let section = l.sectionAt(s).clone()
+			let section = l.sectionAt(s)
 			let finish = l.sectionAt(table.successor(s)).code
 			callsFrom.push(callees.count())
 			// Code that says nothing of its stack is too deep for whatever calls it.
@@ -317,7 +328,7 @@ type CheckChoice
 
 	// readCalls adds the calls that the body of the section s, numbered n, makes by symbol, one for each callee.
 	function readCalls(mutates self, l LinkUnit, u CodeUnit, defined LinkTargetList, s Count, n Count, mutates seen project.CountList, mutates run Count)
-		let section = l.sectionAt(s).clone()
+		let section = l.sectionAt(s)
 		let first = callees.count()
 		for j in section.symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
 			let t = try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")
@@ -414,14 +425,20 @@ type CheckChoice
 	// choose settles every section, callees first. The need of the growers, the first up to grown, is a part of that of any other.
 	function choose(mutates self, ordered project.CountList, grown Count)
 		for i in 0 upto ordered.count() 'sections'
-			if i == grown 'growth'
-				for grower in growers 'growers'
-					growth = maxOf(growth, b: table.itemAt(needs, at: grower).all)
-				end 'growers'
-			end 'growth'
+			if i == grown then self.countGrowth()
 			self.settle(table.itemAt(ordered, at: i))
 		end 'sections'
 	end 'choose'
+
+	// countGrowth has a call of a function that keeps its check count the growth of the stack, the most that the growers take.
+	function countGrowth(mutates self)
+		var growth = 0 as Count
+		for grower in growers 'growers'
+			growth = maxOf(growth, b: table.itemAt(needs, at: grower).all)
+		end 'growers'
+		keptStopped = CheckNeed.ofKept(returnBytes, growth: growth, stops: true)
+		keptUnstopped = CheckNeed.ofKept(returnBytes, growth: growth, stops: false)
+	end 'countGrowth'
 
 	// closeCycle has one of the two functions whose call closes a cycle keep its check. Where neither has one and no other function of the
 	// cycle keeps its own, requireStackRoom refuses the cycle.
@@ -439,8 +456,14 @@ type CheckChoice
 		end 'cycles'
 		table.setItemAt(settled, at: n, value: true)
 		if self.checksAt(n) then return
-		if self.hasCheckAt(n) and not self.cutsUnder(n) then self.keep(n)
-		if not self.checksAt(n) then table.setItemAt(needs, at: n, value: self.needOf(n))
+		if not self.hasCheckAt(n) 'unchecked'
+			table.setItemAt(needs, at: n, value: self.needOf(n))
+			return
+		end 'unchecked'
+		match consumes self.cutsUnder(n) 'cut'
+			some(need) then table.setItemAt(needs, at: n, value: need)
+			none then self.keep(n)
+		end 'cut'
 	end 'settle'
 
 	function ownNeed(n Count) returns CheckNeed
@@ -449,83 +472,82 @@ type CheckChoice
 
 	// needOf is what the code of n takes of the stack below its caller's down to the next checks.
 	function needOf(n Count) returns CheckNeed
-		var most = self.ownNeed(n)
+		var need = self.ownNeed(n)
 		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
-			most = most.most(self.through(n, at: at))
+			_ = self.takeCall(n, at: at, need: need, toStops: false)
 		end 'calls'
-		return most
+		return need
 	end 'needOf'
 
-	// through is what needOf counts for the call of n at place at among callees.
-	function through(n Count, at Count) returns CheckNeed
+	// takeCall has need, which is of n, take the call of n at place at among callees (CheckNeed.take).
+	function takeCall(n Count, at Count, mutates need CheckNeed, toStops bool) returns bool
 		let callee = self.calleeAt(at)
-		return self.over(n, at: at, under: self.keptNeed(callee) if self.checksAt(callee) else table.itemAt(needs, at: callee).clone())
-	end 'through'
+		let onStack = 0 as Count if table.itemAt(passing, at: at) else self.stackAt(n)
+		if self.checksAt(callee) then return need.take(self.keptNeed(callee), taken: onStack, toStops: toStops)
+		return need.take(table.itemAt(needs, at: callee), taken: onStack, toStops: toStops)
+	end 'takeCall'
 
-	// keptNeed is what a call of n takes where n keeps its check: a stop may land in the check, and the check may have the stack grown.
-	function keptNeed(n Count) returns CheckNeed
-		return CheckNeed.of(returnBytes, stops: table.itemAt(stopped, at: n)).most(CheckNeed.of(growth, stops: false).under(returnBytes))
+	// keptNeed is what a call of n takes where n keeps its check.
+	function keptNeed(n Count) returns borrowed CheckNeed
+		if table.itemAt(stopped, at: n) then return keptStopped
+		return keptUnstopped
 	end 'keptNeed'
 
-	// over is what the call of n at place at among callees takes whose callee needs under.
-	function over(n Count, at Count, consumes under CheckNeed) returns CheckNeed
-		return under if table.itemAt(passing, at: at) else under.under(self.stackAt(n))
-	end 'over'
-
-	// cutsUnder has functions under n keep their checks until n needs none, and says whether it does: each time the one that runs least of
-	// those on the deepest chain under n whose check leaves n the room. It gives up where n runs less than any of them.
-	function cutsUnder(mutates self, n Count) returns bool
-		while self.needOf(n).isTooDeep() 'deep'
-			let toStops = self.needOf(n).isTooDeepToStop()
-			let chain = self.deepestUnder(n, toStops: toStops)
+	// cutsUnder has functions under n keep their checks until n needs none, and gives what n then needs: each time the one that runs least of
+	// those on the deepest chain under n whose check leaves n the room. It gives up, with none, where n runs less than any of them.
+	function cutsUnder(mutates self, n Count) returns Option with CheckNeed
+		var need = self.needOf(n)
+		while need.isTooDeep() 'deep'
+			let down = self.deepestUnder(n, toStops: need.isTooDeepToStop())
+			var caller = n
 			var least = table.itemAt(runs, at: n)
+			// cut counts the calls of down that lead to the function chosen, none while there is no such function.
 			var cut = 0 as Count
 			var above = 0 as Count
-			for i in 0 upto table.predecessor(chain.count()) 'chain'
-				let caller = table.itemAt(chain, at: i)
-				let callee = table.itemAt(chain, at: table.successor(i))
-				let at = self.deepestCall(caller, toStops: toStops)
+			for i in 0 upto down.count() 'chain'
+				let at = table.itemAt(down, at: i)
+				let callee = self.calleeAt(at)
 				if not table.itemAt(passing, at: at) then above = addCounts(above, b: self.stackAt(caller))
+				caller = callee
 				if not self.hasCheckAt(callee) then continue 'chain'
 				if self.keptNeed(callee).under(above).isTooDeep() then break 'chain'
 				if table.itemAt(runs, at: callee) > least then continue 'chain'
 				least = table.itemAt(runs, at: callee)
 				cut = table.successor(i)
 			end 'chain'
-			if cut == 0 then return false
-			self.keep(table.itemAt(chain, at: cut))
-			while cut > 1 'above'
+			if cut == 0 then return Option.none
+			cut = table.predecessor(cut)
+			self.keep(self.calleeAt(table.itemAt(down, at: cut)))
+			while cut > 0 'above'
 				cut = table.predecessor(cut)
-				let caller = table.itemAt(chain, at: cut)
-				table.setItemAt(needs, at: caller, value: self.needOf(caller))
+				let section = self.calleeAt(table.itemAt(down, at: cut))
+				table.setItemAt(needs, at: section, value: self.needOf(section))
 			end 'above'
+			need = self.needOf(n)
 		end 'deep'
-		return true
+		return Option.some(need)
 	end 'cutsUnder'
 
-	// deepestUnder is n and the functions under it whose calls take the most of the room that n is short of, down to a check.
+	// deepestUnder is the calls from n down that take the most of the room that n is short of, down to a check: a call of n, then one of
+	// the section that it goes to, and so on. Of calls that take as much it follows the first, and none where a section's own code takes as much.
 	function deepestUnder(n Count, toStops bool) returns project.CountList
-		var chain = [n] as project.CountList
+		var down = project.CountList.create(0)
 		var last = n
 		while true 'down'
-			let at = self.deepestCall(last, toStops: toStops)
-			if at == callees.count() then return chain
-			last = self.calleeAt(at)
-			if self.checksAt(last) then return chain
-			chain.push(last)
+			var deepest = self.ownNeed(last)
+			var follows = false
+			var follow = 0 as Count
+			for at in self.callsFromAt(last) upto self.callsFromAt(table.successor(last)) 'calls'
+				if not self.takeCall(last, at: at, need: deepest, toStops: toStops) then continue 'calls'
+				follows = true
+				follow = at
+			end 'calls'
+			if not follows then return down
+			last = self.calleeAt(follow)
+			if self.checksAt(last) then return down
+			down.push(follow)
 		end 'down'
 	end 'deepestUnder'
-
-	// deepestCall is the call of n that takes the most of the room that n is short of, one past the last call where its own code takes more.
-	function deepestCall(n Count, toStops bool) returns Count
-		let need = self.needOf(n)
-		let own = self.ownNeed(n)
-		if own.takesAsMuch(need, toStops: toStops) then return callees.count()
-		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
-			if self.through(n, at: at).takesAsMuch(need, toStops: toStops) then return at
-		end 'calls'
-		panic("link: a chain of calls that no call is the deepest of")
-	end 'deepestCall'
 end 'CheckChoice'
 
 // jumpsOn is whether code goes on to other code by how with the stack it was entered with: a routine's jump, which it makes once its
@@ -645,10 +667,10 @@ type StackRoom
 	end 'setGrowing'
 
 	// raise says that the section at is entered with taken of the room gone, by the code of from.
-	function raise(mutates self, at LiveSection, taken Count, consumes from Option with LiveSection)
+	function raise(mutates self, at LiveSection, taken Count, from Option with LiveSection)
 		if taken <= countOf(used, at: at) then return
 		try used.get(at.unit).set(at.index, value: taken) otherwise panic("StackRoom.used: an index past the end")
-		try origins.get(at.unit).set(at.index, value: from) otherwise panic("StackRoom.origins: an index past the end")
+		try origins.get(at.unit).set(at.index, value: from.clone()) otherwise panic("StackRoom.origins: an index past the end")
 	end 'raise'
 
 	// growingSections are the live sections that may run on a stack that grows, in the order of the layout: all but the hand-written code
@@ -697,10 +719,11 @@ type StackRoom
 		let u = units.at(at.unit)
 		let l = linkAt(links, i: at.unit)
 		let checked = l.hasCheck(at.index) and not l.cutAt(at.index)
+		let keptFrom = l.keptStart(at.index)
 		for j in l.sectionAt(at.index).symbolFixups upto l.sectionAt(table.successor(at.index)).symbolFixups 'fixups'
 			let t = try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")
 			let pos = u.asm.symbolFixupAt(j).pos
-			if t.kind != LinkTargetKind.linkCode or pos < l.keptStart(at.index) then continue 'fixups'
+			if t.kind != LinkTargetKind.linkCode or pos < keptFrom then continue 'fixups'
 			let inCheck = not inBody(links, unit: at.unit, section: at.index, offset: pos)
 			if checked and not inCheck then continue 'fixups'
 			let how = referenceOf(u, fixup: u.asm.symbolFixupAt(j))
@@ -750,7 +773,7 @@ type StackRoom
 	// look holds the section at to its room, and hands what is left on to the code it calls. A section whose last call this looks at is ready.
 	function look(mutates self, links LinkUnitList, units LinkUnits, at LiveSection, mutates ready LiveSectionList)
 		let l = linkAt(links, i: at.unit)
-		let section = l.sectionAt(at.index).clone()
+		let section = l.sectionAt(at.index)
 		if not section.stackKnown then panic("link: {self.chainTo(links, units: units, at: at)} may run on a stack that grows, and says nothing of what it takes of it")
 		if section.asksDepth and (not section.checkAsks or l.cutAt(at.index)) then panic("link: {nameOf(links, units: units, at: at)} needs room for the whole depth of its calls from its entry, and has no check of the stack that asks for it")
 		let entered = countOf(used, at: at)
@@ -766,6 +789,7 @@ type StackRoom
 			if section.walk.isProgram() and addCounts(entered, b: returnBytes) > uncheckedChainBytes then panic("link: {self.chainTo(links, units: units, at: at)} is entered {entered} bytes under the last check of the stack, and no stop has room in its own")
 		end 'checked'
 		let (first, last) = self.callRange(countOf(places, at: at))
+		let from = Option.some(at.clone())
 		for i in first upto last 'calls'
 			let call = self.callAt(i).clone()
 			if section.kind == SectionKind.intrinsic and linkAt(links, i: call.to.unit).sectionAt(call.to.index).kind != SectionKind.intrinsic then panic("link: {nameOf(links, units: units, at: at)}, hand-written code that may run on a stack that grows, calls {nameOf(links, units: units, at: call.to)}, which may have the stack moved")
@@ -775,7 +799,7 @@ type StackRoom
 			end 'check' else if jumpsOn(section.kind, how: call.how) 'passes'
 				below = entered
 			end 'passes'
-			self.raise(call.to, taken: below, from: Option.some(at.clone()))
+			self.raise(call.to, taken: below, from: from)
 			let left = table.predecessor(countOf(waiting, at: call.to))
 			self.setWaiting(call.to, count: left)
 			if left == 0 then ready.push(call.to.clone())
