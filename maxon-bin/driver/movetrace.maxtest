@@ -1,0 +1,49 @@
+// What is listed of a green thread whose stack moves (runtime/stacks.maxon, stackMoved): the listing of a dump and of a fault, for one place
+// in the copy of the stack and one in the change of the records that name it.
+#if os(Linux) and arch(x64)
+	// movingSource is a test of the runtime whose own stack goes over to another while the processor traps after each of its instructions.
+	// The first trap that finds the move at state does act.
+	function movingSource(state String, act String) returns String
+		return "function main() returns ExitCode\n\tsleepMs(0)\n\t_ = schedPin()\n\tlet context = __Raw.threadContext()\n\t__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"step\"))\n\tif not setAction(linuxSigtrap, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic(\"the action was not taken\")\n\tmoveStacksReady(schedulerOfThread(), moves: 1)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.loadAcquire(context, offset: contextThreadOffset), arg3: preemptionSignal)\n\t_ = __Raw.setStackLimit(everyCheck)\n\treturn 1 if descend(1) == 2 else 3\nend 'main'\n\nfunction descend(n Count) returns Count\n\tif n == 0 then return 1\n\treturn __Raw.wrappingAdd(descend(n - 1), right: n)\nend 'descend'\n\nfunction step(signalContext Count)\n\tlet flags = __Raw.loadWord(signalContext, offset: {trapFlagsOffset})\n\tif __Raw.loadWord(__Raw.threadContext(), offset: contextMovingOffset) != {state} 'goesOn'\n\t\t__Raw.storeWord(signalContext, offset: {trapFlagsOffset}, value: flags or {trapFlag})\n\t\treturn\n\tend 'goesOn'\n\t__Raw.storeWord(signalContext, offset: {trapFlagsOffset}, value: __Raw.wrappingSub(flags, right: flags and {trapFlag}))\n{act}end 'step'\n"
+	end 'movingSource'
+
+	// trapFlagsOffset is where a ucontext_t of x64 holds the flags, and trapFlag the one that has the processor trap after the next instruction.
+	let trapFlagsOffset = 176
+
+	let trapFlag = 256
+
+	// dumps is what a trap does for a SIGQUIT that comes there, and faults what it does to have the stopped code fault: that calls faulting.
+	let dumps = "\tdumpSignalled(signalContext, scheduler: schedulerOfThread())\n"
+
+	let faults = "\tlet pc = signalRegisterAddress(signalContext, register: SignalRegister.pc)\n\tlet sp = signalRegisterAddress(signalContext, register: SignalRegister.sp)\n\tlet pushed = __Raw.wrappingSub(__Raw.loadWord(sp, offset: 0), right: wordBytes)\n\t__Raw.storeWord(pushed, offset: 0, value: __Raw.loadWord(pc, offset: 0))\n\t__Raw.storeWord(sp, offset: 0, value: pushed)\n\t__Raw.storeWord(pc, offset: 0, value: __Raw.codeAddress(\"faulting\"))\n"
+
+	let faulting = "\nfunction faulting(n Count) returns Count\n\treturn __Raw.loadWord(0, offset: 0)\nend 'faulting'\n"
+
+	// unavailable is what is said of a green thread whose stack nobody may follow.
+	let unavailable = "in a signal's handler, its stack unavailable"
+
+	// requireUnlisted requires that the program ends with exit 2, and that its standard error has parts and no call of its one green thread.
+	function requireUnlisted(name String, source String, parts StringArray)
+		let out = probeRun(name, source: source, sanitizes: false, options: "")
+		if target.shellExitCodeOf(out.status) != backend.fatalExitCode then panic("panic trace: {name} ends with exit {target.shellExitCodeOf(out.status)}: {out.stderr}")
+		requireInOrderWithout(out.stderr, parts: parts, left: "id 1: 0x", what: name)
+	end 'requireUnlisted'
+
+	test 'a dump as a stack is copied lists the calls of the old one'
+		let run = runtimeTraced("dump-in-copy", source: movingSource("stackCopied", act: dumps))
+		requireInOrderWithout(run.named, parts: ["SIGQUIT: runtime state", "::stackGrown at ", "::descend at ", "::main at ", "end of runtime state"], left: unavailable, what: "dump-in-copy")
+	end 'a dump as a stack is copied lists the calls of the old one'
+
+	test 'a dump as the records of a moved stack change follows none of them'
+		requireUnlisted("dump-in-change", source: movingSource("stackChanges", act: dumps), parts: ["SIGQUIT: runtime state", unavailable, "end of runtime state"])
+	end 'a dump as the records of a moved stack change follows none of them'
+
+	test 'a fault as a stack is copied lists the calls of the old one'
+		let run = runtimeTraced("fault-in-copy", source: "{movingSource("stackCopied", act: faults)}{faulting}")
+		requireInOrderWithout(run.named, parts: ["panic: nil pointer or invalid memory access", "::faulting at ", "::stackMoved at ", "::stackGrown at ", "::descend at ", "::main at "], left: unavailable, what: "fault-in-copy")
+	end 'a fault as a stack is copied lists the calls of the old one'
+
+	test 'a fault as the records of a moved stack change follows none of them'
+		requireUnlisted("fault-in-change", source: "{movingSource("stackChanges", act: faults)}{faulting}", parts: ["panic: nil pointer or invalid memory access", unavailable])
+	end 'a fault as the records of a moved stack change follows none of them'
+#endif

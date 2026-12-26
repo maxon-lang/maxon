@@ -137,7 +137,7 @@ type ScriptedSampler implements ThreadSampler
 		self.letGo(thread)
 		counted(walks, thread: thread)
 		if thread == exitingThread and table.itemAt(walks, at: thread) > 1 then return Option.none
-		return Option.some(HeldStack.make(framesOf(standsIn, runtimeFrom: 2), identity: thread, truncated: false))
+		return Option.some(HeldStack.make(framesOf(standsIn, runtimeFrom: 2), identity: StackIdentity.thread(thread), truncated: false))
 	end 'stackOf'
 
 	function resume(mutates self, thread Count)
@@ -301,7 +301,7 @@ type BurstSampler implements ThreadSampler
 	end 'hold'
 
 	function stackOf(mutates self, thread Count) returns Option with HeldStack
-		return Option.some(HeldStack.make(framesOf("main {burstAt(now)}", runtimeFrom: 2), identity: thread, truncated: false))
+		return Option.some(HeldStack.make(framesOf("main {burstAt(now)}", runtimeFrom: 2), identity: StackIdentity.thread(thread), truncated: false))
 	end 'stackOf'
 
 	function resume(mutates self, thread Count)
@@ -473,11 +473,11 @@ end 'a run rests on its goal by the captures of the threads still sampled'
 // was truncated.
 // unwalkedName is the name of the stack of a thread at pc that a walk found no frame of, in the module named.
 function unwalkedName(code ImageCode, pc Count, consumes module Option with String) returns String
-	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: pc, physical: PhysicalFrames.create(0), thread: namedThread, module: module))
+	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: pc, physical: PhysicalFrames.create(0), outermost: Option.none, thread: namedThread, module: module))
 end 'unwalkedName'
 
 function namedFrames(stack HeldStack) returns String
-	return "{frameNames(stack.frames)} @{stack.identity}{" truncated" if stack.truncated else ""}"
+	return "{frameNames(stack.frames)} @{stack.identity.key()}{" truncated" if stack.truncated else ""}"
 end 'namedFrames'
 
 function frameNames(frames ProfileFrames) returns String
@@ -495,25 +495,60 @@ let systemModule = "ntdll.dll"
 // unnamedPc is in the gap of the walk's code between spin and rt.asyncPreempt.
 let unnamedPc = 0xC4 as Count
 
-test 'a walked stack is named outermost first, the frames of the runtime marked, and known by the stack pointer of its outermost frame'
+test 'a walked stack is named outermost first, the frames of the runtime marked, and known by where its outermost frame stands'
 	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 	let seed = waitSeed(ast.TargetArch.x64)
-	let physical = walk.frames(WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0)), code: code, seed: seed, base: Option.none as Option with Count)
-	let outermost = table.itemAt(physical, at: table.predecessor(physical.count())).sp
-	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, thread: namedThread, module: Option.none)
-	table.assertEqStr(namedFrames(named), expected: "rt.entry* main runtime::wait* @{outermost}", label: "the stack of a thread in runtime::wait")
-end 'a walked stack is named outermost first, the frames of the runtime marked, and known by the stack pointer of its outermost frame'
+	let memory = WordMemory.of(walkMemoryBase, words: walkWords(0, slot: walkTsdSlot(), entryFp: 0))
+	let physical = walk.frames(memory, code: code, seed: seed, base: Option.none as Option with Count)
+	let outermost = walk.outermostPlace(memory, base: Option.none as Option with Count, thread: namedThread, physical: physical)
+	let named = namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: seed.pc, physical: physical, outermost: outermost.clone(), thread: namedThread, module: Option.none)
+	table.assertEqStr(namedFrames(named), expected: "rt.entry* main runtime::wait* @{outermost.unwrap().key()}", label: "the stack of a thread in runtime::wait")
+end 'a walked stack is named outermost first, the frames of the runtime marked, and known by where its outermost frame stands'
 
 test 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
 	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
-	table.assertEqStr(unwalkedName(code, pc: unnamedPc, module: Option.none), expected: "[unnamed .text]* @{namedThread}", label: "a pc in the code that no function covers")
-	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.some(systemModule)), expected: "{systemModule} @{namedThread}", label: "a pc in a module of the system")
-	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.none), expected: "[outside .text] @{namedThread}", label: "a pc in no module")
+	let unwalkedThread = StackIdentity.thread(namedThread).key()
+	table.assertEqStr(unwalkedName(code, pc: unnamedPc, module: Option.none), expected: "[unnamed .text]* @{unwalkedThread}", label: "a pc in the code that no function covers")
+	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.some(systemModule)), expected: "{systemModule} @{unwalkedThread}", label: "a pc in a module of the system")
+	table.assertEqStr(unwalkedName(code, pc: walkOutsideImage, module: Option.none), expected: "[outside .text] @{unwalkedThread}", label: "a pc in no module")
 	var deep = PhysicalFrames.create(0)
 	for i in 0 upto mostFrames 'frames'
 		deep.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: plus(walkMemoryBase, by: i * wordBytes), fp: 0, link: Option.none, top: true))
 	end 'frames'
-	let truncated = namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: deep, thread: namedThread, module: Option.none))
-	if not truncated.endsWith(" @{namedThread} truncated") then panic("a walk that stopped at the frame limit is named '{truncated}'")
+	let truncated = namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: deep, outermost: Option.none, thread: namedThread, module: Option.none))
+	if not truncated.endsWith(" @{unwalkedThread} truncated") then panic("a walk that stopped at the frame limit is named '{truncated}'")
 end 'a walk that found no frame of the program is named by where the thread stood, and a truncated one by its thread'
+
+// The green thread of walkWords' context in the walks below, and two places its stack lies.
+let namedGreen = 0x3000 as Count
+
+let namedStackBytes = 0x100 as Count
+
+let firstNamedStack = 0x3800 as Count
+
+let movedNamedStack = 0x3A00 as Count
+
+// greenStackName is what a walk of one frame on green thread id's stack is named, the stack running from low up.
+function greenStackName(code ImageCode, id Count, low Count) returns String
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: namedGreen)
+	placeWalkWord(words, address: plus(namedGreen, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), value: id)
+	let record = plus(namedGreen, by: figureNamed(mxdbg.GreenSwitchOffsetFigureName))
+	let high = plus(low, by: namedStackBytes)
+	placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchStackLowOffsetFigureName)), value: low)
+	placeWalkWord(words, address: plus(record, by: figureNamed(mxdbg.SwitchStackBaseOffsetFigureName)), value: high)
+	var physical = PhysicalFrames.create(0)
+	physical.push(PhysicalFrame.make(plus(walkSpinStart, by: 4), sp: minus(high, by: wordBytes), fp: 0, link: Option.none, top: true))
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	let outermost = walk.outermostPlace(WordMemory.of(walkMemoryBase, words: words), base: Option.some(walkTsdSlot()), thread: namedThread, physical: physical)
+	return namedFrames(namedStack(code.sidecar(), textBase: 0, textBytes: walkCodeEnd, pc: walkSpinStart, physical: physical, outermost: outermost, thread: namedThread, module: Option.none))
+end 'greenStackName'
+
+test 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'
+	let code = walkCode("x64-linux", arch: ast.TargetArch.x64)
+	let first = greenStackName(code, id: 5, low: firstNamedStack)
+	table.assertEqStr(greenStackName(code, id: 5, low: movedNamedStack), expected: first, label: "the stack once it moved")
+	let later = greenStackName(code, id: 6, low: firstNamedStack)
+	if later == first then panic("green thread 6's stack is named as green thread 5's: '{later}'")
+end 'the walks of one green thread\'s stack before and after it moved are of one stack, and a later green thread\'s on its memory of another'

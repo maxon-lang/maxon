@@ -1,0 +1,124 @@
+// What a debugger and a profiler keep of a frame from one stop of the program to the next: the stack it stands on, by name,
+// and its distance from that stack's high end. A runtime that moves a stack moves what is on it, which changes every address
+// there and neither of these. The ends of a stack are read from the program's records at each stop.
+
+// StackName tells a stack of the program from every other by whose it is: a green thread's, which any thread may run, the one
+// an OS thread started on, the one its signals' handlers run on, or one the program keeps no record of.
+union StackName
+	green(id Count)
+	own(thread Count)
+	signal(thread Count)
+	unrecorded
+
+	function key() returns String
+		return match self 'name'
+			green(id) gives "green thread {id}"
+			own(thread) gives "thread {thread}"
+			signal(thread) gives "signals of thread {thread}"
+			unrecorded gives "a stack of no record"
+		end 'name'
+	end 'key'
+end 'StackName'
+
+// StackEnds is a stack as the program's records have it at one stop.
+type StackEnds
+	var name as StackName
+	var low as Count
+	var high as Count
+
+	static function make(consumes name StackName, low Count, high Count) returns StackEnds
+		return StackEnds{name: name, low: low, high: high}
+	end 'make'
+
+	// unrecorded is the ends of a stack that the program keeps no record of, which is one it never moves: its places are
+	// measured from the end of memory, where an address wraps to 0.
+	static function unrecorded() returns StackEnds
+		return StackEnds.make(StackName.unrecorded, low: 0, high: 0)
+	end 'unrecorded'
+
+	function holds(sp Count) returns bool
+		return sp >= low and sp <= high
+	end 'holds'
+end 'StackEnds'
+
+// StackPlace is a stack pointer as it is kept from one stop to the next.
+type StackPlace
+	var stack as StackName
+	var below as Count
+
+	// of is the one maker of a place, from a stack's ends at a stop and a stack pointer read at the same stop.
+	static function of(ends StackEnds, sp Count) returns StackPlace
+		return StackPlace{stack: ends.name.clone(), below: minus(ends.high, by: sp)}
+	end 'of'
+
+	function isOnStackOf(other StackPlace) returns bool
+		return stack.key() == other.stack.key()
+	end 'isOnStackOf'
+
+	function same(other StackPlace) returns bool
+		return below == other.below and self.isOnStackOf(other)
+	end 'same'
+
+	// isAtOrAbove is whether this place is on other's stack, at it or nearer the high end.
+	function isAtOrAbove(other StackPlace) returns bool
+		return below <= other.below and self.isOnStackOf(other)
+	end 'isAtOrAbove'
+
+	// isPushedFrom is whether a push of one word leads from other to this place, as an x64 call's does.
+	function isPushedFrom(other StackPlace) returns bool
+		return below == plus(other.below, by: wordBytes) and self.isOnStackOf(other)
+	end 'isPushedFrom'
+
+	function key() returns String
+		return "{stack.key()}, {below} bytes below its high end"
+	end 'key'
+end 'StackPlace'
+
+// StackRecords are the figures by which the ends of a thread's stacks are found in the program's records: a green thread's in
+// its switch record, and the thread's own and its signals' in its context.
+type StackRecords
+	var contextGreen as Count
+	var greenId as Count
+	var greenLow as Count
+	var greenHigh as Count
+	var ownLow as Count
+	var ownHigh as Count
+	// none on Windows, which has no signal stack
+	var signalLow as Option with Count
+	var signalBytes as Count
+
+	// read is the records a sidecar describes, none for a sidecar that lacks a figure of them.
+	static function read(reader mxdbg.MxdbgReader) returns Option with StackRecords
+		var lacks = false
+		let switchRecord = figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks)
+		let signalWord = figureOf(reader, name: mxdbg.ContextSignalStackOffsetFigureName, lacks: lacks)
+		let signalLow = match programTarget(reader).system 'system'
+			linux or
+			macos gives Option.some(signalWord)
+			windows gives Option.none as Option with Count
+			wasi gives panic("debugger: no debug session walks a Wasi program")
+		end 'system'
+		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenLow: plus(switchRecord, by: figureOf(reader, name: mxdbg.SwitchStackLowOffsetFigureName, lacks: lacks)), greenHigh: plus(switchRecord, by: figureOf(reader, name: mxdbg.SwitchStackBaseOffsetFigureName, lacks: lacks)), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
+		if lacks then return Option.none
+		return Option.some(records)
+	end 'read'
+
+	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
+	// thread is asked first: the low end of the thread's own stack is not known everywhere.
+	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
+		if context == 0 then return StackEnds.unrecorded()
+		let green = memory.knownWord(plus(context, by: contextGreen))
+		if green != 0 'green'
+			let ends = StackEnds.make(StackName.green(memory.knownWord(plus(green, by: greenId))), low: memory.knownWord(plus(green, by: greenLow)), high: memory.knownWord(plus(green, by: greenHigh)))
+			if ends.holds(sp) then return ends
+		end 'green'
+		if signalLow.isSome() 'signals'
+			let low = memory.knownWord(plus(context, by: signalLow.clone().unwrap()))
+			let ends = StackEnds.make(StackName.signal(thread), low: low, high: plus(low, by: signalBytes))
+			if low != 0 and ends.holds(sp) then return ends
+		end 'signals'
+		let own = StackEnds.make(StackName.own(thread), low: memory.knownWord(plus(context, by: ownLow)), high: memory.knownWord(plus(context, by: ownHigh)))
+		if own.holds(sp) then return own
+		return StackEnds.unrecorded()
+	end 'endsHolding'
+end 'StackRecords'

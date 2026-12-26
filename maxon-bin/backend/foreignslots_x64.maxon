@@ -9,7 +9,7 @@
 
 // The frame of Win64's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's home space and its stack
 // arguments; below it the registers that Win64 has a callee keep and the internal convention does not, the flags, C's two words of
-// float modes, the word of its errors, the registers that both keep, and the record of its registers at the stack pointer.
+// float modes, the word of its errors, the words of the running stack that it left, the registers that both keep, and the record of its registers.
 let slotStubReturn = 8
 
 let slotCallerStack = slotStubReturn + 8
@@ -23,14 +23,20 @@ let entryRestores = [target.X64Register.rdi, target.X64Register.rsi]
 
 let slotSavedDisp = -24
 
-// The words below the flags, of C's float modes and of its errors.
-let slotStateBytes = wordBytes * 2 as Count
+// The words below the flags, of C's float modes, of its errors and of the running stack.
+let slotStateBytes = wordBytes * 2 + fromCKeptBytes as Count
 
 let slotSseModes = slotSavedDisp - 4
 
 let slotX87Modes = slotSseModes - 4
 
 let slotErrors = slotX87Modes - 8
+
+let slotStackWords = slotErrors - fromCKeptBytes
+
+// slotUnwindBase holds from the end of the prologue on where the stack pointer is then: the entry takes more of the stack later (emitX64EnterFromC),
+// so the unwind data finds the frame by this register, which the runtime keeps. rbp is none for it: it lies no multiple of 16 above the stack pointer.
+let slotUnwindBase = target.X64Register.rbx
 
 // The state of the flags and of an exception record that the handler reads: EXCEPTION_UNWINDING, EXCEPTION_EXIT_UNWIND, EXCEPTION_TARGET_UNWIND
 // and EXCEPTION_COLLIDED_UNWIND, any of which says that frames are being left, and the bit of a code that says a program raised it and not the system.
@@ -42,9 +48,8 @@ let exceptionOfProgram = 0x20000000
 
 let exceptionContinueSearch = 1
 
-// SlotUnwind is the UNWIND_INFO of the entry up to its handler, which its writer tells of each instruction of the prologue as it has written it. No
-// register is the frame's: the stack pointer stays where the prologue leaves it up to the epilogue, and rbp, which the runtime walks the
-// frames by, lies no multiple of 16 above it, as unwind data would have to say it.
+// SlotUnwind is the UNWIND_INFO of the entry up to its handler, which its writer tells of each instruction of the prologue as it has written it. The
+// frame's register is slotUnwindBase.
 type SlotUnwind
 	var start as Count
 	var prologueBytes as Count
@@ -82,7 +87,7 @@ type SlotUnwind
 		target.pushU8(out, v: unwindOfHandler)
 		target.pushU8(out, v: prologueBytes)
 		target.pushU8(out, v: codes.count() / unwindCodeBytes)
-		target.pushU8(out, v: 0)
+		target.pushU8(out, v: regNumOf(slotUnwindBase) as Count)
 		out.append(codes.clone())
 		// A place without a code makes their number even.
 		if (codes.count() / unwindCodeBytes) mod 2 != 0 then target.pushU16(out, v: 0)
@@ -106,6 +111,9 @@ let unwindPushed = 0 as Count
 let unwindRoomTaken = 1 as Count
 
 let unwindWordTaken = 2 as Count
+
+// UWOP_SET_FPREG: the frame's register is the stack pointer plus the offset that the data's head has, which is 0.
+let unwindFrameSet = 3 as Count
 
 // UWOP_SAVE_NONVOL and UWOP_SAVE_XMM128, whose operands say how far above the stack pointer the register lies, in words and in units of 16 bytes.
 let unwindWordSaved = 4 as Count
@@ -174,6 +182,8 @@ function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 		u.asm.storeVector(rsp, disp: imm32Of(at), n: n)
 		unwind.tellsPast(u.asm.pos(), operation: unwindVectorSaved, info: n, operand: at / xmmSlotBytes)
 	end 'vectors'
+	u.asm.mov(slotUnwindBase, src: rsp)
+	unwind.tells(u.asm.pos(), operation: unwindFrameSet, info: 0)
 	u.asm.storeFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
 	_ = describeWrittenFrame(u, start: start, size: below)
 	for index in 0 upto x64WindowsHostArgCount 'registers'
@@ -186,14 +196,17 @@ function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: slotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
-	emitSlotServed(u, errors: slotErrors)
+	emitSlotServed(u, system: ast.TargetSystem.windows, places: SlotPlaces.make(slotErrors, stackWords: slotStackWords, record: negatedImm32(below)))
+	u.asm.mov(rsp, src: slotUnwindBase)
 	u.asm.loadFloatWord(x64VectorOfNumber(x64WindowsHostFloatResult), base: rsp, disp: imm32Of(foreignFrameResultFloatsOffset))
 	u.asm.loadFloatModes(rbp, sse: slotSseModes, x87: slotX87Modes)
-	// popfq is no instruction of an epilogue, up to whose first one the system undoes the frame from where the prologue left the stack pointer. So the
-	// flags go to the word at the stack pointer, popfq takes that word, and the add that begins the epilogue goes past the one that they were pushed to.
+	// popfq is no instruction of an epilogue, up to whose first one the system undoes the frame by its register. So the flags go to the word at the
+	// stack pointer, popfq takes that word, and the add that begins the epilogue goes past the one that they were pushed to. The frame's register
+	// is C's again right before that add.
 	u.asm.load(rcx, base: rbp, disp: slotSavedDisp)
 	u.asm.store(rsp, disp: 0, src: rcx)
 	u.asm.popFlags()
+	u.asm.load(slotUnwindBase, base: rbp, disp: slotWordAt(words, register: slotUnwindBase, first: wordsAt, below: below))
 	u.asm.addImm(rsp, imm: imm32Of(room))
 	for register in entryRestores 'restores'
 		u.asm.pop(register)
@@ -204,9 +217,33 @@ function emitSlotEntry(mutates u CodeUnit) returns SlotUnwind
 	return unwind
 end 'emitSlotEntry'
 
-// emitSlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made at the stack
-// pointer, and leaves the result word in rax. The word at errors of the frame is the entry's own, and holds C's errors meanwhile.
-function emitSlotServed(mutates u CodeUnit, errors Imm32)
+// slotWordAt is where from rbp, which lies below bytes above the stack pointer that the prologue leaves, the entry of Win64 stored one of words, the
+// first of which lies first bytes above that stack pointer.
+function slotWordAt(words project.CountList, register target.X64Register, first Count, below Count) returns Imm32
+	for (index, r) in words.enumerated() 'words'
+		if r != regNumOf(register) as Count then continue 'words'
+		return try imm32Of(addCounts(first, b: target.product(index as Count, b: wordBytes))) - imm32Of(below) otherwise panic("backend: a frame past 2 GiB")
+	end 'words'
+	panic("backend: the entry of the slots does not store the register of its frame")
+end 'slotWordAt'
+
+// SlotPlaces is where from rbp an entry has the word that is its own and holds C's errors meanwhile, the words of the running stack that it left
+// (emitX64EnterFromC), and the record of C's registers.
+type SlotPlaces
+	var errors as Imm32
+	var stackWords as Imm32
+	var record as Imm32
+
+	static function make(errors Imm32, stackWords Imm32, record Imm32) returns SlotPlaces
+		return SlotPlaces{errors: errors, stackWords: stackWords, record: record}
+	end 'make'
+end 'SlotPlaces'
+
+// emitSlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made, and leaves
+// the result word in rax. The code of the runtime's runs with a stack record of the entry's own.
+function emitSlotServed(mutates u CodeUnit, system ast.TargetSystem, places SlotPlaces)
+	let errors = places.errors
+	emitX64EnterFromC(u, system: system, keeps: places.stackWords)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
 	u.asm.store(rbp, disp: errors, src: resultWord())
 	// The stub's return address says which slot it is: it lies past the call that starts the stub, and before the next one.
@@ -214,11 +251,12 @@ function emitSlotServed(mutates u CodeUnit, errors Imm32)
 	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtForeignSlots))
 	u.asm.sub(argWord(), src: rax)
 	u.asm.shrImm(argWord(), imm: slotStubShift)
-	u.asm.mov(x64InternalArg(1), src: rsp)
+	u.asm.lea(x64InternalArg(1), base: rbp, disp: places.record)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
 	u.asm.load(argWord(), base: rbp, disp: errors)
 	u.asm.store(rbp, disp: errors, src: resultWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsPutBack))
+	emitX64LeaveToC(u, system: system, keeps: places.stackWords)
 	u.asm.load(rax, base: rbp, disp: errors)
 end 'emitSlotServed'
 
@@ -230,6 +268,9 @@ let slotStubShift = 3
 // whatever began it, and an exception that a program raises, as C++ does, whose handler lies past the frame if it has one. The search for a handler
 // of the system's own exceptions goes on, so that a fault under a callback ends the worker as one anywhere else does, by its code: where nothing
 // takes it the system leaves the frames too.
+//
+// It is an entry from C itself, though the frame that it is asked for has a stack record: C may have jumped over a later entry, whose record is the
+// one that the thread's words name.
 function emitSlotHandler(mutates u CodeUnit)
 	let leaves = u.asm.newLabel()
 	u.asm.loadWord32(rax, base: rcx, disp: exceptionFlagsDisp)
@@ -243,14 +284,16 @@ function emitSlotHandler(mutates u CodeUnit)
 	u.asm.bind(leaves)
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
+	emitX64EnterFromC(u, system: ast.TargetSystem.windows, keeps: negatedImm32(fromCKeptBytes))
 	u.asm.loadWord32(argWord(), base: rcx, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()
 end 'emitSlotHandler'
 
 // The frame of System V's entry from rbp, which C's rbp lies at: the return address of the stub and that of C above it, then C's stack arguments; below it C's two
-// words of float modes, the word of its errors, the registers that System V has a callee keep, and the record of C's registers at the stack
-// pointer.
+// words of float modes, the word of its errors, the words of the running stack that it left, the registers that System V has a callee keep, and the
+// record of C's registers.
 let sysVSlotCallerStack = 16
 
 let sysVSlotStackArguments = sysVSlotCallerStack + 8
@@ -261,8 +304,10 @@ let sysVSlotX87Modes = sysVSlotSseModes - 4
 
 let sysVSlotErrors = sysVSlotX87Modes - 8
 
-// How far below the frame record the stack pointer is after those three words.
-let sysVSlotStateBytes = 16 as Count
+let sysVSlotStackWords = sysVSlotErrors - fromCKeptBytes
+
+// How far below the frame record those words reach.
+let sysVSlotStateBytes = 32 as Count
 
 // emitSysVForeignSlots writes the section for x64-linux.
 function emitSysVForeignSlots(mutates u CodeUnit) returns SlotFrameSteps
@@ -311,7 +356,10 @@ function emitSysVSlotEntry(mutates u CodeUnit) returns SlotFrameSteps
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackOffset), src: rax)
 	u.asm.lea(rax, base: rbp, disp: sysVSlotCallerStack)
 	u.asm.store(rsp, disp: imm32Of(foreignFrameStackPointerOffset), src: rax)
-	emitSlotServed(u, errors: sysVSlotErrors)
+	let record = negatedImm32(below)
+	emitSlotServed(u, system: ast.TargetSystem.linux, places: SlotPlaces.make(sysVSlotErrors, stackWords: sysVSlotStackWords, record: record))
+	// The stack pointer is at the record again.
+	u.asm.lea(rsp, base: rbp, disp: record)
 	u.asm.load(rdx, base: rsp, disp: sysVSlotWord(foreignFrameResultWordsOffset, index: 1))
 	for index in 0 upto x64StubResultWords(ast.TargetSystem.linux) 'results'
 		let disp = sysVSlotWord(foreignFrameResultFloatsOffset, index: index as Count)
@@ -337,10 +385,13 @@ end 'sysVSlotWord'
 
 // emitSysVSlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by System V), which an unwinder asks before it leaves
 // the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
-// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers.
+// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself, as
+// the handler of Windows's entry is.
 function emitSysVSlotPersonality(mutates u CodeUnit)
 	u.asm.push(rbp)
 	u.asm.mov(rbp, src: rsp)
+	u.asm.subImm(rsp, imm: imm32Of(fromCKeptBytes))
+	emitX64EnterFromC(u, system: ast.TargetSystem.linux, keeps: negatedImm32(fromCKeptBytes))
 	u.asm.movImm(argWord(), imm: jumpOfNoCode)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.ud2()

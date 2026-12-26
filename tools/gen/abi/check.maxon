@@ -3,8 +3,8 @@
 // rows one of WorkerImport, an import row is of a system whose programs reach it through its libraries or the interfaces of
 // components, a row of the second has a signature and neither Windows' nor a component function's has fixed words, a
 // workerImport row is of a system whose programs make system calls and has at most one result, a row a debugger, the tool
-// child's layout, the sampler's, the target's or the sidecar's format reads is one value on every target, and no two bits of a
-// word share a place.
+// child's layout, the sampler's, the target's or the sidecar's format reads is one value on every target, no two bits of a
+// word share a place, and no two rows of a record in ownWordRecords share a word.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -56,6 +56,7 @@ export union CheckError implements Error
 	bitsetWords(line Count, word String, words Count)
 	bitsetWord(line Count, word String)
 	bitsetOverlap(line Count, word String, words Count, other String, offset Count)
+	wordTwice(name String, other String, word Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -96,6 +97,7 @@ export union CheckError implements Error
 			bitsetWords(line, word, words) gives "{at(line)}the set of words from {word} has {words} words: give it at least one, and fewer than a word's {wordBits} bits, which tag them"
 			bitsetWord(line, word) gives "{at(line)}the set of words is from {word}, which no const row of the runtime counted in words declares: name the offset of its first word"
 			bitsetOverlap(line, word, words, other, offset) gives "{at(line)}{other} is at word {offset}, among the {words} words of the set from {word}: move it past the set"
+			wordTwice(name, other, word) gives "{tablePath}: {name} and {other} are both word {word} of one record: give each a word of its own"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -129,7 +131,28 @@ function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkWaitReasons(table)
 	try checkBitsets(table)
 	try checkBits(table)
+	try checkOwnWords(table)
 end 'checkTable'
+
+// ownWordRecords are the records that have no word which two rows name, each by what the names of its rows begin with (recordOf). The
+// others have some: a word that each system has a use of its own for, or one record that lies over another.
+let ownWordRecords = ["sched", "proc", "green"]
+
+// checkOwnWords refuses two rows that are one word of a record of ownWordRecords.
+function checkOwnWords(table Table) throws CheckError
+	for record in ownWordRecords 'records'
+		var names = NameByWord.create()
+		for c in table.consts 'rows'
+			if not isWordOf([record.clone()], c: c) then continue 'rows'
+			try names.insert(c.value, value: c.name.clone()) otherwise 'taken'
+				let other = try names.get(c.value) otherwise panic("abi: a word that is taken and has no name")
+				throw CheckError.wordTwice(other.clone(), other: c.name.clone(), word: c.value)
+			end 'taken'
+		end 'rows'
+	end 'records'
+end 'checkOwnWords'
+
+typealias NameByWord = Map with (Count, String)
 
 // noWaitReasonName is the const row that holds the word of a green thread that has not parked, which no wait reason has.
 let noWaitReasonName = "noWaitReason"

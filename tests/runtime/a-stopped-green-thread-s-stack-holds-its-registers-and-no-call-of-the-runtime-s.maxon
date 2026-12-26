@@ -1,0 +1,88 @@
+// What a stop leaves on the stack of the green thread that it stops is the frame of rt.asyncPreempt, which holds the registers, and the
+// return of the switch to the worker's stack, where all else is done: it takes less than asyncPreemptStackBytes, and a walk from the switch
+// record goes from rt.asyncPreempt to the instruction that was stopped and on to its callers. The test keeps the green thread off its
+// thread meanwhile by a debugger's hold.
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> the switch was made in rt.asyncPreempt: yes
+//> its caller is the code that was stopped: yes
+//> a stop's room on the stack holds it: yes
+//> the callers are listed after it: yes
+//> the green thread went on: yes
+
+let testGiven = 7 as Count
+
+// goStackNosplit is Go's stackNosplit, the room that it keeps below a goroutine's stack guard for calls that make no check.
+let goStackNosplit = 800 as Count
+
+// What the green threads share: 1 once the one that spins is in its loop, and the word that ends it.
+let testSpinsOffset = 0 as Count
+
+let testEndOffset = 8 as Count
+
+let testSharedBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let shared = alloc(testSharedBytes)
+	__Raw.storeWord(shared, offset: testSpinsOffset, value: 0)
+	__Raw.storeWord(shared, offset: testEndOffset, value: unset)
+	let spinner = greenSpawn(__Raw.codeAddress("testSpinner"))
+	greenSetArgument(spinner, index: 0, value: shared)
+	let asks = asksBegun(spinner)
+	greenReady(spinner)
+	awaitCount(shared, offset: testSpinsOffset, count: 1)
+	holdGreen(scheduler, g: spinner, held: true)
+	awaitGreenHeld(spinner)
+	testWalk(spinner)
+	__Raw.storeRelease(shared, offset: testEndOffset, value: set)
+	holdGreen(scheduler, g: spinner, held: false)
+	testReport("the green thread went on", ok: greenAwait(spinner) == testGiven)
+	asksEnded(asks)
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function testWalk(spinner Count)
+	let record = __Raw.wrappingAdd(spinner, right: greenSwitchOffset)
+	let sp = __Raw.loadWord(record, offset: switchSpOffset)
+	testReport("the switch was made in rt.asyncPreempt", ok: inStub(__Raw.loadWord(sp, offset: 0), start: traceFactsPreemptStartOffset, past: traceFactsPreemptEndOffset))
+	var frame = __Raw.loadWord(record, offset: switchRbpOffset)
+	var low = sp
+	var high = spanEnd(switchedStackSpan(spinner))
+	var slot = 0 as Count
+	let framed = nextFrameRecord(spinner, frame: frame, low: low, high: high, slot: slot)
+	let stopped = returnHeld(spinner, slot: slot)
+	testReport("its caller is the code that was stopped", ok: framed and codeRowAt(stopped) == codeRowAt(__Raw.codeAddress("testSpin")))
+	// The word that holds the stopped instruction is the first below the stack pointer that the code had.
+	let taken = __Raw.wrappingSub(__Raw.wrappingAdd(slot, right: wordBytes), right: sp)
+	testReport("a stop's room on the stack holds it", ok: taken <= asyncPreemptStackBytes and asyncPreemptStackBytes < goStackNosplit)
+	var callers = 0 as Count
+	while nextFrameRecord(spinner, frame: frame, low: low, high: high, slot: slot) 'callers'
+		if callers == 0 then testReport("the callers are listed after it", ok: codeRowAt(returnHeld(spinner, slot: slot)) == codeRowAt(__Raw.codeAddress("testSpinner")))
+		callers = __Raw.wrappingAdd(callers, right: 1)
+	end 'callers'
+end 'testWalk'
+
+function testReport(what String, ok bool)
+	print("{what}: {"yes" if ok else "no"}\n")
+end 'testReport'
+
+function testSpinner(g Count) returns Count
+	return __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress("testSpin"), arg1: greenArgument(g, index: 0)), right: 1)
+end 'testSpinner'
+
+// testSpin has a frame, which leads to its caller as no leaf's registers do. It tells nobody that it is in its loop: each ask has the
+// watches look again.
+function testSpin(shared Count) returns Count
+	__Raw.storeWord(__Raw.frameBuffer(wordBytes), offset: 0, value: shared)
+	__Raw.storeRelease(shared, offset: testSpinsOffset, value: 1)
+	while __Raw.loadAcquire(shared, offset: testEndOffset) == unset 'spin'
+		__Raw.spinPause()
+	end 'spin'
+	return testGiven - 1
+end 'testSpin'

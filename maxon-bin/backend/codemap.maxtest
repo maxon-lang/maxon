@@ -17,13 +17,18 @@ function codedFunction(arch ast.TargetArch, saved RegMask, wide bool) returns Mi
 end 'codedFunction'
 
 function writeFunction(mutates u CodeUnit, fn MirFunction)
-	var lay = BlockLayout.new()
+	var lay = BlockLayout.new(ast.TargetSystem.linux)
+	writeLaid(u, fn: fn, lay: lay)
+end 'writeFunction'
+
+// writeLaid is writeFunction, which leaves where the code went in lay.
+function writeLaid(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout)
 	match fn.arch 'arch'
 		x64 then encodeX64Function(u, fn: fn, instance: false, start: functionAlignment, lay: lay)
 		arm64 then encodeArm64Function(u, fn: fn, instance: false, start: functionAlignment, lay: lay)
-		wasm32 then panic("wasm32 has no writeFunction")
+		wasm32 then panic("wasm32 has no writeLaid")
 	end 'arch'
-end 'writeFunction'
+end 'writeLaid'
 
 // walkText is what a walk says, as its row at the start of the code.
 function walkText(walk CodeWalk) returns String
@@ -65,6 +70,17 @@ test 'a function without a frame is a leaf of its pushes and of their bytes, and
 	expectCoded(codedFunction(ast.TargetArch.arm64, saved: arm64RegMaskOf(target.Arm64Register.x19), wide: false), walk: "framed", code: "fd7bbea9fd030091b30b00f9b30b40f9fd7bc2a8c0035fd6", label: "an arm64 function that keeps x19")
 end 'a function without a frame is a leaf of its pushes and of their bytes, and any other keeps a frame record'
 
+test 'a function that holds a 256-bit vector is stopped nowhere, whichever module it is of'
+	var u = CodeUnit.new()
+	u.preemptible = true
+	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: 0, wide: true))
+	table.assertEqStr(onlyWalk(u), expected: "leaf 0 0", label: "a leaf")
+	var framed = CodeUnit.new()
+	framed.preemptible = true
+	writeFunction(framed, fn: codedFunction(ast.TargetArch.x64, saved: regBit((target.x64FirstVector + 6) as target.RegNum), wide: true))
+	table.assertEqStr(onlyWalk(framed), expected: "framed", label: "a function with a frame")
+end 'a function that holds a 256-bit vector is stopped nowhere, whichever module it is of'
+
 test 'a function that a green thread may be stopped in is program code, with a frame or without one'
 	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
 		var u = CodeUnit.new()
@@ -90,30 +106,32 @@ function walkOfSymbol(u CodeUnit, symbol String) returns String
 	panic("the unit does not define {symbol}")
 end 'walkOfSymbol'
 
-test 'the code of the entry stub is opaque but its door to the worker stack, its routines without a frame are leaves and its others keep a frame record'
+test 'the code of the entry stub is opaque but its doors to the worker stack and the slow paths of an area, its routines without a frame and the crossings of an area are leaves and its others keep a frame record'
 	for machine in nativeTargets 'targets'
 		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
 		for entry in [ir.Rt.rtStackSwitch, ir.Rt.rtGreenStart, ir.Rt.rtAsyncPreempt, ir.Rt.rtReturnPreempt, ir.Rt.rtStackWipe, ir.Rt.rtEntry] as ir.RtList 'opaque'
 			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(entry)), expected: "opaque", label: "{machine.name()}: {ir.rtSymbol(entry)}")
 		end 'opaque'
-		for leaf in [ir.rtSymbol(ir.Rt.rtCopyBytes), ir.unpinAloneSymbol, ir.setExitCodeAloneSymbol] 'leaves'
+		for leaf in [ir.rtSymbol(ir.Rt.rtCopyBytes), ir.rtSymbol(ir.Rt.rtAreaMore), ir.rtSymbol(ir.Rt.rtAreaLess), ir.unpinAloneSymbol, ir.setExitCodeAloneSymbol] 'leaves'
 			table.assertEqStr(walkOfSymbol(u, symbol: leaf), expected: "leaf 0 0", label: "{machine.name()}: {leaf}")
 		end 'leaves'
-		for framed in [ir.rtSymbol(ir.Rt.rtMainGreen), runMainSymbol] 'framed'
+		for door in ir.workerStackDoors 'doors'
+			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(door)), expected: "framed", label: "{machine.name()}: {ir.rtSymbol(door)}")
+		end 'doors'
+		for framed in [ir.rtSymbol(ir.Rt.rtMainGreen), runMainSymbol, ir.rtSymbol(ir.Rt.rtAreaMoreSlow), ir.rtSymbol(ir.Rt.rtAreaLessSlow)] 'framed'
 			table.assertEqStr(walkOfSymbol(u, symbol: framed), expected: "framed", label: "{machine.name()}: {framed}")
 		end 'framed'
-		var doors = 0 as Count
-		if hostCallsThroughDoor(machine.system) 'door'
-			table.assertEqStr(walkOfSymbol(u, symbol: ir.rtSymbol(ir.Rt.rtHostCall)), expected: "framed", label: "{machine.name()}: rt.hostCall")
-			doors = 1
-		end 'door'
-		var unopaque = 0 as Count
+		let slowPaths = [ir.Rt.rtAreaMoreSlow, ir.Rt.rtAreaLessSlow] as ir.RtList
+		var framedStubs = 0 as Count
 		for section in u.sections 'sections'
-			if section.kind == SectionKind.intrinsic and walkText(section.walk) != "opaque" then unopaque = table.successor(unopaque)
+			if section.kind != SectionKind.intrinsic or walkText(section.walk) == "opaque" then continue 'sections'
+			if walkText(section.walk) == "leaf 0 0" then continue 'sections'
+			if walkText(section.walk) != "framed" then panic("{machine.name()}: intrinsic code at {section.code} is {walkText(section.walk)}")
+			framedStubs = table.successor(framedStubs)
 		end 'sections'
-		table.assertEqStr("{unopaque}", expected: "{doors}", label: "{machine.name()}: the sections of intrinsic code that are not opaque")
+		if framedStubs != target.sum(ir.workerStackDoors.count(), b: slowPaths.count()) then panic("{machine.name()}: {framedStubs} sections of intrinsic code keep a frame record, and the doors are {ir.workerStackDoors.count()} and the slow paths of an area {slowPaths.count()}")
 	end 'targets'
-end 'the code of the entry stub is opaque but its door to the worker stack, its routines without a frame are leaves and its others keep a frame record'
+end 'the code of the entry stub is opaque but its doors to the worker stack and the slow paths of an area, its routines without a frame and the crossings of an area are leaves and its others keep a frame record'
 
 // mapOf is the map of a link that keeps every section of the unit.
 function mapOf(u CodeUnit, arch ast.TargetArch) returns CodeMap
@@ -134,7 +152,7 @@ test 'the map has one row for neighbours of one kind, a row for each leaf that p
 	for saved in [0, 0, short, short, 0] as Array with RegMask 'leaves'
 		writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: saved, wide: false))
 	end 'leaves'
-	beginLeafRoutine(u, a: ast.TargetArch.x64, symbol: "app::routine")
+	beginLeafRoutine(u, symbol: "app::routine")
 	RoutineOp.ret.emit(u, a: ast.TargetArch.x64)
 	u.preemptible = true
 	writeFunction(u, fn: codedFunction(ast.TargetArch.x64, saved: 0, wide: false))

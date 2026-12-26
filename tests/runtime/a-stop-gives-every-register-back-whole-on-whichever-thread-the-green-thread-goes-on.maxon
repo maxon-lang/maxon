@@ -1,0 +1,370 @@
+// A stop may land at any instruction of a loop that holds a value in every vector register of the target, all 128 bits of it, and in most
+// general ones: each comes back as it was, whichever thread the green thread goes on on, while other green threads put other values in the
+// registers of the threads meanwhile. A thread of the test's for each asks them to stop again and again.
+// with: runtime/lots
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// runs: alone
+// unsupported-targets: wasm32-wasi
+//> every register came back whole from each stop, on another thread too
+
+// testStops is how many stops the green threads take in all before they end, and testMoves how many of the runs of a loop end on another
+// thread than they began on, where there is more than one processor.
+let testStops = 500 as Count
+
+let testMoves = 5 as Count
+
+// testSteps is how many steps a run of the loop takes, with no call.
+let testSteps = 50 as Count
+
+// The record that the green threads share: how many runs of the loop moved, and the word that ends them.
+let testMovedOffset = 0 as Count
+
+let testEndOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+// laneStep steps the two 32-bit lanes of a word by different counts.
+let laneStep = 0x0000000300000005 as Count
+
+let laneBits = 32 as Count
+
+let laneMask = 0xFFFFFFFF as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testMovedOffset, value: 0)
+	__Raw.storeWord(shared, offset: testEndOffset, value: unset)
+	let count = __Raw.wrappingAdd(procCount(scheduler), right: 1)
+	let working = lotStarted(__Raw.codeAddress("testWorker"), argument: shared, count: count)
+	let asks = alloc(try count * wordBytes otherwise panic("a lot past memory"))
+	for i in 0 upto count 'asks'
+		__Raw.storeWord(asks, offset: try i * wordBytes otherwise panic("a lot past memory"), value: asksBegun(lotMember(working, index: i)))
+	end 'asks'
+	_ = lotAwaited(working, count: count)
+	for i in 0 upto count 'ended'
+		asksEnded(__Raw.loadWord(asks, offset: try i * wordBytes otherwise panic("a lot past memory")))
+	end 'ended'
+	free(asks)
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("every register came back whole from each stop, on another thread too\n")
+	return 0
+end 'main'
+
+// testWorker runs the loop until the lot has taken its stops and moves, each run from other values.
+function testWorker(g Count) returns Count
+	let shared = greenArgument(g, index: lotArgument)
+	var seed = greenArgument(g, index: lotNumberArgument)
+	let before = stopsTaken()
+	let moves = testMoves if procCount(schedulerOfThread()) > 1 else 0
+	while __Raw.loadAcquire(shared, offset: testEndOffset) == unset 'runs'
+		seed = __Raw.wrappingAdd(testTimes(seed, by: 0x9E3779B97F4A7C15), right: 1)
+		let machine = schedCurrentMachine()
+		// A run of the machine model gives other threads their turn at a pause, and none in the loop.
+		__Raw.spinPause()
+		if not testLoop(seed) then panic("a register came back changed from a stop, in the run from {seed}")
+		if schedCurrentMachine() != machine then _ = __Raw.atomicAdd(shared, offset: testMovedOffset, value: 1)
+		if __Raw.wrappingSub(stopsTaken(), right: before) >= testStops and __Raw.loadAcquire(shared, offset: testMovedOffset) >= moves then __Raw.storeRelease(shared, offset: testEndOffset, value: set)
+	end 'runs'
+	return 0
+end 'testWorker'
+
+// TestWord is a word whose product wraps.
+typealias TestWord = bits(64)
+
+function testTimes(n Count, by Count) returns Count
+	return ((n as TestWord) * (by as TestWord)) as Count
+end 'testTimes'
+
+// testStart is the word that a lane of the loop's registers starts from, and testEnd what a lane of a vector holds after its steps.
+function testStart(seed Count, lane Count) returns Count
+	return testTimes(__Raw.wrappingAdd(seed, right: lane), by: 0xBF58476D1CE4E5B9)
+end 'testStart'
+
+function testEnd(seed Count, lane Count) returns Count
+	let start = testStart(seed, lane: lane)
+	let low = __Raw.wrappingAdd(start and laneMask, right: testTimes(laneStep and laneMask, by: testSteps)) and laneMask
+	let high = __Raw.wrappingAdd(start shr laneBits, right: testTimes(laneStep shr laneBits, by: testSteps)) and laneMask
+	return (high shl laneBits) or low
+end 'testEnd'
+
+// A vector is held across no call, so each vector's words are taken out before the checks, which call.
+#if arch(arm64)
+	// testLoop runs the loop with 30 vectors and their step held, and says whether each ends as its start and the count of steps say.
+	function testLoop(seed Count) returns bool
+		let step = __Raw.vectorOfWords(laneStep, high: laneStep)
+		var v0 = __Raw.vectorOfWords(testStart(seed, lane: 0), high: testStart(seed, lane: 1))
+		var v1 = __Raw.vectorOfWords(testStart(seed, lane: 2), high: testStart(seed, lane: 3))
+		var v2 = __Raw.vectorOfWords(testStart(seed, lane: 4), high: testStart(seed, lane: 5))
+		var v3 = __Raw.vectorOfWords(testStart(seed, lane: 6), high: testStart(seed, lane: 7))
+		var v4 = __Raw.vectorOfWords(testStart(seed, lane: 8), high: testStart(seed, lane: 9))
+		var v5 = __Raw.vectorOfWords(testStart(seed, lane: 10), high: testStart(seed, lane: 11))
+		var v6 = __Raw.vectorOfWords(testStart(seed, lane: 12), high: testStart(seed, lane: 13))
+		var v7 = __Raw.vectorOfWords(testStart(seed, lane: 14), high: testStart(seed, lane: 15))
+		var v8 = __Raw.vectorOfWords(testStart(seed, lane: 16), high: testStart(seed, lane: 17))
+		var v9 = __Raw.vectorOfWords(testStart(seed, lane: 18), high: testStart(seed, lane: 19))
+		var v10 = __Raw.vectorOfWords(testStart(seed, lane: 20), high: testStart(seed, lane: 21))
+		var v11 = __Raw.vectorOfWords(testStart(seed, lane: 22), high: testStart(seed, lane: 23))
+		var v12 = __Raw.vectorOfWords(testStart(seed, lane: 24), high: testStart(seed, lane: 25))
+		var v13 = __Raw.vectorOfWords(testStart(seed, lane: 26), high: testStart(seed, lane: 27))
+		var v14 = __Raw.vectorOfWords(testStart(seed, lane: 28), high: testStart(seed, lane: 29))
+		var v15 = __Raw.vectorOfWords(testStart(seed, lane: 30), high: testStart(seed, lane: 31))
+		var v16 = __Raw.vectorOfWords(testStart(seed, lane: 32), high: testStart(seed, lane: 33))
+		var v17 = __Raw.vectorOfWords(testStart(seed, lane: 34), high: testStart(seed, lane: 35))
+		var v18 = __Raw.vectorOfWords(testStart(seed, lane: 36), high: testStart(seed, lane: 37))
+		var v19 = __Raw.vectorOfWords(testStart(seed, lane: 38), high: testStart(seed, lane: 39))
+		var v20 = __Raw.vectorOfWords(testStart(seed, lane: 40), high: testStart(seed, lane: 41))
+		var v21 = __Raw.vectorOfWords(testStart(seed, lane: 42), high: testStart(seed, lane: 43))
+		var v22 = __Raw.vectorOfWords(testStart(seed, lane: 44), high: testStart(seed, lane: 45))
+		var v23 = __Raw.vectorOfWords(testStart(seed, lane: 46), high: testStart(seed, lane: 47))
+		var v24 = __Raw.vectorOfWords(testStart(seed, lane: 48), high: testStart(seed, lane: 49))
+		var v25 = __Raw.vectorOfWords(testStart(seed, lane: 50), high: testStart(seed, lane: 51))
+		var v26 = __Raw.vectorOfWords(testStart(seed, lane: 52), high: testStart(seed, lane: 53))
+		var v27 = __Raw.vectorOfWords(testStart(seed, lane: 54), high: testStart(seed, lane: 55))
+		var v28 = __Raw.vectorOfWords(testStart(seed, lane: 56), high: testStart(seed, lane: 57))
+		var v29 = __Raw.vectorOfWords(testStart(seed, lane: 58), high: testStart(seed, lane: 59))
+		var n0 = testStart(seed, lane: 100)
+		var n1 = testStart(seed, lane: 101)
+		var n2 = testStart(seed, lane: 102)
+		var n3 = testStart(seed, lane: 103)
+		var n4 = testStart(seed, lane: 104)
+		var n5 = testStart(seed, lane: 105)
+		for _ in 0 upto testSteps 'steps'
+			v0 = __Raw.vectorAddLanes32(v0, right: step)
+			v1 = __Raw.vectorAddLanes32(v1, right: step)
+			v2 = __Raw.vectorAddLanes32(v2, right: step)
+			v3 = __Raw.vectorAddLanes32(v3, right: step)
+			v4 = __Raw.vectorAddLanes32(v4, right: step)
+			v5 = __Raw.vectorAddLanes32(v5, right: step)
+			v6 = __Raw.vectorAddLanes32(v6, right: step)
+			v7 = __Raw.vectorAddLanes32(v7, right: step)
+			v8 = __Raw.vectorAddLanes32(v8, right: step)
+			v9 = __Raw.vectorAddLanes32(v9, right: step)
+			v10 = __Raw.vectorAddLanes32(v10, right: step)
+			v11 = __Raw.vectorAddLanes32(v11, right: step)
+			v12 = __Raw.vectorAddLanes32(v12, right: step)
+			v13 = __Raw.vectorAddLanes32(v13, right: step)
+			v14 = __Raw.vectorAddLanes32(v14, right: step)
+			v15 = __Raw.vectorAddLanes32(v15, right: step)
+			v16 = __Raw.vectorAddLanes32(v16, right: step)
+			v17 = __Raw.vectorAddLanes32(v17, right: step)
+			v18 = __Raw.vectorAddLanes32(v18, right: step)
+			v19 = __Raw.vectorAddLanes32(v19, right: step)
+			v20 = __Raw.vectorAddLanes32(v20, right: step)
+			v21 = __Raw.vectorAddLanes32(v21, right: step)
+			v22 = __Raw.vectorAddLanes32(v22, right: step)
+			v23 = __Raw.vectorAddLanes32(v23, right: step)
+			v24 = __Raw.vectorAddLanes32(v24, right: step)
+			v25 = __Raw.vectorAddLanes32(v25, right: step)
+			v26 = __Raw.vectorAddLanes32(v26, right: step)
+			v27 = __Raw.vectorAddLanes32(v27, right: step)
+			v28 = __Raw.vectorAddLanes32(v28, right: step)
+			v29 = __Raw.vectorAddLanes32(v29, right: step)
+			n0 = __Raw.wrappingAdd(n0, right: seed)
+			n1 = __Raw.wrappingAdd(n1, right: seed)
+			n2 = __Raw.wrappingAdd(n2, right: seed)
+			n3 = __Raw.wrappingAdd(n3, right: seed)
+			n4 = __Raw.wrappingAdd(n4, right: seed)
+			n5 = __Raw.wrappingAdd(n5, right: seed)
+		end 'steps'
+		let low0 = __Raw.vectorWord(v0, lane: 0)
+		let high0 = __Raw.vectorWord(v0, lane: 1)
+		let low1 = __Raw.vectorWord(v1, lane: 0)
+		let high1 = __Raw.vectorWord(v1, lane: 1)
+		let low2 = __Raw.vectorWord(v2, lane: 0)
+		let high2 = __Raw.vectorWord(v2, lane: 1)
+		let low3 = __Raw.vectorWord(v3, lane: 0)
+		let high3 = __Raw.vectorWord(v3, lane: 1)
+		let low4 = __Raw.vectorWord(v4, lane: 0)
+		let high4 = __Raw.vectorWord(v4, lane: 1)
+		let low5 = __Raw.vectorWord(v5, lane: 0)
+		let high5 = __Raw.vectorWord(v5, lane: 1)
+		let low6 = __Raw.vectorWord(v6, lane: 0)
+		let high6 = __Raw.vectorWord(v6, lane: 1)
+		let low7 = __Raw.vectorWord(v7, lane: 0)
+		let high7 = __Raw.vectorWord(v7, lane: 1)
+		let low8 = __Raw.vectorWord(v8, lane: 0)
+		let high8 = __Raw.vectorWord(v8, lane: 1)
+		let low9 = __Raw.vectorWord(v9, lane: 0)
+		let high9 = __Raw.vectorWord(v9, lane: 1)
+		let low10 = __Raw.vectorWord(v10, lane: 0)
+		let high10 = __Raw.vectorWord(v10, lane: 1)
+		let low11 = __Raw.vectorWord(v11, lane: 0)
+		let high11 = __Raw.vectorWord(v11, lane: 1)
+		let low12 = __Raw.vectorWord(v12, lane: 0)
+		let high12 = __Raw.vectorWord(v12, lane: 1)
+		let low13 = __Raw.vectorWord(v13, lane: 0)
+		let high13 = __Raw.vectorWord(v13, lane: 1)
+		let low14 = __Raw.vectorWord(v14, lane: 0)
+		let high14 = __Raw.vectorWord(v14, lane: 1)
+		let low15 = __Raw.vectorWord(v15, lane: 0)
+		let high15 = __Raw.vectorWord(v15, lane: 1)
+		let low16 = __Raw.vectorWord(v16, lane: 0)
+		let high16 = __Raw.vectorWord(v16, lane: 1)
+		let low17 = __Raw.vectorWord(v17, lane: 0)
+		let high17 = __Raw.vectorWord(v17, lane: 1)
+		let low18 = __Raw.vectorWord(v18, lane: 0)
+		let high18 = __Raw.vectorWord(v18, lane: 1)
+		let low19 = __Raw.vectorWord(v19, lane: 0)
+		let high19 = __Raw.vectorWord(v19, lane: 1)
+		let low20 = __Raw.vectorWord(v20, lane: 0)
+		let high20 = __Raw.vectorWord(v20, lane: 1)
+		let low21 = __Raw.vectorWord(v21, lane: 0)
+		let high21 = __Raw.vectorWord(v21, lane: 1)
+		let low22 = __Raw.vectorWord(v22, lane: 0)
+		let high22 = __Raw.vectorWord(v22, lane: 1)
+		let low23 = __Raw.vectorWord(v23, lane: 0)
+		let high23 = __Raw.vectorWord(v23, lane: 1)
+		let low24 = __Raw.vectorWord(v24, lane: 0)
+		let high24 = __Raw.vectorWord(v24, lane: 1)
+		let low25 = __Raw.vectorWord(v25, lane: 0)
+		let high25 = __Raw.vectorWord(v25, lane: 1)
+		let low26 = __Raw.vectorWord(v26, lane: 0)
+		let high26 = __Raw.vectorWord(v26, lane: 1)
+		let low27 = __Raw.vectorWord(v27, lane: 0)
+		let high27 = __Raw.vectorWord(v27, lane: 1)
+		let low28 = __Raw.vectorWord(v28, lane: 0)
+		let high28 = __Raw.vectorWord(v28, lane: 1)
+		let low29 = __Raw.vectorWord(v29, lane: 0)
+		let high29 = __Raw.vectorWord(v29, lane: 1)
+		var whole = true
+		whole = whole and low0 == testEnd(seed, lane: 0) and high0 == testEnd(seed, lane: 1)
+		whole = whole and low1 == testEnd(seed, lane: 2) and high1 == testEnd(seed, lane: 3)
+		whole = whole and low2 == testEnd(seed, lane: 4) and high2 == testEnd(seed, lane: 5)
+		whole = whole and low3 == testEnd(seed, lane: 6) and high3 == testEnd(seed, lane: 7)
+		whole = whole and low4 == testEnd(seed, lane: 8) and high4 == testEnd(seed, lane: 9)
+		whole = whole and low5 == testEnd(seed, lane: 10) and high5 == testEnd(seed, lane: 11)
+		whole = whole and low6 == testEnd(seed, lane: 12) and high6 == testEnd(seed, lane: 13)
+		whole = whole and low7 == testEnd(seed, lane: 14) and high7 == testEnd(seed, lane: 15)
+		whole = whole and low8 == testEnd(seed, lane: 16) and high8 == testEnd(seed, lane: 17)
+		whole = whole and low9 == testEnd(seed, lane: 18) and high9 == testEnd(seed, lane: 19)
+		whole = whole and low10 == testEnd(seed, lane: 20) and high10 == testEnd(seed, lane: 21)
+		whole = whole and low11 == testEnd(seed, lane: 22) and high11 == testEnd(seed, lane: 23)
+		whole = whole and low12 == testEnd(seed, lane: 24) and high12 == testEnd(seed, lane: 25)
+		whole = whole and low13 == testEnd(seed, lane: 26) and high13 == testEnd(seed, lane: 27)
+		whole = whole and low14 == testEnd(seed, lane: 28) and high14 == testEnd(seed, lane: 29)
+		whole = whole and low15 == testEnd(seed, lane: 30) and high15 == testEnd(seed, lane: 31)
+		whole = whole and low16 == testEnd(seed, lane: 32) and high16 == testEnd(seed, lane: 33)
+		whole = whole and low17 == testEnd(seed, lane: 34) and high17 == testEnd(seed, lane: 35)
+		whole = whole and low18 == testEnd(seed, lane: 36) and high18 == testEnd(seed, lane: 37)
+		whole = whole and low19 == testEnd(seed, lane: 38) and high19 == testEnd(seed, lane: 39)
+		whole = whole and low20 == testEnd(seed, lane: 40) and high20 == testEnd(seed, lane: 41)
+		whole = whole and low21 == testEnd(seed, lane: 42) and high21 == testEnd(seed, lane: 43)
+		whole = whole and low22 == testEnd(seed, lane: 44) and high22 == testEnd(seed, lane: 45)
+		whole = whole and low23 == testEnd(seed, lane: 46) and high23 == testEnd(seed, lane: 47)
+		whole = whole and low24 == testEnd(seed, lane: 48) and high24 == testEnd(seed, lane: 49)
+		whole = whole and low25 == testEnd(seed, lane: 50) and high25 == testEnd(seed, lane: 51)
+		whole = whole and low26 == testEnd(seed, lane: 52) and high26 == testEnd(seed, lane: 53)
+		whole = whole and low27 == testEnd(seed, lane: 54) and high27 == testEnd(seed, lane: 55)
+		whole = whole and low28 == testEnd(seed, lane: 56) and high28 == testEnd(seed, lane: 57)
+		whole = whole and low29 == testEnd(seed, lane: 58) and high29 == testEnd(seed, lane: 59)
+		whole = whole and n0 == __Raw.wrappingAdd(testStart(seed, lane: 100), right: testTimes(seed, by: testSteps))
+		whole = whole and n1 == __Raw.wrappingAdd(testStart(seed, lane: 101), right: testTimes(seed, by: testSteps))
+		whole = whole and n2 == __Raw.wrappingAdd(testStart(seed, lane: 102), right: testTimes(seed, by: testSteps))
+		whole = whole and n3 == __Raw.wrappingAdd(testStart(seed, lane: 103), right: testTimes(seed, by: testSteps))
+		whole = whole and n4 == __Raw.wrappingAdd(testStart(seed, lane: 104), right: testTimes(seed, by: testSteps))
+		whole = whole and n5 == __Raw.wrappingAdd(testStart(seed, lane: 105), right: testTimes(seed, by: testSteps))
+		return whole
+	end 'testLoop'
+#else
+	// testLoop runs the loop with 14 vectors and their step held, and says whether each ends as its start and the count of steps say.
+	function testLoop(seed Count) returns bool
+		let step = __Raw.vectorOfWords(laneStep, high: laneStep)
+		var v0 = __Raw.vectorOfWords(testStart(seed, lane: 0), high: testStart(seed, lane: 1))
+		var v1 = __Raw.vectorOfWords(testStart(seed, lane: 2), high: testStart(seed, lane: 3))
+		var v2 = __Raw.vectorOfWords(testStart(seed, lane: 4), high: testStart(seed, lane: 5))
+		var v3 = __Raw.vectorOfWords(testStart(seed, lane: 6), high: testStart(seed, lane: 7))
+		var v4 = __Raw.vectorOfWords(testStart(seed, lane: 8), high: testStart(seed, lane: 9))
+		var v5 = __Raw.vectorOfWords(testStart(seed, lane: 10), high: testStart(seed, lane: 11))
+		var v6 = __Raw.vectorOfWords(testStart(seed, lane: 12), high: testStart(seed, lane: 13))
+		var v7 = __Raw.vectorOfWords(testStart(seed, lane: 14), high: testStart(seed, lane: 15))
+		var v8 = __Raw.vectorOfWords(testStart(seed, lane: 16), high: testStart(seed, lane: 17))
+		var v9 = __Raw.vectorOfWords(testStart(seed, lane: 18), high: testStart(seed, lane: 19))
+		var v10 = __Raw.vectorOfWords(testStart(seed, lane: 20), high: testStart(seed, lane: 21))
+		var v11 = __Raw.vectorOfWords(testStart(seed, lane: 22), high: testStart(seed, lane: 23))
+		var v12 = __Raw.vectorOfWords(testStart(seed, lane: 24), high: testStart(seed, lane: 25))
+		var v13 = __Raw.vectorOfWords(testStart(seed, lane: 26), high: testStart(seed, lane: 27))
+		var n0 = testStart(seed, lane: 100)
+		var n1 = testStart(seed, lane: 101)
+		var n2 = testStart(seed, lane: 102)
+		var n3 = testStart(seed, lane: 103)
+		var n4 = testStart(seed, lane: 104)
+		var n5 = testStart(seed, lane: 105)
+		for _ in 0 upto testSteps 'steps'
+			v0 = __Raw.vectorAddLanes32(v0, right: step)
+			v1 = __Raw.vectorAddLanes32(v1, right: step)
+			v2 = __Raw.vectorAddLanes32(v2, right: step)
+			v3 = __Raw.vectorAddLanes32(v3, right: step)
+			v4 = __Raw.vectorAddLanes32(v4, right: step)
+			v5 = __Raw.vectorAddLanes32(v5, right: step)
+			v6 = __Raw.vectorAddLanes32(v6, right: step)
+			v7 = __Raw.vectorAddLanes32(v7, right: step)
+			v8 = __Raw.vectorAddLanes32(v8, right: step)
+			v9 = __Raw.vectorAddLanes32(v9, right: step)
+			v10 = __Raw.vectorAddLanes32(v10, right: step)
+			v11 = __Raw.vectorAddLanes32(v11, right: step)
+			v12 = __Raw.vectorAddLanes32(v12, right: step)
+			v13 = __Raw.vectorAddLanes32(v13, right: step)
+			n0 = __Raw.wrappingAdd(n0, right: seed)
+			n1 = __Raw.wrappingAdd(n1, right: seed)
+			n2 = __Raw.wrappingAdd(n2, right: seed)
+			n3 = __Raw.wrappingAdd(n3, right: seed)
+			n4 = __Raw.wrappingAdd(n4, right: seed)
+			n5 = __Raw.wrappingAdd(n5, right: seed)
+		end 'steps'
+		let low0 = __Raw.vectorWord(v0, lane: 0)
+		let high0 = __Raw.vectorWord(v0, lane: 1)
+		let low1 = __Raw.vectorWord(v1, lane: 0)
+		let high1 = __Raw.vectorWord(v1, lane: 1)
+		let low2 = __Raw.vectorWord(v2, lane: 0)
+		let high2 = __Raw.vectorWord(v2, lane: 1)
+		let low3 = __Raw.vectorWord(v3, lane: 0)
+		let high3 = __Raw.vectorWord(v3, lane: 1)
+		let low4 = __Raw.vectorWord(v4, lane: 0)
+		let high4 = __Raw.vectorWord(v4, lane: 1)
+		let low5 = __Raw.vectorWord(v5, lane: 0)
+		let high5 = __Raw.vectorWord(v5, lane: 1)
+		let low6 = __Raw.vectorWord(v6, lane: 0)
+		let high6 = __Raw.vectorWord(v6, lane: 1)
+		let low7 = __Raw.vectorWord(v7, lane: 0)
+		let high7 = __Raw.vectorWord(v7, lane: 1)
+		let low8 = __Raw.vectorWord(v8, lane: 0)
+		let high8 = __Raw.vectorWord(v8, lane: 1)
+		let low9 = __Raw.vectorWord(v9, lane: 0)
+		let high9 = __Raw.vectorWord(v9, lane: 1)
+		let low10 = __Raw.vectorWord(v10, lane: 0)
+		let high10 = __Raw.vectorWord(v10, lane: 1)
+		let low11 = __Raw.vectorWord(v11, lane: 0)
+		let high11 = __Raw.vectorWord(v11, lane: 1)
+		let low12 = __Raw.vectorWord(v12, lane: 0)
+		let high12 = __Raw.vectorWord(v12, lane: 1)
+		let low13 = __Raw.vectorWord(v13, lane: 0)
+		let high13 = __Raw.vectorWord(v13, lane: 1)
+		var whole = true
+		whole = whole and low0 == testEnd(seed, lane: 0) and high0 == testEnd(seed, lane: 1)
+		whole = whole and low1 == testEnd(seed, lane: 2) and high1 == testEnd(seed, lane: 3)
+		whole = whole and low2 == testEnd(seed, lane: 4) and high2 == testEnd(seed, lane: 5)
+		whole = whole and low3 == testEnd(seed, lane: 6) and high3 == testEnd(seed, lane: 7)
+		whole = whole and low4 == testEnd(seed, lane: 8) and high4 == testEnd(seed, lane: 9)
+		whole = whole and low5 == testEnd(seed, lane: 10) and high5 == testEnd(seed, lane: 11)
+		whole = whole and low6 == testEnd(seed, lane: 12) and high6 == testEnd(seed, lane: 13)
+		whole = whole and low7 == testEnd(seed, lane: 14) and high7 == testEnd(seed, lane: 15)
+		whole = whole and low8 == testEnd(seed, lane: 16) and high8 == testEnd(seed, lane: 17)
+		whole = whole and low9 == testEnd(seed, lane: 18) and high9 == testEnd(seed, lane: 19)
+		whole = whole and low10 == testEnd(seed, lane: 20) and high10 == testEnd(seed, lane: 21)
+		whole = whole and low11 == testEnd(seed, lane: 22) and high11 == testEnd(seed, lane: 23)
+		whole = whole and low12 == testEnd(seed, lane: 24) and high12 == testEnd(seed, lane: 25)
+		whole = whole and low13 == testEnd(seed, lane: 26) and high13 == testEnd(seed, lane: 27)
+		whole = whole and n0 == __Raw.wrappingAdd(testStart(seed, lane: 100), right: testTimes(seed, by: testSteps))
+		whole = whole and n1 == __Raw.wrappingAdd(testStart(seed, lane: 101), right: testTimes(seed, by: testSteps))
+		whole = whole and n2 == __Raw.wrappingAdd(testStart(seed, lane: 102), right: testTimes(seed, by: testSteps))
+		whole = whole and n3 == __Raw.wrappingAdd(testStart(seed, lane: 103), right: testTimes(seed, by: testSteps))
+		whole = whole and n4 == __Raw.wrappingAdd(testStart(seed, lane: 104), right: testTimes(seed, by: testSteps))
+		whole = whole and n5 == __Raw.wrappingAdd(testStart(seed, lane: 105), right: testTimes(seed, by: testSteps))
+		return whole
+	end 'testLoop'
+#endif

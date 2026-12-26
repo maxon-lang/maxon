@@ -150,20 +150,25 @@ test 'arm64 instructions start every four bytes of a function'
 	if inside != 0x108 then panic("an offset two bytes in is inside the instruction at {hexWord(inside)}")
 end 'arm64 instructions start every four bytes of a function'
 
+// onNoStack is where a stack pointer stands on a stack the program keeps no record of.
+function onNoStack(sp Count) returns StackPlace
+	return StackPlace.of(StackEnds.unrecorded(), sp: sp)
+end 'onNoStack'
+
 // arm64Call is what callReturn makes of the instruction call at callPc, after which the link register holds link.
 function arm64Call(call Count, link Count, changed Option with ChangedReturn) returns Option with Return
-	let before = registersOf(arm64Arch, pc: callPc, sp: callerSp, fp: callerFp, lr: 0)
+	let before = Stepped.make(callPc, place: onNoStack(callerSp))
 	let after = registersOf(arm64Arch, pc: 0x3000, sp: callerSp, fp: callerFp, lr: link)
-	return callReturn(arm64Arch, before: before, after: after, call: arm64Code([call]), memory: noMemory(), changed: changed)
+	return callReturn(arm64Arch, before: before, after: after, place: onNoStack(callerSp), call: arm64Code([call]), memory: noMemory(), changed: changed)
 end 'arm64Call'
 
 // x64Call is what callReturn makes of an x64 instruction at callPc that left the stack pointer at sp, over a stack whose word
 // below callerSp is pushed.
 function x64Call(pushed Count, sp Count, changed Option with ChangedReturn) returns Option with Return
 	let arch = ast.TargetArch.x64
-	let before = registersOf(arch, pc: callPc, sp: callerSp, fp: 0, lr: 0)
+	let before = Stepped.make(callPc, place: onNoStack(callerSp))
 	let after = registersOf(arch, pc: 0x3000, sp: sp, fp: 0, lr: 0)
-	return callReturn(arch, before: before, after: after, call: ByteArray.create(0), memory: WordMemory.of(callerSp - wordBytes, words: [pushed]), changed: changed)
+	return callReturn(arch, before: before, after: after, place: onNoStack(sp), call: ByteArray.create(0), memory: WordMemory.of(callerSp - wordBytes, words: [pushed]), changed: changed)
 end 'x64Call'
 
 test 'a bl and a blr are calls that return past them in the link register, and nothing else is'
@@ -192,11 +197,22 @@ end 'a stepped call whose return was changed before it is read returns where the
 let returnStub = 0x5000 as Count
 
 test 'an arm64 thread has returned from a frame only at its return address'
-	let back = Option.some(Return.make(callPc + 4, sp: callerSp, fp: callerFp))
-	if not hasReturned(arm64Arch, back: back, pc: callPc + 4, sp: callerSp) then panic("the return address is not the return")
-	if hasReturned(arm64Arch, back: back, pc: 0x3008, sp: callerSp) then panic("a frameless leaf returned before its return")
-	if not hasReturned(ast.TargetArch.x64, back: back, pc: 0x3008, sp: callerSp) then panic("x64's frame did not return when its stack pointer passed it")
+	let back = Option.some(ReturnPoint.make(callPc + 4, place: onNoStack(callerSp)))
+	let at = Option.some(onNoStack(callerSp))
+	if not hasReturned(arm64Arch, back: back, offset: callPc + 4, place: at.clone()) then panic("the return address is not the return")
+	if hasReturned(arm64Arch, back: back, offset: 0x3008, place: at.clone()) then panic("a frameless leaf returned before its return")
+	if not hasReturned(ast.TargetArch.x64, back: back, offset: 0x3008, place: at) then panic("x64's frame did not return when its stack pointer passed it")
 end 'an arm64 thread has returned from a frame only at its return address'
+
+test 'a thread has returned from a frame only on that frame\'s stack, at or above its return'
+	let arch = ast.TargetArch.x64
+	let green = StackEnds.make(StackName.green(1), low: callerSp - 0x100, high: callerSp + 0x100)
+	let back = Option.some(ReturnPoint.make(callPc + 4, place: StackPlace.of(green, sp: callerSp)))
+	if not hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(green, sp: callerSp + wordBytes))) then panic("a thread above the return has not returned")
+	if hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(green, sp: callerSp - wordBytes))) then panic("a thread below the return has returned")
+	let other = StackEnds.make(StackName.own(1), low: callerSp - 0x100, high: callerSp + 0x100)
+	if hasReturned(arch, back: back, offset: callPc + 4, place: Option.some(StackPlace.of(other, sp: callerSp + wordBytes))) then panic("a thread on another stack has returned")
+end 'a thread has returned from a frame only on that frame\'s stack, at or above its return'
 
 // Arm64Function is a function's code as the cases write it, with the sidecar's offset of its body, its frame's size, and how far
 // above the frame's bottom its frame record is, past its outgoing arguments.
@@ -287,3 +303,26 @@ test 'an arm64 routine whose frame lies below its record returns through the rec
 	let routine = Arm64Function.of([stpFrame16, movFpSp, subSp48, arm64Nop, movSpFp, ldpFrame16, arm64Ret], prologue: 12, frameSize: 64, recordAbove: 48)
 	expectStands(routine, stands: [Stand.make(20, fallen: 16, framed: true, linked: false, what: "at a routine's ldp")])
 end 'an arm64 routine whose frame lies below its record returns through the record at the load of it, past the give back of the frame'
+
+// expectCheckReturns has a thread stand at each instruction of a function that starts with an entry check, code, at the offsets of the check
+// and right past it: its caller's stack pointer is its own, and the return is at it on x64 and in the link register on arm64.
+function expectCheckReturns(arch ast.TargetArch, code String, instructions project.CountList, fallen Count, prologue Count)
+	let memory = WordMemory.of(callerSp - wordBytes, words: [linkAddress])
+	for at in instructions 'instructions'
+		let frame = PhysicalFrame.make(plus(0x3000, by: at), sp: minus(callerSp, by: fallen), fp: callerFp, link: Option.some(linkAddress), top: true)
+		expectReturn(topReturn(arch, memory: memory, frame: frame, code: hexCode(code), at: at, prologue: prologue, frameSize: 32), address: linkAddress, sp: callerSp, fp: callerFp, what: "{arch.name} at {at}")
+	end 'instructions'
+end 'expectCheckReturns'
+
+function hexCode(text String) returns ByteArray
+	return try Hex.decode(text) otherwise panic("a case's code is no hexadecimal")
+end 'hexCode'
+
+test 'a frame at any instruction of its function\'s entry check returns to the caller, as at the body\'s first'
+	// call rt.moreStack; jmp body; cmp rsp, fs:[-8]; jbe back; push rbp; mov rbp, rsp; ret
+	let x64 = "e811111111eb0b64483b2425f8ffffff76ee554889e5c3"
+	expectCheckReturns(ast.TargetArch.x64, code: x64, instructions: [0, 5, 7, 16, 18], fallen: wordBytes, prologue: 22)
+	// mov x9, x30; bl rt.moreStack; b body; ldr x16, [x28]; cmp sp, x16; b.ls back; stp x29, x30, [sp, #-32]!; mov x29, sp; ret
+	let arm64 = "e9031eaa1100009404000014900340f9ff6330eb69ffff54fd7bbea9fd030091c0035fd6"
+	expectCheckReturns(arm64Arch, code: arm64, instructions: [0, 4, 8, 12, 16, 20, 24], fallen: 0, prologue: 32)
+end 'a frame at any instruction of its function\'s entry check returns to the caller, as at the body\'s first'

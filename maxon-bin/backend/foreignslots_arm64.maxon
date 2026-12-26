@@ -1,12 +1,14 @@
 // The entry of the slots on arm64 (foreignslots.maxon), a callee of AAPCS64 to C, which Apple's convention follows in the registers that it
-// passes and keeps. It calls the runtime by the internal convention, which keeps x19 to x28 and d8 to d15 as AAPCS64 does, so it loads none of
+// passes and keeps. It calls the runtime by the internal convention, which keeps x19 to x27 and d8 to d15 as AAPCS64 does, so it loads none of
 // them back, and it never writes x18. It keeps C's values of them in its frame all the same, for an unwinder: the frames of the runtime that lie
-// between C's and a later call of the worker push those registers and tell the frame record alone. In the place of a handler the entry has the
+// between C's and a later call of the worker push those registers and tell the frame record alone. x28 names the stack record in use, which is the
+// entry's own while the runtime runs (emitArm64EnterFromC), and C's value of it lies in the frame with the others. The stack pointer lies below
+// that record then, so the entry finds all that its frame has from x29. In the place of a handler the entry has the
 // routine that an unwinder asks at its frame, its personality, whose image tells the unwinder of the frames (frametable.maxon).
 
 // The words of the entry's frame below its frame record, from x29: the slot that the stub gave in x16, C's control word of the floats, the
-// word of its errors, and C's value of each register that both conventions keep, x28's the highest. The record of C's registers lies below
-// them, at the stack pointer.
+// word of its errors, C's x28, and C's value of each register that both conventions keep. The record of C's registers lies below them, and the
+// stack record of the entry below that.
 let arm64SlotNumber = -8
 
 let arm64SlotFloatModes = arm64SlotNumber - 8
@@ -34,10 +36,10 @@ end 'Arm64Kept'
 typealias Arm64KeptList = Array with Arm64Kept
 
 // arm64SlotKept is the registers that both conventions keep, in the order of the register file, so that each two that one instruction stores
-// lie in two words that follow: the general ones from x28's word down, and below them the d registers.
+// lie in two words that follow: the general ones from below x28's word down, and below them the d registers.
 function arm64SlotKept(system ast.TargetSystem) returns Arm64KeptList
 	var kept = Arm64KeptList.create(0)
-	var reach = arm64SlotKeptX28 - wordBytes
+	var reach = arm64SlotKeptX28
 	for class in [RegClass.gpr, RegClass.xmm] as RegClassList 'classes'
 		let numbers = keptByBoth(arm64Arch, system: system, class: class)
 		reach = target.sum(reach, b: target.product(numbers.count(), b: wordBytes))
@@ -59,8 +61,16 @@ end 'arm64FrameNumber'
 
 let arm64FrameVectors = 64 as Count
 
-// A register that holds no argument of C's, and not the address of its result.
+// Two registers that hold no argument of C's, and not the address of its result.
 let arm64SlotWork = target.Arm64Register.x9
+
+let arm64SlotSecond = target.Arm64Register.x10
+
+// arm64SlotRecordBelow is how far below the frame record the record of C's registers lies.
+let arm64SlotRecordBelow = foreignFrameBytes + arm64SlotLocalBytes
+
+// Where from x29 the entry has C's x28.
+let arm64SlotStackWord = -(arm64SlotKeptX28 as FullRangeInt)
 
 function emitArm64ForeignSlots(mutates u CodeUnit, system ast.TargetSystem) returns SlotFrameSteps
 	let start = emitSlotStubs(u, arch: arm64Arch)
@@ -87,42 +97,51 @@ let arm64RecordPointedPast = 8 as Count
 function emitArm64SlotEntry(mutates u CodeUnit, system ast.TargetSystem) returns SlotFrameSteps
 	let start = u.asm.pos()
 	var steps = SlotFrameSteps.create(0)
-	emitArm64SlotStart(u)
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPushed, past: arm64RecordPushedPast))
 	steps.push(SlotFrameStep.make(SlotFrameChange.recordPointed, past: arm64RecordPointedPast))
+	emitArm64SlotStart(u, steps: steps, start: start)
 	emitArm64SlotKeep(u, steps: steps, start: start, system: system)
-	let sp = target.Arm64Register.sp
+	let record = arm64SlotWork
+	emitArm64SlotRecord(u, dst: record)
 	for index in 0 upto arm64HostArgCount(system) 'words'
-		u.asm.arm64Store(sp, disp: arm64SlotWord(foreignFrameWordsOffset, index: index as Count), src: arm64HostArg(system, index: index as Count))
+		u.asm.arm64Store(record, disp: arm64SlotWord(foreignFrameWordsOffset, index: index as Count), src: arm64HostArg(system, index: index as Count))
 	end 'words'
 	for index in 0 upto arm64LinuxHostFloatArgCount 'floats'
-		u.asm.arm64StoreVector(sp, disp: arm64SlotWord(foreignFrameFloatsOffset, index: index as Count), n: arm64HostFloatVector(index as Count))
+		u.asm.arm64StoreVector(record, disp: arm64SlotWord(foreignFrameFloatsOffset, index: index as Count), n: arm64HostFloatVector(index as Count))
 	end 'floats'
-	u.asm.arm64AddImm(arm64SlotWork, src: arm64FramePointer, value: arm64Disp(arm64FrameRecordBytes))
-	u.asm.arm64Store(sp, disp: foreignFrameStackOffset, src: arm64SlotWork)
-	u.asm.arm64Store(sp, disp: foreignFrameStackPointerOffset, src: arm64SlotWork)
-	u.asm.arm64Store(sp, disp: foreignFrameResultPlaceOffset, src: arm64ResultRoomRegister)
+	u.asm.arm64AddImm(arm64SlotSecond, src: arm64FramePointer, value: arm64Disp(arm64FrameRecordBytes))
+	u.asm.arm64Store(record, disp: foreignFrameStackOffset, src: arm64SlotSecond)
+	u.asm.arm64Store(record, disp: foreignFrameStackPointerOffset, src: arm64SlotSecond)
+	u.asm.arm64Store(record, disp: foreignFrameResultPlaceOffset, src: arm64ResultRoomRegister)
 	emitArm64SlotServed(u)
-	u.asm.arm64Load(arm64HostArg(system, index: 1), base: sp, disp: arm64SlotWord(foreignFrameResultWordsOffset, index: 1))
+	emitArm64LeaveToC(u, keeps: arm64SlotStackWord)
+	noteFrameChange(steps, at: u.asm.pos(), start: start, change: SlotFrameChange.registerHeld(arm64RegNumOf(arm64StackWord) as Count))
+	emitArm64SlotRecord(u, dst: record)
+	u.asm.arm64Load(arm64HostArg(system, index: 1), base: record, disp: arm64SlotWord(foreignFrameResultWordsOffset, index: 1))
 	for index in 0 upto arm64StubResultWords 'results'
-		u.asm.arm64LoadVector(arm64HostFloatVector(index as Count), base: sp, disp: arm64SlotWord(foreignFrameResultFloatsOffset, index: index as Count))
+		u.asm.arm64LoadVector(arm64HostFloatVector(index as Count), base: record, disp: arm64SlotWord(foreignFrameResultFloatsOffset, index: index as Count))
 	end 'results'
 	emitArm64SlotReturn(u, steps: steps, start: start, system: system)
 	return steps
 end 'emitArm64SlotEntry'
 
-// arm64SlotWord is where the word index lies, from the stack pointer, of those of the record that start at an offset.
+// emitArm64SlotRecord gives a register the address of the record of C's registers.
+function emitArm64SlotRecord(mutates u CodeUnit, dst target.Arm64Register)
+	u.asm.arm64AddImm(dst, src: arm64FramePointer, value: arm64Negated(arm64Disp(arm64SlotRecordBelow)))
+end 'emitArm64SlotRecord'
+
+// arm64SlotWord is where the word index lies, from the record's start, of those of the record that start at an offset.
 function arm64SlotWord(first Count, index Count) returns FullRangeInt
 	return arm64Disp(addCounts(first, b: target.product(index, b: wordBytes)))
 end 'arm64SlotWord'
 
-// emitArm64SlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made at
-// the stack pointer, and leaves the result word in the register of a result. The word of C's errors in the frame holds them meanwhile.
+// emitArm64SlotServed asks the runtime for what the function of the slot gives, in the frame of an entry whose record of C's registers is made, and
+// leaves the result word in the register of a result. The word of C's errors in the frame holds them meanwhile.
 function emitArm64SlotServed(mutates u CodeUnit)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtForeignErrorsHeld))
 	u.asm.arm64Store(arm64FramePointer, disp: arm64SlotErrors, src: arm64ResultWord())
 	u.asm.arm64Load(arm64ArgWord(), base: arm64FramePointer, disp: arm64SlotNumber)
-	u.asm.arm64Mov(arm64InternalArg(1), src: target.Arm64Register.sp)
+	emitArm64SlotRecord(u, dst: arm64InternalArg(1))
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtForeignEntered))
 	// The result and the argument of the next call are one register.
 	u.asm.arm64Load(arm64SlotWork, base: arm64FramePointer, disp: arm64SlotErrors)
@@ -132,32 +151,56 @@ function emitArm64SlotServed(mutates u CodeUnit)
 	u.asm.arm64Load(arm64ResultWord(), base: arm64FramePointer, disp: arm64SlotErrors)
 end 'emitArm64SlotServed'
 
-// emitArm64SlotStart begins the entry's frame and keeps in it, before anything is called, the slot and C's control word of the floats.
-function emitArm64SlotStart(mutates u CodeUnit)
-	arm64EnterFrame(u, below: addCounts(foreignFrameBytes, b: arm64SlotLocalBytes))
+// emitArm64SlotStart begins the entry's frame and keeps in it, before anything is called, the slot, C's control word of the floats and C's x28,
+// from where on the stack record in use is the entry's own.
+function emitArm64SlotStart(mutates u CodeUnit, mutates steps SlotFrameSteps, start Count)
+	arm64EnterFrame(u, below: arm64SlotRecordBelow)
 	u.asm.arm64Store(arm64FramePointer, disp: arm64SlotNumber, src: arm64Scratch)
 	encodeArm64MrsFpcr(u.asm.code, dest: arm64SlotWork)
 	u.asm.arm64Store(arm64FramePointer, disp: arm64SlotFloatModes, src: arm64SlotWork)
+	let entered = u.asm.pos()
+	emitArm64EnterFromC(u, keeps: arm64SlotStackWord)
+	// The store of x28 is the first instruction there, and the others may change the register.
+	noteFrameChange(steps, at: addCounts(entered, b: arm64WordBytes), start: start, change: SlotFrameChange.registerStored(arm64RegNumOf(arm64StackWord) as Count, below: arm64SlotKeptX28))
 end 'emitArm64SlotStart'
 
-// emitArm64SlotKeep stores what C has in the registers that both conventions keep, two to an instruction, before anything is called.
+// emitArm64SlotKeep stores what C has in the registers that both conventions keep, two of a class to an instruction, before anything is called.
 function emitArm64SlotKeep(mutates u CodeUnit, mutates steps SlotFrameSteps, start Count, system ast.TargetSystem)
 	let kept = arm64SlotKept(system)
 	var at = 0 as Count
-	while at < kept.count() 'pairs'
-		let first = kept.get(at)
-		let second = try kept.get(table.successor(at)) otherwise panic("backend: an odd count of registers that C keeps")
-		let disp = try arm64Negated(arm64Disp(first.below)) as Imm32 otherwise panic("backend: an offset past 32 bits")
-		if first.register >= target.arm64FirstVector 'vectors'
-			encodeArm64StpD(u.asm.code, first: arm64KeptVector(first.register), second: arm64KeptVector(second.register), base: arm64FramePointer, disp: disp)
-		end 'vectors' else 'general'
-			encodeArm64Stp64(u.asm.code, first: target.arm64RegisterOf(regNumOfCount(first.register)), second: target.arm64RegisterOf(regNumOfCount(second.register)), base: arm64FramePointer, disp: disp)
-		end 'general'
-		noteFrameChange(steps, at: u.asm.pos(), start: start, change: SlotFrameChange.registerStored(arm64FrameNumber(first.register), below: first.below))
-		noteFrameChange(steps, at: u.asm.pos(), start: start, change: SlotFrameChange.registerStored(arm64FrameNumber(second.register), below: second.below))
-		at = target.sum(at, b: 2)
-	end 'pairs'
+	while at < kept.count() 'stores'
+		let stores = arm64SlotStored(u, kept: kept, at: at)
+		for index in 0 upto stores 'stored'
+			let register = arm64KeptAt(kept, at: target.sum(at, b: index as Count))
+			noteFrameChange(steps, at: u.asm.pos(), start: start, change: SlotFrameChange.registerStored(arm64FrameNumber(register.register), below: register.below))
+		end 'stored'
+		at = target.sum(at, b: stores)
+	end 'stores'
 end 'emitArm64SlotKeep'
+
+// arm64SlotStored stores the register at a place of kept, with the next one where that is of its class, and gives how many it stored.
+function arm64SlotStored(mutates u CodeUnit, kept Arm64KeptList, at Count) returns Count
+	let first = arm64KeptAt(kept, at: at)
+	let disp = try arm64Negated(arm64Disp(first.below)) as Imm32 otherwise panic("backend: an offset past 32 bits")
+	let vectors = first.register >= target.arm64FirstVector
+	let after = table.successor(at)
+	if after == kept.count() or (arm64KeptAt(kept, at: after).register >= target.arm64FirstVector) != vectors 'alone'
+		if vectors then panic("backend: an odd count of d registers that C keeps")
+		u.asm.arm64Store(arm64FramePointer, disp: disp as FullRangeInt, src: target.arm64RegisterOf(regNumOfCount(first.register)))
+		return 1
+	end 'alone'
+	let second = arm64KeptAt(kept, at: after)
+	if vectors 'vectors'
+		encodeArm64StpD(u.asm.code, first: arm64KeptVector(first.register), second: arm64KeptVector(second.register), base: arm64FramePointer, disp: disp)
+	end 'vectors' else 'general'
+		encodeArm64Stp64(u.asm.code, first: target.arm64RegisterOf(regNumOfCount(first.register)), second: target.arm64RegisterOf(regNumOfCount(second.register)), base: arm64FramePointer, disp: disp)
+	end 'general'
+	return 2
+end 'arm64SlotStored'
+
+function arm64KeptAt(kept Arm64KeptList, at Count) returns Arm64Kept
+	return (try kept.get(at) otherwise panic("backend: a register past those that C keeps")).clone()
+end 'arm64KeptAt'
 
 // arm64KeptVector is the d register of a number of the register file.
 function arm64KeptVector(register Count) returns target.Arm64Register
@@ -178,11 +221,16 @@ function emitArm64SlotReturn(mutates u CodeUnit, mutates steps SlotFrameSteps, s
 	u.asm.arm64Ret()
 end 'emitArm64SlotReturn'
 
+// Where from x29 the personality keeps the unwinder's x28.
+let arm64PersonalityStackWord = -16
+
 // emitArm64SlotPersonality writes the personality of the entry's frame (the Itanium C++ ABI's, called by AAPCS64), which an unwinder asks before it
 // leaves the frame, as it looks for a handler of an exception and as pthread_exit and pthread_cancel leave the frames of a thread. C may not go
-// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers.
+// on in a frame above while the program still runs the function that C called, so it ends the worker and never answers. It is an entry from C itself,
+// with whatever x28 the unwinder has, so it runs the runtime with a stack record of its own.
 function emitArm64SlotPersonality(mutates u CodeUnit)
-	arm64EnterFrame(u, below: 0)
+	arm64EnterFrame(u, below: arm64StackAlignment)
+	emitArm64EnterFromC(u, keeps: arm64PersonalityStackWord)
 	u.asm.arm64MovImm(arm64ArgWord(), value: jumpOfNoCode)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtForeignJumped))
 	u.asm.arm64Brk()

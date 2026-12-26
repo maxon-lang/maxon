@@ -1,0 +1,65 @@
+// The bounds of the running stack that Windows keeps in the TEB are those of the thread's own stack at all times: a library's code reads them
+// there, which hold its frames, and the kernel grows that stack by them, while the green thread that calls goes over to larger stacks
+// that they know nothing of.
+// with: runtime/frames
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the bounds during a call hold its frames: yes
+//> the green thread's stack grew after a call: yes
+//> a call that grew the worker's stack, and the next: yes
+//> the green thread's stack grew once more: yes
+
+let testLimitsOffset = 0 as Count
+
+let testFrameOffset = 16 as Count
+
+let testRoomBytes = 24 as Count
+
+// testDeepFrames is how deep each descent goes, some megabytes of the stack.
+let testDeepFrames = 40000 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let room = keep(testRoomBytes)
+	print("the bounds during a call hold its frames: {testYesNo(testHeld(room))}\n")
+	print("the green thread's stack grew after a call: {testYesNo(testDescend(testDeepFrames) == testDeepFrames)}\n")
+	_ = __Raw.callHost1(__Raw.codeAddress("testInsideDeep"), arg1: room)
+	print("a call that grew the worker's stack, and the next: {testYesNo(__Raw.loadWord(room, offset: testFrameOffset) == testDeepFrames and testHeld(room))}\n")
+	print("the green thread's stack grew once more: {testYesNo(testDescend(2 * testDeepFrames) == 2 * testDeepFrames)}\n")
+	return 0
+end 'main'
+
+// testHeld is whether the bounds that a library's function reads in a call are around the call's own frame.
+function testHeld(room Count) returns bool
+	_ = __Raw.callHost1(__Raw.codeAddress("testInside"), arg1: room)
+	let frame = __Raw.loadWord(room, offset: testFrameOffset)
+	let span = switchedStackSpan(greenCurrent())
+	if frame >= spanLow(span) and frame <= spanEnd(span) then return false
+	return __Raw.loadWord(room, offset: testLimitsOffset) <= frame and frame < __Raw.loadWord(room, offset: __Raw.wrappingAdd(testLimitsOffset, right: wordBytes))
+end 'testHeld'
+
+// testInside stands for a library's code that asks for the bounds of its stack, the TEB's DeallocationStack and StackBase.
+function testInside(room Count) returns Count
+	__Raw.storeWord(room, offset: testFrameOffset, value: callersFrame())
+	let asks = libraryFunction(libraryLoaded("kernel32.dll"), name: "GetCurrentThreadStackLimits")
+	_ = __Raw.callHost2(asks, arg1: __Raw.wrappingAdd(room, right: testLimitsOffset), arg2: __Raw.wrappingAdd(room, right: __Raw.wrappingAdd(testLimitsOffset, right: wordBytes)))
+	return 0
+end 'testInside'
+
+function testInsideDeep(room Count) returns Count
+	__Raw.storeWord(room, offset: testFrameOffset, value: testDescend(testDeepFrames))
+	return 0
+end 'testInsideDeep'
+
+function testDescend(n Count) returns Count
+	if n == 0 then return 0
+	let own = __Raw.frameBuffer(64)
+	__Raw.storeWord(own, offset: 0, value: n)
+	let below = testDescend(__Raw.wrappingSub(n, right: 1))
+	if __Raw.loadWord(own, offset: 0) != n then panic("a frame of a deep stack was written over")
+	return __Raw.wrappingAdd(below, right: 1)
+end 'testDescend'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'

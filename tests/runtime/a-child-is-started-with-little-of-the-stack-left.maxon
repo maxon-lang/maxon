@@ -1,0 +1,86 @@
+// A green thread starts a child process with each amount of its stack left, from less than a function's entry check asks for on: the start
+// of the child has the stack go over to a larger one somewhere on its way, and the child, which runs in the memory of the program until it
+// executes, runs and ends as with a stack of any size.
+// with: runtime/frames
+// model-gap: growth
+// unsupported-targets: wasm32-wasi
+//> 24 children were started, each stack grew: yes
+
+typealias TestTries = int(0 to 100)
+
+// testRoomStep is what each child is started with more of than the one before it.
+let testRoomStep = 48 as Count
+
+let testTries = 24 as TestTries
+
+let testRoomOffset = 0 as Count
+
+let testStartedOffset = 8 as Count
+
+let testGrewOffset = 16 as Count
+
+let testWords = 24 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let words = alloc(testWords)
+		__Raw.storeWord(words, offset: testStartedOffset, value: 0)
+		__Raw.storeWord(words, offset: testGrewOffset, value: 0)
+		for at in 0 upto testTries 'rooms'
+			__Raw.storeWord(words, offset: testRoomOffset, value: (at as Count) * testRoomStep)
+			let g = greenSpawn(__Raw.codeAddress("testStart"))
+			greenSetArgument(g, index: 0, value: words)
+			greenReady(g)
+			_ = greenAwait(g)
+		end 'rooms'
+		let started = __Raw.loadWord(words, offset: testStartedOffset)
+		print("{started} children were started, each stack grew: {"yes" if __Raw.loadWord(words, offset: testGrewOffset) == started else "no"}\n")
+		free(words)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	let testShell = "C:\\Windows\\System32\\cmd.exe"
+
+	let testShellOption = "/c"
+#endif
+
+#if os(Linux) or os(macOS)
+	let testShell = "/bin/sh"
+
+	let testShellOption = "-c"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testStart(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		if testDown(__Raw.loadWord(words, offset: testRoomOffset)) then testAdd(words, offset: testStartedOffset, value: 1)
+		if stackClass(switchedStackSpan(g)) > firstStackClass() then testAdd(words, offset: testGrewOffset, value: 1)
+		return 0
+	end 'testStart'
+
+	// testDown calls itself until its frame is no further than room above the limit of the stack, and is whether the child that it starts there
+	// ended as it was told to.
+	function testDown(room Count) returns bool
+		if testLeft() > __Raw.wrappingAdd(room, right: testRoomStep) 'deeper'
+			let below = testDown(room)
+			return below
+		end 'deeper'
+		let shell = try FilePath.from(testShell) otherwise panic("a path that is none")
+		let ran = try MxSubprocess.run(Executable.path(shell), arguments: [testShellOption, "exit 7"], deadline: 60000) otherwise return false
+		return match consumes ran.status.exitCode() 'code'
+			some(code) gives code == 7
+			none gives false
+		end 'code'
+	end 'testDown'
+
+	// testLeft is how far the frame of its caller is above the limit that a stack of its size has.
+	function testLeft() returns Count
+		return __Raw.wrappingSub(callersFrame(), right: stackLimit(__Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordSpanOffset)))
+	end 'testLeft'
+
+	function testAdd(words Count, offset Count, value Count)
+		__Raw.storeWord(words, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(words, offset: offset), right: value))
+	end 'testAdd'
+#endif

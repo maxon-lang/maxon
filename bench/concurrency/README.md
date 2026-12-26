@@ -95,8 +95,8 @@ is NOT bent to dodge a runtime cost, because the cost is what the instrument exi
 Some Go defaults above are small: spawn-many and coroutine-churn finish in tens of milliseconds, and
 thread-ring's `1000` is a smoke value. The harness therefore always passes explicit sizes, chosen so
 each Go run takes roughly 0.2 to 2 s on the reference host (Intel Core i7-8700, 6C/12T, 16 GB) at
-`P = 1` and `P = 12`. The memory ceiling of that host bounds spawn-many and coroutine-churn: a Maxon
-service or coroutine costs about 9 KB of stack, so a million of either asks for 9 GB.
+`P = 1` and `P = 12`. The memory ceiling of that host bounds coroutine-churn: a parked Maxon coroutine costs about
+3.4 KB, 2 KB of it stack, so a million asks for 3.4 GB.
 
 | Workload | Arguments the harness passes |
 |---|---|
@@ -110,11 +110,6 @@ service or coroutine costs about 9 KB of stack, so a million of either asks for 
 
 The sizes live in `allConcurrencyWorkloads` in `tools/benchrun/concurrency.maxon`; the log row for a measurement
 records the arguments it used.
-
-On Linux each live coroutine or service has a stack with a guard page, which takes two memory maps of the
-process, so `coroutine-churn`'s 200000 live coroutines need `vm.max_map_count` above 400000. The kernel's own
-default is 65530, under which the program ends in `cannot guard a green thread's stack` and the run is a
-verification failure; `sysctl vm.max_map_count` shows a host's, and `--filter` leaves the workload out.
 
 ## The harness
 

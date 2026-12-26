@@ -1,0 +1,80 @@
+// The pages that the stacks of green threads take are counted apart from the ones of the program's boxes, which decide how many free pages a
+// release leaves. As the green threads end, all but what the processors cache goes back to the page heap: a page that several stacks
+// share goes once the last of them is free, whichever of them end first.
+// unsupported-targets: wasm32-wasi
+//> with 2000 green threads parked the stacks have at least 500 pages, the boxes no more than 64 besides
+//> with every other one ended the stacks have as many
+//> with all ended the stacks have what the processors cache
+
+let testGreens = 2000 as Count
+
+let testLeastPages = 500 as Count
+
+// testCachedPages is what a processor caches at most, 32 KiB of each of four sizes.
+let testCachedPages = 16 as Count
+
+// testOtherPages is more than main's stack grows by and the runtime's own green threads have, and than the program's boxes take meanwhile.
+let testOtherPages = 64 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	// The machine model has a green thread start with a stack that no page is shared by.
+	if stackDoublings() != 0 then __Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 1)
+	let scheduler = schedulerOfThread()
+	let pages = runningPages()
+	let own = testCount(pages, offset: pagesStacksOffset)
+	let list = alloc(testGreens * wordBytes)
+	// The records of the green threads are the runtime's for good, so the round that is looked at makes none.
+	testStart(list)
+	testEnd(list, from: 0)
+	testEnd(list, from: 1)
+	let boxes = testCount(pages, offset: pagesInUseOffset)
+	testStart(list)
+	let taken = testCount(pages, offset: pagesStacksOffset)
+	let after = testCount(pages, offset: pagesInUseOffset)
+	print("with {testGreens} green threads parked the stacks have {"at least {testLeastPages}" if taken >= testLeastPages else "{taken}"} pages, the boxes {"no more than {testOtherPages}" if __Raw.wrappingSub(after, right: boxes) <= testOtherPages or after < boxes else "{after} after {boxes}"} besides\n")
+	testEnd(list, from: 0)
+	let half = testCount(pages, offset: pagesStacksOffset)
+	print("with every other one ended the stacks have {"as many" if half >= testLeastPages else "{half} pages"}\n")
+	testEnd(list, from: 1)
+	let left = testCount(pages, offset: pagesStacksOffset)
+	let most = try procCount(scheduler) * testCachedPages + testOtherPages otherwise panic("too many processors")
+	print("with all ended the stacks have {"what the processors cache" if left <= __Raw.wrappingAdd(own, right: most) else "{left} pages"}\n")
+	free(list)
+	return 0
+end 'main'
+
+function testCount(pages Count, offset Count) returns Count
+	return __Raw.loadAcquire(pages, offset: offset)
+end 'testCount'
+
+// testStart has the green threads start and waits until each is parked.
+function testStart(list Count)
+	for i in 0 upto testGreens 'start'
+		let g = greenSpawn(__Raw.codeAddress("testParks"))
+		__Raw.storeWord(list, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'start'
+	for i in 0 upto testGreens 'parks'
+		while __Raw.loadAcquire(__Raw.loadWord(list, offset: i * wordBytes), offset: greenStatusOffset) != greenWaiting 'parked'
+			greenYield()
+		end 'parked'
+	end 'parks'
+end 'testStart'
+
+// testEnd has every other green thread go on and end.
+function testEnd(list Count, from Count)
+	var at = from
+	while at < testGreens 'others'
+		let g = __Raw.loadWord(list, offset: at * wordBytes)
+		greenReady(g)
+		_ = greenAwait(g)
+		at = __Raw.wrappingAdd(at, right: 2)
+	end 'others'
+end 'testEnd'
+
+function testParks(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: noParkSubject)
+	return 0
+end 'testParks'

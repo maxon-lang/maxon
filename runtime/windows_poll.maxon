@@ -306,7 +306,7 @@
 		var waiter = noThread
 		if (state and pollWaited) != 0 then waiter = __Raw.loadAcquire(entry, offset: pollWaiterOffset)
 		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state and keeping and pollWithout(pollHeld or pollWaited)) != state then return false
-		if waiter != noThread then semawakeup(threadBlockSwitch(waiter))
+		if waiter != noThread then semawakeup(threadBlock(waiter))
 		return true
 	end 'pollLetGo'
 
@@ -346,7 +346,7 @@
 	// the cancel took hold or the poll had completed.
 	function pollCancel(entry Count)
 		let handle = __Raw.loadWord(__Raw.loadWord(entry, offset: pollGroupOffset), offset: groupHandleOffset)
-		_ = __Raw.callHost3(winsockFunction(ntCancelIoFileExSlot), arg1: handle, arg2: __Raw.wrappingAdd(entry, right: pollStatusOffset), arg3: __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockClockOffset))
+		_ = __Raw.callHost3(winsockFunction(ntCancelIoFileExSlot), arg1: handle, arg2: __Raw.wrappingAdd(entry, right: pollStatusOffset), arg3: __Raw.wrappingAdd(threadBlock(__Raw.threadContext()), right: threadBlockClockOffset))
 	end 'pollCancel'
 
 	// pollRelease is the close of a socket's entry: it says the socket is closing and wants nothing, which has the poll that is pending
@@ -463,9 +463,16 @@
 	function pollSleep(entry Count, context Count, state Count)
 		if (state and pollWaited) != 0 then panic("runtime: a second take of a socket's poll sleeps until the poll is let go")
 		testMarkOnce(schedulerOf(context), hold: testHoldPollCancelCall, mark: testPollTakeWaits)
+		pollSlept(entry, context: context, state: state)
+	end 'pollSleep'
+
+	// pollSlept says that the take sleeps and has it sleep. A stack that grew between the two would take a lock, whose wait is on the same
+	// sema (lock2).
+	function pollSlept(entry Count, context Count, state Count)
+		__Raw.askWholeStack()
 		__Raw.storeRelease(entry, offset: pollWaiterOffset, value: context)
 		if __Raw.compareExchange(entry, offset: pollStateOffset, expected: state, desired: state or pollWaited) == state then semasleep(semaBlock(context))
-	end 'pollSleep'
+	end 'pollSlept'
 
 	// groupAcquire is the group of AFD handles that a new socket joins, whose count of sockets it raises, or noGroup where a handle cannot
 	// be opened.

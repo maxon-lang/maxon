@@ -79,10 +79,10 @@ end 'ThreadHold'
 // HeldStack is the stack a held thread stood in, outermost frame first, and the identity of that stack.
 type HeldStack
 	var frames as ProfileFrames
-	var identity as Count
+	var identity as StackIdentity
 	var truncated as bool
 
-	static function make(consumes frames ProfileFrames, identity Count, truncated bool) returns HeldStack
+	static function make(consumes frames ProfileFrames, consumes identity StackIdentity, truncated bool) returns HeldStack
 		return HeldStack{frames: frames, identity: identity, truncated: truncated}
 	end 'make'
 
@@ -92,7 +92,7 @@ type HeldStack
 		for frame in frames 'frames'
 			names.push(frame.name.clone())
 		end 'frames'
-		return "{identity}{pathSeparator}{truncated}{pathSeparator}{names.joined(separator: pathSeparator)}"
+		return "{identity.key()}{pathSeparator}{truncated}{pathSeparator}{names.joined(separator: pathSeparator)}"
 	end 'key'
 end 'HeldStack'
 
@@ -124,8 +124,8 @@ union CaughtStack
 
 	function charged(consumes values ProfileCounts) returns ChargedStack
 		return match self 'caught'
-			walked(stack) gives ChargedStack.make(stack.frames.clone(), values: values, identity: stack.identity, truncated: stack.truncated)
-			unreadable(thread) gives ChargedStack.unreadableStack(values, identity: thread)
+			walked(stack) gives ChargedStack.make(stack.frames.clone(), values: values, identity: stack.identity.clone(), truncated: stack.truncated)
+			unreadable(thread) gives ChargedStack.unreadableStack(values, identity: StackIdentity.thread(thread))
 		end 'caught'
 	end 'charged'
 end 'CaughtStack'
@@ -401,17 +401,18 @@ end 'samplesOf'
 // namedStack is the stack a walk of a held thread found, outermost frame first. A walk that found no frame of the program is
 // named by where the thread stood: in the image's code where no function is, or else in the module of the process that holds
 // pc, module, the system's code no walk enters the program from (a thread the system made, or one before its start reached the
-// program). A whole walk ends at the frame that started its stack, whose stack pointer is that stack's while it lives, so it
-// tells a green thread's stack from the others of its machine; a truncated walk's stack is known by its thread.
-function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, thread Count, consumes module Option with String) returns HeldStack
+// program). A whole walk ends at the frame that started its stack, so where that frame stands, outermost, tells a green
+// thread's stack from the others its machine runs; a truncated walk's stack is known by its thread.
+function namedStack(reader mxdbg.MxdbgReader, textBase Count, textBytes Count, pc Count, physical PhysicalFrames, outermost Option with StackPlace, thread Count, consumes module Option with String) returns HeldStack
 	if physical.count() == 0 'unwalked'
 		var unwalked = ProfileFrames.create(0)
 		unwalked.push(unwalkedFrame(pc >= textBase and minus(pc, by: textBase) < textBytes, module: module))
-		return HeldStack.make(unwalked, identity: thread, truncated: false)
+		return HeldStack.make(unwalked, identity: StackIdentity.thread(thread), truncated: false)
 	end 'unwalked'
 	let frames = namedLogicalFrames(reader, textBase: textBase, physical: physical)
 	let truncated = physical.count() >= mostFrames
-	let identity = thread if truncated else table.itemAt(physical, at: table.predecessor(physical.count())).sp
+	var identity = StackIdentity.thread(thread)
+	if not truncated then identity = StackIdentity.walked(outermost.clone().unwrap())
 	return HeldStack.make(frames, identity: identity, truncated: truncated)
 end 'namedStack'
 

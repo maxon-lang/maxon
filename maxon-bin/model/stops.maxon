@@ -253,24 +253,13 @@ extension Machine
 		stops.hold(slot, owed: StopOwed.make(green, landed: landed))
 	end 'holdWithRoom'
 
-	// hasStopRoom is whether the green thread's pooled stack has, below the stack pointer returned, the room a stop takes above
-	// its guard.
+	// hasStopRoom is whether the green thread's stack has, below the stack pointer returned, the room a stop takes.
 	function hasStopRoom(mutates self, green Count, returned Count) returns bool
-		let stack = match consumes self.addressIn(green, offset: greenStackOffset) 'stacked'
-			some(found) gives found
-			none gives 0 as Count
-		end 'stacked'
-		let low = match consumes self.addressIn(stack, offset: pooledStackLowOffset) 'low'
-			some(found) gives found
-			none gives 0 as Count
-		end 'low'
-		let high = match consumes self.addressIn(stack, offset: pooledStackHighOffset) 'high'
-			some(found) gives found
-			none gives 0 as Count
-		end 'high'
-		if low == 0 then return false
-		let floor = ir.wrapAdd(ir.wrapAdd(low, b: linuxPageBytes), b: asyncPreemptStackBytes)
-		return returned >= floor and returned <= high
+		if not self.isSetAt(green, offset: greenStackOffset) then return false
+		let low = self.addressIn(green, offset: greenSwitchOffset + switchStackLowOffset)
+		let base = self.addressIn(green, offset: greenSwitchOffset + switchStackBaseOffset)
+		if not low.isSome() or not base.isSome() then return false
+		return returned >= ir.wrapAdd(low.unwrap(), b: asyncPreemptStackBytes) and returned <= base.unwrap()
 	end 'hasStopRoom'
 
 	// returnMade is a return through the word at slot to value: the runtime entry that a held return waits for is over, unless

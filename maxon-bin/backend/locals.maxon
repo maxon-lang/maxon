@@ -76,16 +76,18 @@ export type DebugFrame
 	export var size as Count
 	export var params as Count
 	export var prologue as Count
+	// areaBase is where the frame keeps the address of the function's area, from the frame pointer, or 0 for a function with none.
+	export var areaBase as mxdbg.MxdbgRecordFigure
 
-	static function make(start Count, size Count, params Count, prologue Count) returns DebugFrame
-		return DebugFrame{start: start, size: size, params: params, prologue: prologue}
+	static function make(start Count, size Count, params Count, prologue Count, areaBase mxdbg.MxdbgRecordFigure = 0) returns DebugFrame
+		return DebugFrame{start: start, size: size, params: params, prologue: prologue, areaBase: areaBase}
 	end 'make'
 end 'DebugFrame'
 
 export typealias DebugFrameList = Array with DebugFrame
 
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
-// displacement from the frame pointer for the whole function. A parameter's word that selection takes into a register has
+// place of the frame or the area for the whole function (placeAs). A parameter's word that selection takes into a register has
 // the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
 // noValue. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
@@ -231,6 +233,61 @@ function followCopies(mutates named MNamedList, dead DeadCode)
 	end 'named'
 end 'followCopies'
 
+// nameHomes says of each named word that lies in the area where it does so, and of each that is the address of an object of the
+// frame or the area that it is that address, which holds wherever the word's value does, with or without a register that has it.
+function nameHomes(mutates named MNamedList, homes FrameHomes, fn MirFunction)
+	for i in 0 upto named.count() 'named'
+		let word = named.get(i).clone()
+		if word.reg == noMReg 'framed'
+			let moved = areaPlaceOf(fn, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame"))
+			if moved.isSome() then named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved.unwrap() as FullRangeInt otherwise panic("backend: an area past memory"))
+			continue 'named'
+		end 'framed'
+		let address = homes.addressIn(word.reg)
+		if not address.isSome() then continue 'named'
+		let place = address.unwrap()
+		let disp = placeAs(mxdbg.MxdbgLocKind.areaAddress, disp: homes.areaOffset(place)) if homes.facts.inArea(place.object) else placeAs(mxdbg.MxdbgLocKind.frameAddress, disp: place.disp as FullRangeInt)
+		named.set(i, value: MNamed.inFrame(word.binding, disp: disp, word: word.word, value: word.value))
+	end 'named'
+end 'nameHomes'
+
+// placesApart is how far apart the places of two kinds are as one number (placeAs), more than twice the reach of a frame's.
+let placesApart = 4398046511104 as FullRangeInt
+
+// placeAs is a place of the frame or the area as one number: the displacement of a word from the frame pointer is itself, and that of
+// another kind lies placesApart further for each kind before it.
+function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeInt
+	let kinds = match kind 'kind'
+		stackSlot gives 0
+		areaSlot gives 1
+		frameAddress gives 2
+		areaAddress gives 3
+		register or
+		optimizedOut or
+		constant or
+		constantAddress gives panic("backend: a place outside the frame and the area")
+	end 'kind'
+	return try kinds * placesApart + disp otherwise panic("backend: a place past the frame's")
+end 'placeAs'
+
+// placeKind and placeFigure are the kind and the displacement that placeAs was given.
+function placeKind(place FullRangeInt) returns mxdbg.MxdbgLocKind
+	if place < placesApart / 2 then return mxdbg.MxdbgLocKind.stackSlot
+	if place < placesApart / 2 + placesApart then return mxdbg.MxdbgLocKind.areaSlot
+	if place < placesApart / 2 + 2 * placesApart then return mxdbg.MxdbgLocKind.frameAddress
+	return mxdbg.MxdbgLocKind.areaAddress
+end 'placeKind'
+
+function placeFigure(place FullRangeInt) returns FullRangeInt
+	return try place - placeAs(placeKind(place), disp: 0) otherwise panic("backend: a place past the frame's")
+end 'placeFigure'
+
+// areaBaseFigure is where the frame of fn keeps the address of its area, from the frame pointer, or 0 for a function with none.
+function areaBaseFigure(fn MirFunction) returns mxdbg.MxdbgRecordFigure
+	if fn.areaBytes == 0 then return 0
+	return try spillFrameDisp(fn.arch, slot: areaBaseSlot(fn)) as mxdbg.MxdbgRecordFigure otherwise panic("backend: a frame past the sidecar's figure")
+end 'areaBaseFigure'
+
 // slotFrameDisp is where the IR's slot of the frame starts from the frame pointer; spillFrameDisp where a word of the slots
 // given by allocation is.
 function slotFrameDisp(arch ast.TargetArch, slot Count) returns Imm32
@@ -326,11 +383,13 @@ type LocalHarvest
 	var heldHarvest as HeldHarvest
 	// exits says where each block's edges leave it.
 	var exits as BlockExits
+	// areaCode is where the function's area is taken.
+	var areaCode as AreaStretches
 	// reportsReach is whether finish also records the reach of each local (ast.Project.reportsReach).
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -393,7 +452,7 @@ type LocalHarvest
 		if self.onlyFramed(first, upTo: upTo) 'framed'
 			let ready = frameSetupEndOf(fn, lay: lay)
 			for m in first upto upTo 'members'
-				if ready != notPlaced and ready < functionEnd then words.record(self.memberAt(m).binding, kind: mxdbg.MxdbgLocKind.stackSlot, value: self.memberAt(m).disp, start: ready, stop: functionEnd, def: self.memberAt(m).value)
+				if ready != notPlaced and ready < functionEnd then words.record(self.memberAt(m).binding, kind: placeKind(self.memberAt(m).disp), value: placeFigure(self.memberAt(m).disp), start: ready, stop: functionEnd, def: self.memberAt(m).value)
 			end 'members'
 		end 'framed' else 'placed'
 			for m in first upto upTo 'words'
@@ -609,7 +668,7 @@ type LocalHarvest
 	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
 		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = u.asm.pos()
-		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function")))
+		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function"), areaBase: areaBaseFigure(fn)))
 		var placed = BoolList.create(f.debug.count())
 		var constants = exchange(self.spareConstants, value: LocalConstants.new())
 		constants.reset(f)
@@ -794,14 +853,27 @@ type LocalHarvest
 		end 'ranges'
 	end 'pendWithinBody'
 
+	// pend makes a record pending over the code from start up to stop, and one of a place in the area where the area is taken alone.
 	function pend(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
+		if areaCode.everywhere or not (kind == mxdbg.MxdbgLocKind.areaSlot or kind == mxdbg.MxdbgLocKind.areaAddress) 'whole'
+			self.pendWhole(binding, def: def, kind: kind, value: value, start: start, stop: stop)
+			return
+		end 'whole'
+		for i in firstAtLeast(areaCode.stops, from: 0, to: areaCode.stops.count(), value: table.successor(start)) upto areaCode.stops.count() 'stretches'
+			let from = table.itemAt(areaCode.starts, at: i)
+			if from >= stop then return
+			self.pendWhole(binding, def: def, kind: kind, value: value, start: max(from, start), stop: min(table.itemAt(areaCode.stops, at: i), stop))
+		end 'stretches'
+	end 'pend'
+
+	function pendWhole(mutates self, binding Count, def Count, kind mxdbg.MxdbgLocKind, value FullRangeInt, start Count, stop Count)
 		pendingBinding.push(binding)
 		pendingDef.push(def)
 		pendingKind.push(kind)
 		pendingValue.push(value)
 		pendingStart.push(start)
 		pendingStop.push(stop)
-	end 'pend'
+	end 'pendWhole'
 
 	function clearPending(mutates self)
 		pendingBinding.clear()

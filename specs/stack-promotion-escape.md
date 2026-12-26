@@ -23,8 +23,8 @@ building function used, so a record left in a dead frame reads back wrong.
 A record captured by a closure is stored into the closure's own record, and a closure may be returned or stored, so the captured
 record can outlive the frame that built it.
 
-A green thread's stack is a fixed reserve that never moves, so a record in a frame of a green thread keeps its address through
-a deep recursion.
+A green thread's stack grows by being copied. A record of a frame whose address something else holds lies in the stack's
+area, which never moves, so it keeps that address through a deep recursion.
 
 ## Tests
 
@@ -349,7 +349,7 @@ end 'main'
 ```
 
 <!-- test: green-threads-disable-promotion -->
-A record that is live across a deep recursion on a green thread keeps its fields. The green thread's stack is a fixed reserve that never moves, so the record's address stays valid: `deep(400)` runs while the record is live and the result is 42.
+A record that is live across a deep recursion on a green thread keeps its fields, though the stack is copied to a larger one as it grows: a record whose address something holds lies in the stack's area, which never moves. `deep(400)` runs while the record is live and the result is 42.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

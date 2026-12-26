@@ -1,0 +1,788 @@
+// The homes of a function's frame objects: which stay in the frame and which lie in the area, the second stack beside each stack,
+// whose blocks never move. A growing stack moves its frames, so an object whose address leaves the function's own registers, or that
+// one of them holds over a call, may not lie in one. The homes are settled over the machine code that selection wrote, where every
+// object still has the place that selection gave it: an instruction that names the frame pointer with a displacement in an object's
+// range names the object, whichever rule or helper wrote it. The pass follows the addresses from there from register to register,
+// chooses one home for each object, and writes every instruction that names a moved one over to the area. An address of the frame
+// is made again behind each call that comes before one of its uses, which costs no more than a register to keep it in.
+//
+// The area's address is read again from its word of the frame in each stretch between two calls, so that no register keeps it over a
+// call or round a loop. The check of the allocated code holds the outcome (addresscheck.maxon).
+
+// AreaObject is an object of the frame that lies in the area: the place that selection gave it, and where it starts from the area's
+// base.
+type AreaObject
+	var object as FrameObject
+	var offset as Count
+	// borders is whether the code has the address after an object that stays and that this one's place in the frame came next to.
+	var borders as bool
+
+	static function make(object FrameObject, offset Count) returns AreaObject
+		return AreaObject{object: object.clone(), offset: offset, borders: false}
+	end 'make'
+end 'AreaObject'
+
+typealias AreaObjects = Array with AreaObject
+
+// areaAlignment is what the area's base is a multiple of, as the stack pointer is at a call.
+let areaAlignment = 16 as Count
+
+// areaBaseSlot is the word of the frame that keeps the address of the function's area: the last of the fixed slots.
+function areaBaseSlot(fn MirFunction) returns SpillSlot
+	if fn.areaBytes == 0 then panic("backend: a function with no area has no base of one")
+	return spillSlotOfCount(table.predecessor(fn.fixedSlots))
+end 'areaBaseSlot'
+
+// FixedAddress is an address of the frame that instruction at sets a physical register to.
+type FixedAddress
+	var at as Count
+	var place as ObjectPlace
+
+	static function make(at Count, place ObjectPlace) returns FixedAddress
+		return FixedAddress{at: at, place: place.clone()}
+	end 'make'
+end 'FixedAddress'
+
+// EmptiedWords are the words of the frame that the string instruction two after instruction at sets to the word that rax holds: from
+// disp up to stop.
+type EmptiedWords
+	var at as Count
+	var disp as FrameOffset
+	var stop as FullRangeInt
+
+	static function make(at Count, disp FrameOffset, stop FullRangeInt) returns EmptiedWords
+		return EmptiedWords{at: at, disp: disp, stop: stop}
+	end 'make'
+end 'EmptiedWords'
+
+// MadeAddress is a register that the stretch of code being written has with the address of a place of the frame.
+type MadeAddress
+	var place as ObjectPlace
+	var r as MReg
+
+	static function make(place ObjectPlace, r MReg) returns MadeAddress
+		return MadeAddress{place: place.clone(), r: r}
+	end 'make'
+end 'MadeAddress'
+
+// FrameHomes settles the homes of each function; its lists are reused from one function to the next.
+type FrameHomes implements InstrRewriter
+	var facts as AddressFacts
+	// walked is whether the walk has come by a block, and grew whether what one of those is entered with changed since.
+	var walked as BoolList
+	var grew as bool
+	// awaited are the virtual registers that the round read, or passed to a parameter, before the walk had come by their definition, with
+	// those parameters, and came is whether it came by the first definition of a register in the round.
+	var awaited as MRegList
+	var came as bool
+	// busy is, by block, whether one of its instructions or edges reads or makes an address: the pass looks at no other block again.
+	var busy as BoolList
+	// stretch numbers the stretches of code between two calls in the order of the layout: blockOf is the block of each, firstStretch and
+	// lastStretch are by block the ones that it starts and ends with, and madeIn, by virtual register, the one that its definition lies in.
+	var stretch as Count
+	var blockOf as project.CountList
+	var firstStretch as project.CountList
+	var lastStretch as project.CountList
+	var madeIn as project.CountList
+	// used is whether a register that holds an address of the frame at a known place is read as it is, near whether it is read so in the
+	// stretch that defines it, and far whether one is read in another.
+	var used as BoolList
+	var near as BoolList
+	var far as bool
+	// entries are, by block, the edges that enter it, each the place in enteredBy of the block it leaves, once a use asked for them.
+	var entries as table.Csr
+	var enteredBy as project.CountList
+	var entered as project.CountList
+	var entriesFound as bool
+	// seen and waiting are the blocks that a walk back to a definition has come by, and those it has yet to look at.
+	var seen as BoolList
+	var waiting as project.CountList
+	var fixed as Array with FixedAddress
+	var emptied as Array with EmptiedWords
+	var nextFixed as Count
+	var nextEmptied as Count
+	// offsets are, by object that lies in the area, where it starts there.
+	var offsets as project.CountList
+	// base is the register that the stretch being written has with the area's address, or noMReg.
+	var base as MReg
+	var made as Array with MadeAddress
+	// writes is whether the block being written is busy.
+	var writes as bool
+	// writing is that block, and readers are the blocks that read the area's address, in the order of the layout.
+	var writing as Count
+	var readers as project.CountList
+	var takes as TakePlaces
+
+	static function new() returns FrameHomes
+		return FrameHomes{facts: AddressFacts.new(), walked: BoolList.create(0), grew: false, awaited: MRegList.create(0), came: false, busy: BoolList.create(0), stretch: 0, blockOf: project.CountList.create(0), firstStretch: project.CountList.create(0), lastStretch: project.CountList.create(0), madeIn: project.CountList.create(0), used: BoolList.create(0), near: BoolList.create(0), far: false, entries: table.Csr.new(), enteredBy: project.CountList.create(0), entered: project.CountList.create(0), entriesFound: false, seen: BoolList.create(0), waiting: project.CountList.create(0), fixed: Array.create(0), emptied: Array.create(0), nextFixed: 0, nextEmptied: 0, offsets: project.CountList.create(0), base: noMReg, made: Array.create(0), writes: false, writing: 0, readers: project.CountList.create(0), takes: TakePlaces.new()}
+	end 'new'
+
+	// namesFrame is whether fn makes an address of its frame other than to reach memory from it: where it does not, every object
+	// stays.
+	function namesFrame(fn MirFunction) returns bool
+		let stack = StackRegisters.of(fn.arch)
+		for k in 0 upto fn.instrs.count() 'instrs'
+			let x = fn.instrAt(k)
+			if stack.namedBy(x) and x.kind == MKind.target and stack.areReadBy(x) then return true
+		end 'instrs'
+		return false
+	end 'namesFrame'
+
+	// choose finds which objects leave the function's registers, or are held in one over a call.
+	function choose(mutates self, fn MirFunction, consumes objects FrameObjects)
+		facts.begin(fn.arch, vregs: fn.vregCount(), given: objects)
+		ir.resetFlags(walked, n: fn.blocks.count())
+		ir.resetFlags(busy, n: fn.blocks.count())
+		self.numberStretches(fn)
+		grew = true
+		while grew 'rounds'
+			grew = false
+			awaited.clear()
+			came = false
+			for o in 0 upto fn.order.count() 'blocks'
+				self.follow(fn, b: fn.orderAt(o) as Count)
+			end 'blocks'
+			if came and not grew then grew = self.missedOne()
+		end 'rounds'
+		entriesFound = false
+		self.lookAtUses(fn)
+	end 'choose'
+
+	// missedOne is whether an instruction or an edge that read a register before the walk came by its definition may say more now. One that
+	// turned out to hold no address was read as such.
+	function missedOne() returns bool
+		for r in awaited 'awaited'
+			if not facts.isPlain(r) then return true
+		end 'awaited'
+		return false
+	end 'missedOne'
+
+	function follow(mutates self, fn MirFunction, b Count)
+		table.setItemAt(walked, at: b, value: true)
+		facts.physical.clear()
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			if self.passes(fn.instrAt(k)) then continue 'instrs'
+			if self.step(fn, k: k) then table.setItemAt(busy, at: b, value: true)
+		end 'instrs'
+	end 'follow'
+
+	// passes is whether x neither reads nor makes an address, whose definition it notes, by the least that says so.
+	function passes(mutates self, x MInstr) returns bool
+		if x.ref == MRef.edge or facts.physical.list.count() > 0 or facts.stack.namedBy(x) or not facts.isPlain(x.b) or not facts.isPlain(x.c) then return false
+		if facts.isPlain(x.a) then return true
+		if facts.isKnown(x.a) or not defines(x) then return false
+		table.setItemAt(facts.plain, at: vregIndex(x.a), value: true)
+		came = true
+		return true
+	end 'passes'
+
+	// step follows the addresses through instruction k, and gives whether it reads or makes one.
+	function step(mutates self, fn MirFunction, k Count) returns bool
+		let x = fn.instrAt(k)
+		if x.ref == MRef.edge then return self.flow(fn, e: refIndex(x))
+		// A definition that the layout has later says nothing yet.
+		self.await(x.b)
+		self.await(x.c)
+		if not defines(x) 'reads'
+			self.await(x.a)
+		end 'reads' else if facts.awaits(x.a) 'first'
+			came = true
+		end 'first'
+		if not facts.mentions(x) 'plain'
+			if defines(x) then facts.give(x.a, address: Option.none)
+			return false
+		end 'plain'
+		let wasPlain = defines(x) and isVirtual(x.a) and facts.isPlain(x.a)
+		match x.kind 'kind'
+			target then self.stepTarget(fn, x: x, k: k)
+			copy then facts.give(x.a, address: facts.held(x.b, named: fn.arch == ast.TargetArch.x64, k: k))
+			frameSetup or
+			frameTeardown or
+			counter then return true
+			parallelCopy or
+			spill or
+			reload or
+			restore or
+			areaTake or
+			areaGive or
+			areaBase then panic("backend: the homes come before allocation")
+		end 'kind'
+		// What read the register before has not seen that it holds an address.
+		if wasPlain and facts.isKnown(x.a) then grew = true
+		return true
+	end 'step'
+
+	function await(mutates self, r MReg)
+		if facts.awaits(r) then awaited.push(r)
+	end 'await'
+
+	function stepTarget(mutates self, fn MirFunction, x MInstr, k Count)
+		if isCall(x.form) 'call'
+			refuseCall(facts, x: x, k: k)
+			self.judgeRefused(fn, k: k)
+			facts.physical.clear()
+			return
+		end 'call'
+		stepAddresses(facts, fn: fn, x: x, k: k)
+		self.judgeRefused(fn, k: k)
+	end 'stepTarget'
+
+	// judgeRefused makes each object lie in the area whose address the instruction k does with what a rule names, but for a use that only looks
+	// at the address. An address that the function returns is of no object any more in either home.
+	function judgeRefused(mutates self, fn MirFunction, k Count)
+		for refusal in facts.refused.clone() 'refused'
+			if refusal.rule == AddressRule.otherHome then continue 'refused'
+			if refusal.rule == AddressRule.returned then panic("backend: {fn.symbol}: instruction {k} returns the stack address that instruction {refusal.address.madeAt} makes")
+			let object = objectOf(facts, address: refusal.address)
+			if object.isSome() then facts.leave(facts.homeOf(object.unwrap() as Count))
+		end 'refused'
+	end 'judgeRefused'
+
+	// flow joins the addresses that an edge passes to those that the parameters of its target hold, and gives whether it passes one. An
+	// argument whose definition the walk has not come by says nothing yet.
+	function flow(mutates self, fn MirFunction, e Count) returns bool
+		let target = fn.edgeAt(e).target as Count
+		var passed = false
+		for i in 0 upto fn.edgeAt(e).argCount 'args'
+			let arg = fn.argOf(fn.edgeAt(e), i: i)
+			let param = fn.paramOf(fn.blockAt(target), i: i)
+			if facts.awaits(arg) 'unknown'
+				awaited.push(arg)
+				awaited.push(param)
+				continue 'args'
+			end 'unknown'
+			if facts.isPlain(arg) and facts.isPlain(param) and isVirtual(arg) then continue 'args'
+			let given = facts.held(arg, named: false, k: 0)
+			if given.isSome() then passed = true
+			if facts.awaits(param) 'first'
+				facts.give(param, address: given)
+				came = true
+				if given.isSome() and self.wasWalked(target) then grew = true
+				continue 'args'
+			end 'first'
+			let old = facts.held(param, named: false, k: 0)
+			let now = joined(facts, a: old, b: given)
+			if not now.isSome() or (old.isSome() and now.clone().unwrap().same(old.clone().unwrap())) then continue 'args'
+			facts.give(param, address: now)
+			if self.wasWalked(target) then grew = true
+		end 'args'
+		return passed
+	end 'flow'
+
+	function wasWalked(b Count) returns bool
+		return try walked.get(b) otherwise panic("backend: a block past the function's")
+	end 'wasWalked'
+
+	// lookAtUses has each object lie in the area whose address some register holds over a call and that cannot be made again there,
+	// since how far into the object it is, or which of two it is, was only known on the way. It notes what the rewriting needs to
+	// know ahead: the registers read near their definition, and the addresses that physical registers are set to.
+	function lookAtUses(mutates self, fn MirFunction)
+		ir.resetFlags(used, n: fn.vregCount())
+		ir.resetFlags(near, n: fn.vregCount())
+		far = false
+		fixed.clear()
+		emptied.clear()
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			if not self.isBusy(b) then continue 'blocks'
+			facts.physical.clear()
+			stretch = table.itemAt(firstStretch, at: b)
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				self.lookAt(fn, b: b, k: k)
+			end 'instrs'
+		end 'blocks'
+	end 'lookAtUses'
+
+	function lookAt(mutates self, fn MirFunction, b Count, k Count)
+		let x = fn.instrAt(k)
+		if x.ref != MRef.edge and not facts.mentions(x) 'plain'
+			self.leaveInstr(x)
+			return
+		end 'plain'
+		if x.ref != MRef.edge then _ = self.step(fn, k: k)
+		let madeAnew = self.definesObject(x)
+		var first = 0 as Count
+		if defines(x) then first = 1
+		for i in first upto operandCount(x) 'operands'
+			let r = operandAt(x, index: i)
+			if not madeAnew 'read'
+				self.lookAtUse(fn, r: r, b: b, k: k)
+			end 'read' else if isVirtual(r) and not self.isMadeHere(r) 'far'
+				far = true
+			end 'far'
+		end 'operands'
+		if x.ref == MRef.edge 'edge'
+			let edge = fn.edgeAt(refIndex(x))
+			for i in 0 upto edge.argCount 'args'
+				self.lookAtUse(fn, r: fn.argOf(edge, i: i), b: b, k: k)
+			end 'args'
+			return
+		end 'edge'
+		if defines(x) and isPhysical(x.a) then self.noteFixed(fn, r: x.a, k: k)
+		self.leaveInstr(x)
+	end 'lookAt'
+
+	// definesObject is whether x, once the walk has stepped over it, sets a register to an address of the frame that is known, which needs
+	// none of what x reads.
+	function definesObject(x MInstr) returns bool
+		return defines(x) and facts.placeIn(x.a).isSome()
+	end 'definesObject'
+
+	function noteFixed(mutates self, fn MirFunction, r MReg, k Count)
+		let there = facts.placeIn(r)
+		if not there.isSome() then return
+		let place = there.unwrap()
+		fixed.push(FixedAddress.make(k, place: place))
+		let string = addCounts(k, b: 2)
+		if string >= fn.instrs.count() or not isX64Form(fn.instrAt(string), form: X64Form.repStosq) then return
+		let words = fn.instrAt(table.successor(k)).imm
+		emptied.push(EmptiedWords.make(k, disp: place.disp, stop: try (place.disp as FullRangeInt) + words * (wordBytes as FullRangeInt) otherwise panic("backend: a string past memory")))
+	end 'noteFixed'
+
+	function lookAtUse(mutates self, fn MirFunction, r MReg, b Count, k Count)
+		if not facts.isKnown(r) then return
+		let address = facts.held(r, named: false, k: k)
+		if not address.isSome() then return
+		if facts.placeIn(r).isSome() 'exact'
+			try used.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
+			if self.isMadeHere(r) 'near'
+				try near.set(vregIndex(r), value: true) otherwise panic("backend: a virtual register past the function's")
+			end 'near' else 'far'
+				far = true
+			end 'far'
+			return
+		end 'exact'
+		let object = objectOf(facts, address: address.unwrap())
+		if not object.isSome() then return
+		if facts.inArea(object.clone().unwrap() as Count) or not self.crossesCall(fn, r: r, b: b) then return
+		facts.leave(facts.homeOf(object.unwrap() as Count))
+	end 'lookAtUse'
+
+	// crossesCall is whether a call lies on some way from the definition of r to its use in the stretch of block b where the pass stands.
+	function crossesCall(mutates self, fn MirFunction, r MReg, b Count) returns bool
+		if self.isMadeHere(r) then return false
+		if stretch != table.itemAt(firstStretch, at: b) then return true
+		let from = table.itemAt(madeIn, at: vregIndex(r))
+		let home = table.itemAt(blockOf, at: from)
+		if not entriesFound then self.findEntries(fn)
+		ir.resetFlags(seen, n: fn.blocks.count())
+		waiting.clear()
+		self.waitForEntries(b)
+		while waiting.count() > 0 'ways'
+			let p = waiting.pop()
+			if table.itemAt(seen, at: p) then continue 'ways'
+			table.setItemAt(seen, at: p, value: true)
+			if table.itemAt(lastStretch, at: p) > (from if p == home else table.itemAt(firstStretch, at: p)) then return true
+			if p != home then self.waitForEntries(p)
+		end 'ways'
+		return false
+	end 'crossesCall'
+
+	function waitForEntries(mutates self, b Count)
+		for e in entries.rowStart(b) upto entries.rowStart(table.successor(b)) 'entries'
+			waiting.push(table.itemAt(enteredBy, at: entries.entryAt(e)))
+		end 'entries'
+	end 'waitForEntries'
+
+	function findEntries(mutates self, fn MirFunction)
+		entered.clear()
+		enteredBy.clear()
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				if fn.refAt(k) != MRef.edge then continue 'instrs'
+				entered.push(fn.edgeAt(fn.edgeOf(k)).target as Count)
+				enteredBy.push(b)
+			end 'instrs'
+		end 'blocks'
+		entries.buildIndexes(entered, nodes: fn.blocks.count())
+		entriesFound = true
+	end 'findEntries'
+
+	// numberStretches numbers the stretches, and finds the one that each register is defined in.
+	function numberStretches(mutates self, fn MirFunction)
+		blockOf.clear()
+		table.resetCounts(firstStretch, n: fn.blocks.count())
+		table.resetCounts(lastStretch, n: fn.blocks.count())
+		table.resetCounts(madeIn, n: fn.vregCount())
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			table.setItemAt(firstStretch, at: b, value: blockOf.count())
+			self.beginStretchOf(b)
+			for i in 0 upto fn.blockAt(b).paramCount 'params'
+				table.setItemAt(madeIn, at: vregIndex(fn.paramOf(fn.blockAt(b), i: i)), value: stretch)
+			end 'params'
+			for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+				let x = fn.instrAt(k)
+				if isVirtual(x.a) and defines(x) then table.setItemAt(madeIn, at: vregIndex(x.a), value: stretch)
+				if isCallInstr(x) then self.beginStretchOf(b)
+			end 'instrs'
+			table.setItemAt(lastStretch, at: b, value: stretch)
+		end 'blocks'
+	end 'numberStretches'
+
+	function beginStretchOf(mutates self, b Count)
+		stretch = blockOf.count()
+		blockOf.push(b)
+	end 'beginStretchOf'
+
+	// leaveInstr ends the stretch at a call.
+	function leaveInstr(mutates self, x MInstr)
+		if isCallInstr(x) then stretch = table.successor(stretch)
+	end 'leaveInstr'
+
+	function isBusy(b Count) returns bool
+		return table.itemAt(busy, at: b)
+	end 'isBusy'
+
+	// isMadeHere is whether r is defined in the stretch where the pass stands, which is then before.
+	function isMadeHere(r MReg) returns bool
+		return table.itemAt(madeIn, at: vregIndex(r)) == stretch
+	end 'isMadeHere'
+
+	// place gives each object of the area its room there, in the order of the frame, and leaves the frame the words up to the last
+	// object that stays and one for the area's address. No object of arm64's frame starts further from the area's base than it did from the
+	// frame pointer, so that a displacement that an instruction held still fits it.
+	function place(mutates self, mutates fn MirFunction)
+		table.resetCounts(offsets, n: facts.objects.count())
+		fn.areaObjects.clear()
+		var next = 0 as Count
+		var words = 0 as Count
+		for i in 0 upto facts.objects.count() 'objects'
+			let object = facts.objects.get(i).clone()
+			if facts.inArea(i) 'area'
+				table.setItemAt(offsets, at: i, value: next)
+				fn.areaObjects.push(AreaObject.make(object, offset: next))
+				next = addCounts(next, b: object.bytes as Count)
+			end 'area' else 'frame'
+				words = max(words, frameWordsTo(fn.arch, object: object))
+			end 'frame'
+		end 'objects'
+		if fn.asksForCallees then next = max(next, 1)
+		fn.areaBytes = target.alignUp(next, alignment: areaAlignment)
+		if fn.areaBytes > 0 then fn.fixedSlots = table.successor(words)
+	end 'place'
+
+	function enter(mutates self, fn MirFunction, b Count)
+		stretch = table.itemAt(firstStretch, at: b)
+		writes = self.isBusy(b)
+		writing = b
+		self.beginStretch()
+	end 'enter'
+
+	// keeps leaves each instruction that no address of the frame is near.
+	function keeps(mutates self, fn MirFunction, k Count, x MInstr) returns bool
+		if not writes then return true
+		if x.ref == MRef.edge or facts.namesAny(x) or self.isFixedAt(k) or (nextEmptied < emptied.count() and k >= emptied.get(nextEmptied).at) then return false
+		if isCallInstr(x) 'call'
+			self.leaveInstr(x)
+			self.beginStretch()
+		end 'call'
+		return true
+	end 'keeps'
+
+	function beginStretch(mutates self)
+		base = noMReg
+		made.clear()
+	end 'beginStretch'
+
+	function rewrite(mutates self, mutates fn MirFunction, k Count, consumes x MInstr)
+		if self.rewritesEmptying(fn, k: k) then return
+		if self.isFixedAt(k) 'fixed'
+			let place = (try fixed.get(nextFixed) otherwise panic("backend: no address of the frame is next")).place.clone()
+			nextFixed = table.successor(nextFixed)
+			self.address(fn, dst: x.a, place: place)
+			return
+		end 'fixed'
+		if self.definesObject(x) 'made'
+			let place = facts.placeIn(x.a).unwrap()
+			if not self.isWanted(x.a, inArea: facts.inArea(place.object)) then return
+			self.address(fn, dst: x.a, place: place)
+			return
+		end 'made'
+		var y = x.clone()
+		var first = 0 as Count
+		if defines(x) then first = 1
+		for i in first upto operandCount(x) 'operands'
+			let r = operandAt(x, index: i)
+			if isVirtual(r) 'virtual'
+				setOperand(y, index: i, r: self.reached(fn, r: r))
+			end 'virtual' else if x.kind == MKind.target and r == facts.stack.fp and x.ref == MRef.none and inMask(addressOperands(x.form), i: i) and self.isAreaAt(x.aux as FrameOffset) 'object'
+				setOperand(y, index: i, r: self.areaBase(fn))
+				y.aux = areaDisp(self.areaOffset(facts.placeAt(x.aux as FrameOffset).unwrap()))
+			end 'object'
+		end 'operands'
+		if x.ref == MRef.edge 'edge'
+			let edge = fn.edgeAt(refIndex(x)).clone()
+			for i in 0 upto edge.argCount 'args'
+				let arg = fn.argOf(edge, i: i)
+				if not isVirtual(arg) then continue 'args'
+				let reads = self.reached(fn, r: arg)
+				try fn.edgeArgs.set(addCounts(edge.args, b: i), value: reads) otherwise panic("backend: an argument past the edges'")
+			end 'args'
+		end 'edge'
+		fn.emit(y)
+		self.leaveInstr(x)
+		if isCallInstr(x) then self.beginStretch()
+	end 'rewrite'
+
+	// isWanted is whether the code that is written reads r, which holds an address of an object: anywhere where the object lies in the area,
+	// whose addresses hold over a call, and else in the stretch that defines r, since each other one makes its own.
+	function isWanted(r MReg, inArea bool) returns bool
+		if inArea then return try used.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")
+		return try near.get(vregIndex(r)) otherwise panic("backend: a virtual register past the function's")
+	end 'isWanted'
+
+	function isFixedAt(k Count) returns bool
+		return nextFixed < fixed.count() and fixed.get(nextFixed).at == k
+	end 'isFixedAt'
+
+	// rewritesEmptying writes a store for each word that a string instruction empties, in the place of its three instructions, where
+	// one of the objects lies in the area: the frame's words are not all the function's then.
+	function rewritesEmptying(mutates self, mutates fn MirFunction, k Count) returns bool
+		if nextEmptied >= emptied.count() then return false
+		let words = emptied.get(nextEmptied).clone()
+		if k < words.at then return false
+		if k == words.at and not self.emptiesArea(words) 'frame'
+			nextEmptied = table.successor(nextEmptied)
+			return false
+		end 'frame'
+		if k == words.at then nextFixed = table.successor(nextFixed)
+		if k < addCounts(words.at, b: 2) then return true
+		nextEmptied = table.successor(nextEmptied)
+		for object in facts.objects.clone() 'objects'
+			if object.disp < words.disp or endOf(object.disp, bytes: object.bytes) > words.stop then continue 'objects'
+			for w in 0 upto object.bytes as Count / wordBytes 'words'
+				let disp = try ((object.disp as FullRangeInt) + (w * wordBytes as FullRangeInt)) as FrameOffset otherwise panic("backend: a word past the frame")
+				let lies = self.isAreaAt(disp)
+				let from = self.areaBase(fn) if lies else facts.stack.fp
+				let at = areaDisp(self.areaOffset(facts.placeAt(disp).unwrap())) if lies else (try disp as Imm32 otherwise panic("backend: a frame past 2 GiB"))
+				fn.emit(newX64Target(X64Form.storeBaseDispReg, a: from, b: x64PhysReg(rax), c: noMReg, aux: at, imm: 0))
+			end 'words'
+		end 'objects'
+		return true
+	end 'rewritesEmptying'
+
+	function emptiesArea(words EmptiedWords) returns bool
+		for i in 0 upto facts.objects.count() 'objects'
+			let object = facts.objects.get(i).clone()
+			if object.disp >= words.disp and (object.disp as FullRangeInt) < words.stop and self.isAreaAt(object.disp) then return true
+		end 'objects'
+		return false
+	end 'emptiesArea'
+
+	// isAreaAt is whether the byte of the frame at disp is one of an object that lies in the area.
+	function isAreaAt(disp FrameOffset) returns bool
+		let object = facts.indexAt(disp)
+		return object.isSome() and facts.inArea(object.unwrap())
+	end 'isAreaAt'
+
+	// areaOffset is how far from the area's base a place lies: before it for an address that the source counted back from its object.
+	function areaOffset(place ObjectPlace) returns FullRangeInt
+		let object = (try facts.objects.get(place.object) otherwise panic("backend: an object past the frame's")).clone()
+		return try table.itemAt(offsets, at: place.object) as FullRangeInt + ((place.disp as FullRangeInt) - (object.disp as FullRangeInt)) otherwise panic("backend: an area past memory")
+	end 'areaOffset'
+
+	// reached is the register that the stretch being written reads for r: another one where r holds an address of the frame that
+	// was made in another stretch.
+	function reached(mutates self, mutates fn MirFunction, r MReg) returns MReg
+		let known = facts.placeIn(r)
+		if not known.isSome() or self.isMadeHere(r) then return r
+		let place = known.unwrap()
+		if facts.inArea(place.object) then return r
+		let object = place.object
+		let disp = place.disp
+		let have = try made.findFirstWhere(function(address MadeAddress) gives address.place.object == object and address.place.disp == disp) otherwise 'new'
+			let d = fn.newVReg(RegClass.gpr)
+			self.address(fn, dst: d, place: place)
+			made.push(MadeAddress.make(place, r: d))
+			return d
+		end 'new'
+		return (try made.get(have) otherwise panic("backend: an address past the stretch's")).r
+	end 'reached'
+
+	// holdFrame ends the compile where the rewritten code still reaches, from the frame pointer, bytes that are not of one object that stays:
+	// spilling gives the places of those that lie in the area to its slots, where the check of the allocated code has nothing to tell a
+	// missed one by.
+	function holdFrame(fn MirFunction)
+		for k in 0 upto fn.instrs.count() 'instrs'
+			let x = fn.instrAt(k)
+			if x.kind != MKind.target or x.ref != MRef.none or not facts.stack.namedBy(x) then continue 'instrs'
+			for i in 0 upto operandCount(x) 'operands'
+				if operandAt(x, index: i) != facts.stack.fp or not inMask(addressOperands(x.form), i: i) then continue 'operands'
+				if not self.staysAt(fn.arch, disp: x.aux as FrameOffset, bytes: try addressUnit(x.form) as ObjectBytes otherwise panic("backend: a form that reaches past memory")) then panic("backend: {fn.symbol}: instruction {k} reaches the frame {x.aux} from its pointer, where no object that stays lies")
+			end 'operands'
+		end 'instrs'
+	end 'holdFrame'
+
+	// staysAt is whether the bytes from disp on are those of one object that stays, or of what the frame pointer points at: the frame record
+	// and, on x64, the arguments on the stack above it.
+	function staysAt(arch ast.TargetArch, disp FrameOffset, bytes ObjectBytes) returns bool
+		let there = facts.indexAt(disp)
+		if not there.isSome() then return disp >= 0 and (arch == ast.TargetArch.x64 or disp < arm64FrameRecordBytes as FrameOffset)
+		let object = (try facts.objects.get(there.clone().unwrap()) otherwise panic("backend: an object past the frame's")).clone()
+		return not facts.inArea(there.unwrap()) and endOf(disp, bytes: bytes) <= endOf(object.disp, bytes: object.bytes)
+	end 'staysAt'
+
+	// areaBase is a register that holds the area's address in the stretch being written.
+	function areaBase(mutates self, mutates fn MirFunction) returns MReg
+		if base == noMReg 'new'
+			base = fn.newAreaBase()
+			self.readBase(fn, dst: base)
+		end 'new'
+		return base
+	end 'areaBase'
+
+	function readBase(mutates self, mutates fn MirFunction, dst MReg)
+		if readers.isEmpty() or table.itemAt(readers, at: table.predecessor(readers.count())) != writing then readers.push(writing)
+		fn.emit(newAreaBaseRead(dst))
+	end 'readBase'
+
+	// address sets dst to the address of a place, in the home that its object has.
+	function address(mutates self, mutates fn MirFunction, dst MReg, place ObjectPlace)
+		if not facts.inArea(place.object) 'frame'
+			self.noteBorder(fn, place: place)
+			emitDisplaced(fn, dst: dst, src: facts.stack.fp, value: place.disp as FullRangeInt)
+			return
+		end 'frame'
+		let offset = self.areaOffset(place)
+		if offset == 0 'base'
+			self.readBase(fn, dst: dst)
+			if isVirtual(dst) then fn.noteAreaBase(dst)
+			return
+		end 'base'
+		let from = self.areaBase(fn)
+		emitDisplaced(fn, dst: dst, src: from, value: offset)
+	end 'address'
+
+	// addressIn is the place whose address r holds, where it always holds the same one.
+	function addressIn(r MReg) returns Option with ObjectPlace
+		if not facts.isKnown(r) then return Option.none
+		return facts.placeIn(r)
+	end 'addressIn'
+
+	// noteBorder says of the object of the area whose place in the frame is the end of another one that the code has that address.
+	function noteBorder(mutates fn MirFunction, place ObjectPlace)
+		let there = facts.indexAt(place.disp)
+		if not there.isSome() or there.clone().unwrap() == place.object or not facts.inArea(there.clone().unwrap()) then return
+		for i in 0 upto fn.areaObjects.count() 'objects'
+			if fn.areaObjects.get(i).object.disp == place.disp then fn.areaObjects.get(i).borders = true
+		end 'objects'
+	end 'noteBorder'
+end 'FrameHomes'
+
+// settleHomes gives each of objects, the objects of fn's frame by where they start, its home, and writes fn over to them.
+function settleHomes(mutates homes FrameHomes, mutates fn MirFunction, mutates moves MirMoves, consumes objects FrameObjects)
+	fn.endBlock()
+	homes.choose(fn, objects: objects)
+	homes.place(fn)
+	if fn.areaBytes == 0 and not homes.far then return
+	homes.nextFixed = 0
+	homes.nextEmptied = 0
+	homes.readers.clear()
+	rewriteInstrs(fn, moves: moves, by: homes)
+	homes.holdFrame(fn)
+	if fn.areaBytes == 0 or fn.asksForCallees or not homes.takes.choose(fn, readers: homes.readers) then return
+	fn.takesInBody = true
+	rewriteInstrs(fn, moves: moves, by: homes.takes)
+end 'settleHomes'
+
+function areaDisp(offset FullRangeInt) returns Imm32
+	return try offset as Imm32 otherwise panic("backend: an area past 2 GiB")
+end 'areaDisp'
+
+// areaPlaceOf is where from the area's base the byte lies that selection put at disp from the frame pointer, where its object lies in
+// the area.
+function areaPlaceOf(fn MirFunction, disp FrameOffset) returns Option with Count
+	for moved in fn.areaObjects 'objects'
+		if disp < moved.object.disp or (disp as FullRangeInt) >= endOf(moved.object.disp, bytes: moved.object.bytes) then continue 'objects'
+		return Option.some(addCounts(moved.offset, b: (disp - moved.object.disp) as Count))
+	end 'objects'
+	return Option.none
+end 'areaPlaceOf'
+
+// framedAreas are the objects of the area that selection gave a place among the words that the frame still keeps for it, where no
+// instruction may look for them: the words past those are spill slots' and the area's address, and the place of one may be the end of
+// an object that stays.
+function framedAreas(fn MirFunction) returns FrameObjects
+	var framed = FrameObjects.create(0)
+	for moved in fn.areaObjects 'objects'
+		if not moved.borders and frameWordsTo(fn.arch, object: moved.object) < fn.fixedSlots then framed.push(moved.object.clone())
+	end 'objects'
+	return framed
+end 'framedAreas'
+
+// frameObjectsOf are the objects that selection gave a place in the frame of f, by where they start: each slot, a String's of two
+// words, and the frame boxes, those that one instruction names together as one.
+function frameObjectsOf(sel Selector, f ir.IrFunction) returns FrameObjects
+	var objects = FrameObjects.create(0)
+	for i in 0 upto f.slots.count() 'slots'
+		objects.push(FrameObject.make(sel.slotOffset(i), bytes: 2 * wordBytes if f.slots.get(i) == ir.IrKind.kindString else wordBytes))
+	end 'slots'
+	let joined = boxesWithNext(f)
+	var first = 0 as Count
+	for i in 0 upto f.frameBoxes 'boxes'
+		if (try joined.get(i) otherwise panic("backend: a frame box past the frame's")) then continue 'boxes'
+		let words = try (i + 1 - first) * ifaceBoxWords otherwise panic("backend: a frame past memory")
+		let bytes = try (words * wordBytes) as ObjectBytes otherwise panic("backend: a frame past memory")
+		objects.push(FrameObject.make(sel.frameAreaAt(f, box: first, words: words), bytes: bytes))
+		first = table.successor(i)
+	end 'boxes'
+	// x64's frame lies downward from the frame pointer, in the order of the slots and the boxes, and arm64's upward.
+	if sel.arch == ast.TargetArch.arm64 then return objects
+	var upward = FrameObjects.create(0)
+	while objects.count() > 0 'downward'
+		upward.push(objects.pop())
+	end 'downward'
+	return upward
+end 'frameObjectsOf'
+
+// boxesWithNext is, by frame box of f, whether an instruction names it together with the next one.
+function boxesWithNext(f ir.IrFunction) returns BoolList
+	var joined = BoolList.filled(f.frameBoxes, value: false)
+	for b in 0 upto f.blocks.count() 'blocks'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			var first as Count
+			var count as Count
+			if not ir.instrFrameBoxes(f.instrAt(k), first: first, count: count) then continue 'instrs'
+			for i in first upto table.predecessor(addCounts(first, b: count)) 'pairs'
+				try joined.set(i, value: true) otherwise panic("backend: a frame box past the frame's")
+			end 'pairs'
+		end 'instrs'
+	end 'blocks'
+	return joined
+end 'boxesWithNext'
+
+// frameWordsTo is how many words of the frame there are up to the end of object.
+function frameWordsTo(arch ast.TargetArch, object FrameObject) returns Count
+	let bytes = match arch 'arch'
+		x64 gives 0 - (object.disp as FullRangeInt)
+		arm64 gives try endOf(object.disp, bytes: object.bytes) - (arm64FrameRecordBytes as FullRangeInt) otherwise panic("backend: an object outside the frame")
+		wasm32 gives panic("backend: wasm32 has no frame")
+	end 'arch'
+	return try (bytes / spillSlotBytes) as Count otherwise panic("backend: an object outside the frame")
+end 'frameWordsTo'
+
+// emitDisplaced sets dst to src plus value, a displacement of a frame, and leaves the flags as they are.
+function emitDisplaced(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
+	match fn.arch 'arch'
+		x64 then fn.emit(newX64Target(X64Form.leaRegBaseDisp, a: dst, b: src, c: noMReg, aux: try value as Imm32 otherwise panic("backend: a frame past 2 GiB"), imm: 0))
+		arm64 then emitArm64FrameAddress(fn, dst: dst, src: src, value: value)
+		wasm32 then panic("backend: wasm32 has no frame")
+	end 'arch'
+end 'emitDisplaced'
+
+function emitArm64FrameAddress(mutates fn MirFunction, dst MReg, src MReg, value FullRangeInt)
+	let below = value < 0
+	let apart = (try -value otherwise panic("backend: a frame past the reach of an add")) if below else value
+	if apart >= arm64WideImmediate then panic("backend: a frame past the reach of an add")
+	let near = Arm64Form.subRegImm if below else Arm64Form.addRegImm
+	if arm64HoldsImm12(apart) 'one'
+		fn.emit(newArm64Target(near, a: dst, b: src, c: noMReg, aux: 0, imm: apart))
+		return
+	end 'one'
+	let low = apart and arm64Imm12Max
+	let high = dst if low == 0 else fn.newVReg(RegClass.gpr)
+	fn.emit(newArm64Target(Arm64Form.subRegImmHigh if below else Arm64Form.addRegImmHigh, a: high, b: src, c: noMReg, aux: 0, imm: apart shr arm64Imm12Bits))
+	if low != 0 then fn.emit(newArm64Target(near, a: dst, b: high, c: noMReg, aux: 0, imm: low))
+end 'emitArm64FrameAddress'

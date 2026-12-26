@@ -245,8 +245,10 @@ test 'a stack overflow lists its calls'
 	let own = programTraced("main-overflow", source: "{depthType}{endlessSource}{mainEnding("down(0)")}")
 	requireInOrder(own.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\nmain thread: 0x"], what: "an overflow of the main thread")
 	requireCut(own, leastLeftOut: overflowCalls, what: "an overflow of the main thread")
+	// On Windows a green thread's overflow is a fault too: the system commits the stack a page at a time.
+	let greenLine = "panic: stack overflow at rip=0x" if hostTarget().system == ast.TargetSystem.windows else "panic: stack overflow\n"
 	let green = programTraced("green-overflow", source: "{depthType}{endlessSource}{awaitedDown}")
-	requireInOrder(green.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\ngreen thread 0x", " running, id 2: 0x", "\ngreen thread 0x", " waiting, id 1, parked ", " ns ago or less: 0x"], what: "an overflow of a green thread")
+	requireInOrder(green.stderr, parts: [greenLine, "stack trace, build ", "\ngreen thread 0x", " running, id 2: 0x", "\ngreen thread 0x", " waiting, id 1, parked ", " ns ago or less: 0x"], what: "an overflow of a green thread")
 	requireCut(green, leastLeftOut: overflowCalls, what: "an overflow of a green thread")
 end 'a stack overflow lists its calls'
 
@@ -317,7 +319,7 @@ end 'listsUnmapped'
 let threadRaised = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: farTop)\n"
 
 // greenRaised has the list of green threads lead to the address, which a fatal error on a green thread reads after its own calls. The
-// chain of a green thread's stack ends at it: both bounds of that stack come from one word (switchedStackTop), so its top is never far off.
+// chain of a green thread's stack ends at it: both bounds of that stack come from one word (switchedStackSpan), so its top is never far off.
 let greenRaised = "\tsleepMs(0)\n\t__Raw.storeWord(schedulerOfThread(), offset: schedAllGreensOffset, value: unmapped)\n"
 
 test 'a fault while the calls are listed ends the program with one list'
@@ -392,9 +394,19 @@ end 'only a return into a stop of the monitor names the stopped instruction itse
 
 // changedReturn is a test of the runtime that panics under a function whose return the runtime has changed (stopAtReturn), as an ask
 // of the monitor's does that lands in a call it makes.
-let changedReturn = "function main() returns ExitCode\n\tsleepMs(0)\n\treturn 0 if changed(1) == 1 else 1\nend 'main'\n\nfunction changed(n Count) returns Count\n\tlet own = __Raw.framePointer()\n\tlet context = __Raw.threadContext()\n\tlet framed = __Raw.wrappingAdd(__Raw.codeAddress(\"parallelRunUpTo\"), right: 4)\n\tlet link = __Raw.frameBuffer(8)\n\t__Raw.storeWord(link, offset: 0, value: framed)\n\tif not stopAtReturn(context, g: greenCurrent(), instruction: framed, stackPointer: own, framePointer: own, link: link) then return 3\n\treturn __Raw.wrappingAdd(failing(n), right: n)\nend 'changed'\n\nfunction failing(n Count) returns Count\n\tif n == 1 then panic(\"failed\")\n\treturn n\nend 'failing'\n"
+let changedReturn = "function main() returns ExitCode\n\tsleepMs(0)\n\treturn 0 if changed(1) == 1 else 1\nend 'main'\n\nfunction changed(n Count) returns Count\n\tlet own = callersFrame()\n\tlet context = __Raw.threadContext()\n\tvar framed = __Raw.codeAddress(\"parallelRunUpTo\")\n\twhile codeKindAt(framed) == codeLeaf 'check'\n\t\tframed = __Raw.wrappingAdd(framed, right: 1)\n\tend 'check'\n\tframed = __Raw.wrappingAdd(framed, right: 4)\n\tlet link = __Raw.frameBuffer(8)\n\t__Raw.storeWord(link, offset: 0, value: framed)\n\tif not stopAtReturn(context, g: greenCurrent(), instruction: framed, stackPointer: own, framePointer: own, link: link) then return 3\n\treturn __Raw.wrappingAdd(failing(n), right: n)\nend 'changed'\n\nfunction failing(n Count) returns Count\n\tif n == 1 then panic(\"failed\")\n\treturn n\nend 'failing'\n\nfunction callersFrame() returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"frameAbove\"), arg1: 0)\nend 'callersFrame'\n\nfunction frameAbove(word Count, frame Count) returns Count\n\treturn __Raw.loadWord(frame, offset: word)\nend 'frameAbove'\n"
 
 test 'a panic under a changed return lists the caller it was to'
 	let run = runtimeTraced("changed-return", source: changedReturn)
 	requireInOrderWithout(run.named, parts: ["::failing at ", "::changed at ", "::main at "], left: "returnPreempt", what: "changed-return")
 end 'a panic under a changed return lists the caller it was to'
+
+// panicsOnWorker is a test of the runtime that parks, which leaves a switch record of other calls, and then panics in a function that runs on
+// the worker's stack.
+let panicsOnWorker = "function main() returns ExitCode\n\tsleepMs(1)\n\treturn 0 if leaving(__Raw.codeAddress(\"failing\")) == 1 else 1\nend 'main'\n\nfunction leaving(code Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(code, arg1: 7), right: 1)\nend 'leaving'\n\nfunction failing(n Count) returns Count\n\tpanic(\"failed\")\nend 'failing'\n"
+
+test 'a panic on the worker stack goes on from the door to the callers of the green thread that left its own'
+	let run = runtimeTraced("worker-stack", source: panicsOnWorker)
+	requireInOrder(run.stderr, parts: ["panic at worker-stack.maxon:", "\nstack trace, build ", "\ngreen thread 0x", " running, id 1: 0x"], what: "a panic on the worker's stack")
+	requireInOrderWithout(run.named, parts: ["::failing at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "switchStacks", what: "worker-stack")
+end 'a panic on the worker stack goes on from the door to the callers of the green thread that left its own'

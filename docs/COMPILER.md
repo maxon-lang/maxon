@@ -1399,7 +1399,7 @@ Directives in comments say what the program must do:
 | `// network: live` | the program opens a socket to a real external host, so a run that runs programs skips it unless it is given `--network` (a `--compile-only` run reaches no host and compiles it), and names it in the summary as skipped for this run, with the reason a spec test is given, `reaches a real external host (network: live), which a run includes only with --network`. `live` is the only value, and any other fails the read of the program |
 | `// unsupported-targets: t1, t2` | the program does not run on the named targets (`x64-windows`, `arm64-macos`, ...; comma-separated), for a facility they lack: a run for one leaves it out as `unsupported on <target>`, and a line that names a target twice, a name that is no target or every target fails the read of the program, since a case that runs nowhere pins nothing. The lines of a project's files are read in order and the last one binds. A program of the corpus is checked by `lint` and `fix` for the other targets alone, whether it is a file or a project (CLI_REFERENCE.md), so that the lint of a case agrees with `corpus --target=<t>` of it. The runner's skips by the host it runs on (`host:`, a command case, an `expect-ir` of tests/ir) are not part of it |
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
-| `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind) or `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model"). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
+| `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind), `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model") or `growth` (a stack that goes over to another one, larger or smaller, which the addresses that the program holds into its frames would not follow in the model; each step of it is tested natively, but what two threads do to each other in one is searched by nothing). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs held no stop to judge. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
@@ -2002,7 +2002,7 @@ without the library. Such a module must compile with the seed, which builds C1 f
 | `objects` | what a library's file says of itself, read as input from outside: every read goes through `target`'s checked ones, a count is held to the bytes left before it is walked, a node of an export trie is read once and the names of a file together are held to a multiple of its size, so a damaged file is an error with its place, or with its line in a text stub. The containers (`elf.maxon`: the identification, the sections and the dynamic table; `macho.maxon`: the header, the segments with their sections, and a universal file's slices; `coff.maxon`: the header of an object of either form, its sections, symbols and string table; `pe.maxon`: an image's directories and the addresses in them; `archive.maxon`: the members and their names, in GNU's, BSD's and COFF's forms; `tbd.maxon`: the YAML that a text stub is written in; a program header and a load command are `target`'s) are apart from the names, which are of functions wherever a format says which a symbol is: a variable, a thread's one and a constant are none (`elfnames.maxon`: the defined global and weak functions of the dynamic symbol table, found by the dynamic table and counted by either hash table, but for a name that is under hidden versions alone, which `dlsym` does not find, the libraries of `DT_NEEDED`, and apart from them those of `DT_FILTER` and `DT_AUXILIARY`; `machonames.maxon`: the export trie, else the external symbols of the symbol table, without their underscore, and the libraries that are re-exported and that are loaded, neither upward nor delayed; a name is one whose section holds instructions or is in `__TEXT` and not of constants, or where no section is listed whose segment is executable, and a re-export or one behind a resolver stays; `penames.maxon`: the export table's names; `archivenames.maxon`: the external symbols that an archive's members define; `coffnames.maxon`: those of a COFF object, and the DLLs and names of an import library's members, in Microsoft's short form and GNU's form; `tbdnames.maxon`: what a text stub of version 3 or 4 exports for each target, with the libraries that it holds and re-exports), and one answer serves every format (`library.maxon`: the format, the processors, and for each library that the file speaks for, its processor and system, the name it gives itself, its names, the libraries that it re-exports or needs, and what it says of how they are loaded, or why the file is no library that is read). `maxon safeffi check` is its caller | `ast`, `table`, `target` |
 | `timeline` | the trace that `--trace=` writes (`timeline.maxon`): the layout of a compile's trace, made before its tasks start, its modules' names and each task's stage, module and arguments (`TraceLayout`), the drain of the run log once it is stopped, and the laying of each task as one slice for each run of its green thread on that run's processor's lane (`slicesOf`) | `ast`, `table`, `target` |
 | `scratch` | a process's scratch directories (`scratch.maxon`), and the trace of the process's compile, which the compile's own end or else an order's exit writes (`Registry.registerTrace`, `takeTrace`), named by a prefix, the tag of the process's pid space and the process's id, and a tail where its maker gives one (the library's `ownEntryAfterSweep`), which every name the compiler makes from its id spells in ten digits, zero-filled (`Process.idForName`), so that a compile's allocations do not depend on the id, in the system's directory of temporary files (`Directory.temporary`; `ast.noTemporaryDirectoryProblem` says the fix where the system names none, for its caller to report) or a project's: making one empty (`fresh`), and the door to a directory of the process (`ownAfterSweep`), which removes those of a prefix, with any tail, whose process, of this pid space, has ended, through `ownEntryAfterSweep` with `project.removeAfterRun` as its removal, then makes the process's own; `ProcessEnd`, how the registry ends the process, by an exit code or by a signal of the host's; `Registry`, the service that holds every scratch directory and temporary executable the process has made and not removed, which a maker registers before it makes one and withdraws once it has removed it, and which decides how the process exits: an order closes it (`close`) before it ends what the process started, after which no register and no command's own end (`finish`, `finished`) is answered, and its last message removes what it holds and exits (`removeAllThenExit`, `toolchild.exitOnOrder`), while a command that finished first exits by its own end; each process creates one at its entry point and the driver passes its handle down in `Options`, and `removeEndedScratches`, with which a process that ended one of its own, or found one dead, removes what that one had made in the directory of temporary files (the library's `sweepEndedEntries`), which `test`, `mcp` and the runners of the corpus and the spec tests all use: a runner's executables, tier copies and build cache are one directory of the temporary area, `maxon-<kind>-<space>-<process id>` (`Scratch`, `scratch.maxon` of `driver`), which the run removes when it ends | `ast`, `commandline`, `project`, `target`, `timeline` |
-| `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), the join of the units of a module's shares (`unitjoin.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon` and `target`'s register files) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`, `backedge.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the steps of `routine_asm.maxon`, `RoutineOp`, which each architecture's assembler writes, naming its registers by their roles, and which the unit keeps beside the code of each routine), the call that the selector lowers an instruction to where it makes one and the routines make alike, and the shape of each call of the runtime that the selector writes in place or calls (`lowered.maxon`: `runtimeShape`; a message's behaviour record and a coroutine's start are `whenLowering` and `asyncLowering`, the calls and stores that the selector and the machine model both make), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, and which describes the image it made in memory for a model of the machine (`linked.maxon`: where each symbol is, what each live part of the image came from, its segments, the symbols the units gave the routines and the names of types, and the words of the stack depths), and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, signed by `target`'s ad-hoc code signature), and, for `wasm32-wasi`, which has no registers and so no selection, allocation or encoder, the emitter that stands in their place (`wasm_emit.maxon`: each function's IR into a complete wasm function body, a local for each word of each register of the IR (two of a String or a 128-bit vector, four of a 256-bit one), over the facts of `model/machine.maxon` and the calls of `lowered.maxon`; `wasm_ops.maxon` the meaning of each operation; `wasm_routines.maxon` the drop and copy routines and the other `RoutineOp` code, translated at the link from the steps the unit recorded, so that the routines have the one writer), the encoder of the binary format (`wasm_binary.maxon`: opcodes, LEB128, function bodies and the sections of a core module), the link (`wasm_link.maxon`: the function index of each live function after the 12 imports, the address of each piece of data, the shadow stack, the one funcref table and the module's exports `memory`, `cabi_realloc` and `run`) and the component around the module (`wasm_component.maxon`: the constant envelope of WASI 0.2.6 types, lowers, shim and fixup that a runtime runs, written by the compiler with no external tool) | `ast`, `diag`, `ir`, `mxdbg`, `project`, `table`, `target`; the library's `crypto/sha2` |
+| `backend` | the line table of the code it writes and the sidecar of an executable (`lines.maxon`, `sidecar.maxon`; see "Debug info"), the x64 and arm64 encoders (generated), the assembler and code unit (`unit.maxon`: labels, fixups of a kind, sections; x64's instructions in `asm_x64.maxon`, arm64's and the patching of their fields in `asm_arm64.maxon`), the join of the units of a module's shares (`unitjoin.maxon`), instruction selection (`isel.maxon`: the module's functions into machine IR by the rules of each instruction set, `x64.rules` generated into `lower_x64_gen.maxon` and `arm64.rules` into `lower_arm64_gen.maxon`, the helpers every architecture shares, and the primitives of the machine they call, which `isel_x64.maxon` writes for x64 and `isel_arm64.maxon` for arm64, each with its half of the calls and the helpers only its rules name; `rules.maxon`), the machine IR (`mir.maxon`: forms by `FormID`, conditions by `MCond`), what the allocator asks of every architecture and form (`machine.maxon`, over `machine_gen.maxon`), x64's register file and conventions (`regs_x64.maxon`, over the target table's `regs_x64_gen.maxon` and `target`'s register files) and arm64's (`regs_arm64.maxon`, over `regs_arm64_gen.maxon`), liveness, register pressure and spilling with the E5001 test (`liveness.maxon`, `pressure.maxon`, `spill.maxon`, `backedge.maxon`), block parameters in memory (`params_memory.maxon`), colouring, SSA destruction and the colouring's checker (`regalloc.maxon`, `ssa_destruction.maxon`, `colour_check.maxon`) and each architecture's encoder of the machine IR (`encode_x64.maxon`, `encode_arm64.maxon`, which writes maxon's arm64 frame), the drop and copy routine of each type (`routines.maxon`, written in the steps of `routine_asm.maxon`, `RoutineOp`, which each architecture's assembler writes, naming its registers by their roles, and which the unit keeps beside the code of each routine), the call that the selector lowers an instruction to where it makes one and the routines make alike, and the shape of each call of the runtime that the selector writes in place or calls (`lowered.maxon`: `runtimeShape`; a message's behaviour record and a coroutine's start are `whenLowering` and `asyncLowering`, the calls and stores that the selector and the machine model both make), the entry stub of each system (`entry.maxon`, `entry_linux.maxon`, and arm64's `entry_arm64.maxon`) with the green threads' code (`green.maxon`, `green_arm64.maxon`, and `workerstack.maxon` for the doors to the worker's stack and `stackrecord.maxon` for the word for the running stack) and the two ways it starts main (`start.maxon`), the linker, which decides between them by what the program reaches, chooses the entry checks to keep and proves the choice (`entrychecks.maxon`), and which describes the image it made in memory for a model of the machine (`linked.maxon`: where each symbol is, what each live part of the image came from, its segments, the symbols the units gave the routines and the names of types, and the words of the stack depths), and the writers of the executable's formats behind one image (`image.maxon`: the PE writer `pe.maxon`, the ELF writer `elf.maxon`, of either machine, and the Mach-O writer `macho.maxon`, signed by `target`'s ad-hoc code signature), and, for `wasm32-wasi`, which has no registers and so no selection, allocation or encoder, the emitter that stands in their place (`wasm_emit.maxon`: each function's IR into a complete wasm function body, a local for each word of each register of the IR (two of a String or a 128-bit vector, four of a 256-bit one), over the facts of `model/machine.maxon` and the calls of `lowered.maxon`; `wasm_ops.maxon` the meaning of each operation; `wasm_routines.maxon` the drop and copy routines and the other `RoutineOp` code, translated at the link from the steps the unit recorded, so that the routines have the one writer), the encoder of the binary format (`wasm_binary.maxon`: opcodes, LEB128, function bodies and the sections of a core module), the link (`wasm_link.maxon`: the function index of each live function after the 12 imports, the address of each piece of data, the shadow stack, the one funcref table and the module's exports `memory`, `cabi_realloc` and `run`) and the component around the module (`wasm_component.maxon`: the constant envelope of WASI 0.2.6 types, lowers, shim and fixup that a runtime runs, written by the compiler with no external tool) | `ast`, `diag`, `ir`, `mxdbg`, `project`, `table`, `target`; the library's `crypto/sha2` |
 | `cells` | `Words` (`cells.maxon`), the value of every cell of the interpreter's heap (two words and whether the cell lends what it names), in a module of its own so that its one `set` is the only write of a column: another module's write of a field is `E3014` | `ir` |
 | `interp` | the tracking interpreter: runs the IR of a whole program with the primitives written in Maxon and a simulated scheduler of behaviours, and reports a violation of the memory model | `ast`, `backend`, `cells`, `ir`, `project`, `table`, `target` |
 | `model` | the machine model that runs the linked x64-linux image of a program of the runtime tier (`maxon-bin/model`, `model.run`, which gives a `ModelOutcome`: how the run ended (`ModelEnd`: its exit, the signal whose default action ended it, a gap, or an oracle's finding, a livelock among them: the steps it was given taken and the run not over) with the output it wrote by then): `Memory` (a sparse 64-bit space of 4096-byte pages that exist at their first touch inside a mapped range, with `map`, `unmap`, `protect`, `discard`, loads and stores of each `ir.RawWidth` through `widthBytes`, and a `Fault` that names the access and the address), `Races` (`races.maxon`), the race oracle over those bytes, which every access of the memory passes, `Kernel.syscall` (the system calls of x86-64 Linux that such a program makes, answered by number from the `linuxSys` rows of `abi.tsv` with the kernel's results and negative errnos, the output it writes kept, its input given, its entropy from the interpreter's `Rng` of a seed), the fixed processor of `cpuid` and `xgetbv` (`cpu.maxon`), the `MachineClock`, and the `SyscallOutcome` of a call, whose `Gap` names a call or a kind of request the model has no answer for (`GapKind`: files, processes, residue and memory, which a directive can excuse, and unmodelled); the loader, which maps the image's segments and lays out the initial stack with its auxiliary vector (`loader.maxon`); the executor (`machine.maxon`), which gives every IR operation of the lowered functions its meaning through `ir`'s evaluators and makes each call the backend lowers an instruction to by the backend's own description of it, with the steps of the routines (`routineexec.maxon`) and the intrinsic code (`intrinsics.maxon`: the Linux entry stub, the stack wipe, the store of the vector registers, the switch of stacks, the start of a green thread's stack and of a thread) run where the link put them; the frames of the IR's functions, each stack's a stack of words (`frames.maxon`); the process's threads, their futex waits, sleeps and deadlines, and the frames of the stacks no thread runs on (`threads.maxon`), the process's fds and the eventfds, timerfds and event queues among them (`fds.maxon`, `events.maxon`, `eventcalls.maxon`), and the scheduler that picks the thread that runs at a switch point (`scheduler.maxon`) with its search by a seed (`search.maxon`); the signals: their actions, masks and alternate stacks (`signals.maxon`), the x86-64 signal frame a handler runs on and rt_sigreturn reads back (`sigframe.maxon`), their delivery (`delivery.maxon`) and the runtime's handlers of them run as their stubs are (`handlers.maxon`); `layout_gen.maxon` is generated | `ast`, `backend`, `interp`, `ir`, `opt`, `project`, `table`, `target` |
@@ -2193,6 +2193,7 @@ one shape of operands, named as maxon's `X64Backend.maxon` names its encoders (`
 | `setsFlags`, `readsFlags`, `readsMemory`, `writesMemory` | the effects of a form, which a form and its twin agree in; `setsFlags`, `readsFlags` and `writesMemory` are what instruction selection asks of a form, columns of the machine IR's tables (`machine_gen.maxon`) of the same names |
 | `access` of each register operand | read, written, or both (a two-address form, whose definition reuses the operand's register); the base and the index of a memory operand are read |
 | `fixedUses`, `fixedDefs`, `clobbers` | the registers a form reads, writes a result to, or leaves holding nothing, that no operand names (`idiv`: rdx:rax in, rax and rdx out; `mul` and `imul` of one operand: rax in, rdx:rax out; a shift by `cl`: rcx; `rep movsb`: rsi, rdi and rcx) |
+| `address` | what the form does with an address into the stack that it is given, which the check of the stack's addresses reads (see "The stack's addresses"): what its result is (`none`, `moves`, `adds`, `scales`, `subtracts`, `chooses`, `exchanges` or `mixes`), then the bytes a memory form reaches from the address its operands give, or the registers it fixes that hold one. No cell may be empty, and the generator refuses `none` for a form that makes a general register's value of what general registers hold |
 | `vector` of a register operand | the register is an xmm one: the SSE2 forms name xmm registers in their ModRM fields as the general forms name general ones, the encoder takes one as the general register of its encoding number, and `vectorOperands` says which of a form's machine operands are xmm registers |
 | `call`, `ret` | a call clobbers what its calling convention does not keep, and a return reads the convention's result registers |
 
@@ -4233,7 +4234,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
   jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
   places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
-  caller's stack pointer, its parameters, and where its prologue ends (`prologueEndOf`): at the end of its frame setup, before
+  caller's stack pointer, its parameters, where it keeps the address of its room in the stack's area (`MxdbgFuncAreaBase`, 0 for a function
+  that has none), by which a debugger finds a local that lies there (the places `areaSlot` and `areaAddress`; `nameHomes`), and where its
+  prologue ends (`prologueEndOf`): at the end of its frame setup, before
   the copies of its parameters out of their argument registers, where each parameter is still where its caller passed it,
   since a copy may write over the register of a parameter the function never reads; where the frame setup is the entry's
   last code, at the jump to the body, or where the layout leaves that jump out, at the body's first instruction, past the
@@ -4292,7 +4295,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   site that begins at that offset has a `call-entry` row at the place of its call, outermost first, one in no file and on line
   0 for a call with no place, and the writer holds each to the start of an inline range; `--dump-info` tags them `call-entry`),
   the types and their fields, the locals (40-byte records with `MxdbgLocalPieceOffset`: a register by its number in the target's register file, a slot by its
-  displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
+  displacement from the frame pointer or, in the stack's area, from the function's room there, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, this compiler's), by the offset of its two constant words, a constant address by its offset in the constant
   data, a tagged word's key added, and `MxdbgWholeLocal` for a whole local or the 8-byte-aligned byte offset of one 64-bit word of a split aggregate—including a
   split String field's two words at `off` and `off + 8`, with none of `indirect`, `secondWord` or `byRef` set; with `byRef`, how far the place is past the address in the register or the slot), the held
@@ -4456,7 +4459,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     frame stops where it lands in the program's code; one that lands in the runtime's, as from a pause inside a `print`, runs
     to its return into the program's frame that called the runtime and stops there, and runs on where none did, as past the end
     of `main`. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
-    its physical frame's return (the return point with its stack pointer), refused in the outermost frame; an inlined body,
+    its physical frame's return (the return point, reached in that frame alone), refused in the outermost frame; an inlined body,
     which has no return of its own, is walked out of from the depth it is inlined at, until control leaves the body, the walk
     beginning, for a body inlined into an outer physical frame, in the phase that runs a call over, at the return into that
     frame. A test is an outermost frame as `main` is: a body copied straight into what the compiler wrote has no caller of
@@ -4485,8 +4488,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     refused (`the program is already stopped`). A fault stops the program with a `stop` of reason `fault` whose `fault`
     names it as the program's own fault handler would (the host's `FaultClass`): the Windows host by the exception code,
     through the table the handler is written from (`target.windowsFaults`), and the macOS host by the handler's rule for a
-    bad access (`target.isStackOverflow`), walking the paths to the guards of the faulting thread's stacks
-    (`target.stackGuardPaths`) with the figures of the program's sidecar; a sidecar that lacks them is refused at the
+    bad access (`target.isStackOverflow`), with the guard of the faulting thread's own stack, found by the figure of
+    `contextStackGuardOffset` in the program's sidecar; a sidecar that lacks it is refused at the
     launch, naming the rebuild. `detach` writes back the byte of every trap, answers every event
     the system holds for the session (a running program is broken into first, so that a trap a thread took before its byte
     was written back is reported, and put back on that byte, ahead of the break-in), holds every thread from the last
@@ -4521,7 +4524,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     word below it, which the stop wrote. Past that prologue
     the frame below arm64's stub carries the stopped code's link register, which the stub saved `asyncPreemptArm64LinkBelowRecordBytes`
     below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A thread stopped in
-    `rt.stackSwitch` is walked by the rule that the runtime's trace shares ("Stack traces"; `onOneStack`). A return address at the first
+    `rt.stackSwitch` is walked by the rule that the runtime's trace shares ("Stack traces"; `onOneStack`). One in the system's code, in
+    a door to the worker's stack or in a function that `rt.onWorkerStack` runs there is walked on from the thread's system record (`inWorkerStackDoor`). A return address at the first
     instruction of `rt.greenStart`, which the runtime placed on a stack that has not run, is a top frame there (`resumedAt`). A
     frame in the signal
     trampoline `rt.sigreturn` has its own range even where it shares a section with `rt.fault`. The model and the sidecar
@@ -4570,9 +4574,20 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`contextSuspenderOffset`). A step of that thread lets its suspender run too, so it can resume the thread the debugger
     is waiting for. The debugger changes the trap flag in the saved flags too (`contextSavedFlagsOffset`), since a
     preemption can restore them before the step runs. A stop of another thread at a trap meanwhile is put back on it for later.
-    A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there: the
-    stack pointer the return leaves, so a recursive call, or another green thread through the same code, runs on; the green
-    thread may return on another thread, which the step then follows.
+    A call that a step runs over goes to a trap at its return address that holds only for the frame that returns there (next
+    bullet), so a recursive call, or another green thread through the same code, runs on; the green thread may return on
+    another thread, which the step then follows.
+  - **A frame over a resume** (`stacks.maxon`) is never kept as a stack pointer, which changes where the runtime moves a
+    stack. What a motion keeps (the return point of a step, `finish` and `until`, a walk's frame return and where its thread
+    stood before the instruction it steps, a step owed to a signal's handler) is a `StackPlace`: the stack by name and the
+    distance of the stack pointer from that stack's high end. The stack is the one of the thread's records that holds the
+    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from its switch record
+    (`switchStackLowOffset`, `switchStackBaseOffset`); a thread's signal stack on Linux and macOS
+    (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
+    (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
+    from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
+    profile tells one stack from another by the same place of its outermost frame, so a green thread is one row of its
+    stacks wherever its stack lies, and a later green thread on the same memory another.
   - **Frames** are unwound by the frame pointer: the top frame by the code of its function (`push rbp; mov rbp, rsp`, or
     the pushes of a leaf with no frame counted from its prologue or epilogue), the callers through rbp, each with the inline
     sites at its code as frames of their own, innermost first. The code that decoding and unwinding read is
@@ -4760,8 +4775,8 @@ option of that kind is one row of the roster.
 
 - **A program is known to be built with `--heap-profile` by its sidecar**: only such a build links the runtime's function that
   takes a sampled box's stack, `heapProfileSample`, which the allocation hook's profiled form `rt.heapProfileSampleAlloc` calls
-  past its countdown. The form is copied into the heap's door, but the function it calls holds the frame pointer
-  (`__Raw.framePointer`), so it is never inlined and is listed among the sidecar's functions, and every program reaches the door.
+  past its countdown. The form is copied into the heap's door, but the function it calls calls `__Raw.onWorkerStack`, which
+  means its own frame, so it is never inlined and is listed among the sidecar's functions, and every program reaches the door.
   `heap` refuses an executable whose sidecar lists no such function, before it runs anything, naming `maxon build --heap-profile`.
 - **A stack is trimmed offline.** The profile holds the return addresses above the sampled allocation's own frame record, the
   allocator's and the array growth's frames among them. The report drops the runtime's frames at the leaf, so the first frame
@@ -4872,7 +4887,7 @@ what a later pass such as reference counting or an optimization changes.
   measured as it is: those passes rotate a loop before they merge, and a value merged out of its header would keep rotation
   from turning it. The curves' readers and writers of limbs, `feLoad`, `feStore` and `p256Load`, are leaves so
   (`tests/ir/a-guarded-reader-and-writer-of-limbs-is-a-leaf.maxon`). `--explain-inline` (see `docs/CLI_REFERENCE.md`) prints the last verdict on each function: `leaf (hot H of B, cold C of 12)`,
-  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `linked`, `elevated` or `a shape no copy may have`. A call
+  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `linked`, `elevated`, `lends a buffer of its frame` or `a shape no copy may have`. A call
   is replaced only outside a cold block; a function whose calls were all copies is a leaf from then on (maxon's
   `followPromotedLeaves`), so a module's functions are inlined into callees first (`opt.calleesFirst`), and a predicate over
   a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy is blocks of
@@ -5519,7 +5534,7 @@ function pushes those it uses. A function copies its parameters out of the argum
 that the runtime calls on Windows (`import`), none of which takes or returns a float, and the system call convention
 (the number in `rax`, up to six words in `rdi`, `rsi`, `rdx`, `r10`, `r8` and `r9`, the result in `rax`, `rcx` and `r11` lost) only to the
 system calls that it makes on Linux (`syscall`, `emitSyscall`); System V's host convention applies only to
-the call of the vDSO's clock on Linux (`rt.hostCall`, "Green threads").
+the call of the vDSO's clock on Linux (`rt.hostCall`, "The worker's stack").
 
 **Floats across calls.** Which arguments of a call and whether its result are floats is its float signature
 (`ir.FloatSignature`, `maxon-bin/ir/convention.maxon`): a set of the places of the float arguments (below) and a
@@ -6231,8 +6246,10 @@ less than 32 bits to them. One walk over the pieces makes the plan of a stub for
 records into the frame, the arguments on the stack, those in registers, the call, and what it gave, as steps (`StubStep`) whose places are the
 table's. A processor's emitter writes each step (`maxon-bin/backend/foreignstubs_x64.maxon`, for Win64 and System V, and
 `maxon-bin/backend/foreignstubs_arm64.maxon`, for Linux's AAPCS64 and Apple's, which differ on the stack: Apple packs the arguments there to
-their own sizes, and passes every variadic one there, so that on macOS a variadic function does not find them). One step of it calls C, by a plain call on Linux too and never through `rt.hostCall`, which reads the thread's
-context: in the worker that word is libc's. A stub is called by the internal convention, so on System V, where C keeps no vector register, it saves
+their own sizes, and passes every variadic one there, so that on macOS a variadic function does not find them). One step of it calls C, by a
+plain call and never through `rt.hostCall`: the worker has no
+scheduler, so its thread is on the stack that the system gave it, where that door would call too, and on Linux the word that the door reads the
+thread's context from is libc's. A stub is called by the internal convention, so on System V, where C keeps no vector register, it saves
 those that its caller may hold values in; on AAPCS64 C keeps every register that the internal convention does.
 
 A stub takes one word, the address of the record of the call, whose argument words follow its header (`foreignCallArgumentsOffset`). The
@@ -6387,22 +6404,24 @@ its length and its bytes.
   its own (`maxon-bin/backend/foreignslots_x64.maxon` and `foreignslots_arm64.maxon`), and what they do alike in `foreignslots.maxon`. A stub of x64 calls the
   entry, and its return address says which slot it is. One of arm64 puts the slot's number in `x16` and jumps, so `x30` and the stack pointer are as C's call
   left them. The internal convention keeps `rbx`, `r12` to `r15` and the whole of `xmm6` to `xmm15` as Win64 does, System V asks for no more than `rbx`, `rbp`
-  and `r12` to `r15`, and on arm64 it keeps `x19` to `x28` and `d8` to `d15` as AAPCS64 does; the entry of arm64 never writes `x18`. Besides these the entry
+  and `r12` to `r15`, and on arm64 it keeps `x19` to `x27` and `d8` to `d15` as AAPCS64 does; the entry of arm64 gives C its `x28` back and never writes `x18`. Besides these the entry
   of Win64 keeps `rsi`, `rdi`, the flags, the two words of float modes and C's `errno` and `GetLastError`, that of System V the words of float modes and
   `errno`, and that of AAPCS64 `FPCR` and `errno`; on x64 each clears the direction flag. It fills the record of the entry on its frame (the `foreignFrame`
   rows): the registers of the arguments (on arm64 `x8` too, which holds the address of a result in memory), where C's stack arguments start, and C's stack
-  pointer, and calls `rt.foreign.entered` with the slot's number.
+  pointer, and calls `rt.foreign.entered` with the slot's number. It goes through the two functions of an entry from C ("The record of the running
+  stack"): that of arm64 right after its frame record and its own words, that of x64 before the first call, and each through the second after the last one.
 - **Nothing goes on past the entry.** On Windows its unwind data has a handler for both phases. An exception that a program raises, C++'s among them, and an unwind, by
   whatever began it, end the worker there (`rt.foreign.jumped`), before a frame of the program is left. An exception that C raises and handles
   within one callback never gets so far. A fault that C does not handle there ends the worker by its own code, as it does where no callback is around it. The unwind data is given to the system
   as the worker starts (`foreignSlotsDescribed`), and with it a debugger and the dispatch of an exception walk from the program's
   code through the entry to C's, and find in every register that Win64 has a callee keep what C had there. The entry stores
-  the ones that the internal convention keeps as well for that alone, and never loads them: the frames of the program between are told by their frame pointers.
+  the ones that the internal convention keeps as well for that alone, and never loads them, but for `rbx`: the frames of the program between are told by their frame pointers.
+  `rbx` is the frame's register in the unwind data, since the stack pointer goes below the entry's stack record after the prologue.
 - **On Linux and macOS the image has the frames of its code** as C's unwinder reads them (`maxon-bin/backend/frametable.maxon`): an `.eh_frame`, which an ELF
   image has behind a header that a `PT_GNU_EH_FRAME` names, and a Mach-O as `__TEXT,__eh_frame` alone. The code of the program has one row, of the frame
   record that its functions have, the stubs and the entry have their own. The entry's tells of each instruction that moves its frame, so that a walk from the
   handler of a signal finds C from there too, and of the registers that C has a callee keep and the internal convention keeps as well, `rbx` and `r12` to
-  `r15` on x64, `x19` to `x28` and the low halves of `d8` to `d15` on arm64. The frames of the runtime that lie between C's and a later call of the worker
+  `r15` on x64, `x19` to `x27` and the low halves of `d8` to `d15` on arm64, and of `x28`, which names the entry's stack record meanwhile. The frames of the runtime that lie between C's and a later call of the worker
   from a callback push them and tell the frame record alone, so each entry stores what C had there for the walk, as that of Windows does, and its rows say
   where. macOS's unwinder goes from a signal's frame by the frame pointer and the return register that the signal found, and reads no row for the
   instruction that was stopped. The entry has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
@@ -6416,8 +6435,8 @@ its length and its bytes.
 
 The link keeps the slots where a callback type names them and nowhere else, so an image without one has nothing of this. Where it has them, it also holds
 that their code and the two routines of each type reach no thread context: on Windows and macOS (`RoleReach.ofCallbacks`) as far as the functions with which
-the worker talks to the program or ends, which run with a context of the worker's, and on Linux (`RoleReach.ofCallbacksInC`), whose worker has none, with all
-that they reach.
+the worker talks to the program or ends, which run with a context of the worker's, and what gives an area another block, a mapping of the system's that takes no lock; and on Linux
+(`RoleReach.ofCallbacksInC`), whose worker has none, with all that they reach, whose areas may take no more together than the entry has (`entryAreaBytes`).
 
 The reader of a reply (`foreignReplyRead`) reads each word once and looks for nothing at an offset that the reply gives: the text that
 C returned lies where the area ended, which the program has in its own record of the call, and only its length is the reply's, held to
@@ -6478,8 +6497,9 @@ On **Linux** a program's executable has no interpreter and no library, and its w
 serves foreign types also holds what the system's loader reads (`maxon-bin/backend/elf.maxon`): a `PT_DYNAMIC` with `DT_NEEDED` of
 `libc.so.6`, `libdl.so.2` and `libpthread.so.0` (glibc before 2.34 keeps `dlopen` in `libdl`, and musl takes all three names for itself),
 a `DT_RUNPATH` of `$ORIGIN`, the symbol and string tables, a `DT_HASH`, which musl needs, and one `GLOB_DAT` relocation for each import,
-whose words lie in the data segment; and a `PT_GNU_STACK` that keeps glibc from making the stacks executable. Where C calls the program, the frames of the code come before the tables,
-under a sixth header, `PT_GNU_EH_FRAME`. The imports are the
+whose words lie in the data segment; a `PT_GNU_STACK` that keeps glibc from making the stacks executable; and on x64 a `PT_TLS` for the
+two words of each thread's running stack ("The record of the running stack"). Where C calls the program, the frames of the code come before the tables,
+under a header of their own, `PT_GNU_EH_FRAME`. The imports are the
 `workerImport` rows of `abi.tsv`. The file stays an `ET_EXEC` with no `PT_INTERP`: the kernel starts it as a static program and reads none
 of this.
 
@@ -6497,6 +6517,9 @@ The entry's branch into the role comes before the thread's context is set, and t
 that names a context is libc's own. So the runtime's worker code takes its memory from the system, panics nowhere and calls C through stubs
 alone, and the link checks it (`maxon-bin/backend/rolereach.maxon`): it walks every code fixup from the role's entry, its main and its
 stubs, and fails on a section that reads the context, or that calls through a register and has no word on where to, naming the chain.
+What grows a stack, and what gives an area another block, read the context and are where that walk ends (`stackGrowth`): the role's stack
+has no limit, and the link holds the areas of the role's longest chain of calls to the first block of the thread's. A refusal ends the
+compiler as an error of its own, since a program of the user's adds no function to the role.
 
 The names of the libraries go to `dlopen` with `RTLD_NOW` and `RTLD_LOCAL`, and a function is found by `dlsym` on each library's handle in
 their order, which looks in the libraries that one needs too. The worker takes SIGINT and SIGQUIT by a handler that only returns, set before
@@ -8056,8 +8079,9 @@ same routines and the same image.
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
   wrote to standard output and standard error by then, and what the run's probes came to.
-- **Gaps.** A `gap` has a kind. `files`, `processes`, `residue` and `memory` are the kinds that a test of the runtime may say in
-  `// model-gap:` (see "Tests"): a test that reads `/proc`, makes a directory or maps a file; one that asks the system for its
+- **Gaps.** A `gap` has a kind. `files`, `processes`, `residue`, `memory` and `growth` are the kinds that a test of the runtime may
+  say in `// model-gap:` (see "Tests"): one whose stack goes over to another one, whose frames the model would have to move with the
+  addresses that the program holds into them; a test that reads `/proc`, makes a directory or maps a file; one that asks the system for its
   processors' affinity or signals another process; one that reads the vector registers or the stack that a call leaves
   behind, which the model, running IR over values it keeps outside the register file, has no allocation of; and one that holds
   more of the host than a run may, `model.heldBound`, 512 MiB (`Machine.heldBytes`, checked at every step). It charges what
@@ -8747,6 +8771,52 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
   encoder's own choice (a constant 0 as `xor`, a copy and an addition as one `lea`), a counter or a call wrote over. What
   writes and what reads them is the columns `setsFlags` and `readsFlags` of the instruction tables.
 
+**The stack's addresses.** `checkStackAddresses` (`addresscheck.maxon`) says whether an allocated function lets an address into
+its own stack leave it. A stack that moves at a call needs no map of the words in it only where no such address is anywhere but in
+use, so an address made of the frame pointer or the stack pointer may be loaded from, stored to, offset, compared and spilled, and
+may not be:
+
+| Rule | The address is |
+|---|---|
+| `stored` | written to memory that is not a spill slot, an argument of a call on the stack among it |
+| `passed` | in a register that a call reads, a call of the system or of a library too |
+| `returned` | in a register that a return gives the caller |
+| `heldOverCall` | in a register or a spill slot that the code reads after a call |
+| `inVector` | given to a vector register |
+| `otherHome` | that of a word of the frame whose object lies in an area instead, whether an access names the word by the frame pointer or by an address made of it |
+
+It walks the function forward to a fixed point, since the edges carry addresses, with the `address` column of the instruction
+tables, and asks for liveness only for the places that hold one after a call. A word that is an address on one way to a block and
+none on another counts as one, and its difference with an address counts as one too; the difference of two words that are
+addresses on every way is none. So that no finding needs a second look at another function, it trusts no callee: nothing comes back
+from a call that was given nothing. The one address that lies in the frame with no store of the function's own is the caller's frame
+pointer in the frame record, so a load of that word gives an address too. Every compile holds every allocated function to it, with no exception and with no flag asked for (`requireHomes`): a function
+that breaks a rule is an internal error that names the function, the instruction and the rule. Only a test of the runtime reads its
+frame pointer (`__Raw.framePointer`), and one that hands a frame on gets it from the door to the worker's stack
+(`tests/support/runtime/frames.maxon`). The routines written in `RoutineOp` are held where they are written:
+`RoutineOp.emit` refuses an op that takes the frame pointer or the stack pointer as a value.
+
+**The homes of a frame's objects.** What keeps those rules is `settleHomes` (`homes.maxon`), which runs between the removal of dead code
+and allocation, over the machine code that selection wrote. The objects of a frame are its slots, a String's of two words, and its
+frame boxes, those that one instruction names together as one (`frameObjectsOf`). Each has one home, for all its uses:
+
+- **The frame**, where the function only loads and stores the object, or has an address of it that never leaves its own registers. Where a
+  register holds such an address over a call and the code knows which place it is of, the address is made again behind the call.
+- **The area**, a second stack beside the stack that never moves ("The area of a stack"), where the address is stored, passed on,
+  given to a vector register, or held over a call with an offset that only the run knows, and where the code may mean one of two
+  objects of which one lies there, or takes the distance from one to the other.
+
+An address of an object of its own that a function returns is an internal error in either home, since neither outlives the function.
+
+The pass follows addresses from the frame pointer through registers, copies and the edges of blocks to a fixed point, by the `address`
+column that the check reads (`addresses.maxon`), so it asks no selection rule how it uses a slot. It then writes every access and every
+address of an object of the area over to a register with the area's base (`MKind.areaBase`), which it reads again from a word of the frame
+in each stretch between two calls: spilling drops such a register and reads the word again where registers run out, and `E5001` counts
+none of them. A String is an object of two words, so its inline bytes have one home as its words have. What empties the slots at a function's
+start (`slotzero.maxon`) and what wipes a frame buffer name the objects as any instruction does, so both follow the object home. The
+words of the frame past the last object that stays go to spill slots, so the pass holds each access from the frame pointer to one object
+that stays before it ends (`holdFrame`): afterwards a missed one would read a spill slot.
+
 Measured on the kernels of the allocator study (moves and stack operations per iteration of the inner loop; Maxon's figures
 from the study's kernels, ours from the same shapes in machine IR): a counted loop 0 moves (Maxon 1, Go 1); nested loops 0;
 seven accumulators with the counter, the bound and the half, ten live, 7 moves, one per shift of an accumulator that lives
@@ -8926,7 +8996,7 @@ are a `Count`:
 | `__Raw.spinPause()` | `pause`, in a loop that waits for another thread |
 | `__Raw.avx2Level()` | makes no code: the marker that puts the function it opens at level avx2 (see "CPU levels"); it is the first statement of the own body of a function that is no method, closure or generic (`E3979` anywhere else) |
 | `__Raw.xgetbv(index)` | the low 32 bits of the extended control register `index` that x64's `xgetbv` reads (0 is XCR0, the state the operating system saves; edx is clobbered), the IR's `Xgetbv`: it faults where cpuid's OSXSAVE bit (leaf 1, ecx bit 27) is clear, so it is asked after that bit; only x64's back end selects it |
-| `__Raw.frameBuffer(bytes)`, `__Raw.frameBufferWiped(bytes)` | the address of `bytes` bytes (a constant from 1 to 4096, `E3992` otherwise) of the calling function's own frame, rounded up to words, on the machinery of frame areas (`FrameArea`, `ir.Builder.frameArea`): no allocation or free, the same area at each run of the call and an area of its own for each call of the function (a recursion's calls do not share one), alive until the function returns, its bytes not zeroed at the start; the wiped one is overwritten with zeros before the function returns by any way out, a throw among them (every full unwind of the lowering, `unwind`, ends in the `FrameWipe` of each such area, an operation that no pass takes for a dead store), which is how key material leaves a frame (`tests/runtime/a-frame-buffer-is-the-functions-own-area-and-a-wiped-one-is-zeroed.maxon`) |
+| `__Raw.frameBuffer(bytes)`, `__Raw.frameBufferWiped(bytes)` | the address of `bytes` bytes (a constant from 1 to 4096, `E3992` otherwise) of the calling function's own frame, or of its room in the stack's area where the address leaves the function ("The homes of a frame's objects"), rounded up to words, on the machinery of frame areas (`FrameArea`, `ir.Builder.frameArea`): no allocation or free, the same area at each run of the call and an area of its own for each call of the function (a recursion's calls do not share one), alive until the function returns, its bytes not zeroed at the start; the wiped one is overwritten with zeros before the function returns by any way out, a throw among them (every full unwind of the lowering, `unwind`, ends in the `FrameWipe` of each such area, an operation that no pass takes for a dead store), which is how key material leaves a frame (`tests/runtime/a-frame-buffer-is-the-functions-own-area-and-a-wiped-one-is-zeroed.maxon`) |
 | `__Raw.vectorCompareBytesEqual(left, right: r)`, `vectorMatchMask(v)`, `vectorMatchStride()` | the search of bytes on the 128-bit vectors: a vector whose byte is 255 where the bytes of `left` and `right` at its place are equal and 0 where they are not (`pcmpeqb`; `cmeq .16b`, the IR's `VecBin` of `CompareBytesEqual`), a word that gathers such a vector into `matchStride()` bits for each byte, the lowest bits for byte 0, all set for a byte of 255 and all clear for one of 0 (the IR's `VecMatchMask`, defined for the result of `vectorCompareBytesEqual` alone), and that stride, **a constant of the target that lowering folds** (1 on x64, where `pmovmskb` gathers one bit a byte; 4 on arm64, where `shrn` by 4 of the 16-bit lanes and `fmov` leave four, a nibble a byte), of the built-in type `MatchStride`, an integer from 1 to 4 that goes into a `Count`'s place and whose quotient needs no `try` (`WorkerCount` is the same kind of type): the stride is part of the contract, so a caller finds the lowest match as `trailingZeros(mask) / stride` and clears it with `mask and not (unit shl bit)`, `bit` being that quotient times the stride and `unit` the `stride` low bits set. The interpreter has no vectors (the runtime's source never runs under it), so it has no stride of its own: its arms of these operations stop the program, as every vector operation's does. `tests/runtime/the-byte-search-built-ins-find-the-bytes-that-match.maxon` holds them on both strides |
 | `__Raw.vector256Load(address, offset: o)`, `vector256Store(address, offset: o, value: v)`, `vector256OfWords(w0, w1: w, w2: w, w3: w)`, `vector256Broadcast128(h)` | the 256-bit vectors, of the built-in type `__Vector256`, which only the runtime module names, and only a function at level avx2 uses (`E3982`; see "CPU levels"): 32 bytes at any address (`vmovups ymm`), byte i the byte at `address + o + i`; the four 64-bit words from the low end (two `VecFromWords` and a `VecHalves`); a 128-bit vector in both halves (`vinserti128` of it twice, or `vbroadcasti128` where it is a constant). Only the rows that the SHA-256 and SHA-512 routines of AVX2 use exist (see "CPU levels") |
 | `__Raw.vector256Xor`, `vector256And`, `vector256Or`, `vector256AddLanes32`, `vector256AddLanes64(a, right: b)`, `vector256ShiftLanes32Left`/`Right`, `vector256ShiftLanesLeft`/`Right(v, bits: n)`, `vector256ShuffleBytes(v, picks: m)`, `vector256ShuffleDwords(v, order: o)`, `vector256AlignBytes(high, low: l, bytes: n)` | the 128-bit operations of the same names on each 128-bit half of a 256-bit vector by itself, as the instructions of AVX2 do (the same IR operations on registers of the other kind): the bytes picked and aligned and the 32-bit lanes shuffled stay in their half, `n`, `m` and `o` the constants of the 128-bit built-ins |
@@ -8942,12 +9012,14 @@ are a `Count`:
 | `__Raw.codeAddress(name)` | the address of the code of the function of the module that `name`, a string literal, names (`E2004` otherwise, and `E3004` when there is none): what a `callCode1` calls, as a test of the scheduler builds a behaviour's `run` |
 | `__Raw.stackSwitchAddress()`, `greenStartAddress()`, `asyncPreemptAddress()`, `returnPreemptAddress()` | the address of the entry stub's `rt.stackSwitch`, `rt.greenStart`, `rt.asyncPreempt` and `rt.returnPreempt` (see "Green threads") |
 | `__Raw.threadEndWatchAddress()` | on Linux, the address of `rt.threadEndWatch`, the stub's routine that makes a thread which waits for the end of one thread of any process and then sends its own process a signal; on any other system E3104 |
+| `__Raw.calledByCAddress()` | on macOS, the address of `rt.calledByC`, the stub's routine by which a function of the system's calls one of the runtime's (see "The record of the running stack"); on any other system E3104 |
 | `__Raw.preemptHandlerAddress()`, `signalReturnAddress()` | on Linux and macOS, the address of the stub's handler of the preemption signal, `rt.preemptHandler`, and of the restorer it returns through, `rt.sigreturn`; on Windows E3104 |
 | `__Raw.codeMapAddress()` | the address of the link's map of the code, `g.codeMap`, which says where a green thread may be stopped and where else a function's return lies (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
-| `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may have taken below its stack pointer once they have come back: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a stub's own) through the sections its symbol fixups name, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it |
-| `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0; see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
-| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The walk of the chain of records starts there |
+| `__Raw.calleeStackDepth()` | the most that the calls of the function it is written in may have taken once they have come back, of the stack below its stack pointer in the low half of the word and of the stack's area above its room in the high half (`CodeSection.areaBytes`): a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a routine's by its steps, a stub's own) through the sections its symbol fixups name but for those of its entry check, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link, naming the cycle and the function whose depth was asked for. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them. The inliner copies nothing into a function that reads it, neither a leaf nor a body, so what a callee held stays below that function's frame, where the wipe reaches it. A function that reads it asks for its whole depth at its entry (see "Entry checks") |
+| `__Raw.askWholeStack()` | nothing but that: the function it is written in asks for its whole depth at its entry, as one that reads `calleeStackDepth` does, so that nothing it calls grows the stack or links a block of its area. It reads the word and drops the value |
+| `__Raw.wipeStack(depths)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to that pointer less the low half of `depths`, and 16 KiB further in a run of `MAXON_MOVE_STACKS` ("The growth of a stack"), but no further than the stack's low end, which it reads from the record of the stack in use (`switchStackLowOffset`, past the guard), then as many bytes above the area's top as its high half says, so that `wipeStack(calleeStackDepth())` leaves nothing of what the calls before it kept in vectors or frames. It also zeroes the general registers a call may change, and on Linux and macOS it then zeroes the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); every runtime entry that handles key material ends with it (see "The entries that wipe"). A call that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the work has come back, and its process ends. `wasm32-wasi` has no `rt.stackWipe` |
+| `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). Only the runtime's tests read it; the runtime's own walks start from the record that `rt.onWorkerStack` gives the function it runs ("The worker's stack") |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.emptyArrayAddress()` | the address of `rt.array.empty`, the shared empty array ("The shared empty array") |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
@@ -8958,9 +9030,15 @@ are a `Count`:
 | `__Raw.foreignImportsAddress()` | the address of `g.foreignImports`, the words that Linux's loader fills in with the addresses of the C functions of the `workerImport` rows of `abi.tsv`, one for each in their order; 0 in a process that no loader started |
 | `__Raw.foreignSlotsAddress()` | the address of `rt.foreign.slots`, the stubs that C calls the functions of the program by (see "Foreign types"), on x64-windows, x64-linux, arm64-linux and arm64-macos |
 | `__Raw.foreignCallbackType(function, record: address)` | writes the record of the type of a function value that C could call at an address (see "Foreign types"), and gives the word of the value; on x64-windows, x64-linux, arm64-linux and arm64-macos |
+| `__Raw.moveStack(code, arg1)` | `rt.moveStack`: runs a function of the runtime on the worker's stack that may have the running green thread's stack go over to another; it is given the word and the lowest address of that stack that holds anything, and gives how far the stack has moved |
+| `__Raw.stackDoublingsAddress()` | the address of `g.stackDoublings`, how many times the stack that a green thread starts with is doubled first: 0 but in a run of the machine model |
 | `__Raw.counterFrequencyAddress()` | the address of `g.counterFrequency`, where a Windows program keeps the performance counter's frequency once it has read the clock |
 | `__Raw.codeStartAddress()` | the address of `rt.codeStart`, the first byte of the program's code, which the link defines in every build: a return address less it is the code offset a sidecar's tables hold, as the heap profile writes its frames |
 | `__Raw.storeVectorRegisters(at)` | `rt.vectorRegistersStore`: stores the vector registers the internal convention lets a call change at `at`, sixteen bytes each in the order of their numbers, and gives how many; a test reads through it that a wipe zeroed them |
+| `__Raw.runningStackRecord()` | `rt.runningStackRecord`: the address of the record of the stack in use (see "The record of the running stack"), which a test holds to the stack that it runs on |
+| `__Raw.stackSwitch(pair)` | `rt.stackSwitch`: goes from the running stack to the one of the pair's second switch record, and gives the record it left once a switch has come back |
+| `__Raw.setStackLimit(limit)` | `rt.setStackLimit`: sets the limit of the stack in use, in its record and on x64 in the word that an entry check reads, and gives the one before; a test has a check meet it so |
+| `__Raw.useStackRecord(record)` | `rt.useStackRecord`: puts the stack record at an address in use, on whose stack the caller runs, and gives the address: what the worker of a foreign library does with the record it had once C has come back to it |
 
 An operand that the machine takes as an immediate, or the frame as a size, is a constant inside the bounds its row of
 `maxon-bin/ast/builtins_raw.tsv` states with the `constant` fact: the lane of `vectorWord`, the amount of a shift or of
@@ -8992,7 +9070,7 @@ the offset (`lock xadd`, `xchg`, `lock cmpxchg`; LSE's `ldaddal`, `swpal` and `c
 TEB (`mov rax, gs:[rcx + 0x1480]`, `rcx` the slot's offset in `g.tlsOffset`), on macOS the thread's slot of the TSD
 array that `tpidrro_el0` points at, and on Linux the word that `fs` points at
 (`mov rax, fs:[0]`, `tpidr_el0` on arm64), maxon's thread pointer; `callcode`, an indirect call; `callhost`, an indirect call by the host convention, which
-`emitHostCall` (`emitArm64HostCall` on arm64) sets up as it does an import's, and which on Linux is a call of `rt.hostCall` (`emitDoorCall` on x64); and `copyBytes`, a call of the entry `rt.copyBytes`. Each
+`emitHostCall` (`emitArm64HostCall` on arm64) sets up as it does an import's ("The worker's stack" below); and `copyBytes`, a call of the entry `rt.copyBytes`. Each
 ordered access, atomic operation and `spinpause` reads and writes memory, so no pass moves a load or a store across one;
 a plain `loadraw` or `storeraw` is ordered on x64 alone, so on arm64 a word that threads hand over without a lock
 needs an ordered access. The interpreter never runs the
@@ -9001,23 +9079,65 @@ the `addr` of the local's slot. The String operations after them
 say nothing of a String's layout: each lowers to the loads, stores, `rt.alloc` and
 `rt.free` of the layout of the compiler compiling it, here two words (`strptr` the bytes, the length and `stringAscii` read
 from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize` two words). `maxon-bin/backend` writes them
-(`visitLoadRaw`, `visitStoreRaw`, `visitGlobalAddr`, `emitSyscall`, and `emitCallImport`, which aligns the stack itself, since a Maxon
-function's frame is not aligned, and keeps `rsp` in a value that allocation puts in a register Win64 keeps).
-An import's call and a `callhost` write the thread's system record around the call (`enterSystem` and `leaveSystem`, and on Linux `rt.hostCall`,
-which writes the same words of the code that called it by branches and leaves none where the record is another call's;
-Go's `m.libcallsp` and `m.libcallpc` and its `libcCall`): before it, in the context's words at `contextSystemRecordOffset`,
-the stack pointer the call is made with, the frame pointer and then the address the call returns to (`MRef.callReturn`, a
-`lea` of `rip` on x64 and an `adr` on arm64), and after it a 0 in the address and then in the stack pointer; the frame
-pointer is never cleared. sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last,
-cleared first): a reader tests only pc, so a record whose pc is 0 is no record, whatever the other two words hold, and a
-debugger walks a thread that is in the system's code from a record whose pc is not. Only the call that wrote the record
-clears it. The call chooses where it writes in three steps, each a conditional move: the base is room of the call's own
-frame where the thread has no context (a thread of the system's that runs the runtime's code), else the context's record;
-the sp word is read through the base; and the record is the room of the call's own frame where that word is not 0 (a call
-made from a callback of the system, a signal's handler among them, even one that lands between the outer call's stores),
-else the base. The call writes and clears through that one register, so it takes no branch, and a call from a callback
-leaves its caller's record in place. A handler that lands between a call's clear of pc and its clear of sp writes its own
-frame's room and leaves no record of its call.
+(`visitLoadRaw`, `visitStoreRaw`, `visitGlobalAddr`, `emitSyscall` and `emitCallImport`).
+
+**The worker's stack.** An import's call and a `callhost` go through `rt.hostCall` (the stubs that call C in the worker of a foreign
+library call it plainly, on the stack that the system gave that worker's thread: "Foreign types"), and a function that the runtime gives to
+`__Raw.onWorkerStack` runs through `rt.onWorkerStack` (`maxon-bin/backend/workerstack.maxon`; Go's `asmcgocall` and
+`systemstack`), which passes it, after its word, the frame pointer of the code that called the door. Both are one door: where the
+caller is on the running green thread's stack, the code is called on the stack that the thread had when it switched to the green
+thread (`contextSwitchOffset`'s record), so a library's code never runs on a green thread's stack, whatever depth it needs. On any
+other stack the door calls where it stands: the thread's own stack, that of a call that left a green thread's already (a callback
+of the system, or a function on the worker's stack that calls the system), a
+signal's, a thread with no context, and every call of a program without the scheduler. The door decides by its frame's address
+against the bounds of the green thread's stack, and by nothing that it writes itself, so the answer holds wherever a handler lands,
+and not by whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and the
+preemption signal's handler reads one on the signal's stack.
+A site puts the host convention's arguments in their registers, and those past them from its stack pointer up, and names the code and
+the count of the words on the stack in two more registers (`rax` and `r11`, `x9` and `x10`); the door copies those words, for which it
+needs no signature. It keeps for its caller what the internal convention keeps and the system's does not, xmm6 to xmm15 by System V.
+On Windows the TEB's bounds of the running stack stay those of the thread's own, as Go leaves them: the kernel grows that stack by them,
+and a DLL's function probes its frame from the limit. No code of the system runs on a green thread's stack but the dispatch of an
+exception, which calls the vectored handlers before it looks at the bounds. The door's frame on the worker's stack is a frame record over the return of the switch that left that stack, so the
+chain of `rbp` leads up that stack to the thread's start. The word for the running stack goes with the stack pointer both ways too
+("The record of the running stack", below).
+The runtime's walks of the running thread's stack run there, each from the frame pointer that the door gave it, so that a
+green thread's stack holds no more of one than the call of the door: the fatal door's listing (`fatalTraceback` and
+`fatalTracebackAlone`), the heap profile's sample (`heapProfileSample`) and the sanitizer's stack of a box
+(`capturedStack`), as Go takes a sample and prints a panic on g0. No function of the runtime takes the address of its own frame
+record (`runtimestacks.maxtest`, which also lists the functions that read a stack pointer, a frame pointer or a bound from a
+record). On Windows a fault's vectored handler runs on the stack that failed, below what the system's dispatch took of it, so
+`rt.fault` and `rt.lastFault` leave for the worker's stack too before they claim the exit (`rt.faultExit` and
+`rt.lastFaultExit`, run by `rt.onWorkerStack`), and use little of the failing stack; the door's record, whose frame pointer is the
+faulting code's, leaves the listing on the green thread's stack to go on from the fault's registers.
+Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does
+on g0, an ask waits for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). The
+same holds of the fatal door that a fault goes through, which stands on the thread's signal stack on Linux and macOS: a switch
+from there would leave it on a stack that the thread's next signal writes over. A fault that waits there for the exit claim of
+another failure leaves its processor for good to that one, which may need it to come back from a call (`exitClaimWait`). On Linux
+the runtime makes
+its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
+clock of the vDSO (`clockGettime`), a `callhost`, and the clone that starts a process (`cloneChild`), since the child runs on its
+parent's stack until it executes. On every system but wasm32-wasi, the slow paths of the allocator that take the page heap's
+lock or the central record's (`lockHeap`, `runtime/pages.maxon`) go through `rt.onWorkerStack` too: no code takes them on a green
+thread's stack, as Go takes `mheap.lock` on the system stack alone, and no lock is taken under them
+(docs/internals/memory-allocator.md, "The locks of the slow paths").
+The door reads the thread's context, so only a thread of the runtime's may use it. The worker of a foreign library is on
+Windows and macOS a process of the runtime's own, whose main thread has a context. On Linux C's own start-up runs it, so the thread
+pointer is libc's, and its first word is no context: code that runs there may use neither door, which the link holds
+(`maxon-bin/backend/rolereach.maxon`).
+
+The door writes the thread's system record around the call (Go's `m.libcallsp` and `m.libcallpc` and its `libcCall`): before it, in the
+context's words at `contextSystemRecordOffset`, the stack pointer of the code that calls the door, its frame pointer and then the address
+the door returns to, and after it, once the thread is back on the stack it left, a 0 in the address and then in the stack
+pointer; the frame pointer is never cleared. sp is the record's owner flag (set first, cleared last), and pc is its validity flag
+(set last, cleared first): a reader tests only pc, so a record whose pc is 0 is no record, whatever the other two words hold. A door
+that finds the sp not 0 leaves the outer call's record in place. So a thread is off the stack of the green thread it runs only
+inside the switch or while it has a record, and whoever finds it there goes on from the record: a stop ("A stop at a return"), the runtime's
+traces and samples of the heap (`nextFrameRecord`, `runtime/trace.maxon`) and the debugger and the profiler (`FrameWalk`). The
+way back gives the frame pointer back before the stack pointer, since a trace of the green thread's stack goes by the frame pointer
+alone. The scheduler's own calls write the record too, on the thread's own stack, and count as no call of the green thread that the
+thread may still name (`leftGreenStack`).
 
 **From an entry to a function.** The runtime entries the compiler calls are the `entry` rows of `maxon-bin/ir/runtime_entries.tsv`
 (`ir.Rt`), and its `function` rows name the function of `runtime/` that defines each one with its signature
@@ -9050,26 +9170,29 @@ the stub and the String routines (see "The ASCII bit"), which then passes the ex
 that exits with the leak report and 99 when
 a box is live, and gives the code back otherwise. Behaviour, exit codes and messages are maxon's runtime's.
 
-**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot. Before
-`main` the stub takes it with `TlsAlloc`, first of all, panics when it is not one of the TEB's 64 inline slots (as
-maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps its offset in the TEB's slot array in
-`g.tlsOffset`, and stores the main thread's context, the global `g.mainContext`, in that slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that `TlsAlloc` is the one call into the system the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
+**Threads.** Each thread keeps its context, a record of `contextBytes` (`maxon-bin/backend/abi.tsv`), in one thread-local slot, the
+word for the running stack in a second and the limit of that stack in a third ("The record of the running stack", below). Before
+`main` the stub takes them with `TlsAlloc`, first of all, panics when one is not one of the TEB's 64 inline slots (as
+maxon's `emitRequireTebTlsSlot` does, `TLS_OUT_OF_INDEXES` included), keeps the first's offset in the TEB's slot array in
+`g.tlsOffset` and the others' from the TEB's start in `g.tlsStackOffset` and `g.tlsLimitOffset`, and stores the main thread's context, the global `g.mainContext`, in its slot of the TEB itself, as `TlsSetValue` stores an inline slot (Go's `settls`), so that the calls of `TlsAlloc` are the only ones into the system that the thread makes before it has a context, whose system record names every later one to a walk of the thread; a program without
 the scheduler needs it too, since the heap is the thread's. Then it calls `rt.runMain` (see "Main with or without the
 scheduler"). A thread the runtime makes starts at `rt.threadStart`, which `CreateThread` calls by Win64 with the thread's
 context: it saves the registers Win64 keeps that the internal convention does not (`rsi`, `rdi`) and the one it holds
 the context in (`rbx`), stores the context in its slot of the TEB, keeps the fault handler's stack
 (`SetThreadStackGuarantee`) and calls the runtime's `workerMain` with it, after whose return the thread ends. The ABI table also has the layouts of a frozen
 value's box, a service's record, a behaviour's record with its request slot, the scheduler's record, a processor, a green thread's
-record, a pooled stack and a thread's block.
+record, a free stack's links and a thread's block.
 
 **Threads on Linux.** The context of a thread is the word that its `fs` points at, as maxon's runtime keeps its slot block: the entry
-makes `fs` point at `g.tlsSlot`, which holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
+makes `fs` point into `g.tlsSlot`, at the word that holds the address of `g.mainContext` (`arch_prctl(ARCH_SET_FS)`), and moves the main
 thread to a stack of the same 256 MB reserve that a worker has (`mmap` with `MAP_NORESERVE`, its lowest page the guard), since
-the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, stores the
-context in the stack's top word and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
-(`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
-word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
-`workerMain` with the word it finds at its stack pointer. When that returns it stores `threadEndGone` in the context
+the kernel's is as large as the shell's soft limit. To start a worker the runtime maps its stack the same way, keeps the last
+`threadWordsBytes` of it for the words around the thread's `fs`, stores the context there (`threadPointerOffset`), and calls `rt.threadStart` with the address where they start (`callCode1`), which clones the thread
+(`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with its
+stack from there down, below the areas of its own stack and of its handlers, and its thread pointer at the context's word. The records of the
+context have those areas before the `clone`, since a signal may find the new thread at its first instruction. It starts after the `clone`, gives
+itself a signal stack and calls
+`workerMain` with the context. When that returns it stores `threadEndGone` in the context
 (`contextEndOffset`), a release after its last use of the stack, and exits (Go's `exitThread`): the next thread made may start on the
 stack at once, so no instruction between the two reads or writes memory. A thread's sema is a futex count in its block, and a note a futex
 word of 0 or 1 (Go's lock_futex.go: `FUTEX_WAIT_PRIVATE` while the note is 0, and a waker's `FUTEX_WAKE_PRIVATE` after it puts 1
@@ -9079,30 +9202,28 @@ processors by its affinity mask (`sched_getaffinity`), as maxon's does. The proc
 
 **Green threads.** The compiler holds what green threads need of it, and the runtime schedules them (`runtime/README.md`,
 "The scheduler and Go's"). A thread's context is Go's M, the OS thread: beside its scheduler, the link of every such
-thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
-switch record of its scheduler, Go's g0, the room its clock and its take of events go through, its sema, the link of the
+thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, the switch record of its own stack, on
+which its scheduler runs (Go's g0; `contextSwitchOffset`), the stack record of its handlers (`contextHandlerRecordOffset`), its block (the room its clock and its take of events go through, its sema, the link of the
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
-preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
-preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
+preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code that the
+preemption signal calls, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
-system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write, on Linux `rt.hostCall`), and whether it runs an
+system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorkerStack` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
-next one made takes the context. `contextBytes` is 33 words, which the entry reserves for the main thread, so the stub of the compiler that built a
-program fixes it and the offsets the stub reads. The entry stub of either system has these routines for them, each a section that the
+next one made takes the context. `contextBytes` is 74 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the doors of "The worker's stack"), each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
 - `rt.stackSwitch`, called by the internal convention with the address of the context's pair of switch records, saves
-  the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, on Windows
-  also the TEB's bounds of the running stack (StackBase, StackLimit and DeallocationStack, which the kernel grows a stack
-  and raises its overflow by), loads the second's, and returns on its stack with the first record: to the switch that
+  the registers the internal convention keeps (rbx, r12 to r15, xmm6 to xmm15) and rbp and rsp into the first, loads the second's, puts its stack record in use, and returns on its stack with the first record: to the switch that
   left it, or to `rt.greenStart` on a stack that has not run. A switch is a call to the code that makes it, so it keeps
   what a call keeps and no more, as maxon's `__gt_context_switch` does; the switch record's layout (`switch*Offset`) is
-  held to the convention's kept registers when the stub is written.
+  held to the convention's kept registers when the stub is written. x28 is none of them on arm64: the switch sets it.
 - `rt.greenStart` calls the code in r12 with the word in rbx, which the runtime seeds a new stack's record with.
 - `rt.asyncPreempt` is where the monitor makes a green thread it stops resume (Go's `asyncPreempt`): it saves the flags and
-  every register, xmm0 to xmm15 whole, calls the code at `contextPreemptCodeOffset` with the thread's context, and goes on at
-  the address the thread was stopped at with every register as it was. The stop writes that address into the word below the
+  every register, switches to the thread's scheduler by `rt.stackSwitch` with `intentAsked`, and, once it is switched back to, goes on at
+  the address the thread was stopped at with every register as it was ("A stop on the worker's stack", below). The stop writes that address into the word below the
   stopped stack pointer before the thread runs the stub's first instruction (`resumeAt`), so a walk of the stack finds the
   stopped code through it from there on; no code writes below the stack pointer, so the word holds nothing. The word is the top
   of the stub's frame, which its first instruction makes whole: it lowers the stack pointer once (`asyncPreemptX64FrameBytes`
@@ -9113,12 +9234,10 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   word, as Go's does, since the kernel lays the frame of a special user APC (`QueueUserAPC2`), which may run as the thread
   resumes, right below the stack pointer (`target.preemptResumeMoved`). The gate's step `memcheck of a preempted program` holds
   the Linux form to no error. On Linux and macOS the stop is the signal's handler, on the stopped thread itself. On Windows it is
-  the monitor's thread, and Windows grows a stack through its guard page only for the thread whose stack it is, by its
-  TEB's bounds: the monitor writes the word only where `VirtualQuery` finds its page committed and not the guard page,
-  and otherwise leaves the green thread running, counted as `guarded`, for its next ask. A stop is taken only with at least
-  `asyncPreemptStackBytes` between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
-  and the code it calls on that stack need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
-  whose stub's frame and what a stop reaches before the switch to the scheduler's stack outgrow it. On Windows the monitor
+  the monitor's thread, which may write the word since a green thread's stack is committed whole. A stop is taken only with at least
+  `asyncPreemptStackBytes` (512) between the stopped stack pointer and the stack's low end, the room that `rt.asyncPreempt`'s frame
+  and the return of its switch need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
+  whose stub outgrows it. On Windows the monitor
   also sends a thread to `rt.asyncPreempt` only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the
   kernel handling an exception or a system call (Go's `preemptM`). On Linux and macOS the stub also has `rt.preemptHandler`,
   the handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
@@ -9132,20 +9251,140 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   `rt.interruptHandler`, the handler of a watched interrupt (`maxon-bin/backend/interrupt.maxon`, `runtime/interrupts.maxon`), whose address
   the entry keeps in the main thread's context (`contextInterruptHandlerOffset`, a word the main thread has no other use for) for the
   runtime to install; SIGQUIT waits for its end on Linux and macOS too.
-- `rt.hostCall`, on Linux (`maxon-bin/backend/workerstack.maxon`, Go's `asmcgocall` and the stack switch of its `nanotime1`), is what every
-  `callhost` there calls: with the address of the code in `rax` (`x9` on arm64), its arguments in the registers of the host
-  convention and, stored from the stack pointer up, `r11` (`x10`) words of arguments more. Nothing says how much of a stack the
-  system's code takes, so a call from a green thread's stack runs on the thread's own, below the stack pointer that the switch to the
-  green thread left in the thread's switch record. Whether to leave is asked of the stack pointer against the bounds of the green
-  thread's stack, and not of whether the context names a green thread: `execute` reads the clock for the run log before it clears that word, and
-  the preemption signal's handler reads one on the signal's stack, and there, as on a thread with no scheduler or no context, the call
-  runs where it stands. The system record is written before the stack is left and cleared once the thread is back on it, so a
-  thread off its green thread's stack has a record of where it left it. The door saves the xmm registers that the internal
-  convention keeps and System V does not, so the call is one of the internal convention to the allocator.
 - `rt.returnPreempt` is where a return into the program's code goes that was changed to it (`greenReturnSlotOffset`, `greenReturnToOffset` of
   the green thread's record): it writes the address the return had into the word below the stack pointer, says in the record that no
   return is changed, and goes on in `rt.asyncPreempt`, which finds the registers, the flags and the stack that a stop at that address
   would leave it. The link holds what it takes of the stack to `asyncPreemptStackBytes` too.
+
+**The record of the running stack.** Each stack that compiled code runs on has a *stack record* (the `stackRecord` rows of
+`maxon-bin/backend/abi.tsv`): the limit that the stack pointer of a function may not pass, the bounds of the area that the objects of a
+function whose address leaves it lie in, and the stack's top with the class of its size. One word of each thread, the word for the
+running stack, holds the address of the record of the stack in use, so that code finds what bounds it with no look at its thread's
+context (`maxon-bin/backend/stackrecord.maxon`). The code of a function that has an area reads the word and the record's area words ("The
+area of a stack"), and the check at a function's entry the limit ("Entry checks"), which is 0 for a thread's own stack and any other that does
+not grow. The size is for whoever moves the stack or asks for its bounds ("The growth of a stack").
+
+- **The records.** A switch record starts with the stack record of its stack, so the two have one address: a green thread's is in its
+  own record, and the one of a thread's own stack in the thread's context, from the thread's start on, with a scheduler or without
+  one. A context has a second stack record, which is in use while a handler that the system called on the thread runs the
+  runtime's code: a signal's on the thread's signal stack, and on Windows a fault's on the thread's own stack. A vectored handler there
+  has left a green thread's stack before it calls any compiled code, so that nothing moves the stack under the CONTEXT that it was
+  given, and it does not take the record of the thread's own stack, whose limit a fault that spent that stack has passed.
+  A handler on a thread that has no context makes a record of its own on the stack that it runs on.
+- **The word** is on x64 Linux the second below `fs`, read and written by one instruction; on x64 Windows a second
+  thread-local slot of the TEB, by its offset in `g.tlsStackOffset`; and on arm64 the register x28, which the allocator gives no value,
+  the convention between functions does not name and no switch record holds.
+- **The limit's word.** On x64 the thread has the limit of the stack in use in a word of its own too, which the entry check compares the
+  stack pointer with: the one below `fs` on Linux, and a third thread-local slot on Windows, by its offset in `g.tlsLimitOffset`. It is
+  written right after the word, from the record. `rt.setStackLimit` changes the limit of the stack in use, in the record first and then
+  in the word; the limit of any other stack is changed in its record alone, and is in the word once that stack is in use.
+- **Who writes it** is the code that takes the stack pointer to another stack, and no other: `rt.stackSwitch`, the doors of "The
+  worker's stack", the entry, `rt.threadStart`, and the handlers of signals and of faults. It names the stack that the stack pointer is
+  on wherever compiled code can run. A switch, and a door on its way out, write it right after they load the stack pointer; a door on its
+  way back writes it right before; what comes between the two is the stub's, where the monitor stops no green thread. A handler
+  on x64 Linux keeps the word that it found on its stack, with the limit's, and gives both back as it returns, whatever the signal
+  stopped, another handler among it, or the code between the two writes. A door keeps the word in its frame. On arm64 the kernel gives x28 back with the other registers.
+- **In the worker of a foreign library on x64 Linux** `fs` is the C library's, and so is every word from it up. The two words lie below
+  it, as Go has `g` at -8(FS), and are ours there: an image that serves foreign types has a `PT_TLS` header of 16 zero bytes
+  (`maxon-bin/backend/elf.maxon`), and the executable's block of thread-local data ends at the thread pointer (the x64 ABI's variant II). So the
+  loader gives the words to every thread of the process, 0 at first, to one that C makes too. The role's start puts the record of the
+  main context in use, which has no limit, with the thread's areas on the stack that C began on; on arm64 it sets x28, and on macOS and
+  Windows the entry has the record in use before the role begins.
+- **An entry from C** (`foreignslots_x64.maxon`, `foreignslots_arm64.maxon`) begins with `emitX64EnterFromC` and ends with `emitX64LeaveToC`
+  (`green.maxon`), before and after any compiled code: it has a record of its own at the stack pointer that C called on, with no limit and 512
+  bytes of area (`entryAreaBytes`), and gives both words back as it found them. So it does not ask on which thread or stack C calls, whether another
+  such entry is under way below it, or whether a signal came in the middle of a take. C may call on a small stack, as a
+  signal's of 8 KiB, with data of its own below it: so the block is no more than the code under an entry takes of it, and an entry touches nothing
+  below what it uses. Where the thread has a context the area grows by the system's mappings, with the thread's own area in use
+  meanwhile (`isEntryArea`), and the entry gives the last block back (`endEntryArea`). On a thread without one the link holds what such an
+  entry runs to the first block.
+  C may jump over an entry, or leave the stack that it stands on. The words then name the record of that entry, on stack that C has taken again, until
+  C has come back to the worker's code. So an entry reads nothing by the words that it finds, the handler that ends the worker is an entry with a
+  record of its own too, and the one call of C in the worker (`stubCalledPlain`) puts the record that it had in use again.
+- **C on arm64** keeps x28 across a call as it keeps any register that AAPCS64 has a callee keep, but may have a value of its own in it
+  while it runs. So what the system enters sets x28 first, and macOS's `rt.threadStart` gives pthread's back. `rt.asyncPreempt` neither
+  saves nor loads it: the switch that has the stopped green thread go on, on whatever thread, sets it. An entry from C begins with
+  `emitArm64EnterFromC` and ends with `emitArm64LeaveToC` (`green_arm64.maxon`), which keep C's x28 in its frame.
+- **`rt.calledByC`** (`entry_macos.maxon`) is such an entry for one function of the runtime's, whose code and word lie at the address that C
+  gives: macOS's libpthread calls the destructor of the worker's key by it (`servingThreadEnded`), on a thread whose context is gone by then. The
+  link holds that function to code that reads no context and stays within the entry's area (`requireThreadEndReach`).
+
+**The area of a stack.** An object of a frame whose address leaves the function lies in the *area* of the stack that the function runs on
+(`maxon-bin/backend/areastack.maxon`, `runtime/areas.maxon`), as LLVM's SafeStack splits a frame. An area is a chain of blocks that never
+move, so an address of such an object, which another thread, a closure or a box of the heap may hold, stays good while its function runs,
+wherever the stack itself goes. The stack record holds the area's top, the end of the block that the top is in, the address of that
+block's first object and a block that is kept.
+
+- **The take** ends the prologue, but on a rare way of the function's (below): the top goes up by the function's bytes, a multiple of 16, and its old value, the address of the
+  function's room, goes to the last fixed slot of the frame. **The give** starts every epilogue that follows a take, a throw's too: the top goes back to that
+  address. Each is one store by the thread that runs on the stack, so a stop, a signal or a switch finds the area as it is before or
+  after it, and a green thread takes it along in its record. A coroutine that never finishes gives nothing back; its blocks go with its
+  record (`endArea`).
+- **A take on a rare way** (`maxon-bin/backend/areatake.maxon`). Many a function needs its room on one way alone, as where it writes the text of
+  an error. It takes the room there and not in its prologue: at the start of the last block that every read of the room's address comes
+  after (`MKind.areaTake`). Its other ways take nothing, the returns after the take give the room back (`MKind.areaGive`), and a way that ends the program
+  gives nothing. The block never runs more often than the prologue does, so no estimate of the ways is asked. The prologue takes the room all the same where such a block
+  lies in a loop with no other above it, where a return follows both with the room and without it, where every return follows it, and in
+  a function that asks for its whole depth. No room is given back before a return, since a call may have kept or given back an address into it.
+  The bounds of the link count the function's room for all that it calls, and so stay bounds. `requireHomes` ends the compile where the
+  allocated code reads the room's address on a way that may not have taken it, takes it twice, or returns with it. The frame's word of the
+  address holds nothing before the take, so the records of the locals that lie in the area cover only the code between the take and the
+  gives (`AreaStretches`).
+- **Who takes none.** The inliner leaves a function of the
+  runtime a call of its own where it hands a frame buffer to a call (`opt.lendsBuffer`): a copy of the clock's read, which few ways through a
+  switch go, would have every switch take room for it, since all of them end in one return. A green thread's record has the words of its area from the time it is made
+  (`makeArea`), a start only empties the area, and the end of a run looks once whether the run linked a block.
+- **The edge of a block.** A take that the block has too few bytes left for, and the give of the first object of a linked block, leave for
+  code behind the function's last block, which calls `rt.areaMore` or `rt.areaLess`. The block given back is kept, and it is always the one
+  that was linked above the block that the top lies in now: those two cross to it and back in a few instructions, so a call at the edge of
+  a block, made again and again, takes memory once and costs little. Every other crossing goes on in `rt.areaMoreSlow` or
+  `rt.areaLessSlow`, which keep every register that a call may change, since the arguments or the results are in them, go to the thread's
+  own stack by `rt.onWorkerStack` and call `areaGrown` or `areaShrunk`.
+- **The blocks.** A green thread's first is 512 bytes of its record, and the others are runs of the page heap. A thread's own stack has
+  64 KiB and its handlers 16 KiB, both taken from the top of the stack at the thread's start. On Windows they are zeroed then, since the
+  system, which looks for the frames of an exception that no handler takes, reads the stack up to its top word by word and leaves it at a
+  return address that its own code left there before the start. The blocks after the first 64 KiB are
+  mappings of the system's, since the code on that stack may hold the page heap's lock. A give keeps the block that it gives back and
+  returns the one kept before to the system, a take that the kept block is too small for returns that one too, and the thread's end returns
+  the last (`endOwnArea`). The child of a Linux clone runs on its parent's stack and record and never returns, so the parent puts the area
+  back as it was (`areaRewound`). Each block is twice as large as the one before it, up to 1 MiB,
+  and the blocks of one stack take 256 MiB at most, which bounds a thread's mappings at some 260: a recursion that only fills areas
+  ends in `panic: stack overflow` as one that fills the stack does. The last 8 KiB of a block of a thread's own stack are out of reach of
+  all but the slow path, which runs on that stack itself. A handler's area does not grow: a handler that spends it is a fatal error.
+- **A program that needs no growth** has none. With no scheduler, the link adds up the areas of the longest chain of calls from the entry
+  (`areadepth.maxon`), where a function whose address the code takes, and a method of an interface whose table it takes the address of,
+  count as called by every call through a register. Where the chain
+  has a bound, which a recursion has not, and it fits the smallest first block, the link leaves out the slow path and all that only it
+  calls (`SchedulerChoice.areasFit`). A program that only prints is one.
+- **A function that asks for its whole depth** (one that wipes, or says `__Raw.askWholeStack`) asks at its take for the most that its calls take of the area beside its own
+  room, so none of them links a block and the wipe reaches all that they left ("The entries that wipe").
+- **`MAXON_MOVE_STACKS=<n>`** has every take and every give go to the runtime (`moveArea`): each room is then a block of its own, and a
+  give fills it (`filledAreaWord`), so that a read of an object whose function has ended reads the fill. It moves the stacks of green threads
+  too, one move for as many checks as it says, and each then stands above a page that nobody may touch ("The growth of a stack").
+
+**A stop on the worker's stack.** All that a stop puts on the stack of the green thread it stops is the frame of `rt.asyncPreempt` and the
+return address of its call of `rt.stackSwitch`: 400 bytes on x64 and 288 on arm64, under the 800 that Go keeps below a goroutine's stack
+guard for calls that make no check. The rest runs on the worker's stack, as Go's `asyncPreempt2` goes on on g0 by `mcall`:
+
+- **The switch** is the one that a park makes. The green thread's switch record gets its stack pointer and frame pointer, with the return
+  into `rt.asyncPreempt` at the stack pointer, so whoever lists the green thread while its thread is off its stack goes from there to the
+  frame record of the stub and on to the code that was stopped, and the worker's stack holds no frame of the green thread's: it may
+  go on on another worker, and the one that it left finds its stack as after any switch back.
+- **The judgement** (`rt.asyncPreempted`, in `execute`) looks at the ask again. One that is gone, that a lock or a test holds off, or that
+  finds a bracketed call begun stops nothing: the scheduler switches straight back, with the green thread on its thread and its processor.
+  Any other puts the green thread on the global run queue. The link bounds what the judgement and its calls take of the worker's stack
+  (`asyncPreemptJudgeBytes`), and refuses a recursion under it.
+- **The record** of a green thread that is stopped so says that the stub's frame is on its stack, from the stop until it runs again. It says so in
+  the word that takes its code's result once it has finished (`greenResultOffset`), so the stop has no word of its own that every switch to a
+  green thread would read. `keepStopped` and `resumeStopped` keep its heap's figures and its CPU clock over that time, as `switchToScheduler`
+  does for one that switches by itself.
+- **The vector registers.** x64's frame holds xmm0 to xmm15 whole. The upper halves of the ymm registers are in no code that may be stopped:
+  only the runtime's module names a 256-bit vector, its own code is never stopped, and the backend marks no function of a test of the
+  runtime's that holds one as stoppable (`encodeX64Function`). arm64's v0 to v31 take 512 bytes, so the stub saves them in the thread's block
+  (`threadBlockVectorsOffset`, Go's `xRegPerP.scratch`), and the scheduler moves them to a room that the green thread holds only while it is
+  stopped, and back to the block of the thread it goes on on. The rooms are a free list of the scheduler's under its lock
+  (`schedFreeVectorsOffset`), which the scheduler takes as it queues the green thread: the stopped code, which may be anywhere in the
+  program's, takes no room and no lock.
 
 The monitor may stop a green thread only in code that holds nothing of the OS thread it runs on, which is maxon's and
 Go's rule that the runtime's own functions are not asynchronously preemptible: a section of code is preemptible when it
@@ -9159,9 +9398,146 @@ then a word for each run of the code of one kind, in the order of the code, and 
 that the monitor may stop a green thread there (`codeProgram`), or where the function returns: through its frame record
 (`codeFramed`), above the registers it has pushed on x64 and in x30 on arm64 (`codeLeaf`, whose row holds the count of the pushes and
 their bytes, so a leaf that pushes has a row of its own), or that nothing says it (`codeOpaque`, the stub's code). The encoder gives a
-function its kind as it writes the prologue. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
+function its kind as it writes the prologue. An entry check that the link keeps (see "Entry checks") is a leaf that
+pushes nothing, a row of its own, except in a function where a green thread may be stopped, which is one row whole. `codeRowAt` (`runtime/green.maxon`) searches the rows with an address by halves; an
 address outside the image finds the last row, `codeOutside`. `tests/runtime/stack-switch.maxon` switches between two stacks by hand, reads the map, and stops
 on both systems a thread of its own, which holds no processor and so is never stopped by the monitor.
+
+**Entry checks.** A function starts with a check that its stack has room for it (`maxon-bin/backend/stackcheck.maxon`), as Go's
+do: it compares the stack pointer with the limit that the record of the stack in use holds, and where the stack is too short
+calls `rt.moreStack`, before it has taken any of the stack. A stack that does not grow, as a thread's own, has the limit 0, which no stack
+pointer is at. On x64 Linux a check is
+
+```text
+grow:  call rt.moreStack
+       jmp body
+f:     cmp rsp, fs:[-8]      ; the limit of the stack in use
+       jbe grow
+body:
+```
+
+with the function's symbol at the compare, so that the branch back and the jump over are both short: 18 bytes, 20 on Windows, where
+the offset of the limit's slot is loaded first, and 24 on arm64, which reads the limit in the record, whose address is in x28. That is the form for a function that takes
+at most 128 bytes of the stack (`uncheckedChainBytes`). One that takes more compares the place 128 above the end of what it takes and hands
+it to `rt.moreStackBig` (in r10 or x10), and one that takes more than a page first asks that the place is not past 0. The way back
+from `rt.moreStack` is to the body and not to the check, which a stack that is moved at every check would never pass. It runs in the room under
+the limit, keeps every register that may hold an argument in the thread's block, off the short stack, and makes a second frame record with the function's own return, so that a walk of
+the callers misses none. A function that calls nothing and takes at most 128 bytes has no
+check, unless it asks for its whole depth (below). WebAssembly has none. A drop or copy routine or a thunk has one as an op of its own (`RoutineOp.checkStack`). The check is
+the head of its section (`CodeSection.headBytes`): the link aligns the body, not the head, and the loops and tables of a body are
+placed from its start.
+
+A function that reads the depth of its calls (`__Raw.calleeStackDepth`, which every wipe does) or says `__Raw.askWholeStack` needs
+room for its whole depth from its entry, so that nothing it calls moves the stack: a move would leave what a call held behind
+on the old one. Its check asks the stack for its own bytes and all that its calls take, which it loads from the function's word of
+the depth, and allows nothing under the limit:
+
+```text
+grow:  call rt.moreStackBig
+       jmp body
+f:     mov r11d, [rip+depth]
+       add r11, 40           ; the frame's own bytes
+       mov r10, rsp
+       sub r10, r11
+       jb grow
+       cmp r10, fs:[-8]
+       jbe grow
+body:
+```
+
+A unit holds every check, and the link chooses after its last mark which to keep (`maxon-bin/backend/entrychecks.maxon`): it leaves
+any other out of the image, so the body, the unit and the build cache are the same either way. A program without the scheduler has
+no stack that grows, and keeps none. In any other the link keeps every check that asks for a whole depth, however often its
+function runs, and the room under a check counts in two ways. A stop of a green thread lands only in the
+program's own code, and needs its room there: so a chain of functions without a check takes at most 128 bytes down to the last that a
+stop may land in, a check among them. All that is taken under the last check, by the functions of the runtime, which no stop lands in, and by
+hand-written code too, is at most 800 (`handWrittenChainBytes`); a callee that keeps its check counts as the return address and what
+the growth of the stack takes. A function that calls code no symbol names (`Asm.unnamedCalls`: through a register or an import slot) keeps
+its check, so a cycle of calls through a function value or the table of an interface value has one, and each recursion keeps one. Where a
+function does not fit, the check goes to the one that runs least often of it and the functions on the deepest chain under it: the door of
+a lock has none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how
+often each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on a side
+that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back runs once at most. `requireStackRoom` then
+proves the result by a walk of its own, from the callers to the callees: a function that needs room for its whole depth has a
+check that asks for it, a check asks for no less than its function takes, the program's
+code without a check takes at most 128 bytes under the last check, and any other code that may run on a stack that grows 800, which each hand-written section says of
+itself (`CodeUnit.setSectionStack`, and for a routine its steps, `routineStackOf`). It ends the compiler with the chain of
+calls where one takes more, recurses, calls code no symbol names or says nothing of its stack; the hand-written code whose
+address a program may take is listed in `takenCodeOf`. The stubs of foreign functions, which only the link's table of them names, run
+on no such stack: the worker of the library runs them, and calls C from where it stands. Every place that makes an address of an offset of a unit's code asks `LinkUnit.placed`.
+`--keep-entry-checks` has the link keep them all in a program with the scheduler, for a test (`CheckedFunctions.all`).
+
+**The growth of a stack.** `rt.moreStack` has the green thread's stack go over to a larger one (`stackGrown`, `runtime/stacks.maxon`, Go's
+`newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
+may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
+functions and the hand-written code there. On Windows 4,096 more hold the system's dispatch of an exception. A green thread starts with 2 KiB,
+or 8 KiB on Windows (`firstStackClass`), and each growth at least doubles that, up to 256 MiB (`stackReserveBytes`): a recursion without
+end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
+debugger keeps a trap at the start of that function, and a stop there is the
+fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`). The machine model follows no
+growth, so it doubles the first stack eleven times (`g.stackDoublings`).
+
+- **A park shrinks the stack** (`shrinkStack`), as Go's collection does. The green thread runs `stackShrunk` through `rt.moveStack` before it
+  switches to its thread's scheduler: a stack that it uses less than a quarter of, with the room under the limit, is halved until it uses
+  more, in one move, and the block that its area keeps goes back. Its status says all the while that it runs, so a ready that comes is the
+  permit of the park. After that no park shrinks it again before 64 ns for each byte of the stack that it left have passed
+  (`shrinkRestShift`), which holds the copies of one that goes deep between any two parks near a hundredth of its time. A green
+  thread that has nothing to give up pays one compare a park (`greenShrinkAtOffset`): only a growth, or a block linked to its area,
+  has its parks look. 10,000 green threads that each went 64 KiB deep once hold 52 MB as they wait, where their large stacks would be 637 MB.
+- **Where stacks come from** (`runtime/stackpool.maxon`, Go's `stackalloc`). A stack is memory of the page heap with no mapping and no guard of
+  its own, so memory alone bounds how many green threads there are. A processor caches the free stacks of the first size and the
+  next three, 32 KiB of each, with no lock. Under that the stacks smaller than a page of the page heap, 8 KiB, come from the scheduler's lists,
+  and a page whose pieces are all free goes back to the page heap; the larger ones are runs of the page heap. The pages of stacks
+  and of the blocks of areas are counted apart (`pagesStacksOffset`), so that the free pages which a release leaves are a tenth of what
+  the program's boxes take. After a burst of green threads the release passes give the memory of the stacks back within two periods. What
+  a program keeps is the records, as Go keeps its gs: about 1.4 KB for each green thread that was alive at once.
+- **Nothing guards the low end.** That a function takes no more than its check asked for, and that what lies under the limit is enough for the
+  code without a check, is proved by the link (`requireStackRoom`). `MAXON_MOVE_STACKS` gives each stack a mapping of its own above a page
+  that nobody may touch (`mappedStack`), so a write below the low end is a fault there.
+- **Windows' dispatch of an exception** writes its frame right below the stack pointer, on the green thread's stack. One that is larger than the
+  room kept for it, as it may be on a processor with tile registers, has written past the low end. So `rt.fault` compares first where it was called
+  itself with the low end of the stack that the exception came from, and ends the process at once with `fatal error: exception dispatched
+  below green thread stack bottom`, by no code of the runtime's. The arenas of the page heap are reserved from the top of the address space down,
+  so every such stack lies above the stacks of the threads, and the header of an arena lies below the lowest stack in it.
+
+- **The way.** `rt.moreStack` leaves the green thread's stack through `rt.moveStack`, a third door to the worker's stack
+  (`maxon-bin/backend/workerstack.maxon`): the function that it runs may move the stack that the door left, and gives how far, which the
+  door adds to the frame pointer that it goes back by. The other two doors go back to where they came from, so nothing that runs through them
+  moves the stack.
+- **What changes in a move** (`stackMoved`). The words from the stack pointer up are copied to the same place under the new top. No object of
+  a frame that has an address outside its function is among them ("The area of a stack"), so the only words of a frame that name the
+  stack are the links of the frame records, and those are followed and moved. In the runtime's records it is the changed return
+  (`greenReturnSlotOffset`), the record of the stack with its limit, the stack itself (`greenStackOffset`), and the thread's system record, by
+  which the door goes back.
+- **The bounds are one word**, the span (`stackRecordSpanOffset`): the end of the stack, a multiple of 2,048, with how often 2,048 is
+  doubled to the stack's size in the bits below. Whoever reads the bounds of another thread's green thread reads it once, so no reader has the
+  end of one stack with the size of another. `runtimestacks.maxtest` lists every function that reads a stack pointer, a frame pointer or a
+  bound out of a record, with why it is right though the stack moves.
+- **No wait under a wait.** The new stack may come from under a lock, and a thread waits for a lock by the same words and the same semaphore as for
+  anything else. So a function that has a wait under way, `lock2` first of all, asks for the room of all that it calls at its entry
+  (`__Raw.askWholeStack`), or sleeps on the worker's stack; `runtimestacks.maxtest` holds every function that sleeps to it, and follows the
+  calls of `stackGrown` for what the function that grows may be in the middle of, the heap's lists among them. The locks taken under a growth,
+  that of the lists of stacks and the page heap's, are held over no other. A thread in a blocking call, whose processor may have been
+  taken, takes nothing from the processor's cache. A growth keeps the error of the system's last call, which the function may have been called
+  to read.
+- **Stops, dumps and faults meanwhile.** `contextMovingOffset` says how far a move is. An ask that comes during one is refused (`stopFinding`) and
+  made again. While the words are copied the old stack is whole and the green thread's, so a dump or a fault lists its calls; while the
+  records change they are not followed, and the listing says that the stack is unavailable. The bounds in the record hold
+  no address until both are of the new stack (`stackIs`), since a door asks them whether it stands on that stack, and a handler of a signal may use one
+  between the stores.
+- **The stack that is left** goes back to the system, but not once the world is frozen (`stacksStand`): the dump may be reading it. The green
+  thread goes on to its stop then, from where the dump lists it.
+- **`MAXON_MOVE_STACKS=<n>`** has every limit above every stack pointer, so that each check comes to `rt.moreStack`, and moves the stack at
+  every nth of a thread's, whether it has the room or not, as Go's `stackForceMove`. The stack that is left cannot be read or written any
+  more, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks
+  out, so `corpus` and `spec-test` take `--move-stacks=<n>`, which builds each program with `--keep-entry-checks` and sets the variable for it
+  alone. A green thread that is asked to stop moves no more until the ask has changed a return of it: a signal comes as a system call returns, which
+  a move is made of, so one that moved at each call would refuse nearly every ask.
+- **The mode and a function that asks for its whole depth.** No growth comes while such a function runs, so the mode makes no move then: a
+  check walks its callers, and the map of the code says which asked (`underAsked`, `codeRowAsks`). The checks and the takes under it
+  come to the runtime all the same, which a real run's do not, and keep registers below what the function's calls take, words of a key among
+  them. So in this mode `rt.stackWipe` goes 16 KiB further down (`movedWipeBytes`) and zeroes the registers that `rt.moreStack` last kept in
+  the thread's block, and a run of the mode says nothing of whether a depth falls short.
 
 **A stop at a return.** An ask that finds the asked green thread outside a bracketed call, in code where no stop is made, is
 taken as the runtime returns to the program (`stopAtReturn`, `runtime/green.maxon`): the nearest return into the program's
@@ -9170,15 +9546,16 @@ runtime, the time the system takes to run the thread aside: a long entry runs to
 nothing.
 
 - **Finding the return.** By the map: at a `ret`, above a leaf's pushes or in x30, and else in the chain of frame records; on
-  x64 the two instructions that make a record are read from the code, and a thread in a DLL's or libSystem's code is followed
-  from the record of the call it is in, or not at all. Only a word that is certainly a live return is written. In arm64's
+  x64 the two instructions that make a record are read from the code. A thread that has a system record, in a DLL's or
+  libSystem's code or in a function on the worker's stack, is judged and followed by the record alone (`stopFinding`), so an ask that lands in
+  the shortest call is taken as that call's function returns; one in a library's code without a record is left alone. Only a word that is certainly a live return is written. In arm64's
   prologues and epilogues, and in a routine that has given its frame back before it jumps on, the return found may be one
   further out, and the next ask moves the change to the nearer one. No return is changed that would leave the stack without
   the room of a stop.
 - **The change.** One stands at a time, in two words of the green thread's record (`greenReturnSlotOffset`,
   `greenReturnToOffset`), written before the return is, so that wherever a return is `rt.returnPreempt`'s they say what it
   was. A nearer return takes it over, the outer one getting its address back. A lock of the runtime's does not keep a return
-  from being changed: the green thread looks at the ask again where it lands (`asyncPreempted`), and goes on where the ask is
+  from being changed: the ask is looked at again where it lands (`asyncPreempted`), and goes on where the ask is
   gone, or a lock, a test's hold or a bracketed call holds it off.
 - **Windows.** The monitor reads the stopped thread's general registers for the frame pointer, and zeroes them in its
   buffer once the thread is resumed, since they may hold a secret. It changes nothing of a thread that the system reports
@@ -9216,7 +9593,7 @@ none else. The subject is the awaited record for `awaits` and `drops`, the selec
 `selectorArrayOffset` word holds the array in its order), the loop's job for `joins`, the mutex, the receiver of a slowed
 send, the strand's root, the turn for `logRecord`, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
-for a behaviour body is its thunk, the code its record runs), in `greenReplyServiceOffset` and `greenReplyBodyOffset`.
+for a behaviour body is its thunk, the code its record runs), in `cellServiceOffset` and `cellHeldOffset`.
 The settle routine of a dropped promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
 
 The wait-for chain of a deadlock (`runtime/waitchain.maxon`, written by `deadlockFatal` between the fatal error and the stack
@@ -9311,8 +9688,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   one is idle, and one that holds a processor puts as many as there are idle processors there, with a thread started for each,
   and the rest on its own ring, so that green threads readied together run at once. A put on its ring ends in a wake
   (injectglist's last wakep), for a processor that went idle meanwhile.
-- **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
-  256 MB that the system commits a page at a time, with a guard page, never moved. A thread runs one by `rt.stackSwitch`
+- **Stacks.** A green thread takes a small stack when it first runs, which grows as its calls need, and gives it back when it finishes
+  ("The growth of a stack"). A thread runs one by `rt.stackSwitch`
   from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to
   park, to be requeued (a yield or a preemption, onto the global queue as Go's are, with a thread woken for an idle processor
   unless the requeuing thread has nothing else to run and takes the green thread back at once), to wait for a processor it lost in a
@@ -9369,8 +9746,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   everything has finished, a line of the counts of preemption (`preempt: asks N, first asks N, signals N, ...`): every ask
   and the first of each slice, the signals or suspensions sent and the asks that sent none since one was unanswered, what
   each stop found (stopped, `armed` where it changed a return, a thread not asked, in a bracketed call, `unsafe` where it
-  changed nothing of the green thread, or on Windows a resume slot in a page not committed or in the guard page, `guarded`),
-  the asks taken,
+  changed nothing of the green thread), the asks taken,
   the processors retaken, the slices and the nanoseconds the stops took (a measurement aid; off, each count reads one
   word). A clock that a program reads is read
   with no bracket, and the read ends in the check of an ask (`preemptionPoint`). On Windows it holds the exit claim
@@ -9428,8 +9804,9 @@ so the code at `run` must have released and freed what the behaviour holds by th
   (`greenIdOffset`) is new each time `newGreen` gives it a green thread, stored before its status: ids start at 1
   (`noGreenId`, 0, is a record that has held none), from a batch of `greenIdBatch` (16) that each processor takes with one
   atomic add on the scheduler's counter (Go's `goidcache`), or one at a time by a thread that holds no processor. A finished
-  green thread's record, and every free record, reads `greenDead`. An awaited cell (`newCell`: a reply's, a stop watch's) holds
-  no green thread: it runs no code (`noGreenCode`) and keeps `noGreenId`, so a debugger lists none. A debugger holds a green thread
+  green thread's record, and every free record, reads `greenDead`. An awaited cell (`newCell`: a reply's, a stop watch's) is
+  no green thread and on no list of them: a box of 64 bytes of the heap, with the words by which a promise is awaited and dropped where a
+  coroutine's record has them, and a kind (`greenKindOffset`) that tells it from one (`isCell`). A debugger holds a green thread
   by writing `greenHeld` into its record (`greenHoldOffset`) and counting it in the scheduler's `schedHoldsOffset`, while the
   program is stopped: `execute`, the one place a green thread is switched onto (whatever brought it there: a run queue,
   runnext, a steal, a timer, a wake, a pinned green thread's hand-off), parks a held green thread on the scheduler's list of held
@@ -9516,8 +9893,8 @@ bracket costs a call to a `ret` around a write, and the scheduler's code is not 
   starts nothing more and comes back to the entry once every processor is idle, to report what `main` left live or count the boxes. Its `main` may be
   preempted.
 
-`main` has the same stack in both: the main thread's is the 256 MB reserve of the executable's header on Windows and the
-stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's is a reserve of the same size. A
+`main` may recurse as deep in both: the main thread's stack is the 256 MB reserve of the executable's header on Windows and the
+stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's grows to as much. A
 test of the corpus says which it expects with `// expect-scheduler: used` or `none`, which the runner holds to the link's
 answer, and runs the programs the link gave the scheduler several times, and again under one and two workers. A panic or a
 trap on any thread writes its line, a stack trace and exits with 2 at once.
@@ -9635,17 +10012,13 @@ array before it counts. The interpreter makes a new array at each take and frees
 **Faults and the stack.** The executable's main thread has a 256 MB stack reserve (`peStackReserve` in
 `maxon-bin/backend/pe.maxon`): the compiler's passes recurse once per level of nesting of an expression, except down a chain of
 operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,000 terms needs no deep stack. A reserve is address space, committed a page at a time as the stack grows:
-the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
-stack starts with one page and, below it, guard pages that the scheduler sizes for the host as it starts (`stackGuardBytesOfHost`):
-the kernel writes the lowest byte of a fault's frame first, so they hold the context with the extended state the system enables
-(`GetEnabledXStateFeatures`, which a fault's frame holds whether or not the thread enabled an optional feature) that
-`InitializeContext2` sizes (about 11 KB with AMX's tile state), the rest of the frame and a page for a frame the faulting code
-had not touched, rounded up to pages: two on a host without AMX. Before `main` the stub has the system show no dialog for a failing program
+the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB). Before `main` the stub has the system show no dialog for a failing program
 (`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
 `WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`; `MAXON_WER=on` clears `SEM_NOGPFAULTERRORBOX` as the runtime starts, Go's
 `enableWER`, so a process an exception ends past the handlers below is reported and the `LocalDumps` setting keeps its dump), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
 registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
-Go's `lastcontinuehandler`). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
+Go's `lastcontinuehandler`). Both go on through the fatal door on the worker's stack where the failing one is a green thread's
+("The worker's stack"). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
 wherever it is, and an access violation, an in-page error, an integer divide fault, an integer overflow, a floating-point
 exception, a breakpoint or an illegal instruction only where the faulting instruction lies in the program's own code
 (`rt.codeStart` up to `rt.codeEnd`; the codes are `target.windowsFaults`), so a DLL's handler of its own fault (`IsBadReadPtr`'s) still
@@ -9674,8 +10047,8 @@ handler runs with its own blocked, so a fault of that thread inside the door, an
 writes `fatal error: signal 0x<number> during the fatal path at …` and exits with 2, calling nothing of the runtime. Each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
-within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start
-write) or the running green thread's (the low end its switch record names, since the stack may be unmapped under a thread that has just parked it), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
+within 64 KB of the guard of the thread's own stack (`contextStackGuardOffset`, which the entry and a worker's start
+write), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
 calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
 failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated
@@ -9687,7 +10060,8 @@ and the frame stays there once the handler has come back. The preemption signal 
 stops an AES-GCM pass leaves round keys and key stream there. Every handler that comes back to the code it stopped (`rt.preemptHandler`,
 `rt.dumpHandler`, `rt.interruptHandler`, and `rt.fault` for a `SIGQUIT` it lets go of) therefore first sets the word at
 `contextSignalledOffset` of the thread's context, where the thread has one (`emitX64NoteSignal`, `emitArm64NoteSignal`), and
-`rt.stackWipe` ends by reading it: one load and a branch where no signal came. Where one did, it clears the word, zeroes the signal
+`rt.stackWipe` ends by reading it: one load and a branch where no signal came. Where one did, it clears the word, zeroes the area of the
+thread's handlers and the signal
 stack (from `contextSignalStackOffset`, which the entry and a worker's start write) and reads the word again. By the first read no
 register that a call may change and no word of the stack holds what the calls left, and the registers a call keeps are the caller's again,
 so a signal that comes later saves nothing of theirs. The code that wipes is the runtime's, which is never preempted, so it runs on
@@ -9708,13 +10082,14 @@ entropy of `rt.random.fill` straight into the caller's buffer, and what `Process
 the hash entries, and those that make the process's hash state, hold a seed that is against collisions alone and lives in
 memory for the life of the process; the certificate and trust root entries hold public data.
 
-`rt.stackWipe` clears only what lies below the stack pointer of the function it is written in, never that function's own frame,
-so the function of a wipes entry is a wrapper. It checks sizes and spans, computes addresses, calls the functions that do the
-work and then wipes, on every way back to its caller: `__Raw.wipeStack(__Raw.calleeStackDepth(), floor: stackFloor())`. A way
+`rt.stackWipe` clears only what lies below the stack pointer of the function it is written in and above its room in the stack's area, never
+that function's own frame or room, so the function of a wipes entry is a wrapper. It checks sizes and spans, computes addresses, calls the functions that do the
+work and then wipes, on every way back to its caller: `__Raw.wipeStack(__Raw.calleeStackDepth())`. A way
 that ends the process owes no wipe. The wrapper's own code only computes in registers, calls functions and wipes: it loads and
 stores no memory, so that even an array's length and data pointer come from a call, and it has no slot, frame area or frame
-buffer and no vector. It calls no expanded function, one with a `__Vector128` in its signature, which is copied into its
-caller, and the inliner copies nothing into a function that reads the depth of the stack its calls take.
+buffer and no vector. The depths count the calls that the code names, so the link refuses them where a function under the wrapper that
+comes back calls through a register (`StackDepths.refuseUnnamed`). It calls no expanded function, one with a `__Vector128` in its signature, which is copied into its
+caller, and the inliner copies nothing into a function that uses the depth of the stack its calls take; one that only asks for its room (`__Raw.askWholeStack`) is copied into as any other.
 
 A word that a called function returns and the wrapper keeps, or hands to another call, lies in a register of the wrapper, or in
 its frame where the register is spilled, and the wipe clears neither for certain. Such a word must be no secret: a size, an
@@ -9725,9 +10100,8 @@ pass, to the table (`checkRuntimeWipes` in `maxon-bin/driver/runtime.maxon`), in
 that bears an entry's name is the entry's. It refuses with `E3999`:
 
 - a wipes entry's function with a block that returns or throws in which the last operation to call or to touch memory is not
-  `rt.stackWipe`, given that function's own `calleestackdepth` as its count of bytes and, as its floor, what that function's own
-  call of the runtime's `stackFloor` gave: an early return that skips the wipe, a call, a load or a store after it, or a depth
-  or floor that is a constant or another function's;
+  `rt.stackWipe`, given that function's own `calleestackdepth` as its count of bytes: an early return that skips the wipe, a
+  call, a load or a store after it, or a depth that is a constant or another function's;
 - a wipes entry's function whose own code does more than compute in registers, call functions by name and wipe (`ir.opReach`,
   which places every operation of the IR): a load or a store, a slot, a frame area or a frame buffer, or a call of another
   runtime entry;
@@ -9783,8 +10157,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
-  address read is the lister's own frame record; for a fault it is the higher of the faulting stack pointer and the stack's
-  floor (on Windows the handler's own frame record), since the stack pointer of a stack overflow is in the guard.
+  address read is the frame record that the list starts from; for a fault it is the higher of the faulting stack pointer and the
+  stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows the floor is the lowest address
+  committed: the listing's own frame record on the thread's own stack, where the handler stays, and on a green thread's, which
+  the handler leaves, the `StackLimit` that the door kept in its switch record.
 - **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame
   pointer and, on arm64, before its return address. Where the stopped code is in it and its stack pointer is the one of the
   switch record it goes on from (the context's `contextSwitchToOffset`), a walk takes that record's frame pointer, and the word at
@@ -9793,9 +10169,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   `maxon-bin/debugger/walk.maxon`), which reaches the context through the thread's base: a debug host's `threadBase`, and for the
   profile the sampler's `SampledProcess.base`, which answers on every system. `switches.maxtest` walks from every
   instruction of it, and of each routine of the entry stub that has a caller.
-- **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack may be in a
-  call that left the green thread's stack (`rt.hostCall`): the thread's system record is then of an address in that stack, and the green
-  thread is listed from the call (`leftGreenStack`), as Go's `traceback` starts at `m.vdsoSP`. Otherwise it is
+- **A failure on the worker's stack.** Where the failing code runs there for a green thread ("The worker's stack"), its calls are listed as the
+  green thread's, and at the frame record of the door, or wherever the chain ends before it, since a library's code keeps in the frame
+  pointer what it likes, the list goes on by the thread's system record at the call that left the green thread's stack.
+- **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
   another thread names it too, that one runs it, and the line says so. Where the
   thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
@@ -9806,7 +10183,7 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   where a return address lies inside `rt.asyncPreempt`, the next one is where the monitor stopped the thread, and the first
   instruction of `rt.greenStart` is where a stack that has not run returns to. A return address that the runtime changed ("A stop at a return")
   is written as the one it had: every read of one off a stack goes through `returnHeld`. A thread that a signal stops in
-  `rt.returnPreempt`, or SIGQUIT at the first instruction of `rt.asyncPreempt`, is listed at the address it goes on at
+  `rt.returnPreempt`, or SIGQUIT in `rt.asyncPreempt` before it has made its frame record or after it has given it up, is listed at the address it goes on at
   (`stoppedPlace`). More than 100 calls are written as the innermost 50,
   `...N left out...` and the outermost 50. An address outside the code is `outside`. A function with no frame of its own leaves
   its caller out of the chain: where there are registers (a fault, and the green thread a SIGQUIT stopped), the likely caller

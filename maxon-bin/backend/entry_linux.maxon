@@ -73,14 +73,7 @@ function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	let unpublished = u.asm.newLabel()
 	let unmapped = u.asm.newLabel()
 	let unstacked = u.asm.newLabel()
-	// fs points at the main thread's slot, which holds the address of its context, as a worker's start makes it point at
-	// the slot at the top of the worker's stack.
-	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
-	u.asm.movImm(rdi, imm: linuxArchSetFs)
-	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
-	stubSyscall(u, number: linuxSysArchPrctl)
-	u.asm.jumpIfNotZero(rax, label: unpublished)
+	emitMainContext(u, unpublished: unpublished)
 	emitMainStack(u, unmapped: unmapped)
 	emitSignalStack(u, failed: unstacked)
 	emitFaultActions(u)
@@ -89,7 +82,7 @@ function emitLinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	emitRunMainAndExit(u, count: count)
 	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
-	emitStubPanic(u, at: unmapped, message: stackUnmapped)
+	emitContextlessPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
 
 // emitLinuxForeignRole writes the branch of the entry into the role of a foreign library's worker, and the code that the role gives C.
@@ -144,15 +137,21 @@ function emitLinuxForeignRole(mutates u CodeUnit)
 	u.asm.ret()
 end 'emitLinuxForeignRole'
 
-// emitForeignRoleMain writes the main that C calls in the worker (System V: argc in rdi, argv in rsi), which goes on as rt.serveForeign
-// with argv and the address of the signal handler that only returns. That never returns, so C's registers are not kept, and the stack is
-// as a call leaves it in either convention.
+// emitForeignRoleMain writes the main that C calls in the worker (System V: argc in rdi, argv in rsi), which goes on in rt.serveForeign
+// with argv and the address of the signal handler that only returns. That never returns, so C's registers are not kept. The stack that C
+// began on is the thread's own from there on: its record, the one in the main context, is in use before any code of the runtime's, with
+// no limit and with areas at the stack pointer. Its two words are the ones that the loader gives below fs (elf.maxon).
 function emitForeignRoleMain(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(foreignRoleMainSymbol)
+	u.asm.subImm(rsp, imm: wordBytes)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	emitX64UseRecord(u, system: ast.TargetSystem.linux, context: rax, at: contextSwitchOffset, record: rcx, scratch: rcx)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rax, scratch: rcx)
 	u.asm.mov(x64InternalArg(0), src: x64LinuxHostArg(1))
 	u.asm.leaSymbol(x64InternalArg(1), symbol: foreignSignalSymbol)
-	u.asm.jmpSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.ud2()
 end 'emitForeignRoleMain'
 
 // foreignMarker is the first argument of a foreign library's worker, zero-terminated.
@@ -169,6 +168,32 @@ function foreignImportDisp(kind WorkerImport) returns Imm32
 	return imm32Of(try kind.ordinal * wordBytes otherwise panic("backend: an import past memory"))
 end 'foreignImportDisp'
 
+// emitMainContext makes fs point into the main thread's slot, at the word that holds the address of its context, as a worker's start makes
+// it point into the room at the top of the worker's stack, and goes to unpublished where the kernel refuses. The thread's own stack record is
+// in use from there on, before any code of the runtime's.
+function emitMainContext(mutates u CodeUnit, unpublished LabelID)
+	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	u.asm.store(rsi, disp: imm32Of(threadPointerOffset), src: rax)
+	emitMainThreadPointer(u)
+	u.asm.jumpIfNotZero(rax, label: unpublished)
+	emitLinuxOwnStack(u)
+end 'emitMainContext'
+
+// emitMainThreadPointer makes fs point into the main thread's slot, and has the kernel's answer in rax.
+function emitMainThreadPointer(mutates u CodeUnit)
+	u.asm.movImm(rdi, imm: linuxArchSetFs)
+	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
+	u.asm.addImm(rsi, imm: imm32Of(threadPointerOffset))
+	stubSyscall(u, number: linuxSysArchPrctl)
+end 'emitMainThreadPointer'
+
+// emitLinuxOwnStack puts the record of the running thread's own stack in use.
+function emitLinuxOwnStack(mutates u CodeUnit)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
+	emitX64UseRecord(u, system: ast.TargetSystem.linux, context: rcx, at: contextSwitchOffset, record: rax, scratch: rcx)
+end 'emitLinuxOwnStack'
+
 // emitDeepestFrame zeroes the frame pointer, which marks the deepest frame of a thread: a walk of its frames ends at a frame
 // record that holds 0. A thread that clone starts holds its parent's frame pointer, which would lead a walk into the parent's
 // stack.
@@ -177,8 +202,8 @@ function emitDeepestFrame(mutates u CodeUnit)
 end 'emitDeepestFrame'
 
 // emitContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's panic
-// is not to run: before fs points at the main thread's context, which it reads at its exit door, or before the thread has
-// the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
+// is not to run: before fs points at the main thread's context, which it reads at its exit door, before the main thread has the stack
+// whose area the runtime's code takes its room in, or before the thread has the signal stack that a fault in it would run its handler on. The stub writes the line itself and exits with the panic code.
 function emitContextlessPanic(mutates u CodeUnit, at LabelID, message String)
 	emitLineAndExit(u, at: at, line: "panic: {message}\n", code: fatalExitCode)
 end 'emitContextlessPanic'
@@ -246,6 +271,7 @@ function emitMainStack(mutates u CodeUnit, unmapped LabelID)
 	u.asm.store(rax, disp: imm32Of(contextStackGuardOffset), src: r12)
 	u.asm.lea(rsp, base: r12, disp: stackReserveBytes)
 	u.asm.store(rax, disp: imm32Of(contextStackRootOffset), src: rsp)
+	emitX64OwnAreas(u, system: ast.TargetSystem.linux, context: rax, scratch: rcx)
 end 'emitMainStack'
 
 // emitLinuxClone clones with the flags, once the stack and, where a flag asks for one, the thread pointer are in the arguments. The routine
@@ -263,19 +289,22 @@ function emitLinuxClone(mutates u CodeUnit, flags FullRangeInt)
 end 'emitLinuxClone'
 
 // emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
-// convention with the top of the stack it mapped for the thread, where it has stored the thread's context: the word that
-// fs is to point at. The routine gives the kernel's answer, the thread's id or -errno. The new thread starts after the
-// clone with that stack and that fs, and calls the runtime's workerMain with its context. When that returns it stores
-// threadEndGone and exits, as Go's exitThread: from the store on another thread may be starting on this stack, whose top word is
-// also what fs points at, so nothing after it reads or writes memory.
+// convention with the top of the stack it mapped for the thread. Above it is the room of the words around the thread's fs
+// (threadWordsBytes), where it has stored the thread's context at threadPointerOffset. The routine gives the kernel's answer, the thread's id
+// or -errno. The new thread starts after the clone with that stack, below its areas, and that fs, and calls the runtime's workerMain with its context. When
+// that returns it stores threadEndGone and exits, as Go's exitThread: from the store on another thread may be starting on this stack, with
+// the words around fs above it, so nothing after it reads or writes memory.
 function emitLinuxThreadStart(mutates u CodeUnit)
-	u.asm.mov(x64LinuxSyscallArg(cloneStackArg), src: argWord())
-	u.asm.mov(x64LinuxSyscallArg(cloneTlsArg), src: argWord())
+	u.asm.lea(x64LinuxSyscallArg(cloneStackArg), base: argWord(), disp: negatedImm32(ownAreasBytes()))
+	u.asm.load(rax, base: argWord(), disp: imm32Of(threadPointerOffset))
+	emitX64OwnAreaBlocks(u, context: rax, low: x64LinuxSyscallArg(cloneStackArg), scratch: r11)
+	u.asm.lea(x64LinuxSyscallArg(cloneTlsArg), base: argWord(), disp: imm32Of(threadPointerOffset))
 	emitLinuxClone(u, flags: linuxCloneWorkerFlags)
 	emitDeepestFrame(u)
+	emitLinuxOwnStack(u)
 	let unstacked = u.asm.newLabel()
 	emitSignalStack(u, failed: unstacked)
-	u.asm.load(argWord(), base: rsp, disp: 0)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: argWord())
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	u.asm.movImm(rdi, imm: workerExitCode)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
@@ -389,14 +418,13 @@ end 'emitSignalSyscall'
 // emitLinuxFaultHandler writes the handler of the signals it catches (System V: the signal in rdi, the siginfo in rsi, the
 // context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
 // error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals), making nothing but system calls, and goes through the fatal door (emitFaultExit), as the Windows one does. A memory fault is a stack
-// overflow when it is beside the stack pointer and the stack pointer is beside the guard of a stack the thread knows
+// overflow when it is beside the stack pointer and the stack pointer is beside the guard of the thread's own stack
 // (isStackOverflow).
 function emitLinuxFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
 	let wild = u.asm.newLabel()
 	let overflowed = u.asm.newLabel()
-	let spent = u.asm.newLabel()
 	let start = u.asm.pos()
 	u.asm.subImm(rsp, imm: signalFaultFrameSize)
 	_ = describeWrittenFrame(u, start: start, size: signalFaultFrameSize)
@@ -418,22 +446,13 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.bind(memory)
 	u.asm.load(rax, base: rsi, disp: linuxSiginfoAddressOffset)
 	u.asm.load(rcx, base: rdx, disp: linuxUcontextSpOffset)
-	emitReachTest(u, value: rax, less: rcx, within: false, to: wild)
+	u.asm.sub(rax, src: rcx)
+	emitReachTest(u, value: rax, to: wild)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: r8)
 	u.asm.jumpIfZero(r8, label: wild)
-	for path in runtimeStackGuardPaths() 'paths'
-		let next = u.asm.newLabel()
-		u.asm.mov(r10, src: r8)
-		for offset in path.pointers 'pointers'
-			u.asm.load(r10, base: r10, disp: imm32Of(offset))
-			u.asm.jumpIfZero(r10, label: next)
-		end 'pointers'
-		u.asm.load(rax, base: r10, disp: imm32Of(path.guard))
-		emitBesideGuard(u, guard: rax, overflow: spent)
-		u.asm.bind(next)
-	end 'paths'
-	u.asm.jmp(wild)
-	u.asm.bind(spent)
+	u.asm.load(rax, base: r8, disp: imm32Of(contextStackGuardOffset))
+	u.asm.sub(rcx, src: rax)
+	emitReachTest(u, value: rcx, to: wild)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.stackOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(wild)
@@ -450,20 +469,12 @@ function emitUnblockFaults(mutates u CodeUnit)
 	emitSignalSyscall(u, number: linuxSysRtSigprocmask, first: linuxSigUnblock, record: imm32Of(faultDigitsSlot))
 end 'emitUnblockFaults'
 
-// emitBesideGuard goes to overflow when the faulting stack pointer in rcx is within stackFaultReach of the guard whose
-// lowest address is in guard, a register other than r9, which it works in; a guard of 0 is no stack's, and never near it.
-function emitBesideGuard(mutates u CodeUnit, guard target.X64Register, overflow LabelID)
-	u.asm.mov(r9, src: rcx)
-	emitReachTest(u, value: r9, less: guard, within: true, to: overflow)
-end 'emitBesideGuard'
-
-// emitReachTest goes to `to` when value less less lies within stackFaultReach on either side of 0, or when it lies beyond
-// that if within is not set, working in value.
-function emitReachTest(mutates u CodeUnit, value target.X64Register, less target.X64Register, within bool, to LabelID)
-	u.asm.sub(value, src: less)
+// emitReachTest goes to `to` when a distance in value, which it works in, is more than stackFaultReach on either side of 0. A guard of
+// 0 is no stack's, and nothing is near it.
+function emitReachTest(mutates u CodeUnit, value target.X64Register, to LabelID)
 	u.asm.addImm(value, imm: target.stackFaultReach)
 	u.asm.cmpImm(value, imm: 2 * target.stackFaultReach)
-	u.asm.jcc(MCond.below if within else MCond.aboveEqual, label: to)
+	u.asm.jcc(MCond.aboveEqual, label: to)
 end 'emitReachTest'
 
 // emitStderrSyscall writes the rdx bytes at rsi to standard error.

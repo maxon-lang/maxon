@@ -3,6 +3,8 @@
 // callback, before any frame of the runtime is left. A fault there, and a pointer that C gives and that points at nothing, end it as a fault does
 // elsewhere, and a text that the section has no room for as too large. A jump by hand that unwinds nothing gives no sign then: the next callback finds
 // that C uses the stack where the callback it left still waits, and ends the worker, while two callbacks one after the other come from one depth too.
+// One whose record lies past that one's runs, over what the callback left of its record and its area or beside all of it, and the worker ends as C
+// returns. A callback on a thread that C made ends the worker too, by code of the runtime's that runs on that thread.
 // The system's own walk of the stack goes from the library's function through the entry to the code of C that called it, and finds there
 // what C has in each register that Win64 has a callee keep.
 // The library is code of the test's own, which only the worker of Windows has a thread context to run with.
@@ -20,10 +22,17 @@
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
 //> a walk of the stack: from the entry to C: true, with its stack pointer: true, with the registers that it keeps: true, returned 0, around it: returned 0
 //> two callbacks from one frame: at one depth: true, returned 2
-//> a jump by hand: protocol broken, around it: ended
+//> a jump by hand from 0 bytes down, the next one from 0: protocol broken, around it: ended
+//> a jump by hand from 16 bytes down, the next one from 0: protocol broken, around it: ended
+//> a jump by hand from 208 bytes down, the next one from 0: [the next one ran] protocol broken, around it: ended
+//> a jump by hand from 17408 bytes down, the next one from 0: [the next one ran] protocol broken, around it: ended
+//> a jump by hand from 0 bytes down, the next one from 16: protocol broken, around it: ended
+//> a jump by hand from 0 bytes down, the next one from 208: [the next one ran] protocol broken, around it: ended
+//> a jump by hand from 0 bytes down, the next one from 17408: [the next one ran] protocol broken, around it: ended
 //> an exception: protocol broken, around it: ended
 //> an exception of C++: protocol broken, around it: ended
 //> an unwind: protocol broken, around it: ended
+//> a callback on a thread of C's: protocol broken
 //> a fault: crashed 3221225477, around it: ended
 //> a pointer at nothing: crashed 3221225477
 //> a text without room: too large
@@ -34,6 +43,11 @@
 		foreign function none()
 	end 'Calls'
 
+	// How far down its stack C calls a function from.
+	typealias Distance = int(0 to 65535)
+
+	typealias Distances = Array with Distance
+
 	typealias OfNothing = function(mutates Calls)
 
 	typealias OfWord = function(mutates Calls, CInt64) returns CInt64
@@ -43,6 +57,8 @@
 	typealias OfText = function(mutates Calls, String)
 
 	typealias Amount = float(0.0 to 1.0e30)
+
+	let halfBits = 32
 
 	// The scene that is played within a function of the program, by its index.
 	let withinScene = 1 as Count
@@ -95,6 +111,22 @@
 		callFreed(call)
 		return answered(record, result: 0)
 	end 'callsOnce'
+
+	// callsOnThread is a scene: C starts a thread at a function of the program's, and waits for the thread's end.
+	function callsOnThread(record Count) returns Count
+		let thread = __Raw.callImport6("CreateThread", arg1: 0, arg2: 0, arg3: sceneFunction(record, index: 0), arg4: 0, arg5: 0, arg6: 0)
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: thread, arg2: waitForever)
+		return answered(record, result: 0)
+	end 'callsOnThread'
+
+	function calledOnThread(library String)
+		print("a callback on a thread of C's: ")
+		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsOnThread"))
+		let ran = (function(mutates _ Calls) gives print("[it ran] ")) as OfNothing
+		let scene = sceneBegun(worker, functions: 1)
+		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(ran, record: typeOf(scene, index: 0)))
+		sceneEnded(scene, worker: worker)
+	end 'calledOnThread'
 
 	// playedWithin has the worker play the other scene, in a function of the program that C called, and says how that ended.
 	function playedWithin(worker Count, part Count)
@@ -230,10 +262,22 @@
 		freeUncounted(depths)
 	end 'twiceFromOneFrame'
 
-	// callsAndJumps is a scene: C calls a function with a place that it can jump back to, and the next function from there after a jump.
+	// callsAndJumps is a scene: C calls a function with a place that it can jump back to, and the next function from there after a jump, each from
+	// as far down its stack as the scene's part says: the next one's distance in the low half, and the first one's above. A function that C calls
+	// before from as far down as either has the system commit the stack there. As stubCalledPlain does, it puts its own stack record in use again.
 	function callsAndJumps(record Count) returns Count
-		let save = allocUncounted(wordBytes * 2)
-		return answered(record, result: __Raw.callHost3(fieldAt(calledFunction(record), offset: jumpedAt), arg1: sceneFunction(record, index: 0), arg2: save, arg3: sceneFunction(record, index: 1)))
+		let jumped = fieldAt(calledFunction(record), offset: jumpedAt)
+		let save = allocUncounted(wordBytes * 4)
+		let next = scenePart(record) and lowHalfMask
+		let first = scenePart(record) shr halfBits
+		__Raw.storeWord(save, offset: wordBytes * 2, value: next)
+		__Raw.storeWord(save, offset: wordBytes * 3, value: first if first > next else next)
+		_ = __Raw.callHost3(jumped, arg1: sceneFunction(record, index: 2), arg2: save, arg3: 0)
+		__Raw.storeWord(save, offset: wordBytes * 3, value: first)
+		let own = __Raw.runningStackRecord()
+		let result = __Raw.callHost3(jumped, arg1: sceneFunction(record, index: 0), arg2: save, arg3: sceneFunction(record, index: 1))
+		_ = __Raw.useStackRecord(own)
+		return answered(record, result: result)
 	end 'callsAndJumps'
 
 	// leaps is the scene of the jump, to the place that is its part.
@@ -251,15 +295,21 @@
 		return n
 	end 'comesNext'
 
-	function jumpedOut(library String)
-		print("a jump by hand: ")
+	function returnsAtOnce(mutates _ Calls)
+	end 'returnsAtOnce'
+
+	// jumpedOut has C call a function from first bytes down its stack, jump back out of it, and call the next one from next bytes down.
+	function jumpedOut(library String, first Distance, next Distance)
+		print("a jump by hand from {first} bytes down, the next one from {next}: ")
 		let worker = sceneWorker(library, scene: __Raw.codeAddress("callsAndJumps"))
 		sceneKnown(worker, index: withinScene, scene: __Raw.codeAddress("leaps"))
 		let leaving = (function(mutates _ Calls, _ CInt64, save CInt64) gives jumps(worker, save: save)) as OfWords
-		let next = comesNext as OfWord
-		let scene = sceneBegun(worker, functions: 2)
+		let follows = comesNext as OfWord
+		let reaches = returnsAtOnce as OfNothing
+		let scene = sceneBegun(worker, functions: 3, part: (first as Count shl halfBits) or next as Count)
 		functionLent(scene, index: 0, value: __Raw.foreignCallbackType(leaving, record: typeOf(scene, index: 0)))
-		functionLent(scene, index: 1, value: __Raw.foreignCallbackType(next, record: typeOf(scene, index: 1)))
+		functionLent(scene, index: 1, value: __Raw.foreignCallbackType(follows, record: typeOf(scene, index: 1)))
+		functionLent(scene, index: 2, value: __Raw.foreignCallbackType(reaches, record: typeOf(scene, index: 2)))
 		sceneEnded(scene, worker: worker)
 	end 'jumpedOut'
 
@@ -338,10 +388,19 @@
 		let library = callersWritten()
 		left("a walk of the stack", library: library, within: __Raw.codeAddress("walks"))
 		twiceFromOneFrame(library)
-		jumpedOut(library)
+		// Within the record that an entry has of C's registers, by all of it, and past its stack record and its area.
+		let distances = [16, foreignFrameBytes as Distance, 17408] as Distances
+		jumpedOut(library, first: 0, next: 0)
+		for down in distances 'above'
+			jumpedOut(library, first: down, next: 0)
+		end 'above'
+		for down in distances 'below'
+			jumpedOut(library, first: 0, next: down)
+		end 'below'
 		left("an exception", library: library, within: __Raw.codeAddress("raisesOfTest"))
 		left("an exception of C++", library: library, within: __Raw.codeAddress("raisesOfCpp"))
 		left("an unwind", library: library, within: __Raw.codeAddress("unwinds"))
+		calledOnThread(library)
 		left("a fault", library: library, within: __Raw.codeAddress("faults"))
 		textGiven("a pointer at nothing", library: library, part: 0)
 		textGiven("a text without room", library: library, part: 1)

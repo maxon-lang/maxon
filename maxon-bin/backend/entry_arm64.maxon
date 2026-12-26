@@ -163,12 +163,13 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool, servesForeign bool)
 	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	encodeArm64MsrTpidr(u.asm.code, src: stubTemp)
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
 	emitArm64MainStack(u, system: ast.TargetSystem.linux, unmapped: unmapped)
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64FaultActions(u, system: ast.TargetSystem.linux)
 	emitArm64DeepestFrame(u)
 	emitArm64RunMainAndExit(u, count: count)
-	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
+	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unmapped, message: stackUnmapped)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64LinuxEntry'
 
@@ -227,9 +228,13 @@ end 'emitArm64LinuxForeignRole'
 function emitArm64ForeignRoleMain(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(foreignRoleMainSymbol)
+	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 	u.asm.arm64Mov(arm64InternalArg(0), src: arm64LinuxHostArg(1))
 	u.asm.arm64Address(arm64InternalArg(1), symbol: foreignSignalSymbol)
-	u.asm.arm64JumpSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtServeForeign))
+	u.asm.arm64Brk()
 end 'emitArm64ForeignRoleMain'
 
 // emitArm64RunMainAndExit runs main by rt.runMain and ends the program with what it returns through the exit door, as x64's
@@ -240,14 +245,6 @@ function emitArm64RunMainAndExit(mutates u CodeUnit, count bool)
 	u.asm.arm64MovImm(arm64InternalArg(1), value: stubExitReturned)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtStubExit))
 end 'emitArm64RunMainAndExit'
-
-// emitArm64StubPanic writes, at a label, the panic of a step of the entry that failed.
-function emitArm64StubPanic(mutates u CodeUnit, at LabelID, message String)
-	u.asm.bind(at)
-	u.asm.arm64AddressData(arm64ArgWord(), dataOffset: u.data.textOffset(message))
-	u.asm.arm64MovImm(arm64InternalArg(1), value: literalWord(message))
-	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtPanic))
-end 'emitArm64StubPanic'
 
 // emitArm64ContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's
 // panic is not to run, as x64's emitContextlessPanic does: the stub writes the line itself and exits with the panic code.
@@ -292,6 +289,7 @@ function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmappe
 	u.asm.arm64Add(stubSecond, left: stubReserve, right: stubSecond)
 	u.asm.arm64Store(stubTemp, disp: contextStackRootOffset, src: stubSecond)
 	u.asm.arm64Mov(target.Arm64Register.sp, src: stubSecond)
+	emitArm64OwnAreas(u, context: stubTemp, scratch: stubSecond)
 end 'emitArm64MainStack'
 
 // emitArm64Map maps bytes of zeroed pages of no file, readable and writable, a reserve that the system commits a page at
@@ -326,19 +324,24 @@ function emitArm64Clone(mutates u CodeUnit, flags FullRangeInt)
 end 'emitArm64Clone'
 
 // emitArm64ThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
-// convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
-// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
+// convention with the top of the stack it mapped for the thread, above which it has stored the thread's context (threadPointerOffset). The routine
+// gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack, below its areas, and its
 // context as tpidr_el0, and calls the runtime's workerMain with it. arm64's clone takes the thread pointer before the
 // child's tid. When workerMain returns the thread stores threadEndGone, by release, and exits, as x64's does: nothing after the
 // store reads or writes memory.
 function emitArm64ThreadStart(mutates u CodeUnit)
-	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
-	u.asm.arm64Mov(arm64StubArg(cloneStackArg), src: arm64ArgWord())
+	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: arm64Disp(threadPointerOffset))
+	u.asm.arm64MovImm(stubTemp, value: arm64Disp(ownAreasBytes()))
+	u.asm.arm64Sub(arm64StubArg(cloneStackArg), left: arm64ArgWord(), right: stubTemp)
+	emitArm64OwnAreaBlocks(u, context: arm64StubArg(3), low: arm64StubArg(cloneStackArg), scratch: stubSecond)
 	emitArm64Clone(u, flags: arm64LinuxCloneThreadFlags)
 	emitArm64DeepestFrame(u)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
+	emitArm64UseRecord(u, context: stubTemp, at: contextSwitchOffset)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
-	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: arm64ArgWord())
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
 	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: contextEndOffset)
 	u.asm.arm64MovImm(stubSecond, value: threadEndGone)
@@ -488,18 +491,14 @@ end 'emitArm64SignalCall'
 // error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals),
 // as maxon's arm64 runtime does, making nothing but system calls and the exit claim, and goes through the fatal door (emitFaultExit). arm64's division
 // raises no signal, so a SIGFPE reads as the x64 handler reads one. A memory fault is a stack overflow by x64's rule
-// (isStackOverflow): beside the stack pointer, with the stack pointer beside the guard of a stack the thread knows.
+// (isStackOverflow): beside the stack pointer, with the stack pointer beside the guard of the thread's own stack.
 function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
 	let wild = u.asm.newLabel()
 	let overflowed = u.asm.newLabel()
-	let near = u.asm.newLabel()
-	let spent = u.asm.newLabel()
 	let frame = target.alignUp(signalFaultFrameSize, alignment: arm64StackAlignment)
 	let line = stubSecond
-	// The walk to a stack's guard is done before line is set.
-	let walk = stubSecond
 	let signals = Arm64SignalLayout.of(system)
 	let info = arm64HostArg(system, index: 1)
 	// Calls in the fatal path overwrite the link to the signal trampoline.
@@ -539,24 +538,12 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Load(stubTemp, base: info, disp: signals.addressOffset)
 	emitArm64StoppedRegister(u, system: system, dst: stubThird, pc: false)
 	u.asm.arm64Sub(stubTemp, left: stubTemp, right: stubThird)
-	emitArm64WithinReach(u, value: stubTemp, scratch: stubFourth, overflow: near)
-	u.asm.arm64Jump(wild)
-	u.asm.bind(near)
+	emitArm64ReachTest(u, value: stubTemp, scratch: stubFourth, to: wild)
 	emitArm64LoadContext(u, system: system, dst: stubFourth)
 	u.asm.arm64BranchIfZero(stubFourth, label: wild)
-	for path in runtimeStackGuardPaths() 'paths'
-		let next = u.asm.newLabel()
-		u.asm.arm64Mov(walk, src: stubFourth)
-		for offset in path.pointers 'pointers'
-			u.asm.arm64Load(walk, base: walk, disp: arm64Disp(offset))
-			u.asm.arm64BranchIfZero(walk, label: next)
-		end 'pointers'
-		u.asm.arm64Load(stubTemp, base: walk, disp: arm64Disp(path.guard))
-		emitArm64BesideGuard(u, guard: stubTemp, overflow: spent)
-		u.asm.bind(next)
-	end 'paths'
-	u.asm.arm64Jump(wild)
-	u.asm.bind(spent)
+	u.asm.arm64Load(stubTemp, base: stubFourth, disp: arm64Disp(contextStackGuardOffset))
+	u.asm.arm64Sub(stubTemp, left: stubThird, right: stubTemp)
+	emitArm64ReachTest(u, value: stubTemp, scratch: stubFourth, to: wild)
 	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.stackOverflow)))
 	u.asm.arm64Jump(report)
 	u.asm.bind(wild)
@@ -574,6 +561,7 @@ function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line ta
 	emitArm64LoadContext(u, system: system, dst: arm64ArgWord())
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultContextSlot, src: arm64ArgWord())
 	u.asm.arm64BranchIfZero(arm64ArgWord(), label: unclaimed)
+	emitArm64UseRecord(u, context: arm64ArgWord(), at: contextHandlerRecordOffset)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.arm64Load(line, base: target.Arm64Register.sp, disp: faultOpeningSlot)
@@ -669,23 +657,14 @@ function emitArm64CopyText(mutates u CodeUnit, text String, at Count)
 	end 'bytes'
 end 'emitArm64CopyText'
 
-// emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard
-// whose lowest address is in guard, a register other than stubFifth, which it works in; a guard of 0 is no stack's, and
-// never near it.
-function emitArm64BesideGuard(mutates u CodeUnit, guard target.Arm64Register, overflow LabelID)
-	u.asm.arm64Sub(stubFifth, left: stubThird, right: guard)
-	emitArm64WithinReach(u, value: stubFifth, scratch: guard, overflow: overflow)
-end 'emitArm64BesideGuard'
-
-// emitArm64WithinReach goes to overflow when the difference in value lies within stackFaultReach on either side of 0,
-// working in value and scratch.
-function emitArm64WithinReach(mutates u CodeUnit, value target.Arm64Register, scratch target.Arm64Register, overflow LabelID)
+// emitArm64ReachTest is emitReachTest on arm64, working in scratch too.
+function emitArm64ReachTest(mutates u CodeUnit, value target.Arm64Register, scratch target.Arm64Register, to LabelID)
 	u.asm.arm64MovImm(scratch, value: target.stackFaultReach)
 	u.asm.arm64Add(value, left: value, right: scratch)
 	u.asm.arm64MovImm(scratch, value: 2 * target.stackFaultReach)
 	u.asm.arm64Cmp(value, right: scratch)
-	u.asm.arm64BranchIf(MCond.below, label: overflow)
-end 'emitArm64WithinReach'
+	u.asm.arm64BranchIf(MCond.aboveEqual, label: to)
+end 'emitArm64ReachTest'
 
 // Arm64SignalLayout is what the stub reads and writes of a system's signals: the number of SIGFPE, which its handler tells
 // apart from a memory fault, the si_code of an integer overflow, where a siginfo_t holds si_code and the address of a fault, and where a

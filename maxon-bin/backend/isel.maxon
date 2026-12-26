@@ -137,6 +137,9 @@ export type Selector
 	var pairs as BlockPairs
 	// dead removes the code that fusing left without a reader, and layout lays out the blocks for the encoder.
 	var dead as DeadCode
+	var homes as FrameHomes
+	// addressWalk is the check of each allocated function's stack addresses.
+	var addressWalk as AddressWalk
 	var layout as BlockLayout
 	// allocator allocates the registers of every function of the module.
 	var allocator as Allocator
@@ -172,7 +175,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -431,8 +434,10 @@ export type Selector
 		return self.symbolRef(f.datumAt(ir.datumItem(ins)).symbol)
 	end 'datumRef'
 
-	// stackDepthRef is the word that the link fills in with the stack depth of the calls of the function being selected.
+	// stackDepthRef is the word that the link fills in with the depths of the calls of the function being selected, which reads it: it asks
+	// for its whole depth.
 	function stackDepthRef(mutates self) returns Referent
+		mir.asksForCallees = true
 		return Referent.make(MRef.data, aux: imm32Of(u.data.stackDepthOffset(fnSymbol)))
 	end 'stackDepthRef'
 
@@ -946,18 +951,6 @@ export type Selector
 		end 'arch'
 	end 'stackPointer'
 
-	// callReturnAddress is a register that holds the address the next call of the block returns to (MRef.callReturn).
-	function callReturnAddress(mutates self) returns MReg
-		let d = self.newTemp()
-		let refers = Referent.make(MRef.callReturn, aux: 0)
-		match arch 'arch'
-			x64 then self.referring(X64Form.leaRegRip, a: d, refers: refers)
-			arm64 then self.arm64Refer(Arm64Form.adr, a: d, b: noMReg, refers: refers)
-			wasm32 then panic("backend: wasm32 has no callReturnAddress")
-		end 'arch'
-		return d
-	end 'callReturnAddress'
-
 	// constantArg is the word that the constant argument index of a call, its arguments from start, is.
 	function constantArg(f ir.IrFunction, start Count, index Count) returns Count
 		let r = f.argAt(try start + index otherwise panic("backend: an argument past the pool"))
@@ -1387,40 +1380,6 @@ function emitThreadContext(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.contextInto(result)
 end 'emitThreadContext'
 
-// enterSystem writes the system record of a call into the system's code (Go's libcCall, m.libcallsp) and returns the register
-// of the record it wrote, which leaveSystem clears. sp is the record's owner flag, stored first and cleared last; pc its
-// validity flag, stored last and cleared first, which only a reader tests. Only a call that finds the context's sp 0 writes
-// the context's record: a call made in a callback from the system (a signal's handler among them, which may land between the
-// outer call's stores) and a thread with no context write the call's own scratch, which nothing reads. The choice takes no
-// branch. No instruction between this and the call may move the stack pointer or make a call, whose return address the record
-// would take.
-function enterSystem(mutates sel Selector, scratch MReg) returns MReg
-	let context = sel.newTemp()
-	sel.contextInto(context)
-	let own = sel.offset(context, disp: imm32Of(contextSystemRecordOffset))
-	sel.compareWith(context, value: 0)
-	let base = sel.newTemp()
-	sel.selectInto(base, cond: MCond.equal, chosen: scratch, other: own)
-	let taken = sel.load(base, disp: imm32Of(systemRecordSpOffset))
-	sel.compareWith(taken, value: 0)
-	let record = sel.newTemp()
-	sel.selectInto(record, cond: MCond.notEqual, chosen: scratch, other: base)
-	let stack = sel.stackPointer()
-	sel.store(record, disp: imm32Of(systemRecordSpOffset), src: stack)
-	let frame = sel.frameBase()
-	sel.store(record, disp: imm32Of(systemRecordFpOffset), src: frame)
-	let returnAddress = sel.callReturnAddress()
-	sel.store(record, disp: imm32Of(systemRecordPcOffset), src: returnAddress)
-	return record
-end 'enterSystem'
-
-// leaveSystem clears the system record enterSystem wrote, record: its pc, then its sp. A handler that lands between the two
-// finds the record taken and writes its scratch, so its call leaves no record.
-function leaveSystem(mutates sel Selector, record MReg)
-	sel.storeImm(record, disp: imm32Of(systemRecordPcOffset), value: 0)
-	sel.storeImm(record, disp: imm32Of(systemRecordSpOffset), value: 0)
-end 'leaveSystem'
-
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if meetsUnreachedCall(sel, fn: fn, ins: ins, call: HostCall.byName) then return
@@ -1431,11 +1390,11 @@ function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'host'
 end 'emitCallImport'
 
-// emitImportCall calls a library function with the count words of the pool from start, by the host convention.
+// emitImportCall calls a library function with the count words of the pool from start, by the host convention, through rt.hostCall.
 function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, host ast.HostImport, start Count, count Count)
 	let slot = sel.mir.addSymbol(ast.hostImportName(host), addend: 0)
 	match sel.arch 'arch'
-		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
+		x64 then emitX64ImportCall(sel, fn: fn, ins: ins, slot: slot, start: start, count: count)
 		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, host: host, slot: slot, start: start, count: count)
 		wasm32 then panic("backend: wasm32 has no emitImportCall")
 	end 'arch'
@@ -2534,6 +2493,11 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	if sel.avx2() then vexify(mir)
 	sel.dead.remove(mir, moves: sel.allocator.spiller.moves)
 	if f.keepsSpans then followCopies(sel.harvest.named, dead: sel.dead)
+	if mir.asksForCallees or sel.homes.namesFrame(mir) 'homes'
+		settleHomes(sel.homes, fn: mir, moves: sel.allocator.spiller.moves, objects: frameObjectsOf(sel, f: f))
+		if mir.areaBytes > 0 and takesNoArea(symbol) then panic("backend: {symbol} takes an area, which it is called to make")
+		if f.keepsSpans then nameHomes(sel.harvest.named, homes: sel.homes, fn: mir)
+	end 'homes'
 	sel.allocator.spiller.clock.lap(EmitPhase.selection)
 	let verdict = sel.allocator.allocate(mir, rule: rule)
 	if verdict.refusals.count() > 0 or rule.asksOnly() then return verdict
@@ -2544,10 +2508,12 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		let sites = ir.sitesOf(f)
 		sel.u.addSites(siteCallees(p, ms: ms, sites: sites), sites: sites, origins: f.origins)
 	end 'sites'
+	requireHomes(sel.addressWalk, fn: mir, convs: sel.allocator.spiller.convs)
 	encodeFunction(sel, fn: mir, instance: instance)
 	if instance then sel.u.noteLowered(f)
 	if f.keepsSpans 'locals'
 		sel.harvest.harvest(f, fn: mir, s: sel.allocator.spiller, c: sel.allocator.colourer, lay: sel.layout, functionEnd: sel.u.asm.pos())
+		sel.harvest.areaCode.find(mir, held: sel.addressWalk.area, lay: sel.layout)
 		sel.harvest.finish(sel.u, f: f, fn: mir, lay: sel.layout)
 		sel.statements.describe(sel.u, f: f, fn: mir, lay: sel.layout, reach: sel.harvest.reach)
 	end 'locals'
@@ -2601,6 +2567,8 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 		wasm32 then panic("backend: wasm32 has no encodeFunction")
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
+	sel.u.setSectionArea(fn.areaBytes)
+	if fn.asksForCallees then sel.u.setSectionAsks()
 	sel.u.setSectionPushes(fn.belowFrame)
 	if not holdsReturn(fn) then sel.u.noteSection(SectionNote.neverReturns)
 	if fn.readsContext then sel.u.noteSection(SectionNote.readsContext)
@@ -3106,6 +3074,7 @@ end 'runUnit'
 function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool) returns Selector
 	var unrecorded = ast.TargetReads.none()
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
+	sel.u.system = Option.some(p.targetReadBy(unrecorded).system)
 	sel.u.origin = unitOrigin(p, ms: ms)
 	sel.functionStart = functionStartOf(p, module: ms.module)
 	sel.harvest = LocalHarvest.new(p.reportsReach)
