@@ -1705,6 +1705,9 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-25 21:06:33 | f04a5602 | bench: spawn-reply sets a Go program that does the work of spawn-many's Maxon program against it | 459327 | 8737 | 7632 | 7384 | 21813092 | 1693.6 | 1781.3 | eric-pc x64-windows | Lint +65.6% since f6d02133 | 4569 | 106406 | 1.4 | 2.3 | 1.2 | 32637 | — | 216748529277 (index 93.508211, a440767e) |
 | 2026-12-25 21:18:47 | 710e9f4e | The program that is detached while it starts threads holds them in the open of a FIFO | 459327 | 8823 | 7588 | 7366 | 21813092 | 1696.3 | 1783.1 | eric-pc x64-windows | Lint +64.3% since f6d02133 | 4530 | 106406 | 4.3 | 0.4 | 1.5 | 32396 | — | 216461559602 (index 93.582974, f04a5602) |
 | 2026-12-25 22:03:26 | a0bfb39d | CI compiles for the targets that a host does not run in two jobs on x64 Linux and x64 Windows | 459327 | 8617 | 7453 | 7300 | 21813092 | 1691.8 | 1780.4 | eric-pc x64-windows | Lint +60.0% since f6d02133 | 4466 | 106406 | 4.0 | 0.5 | 1.3 | 31542 | — | 216609462409 (index 93.686092, 710e9f4e) |
+| 2026-12-25 22:47:15 | 2d8a7852 | A closure's capture of a value that cannot be dropped is refused once, and the refusal names what compiles | 459359 | 8639 | 7517 | 7327 | 21814180 | 1693.6 | 1779.8 | eric-pc x64-windows | Lint +60.5% since f6d02133 | 4482 | 106406 | 2.0 | 0.5 | 1.6 | 31633 | — | 217075076558 (index 93.747880, a0bfb39d) |
+| 2026-12-25 23:03:54 | ece80b11 | An end on macOS sends its kill again until the process's exit has begun | 459359 | 8770 | 7492 | 7315 | 21814180 | 1698.5 | 1782.0 | eric-pc x64-windows | Lint +64.1% since f6d02133 | 4471 | 106440 | 1.2 | 0.5 | 1.3 | 32350 | — | 216681084276 (index 93.643067, 2d8a7852) |
+| 2026-12-25 23:54:31 | 34e662c5 | The reference and the guide say what a closure owns of what it only reads | 459359 | 8768 | 7431 | 7357 | 21814180 | 1693.5 | 1781.1 | eric-pc x64-windows | Lint +60.4% since f6d02133 | 4443 | 106440 | 2.0 | 4.0 | 2.0 | 31624 | — | 216667886085 (index 93.656645, ece80b11) |
 
 ## Accepted rises
 
@@ -2569,6 +2572,9 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-25 21:06:33 | f04a5602 | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 16578 | 1109.9 | 1.998 | 1.94 | 1.83 | — | 32888713 | 2.000 |
 | 2026-12-25 21:18:47 | 710e9f4e | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14468 | 1115.3 | 1.998 | 2.22 | 1.85 | — | 32888713 | 2.000 |
 | 2026-12-25 22:03:26 | a0bfb39d | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14062 | 1119.4 | 1.998 | 1.92 | 1.79 | — | 32888713 | 2.000 |
+| 2026-12-25 22:47:15 | 2d8a7852 | eric-pc x64-windows | 6 | 49588254 | 10746.5 | 14171 | 1123.7 | 1.998 | 2.15 | 1.85 | — | 32888713 | 2.000 |
+| 2026-12-25 23:03:54 | ece80b11 | eric-pc x64-windows | 6 | 49588384 | 10746.6 | 14234 | 1123.4 | 1.998 | 2.19 | 1.86 | — | 32888713 | 2.000 |
+| 2026-12-25 23:54:31 | 34e662c5 | eric-pc x64-windows | 6 | 49588384 | 10746.6 | 14031 | 1118.0 | 1.998 | 2.21 | 1.86 | — | 32888713 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 

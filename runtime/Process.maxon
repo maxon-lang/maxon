@@ -2312,10 +2312,11 @@ end 'endHold'
 				let kills = killsFound or killing
 				if cut and (killedBy != 0 or not kills or killLosesOrphans(root)) then cause = leftUnfinished
 				until = killedDeadline(__Raw.addressOf(killedBy), killed: kills, deadline: deadline)
-				if not foundAwaited(list, walk: walk, from: ended, deadline: until, greenThread: greenThread, unendedAddress: unendedAddress) 'ranOn'
+				if not foundAwaited(list, walk: walk, from: ended, killed: killsFound, deadline: until, greenThread: greenThread, unendedAddress: unendedAddress) 'ranOn'
 					cause = causeKept(cause, next: leftSurvived)
 					if not membersOutlive(tracking) then list = awaitedEnded(tracking, walk: walk, found: list, from: ended, leavers: leavers, greenThread: greenThread)
 				end 'ranOn'
+				if killing then killConfirmed(root, deadline: until, greenThread: greenThread)
 				if killing and not memberEnded(root, deadline: until, greenThread: greenThread) 'rootRan'
 					noteUnended(unendedAddress, pid: wordAt(root, offset: openPidOffset))
 					survivorNoted(walk, record: root)
@@ -2413,8 +2414,21 @@ end 'endHold'
 		// killNoted sends the kill to the process of a record. A kill that is delivered clears the refusal that the record keeps of an
 		// earlier signal, so that an end does not tell it of a process that took its kill (endRefusal).
 		function killNoted(record Count)
-			if signalOpen(record, number: killSignal) == 0 then __Raw.storeWord(record, offset: openSignalFailureOffset, value: 0)
+			if holdStands(testLoseKills) or signalOpen(record, number: killSignal) == 0 then __Raw.storeWord(record, offset: openSignalFailureOffset, value: 0)
 		end 'killNoted'
+
+		// killConfirmed waits until the kill that the process of a record was sent (killNoted) has taken, its exit begun, at most until a
+		// deadline, before the wait for its end (memberEnded). macOS can leave a process suspended with its kill pending, so that no event
+		// of its end comes: a stop, or a start held at its entry, suspends a thread a moment after the thread's last look for signals, and
+		// a kill sent in that moment does not undo the suspension. The kill is sent again at each look that finds the exit not begun: it
+		// wakes a thread that is suspended by then. A SIGCONT would not do: a process with a kill pending is no longer stopped to macOS,
+		// and one that is not stopped and blocks SIGCONT stays suspended. On Linux a kill always wakes a stopped process. Go has no
+		// counterpart: it stops no process that it kills.
+		function killConfirmed(record Count, deadline Count, greenThread bool)
+			#if os(macOS)
+				_ = lookedUntil(__Raw.codeAddress("killLooked"), subject: record, deadline: deadline, greenThread: greenThread)
+			#endif
+		end 'killConfirmed'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
 		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what processOver
@@ -2453,18 +2467,21 @@ end 'endHold'
 		end 'tracerHolds'
 
 		// foundAwaited waits until each process of the list from an index on has ended, at most until the deadline (the event queue's
-		// clock, in nanoseconds), noting the first that had not, and says whether all had. One that has ended here is no child found ended
-		// anew by a later round (endedAnew): what it started had its new parent before that round's listing.
-		function foundAwaited(found Count, walk Count, from Count, deadline Count, greenThread bool, unendedAddress Count) returns bool
+		// clock, in nanoseconds), noting the first that had not, and says whether all had. killed is whether the end sent them their kills
+		// (killFound). One that has ended here is no child found ended anew by a later round (endedAnew): what it started had its new
+		// parent before that round's listing.
+		function foundAwaited(found Count, walk Count, from Count, killed bool, deadline Count, greenThread bool, unendedAddress Count) returns bool
 			var complete = true
 			for k in from upto foundCount(found) 'await'
 				if foundRoleIs(found, index: k, role: rolePassed) then continue 'await'
-				if memberEnded(foundRecord(found, index: k), deadline: deadline, greenThread: greenThread) 'over'
+				let record = foundRecord(found, index: k)
+				if killed and foundKilled(found, index: k) then killConfirmed(record, deadline: deadline, greenThread: greenThread)
+				if memberEnded(record, deadline: deadline, greenThread: greenThread) 'over'
 					_ = walkNoted(walk, offset: walkEndedOffset, pid: foundPid(found, index: k))
 				end 'over' else 'late'
 					complete = false
 					noteUnended(unendedAddress, pid: foundPid(found, index: k))
-					survivorNoted(walk, record: foundRecord(found, index: k))
+					survivorNoted(walk, record: record)
 				end 'late'
 			end 'await'
 			return complete
@@ -2892,7 +2909,7 @@ end 'endHold'
 		// the process 1, whose group has no signal of its own (isSignalledGroup).
 		function killRoot(record Count, leads bool)
 			let root = wordAt(record, offset: openPidOffset)
-			if leads and isSignalledGroup(root) and not hostEnded(record) then _ = signalGroup(root, signal: killSignal)
+			if leads and isSignalledGroup(root) and not hostEnded(record) and not holdStands(testLoseKills) then _ = signalGroup(root, signal: killSignal)
 			killNoted(record)
 		end 'killRoot'
 
@@ -5244,6 +5261,25 @@ end 'endHold'
 			var parent = 0 as Count
 			return sameUnique(record, parentAddress: __Raw.addressOf(parent))
 		end 'runsYet'
+
+		// killLooked is the look of killConfirmed, which sends the kill again where the exit of the process has not begun. A kill that the
+		// system refuses is none to wait for.
+		function killLooked(record Count) returns Count
+			return unset if runsYet(record) and signalOpen(record, number: killSignal) == 0 else set
+		end 'killLooked'
+
+		// childKilled kills a child of this process that no wait has reaped, whose id is its own until one does, and waits until the kill has
+		// taken, as killConfirmed does, for a caller that then waits for the child with no bound.
+		function childKilled(pid Count)
+			if not holdStands(testLoseKills) then _ = signalProcess(pid, signal: killSignal)
+			_ = lookedUntil(__Raw.codeAddress("childKillLooked"), subject: pid, deadline: eventNoDeadline, greenThread: greenWalk())
+		end 'childKilled'
+
+		// childKillLooked is killLooked of a child by its id.
+		function childKillLooked(pid Count) returns Count
+			if not lookLive(pidLook(pid, look: __Raw.frameBuffer(stopLookBytes))) then return set
+			return set if failed(signalProcess(pid, signal: killSignal)) else unset
+		end 'childKillLooked'
 
 		// hostExitPolled waits for nothing: a wait with no event queue pauses between its looks on macOS.
 		function hostExitPolled(record Count, deadline Count)
