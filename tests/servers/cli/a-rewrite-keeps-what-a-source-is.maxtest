@@ -1,0 +1,69 @@
+// A source a command rewrites stays what it was but for its text: a link stays a link whose target is written, a file keeps its
+// name and its permissions, and a read-only one is refused.
+
+let KeptSourceCaseDirName = "cli-a-rewrite-keeps-what-a-source-is"
+
+let KeptTargetName = "kept/Real.maxon"
+
+let KeptSourceName = "Real.maxon"
+
+// A mode that no new file is made with, 0640, and the number that reads it.
+let KeptTargetMode = "640"
+
+let KeptTargetPermissions = 416
+
+function formattedOne(path String) returns String
+	return "formatted  {path}\n{OneFormattedSummary}"
+end 'formattedOne'
+
+test 'fmt through a symbolic link rewrites what it names and keeps the link'
+	let treeCase = harness.TreeCase.staged("{KeptSourceCaseDirName}-link", files: [harness.TreeFile.make(KeptTargetName, content: UnformattedSource)])
+	let link = treeCase.tree.join(KeptSourceName)
+	let target = treeCase.tree.join(FilePath.fromSlash(KeptTargetName))
+	try File.createLink(link, target: KeptTargetName) otherwise panic("the gate could not run — {link.path} cannot be made a link")
+	#if not os(Windows)
+		_ = harness.runSystemTool("chmod", arguments: [KeptTargetMode, "{target.path}"], what: "setting the mode of {target.path}")
+	#endif
+	let ran = harness.spawnCompiler(["fmt", KeptSourceName], staged: treeCase.tree)
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: formattedOne(KeptSourceName), message: "{ran.stderr}")
+	let kept = try File.linkMode(link) otherwise panic("the gate could not run — {link.path} has no mode")
+	try Expect.isTrue(kept.kind == FileKind.symbolicLink, message: "{link.path} is no longer a link")
+	try Expect.equal(harness.fileText(target), expected: FormattedSource)
+	#if not os(Windows)
+		let mode = try File.mode(target) otherwise panic("the gate could not run — {target.path} has no mode")
+		match mode.permissions 'reported'
+			bits(value) then try Expect.equal(value, expected: KeptTargetPermissions, message: "{target.path} lost its mode")
+			notReported then panic("the gate could not run — {target.path} reports no permissions")
+		end 'reported'
+	#endif
+	harness.removeFile(link)
+	treeCase.discard()
+end 'fmt through a symbolic link rewrites what it names and keeps the link'
+
+test 'fmt of a read-only source is refused and leaves it as it was'
+	let files = [harness.TreeFile.make(KeptSourceName, content: UnformattedSource)]
+	let treeCase = harness.TreeCase.staged("{KeptSourceCaseDirName}-read-only", files: files)
+	let source = treeCase.tree.join(KeptSourceName)
+	setReadOnly(source, readOnly: true)
+	let ran = harness.spawnCompilerBoundByPermissions(["fmt", KeptSourceName], staged: treeCase.tree, what: "`maxon fmt` of a read-only source", environment: Environment.inherit)
+	setReadOnly(source, readOnly: false)
+	harness.expectRun(ran, staged: treeCase.tree, exitCode: 1, stdout: "", stderr: "error: cannot write {KeptSourceName}: permission denied\n", tree: files, what: "`maxon fmt` of a read-only source")
+	treeCase.discard()
+end 'fmt of a read-only source is refused and leaves it as it was'
+
+function setReadOnly(file FilePath, readOnly bool)
+	#if os(Windows)
+		_ = harness.runSystemTool("attrib", arguments: ["+R" if readOnly else "-R", "{file.path}"], what: "setting the read-only attribute of {file.path}")
+	#else
+		_ = harness.runSystemTool("chmod", arguments: ["444" if readOnly else "644", "{file.path}"], what: "setting the mode of {file.path}")
+	#endif
+end 'setReadOnly'
+
+#if os(Windows) or os(macOS)
+	test 'fmt of a source named in another case keeps the name its directory holds'
+		let treeCase = harness.TreeCase.staged("{KeptSourceCaseDirName}-case", files: [harness.TreeFile.make(KeptSourceName, content: UnformattedSource)])
+		let spelled = "REAL.maxon"
+		treeCase.expectRun(["fmt", spelled.clone()], exitCode: 0, stdout: formattedOne(spelled), stderr: "", left: [harness.TreeFile.make(KeptSourceName, content: FormattedSource)], what: "`maxon fmt {spelled}`")
+		treeCase.discard()
+	end 'fmt of a source named in another case keeps the name its directory holds'
+#endif

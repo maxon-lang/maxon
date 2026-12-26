@@ -130,6 +130,92 @@ export function writeOutputText(path String, content String) throws OutputRefusa
 	end 'refused'
 end 'writeOutputText'
 
+// heldRefusal is the reason of a replacement that Windows still refuses once the wait for a program holding the file is over.
+let heldRefusal = "another program holds it open, or its permissions refuse the replacement"
+
+// unnamedLinkReason is the reason of a link whose target the system names no file for.
+let unnamedLinkReason = "it is a link whose target cannot be named"
+
+// replaceOutputText puts content at the output at a path whole, or leaves what is there as it was: the door of every write over
+// a file of the person's. The file written is the one the path names physically, so a link stays a link and a file keeps the
+// case of its name, and a file that a write in place would be refused is refused.
+export function replaceOutputText(path String, content String) throws OutputRefusal
+	let file = try replacedFileOf(path)
+	if File.exists(file) then try requireWritable(file, path: path)
+	let bytes = content.toByteArray()
+	var wait = BusyWait.momentary()
+	while true 'attempts'
+		try replaceFileWith(file, bytes: bytes) otherwise (e) 'refused'
+			if not heldByAnotherProgram(e) then throw OutputRefusal.unwritable(path.clone(), reason: fileReplaceRefusal(e))
+			if wait.paused() then continue 'attempts'
+			throw OutputRefusal.unwritable(path.clone(), reason: heldRefusal.clone())
+		end 'refused'
+		return
+	end 'attempts'
+	panic("ast: the wait to replace {path} left its attempts")
+end 'replaceOutputText'
+
+// replacedFileOf is the file that a replacement of the output at path writes: the physical file path names, or path itself
+// where the system names none, as where nothing is there. A link that it names none for is refused, since the replacement
+// would take the link's place.
+function replacedFileOf(path String) returns FilePath throws OutputRefusal
+	let given = try outputPathOf(path)
+	return try given.resolvedPhysically() otherwise 'unnamed'
+		if isLink(given) then throw OutputRefusal.unwritable(path.clone(), reason: unnamedLinkReason.clone())
+		return given
+	end 'unnamed'
+end 'replacedFileOf'
+
+function isLink(file FilePath) returns bool
+	let mode = try File.linkMode(file) otherwise return false
+	return mode.kind == FileKind.symbolicLink
+end 'isLink'
+
+// requireWritable asks the system whether it lets the process write the file, by opening it to append and writing nothing: a
+// rename asks only the directory, and would take the place of a file that is read-only. A file in use is left to the rename,
+// which waits for it.
+function requireWritable(file FilePath, path String) throws OutputRefusal
+	let writer = try FileWriter.openAppend(file) otherwise (e) 'unopened'
+		if e == FileWriteError.busy then return
+		throw OutputRefusal.unwritable(path.clone(), reason: writeRefusal(e))
+	end 'unopened'
+	try writer.close() otherwise (e) 'unclosed'
+		throw OutputRefusal.unwritable(path.clone(), reason: writeRefusal(e))
+	end 'unclosed'
+end 'requireWritable'
+
+function replaceFileWith(file FilePath, bytes ByteArray) throws FileReplaceError
+	#if bootstrap(true)
+		try File.replace(file, content: bytes, guarantee: FileGuarantee.atomic)
+	#else
+		try File.replace(file, content: bytes, guarantee: FileGuarantee.atomic, sweep: BesideSweep.byWriter)
+	#endif
+end 'replaceFileWith'
+
+// heldByAnotherProgram is whether the refusal of a replacement is one that ends when another program lets the file go:
+// Windows refuses a rename onto a file that any handle holds, as access denied or busy, and a reader, a virus scanner or an
+// indexer holds one for a moment.
+function heldByAnotherProgram(e FileReplaceError) returns bool
+	#if os(Windows)
+		return match e 'why'
+			unrenamed(refusal) gives refusal == FileRenameError.accessDenied or refusal == FileRenameError.busy
+			unwritten or
+			publishedUnsynced gives false
+		end 'why'
+	#else
+		return false
+	#endif
+end 'heldByAnotherProgram'
+
+// fileReplaceRefusal is the reason the system gave for refusing a File.replace, in words.
+function fileReplaceRefusal(e FileReplaceError) returns String
+	return match e 'error'
+		unwritten(refusal) gives writeRefusal(refusal)
+		unrenamed(refusal) gives renameRefusal(refusal)
+		publishedUnsynced gives panic("ast: an atomic replacement syncs nothing")
+	end 'error'
+end 'fileReplaceRefusal'
+
 // appendOutputText adds text to the end of the output at a path, made where it is not there, and refuses as writeOutputText does.
 export function appendOutputText(path String, content String) throws OutputRefusal
 	let file = try outputPathOf(path)

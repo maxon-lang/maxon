@@ -622,11 +622,14 @@ public let EndedProcessId = 2147483647 as Pid
 
 	let HolderAnnouncement = "holding"
 
+	// The bytes from its start that a locking holder locks, past the end of every file that a case gives it.
+	let HolderLockedBytes = 1048576
+
 	// fileHeld starts a process that holds `path` open against deletion and returns once it holds it, which is the hold point: no
-	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go, and
-	// `armed` what it does ahead of saying that it holds the file.
-	function fileHeld(path FilePath, releasedWhen String, armed String = "") returns StreamingSubprocess
-		let opened = "[System.IO.File]::Open('{path.path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)"
+	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go,
+	// `armed` what it does ahead of saying that it holds the file, and `shares` the FileShare it lets the others have.
+	function fileHeld(path FilePath, releasedWhen String, armed String = "", shares String = "Read") returns StreamingSubprocess
+		let opened = "[System.IO.File]::Open('{path.path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::{shares})"
 		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; {armed}[Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
 		var holder = try StreamingSubprocess.spawn(Executable.name(HolderShellName), arguments: ["-NoProfile", "-Command", script]) otherwise (e) 'notStarted'
 			panic("{spawnFailureMessage("the file holder", failure: e)}")
@@ -658,6 +661,24 @@ public let EndedProcessId = 2147483647 as Pid
 		let armed = "$gone = New-Object System.IO.FileSystemWatcher '{directory.path}', '{marker.filename()}'; [void](Register-ObjectEvent $gone Deleted -SourceIdentifier gone); $gone.EnableRaisingEvents = $true; "
 		return fileHeld(path, releasedWhen: "[void](Wait-Event -SourceIdentifier gone); $gone.Dispose()", armed: armed)
 	end 'fileHeldPastRemovalOf'
+
+	// fileLockedAgainstWrites holds `path` with its bytes locked shared: any other may open and read it, and none may write a
+	// byte of it or move a file over it.
+	public function fileLockedAgainstWrites(path FilePath) returns StreamingSubprocess
+		let imported = "[System.Runtime.InteropServices.DllImport(\"kernel32.dll\")] public static extern bool LockFileEx(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint flags, uint reserved, uint low, uint high, ref System.Threading.NativeOverlapped place);"
+		let armed = "$kernel = Add-Type -PassThru -Namespace Holder -Name Locks -MemberDefinition '{imported}'; $place = New-Object System.Threading.NativeOverlapped; if (-not $kernel::LockFileEx($held.SafeFileHandle, 0, 0, {HolderLockedBytes}, 0, [ref]$place)) \{ throw 'no lock' \}; "
+		return fileHeld(path, releasedWhen: "[void][Console]::In.ReadToEnd()", armed: armed, shares: "ReadWrite")
+	end 'fileLockedAgainstWrites'
+
+	// fileHeldPastAReplacementOf holds `path`, which the others may read but neither write nor move a file over, until a second file
+	// beside it that a replacement of it makes: a writer that waits for the file makes one for each attempt, so the first of its
+	// attempts is refused.
+	public function fileHeldPastAReplacementOf(path FilePath) returns StreamingSubprocess
+		let directory = try path.parent() otherwise panic("the gate could not run — {path.path} has no directory.")
+		let armed = "$made = New-Object System.IO.FileSystemWatcher '{directory.path}', '{path.filename()}.tmp-*'; [void](Register-ObjectEvent $made Created -SourceIdentifier made); $made.EnableRaisingEvents = $true; "
+		let releasedWhen = "$first = Wait-Event -SourceIdentifier made; Remove-Event -EventIdentifier $first.EventIdentifier; [void](Wait-Event -SourceIdentifier made); $made.Dispose()"
+		return fileHeld(path, releasedWhen: releasedWhen, armed: armed)
+	end 'fileHeldPastAReplacementOf'
 
 	public function releasedFile(mutates holder StreamingSubprocess)
 		_ = holder.endTree()

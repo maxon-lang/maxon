@@ -1,0 +1,72 @@
+// A command that rewrites a source writes it whole or not at all: each case makes the write fail, by what its host offers, and
+// holds the source to its old text with nothing left beside it.
+
+let FailedRewriteCaseDirName = "cli-a-rewrite-that-fails-leaves-the-source-as-it-was"
+
+#if os(Windows)
+	let LockedSourceName = "Real.maxon"
+
+	let LockedRefusal = "error: cannot write Real.maxon: another program holds it open, or its permissions refuse the replacement\n"
+
+	test 'fmt of a source whose bytes another program locks leaves it as it was'
+		let files = [harness.TreeFile.make(LockedSourceName, content: UnformattedSource)]
+		let treeCase = harness.TreeCase.staged("{FailedRewriteCaseDirName}-locked", files: files)
+		var holder = harness.fileLockedAgainstWrites(treeCase.tree.join(LockedSourceName))
+		let ran = harness.spawnCompiler(["fmt", LockedSourceName], staged: treeCase.tree)
+		harness.releasedFile(holder)
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: 1, stdout: "", stderr: LockedRefusal, tree: files, what: "`maxon fmt` of a source another program locks")
+		treeCase.discard()
+	end 'fmt of a source whose bytes another program locks leaves it as it was'
+
+	test 'fmt waits for a program that holds a source for a moment'
+		let treeCase = harness.TreeCase.staged("{FailedRewriteCaseDirName}-momentary", files: [harness.TreeFile.make(LockedSourceName, content: UnformattedSource)])
+		var holder = harness.fileHeldPastAReplacementOf(treeCase.tree.join(LockedSourceName))
+		let ran = harness.spawnCompiler(["fmt", LockedSourceName], staged: treeCase.tree)
+		harness.releasedFile(holder)
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: 0, stdout: "formatted  {LockedSourceName}\n{OneFormattedSummary}", stderr: "", tree: [harness.TreeFile.make(LockedSourceName, content: FormattedSource)], what: "`maxon fmt` of a source held for a moment")
+		treeCase.discard()
+	end 'fmt waits for a program that holds a source for a moment'
+#else
+	let LongSourceName = "Long.maxon"
+
+	let LongSourceLines = 1000
+
+	// The shell's limit of a file's size is some kilobytes, which the source is past, so a write of it stops part way; the signal
+	// the system sends for that is ignored, so that the write fails instead of the program ending.
+	let FileSizeLimitScript = "ulimit -f 8; trap '' XFSZ; exec \"$0\" \"$@\""
+
+	let LockedDirectoryName = "locked"
+
+	let LockedDirectoryMode = "555"
+
+	let OpenDirectoryMode = "755"
+
+	function longUnformattedSource() returns String
+		var lines = StringArray.create(0)
+		for i in 0 upto LongSourceLines 'lines'
+			lines.push("let    a{i}={i}\n")
+		end 'lines'
+		return lines.joined(separator: "")
+	end 'longUnformattedSource'
+
+	test 'fmt whose write fails part way leaves the source as it was'
+		let files = [harness.TreeFile.make(LongSourceName, content: longUnformattedSource())]
+		let treeCase = harness.TreeCase.staged("{FailedRewriteCaseDirName}-part-way", files: files)
+		let compiler = harness.testedCompilerPath()
+		let ran = harness.spawnIn(Executable.name("sh"), arguments: ["-c", FileSizeLimitScript, "{compiler.path}", "fmt", LongSourceName], staged: treeCase.tree, what: "`maxon fmt` under a limit of a file's size")
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: 1, stdout: "", stderr: "error: cannot write {LongSourceName}: the system refused the write\n", tree: files, what: "`maxon fmt` whose write fails part way")
+		treeCase.discard()
+	end 'fmt whose write fails part way leaves the source as it was'
+
+	test 'fmt of a source in a directory it may not write leaves it as it was'
+		let source = "{LockedDirectoryName}/Real.maxon"
+		let files = [harness.TreeFile.make(source, content: UnformattedSource)]
+		let treeCase = harness.TreeCase.staged("{FailedRewriteCaseDirName}-directory", files: files)
+		let directory = treeCase.tree.join(LockedDirectoryName)
+		_ = harness.runSystemTool("chmod", arguments: [LockedDirectoryMode, "{directory.path}"], what: "locking {directory.path}")
+		let ran = harness.spawnCompilerBoundByPermissions(["fmt", source.clone()], staged: treeCase.tree, what: "`maxon fmt` in a locked directory", environment: Environment.inherit)
+		_ = harness.runSystemTool("chmod", arguments: [OpenDirectoryMode, "{directory.path}"], what: "unlocking {directory.path}")
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: 1, stdout: "", stderr: "error: cannot write {source}: permission denied\n", tree: files, what: "`maxon fmt` in a locked directory")
+		treeCase.discard()
+	end 'fmt of a source in a directory it may not write leaves it as it was'
+#endif

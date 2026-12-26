@@ -3321,8 +3321,19 @@ mount); an entry of another space is left to the sweeps of its own. A process wh
 entry. A shared-memory segment of the debug stream is named by the same rule (`segmentName`, `md<space>-<pid>-<serial>`), its
 serial a `SegmentSerial`, `int(0 to 99999)`, so that every such name fits in the 31 bytes of a segment's name that every
 system takes. A file replaced whole is not rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes were rewritten in place at its next exec, and Linux
-refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file. A command's edit of a user's file (`fmt`, `fix`, `rename`, `rewrite`) is made in place, which keeps the
-file's mode, owner and hard links.
+refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file.
+
+**A command's write over a file of the user's goes through `ast.replaceOutputText`**: every rewrite of a source
+(`writeSources` of `maxon-bin/driver/sourcewrite.maxon`, which `fmt`, `fix`, `lint --fix`, `qualify`, `rename`, `rewrite`,
+`corpus --update-positions` and `spec-test --update-errors` end in) and the spec tests' list of passes. A write in place
+truncates first, so one that fails part way destroys the file; this door replaces it with `File.replace` and
+`FileGuarantee.atomic`, which does not sync, and `BesideSweep.byWriter`. Around the replacement it keeps what a write in
+place keeps: it writes the file the path names physically (`FilePath.resolvedPhysically`), so a symbolic link stays a
+link and a name keeps the case its directory holds, and it refuses a file the system will not let it open to write, since
+a rename asks only the directory. On Windows a rename onto a file that any handle holds is refused, so the door asks again
+for as long as a `BusyWait` has time. Permission bits are carried to the new file; the owner, the other hard links and,
+on Windows, the attributes and access rules of the old file are not. An output the compiler alone owns (an executable, a
+cache entry, a report) does not go through this door.
 
 **An output the compiler cannot write is a refusal that goes back to whoever asked for the output, and never ends the process.**
 Every write of an output (the delivery, `--emit-ir`, a trace, a row of `--metrics=`, the results and the list of a test run, a file
