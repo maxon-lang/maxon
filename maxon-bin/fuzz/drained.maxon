@@ -1,7 +1,7 @@
 // The cases of the ownership generator (ownership.maxon) in which arrays of values that cannot be dropped, the fields of one
 // record or locals beside each other, are each left empty, by a drain or by a move, and one of them may be given a value in
 // between. An array that holds nothing needs no end, whatever is done to the arrays beside it, so such a case is accepted
-// where none holds a value at its end.
+// where none holds a value at its end, nor when an assignment replaces what holds it.
 
 // DrainedShape is where the arrays of a case are.
 enum DrainedShape
@@ -38,6 +38,13 @@ enum DrainedEmptying
 	moved = "moved out"
 end 'DrainedEmptying'
 
+// DrainedOverwrite is whether what holds the arrays is assigned a new one once each is empty.
+enum DrainedOverwrite
+	none = "what holds them kept"
+	assigned = "what holds them assigned"
+	byName = "what holds them assigned by its bare name"
+end 'DrainedOverwrite'
+
 typealias DrainedEmptyings = Array with DrainedEmptying
 
 // drainedArrays is how many arrays a case has.
@@ -58,6 +65,7 @@ type DrainedCase
 	var target as Count
 	// forgets is whether the local with a destructor is not ended by a call of it.
 	var forgets as bool
+	var overwrite as DrainedOverwrite
 	var helper as String
 
 	static function draw(mutates rng Rand, helper String) returns DrainedCase
@@ -68,7 +76,7 @@ type DrainedCase
 			emptyings.push(chosen(rng, from: DrainedEmptying.allCases))
 		end 'emptyings'
 		let before = rng.atLeast(1, extra: drainedArrays - 1)
-		var c = DrainedCase{shape: shape, fill: fill, spot: chosen(rng, from: DrainedSpot.allCases), order: rng.shuffled(drainedArrays), emptyings: emptyings, before: before, target: rng.pick(drainedArrays), forgets: shape == DrainedShape.unended and rng.chance(halfTheTime), helper: helper.clone()}
+		var c = DrainedCase{shape: shape, fill: fill, spot: chosen(rng, from: DrainedSpot.allCases), order: rng.shuffled(drainedArrays), emptyings: emptyings, before: before, target: rng.pick(drainedArrays), forgets: shape == DrainedShape.unended and rng.chance(halfTheTime), overwrite: chosen(rng, from: DrainedOverwrite.allCases), helper: helper.clone()}
 		c.settle()
 		return c
 	end 'draw'
@@ -81,6 +89,7 @@ type DrainedCase
 		if shape == DrainedShape.locals and fill == DrainedFill.whole then fill = DrainedFill.passed
 		if fill == DrainedFill.whole and spot == DrainedSpot.inWalk then spot = DrainedSpot.after
 		if fill == DrainedFill.left then self.walkAt(target)
+		overwrite = self.overwriteOf()
 		if spot == DrainedSpot.inWalk 'inWalk'
 			self.walkAt(before)
 			if target == before then target = 0
@@ -96,6 +105,19 @@ type DrainedCase
 		let gone = self.emptyingAt(target) != DrainedEmptying.walked
 		if gone and fill != DrainedFill.none then fill = DrainedFill.assigned
 	end 'settle'
+
+	// overwriteOf is what was drawn where the shape has it: nothing assigns the 'self' of a destructor, and only a field has a bare
+	// name.
+	function overwriteOf() returns DrainedOverwrite
+		return match shape 'shape'
+			ofSelf or
+			bare or
+			locals gives DrainedOverwrite.none
+			nested gives overwrite
+			ofLocal or
+			unended gives DrainedOverwrite.none if overwrite == DrainedOverwrite.none else DrainedOverwrite.assigned
+		end 'shape'
+	end 'overwriteOf'
 
 	function walkEach(mutates self)
 		for at in 0 upto drainedArrays 'each'
@@ -209,8 +231,23 @@ type DrainedCase
 				out.append(self.drained(at, label: "again{at}", also: StringList.create(0)))
 			end 'refilled'
 		end 'again'
+		out.append(self.overwritten(calm))
 		return out
 	end 'steps'
+
+	// overwritten are the assignment over what holds the arrays and the drains of what it gave, which a destructor ends instead where
+	// the record has one: that record is dropped whatever its arrays hold, so the calm case keeps it.
+	function overwritten(calm bool) returns StringList
+		if overwrite == DrainedOverwrite.none then return StringList.create(0)
+		if shape == DrainedShape.unended then return onlyIf(not calm, line: "t = {helper}Crate.make(pick)")
+		let ofInner = shape == DrainedShape.nested
+		let field = "inner" if overwrite == DrainedOverwrite.byName else "{kwSelf}.inner"
+		var out = ["{field} = {helper}Inner.make(pick)" if ofInner else "t = {helper}Crate.make(pick)"]
+		for at in 0 upto drainedArrays 'given'
+			if not ofInner or self.inInner(self.fieldAt(at)) then out.append(self.drained(at, label: "new{at}", also: StringList.create(0)))
+		end 'given'
+		return out
+	end 'overwritten'
 
 	// record declares the type name, whose fields are the arrays named and those that more declares, and a method that fills the
 	// target where it is one of them.
@@ -292,13 +329,14 @@ type DrainedCase
 			ways.push(way.rawValue.clone())
 		end 'ways'
 		let filling = "{fill.rawValue}{"" if fill == DrainedFill.none or fill == DrainedFill.left else ", {"empty" if target < before else "not yet empty"}, {spot.rawValue}"}"
-		return "{shape.rawValue}, {ways.joined(separator: ", then ")}, {filling}{", its destructor not called" if forgets else ""}"
+		return "{shape.rawValue}, {ways.joined(separator: ", then ")}, {filling}{"" if overwrite == DrainedOverwrite.none else ", {overwrite.rawValue}"}{", its destructor not called" if forgets else ""}"
 	end 'text'
 end 'DrainedCase'
 
 // fieldsDrainedCase empties three arrays of Txns beside each other, and may give one of them a value in between: E3919 where one that
 // was emptied before holds it at the end, or where a drain may end early, or where a local whose arrays are all empty is not ended by
-// its destructor. Where that comes to pass in the run, the value is lost. Calmed, what is given is drained too, no drain ends early,
+// its destructor, or is assigned a new one. What holds the arrays may be assigned a new one once each is empty, which is refused as the
+// end of the old one is. Where that comes to pass in the run, the value is lost. Calmed, what is given is drained too, no drain ends early,
 // and the destructor is called. A destructor called ends what its record holds, so a value given to it before is no fault.
 function fieldsDrainedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	var rng = Rand.new(d.parts)
@@ -306,8 +344,9 @@ function fieldsDrainedCase(d CaseDraw, helper String, calm bool) returns CaseTex
 	var out = CaseText.make(c.lines(calm), facts: c.text())
 	out.helpers = c.helpers(calm)
 	let ends = c.shape != DrainedShape.unended
-	let ruled = (ends and c.mayRefill().count() > 0) or c.fill == DrainedFill.left or c.forgets
-	out.judged(ruled, broken: c.forgets or (ends and c.refills() and c.spot != DrainedSpot.untaken), code: diag.errNotDroppable, shown: [ir.lostValueViolation])
+	let unended = c.forgets or (not ends and c.overwrite != DrainedOverwrite.none)
+	let ruled = (ends and c.mayRefill().count() > 0) or c.fill == DrainedFill.left or unended
+	out.judged(ruled, broken: unended or (ends and c.refills() and c.spot != DrainedSpot.untaken), code: diag.errNotDroppable, shown: [ir.lostValueViolation])
 	if ruled then out.stage = RefusalStage.drop
 	return out
 end 'fieldsDrainedCase'

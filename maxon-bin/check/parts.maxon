@@ -193,7 +193,7 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	let fact = s.factOf(path.root)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: st)
 	var kept = OwnMoves.create(0)
-	var under = OwnMoves.create(0)
+	var partlyGone = false
 	var reinitialised = false
 	for i in 0 upto fact.moves.count() 'each'
 		let depth = fact.moves.get(i).fields.count()
@@ -202,19 +202,15 @@ function assignPart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		end 'apart' else if depth == path.steps.count() 'same'
 			reinitialised = true
 		end 'same' else if depth > path.steps.count() 'inside'
-			under.push(fact.moves.get(i).clone())
+			partlyGone = true
 		end 'inside' else 'around'
 			fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: movedPartRefusal(o, p: p, ms: ms, m: fact.moves.get(i), path: path, inside: true, remedy: "first"))
 			return Option.some(s.clone())
 		end 'around'
 	end 'each'
 	if not reinitialised 'kept'
-		if under.count() > 0 'under'
-			requireRemainder(o, p: p, ms: ms, site: site, ty: ownType(o, node: target), depth: path.steps.count(), moves: under, name: pathText(o, p: p, ms: ms, path: path), kind: OwnDropKind.dropOverwrite, destroys: false)
-		end 'under' else 'untouched'
-			requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
-			return Option.some(s.clone())
-		end 'untouched'
+		requireOverwriteDroppable(o, p: p, ms: ms, st: st, target: target, s: s)
+		if not partlyGone then return Option.some(s.clone())
 	end 'kept'
 	if kept.count() == 0 then return Option.some(whole(s.clone(), l: path.root))
 	return Option.some(withFact(s.clone(), fact: OwnFact.partly(path.root, site: fact.site, moves: kept)))
@@ -227,7 +223,7 @@ end 'assignPart'
 // whose fields drains left empty: it is still to be ended by a call of one.
 function requireRemainder(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, ty ast.TypeID, depth Count, moves OwnMoves, name String, kind OwnDropKind, destroys bool)
 	if not destroys and (moves.count() == 0 or (not anyTaken(moves) and ast.hasDestructor(ms.types, reads: p.types, t: ty))) 'whole'
-		requireDroppable(o, p: p, ms: ms, site: site, t: ty, d: OwnDrop.make(kind, name: name.clone()))
+		requirePartDroppable(o, p: p, ms: ms, site: site, t: ty, d: OwnDrop.make(kind, name: name.clone()))
 		return
 	end 'whole'
 	let orig = ast.originOf(ms.types, reads: p.types, t: ty)
@@ -303,6 +299,15 @@ function nothingLeftIn(s OwnState, l ast.LocalID) returns OwnMoves
 	if s.hasPartial(l) then out.append(s.factOf(l).moves.clone())
 	return out
 end 'nothingLeftIn'
+
+// nothingLeftInside are those of nothingLeftIn that lie inside the place path, a part of a local.
+function nothingLeftInside(s OwnState, path AccessPath) returns OwnMoves
+	var out = OwnMoves.create(0)
+	for move in nothingLeftIn(s, l: path.root) 'moves'
+		if move.fields.count() > path.steps.count() and move.overlapsPath(path) then out.push(move.clone())
+	end 'moves'
+	return out
+end 'nothingLeftInside'
 
 // heldAtExit is whether the local l still holds what an exit with the state s drops, and an assignment to it: a value that is
 // not emptied and is held whole or in part, on some path where only some have spent it (OwnFact.maybe).

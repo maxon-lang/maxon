@@ -629,14 +629,22 @@ function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	return eval(o, p: p, ms: ms, e: holder, s: assigned)
 end 'assignField'
 
-// requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it.
+// requireOverwriteDroppable is the drop of the value a field or an element holds when an assignment replaces it: nothing where
+// a drain left it empty, and what is left of it where only parts of it are gone (nothingLeftInside).
 // A promise there is dropped as its holder would drop it, cancelled, or skipped when a take left the slot empty, as maxon's
 // store into a promise field releases what the field held, so what it gives must be Droppable (requirePartDroppable).
 function requireOverwriteDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, s OwnState)
 	if not s.dead 'live'
-		if s.emptied.count() > 0 and s.isEmptied(pathOf(o, p: p, ms: ms, e: target)) then return
+		let path = pathOf(o, p: p, ms: ms, e: target)
+		if s.isEmptied(path) then return
+		let gone = nothingLeftInside(s, path: path)
+		let site = offsetOfOwn(o, p: p, ms: ms, node: st)
 		let name = exprText(ms.tree(), e: target)
-		requirePartDroppable(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: st), t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
+		if gone.count() > 0 'parts'
+			requireRemainder(o, p: p, ms: ms, site: site, ty: ownType(o, node: target), depth: path.steps.count(), moves: gone, name: name, kind: OwnDropKind.dropOverwrite, destroys: false)
+			return
+		end 'parts'
+		requirePartDroppable(o, p: p, ms: ms, site: site, t: ownType(o, node: target), d: OwnDrop.make(OwnDropKind.dropOverwrite, name: name))
 	end 'live'
 end 'requireOverwriteDroppable'
 

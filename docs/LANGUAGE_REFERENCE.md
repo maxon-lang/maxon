@@ -8967,7 +8967,8 @@ exchanges are such types: a file is ended by its `close()`, which throws.
 An array of such values is walked out with `for t in txns.drain()`, each pass ending its value. The array then holds
 nothing and may be dropped, a variable or a field, until it is used again: a push, a read, an assignment, or a call that
 is given it or the record it is in. The arrays in the fields of one record are walked out one after another, since a use
-of one is no use of another. A record that has a destructor of its own still needs a call of one.
+of one is no use of another. Once each of them holds nothing, walked out or moved out, the record may be assigned over, in a
+variable or in a field of another. A record that has a destructor of its own still needs a call of one.
 
 A temporary, a value that no variable or field holds, is dropped where what is written for it holds nothing to end,
 whatever its type may hold: a union case with no payload, a case whose payloads hold nothing to end, a tuple or a record

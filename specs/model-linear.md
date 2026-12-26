@@ -29119,6 +29119,782 @@ error E3919: specs/model-linear/error.a-record-whose-arrays-were-all-drained-is-
 error E3919: specs/model-linear/error.a-record-whose-arrays-were-all-drained-is-still-ended-by-its-destructor.maxon:71:2: 'shelf.book' still holds its value at this 'return', which drops it, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
+<!-- test: a-field-whose-parts-drains-left-empty-is-assigned-with-nothing-dropped -->
+An assignment over a record in a field finds nothing to drop where drains left each array in it empty: at one field and at two,
+of a local, of `self` in a destructor and in a method, by its bare name, of a `mutates` parameter and of a tuple, and at every
+pass of a loop.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Inner
+	export var a as Resps
+	export var b as Resps
+	export var note as String
+
+	static function create(code Digit) returns Self
+		return Self{a: of(code), b: of(code), note: "note {code}"}
+	end 'create'
+end 'Inner'
+
+function endInner(consumes ended Inner)
+	var inner = ended
+	for r in inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+end 'endInner'
+
+type Outer
+	export var inner as Inner
+	export var c as Resps
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code), c: of(code)}
+	end 'create'
+end 'Outer'
+
+function endOuter(consumes outer Outer)
+	endInner(outer.inner)
+	var c = outer.c
+	for r in c.drain() 'c'
+		r.fin()
+	end 'c'
+end 'endOuter'
+
+type Crate
+	export var outer as Outer
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{outer: Outer.create(code), tally: 0}
+	end 'create'
+
+	function renew(mutates self)
+		for r in outer.inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in outer.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in outer.c.drain() 'c'
+			r.fin()
+		end 'c'
+		outer = Outer.create(5)
+	end 'renew'
+
+	function done(destructs self)
+		for r in self.outer.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+		for r in self.outer.inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+		self.outer.inner = Inner.create(6)
+		endOuter(self.outer)
+	end 'done'
+end 'Crate'
+
+function renewInner(mutates outer Outer)
+	for r in outer.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in outer.inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+	outer.inner = Inner.create(4)
+end 'renewInner'
+
+function main() returns ExitCode
+	print("a field\n")
+	var one = Outer.create(1)
+	for r in one.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in one.inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+	one.inner = Inner.create(2)
+	print("a parameter\n")
+	renewInner(one)
+	endOuter(one)
+	print("self\n")
+	var crate = Crate.create(3)
+	crate.renew()
+	crate.done()
+	print("a tuple\n")
+	var pair = (Inner.create(7), 1 as Digit)
+	for _ in 0 upto 2 'again'
+		for r in pair.0.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in pair.0.b.drain() 'b'
+			r.fin()
+		end 'b'
+		pair.0 = Inner.create(8)
+	end 'again'
+	let (last, count) = pair
+	endInner(last)
+	return 0 if count == 1 else 1
+end 'main'
+```
+```stdout
+a field
+fin 1
+fin 1
+a parameter
+fin 2
+fin 2
+fin 4
+fin 4
+fin 1
+self
+fin 3
+fin 3
+fin 3
+fin 5
+fin 5
+fin 6
+fin 6
+fin 5
+a tuple
+fin 7
+fin 7
+fin 8
+fin 8
+fin 8
+fin 8
+```
+```exitcode
+0
+```
+
+<!-- test: a-field-that-lost-each-part-by-a-drain-or-a-move-is-assigned-with-nothing-dropped -->
+A part moved out and a part that a drain left empty hold nothing alike, whichever went first and whichever path a run took, and
+a part that needs no end is dropped by the assignment.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Inner
+	export var a as Resps
+	export var b as Resps
+	export var note as String
+
+	static function create(code Digit) returns Self
+		return Self{a: of(code), b: of(code), note: "note {code}"}
+	end 'create'
+end 'Inner'
+
+type Crate
+	export var inner as Inner
+	export var c as Resps
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code), c: of(code)}
+	end 'create'
+
+	function done(destructs self, movesFirst bool)
+		if movesFirst 'moved'
+			finAll(inner.a)
+			for r in inner.b.drain() 'b'
+				r.fin()
+			end 'b'
+		end 'moved' else 'drained'
+			for r in inner.a.drain() 'a'
+				r.fin()
+			end 'a'
+			finAll(inner.b)
+		end 'drained'
+		inner = Inner.create(9)
+		finAll(self.inner.b)
+		for r in self.inner.a.drain() 'again'
+			r.fin()
+		end 'again'
+		self.inner = Inner.create(8)
+		finAll(inner.a)
+		finAll(inner.b)
+		finAll(c)
+	end 'done'
+end 'Crate'
+
+type Tray
+	export var inner as Inner
+	export var c as Resps
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code), c: of(code)}
+	end 'create'
+end 'Tray'
+
+type Holder
+	export var crate as Tray
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{crate: Tray.create(code), tally: 0}
+	end 'create'
+end 'Holder'
+
+function endInner(consumes inner Inner)
+	finAll(inner.a)
+	finAll(inner.b)
+end 'endInner'
+
+function main() returns ExitCode
+	Crate.create(1).done(true)
+	Crate.create(2).done(false)
+	print("two fields down\n")
+	var holder = Holder.create(3)
+	endInner(holder.crate.inner)
+	for r in holder.crate.c.drain() 'c'
+		r.fin()
+	end 'c'
+	holder.crate = Tray.create(4)
+	finAll(holder.crate.c)
+	finAll(holder.crate.inner.b)
+	for r in holder.crate.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	holder.crate = Tray.create(5)
+	endInner(holder.crate.inner)
+	finAll(holder.crate.c)
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 1
+fin 9
+fin 9
+fin 8
+fin 8
+fin 1
+fin 2
+fin 2
+fin 9
+fin 9
+fin 8
+fin 8
+fin 2
+two fields down
+fin 3
+fin 3
+fin 3
+fin 4
+fin 4
+fin 4
+fin 5
+fin 5
+fin 5
+```
+```exitcode
+0
+```
+
+<!-- test: a-promise-beside-a-part-that-holds-nothing-is-cancelled-with-the-record -->
+What a record holds beside an array that was drained or moved out is dropped as a part of the record: a promise there, which only
+a local must await, is cancelled by an assignment over the record and at the end of its scope, and one awaited on one path only
+is cancelled on the other.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+function slow(code Digit) returns Digit
+	return code
+end 'slow'
+
+type Call
+	export var answer as Promise with Digit
+	export var a as Resps
+
+	static function create(code Digit) returns Self
+		return Self{answer: async slow(code), a: of(code)}
+	end 'create'
+end 'Call'
+
+type Line
+	export var call as Call
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{call: Call.create(code), tally: code}
+	end 'create'
+end 'Line'
+
+function walk(code Digit)
+	var line = Line.create(code)
+	for r in line.call.a.drain() 'a'
+		r.fin()
+	end 'a'
+	if line.tally > 5 then print("awaited {await line.call.answer}\n")
+	line.call = Call.create(3)
+	finAll(line.call.a)
+end 'walk'
+
+function main() returns ExitCode
+	walk(1)
+	walk(6)
+	return 0
+end 'main'
+```
+```stdout
+fin 1
+fin 3
+fin 6
+awaited 6
+fin 3
+```
+```exitcode
+0
+```
+
+<!-- test: error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value -->
+A part that no drain reached, one given a value after its drain, by a push, a call or an assignment, also where the part beside it
+was moved out, and one drained on one path only are each named by the assignment that drops them.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Inner
+	export var a as Resps
+	export var b as Resps
+
+	static function create(code Digit) returns Self
+		return Self{a: of(code), b: of(code)}
+	end 'create'
+
+	function fill(mutates self)
+		b.push(Resp.create(9))
+	end 'fill'
+end 'Inner'
+
+type Outer
+	export var inner as Inner
+	export var c as Resps
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code), c: of(code)}
+	end 'create'
+end 'Outer'
+
+type Crate
+	export var outer as Outer
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{outer: Outer.create(code), tally: code}
+	end 'create'
+
+	function unreached(mutates self)
+		for r in outer.inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in outer.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+		outer = Outer.create(2)
+	end 'unreached'
+
+	function pushed(mutates self)
+		for r in self.outer.inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+		for r in self.outer.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+		self.outer.inner.b.push(Resp.create(3))
+		self.outer.inner = Inner.create(2)
+	end 'pushed'
+end 'Crate'
+
+function called(mutates outer Outer)
+	for r in outer.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in outer.inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+	outer.inner.fill()
+	outer.inner = Inner.create(2)
+end 'called'
+
+function onePath(mutates outer Outer, drains bool)
+	for r in outer.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	if drains 'drains'
+		for r in outer.inner.b.drain() 'b'
+			r.fin()
+		end 'b'
+	end 'drains'
+	outer.inner = Inner.create(2)
+end 'onePath'
+
+function main() returns ExitCode
+	var crate = Crate.create(1)
+	crate.unreached()
+	crate.pushed()
+	called(crate.outer)
+	onePath(crate.outer, drains: true)
+	finAll(crate.outer.inner.a)
+	for r in crate.outer.inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+	crate.outer.inner.a = of(4)
+	crate.outer.inner = Inner.create(5)
+	crate.outer.inner = Inner.create(6)
+	finAll(crate.outer.inner.a)
+	finAll(crate.outer.inner.b)
+	finAll(crate.outer.c)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:68:3: this assignment drops the value that 'outer.c' holds, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:79:3: this assignment drops the value that 'self.outer.inner.b' holds, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:91:2: this assignment drops the value that 'outer.inner' holds, but 'Inner' cannot be dropped ('Inner' holds 'Array with Resp' in its field 'a'; 'Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:103:2: this assignment drops the value that 'outer.inner.b' holds, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:117:2: this assignment drops the value that 'crate.outer.inner.a' holds, but 'Array with Resp' cannot be dropped ('Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-that-may-hold-a-value.maxon:118:2: this assignment drops the value that 'crate.outer.inner' holds, but 'Inner' cannot be dropped ('Inner' holds 'Array with Resp' in its field 'a'; 'Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: error.an-assignment-over-a-field-drops-the-part-whose-drain-a-break-leaves -->
+The walk that the `break` leaves drops what it has not reached, which is refused there.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+type Inner
+	export var a as Resps
+	export var b as Resps
+
+	static function create(code Digit) returns Self
+		return Self{a: of(code), b: of(code)}
+	end 'create'
+end 'Inner'
+
+type Crate
+	export var inner as Inner
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code), tally: code}
+	end 'create'
+end 'Crate'
+
+function renew(mutates crate Crate)
+	for r in crate.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in crate.inner.b.drain() 'b'
+		r.fin()
+		if crate.tally > 3 then break 'b'
+	end 'b'
+	crate.inner = Inner.create(2)
+end 'renew'
+
+function main() returns ExitCode
+	var crate = Crate.create(1)
+	renew(crate)
+	for r in crate.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	for r in crate.inner.b.drain() 'b'
+		r.fin()
+	end 'b'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-the-part-whose-drain-a-break-leaves.maxon:48:27: a walk of 'crate.inner.b.drain()' that ends early, by a 'break', a 'return' or a failure, drops the elements it has not reached, but 'Resp' cannot be dropped ('Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
+<!-- test: error.an-assignment-over-a-field-drops-a-drained-record-that-has-a-destructor-a-union-and-a-collection -->
+A record whose type has a destructor is ended by a call of it, however empty its arrays are, whether it is what the assignment
+replaces, lies in it or holds the arrays through a field. A drain inside a union's payload or a collection's element leaves
+nothing known of the union or the collection.
+
+```maxon
+typealias Digit = int(0 to 99)
+
+type Resp
+	var code as Digit
+
+	static function create(code Digit) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+typealias Resps = Array with Resp
+
+function of(code Digit) returns Resps
+	var made = Resps.create(0)
+	made.push(Resp.create(code))
+	return made
+end 'of'
+
+function finAll(consumes all Resps)
+	var rest = all
+	for r in rest.drain() 'rest'
+		r.fin()
+	end 'rest'
+end 'finAll'
+
+type Inner
+	export var a as Resps
+
+	static function create(code Digit) returns Self
+		return Self{a: of(code)}
+	end 'create'
+end 'Inner'
+
+type Book
+	export var inner as Inner
+
+	static function create(code Digit) returns Self
+		return Self{inner: Inner.create(code)}
+	end 'create'
+
+	function shut(destructs self)
+		finAll(self.inner.a)
+	end 'shut'
+end 'Book'
+
+type Shelf
+	export var book as Book
+	export var loose as Resps
+
+	static function create(code Digit) returns Self
+		return Self{book: Book.create(code), loose: of(code)}
+	end 'create'
+end 'Shelf'
+
+type Room
+	export var shelf as Shelf
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{shelf: Shelf.create(code), tally: code}
+	end 'create'
+end 'Room'
+
+function ofBooks(mutates room Room)
+	for r in room.shelf.loose.drain() 'loose'
+		r.fin()
+	end 'loose'
+	for r in room.shelf.book.inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+	room.shelf.book = Book.create(2)
+	for r in room.shelf.book.inner.a.drain() 'again'
+		r.fin()
+	end 'again'
+	room.shelf = Shelf.create(3)
+end 'ofBooks'
+
+union Slot
+	empty
+	full(inner Inner)
+end 'Slot'
+
+typealias Inners = Array with Inner
+
+type Mixed
+	export var slot as Slot
+	export var inners as Inners
+	export var a as Resps
+
+	static function create(code Digit) returns Self
+		var inners = Inners.create(0)
+		inners.push(Inner.create(code))
+		return Self{slot: Slot.full(Inner.create(code)), inners: inners, a: of(code)}
+	end 'create'
+end 'Mixed'
+
+type Tray
+	export var mixed as Mixed
+	export var tally as Digit
+
+	static function create(code Digit) returns Self
+		return Self{mixed: Mixed.create(code), tally: code}
+	end 'create'
+end 'Tray'
+
+function drainInner(mutates inner Inner)
+	for r in inner.a.drain() 'a'
+		r.fin()
+	end 'a'
+end 'drainInner'
+
+function ofMixed(mutates tray Tray)
+	match tray.mixed.slot 'slot'
+		empty then break
+		full(mutates inner) then drainInner(inner)
+	end 'slot'
+	for mutates inner in tray.mixed.inners 'inners'
+		for r in inner.a.drain() 'a'
+			r.fin()
+		end 'a'
+	end 'inners'
+	for r in tray.mixed.a.drain() 'a'
+		r.fin()
+	end 'a'
+	tray.mixed = Mixed.create(2)
+end 'ofMixed'
+
+function main() returns ExitCode
+	var room = Room.create(1)
+	ofBooks(room)
+	room.shelf.book.shut()
+	finAll(room.shelf.loose)
+	var tray = Tray.create(1)
+	ofMixed(tray)
+	match consumes tray.mixed.slot 'slot'
+		empty then break
+		full(inner) then finAll(inner.a)
+	end 'slot'
+	finAll(tray.mixed.a)
+	for inner in tray.mixed.inners.drain() 'inners'
+		finAll(inner.a)
+	end 'inners'
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-a-drained-record-that-has-a-destructor-a-union-and-a-collection.maxon:76:2: this assignment drops the value that 'room.shelf.book' holds, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-a-drained-record-that-has-a-destructor-a-union-and-a-collection.maxon:80:2: this assignment drops the value that 'room.shelf.book' holds, but 'Book' cannot be dropped ('Book' has a destructor); a 'Book' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-a-drained-record-that-has-a-destructor-a-union-and-a-collection.maxon:130:2: this assignment drops the value that 'tray.mixed.inners' holds, but 'Array with Inner' cannot be dropped ('Array with Inner' holds 'Inner' as its elements; 'Inner' holds 'Array with Resp' in its field 'a'; 'Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); take each value out and end it, then end the empty collection with 'dropEmpty()', or move it on
+error E3919: specs/model-linear/error.an-assignment-over-a-field-drops-a-drained-record-that-has-a-destructor-a-union-and-a-collection.maxon:130:2: this assignment drops the value that 'tray.mixed.slot' holds, but 'Slot' cannot be dropped ('Slot' holds 'Inner' in the payload 'inner' of its case 'full'; 'Inner' holds 'Array with Resp' in its field 'a'; 'Array with Resp' holds 'Resp' as its elements; 'Resp' has a destructor); a 'Resp' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
+```
+
 <!-- test: a-method-an-extension-adds-to-the-owner-is-called-on-it -->
 An extension of the service owner adds `pong`, which reads the owner without ending its service.
 
