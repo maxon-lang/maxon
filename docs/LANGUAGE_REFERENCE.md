@@ -10646,7 +10646,8 @@ destructor of such a value starts that other thread in the last round of them. S
 process ends, which it need not do by itself: the call can then be held for as long as the program runs.
 
 A process that the library starts belongs to the worker: one that still runs is ended by `close`, or by the end of the
-program, so a library cannot leave a server or a viewer running. macOS is the exception: there the close of a foreign
+program, so a library cannot leave a server or a viewer running. [`Process.endDescendants()`](STDLIB_REFERENCE.md#process)
+ends such a process too, and leaves the worker, so the library stays open. macOS is the exception: there the close of a foreign
 value ends the worker and every process in its run's group, in which the worker was started, or in the group that the
 worker leads; a process that made a session or a group of its own, as a server does by `setsid`, goes on. On macOS the
 close also ends any process that joined the group that the worker leads, another library's worker or a run of the program's

@@ -1,0 +1,137 @@
+// A library of C that starts processes and tells the id of its own, by the host's C: what the tests share that ask what an end of the
+// descendants does with a library's worker and with what C started in it. A process that it starts is this program again, a member that
+// comes to the test's rendezvous and is held there. A test that names this file names bounds and rendezvous too.
+// with: bounds
+// with: rendezvous
+
+// CFile is the end of a pipe that C holds of a process that it started.
+export foreign pointer CFile
+
+#if os(Windows)
+	export foreign type Crt has library ["ucrtbase.dll", "kernel32.dll"]
+		foreign function _getpid() returns CInt
+		foreign function system(command String) returns CInt
+		foreign function _popen(command String, mode String) returns CFile
+		foreign function _pclose(consumes stream CFile) returns CInt
+		foreign function Sleep(ms CUint32)
+	end 'Crt'
+
+	let forGood = 0xFFFFFFFF as CUint32
+
+	function asked(mutates crt Crt) returns CInt throws ForeignError
+		return try crt._getpid()
+	end 'asked'
+
+	// A command line that begins with a quote loses it to the shell.
+	function childCommand(own FilePath, port String, line String) returns String
+		return "call \"{own.path}\" {AwaitVerb} {port} {line}"
+	end 'childCommand'
+
+	function orphanCommand(own FilePath, port String, line String) returns String
+		return "start /b \"\" \"{own.path}\" {AwaitVerb} {port} {line} <nul >nul 2>&1"
+	end 'orphanCommand'
+
+	function piped(mutates crt Crt, command String) returns CFile throws ForeignError
+		return try crt._popen(command, mode: "r")
+	end 'piped'
+
+	function pipeEnded(mutates crt Crt, consumes pipe CFile) throws ForeignError
+		_ = try crt._pclose(pipe)
+	end 'pipeEnded'
+
+	function sleptForGood(mutates crt Crt) throws ForeignError
+		try crt.Sleep(forGood)
+	end 'sleptForGood'
+#else
+	#if os(macOS)
+		let library = "/usr/lib/libSystem.B.dylib"
+	#else
+		let library = "libc.so.6"
+	#endif
+
+	export foreign type Crt has library library
+		foreign function getpid() returns CInt
+		foreign function system(command String) returns CInt
+		foreign function popen(command String, mode String) returns CFile
+		foreign function pclose(consumes stream CFile) returns CInt
+		foreign function pause() returns CInt
+	end 'Crt'
+
+	function asked(mutates crt Crt) returns CInt throws ForeignError
+		return try crt.getpid()
+	end 'asked'
+
+	function childCommand(own FilePath, port String, line String) returns String
+		return "exec '{own.path}' {AwaitVerb} {port} {line}"
+	end 'childCommand'
+
+	function orphanCommand(own FilePath, port String, line String) returns String
+		return "'{own.path}' {AwaitVerb} {port} {line} </dev/null >/dev/null 2>&1 &"
+	end 'orphanCommand'
+
+	function piped(mutates crt Crt, command String) returns CFile throws ForeignError
+		return try crt.popen(command, mode: "r")
+	end 'piped'
+
+	function pipeEnded(mutates crt Crt, consumes pipe CFile) throws ForeignError
+		_ = try crt.pclose(pipe)
+	end 'pipeEnded'
+
+	function sleptForGood(mutates crt Crt) throws ForeignError
+		_ = try crt.pause()
+	end 'sleptForGood'
+#endif
+
+function ownPath() returns FilePath
+	return try Process.executablePath() otherwise panic("this program's own path is unknown")
+end 'ownPath'
+
+// workerId is the id of the process that a library answers from, or none where it has none any more.
+export function workerId(mutates crt Crt) returns Option with Pid
+	let id = try asked(crt) otherwise return Option.none
+	return Option.some(try id as Pid otherwise panic("C told an id that is none: {id}"))
+end 'workerId'
+
+// workerOf is workerId of a library that has a worker.
+export function workerOf(mutates crt Crt) returns Pid
+	return match workerId(crt) 'worker'
+		some(pid) gives pid
+		none gives panic("the library has no worker")
+	end 'worker'
+end 'workerOf'
+
+// descendantsEnded is what an end of this program's descendants answers.
+export function descendantsEnded() returns DescendantProcessArray
+	return try Process.endDescendants() otherwise (unended) 'unended'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended'
+end 'descendantsEnded'
+
+// answers is whether an end answered the process of an id.
+export function answers(ended DescendantProcessArray, pid Pid) returns bool
+	for descendant in ended 'each'
+		if descendant.pid == pid then return true
+	end 'each'
+	return false
+end 'answers'
+
+// startChild has C start this program as a child of the worker, which says a line at the rendezvous on port and is held there.
+export function startChild(mutates crt Crt, port String, line String) returns CFile
+	return try piped(crt, command: childCommand(ownPath(), port: port, line: line)) otherwise panic("C started no child")
+end 'startChild'
+
+// childOver waits for a child that has ended, as C's pclose does, and gives back its pipe.
+export function childOver(mutates crt Crt, consumes child CFile)
+	try pipeEnded(crt, pipe: child) otherwise panic("C did not wait for its child")
+end 'childOver'
+
+// startOrphan has C start this program by a shell that has ended when it returns, so that its parent in the worker is gone. It says a line
+// at the rendezvous on port and is held there.
+export function startOrphan(mutates crt Crt, port String, line String)
+	_ = try crt.system(orphanCommand(ownPath(), port: port, line: line)) otherwise panic("C started no orphan")
+end 'startOrphan'
+
+// callForGood makes a call of C that never returns.
+export function callForGood(mutates crt Crt) throws ForeignError
+	try sleptForGood(crt)
+end 'callForGood'

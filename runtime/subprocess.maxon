@@ -1839,18 +1839,23 @@
 			strayChildrenReaped(greenWalk())
 		#endif
 		let held = descendantsBeforeStart()
-		let failure = startChild(request, run: run)
+		return startOver(request, run: run, held: held, failure: startChild(request, run: run))
+	end 'startRequest'
+
+	// startOver records the child of a start that was counted (held and worker: descendantsBeforeStart), starts the streams of a run's, frees
+	// the request, and gives what the start failed with, or 0.
+	function startOver(request Count, run Count, held Count, failure Count, worker Count = noWorkerStart) returns Count
 		let wait = waitOf(run)
 		// This process's own child is a Linux run's reaper, where the run has one.
 		let reaper = wordAt(wait, offset: waitReaperOffset)
-		descendantsAfterStart(held, pid: reaper if reaper != 0 else wordAt(wait, offset: waitPidOffset), started: failure == 0)
+		descendantsAfterStart(held, pid: reaper if reaper != 0 else wordAt(wait, offset: waitPidOffset), started: failure == 0, worker: worker)
 		if failure == 0 and not isDetached(request) 'attached'
 			startStream(fieldAt(wait, offset: waitOutputOffset), wait: wait)
 			startStream(fieldAt(wait, offset: waitErrorOffset), wait: wait)
 		end 'attached'
 		freeUncounted(request)
 		return failure
-	end 'startRequest'
+	end 'startOver'
 
 	// runRequest starts the child that a request describes in a run (startRequest) and frees the blob of its tokens; where the child
 	// started, it waits for it until the deadline or a cancel of the running green thread (awaitChild) and gives back what the child held
@@ -2852,7 +2857,7 @@
 					guard = 0
 				end 'unlimited'
 			end 'own' else 'tree'
-				guard = jobsMade(jobKillOnClose, innerAddress: __Raw.addressOf(inner), holdsSelf: false)
+				guard = jobsMade(jobKillOnClose, innerAddress: __Raw.addressOf(inner))
 			end 'tree'
 			__Raw.storeWord(run, offset: runGuardOffset, value: guard)
 			__Raw.storeWord(run, offset: runGuardInnerOffset, value: inner)
@@ -3536,8 +3541,9 @@
 		// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
 		// every pipe and fd it made closed. The system's launchChild makes the child, of the program's path, the vector of the arguments,
 		// the zero-terminated copy of the directory and the vector of the environment, which are freed before it returns, on every way
-		// out, and keeps its pid in the run's wait; an attached run's child is then watched (each system's watchChild).
-		function startChild(request Count, run Count) returns Count
+		// out, and keeps its pid in the run's wait; an attached run's child is then watched (each system's watchChild). The start of a foreign
+		// library's worker, given by the owner of its entries, is counted here (ownStartCounted), with the fork lock taken (openRunStreams).
+		function startChild(request Count, run Count, worker Count = noWorkerStart) returns Count
 			let directoryLength = wordAt(request, offset: requestDirectoryLengthOffset)
 			var relative as bool
 			var unanchored as Count
@@ -3556,6 +3562,8 @@
 			placeChildStreams(fieldAt(run, offset: runChildStreamsOffset), run: run, request: request)
 			let vector = argumentVector(wordAt(request, offset: requestArgvOffset), argc: wordAt(request, offset: requestArgcOffset))
 			let envp = childEnvironment(request)
+			let tracking = trackingAtHand()
+			if worker != noWorkerStart and tracking != trackOff then ownStartCounted(tracking, worker: worker)
 			var directory = noDirectory as Count
 			if directoryLength != 0 then directory = cStringOfBytes(wordAt(request, offset: requestDirectoryOffset), length: directoryLength)
 			let failure = launchChild(run, request: request, path: program, vector: vector, directory: directory, envp: envp)

@@ -1,0 +1,52 @@
+// A foreign library's worker that the close of its library could not end in its time, as a driver can hold a process that is killed, is a
+// process of the program's own until it has ended: an end of the descendants neither names it nor counts it as one that ran on. The close
+// ended its job, so its end is certain, and the program keeps the worker on its list until then.
+//
+// The test has the kills refused (testRefuseKill) and holds the worker's job open itself, so the worker runs on after the close, which is
+// given a record that says that nothing waits for it. An end is complete and names no process, and the worker runs. Ended by the test, it is
+// off the list at the next end.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the worker runs after the close: true
+//> the end answered 0
+//> the worker runs after the end: true
+//> the end after the worker's own answered 0
+//> workers on the list: 0
+
+#if os(Windows)
+	let endedBoundMs = 10000 as Count
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		let worker = workerOf("ucrtbase.dll")
+		let process = handleAgain(wordAt(worker, offset: foreignProcess))
+		let job = handleAgain(wordAt(wordAt(worker, offset: foreignHeld), offset: workerHoldJobOffset))
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefuseKill)
+		// The close asks no worker for its end that the record says is none.
+		__Raw.storeWord(worker, offset: foreignState, value: foreignNotStarted)
+		foreignClose(worker)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		print("the worker runs after the close: {not endWaited(process, ms: 0)}\n")
+		let report = reportNew()
+		print("the end answered {osEndDescendants(report, capacity: reportRoom)}\n")
+		print("the worker runs after the end: {not endWaited(process, ms: 0)}\n")
+		killChild(process)
+		if not endWaited(process, ms: endedBoundMs) then panic("the worker ran on for {endedBoundMs} ms after its kill")
+		print("the end after the worker's own answered {osEndDescendants(report, capacity: reportRoom)}\n")
+		print("workers on the list: {__Raw.loadWord(trackingToEnd(), offset: trackWorkersCountOffset)}\n")
+		dropBytes(report)
+		closeHandle(job)
+		closeHandle(process)
+		return 0
+	end 'main'
+
+	// handleAgain is another handle of what a handle of this process names, with the same access.
+	function handleAgain(handle Count) returns Count
+		var again = 0 as Count
+		if dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: handle, arg3: thisProcessHandle, arg4: __Raw.addressOf(again), arg5: 0, arg6: 0, arg7: duplicateSameAccess)) == 0 then panic("a handle was not given again")
+		return again
+	end 'handleAgain'
+#endif

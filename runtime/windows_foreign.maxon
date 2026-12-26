@@ -6,14 +6,15 @@
 	// reply, in the order in which the program's record of the worker holds them.
 	let foreignSharedHandles = 3 as Count
 
-	// The first words of the program's record of a worker: the shared handles, the section's (foreignSection) first, the process and its job.
+	// The first words of the program's record of a worker: the shared handles, the section's (foreignSection) first, and the process.
 	let foreignRequestEvent = 8 as Count
 
 	let foreignReplyEvent = 16 as Count
 
 	let foreignProcess = 24 as Count
 
-	let foreignJob = 32 as Count
+	// What holds the worker (workerHeldNew), its job among it, or 0 before there is a job.
+	let foreignHeld = 32 as Count
 
 	// The thread that serves, which is the worker's first.
 	let foreignServingThread = 40 as Count
@@ -40,8 +41,12 @@
 	let foreignCppException = 0xE06D7363 as Count
 
 	// foreignStarted makes what a worker shares with the program and starts it, and gives the Win32 error of what the system refused, or 0.
+	// The making of the worker's process is one start of the program's, counted as a worker's until the worker has answered or is none
+	// (foreignStartOver), and before what holds the worker is on the tracking's list, which has the start's number.
 	function foreignStarted(worker Count) returns Count
 		var refused = foreignSectionMade(worker)
+		let tracking = trackingAtHand()
+		if refused == 0 and tracking != trackOff then ownStartCounted(tracking, worker: worker)
 		if refused == 0 then refused = foreignJobMade(worker)
 		if refused == 0 then refused = foreignProcessMade(worker)
 		return refused
@@ -68,12 +73,17 @@
 		return 0
 	end 'handleKept'
 
-	// foreignJobMade makes the job that ends the worker with the program, however it ends: the program holds its one handle.
+	// foreignJobMade makes the job that ends the worker with the program, however it ends: the program holds its one handle. The worker is on
+	// the tracking's list from here on, before its process is made, by what holds it (workerHeldNew), so that an end which meets the process
+	// or the host of its console finds the job that it is in, whichever step the start is at.
 	function foreignJobMade(worker Count) returns Count
-		let refused = handleKept(__Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName), worker: worker, offset: foreignJob)
-		if refused != 0 then return refused
-		if not jobLimitsSet(wordAt(worker, offset: foreignJob), flags: jobKillOnClose) then return codeGeneralFailure
-		return 0
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if job == 0 then return dword(win32Error())
+		let tracking = trackingAtHand()
+		let held = workerHeldNew(job, number: workerStartNumber(tracking, owner: worker))
+		__Raw.storeWord(worker, offset: foreignHeld, value: held)
+		workerListed(tracking, pid: noWorkerId, identity: noIdentity, owner: held)
+		return 0 if jobLimitsSet(job, flags: jobKillOnClose) else codeGeneralFailure
 	end 'foreignJobMade'
 
 	// foreignProcessMade starts the worker and gives the Win32 error of a start that failed, or 0. It is born in its job, but where
@@ -90,33 +100,50 @@
 			__Raw.storeWord(startup, offset: __Raw.wrappingAdd(startupInputOffset, right: stream * wordBytes), value: inheritedHandle(stream as StandardStream))
 		end 'streams'
 		let process = allocUncounted(processBytes)
-		var refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: 0, job: wordAt(worker, offset: foreignJob))
+		var refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: 0, job: wordAt(wordAt(worker, offset: foreignHeld), offset: workerHoldJobOffset))
 		if refused == codeAccessDenied 'outside'
-			closeHandle(wordAt(worker, offset: foreignJob))
-			__Raw.storeWord(worker, offset: foreignJob, value: 0)
+			workerUnlisted(trackingAtHand(), held: wordAt(worker, offset: foreignHeld))
+			__Raw.storeWord(worker, offset: foreignHeld, value: 0)
 			refused = foreignJobMade(worker)
 			if refused == 0 then refused = foreignCreated(worker, application: application, command: command, startup: startup, process: process, flags: createSuspended, job: noJob)
 			if refused == 0 then refused = foreignJoined(worker, thread: wordAt(process, offset: processThreadOffset))
 		end 'outside'
 		__Raw.storeWord(worker, offset: foreignServingThread, value: wordAt(process, offset: processThreadOffset))
+		endHold(true, hold: testHoldStartCreated)
 		freeUncounted(process)
 		freeUncounted(startup)
 		freeStartTexts(application, command: command)
 		return refused
 	end 'foreignProcessMade'
 
+	// foreignStartOver takes the worker's start off the count of those on their way, where it is on it: the worker has answered, or has ended,
+	// or the system refused one. An end of the descendants waits for that, since a worker that is starting has the system make a console for it
+	// where the program has none, whose host Windows does not name as the worker's yet. There is no Go counterpart, as for workerListed.
+	function foreignStartOver(worker Count)
+		let tracking = trackingAtHand()
+		if not workerStarting(tracking, owner: worker) then return
+		let held = wordAt(worker, offset: foreignHeld)
+		if held != 0 then __Raw.storeRelease(held, offset: workerHoldStepOffset, value: workerServes)
+		descendantsAfterStart(tracking, pid: 0, started: false, worker: worker)
+	end 'foreignStartOver'
+
 	// foreignCreated creates the worker's process, which inherits the shared handles and the standard streams alone, and keeps its handle.
 	// The process group of its own keeps Ctrl-C from the worker until it takes it (consoleKeysTaken).
 	function foreignCreated(worker Count, application Count, command Count, startup Count, process Count, flags Count, job Count) returns Count
 		let refused = createChild(application, command: command, startup: startup, process: process, flags: extendedStartupInfoPresent or createNewProcessGroup or flags, directory: noCurrentDirectory, environment: noEnvironment, job: job, handles: fieldAt(worker, offset: foreignSection), handleCount: foreignSharedHandles)
-		if refused == 0 then __Raw.storeWord(worker, offset: foreignProcess, value: wordAt(process, offset: processHandleOffset))
-		return refused
+		if refused != 0 then return refused
+		let made = wordAt(process, offset: processHandleOffset)
+		let held = wordAt(worker, offset: foreignHeld)
+		__Raw.storeWord(worker, offset: foreignProcess, value: made)
+		__Raw.storeWord(held, offset: workerHoldProcessOffset, value: made)
+		__Raw.storeRelease(held, offset: workerHoldPidOffset, value: __Raw.loadWord32(process, offset: processIdOffset))
+		return 0
 	end 'foreignCreated'
 
 	// foreignJoined puts a worker that was created suspended in its job and only then lets it run, or ends it, having run nothing.
 	function foreignJoined(worker Count, thread Count) returns Count
-		let process = wordAt(worker, offset: foreignProcess)
-		if ntSuccess(jobJoinStatus(wordAt(worker, offset: foreignJob), process: process)) and dword(__Raw.callImport1("ResumeThread", arg1: thread)) != resumeFailed then return 0
+		let job = wordAt(wordAt(worker, offset: foreignHeld), offset: workerHoldJobOffset)
+		if ntSuccess(jobJoinStatus(job, process: wordAt(worker, offset: foreignProcess))) and dword(__Raw.callImport1("ResumeThread", arg1: thread)) != resumeFailed then return 0
 		foreignEndedByForce(worker)
 		return codeGeneralFailure
 	end 'foreignJoined'
@@ -238,15 +265,25 @@
 		return foreignExited
 	end 'foreignEndingOf'
 
-	// foreignGivenBack gives back the section and the handles that a record holds. The job goes last of the handles, since its end is what
-	// ends a worker that is still there.
+	// foreignGivenBack gives back the section and the handles that a record holds, and ends the worker's job: what C left running in it, the
+	// host of the worker's console and a worker that is still there. The job is ended before the worker leaves the tracking's list, so that an
+	// end of the descendants meets none of them as a process of nobody's. A worker that the close could not end in its time, which a driver can
+	// hold up, stays on the list until it has ended (workersTaken): its end is certain now, and it is a process of the program's own until then.
 	function foreignGivenBack(worker Count)
 		shmRelease(wordAt(worker, offset: foreignSection), base: wordAt(worker, offset: foreignView), bytes: foreignSectionBytes)
 		shmCloseHandle(wordAt(worker, offset: foreignRequestEvent))
 		shmCloseHandle(wordAt(worker, offset: foreignReplyEvent))
 		shmCloseHandle(wordAt(worker, offset: foreignServingThread))
-		shmCloseHandle(wordAt(worker, offset: foreignProcess))
-		shmCloseHandle(wordAt(worker, offset: foreignJob))
+		let held = wordAt(worker, offset: foreignHeld)
+		if held == 0 then return
+		let tracking = trackingAtHand()
+		let ended = wordAt(worker, offset: foreignProcess) == 0 or foreignEndAwaited(worker, millis: 0)
+		if not holdStands(testRefuseKill) then _ = __Raw.callImport2("TerminateJobObject", arg1: wordAt(held, offset: workerHoldJobOffset), arg2: killedExitCode)
+		if ended or tracking == trackOff 'gone'
+			workerUnlisted(tracking, held: held)
+		end 'gone' else 'left'
+			__Raw.storeRelease(held, offset: workerHoldStepOffset, value: workerLeft)
+		end 'left'
 	end 'foreignGivenBack'
 
 	// The first words of the worker's record of itself: the shared handles as the command line gave them, the section's (foreignSection)

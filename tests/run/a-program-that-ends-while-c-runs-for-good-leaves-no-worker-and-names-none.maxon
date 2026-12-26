@@ -1,0 +1,85 @@
+// A program ends its descendants and exits while a call of C is under way that never returns. The end at the exit names neither the worker
+// nor what C started in it, whose tree ends with the program as that of a run does, and ends the second all the same; and once the
+// program has ended, however it did, so has the worker: nothing of it is left to run on.
+// The program that ends is this one again, whose service makes the call. It says the id of its worker as the last thing before the call,
+// so its end comes as the call runs, or, where that thread is late, as it is sent, for which the same holds.
+// with: bounds
+// with: rendezvous
+// with: c_processes
+// with: ends
+// unsupported-targets: wasm32-wasi
+// native-only: streams
+//> what the holder said: ended 0
+//> the holder exited with 0
+//> the worker has ended: true, what its C started has ended: true
+
+let holderArgument = "holder"
+
+let goLine = "go"
+
+// Caller holds the library, whose call that never returns keeps its green thread alone.
+service Caller has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function call(port String)
+		var crt = try Crt.open() otherwise panic("the library did not open")
+		startOrphan(crt, port: port, line: "orphan")
+		print("{workerOf(crt)}\n")
+		try callForGood(crt) otherwise panic("the call that never returns failed")
+		crt.close()
+	end 'call'
+end 'Caller'
+
+// holder has its service make the call and then ends as a program does that leaves nothing behind it.
+function holder(port String) returns ExitCode
+	let caller = spawn Caller.create()
+	try caller.call(port.clone()) otherwise panic("the call was not sent")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise panic("the holder was told nothing")
+	let ended = try Process.endDescendantsForExit() otherwise (unended) 'unended'
+		panic("the descendants did not end: {unended.text()}")
+	end 'unended'
+	print("ended {ended.count()}\n")
+	Process.exit(0)
+end 'holder'
+
+function nextLine(mutates reader ChildOutputReader) returns String
+	let said = try reader.readLine() otherwise return ""
+	return match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+end 'nextLine'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let args = CommandLine.args()
+	if args.count() == 3 and args.get(1) == holderArgument then return holder(args.get(2))
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var rendezvous = Rendezvous.open()
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [holderArgument.clone(), rendezvous.port()]) otherwise panic("the holder did not start")
+	var reader = try child.takeStdout() otherwise panic("the holder has no output")
+	let started = rendezvous.met("what C started")
+	let startedProcess = started.process()
+	let said = nextLine(reader)
+	let worker = try Pid.fromString(said) otherwise panic("the holder said no id: {said}")
+	let workerProcess = try Process.open(worker) otherwise panic("the worker {worker} does not run")
+	try child.writeStdinLine(goLine) otherwise panic("the holder was not told to end")
+	print("what the holder said: {nextLine(reader)}\n")
+	let status = try child.wait() otherwise panic("the holder did not end")
+	match status 'status'
+		exited(code) then print("the holder exited with {code}\n")
+		signalled(number) then print("the holder ended by the signal {number}\n")
+	end 'status'
+	let workerEnded = endedOrKilled(workerProcess, name: "the worker", withinMs: HangBoundMs)
+	let startedEnded = endedOrKilled(startedProcess, name: "what C started", withinMs: HangBoundMs)
+	print("the worker has ended: {workerEnded}, what its C started has ended: {startedEnded}\n")
+	child.release()
+	workerProcess.close()
+	startedProcess.close()
+	started.letGo()
+	rendezvous.close()
+	return 0
+end 'main'

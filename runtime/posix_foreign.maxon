@@ -60,7 +60,7 @@
 	end 'foreignStepRefused'
 
 	// foreignLengthGiven gives the section its length, and gives 0, or the errno, said. The limit of a file's size is read first, since the
-	// system ends a process by SIGXFSZ that asks for more.
+	// system would send SIGXFSZ for the runtime's own call that asks for more, which a watch of the program's would be given.
 	function foreignLengthGiven(worker Count, section Count) returns Count
 		let sized = sizeLimitError() if pastFileSizeLimit(foreignSectionBytes) else foreignSized(section)
 		if not failed(sized) then return 0
@@ -98,20 +98,29 @@
 	let foreignTokensRestBytes = 64 as Count
 
 	// foreignRunStarted starts a run by a request as the worker's, whose child keeps the section and its end of the socket pair, which the
-	// program closes, and gives 0, or the failure of the start.
+	// program closes, and gives 0, or the failure of the start. The start is startRequest's but that it is counted as a worker's, only once
+	// it is about to make a process (startChild), and puts the worker on the tracking's list before it is over (workerListed). It reads the
+	// tracking by descendantTracking, as every start of a child does, whose reach links the tracking's decision and the exit's gate.
 	function foreignRunStarted(worker Count, run Count, request Count, socket Count) returns Count
 		let kept = allocUncounted(foreignKeptBytes)
 		__Raw.storeWord(kept, offset: 0, value: foreignKeptFds)
 		__Raw.storeWord(kept, offset: wordBytes, value: wordAt(worker, offset: foreignSection))
 		__Raw.storeWord(kept, offset: 2 * wordBytes, value: socket)
 		keepInChild(run, list: kept)
-		let failure = startRequest(request, run: run)
+		strayChildrenReaped(greenWalk())
+		let tracking = descendantTracking(schedulerOfThread())
+		let made = startChild(request, run: run, worker: run)
+		let held = tracking if workerStarting(tracking, owner: run) else trackOff
+		endHold(true, hold: testHoldStartCreated)
+		if made == 0 then foreignRunListed(held, run: run)
+		let failure = startOver(request, run: run, held: held, failure: made, worker: run)
 		closeFd(socket)
 		freeUncounted(kept)
 		if failure == 0 'started'
 			__Raw.storeWord(worker, offset: foreignRun, value: run)
 			return 0
 		end 'started'
+		workersLeft(tracking, run: run, ended: true)
 		freeUncounted(run)
 		foreignSaid(worker, text: "the worker process did not start: ")
 		return failure
@@ -271,8 +280,10 @@
 			#endif
 			_ = endTree(wait, names: false)
 			_ = foreignTerminalBack(worker, made: made)
-			_ = treeEnded(wait)
+			let ended = treeEnded(wait)
 			finishRun(run)
+			// The worker is reaped by here, where it ended: an entry that went before would leave it to an end of the descendants.
+			workersLeft(trackingAtHand(), run: run, ended: ended)
 			freeStreams(run)
 			freeUncounted(run)
 		end 'run'

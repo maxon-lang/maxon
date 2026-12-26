@@ -1,0 +1,100 @@
+// An end of the descendants waits for no start of a foreign library's worker that begins after it, and what such a start makes, or what is left
+// of it once its library is closed, is no reason to list again. So a program whose green threads open one library after another holds up no
+// end: each one is complete, where an end that went after the later starts would run to its bound and answer that it did not finish.
+//
+// Green threads open a library, call it and close it, over and over, while main ends the descendants several times, each time with one member
+// (runtime/members) to end. No end may take a worker for a member, so every call is answered.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: wasm32-wasi
+// model-gap: processes
+// deadline-ms: 50000
+//> each end was complete: true
+//> each member has ended: true
+//> each opener opened libraries while the ends ran: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	#if os(Windows)
+		let mathsLibrary = "ucrtbase.dll"
+	#elseif os(macOS)
+		let mathsLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let mathsLibrary = "libm.so.6"
+	#endif
+
+	foreign type Maths has library mathsLibrary
+		foreign function fabs(x CDouble) returns CDouble
+	end 'Maths'
+
+	let openerCount = 12 as Count
+
+	let endCount = 6 as Count
+
+	// What an opener shares with main: its green thread, whether it is to stop, and how many libraries it has opened.
+	let openerGreenOffset = 0 as Count
+
+	let openerStopOffset = 8 as Count
+
+	let openerOpenedOffset = 16 as Count
+
+	let openerBytes = 24 as Count
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		let rendezvous = rendezvousOpen()
+		let openers = alloc(openerCount * wordBytes)
+		for i in 0 upto openerCount 'openers'
+			let opener = alloc(openerBytes)
+			__Raw.storeWord(opener, offset: openerStopOffset, value: unset)
+			__Raw.storeWord(opener, offset: openerOpenedOffset, value: 0)
+			__Raw.storeWord(opener, offset: openerGreenOffset, value: startHelper(__Raw.codeAddress("opens"), argument: opener))
+			__Raw.storeWord(openers, offset: i * wordBytes, value: opener)
+		end 'openers'
+		let report = reportNew()
+		var complete = true
+		var ended = true
+		for i in 0 upto endCount 'ends'
+			_ = spawnMember("member", rendezvous: rendezvous)
+			let member = heldMember(rendezvous, line: "member", step: "the member of an end")
+			let open = opened(memberPid(member))
+			let answer = osEndDescendants(report, capacity: reportRoom)
+			if not descendantsEndComplete(answer) 'failed'
+				complete = false
+				print("end {i} answered unlisted {answer == descendantsEndUnlisted}, unfinished {answer == descendantsEndUnfinished}, survived {answer == descendantsEndSurvived}; {accountSaid()}\n")
+			end 'failed'
+			ended = ended and openHasEnded(open)
+			osProcessClose(open)
+			memberLetGo(member)
+		end 'ends'
+		var opening = true
+		for i in 0 upto openerCount 'stops'
+			let opener = __Raw.loadWord(openers, offset: i * wordBytes)
+			__Raw.storeRelease(opener, offset: openerStopOffset, value: set)
+			_ = greenAwait(__Raw.loadWord(opener, offset: openerGreenOffset))
+			opening = opening and __Raw.loadWord(opener, offset: openerOpenedOffset) != 0
+			free(opener)
+		end 'stops'
+		print("each end was complete: {complete}\n")
+		print("each member has ended: {ended}\n")
+		print("each opener opened libraries while the ends ran: {opening}\n")
+		free(openers)
+		dropBytes(report)
+		rendezvousClose(rendezvous)
+		return 0
+	end 'main'
+
+	// opens opens the library, calls it and closes it until its record says to stop.
+	function opens(g Count) returns Count
+		let opener = greenArgument(g, index: 0)
+		while __Raw.loadAcquire(opener, offset: openerStopOffset) == unset 'libraries'
+			var maths = try Maths.open() otherwise (e) 'refused'
+				panic("a library did not open: {e}")
+			end 'refused'
+			let absolute = try maths.fabs(-7.0) otherwise panic("the worker of an open library has ended")
+			if absolute != 7.0 then panic("the library answered {absolute}")
+			maths.close()
+			_ = addWord(opener, offset: openerOpenedOffset, change: 1)
+		end 'libraries'
+		return 0
+	end 'opens'
+#endif

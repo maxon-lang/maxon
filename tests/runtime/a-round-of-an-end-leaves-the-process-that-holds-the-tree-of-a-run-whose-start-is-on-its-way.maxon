@@ -1,0 +1,83 @@
+// A round of an end of the descendants may list its processes while a start is on its way, since a start may begin once the round has: what
+// holds the tree of the run that starts, its reaper on Linux and its anchor on macOS, is then a child of this process that no record of the
+// program's names yet. The round lets it be and says that a start is on its way, so that another follows. A kill of it would end the start.
+//
+// Each start is held once that process is made and before the program has recorded it (testHoldHolderMade), and the test makes one round of an
+// end by hand beside it: the start of a foreign library's worker, whose library answers then, and that of a run, which exits as it was to.
+// The end that follows has nothing left to take, and it is what has the program track its descendants from its start on each system, for the
+// rounds before it too (descendantsTrackedAlways): the runner arms the tracking on macOS alone.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: processes
+//> beside a worker's start the round takes no process: true, and says that a start is on its way: true
+//> the library answers: true
+//> beside a run's start the round takes no process: true, and says that a start is on its way: true
+//> the run exited with 3
+//> an end after both is complete: true, and names no process: true
+
+#if os(Linux) or os(macOS)
+	#if os(macOS)
+		let mathsLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let mathsLibrary = "libm.so.6"
+	#endif
+
+	foreign type Maths has library mathsLibrary
+		foreign function fabs(x CDouble) returns CDouble
+	end 'Maths'
+
+	let runBoundMs = 20000 as Count
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		roundBeside(__Raw.codeAddress("opens"), step: "a worker's start")
+		roundBeside(__Raw.codeAddress("runs"), step: "a run's start")
+		let ending = endBegun(0)
+		endReturned(ending)
+		print("an end after both is complete: {completeOrSaid(ending)}, and names no process: {__Raw.stringLength(endReport(ending)) == 0}\n")
+		endDropped(ending)
+		return 0
+	end 'main'
+
+	// roundBeside makes one round of an end beside the start that a green thread is held in, and lets the start go.
+	function roundBeside(code Count, step String)
+		let starting = startHeld(code, argument: 0, holds: testHoldHolderMade, step: step)
+		var opened = 0 as Count
+		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
+		if own == noMember then panic("this process did not open")
+		let walk = endWalk(osProcessId(), deadline: treeEndDeadline())
+		var unlisted = 0 as Count
+		var moved = 0 as Count
+		let found = endRound(trackingToEnd(), walk: walk, found: foundNew(osProcessId(), record: own), leavers: false, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+		if unlisted != 0 then panic("the round listed no processes")
+		print("beside {step} the round takes no process: {foundCount(found) == 1}, and says that a start is on its way: {idsCount(__Raw.loadWord(walk, offset: walkUndecidedOffset)) != 0}\n")
+		// What the round did take it has stopped, and the start would wait for it for good.
+		killFound(found, from: 1)
+		walkRelease(walk)
+		foundRelease(found)
+		memberRelease(own)
+		testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+		_ = greenAwait(starting)
+	end 'roundBeside'
+
+	function opens(g Count) returns Count
+		var maths = try Maths.open() otherwise panic("the library did not open")
+		let absolute = try maths.fabs(-7.0) otherwise panic("the library's worker has ended")
+		print("the library answers: {absolute == 7.0}\n")
+		maths.close()
+		return 0
+	end 'opens'
+
+	function runs(g Count) returns Count
+		let argv = bytesWithOwnBox()
+		token(argv, text: "sh")
+		token(argv, text: "-c")
+		token(argv, text: "exit 3")
+		let result = runCollected(runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0), ms: runBoundMs)
+		print("the run exited with {subprocessResultStatusCode(result)}\n")
+		subprocessResultRelease(result)
+		return 0
+	end 'runs'
+#endif

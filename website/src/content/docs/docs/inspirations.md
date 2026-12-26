@@ -68,6 +68,9 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
   [A Simple, Fast Dominance Algorithm](https://www.cs.tufts.edu/comp/150FP/archive/keith-cooper/dom14.pdf) by Cooper, Harvey and
   Kennedy in a small function and with Lengauer and Tarjan's algorithm in a large one. Which values are live follows
   [Computing Liveness Sets for SSA-Form Programs](https://core.ac.uk/download/49995972.pdf) by Brandner et al. (2011).
+- **[cgo](https://pkg.go.dev/cmd/cgo) and [bindgen](https://github.com/rust-lang/rust-bindgen).** `maxon safeffi generate`
+  ([CLI_REFERENCE](/docs/cli/)) writes the declarations of a C library from its header, as bindgen does for Rust. That the
+  names of C stay as they are and belong to the one module that wraps the library follows Go's cgo.
 - **Generated test programs.** The compiler is tested on random programs whose right answer is known by construction, an idea of
   [Csmith](https://github.com/csmith-project/csmith). Some of the generators turn on a random half of their features in each run, as in
   [Swarm Testing](https://www.cefns.nau.edu/~adg326/issta12.pdf) by Groce et al. (2012).

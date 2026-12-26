@@ -1615,7 +1615,10 @@
   anchor is ended with its group and never answered. **An end at the program's exit names none of the trees of the program's own
   attached runs**, which end with the program whoever ends them: on Linux what is below a live reaper of its own, on macOS the
   members of the group of an anchor of its own (`foundOfOwnRun`), on Windows a member of the outer job of a run of its own, live, or
-  finished or released with its tree still running (`ownRunMember`). An end waits, after its kills, for the anchor of each of its members'
+  finished or released with its tree still running (`ownRunMember`), or of the job of a foreign library's worker (`ownWorkerMember`).
+  **The worker of a foreign library that the program has open is a process of the program's own, and an end neither names, ends nor
+  waits for it**, by a list that the tracking keeps (`workerListed`); what C started in the worker is found through it, ended and
+  named. Go has no counterpart, since it calls C in the program's own process. An end waits, after its kills, for the anchor of each of its members'
   runs to exit (`roleAwaited`: a macOS run's anchor whose parent is a member, which is never reported), at most
   until its deadline, so that the trees of the runs a member made have ended when the end returns, as on Linux it waits for a run's
   reaper whose program has ended (`adoptChild`). One that still runs at the deadline is killed with the tree it was to end

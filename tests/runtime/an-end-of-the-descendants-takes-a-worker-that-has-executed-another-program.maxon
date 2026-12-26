@@ -1,0 +1,90 @@
+// A foreign library's worker in which C executed another program is a worker no more, though it keeps the process: an end of the descendants
+// ends it and names it, as it does any other process that C started, and the program's call fails.
+//
+// C executes a shell, which says so through a member (runtime/members) and stays as another program; the end then names the id that the worker
+// had. The file that a process executes tells the two apart, so this shell is no program that the runtime could take for its own image.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: processes
+//> the end is complete: true
+//> it names the process that was the worker's: true
+//> the call failed: true
+
+#if os(Linux) or os(macOS)
+	#if os(macOS)
+		let cLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let cLibrary = "libc.so.6"
+	#endif
+
+	typealias Words = Array with CUint64
+
+	foreign type Executes has library cLibrary
+		foreign function getpid() returns CInt
+		foreign function strdup(text String) returns CSize
+		foreign function calloc(count CSize, bytes CSize) returns CSize
+		foreign function memcpy(target CSize, words Words, bytes CSize) returns CSize
+		foreign function execv(path CSize, words CSize) returns CInt
+
+		function copied(mutates self, text String) returns CSize
+			return try self.strdup(text) otherwise panic("no memory for {text}")
+		end 'copied'
+	end 'Executes'
+
+	// The words of the shell's command with their end.
+	let commandWords = 6
+
+	let shellScript = "\"$0\" say \"$1\" executed; exec sleep 600"
+
+	// What the green thread that calls C shares with main: the rendezvous, the worker's id and whether its call failed.
+	let callRendezvousOffset = 0 as Count
+
+	let callPidOffset = 8 as Count
+
+	let callFailedOffset = 16 as Count
+
+	let callBytes = 24 as Count
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		let rendezvous = rendezvousOpen()
+		let call = alloc(callBytes)
+		__Raw.storeWord(call, offset: callRendezvousOffset, value: rendezvous)
+		__Raw.storeWord(call, offset: callFailedOffset, value: unset)
+		let caller = startHelper(__Raw.codeAddress("executes"), argument: call)
+		memberLetGo(heldMember(rendezvous, line: "executed", step: "the shell in the worker's place"))
+		let ending = endBegun(0)
+		endReturned(ending)
+		print("the end is complete: {completeOrSaid(ending)}\n")
+		print("it names the process that was the worker's: {endNames(ending, pid: __Raw.loadWord(call, offset: callPidOffset))}\n")
+		// The shell is ended whatever the end did, so a failed case leaves no call that waits for it.
+		if not endNames(ending, pid: __Raw.loadWord(call, offset: callPidOffset)) then _ = signalProcess(__Raw.loadWord(call, offset: callPidOffset), signal: killSignal)
+		_ = greenAwait(caller)
+		print("the call failed: {__Raw.loadWord(call, offset: callFailedOffset) == set}\n")
+		endDropped(ending)
+		rendezvousClose(rendezvous)
+		free(call)
+		return 0
+	end 'main'
+
+	// executes has C execute the shell in the worker, from which no answer comes.
+	function executes(g Count) returns Count
+		let call = greenArgument(g, index: 0)
+		var c = try Executes.open() otherwise panic("a worker did not start")
+		let pid = try c.getpid() otherwise panic("the worker has no id")
+		__Raw.storeWord(call, offset: callPidOffset, value: try pid as Count otherwise panic("the worker's id is no count"))
+		let port = portOfRendezvous(__Raw.loadWord(call, offset: callRendezvousOffset))
+		let shell = c.copied("/bin/sh")
+		let words = [shell as CUint64, c.copied("-c") as CUint64, c.copied(shellScript) as CUint64, c.copied(ownPath()) as CUint64, c.copied(port) as CUint64, 0] as Words
+		let command = try c.calloc(commandWords as CSize, bytes: wordBytes as CSize) otherwise panic("no memory for the command")
+		_ = try c.memcpy(command, words: words, bytes: (commandWords * wordBytes) as CSize) otherwise panic("the command was not copied")
+		_ = try c.execv(shell, words: command) otherwise 'failed'
+			__Raw.storeWord(call, offset: callFailedOffset, value: set)
+			c.close()
+			return 0
+		end 'failed'
+		c.close()
+		return 0
+	end 'executes'
+#endif

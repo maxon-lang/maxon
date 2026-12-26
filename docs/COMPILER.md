@@ -6653,6 +6653,44 @@ section ever ends. So that thread's end is the worker's, and the program is told
 On Windows the worker is in a job whose one handle the program holds. A process that a library starts is in it too and ends when the handle is
 closed: at `close` at the latest, or at the program's end. `close` waits until the worker has ended, one that it ends by force too.
 
+The worker is a child of the program, or on Linux of its run's reaper, and still no process that `Process.endDescendants` or the end at the
+exit may take. So the tracking of the descendants keeps a list of the program's live workers (`workerListed`, `runtime/Process.maxon`),
+and of a worker's anchor on macOS, and an end passes through a process on it to what C started there. All of it is guarded by the tracking's
+one spin lock, which nobody holds across a start, a wait or a walk:
+
+- The start of a worker is counted, numbered and listed as on its way (`ownStartCounted`) right before the first process of it is made, on
+  Linux and macOS once it has the program's fork lock (`startChild`), so that no end waits for a start that still waits for its turn. It
+  leaves both (`descendantsAfterStart`) once an end can tell all that it made: on Linux and macOS when the worker is on the list, on Windows
+  when it has answered (`foreignStartOver`), or when the start has failed. An entry of the list has the number of its start.
+- An end opens a process first and looks at the lists after that (`memberStanding`, one for each system). So a worker is on the list or
+  its start is on its way. A process that a start on its way may have made, a child of this process, or of a run's reaper that no start has
+  recorded, that is no older than the start, is set aside.
+- The end reads the number of the last start after each listing (`startsListed`). The starts up to that number alone can have made a process
+  that the listing names, and the end waits for them (`undecidedSettled`, on Windows `treeLooked`) and for none that follows. Each process
+  that was set aside is known then: a worker's by the list, and any other is one that no start made, which the end takes. No process is set
+  aside twice, so however many libraries a program opens meanwhile, they hold up no end.
+- On Linux and macOS a worker whose number is above the last one from before the end is no business of the end's, nor is its reaper or its
+  anchor or what C starts there (`ofLaterWorker`), and none of them makes the end list again. A listing may name one that has been reaped
+  since. While an end runs, the tracking therefore keeps the processes of workers that left the lists, with their numbers (`leftNoted`).
+- A start that outlasts the end's bound keeps the end from the processes that may be that start's alone: the end ends all others, and throws
+  `unfinished`. The first kills give what was killed a bound of its own to end in, and the starts none (`startsDeadline`). The end at the exit
+  ends those processes too that would outlive the program.
+- A worker leaves the list once it has been reaped (`workersLeft`). On Linux and macOS an id may be another process's between the reap and
+  that, so an entry holds the process's identity too, its start time or its unique id. It holds the identity of the file that the worker
+  executes as well: where C has executed another program in the worker, the process is a descendant as any other (`workerKnown`). C that
+  executes the program's own file again cannot be told from the worker.
+- On Windows the entry is what holds the worker (`workerHeldNew`): its handle, which keeps the id from any other process, and its job. It is
+  listed before the process is made, and an end takes a use of each (`workersTaken`), so that it asks the system about a worker without the
+  lock. Windows puts a new process in the job of its parent before it is in the worker's own, so until the worker has its id nothing tells it
+  from a child that the program started, and it is set aside. The close of a library ends the job and then takes the worker off (`foreignGivenBack`). A worker that has not ended by then stays on
+  the list until a look finds that it has.
+- The start of a worker waits at no latch of the end at the exit (`osEndDescendantsForExit`), as every other start does: a worker ends with
+  its program.
+
+A worker of a program without a console has one of its own on Windows, whose host is in the worker's job. While the worker starts, the
+system does not name that host as the worker's, and an end leaves all that is in the job, where no code of C's runs yet. Once the worker
+serves, the end leaves the host that the system names (`isConsoleHostOf`), and takes the rest.
+
 On Windows, Ctrl-C and Ctrl-Break go to every process of the console. Before it loads a library the worker sets a console handler, which the entry
 stub's unit holds where the program can open a worker (`emitWorkerConsoleHandler`, `maxon-bin/backend/interrupt.maxon`) and which
 says of both that they are handled, so that they are the program's to act on. A handler that a library sets later is asked first. The
@@ -10117,7 +10155,7 @@ descendants is decided before `main`, and the gate that the decision arms run at
 `rt.descendantsGateAtExit`), only where live code reads the tracking (`rt.descendantTracking`), and the program tracks from its
 start only where it ends its descendants (`rt.descendantsEnded`). A process started to serve a role in place of its program is told
 by a reserved first argument (`runtime/startroles.maxon`), and an image holds the role's life only where it can need it: a run's
-reaper or a macOS anchor (`rt.serveRun`) where the program starts a child (`rt.startRequest`), and WSL's launcher and its asker
+reaper or a macOS anchor (`rt.serveRun`) where the program makes a child, a foreign library's worker too (`rt.launchChild`), and WSL's launcher and its asker
 (`rt.serveLaunch`) where it calls `Wsl.serveLaunch()` (`rt.launchServed`). On Windows the one role is a foreign library's worker
 (`rt.serveForeign`), which the entry stub calls before it registers its fault handlers where the program can open one
 (`RuntimeOptions.servesForeign`). On Linux the entry stub of such a program calls a branch of its own before it sets the thread's

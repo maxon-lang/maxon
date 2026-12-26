@@ -1,0 +1,209 @@
+// An end of the descendants knows the workers of the program's foreign libraries by the tracking's list (workerListed), and a worker is a
+// process before it is on the list. While the start of one is on its way the end ends no process that could be it: it waits for the start,
+// whichever step that is at.
+//
+// The open of a library is held once its worker's process is made (testHoldStartCreated), and an end that runs beside it is found waiting
+// after a while that one which did not wait finishes well within. Let go, the open gives a library that answers, and the end no process.
+//
+// Then a start begins in the middle of an end: the end is held at the first member it finds (testHoldMemberLooked on Windows, and
+// testHoldListedOpen on the others), the test counts a start of a worker and makes a process in its place, a member (runtime/members), which
+// no record of the program's children names, as none names a worker, and lets the end go. It finds the member while the start is on its way,
+// and waits. Another start begins and goes on for as long as the end does, and the end waits for the first alone: the test puts the member
+// on the list and the first start is over, and the end ends the first member alone. The same process is a descendant as any other once it
+// has left the list, on Linux and macOS while the list has a worker that had its id and another identity.
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: wasm32-wasi
+// model-gap: processes
+//> the end waited for the library that was opening: true
+//> the library answers: true
+//> the end answered 0
+//> the end waited for the start that began meanwhile: true
+//> the end answered the first member alone: true
+//> the process on the list has ended: false
+//> off the list the end answered it alone: true
+
+#if os(Windows) or os(Linux) or os(macOS)
+	#if os(Windows)
+		let mathsLibrary = "ucrtbase.dll"
+	#elseif os(macOS)
+		let mathsLibrary = "/usr/lib/libSystem.B.dylib"
+	#else
+		let mathsLibrary = "libm.so.6"
+	#endif
+
+	foreign type Maths has library mathsLibrary
+		foreign function fabs(x CDouble) returns CDouble
+	end 'Maths'
+
+	// How long an end is given to finish while a start is held: one that took its last round then finishes in a few milliseconds.
+	let waitingNanos = 300 * nanosPerMilli
+
+	// What an end's green thread shares with main: the green thread, its report, what it answered and whether it has returned.
+	let besideGreenOffset = 0 as Count
+
+	let besideReportOffset = 8 as Count
+
+	let besideAnswerOffset = 16 as Count
+
+	let besideDoneOffset = 24 as Count
+
+	let besideBytes = 32 as Count
+
+	let firstMemberHolds = testHoldMemberLooked or testHoldListedOpen
+#endif
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	libraryOpening()
+	startMeanwhile()
+	return 0
+end 'main'
+
+function libraryOpening()
+	let ending = endNew()
+	let opening = startHeld(__Raw.codeAddress("opener"), argument: ending, holds: testHoldStartCreated, step: "the open of the library")
+	endStarted(ending)
+	print("the end waited for the library that was opening: {endWaits(ending)}\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	_ = greenAwait(opening)
+	print("the end answered {__Raw.loadWord(ending, offset: besideAnswerOffset)}\n")
+	endGone(ending)
+end 'libraryOpening'
+
+// opener opens the library and keeps it open until the end beside it has returned.
+function opener(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	var maths = try Maths.open() otherwise panic("the library did not open")
+	_ = greenAwait(__Raw.loadWord(ending, offset: besideGreenOffset))
+	let absolute = try maths.fabs(-7.0) otherwise panic("the library's worker has ended")
+	print("the library answers: {absolute == 7.0}\n")
+	maths.close()
+	return 0
+end 'opener'
+
+function startMeanwhile()
+	let rendezvous = rendezvousOpen()
+	let tracking = trackingToEnd()
+	_ = spawnMember("first", rendezvous: rendezvous)
+	let first = heldMember(rendezvous, line: "first", step: "the first member")
+	let ending = endNew()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: firstMemberHolds)
+	endStarted(ending)
+	if not awaitHeld(firstMemberHolds) then panic("the end was never held at the first member")
+	// What the count goes by, whose words nothing reads.
+	let start = alloc(wordBytes)
+	ownStartCounted(tracking, worker: start)
+	let owner = ownerNew(tracking, start: start)
+	_ = spawnMember("worker", rendezvous: rendezvous)
+	let worker = heldMember(rendezvous, line: "worker", step: "the member in a worker's place")
+	let pid = memberPid(worker)
+	#if os(Linux) or os(macOS)
+		childUnrecorded(tracking, pid: pid)
+	#endif
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the end waited for the start that began meanwhile: {endWaits(ending)}\n")
+	let another = alloc(wordBytes)
+	ownStartCounted(tracking, worker: another)
+	let identity = identityOf(pid)
+	#if os(Windows)
+		__Raw.storeRelease(owner, offset: workerHoldPidOffset, value: pid)
+	#else
+		workerProcessListed(tracking, pid: pid, identity: identity, owner: owner)
+	#endif
+	descendantsAfterStart(tracking, pid: 0, started: false, worker: start)
+	_ = greenAwait(__Raw.loadWord(ending, offset: besideGreenOffset))
+	descendantsAfterStart(tracking, pid: 0, started: false, worker: another)
+	free(another)
+	let answer = __Raw.loadWord(ending, offset: besideAnswerOffset)
+	print("the end answered the first member alone: {namesAlone(reportOf(__Raw.loadWord(ending, offset: besideReportOffset), needed: answer), answer: answer, pid: memberPid(first))}\n")
+	let open = opened(pid)
+	print("the process on the list has ended: {openHasEnded(open)}\n")
+	osProcessClose(open)
+	#if os(Windows)
+		workerUnlisted(tracking, held: owner)
+	#else
+		workersLeft(tracking, run: owner, ended: true)
+		workerProcessListed(tracking, pid: pid, identity: __Raw.wrappingAdd(identity, right: 1), owner: owner)
+	#endif
+	let report = descendantsEndReport()
+	print("off the list the end answered it alone: {namesAlone(report, answer: __Raw.stringLength(report), pid: pid)}\n")
+	#if os(Linux) or os(macOS)
+		workersLeft(tracking, run: owner, ended: true)
+	#endif
+	memberLetGo(first)
+	memberLetGo(worker)
+	rendezvousClose(rendezvous)
+	endGone(ending)
+	free(start)
+end 'startMeanwhile'
+
+#if os(Linux) or os(macOS)
+	// childUnrecorded takes a child off the record of those that the program started.
+	function childUnrecorded(tracking Count, pid Count)
+		lock(tracking, offset: trackHostLockOffset)
+		let before = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+		entriesRemove(__Raw.loadWord(tracking, offset: trackHostOffset), counted: tracking, countOffset: trackHostCountOffset, each: startedEntryBytes, value: pid)
+		let after = __Raw.loadWord(tracking, offset: trackHostCountOffset)
+		unlock(tracking, offset: trackHostLockOffset)
+		if after == before then panic("the member {pid} was on no record of the program's children")
+	end 'childUnrecorded'
+#endif
+
+// ownerNew is the owner of the entries of a start's worker whose process is not made yet: the start's own on Linux and macOS, and on Windows what
+// holds the worker (workerHeldNew), on the list as a start puts it there.
+function ownerNew(tracking Count, start Count) returns Count
+	#if os(Windows)
+		let job = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
+		if job == 0 then panic("a job was not made")
+		let held = workerHeldNew(job, number: workerStartNumber(tracking, owner: start))
+		workerListed(tracking, pid: noWorkerId, identity: noIdentity, owner: held)
+		return held
+	#else
+		return start
+	#endif
+end 'ownerNew'
+
+// identityOf is the identity that the list keeps of the process of an id, which on Windows is none.
+function identityOf(pid Count) returns Count
+	#if os(Windows)
+		return noIdentity
+	#else
+		var refused = 0 as Count
+		let member = memberOpen(pid, answerAddress: __Raw.addressOf(refused))
+		if member == noMember then panic("the member {pid} did not open")
+		let identity = hostMemberIdentity(member)
+		memberRelease(member)
+		return identity
+	#endif
+end 'identityOf'
+
+function endNew() returns Count
+	let ending = alloc(besideBytes)
+	__Raw.storeWord(ending, offset: besideReportOffset, value: reportNew())
+	__Raw.storeWord(ending, offset: besideAnswerOffset, value: 0)
+	__Raw.storeWord(ending, offset: besideDoneOffset, value: unset)
+	return ending
+end 'endNew'
+
+function endStarted(ending Count)
+	__Raw.storeWord(ending, offset: besideGreenOffset, value: startHelper(__Raw.codeAddress("ender"), argument: ending))
+end 'endStarted'
+
+function ender(g Count) returns Count
+	let ending = greenArgument(g, index: 0)
+	__Raw.storeWord(ending, offset: besideAnswerOffset, value: osEndDescendants(__Raw.loadWord(ending, offset: besideReportOffset), capacity: reportRoom))
+	__Raw.storeRelease(ending, offset: besideDoneOffset, value: set)
+	return 0
+end 'ender'
+
+// endWaits is whether an end has not returned after the while that one which waits for nothing finishes within.
+function endWaits(ending Count) returns bool
+	greenSleep(waitingNanos)
+	return __Raw.loadAcquire(ending, offset: besideDoneOffset) == unset
+end 'endWaits'
+
+function endGone(ending Count)
+	dropBytes(__Raw.loadWord(ending, offset: besideReportOffset))
+	free(ending)
+end 'endGone'

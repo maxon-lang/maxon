@@ -1,0 +1,38 @@
+// The worker of a program that has no console is given one of its own by Windows, whose host is a process of the program's tree. An end of
+// the descendants leaves the host as it leaves the worker: C goes on having its console, and the end, which ends a hidden child whose
+// console has a host too, names that child alone and finishes. The program frees its console first (FreeConsole).
+// with: runtime/members
+// with: runtime/ends
+// model-gap: files
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> C has a console: true
+//> the end answered the child alone: true
+//> C still has its console: true
+
+#if os(Windows)
+	foreign type Kernel has library "kernel32.dll"
+		foreign function GetConsoleCP() returns CUint32
+	end 'Kernel'
+
+	function hasConsole(mutates kernel Kernel) returns bool
+		let page = try kernel.GetConsoleCP() otherwise panic("the library's worker has ended")
+		return page != 0
+	end 'hasConsole'
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		_ = __Raw.callImport0("FreeConsole")
+		var kernel = try Kernel.open() otherwise panic("the library did not open")
+		print("C has a console: {hasConsole(kernel)}\n")
+		let rendezvous = rendezvousOpen()
+		_ = spawnMember("child", rendezvous: rendezvous)
+		let child = heldMember(rendezvous, line: "child", step: "the child")
+		let report = descendantsEndReport()
+		print("the end answered the child alone: {namesAlone(report, answer: __Raw.stringLength(report), pid: memberPid(child))}\n")
+		print("C still has its console: {hasConsole(kernel)}\n")
+		memberLetGo(child)
+		rendezvousClose(rendezvous)
+		kernel.close()
+		return 0
+	end 'main'
+#endif

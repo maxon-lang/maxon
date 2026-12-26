@@ -1,0 +1,71 @@
+// The start of a foreign library's worker is on its way until the worker has answered it, or is none. On Windows a worker whose program has
+// no console is given one by the system as it starts, and the host of that console is a process of the program's job which the system names
+// as the worker's only once it serves: an end of the descendants that took it for a process of C's would end the worker's start with it.
+//
+// The program lets its console go, and takes the steps of an open by hand: once the worker's process is made and its answer is not taken yet,
+// an end that runs beside it is found waiting, after a while that one which waits for nothing finishes well within. The answer is taken, and
+// the end is over with no process ended, and the worker loads a library and calls C. It has the console that it was given, so the case holds a
+// worker with a console's host of its own. The host is one of the worker's until the library is closed: another end leaves it too.
+// with: runtime/foreigners
+// with: runtime/members
+// with: runtime/ends
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> the end waited for the worker's answer: true
+//> the end answered 0
+//> the worker has a console: true
+//> with the worker serving the end answered 0
+//> the worker has its console still: true
+
+#if os(Windows)
+	let waitingNanos = 300 * nanosPerMilli
+
+	let besideReportOffset = 0 as Count
+
+	let besideAnswerOffset = 8 as Count
+
+	let besideDoneOffset = 16 as Count
+
+	let besideBytes = 24 as Count
+
+	let functionIndex = 0 as Count
+
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		_ = __Raw.callImport0("FreeConsole")
+		let worker = foreignRecord()
+		let refused = foreignStarted(worker)
+		if refused != 0 then panic("the start of the worker gave the Win32 error {refused}")
+		let ending = alloc(besideBytes)
+		__Raw.storeWord(ending, offset: besideReportOffset, value: reportNew())
+		__Raw.storeWord(ending, offset: besideDoneOffset, value: unset)
+		let ender = startHelper(__Raw.codeAddress("ends"), argument: ending)
+		greenSleep(waitingNanos)
+		print("the end waited for the worker's answer: {__Raw.loadAcquire(ending, offset: besideDoneOffset) == unset}\n")
+		foreignGreeted(worker, refused: refused)
+		_ = greenAwait(ender)
+		print("the end answered {__Raw.loadWord(ending, offset: besideAnswerOffset)}\n")
+		done(worker, status: foreignLoad(worker, library: "kernel32.dll"), step: "the load of the library")
+		known(worker, index: functionIndex, name: "GetConsoleCP", words: 0)
+		print("the worker has a console: {hasConsole(worker)}\n")
+		print("with the worker serving the end answered {osEndDescendants(__Raw.loadWord(ending, offset: besideReportOffset), capacity: reportRoom)}\n")
+		print("the worker has its console still: {hasConsole(worker)}\n")
+		foreignClose(worker)
+		dropBytes(__Raw.loadWord(ending, offset: besideReportOffset))
+		free(ending)
+		return 0
+	end 'main'
+
+	function ends(g Count) returns Count
+		let ending = greenArgument(g, index: 0)
+		__Raw.storeWord(ending, offset: besideAnswerOffset, value: osEndDescendants(__Raw.loadWord(ending, offset: besideReportOffset), capacity: reportRoom))
+		__Raw.storeRelease(ending, offset: besideDoneOffset, value: set)
+		return 0
+	end 'ends'
+
+	// hasConsole is whether the worker has a console: the code page of one is never 0.
+	function hasConsole(worker Count) returns bool
+		done(worker, status: callOfWords(worker, index: functionIndex, words: 0), step: "GetConsoleCP")
+		return dword(foreignResult(worker)) != 0
+	end 'hasConsole'
+#endif

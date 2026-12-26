@@ -1,0 +1,95 @@
+// A foreign library's worker is a process of the program's own: an end of the descendants neither names nor ends one, of one library or
+// another and however many are open, and each value goes on answering from the process that it had. What C started in a worker is a
+// descendant as any other, found through the worker that is left: a child of the worker, and one whose parent in the worker has ended, so
+// that on Linux and macOS the system has given it another and on Windows its parent's id says nothing. Each is this program again, held
+// at the rendezvous until the end has ended it. A value that is closed leaves nothing for the next end.
+// with: bounds
+// with: rendezvous
+// with: c_processes
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> with three libraries open the end answered 0
+//> the end answered the child of the worker: true
+//> the end answered the orphan of the worker: true
+//> the end answered 2 processes of this program's image, a worker among them: false
+//> the child has ended: true, the orphan has ended: true
+//> the libraries answer from the processes that they had: true, true, seven
+//> with a library closed the end answered 0
+//> the libraries that are left answer: true, seven
+
+#if os(Windows)
+	let mathsLibrary = "ucrtbase.dll"
+#elseif os(macOS)
+	let mathsLibrary = "/usr/lib/libSystem.B.dylib"
+#else
+	let mathsLibrary = "libm.so.6"
+#endif
+
+foreign type Maths has library mathsLibrary
+	foreign function fabs(x CDouble) returns CDouble
+end 'Maths'
+
+// ofImage is how many of the processes that an end answered run the image that one of them has.
+function ofImage(ended DescendantProcessArray, pid Pid) returns Count
+	var name = ""
+	for descendant in ended 'named'
+		if descendant.pid == pid then name = descendant.name.clone()
+	end 'named'
+	var count = 0 as Count
+	for descendant in ended 'counted'
+		if descendant.name == name then count = try count + 1 otherwise panic("more processes than a count holds")
+	end 'counted'
+	return count
+end 'ofImage'
+
+function sameWorker(mutates crt Crt, pid Pid) returns bool
+	return match workerId(crt) 'worker'
+		some(now) gives now == pid
+		none gives false
+	end 'worker'
+end 'sameWorker'
+
+function hasEnded(handle ProcessHandle) returns bool
+	return try handle.hasEnded() otherwise panic("a process could not be asked whether it has ended")
+end 'hasEnded'
+
+function seven(mutates maths Maths) returns String
+	let absolute = try maths.fabs(-7.0) otherwise return "nothing"
+	return "seven" if absolute == 7.0 else "{absolute}"
+end 'seven'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	var first = try Crt.open() otherwise panic("the first library did not open")
+	var second = try Crt.open() otherwise panic("the second library did not open")
+	var maths = try Maths.open() otherwise panic("the library of numbers did not open")
+	let firstWorker = workerOf(first)
+	let secondWorker = workerOf(second)
+	print("with three libraries open the end answered {descendantsEnded().count()}\n")
+	var rendezvous = Rendezvous.open()
+	let pipe = startChild(first, port: rendezvous.port(), line: "child")
+	let child = rendezvous.met("the child of the worker")
+	startOrphan(second, port: rendezvous.port(), line: "orphan")
+	let orphan = rendezvous.met("the orphan of the worker")
+	let childProcess = child.process()
+	let orphanProcess = orphan.process()
+	let ended = descendantsEnded()
+	print("the end answered the child of the worker: {answers(ended, pid: child.pid)}\n")
+	print("the end answered the orphan of the worker: {answers(ended, pid: orphan.pid)}\n")
+	let workers = answers(ended, pid: firstWorker) or answers(ended, pid: secondWorker)
+	print("the end answered {ofImage(ended, pid: child.pid)} processes of this program's image, a worker among them: {workers}\n")
+	print("the child has ended: {hasEnded(childProcess)}, the orphan has ended: {hasEnded(orphanProcess)}\n")
+	print("the libraries answer from the processes that they had: {sameWorker(first, pid: firstWorker)}, {sameWorker(second, pid: secondWorker)}, {seven(maths)}\n")
+	childOver(first, child: pipe)
+	childProcess.close()
+	orphanProcess.close()
+	child.letGo()
+	orphan.letGo()
+	rendezvous.close()
+	first.close()
+	print("with a library closed the end answered {descendantsEnded().count()}\n")
+	print("the libraries that are left answer: {sameWorker(second, pid: secondWorker)}, {seven(maths)}\n")
+	second.close()
+	maths.close()
+	return 0
+end 'main'

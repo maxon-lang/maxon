@@ -1,0 +1,60 @@
+// The worker that an end of the descendants leaves is this program's own. One of a program that this one started is a descendant as any
+// other: it is ended with that program and answered with it, but on macOS, where a program's end has its runs' trees ended by the anchor
+// of each, which the end waits for and which names nothing. The started program is this one again, which opens the library too and is held
+// at the rendezvous.
+// with: bounds
+// with: rendezvous
+// with: c_processes
+// with: ends
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> the end answered the program: true
+//> the end answered the program's worker as this system does: true
+//> the end answered this program's worker: false
+//> the program has ended: true, its worker has ended: true
+//> this program's library answers from the process that it had: true
+
+let holderArgument = "holder"
+
+#if os(macOS)
+	let namesTheWorker = false
+#else
+	let namesTheWorker = true
+#endif
+
+function holder(port String) returns ExitCode
+	var crt = try Crt.open() otherwise panic("the library of the started program did not open")
+	heldByTest(port, line: "{workerOf(crt)}")
+	crt.close()
+	return 0
+end 'holder'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() == 3 and args.get(1) == holderArgument then return holder(args.get(2))
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var crt = try Crt.open() otherwise panic("the library did not open")
+	let ownWorker = workerOf(crt)
+	var rendezvous = Rendezvous.open()
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: [holderArgument.clone(), rendezvous.port()]) otherwise panic("the program did not start")
+	let program = rendezvous.met("the started program")
+	let worker = try Pid.fromString(program.said) otherwise panic("the program said no id: {program.said}")
+	let programProcess = program.process()
+	let workerProcess = try Process.open(worker) otherwise panic("the worker {worker} does not run")
+	let ended = descendantsEnded()
+	print("the end answered the program: {answers(ended, pid: program.pid)}\n")
+	print("the end answered the program's worker as this system does: {answers(ended, pid: worker) == namesTheWorker}\n")
+	print("the end answered this program's worker: {answers(ended, pid: ownWorker)}\n")
+	let programEnded = endedOrKilled(programProcess, name: "the program", withinMs: HangBoundMs)
+	let workerEnded = endedOrKilled(workerProcess, name: "its worker", withinMs: HangBoundMs)
+	print("the program has ended: {programEnded}, its worker has ended: {workerEnded}\n")
+	print("this program's library answers from the process that it had: {workerOf(crt) == ownWorker}\n")
+	_ = try child.wait() otherwise panic("the started program was not waited for")
+	child.release()
+	programProcess.close()
+	workerProcess.close()
+	program.letGo()
+	rendezvous.close()
+	crt.close()
+	return 0
+end 'main'

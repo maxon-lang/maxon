@@ -90,8 +90,9 @@ let mainRan = "main ran"
 	// tests' programs are each in a job of their own as well, which ends a worker with them too (programJobMade).
 	function outlivedJob() returns bool
 		let worker = workerOf("ucrtbase.dll")
-		closeHandle(__Raw.loadWord(worker, offset: foreignJob))
-		__Raw.storeWord(worker, offset: foreignJob, value: 0)
+		let held = __Raw.loadWord(worker, offset: foreignHeld)
+		closeHandle(__Raw.loadWord(held, offset: workerHoldJobOffset))
+		__Raw.storeWord(held, offset: workerHoldJobOffset, value: 0)
 		let left = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(worker, offset: foreignProcess), arg2: goneBoundMs)) != waitObjectSignalled
 		foreignClose(worker)
 		return left
@@ -117,14 +118,15 @@ let mainRan = "main ran"
 	function joinedOutside() returns bool
 		let worker = foreignRecord()
 		if foreignSectionMade(worker) != 0 or foreignJobMade(worker) != 0 then panic("the section or the job was not made")
-		let made = __Raw.loadWord(worker, offset: foreignJob)
+		let first = __Raw.loadWord(worker, offset: foreignHeld)
+		let made = __Raw.loadWord(first, offset: workerHoldJobOffset)
 		var asking = 0 as Count
 		if dword(__Raw.callImport7("DuplicateHandle", arg1: thisProcessHandle, arg2: made, arg3: thisProcessHandle, arg4: __Raw.addressOf(asking), arg5: jobObjectQuery, arg6: 0, arg7: duplicateCloseSource)) == 0 then panic("the handle of the job was not given again")
-		__Raw.storeWord(worker, offset: foreignJob, value: asking)
+		__Raw.storeWord(first, offset: workerHoldJobOffset, value: asking)
 		let refused = foreignProcessMade(worker)
 		if refused != 0 then panic("the start outside the job gave the Win32 error {refused}")
 		foreignGreeted(worker, refused: 0)
-		let held = processInJob(__Raw.loadWord(worker, offset: foreignProcess), job: __Raw.loadWord(worker, offset: foreignJob))
+		let held = processInJob(__Raw.loadWord(worker, offset: foreignProcess), job: __Raw.loadWord(__Raw.loadWord(worker, offset: foreignHeld), offset: workerHoldJobOffset))
 		done(worker, status: foreignLoad(worker, library: "ucrtbase.dll"), step: "the load by the worker that joined its job")
 		foreignClose(worker)
 		return held
