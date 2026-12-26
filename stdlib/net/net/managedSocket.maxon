@@ -114,6 +114,16 @@ let dotByte = 46 as Byte
 
 let nulByte = 0 as Byte
 
+let zeroDigitByte = 48 as Byte
+
+let nineDigitByte = 57 as Byte
+
+let lowerHexFirstByte = 97 as Byte
+
+let lowerHexLastByte = 102 as Byte
+
+let hexPrefix = "0x"
+
 let ipv4Bytes = 4 as Count
 
 let ipv6Bytes = 16 as Count
@@ -122,6 +132,9 @@ let groupRadix = 16 as parsable.Radix
 
 function parsableAnchor(anchored parsable.ParseError)
 end 'parsableAnchor'
+
+function stringAnchor(anchored string.GraphemeIndex)
+end 'stringAnchor'
 
 // hostAddresses is every address a host names, as Go's internetAddrList gives them: a literal's one address, read here, or what
 // the resolver gives for a name, at least one (Go's filterAddrList), within what is left of a deadline.
@@ -147,6 +160,36 @@ export function addressLiteral(host __ManagedMemory with Byte) returns ByteArray
 	if holdsColon(host) then return try ipv6Literal(host)
 	return try ipv4Literal(host, from: 0, to: host.length())
 end 'addressLiteral'
+
+// hostNameIsAmbiguous is whether a host that is no IP literal can be taken for another than its text spells: it holds a
+// `%`, which a reader may decode, or it ends in a number, as an address does (WHATWG URL's "ends in a number"), and is no
+// dotted quad of four decimal numbers. A system's resolver reads more spellings of an address than `addressLiteral`, which
+// is what judges a host, so it would connect to a host that no rule saw (`127.1`, `0x7f000001`).
+export function hostNameIsAmbiguous(name String) returns bool
+	if name.contains("%") then return true
+	if not endsInNumber(name) then return false
+	let address = try addressLiteral(name.addressableBytes()) otherwise return true
+	return address.count() != ipv4Bytes
+end 'hostNameIsAmbiguous'
+
+// endsInNumber is whether the last label of a name, past one dot at its end, is decimal digits, or `0x` and hex digits.
+function endsInNumber(name String) returns bool
+	let dotless = try name.cutSuffix(".") otherwise name
+	let labels = dotless.split(".")
+	let last = try labels.get(try labels.count() - 1 otherwise panic("a split has a part")) otherwise panic("the last of a split's parts")
+	let lowered = last.toLower()
+	let hexadecimal = lowered.startsWith(hexPrefix)
+	let digitsFrom = hexPrefix.byteLength() if hexadecimal else 0
+	for at in digitsFrom upto lowered.byteLength() 'eachByte'
+		let b = lowered.byteAtOrPanic(at)
+		if not (isDecimalDigitByte(b) or (hexadecimal and b >= lowerHexFirstByte and b <= lowerHexLastByte)) then return false
+	end 'eachByte'
+	return not lowered.isEmpty()
+end 'endsInNumber'
+
+function isDecimalDigitByte(b Byte) returns bool
+	return b >= zeroDigitByte and b <= nineDigitByte
+end 'isDecimalDigitByte'
 
 // holdsColon is whether a host is an IPv6 literal or nothing, never a name.
 function holdsColon(host __ManagedMemory with Byte) returns bool
@@ -180,10 +223,10 @@ function ipv4Literal(host __ManagedMemory with Byte, from Count, to Count) retur
 			leadingZero = false
 			continue 'bytes'
 		end 'dot'
-		if b < 48 or b > 57 then throw __ManagedSocketError.resolveFailed
+		if not isDecimalDigitByte(b) then throw __ManagedSocketError.resolveFailed
 		if leadingZero then throw __ManagedSocketError.resolveFailed
-		leadingZero = digits == 0 and b == 48
-		value = try value * 10 + ((b as Count) - 48) otherwise throw __ManagedSocketError.resolveFailed
+		leadingZero = digits == 0 and b == zeroDigitByte
+		value = try value * 10 + ((b - zeroDigitByte) as Count) otherwise throw __ManagedSocketError.resolveFailed
 		digits = try digits + 1 otherwise throw __ManagedSocketError.resolveFailed
 		if value > 255 then throw __ManagedSocketError.resolveFailed
 	end 'bytes'

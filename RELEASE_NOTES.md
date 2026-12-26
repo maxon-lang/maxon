@@ -842,6 +842,10 @@ release's version as its heading when the release is cut.
 - `HttpRequest.create` throws `HttpError.invalidUrl` for a URL whose path or query holds a space, a control byte or a byte
   that is not ASCII, and `HttpClient.send` for one whose host is empty or holds a comma.
   Fix: percent-encode the byte, as `%20` for a space and `%C3%A9` for `é`.
+- `HttpClient.send` throws `HttpError.invalidUrl` for a host that holds a `%`, and for a name whose last part is a number
+  but which is not an address of four decimal numbers, such as `127.1`, `2130706433`, `0x7f000001` or `127.0.0.1.`. A
+  system reads many such names as an address that the client's own rules do not see.
+  Fix: write an address as four decimal numbers, as `127.0.0.1`, and a name with no escape.
 - A `Transfer-Encoding` set on a request or on the headers of `httpBuildResponseHead` is left out of the head, as a
   `Content-Length` is: the head states the length of its body itself.
   Fix: give the body as it is, without the coding's framing.

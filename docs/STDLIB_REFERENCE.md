@@ -6313,6 +6313,14 @@ slow lookup holds a `send` past its deadline, which then throws `timedOut`. A re
 `HttpClientLimits.maxBodyBytes` throws `HttpError.bodyTooLarge`, however it is framed; the default is
 `HttpBodyCap.unbounded`.
 
+A host is a name, or an address as it is written here: four decimal numbers with no leading zero (`127.0.0.1`), or an
+IPv6 address in brackets, with no zone. A name that holds a `%`, and one whose last part is a number (all digits, or
+`0x` and hex digits, past one dot at the end) but which is not such an address (`127.1`, `2130706433`, `0x7f000001`,
+`0177.0.0.1`, `127.0.0.1.`), is `HttpError.invalidUrl`, a `Location` that names one is
+`redirectRefused(invalidLocation, ...)`, and a proxy's address that names one is `proxyFailed(invalidAddress)`: a
+system's resolver reads such a name as an address, so it could name this machine where the client's rules saw no
+loopback address.
+
 Limitations: a URL whose scheme is neither `http` nor `https` throws `HttpError.unsupportedScheme` before any
 connection is attempted. A user name and password in a URL are not sent: set `Authorization`. The whole response is held in
 memory. The URL's port defaults to 80 for `http` and 443 for `https`. Every request is its own connection, over
@@ -6639,7 +6647,7 @@ end 'HttpProxyError'
 
 | Case | Meaning |
 |------|---------|
-| `invalidAddress` | The proxy's address does not parse, names no host, or has a path, a query or a fragment. |
+| `invalidAddress` | The proxy's address does not parse, names no host or one that [a request may not name](#httpclient), or has a path, a query or a fragment. |
 | `unsupportedScheme` | The address is for a proxy that is not reached over plain `http`, such as `https` or SOCKS. |
 | `invalidCredentials` | A user name with a colon, or a user name or password with a control byte. |
 | `untrustedInCgi` | The environment names a proxy for an `http` URL under CGI. |
