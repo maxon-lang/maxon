@@ -32,8 +32,10 @@
 #define LONG_MIN (-9223372036854775807L - 1)
 #define LONG_MAX 9223372036854775807L
 #define ULONG_MAX 18446744073709551615UL
+#if !defined(_LIBC_LIMITS_H_)
 #define SSIZE_MAX LONG_MAX
 #include <__maxon/path_limits.h>
+#endif
 #if defined(__APPLE__)
 #define MB_LEN_MAX 6
 #else

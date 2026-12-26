@@ -41,8 +41,7 @@ function readCondition(mutates r Reader, place Place) returns bool throws Stop
 		end 'defined'
 		let builtIn = r.macros.builtInOf(token.text) if token.kind == CTokenKind.name else BuiltIn.none
 		if builtIn == BuiltIn.hasInclude or builtIn == BuiltIn.hasIncludeNext 'include'
-			let isFound = try readHasInclude(r, name: token, isNext: builtIn == BuiltIn.hasIncludeNext)
-			r.condition.push(numberToken(r, value: isFound, place: token.place))
+			try readHasInclude(r, name: token, isNext: builtIn == BuiltIn.hasIncludeNext)
 			continue 'tokens'
 		end 'include'
 		if builtIn != BuiltIn.none 'question'
@@ -106,7 +105,9 @@ function readDefined(mutates r Reader, name CToken) returns CToken throws Stop
 	return operand
 end 'readDefined'
 
-function readHasInclude(mutates r Reader, name CToken, isNext bool) returns bool throws Stop
+// readHasInclude reads the operand of `__has_include` or its sister into the condition as its answer, which is not known for a header
+// that no directory has where the target's system may have one.
+function readHasInclude(mutates r Reader, name CToken, isNext bool) throws Stop
 	let text = r.spellings.textOf(name.text)
 	if (try fetch(r, inArguments: false)).kind != CTokenKind.leftParen then throw Stop.at(name.place, why: "a '{text}' with no '(' after it")
 	var tokens = CTokens.create(0)
@@ -121,11 +122,18 @@ function readHasInclude(mutates r Reader, name CToken, isNext bool) returns bool
 	let written = r.spellings.textOf(first.text) if isWhole else try madeHeaderName(r, tokens: tokens, place: first.place)
 	let header = try headerNamed(r, text: written, place: first.place)
 	let found = try findHeader(r, header: header, isNext: isNext, place: first.place)
-	return match found 'found'
-		at(_, _) gives true
-		missing gives false
+	match found 'found'
+		at then r.condition.push(numberToken(r, value: true, place: name.place))
+		missing then pushAbsence(r, asker: name, header: header.name)
 	end 'found'
 end 'readHasInclude'
+
+function pushAbsence(mutates r Reader, asker CToken, header String)
+	match absenceUnknown(r, name: header) 'unknown'
+		some(why) then pushUnknown(r, token: asker, unanswered: Unanswered.of("the header asks {why}"))
+		none then r.condition.push(numberToken(r, value: false, place: asker.place))
+	end 'unknown'
+end 'pushAbsence'
 
 // readQuestion reads the operand of `__has_attribute` or one of its sisters.
 function readQuestion(mutates r Reader, name CToken) returns String throws Stop

@@ -36,16 +36,10 @@ export let jumpsLibrary = "mx-jumps.dll"
 	#if os(macOS)
 		let libraries = [stepsLibrary, jumpsLibrary, cLibrary]
 
-		// RTLD_NOW and RTLD_NOLOAD.
-		let alreadyLoaded = 0x12 as CInt
-
 		// A function of C that does not come back: macOS has no semaphore in memory of the caller's.
 		let neverReturning = "pause"
 	#else
 		let libraries = [stepsLibrary, jumpsLibrary, cLibrary, "libdl.so.2"]
-
-		// RTLD_NOW and RTLD_NOLOAD.
-		let alreadyLoaded = 6 as CInt
 
 		// A function of C that does not come back, given memory that is all zero.
 		let neverReturning = "sem_wait"
@@ -106,18 +100,17 @@ export foreign type Fibers has library libraries
 
 	export function code(mutates self, library String, name String) returns ForeignPointer
 		#if os(Windows)
-			let loaded = try self.GetModuleHandleW(WideText.from(library)) otherwise panic("{library} is not loaded")
-			return try self.GetProcAddress(loaded, name: name) otherwise panic("{library} has no {name}")
+			let loaded = nonNull(try self.GetModuleHandleW(WideText.from(library)) otherwise panic("GetModuleHandleW"), reason: "{library} is not loaded")
+			return nonNull(try self.GetProcAddress(loaded, name: name) otherwise panic("GetProcAddress"), reason: "{library} has no {name}")
 		#else
-			let loaded = try self.dlopen(library, mode: alreadyLoaded) otherwise panic("{library} is not loaded")
-			return try self.dlsym(loaded, name: name) otherwise panic("{library} has no {name}")
+			return codeIn(self, library: library, name: name)
 		#endif
 	end 'code'
 
 	// waitsForGood is a step that never comes back.
 	export function waitsForGood(mutates self) returns Step
 		#if os(Windows)
-			let event = try self.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("event")
+			let event = nonNull(try self.CreateEventW(ForeignPointer.none, manual: 0, set: 0, name: ForeignPointer.none) otherwise panic("CreateEventW"), reason: "no event")
 			return Step.of(self.code("kernel32.dll", name: "WaitForSingleObject"), first: event, number: forever)
 		#else
 			return Step.of(self.code(cLibrary, name: neverReturning), first: self.list())
@@ -131,7 +124,7 @@ export foreign type Fibers has library libraries
 
 	// list is the memory of a list that does nothing yet, and lists says what one does.
 	export function list(mutates self) returns ForeignPointer
-		return try self.calloc(1, bytes: listBytes) otherwise panic("C has no memory for a list")
+		return nonNull(try self.calloc(1, bytes: listBytes) otherwise panic("calloc"), reason: "C has no memory for a list")
 	end 'list'
 
 	export function lists(mutates self, at ForeignPointer, steps Steps)
@@ -142,9 +135,14 @@ export foreign type Fibers has library libraries
 	// fiber is a new fiber that does a list.
 	export function fiber(mutates self, does ForeignPointer) returns ForeignPointer
 		let start = self.code(stepsLibrary, name: "which_copy")
-		return try self.CreateFiber(0, start: start, parameter: does) otherwise panic("no fiber")
+		return nonNull(try self.CreateFiber(0, start: start, parameter: does) otherwise panic("CreateFiber"), reason: "no fiber")
 	end 'fiber'
 end 'Fibers'
+
+#if os(Linux) or os(macOS)
+	extension Fibers implements LoaderOfC
+	end 'Fibers'
+#endif
 
 // OnStep is a function of the program as a step calls it.
 export typealias OnStep = function(mutates Fibers, ForeignPointer, CInt64, ForeignPointer) returns CInt64
@@ -185,7 +183,7 @@ export type Parts
 	let staying as KeptStep
 
 	export static function of(mutates c Fibers) returns Self
-		let main = try c.ConvertThreadToFiber(ForeignPointer.none) otherwise panic("no fiber of the thread")
+		let main = nonNull(try c.ConvertThreadToFiber(ForeignPointer.none) otherwise panic("ConvertThreadToFiber"), reason: "no fiber of the thread")
 		let switching = c.code(fiberLibrary, name: "SwitchToFiber")
 		let deleting = c.code(fiberLibrary, name: "DeleteFiber")
 		let saying = try c.keep(says as OnStep) otherwise panic("keep")

@@ -509,7 +509,7 @@ that answer for one library; a header that is not there, cannot be read to its e
 ```text
 $ maxon safeffi check window.maxon --header=windows.h --include=C:/sdk/um --include=C:/sdk/shared --include=C:/msvc/include
 user32.dll (C:\Windows\System32\user32.dll): 3 of 3 functions found
-headers read as cl 19.52.37032 for x64-windows with no defines
+headers read as cl 19.52.37032 for x64-windows with no defines; the C library's headers: Maxon's own
 window.maxon:7:2: 'SetWindowLongPtrW' agrees if parameter 3 'value' is an address: ForeignPointer here, LONG_PTR there (C:/sdk/um/winuser.h:10031)
 window.maxon:9:2: 'GetDpiForWindow' differs from C:/sdk/um/winuser.h:14612: the result is CInt here and UINT (unsigned int) there
 2 agree, 1 of them on a condition; 1 differs
@@ -519,16 +519,23 @@ window.maxon:9:2: 'GetDpiForWindow' differs from C:/sdk/um/winuser.h:14612: the 
 written, from the working directory; where nothing is there and the name is relative, from the directories of `--include=` in
 order. The headers are read in the order given, as one file of C that includes each, and `#include` looks in the `--include=`
 directories. Each target's headers are read as its usual compiler reads them: cl for Windows, gcc for x64 Linux, clang for
-arm64 Linux (which stands in for gcc) and Apple clang for macOS, each with the macros that compiler predefines. Maxon brings
-its own C standard headers, which win over any file of the same name, so the answer is the same on every machine. A header
+arm64 Linux (which stands in for gcc) and Apple clang for macOS, each with the macros that compiler predefines. A header
 that is nowhere is an error that says so, and so is a question about the C library that they do not answer, unless all that
 depends on it is macros that the headers never use; the error names the `--define=` that answers it. `--define=` here is a C macro,
 where the `--define=` of `build`, `run`, `check` and `lint` replaces a Maxon `String` constant. A header is a regular file of at
 most 16 MiB: a directory, a named pipe and a device (`CON`, `NUL` and the other device names on Windows) are refused unopened.
 A `#pragma once` closes a file however a path spells it; two hard links to one file are two files to it.
 
-The line that starts `headers read as` names the compiler, the target and the defines that the answers rest on. A header the
-reader cannot read to its end is refused with its place and message, and nothing is compared.
+**The C library's headers** are Maxon's own, which win over any file of the same name, so the answer is the same on every machine,
+unless a directory of `--include=` holds the target's C library (glibc or musl, the UCRT, the macOS SDK's `usr/include`): then its
+headers are read in place of Maxon's, which give only what gcc and clang bring themselves (`stddef.h`, `stdarg.h` and the like). Give
+it for a header that needs more than C's standard headers (`curl/curl.h`, `openssl/ssl.h`, `pthread.h`), and whole: on Debian and the
+systems made from it `--include=/usr/include/x86_64-linux-gnu --include=/usr/include` (`aarch64-linux-gnu` on arm64), on other Linux
+systems `--include=/usr/include`, and on Windows the UCRT with the `include` directory of MSVC's tools. Two different C libraries, and
+one for another processor, are refused.
+
+The line that starts `headers read as` names the compiler, the target, the defines and the C library that the answers rest on.
+A header the reader cannot read to its end is refused with its place and message, and nothing is compared.
 
 **The answer for a function**, where a given header declares a function of its type, is one of four:
 
@@ -556,7 +563,8 @@ and fails. After the findings, a summary counts the compared functions by their 
 With `--header=`, `--json` adds, for each type, `compared`; for each function of a compared type, `headerStatus`
 (`agrees`, `differs`, `notDecided` or `inNoHeader`), the `header` and `headerLine` of C's declaration, `differences`,
 `undecided`, `conditions`, `notes` and `absent`, each a list of findings, and `parameters`, the `name` here and `cName` there
-of each; and a top-level `headers` object with the `compiler`, the `defines`, the `files` read, and `unused` headers and
+of each; and a top-level `headers` object with the `compiler`, the `defines`, the `cLibrary` (its `name`,
+and the `directories` that hold it, none for Maxon's own; absent where the reading ended before it was chosen), the `files` read, and `unused` headers and
 `summary`, or the `refusal` (`file`, `line`, `col`, `message`) of a header that could not be read. A finding has a `text`, and
 where it has them a `kind` (a condition's: `writesNothing`, `isAddress`, `isNoAddress`, `functionType` or `flexibleTail`), a
 `subject` (the record of a note, as `name`, `file`, `line`, `col`), a `parameter`, a `field`, and the `header` and `line` it

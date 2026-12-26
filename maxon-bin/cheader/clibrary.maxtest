@@ -1,0 +1,181 @@
+// Whose headers of the C library are read: those of one library that the directories hold, or Maxon's own.
+
+// readIn reads main.c with the directories from.
+function readIn(cTarget CTarget, from ast.StringList, files StringArray) returns HeaderUnit
+	return readWith(cTarget, defines: "", directories: from, files: files)
+end 'readIn'
+
+function expectIn(cTarget CTarget, from ast.StringList, files StringArray, gives String)
+	let got = outcome(readIn(cTarget, from: from, files: files))
+	if got != gives then panic("{cTarget.rawValue}: {started(files.joined(separator: " | "))}\nexpected: {started(gives)}\ngot:      {started(got)}")
+end 'expectIn'
+
+// expectOnLinux expects it of a library of Linux in the directory `c`.
+function expectOnLinux(files StringArray, gives String)
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux] 'targets'
+		expectIn(cTarget, from: ["c"], files: files, gives: gives)
+	end 'targets'
+end 'expectOnLinux'
+
+// Each target's own signs are in these, so that they tell glibc for both targets of Linux.
+let stubs = "#if defined __x86_64__\n#elif defined __AARCH64EB__\n#endif"
+
+let glibcFiles = ["c/gnu-versions.h", "", "c/gnu/stubs.h", stubs, "c/time.h", "theirs"]
+
+// muslFiles are the files that tell musl for a target of Linux.
+function muslFiles(cTarget CTarget) returns StringArray
+	let types = "#define _Addr long\ntypedef unsigned wchar_t;" if cTarget == CTarget.arm64Linux else "#if __FLT_EVAL_METHOD__ == 2\n#endif\ntypedef int wchar_t;"
+	return ["c/bits/alltypes.h", types]
+end 'muslFiles'
+
+let ucrtFiles = ["c/corecrt_terminate.h", "", "m/vcruntime.h", "", "c/time.h", "theirs"]
+
+let mingwFiles = ["c/_mingw.h", "", "c/time.h", "theirs"]
+
+function withMain(text String, others StringArray) returns StringArray
+	var files = StringArray from ["main.c", text.clone()]
+	files.append(others.clone())
+	return files
+end 'withMain'
+
+// inLibraryEverywhere expects the outcome of files on each target, whose C library is given whole and has none of the headers asked for.
+function inLibraryEverywhere(files StringArray, gives String)
+	for cTarget in CTarget.allCases 'targets'
+		var whole = files.clone()
+		for part in libraryParts(cTarget) 'parts'
+			if part.library == table.itemAt(libraryParts(cTarget), at: 0).library then whole.append(["c/{part.header}", part.signs.joined(separator: "\n")])
+		end 'parts'
+		expectIn(cTarget, from: ["c"], files: whole, gives: gives)
+	end 'targets'
+end 'inLibraryEverywhere'
+
+// expectLibrary expects which library a reading takes: its name and its directories.
+function expectLibrary(cTarget CTarget, from ast.StringList, others StringArray, gives String)
+	let given = readIn(cTarget, from: from, files: withMain("x", others: others)).library.clone()
+	let got = "{given.text()}: {given.directories.joined(separator: " ")}"
+	if got != gives then panic("{cTarget.rawValue}: the library is {got}, not {gives}")
+end 'expectLibrary'
+
+test 'a library is told by the headers that no other one has'
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux] 'linux'
+		expectLibrary(cTarget, from: ["c"], others: glibcFiles, gives: "glibc: c")
+		expectLibrary(cTarget, from: ["p", "other", "c"], others: ["c/gnu-versions.h", "", "p/gnu/stubs.h", stubs], gives: "glibc: p c")
+		expectLibrary(cTarget, from: ["c"], others: muslFiles(cTarget), gives: "musl: c")
+		expectLibrary(cTarget, from: ["c"], others: ["c/stdio.h", "", "c/features.h", "", "c/corecrt_terminate.h", "", "c/crt_externs.h", ""], gives: "Maxon's own: ")
+		expectLibrary(cTarget, from: ast.StringList.create(0), others: ["gnu-versions.h", ""], gives: "Maxon's own: ")
+	end 'linux'
+	expectLibrary(CTarget.arm64Macos, from: ["c"], others: ["c/crt_externs.h", ""], gives: "the macOS SDK: c")
+	expectLibrary(CTarget.arm64Macos, from: ["c"], others: glibcFiles, gives: "Maxon's own: ")
+	expectLibrary(CTarget.x64Windows, from: ["m", "c"], others: ucrtFiles, gives: "the UCRT: m c")
+	expectLibrary(CTarget.x64Windows, from: ["m"], others: ucrtFiles, gives: "Maxon's own: ")
+	expectLibrary(CTarget.x64Windows, from: ["c"], others: mingwFiles, gives: "Maxon's own: ")
+end 'a library is told by the headers that no other one has'
+
+test 'the headers of a given library are read, and those of another one are not'
+	expectOnLinux(withMain("#include <time.h>\n#include \"time.h\"", others: glibcFiles), gives: "theirs theirs")
+	expectIn(CTarget.x64Windows, from: ["c", "m"], files: withMain("#include <time.h>", others: ucrtFiles), gives: "theirs")
+	expectIn(CTarget.x64Windows, from: ["c"], files: withMain("#include <time.h>\n#ifdef TIME_UTC\nours\n#endif", others: mingwFiles), gives: "typedef unsigned long long size_t ; typedef long long time_t ; typedef long clock_t ; struct tm \{ int tm_sec ; int tm_min ; int tm_hour ; int tm_mday ; int tm_mon ; int tm_year ; int tm_wday ; int tm_yday ; int tm_isdst ; \} ; struct timespec \{ time_t tv_sec ; long tv_nsec ; \} ; ours")
+	expectIn(CTarget.x64Linux, from: ["a", "c"], files: withMain("#include <time.h>", others: ["a/time.h", "first", "c/gnu-versions.h", "", "c/gnu/stubs.h", stubs, "c/time.h", "second"]), gives: "first")
+end 'the headers of a given library are read, and those of another one are not'
+
+test 'a question about a given library has the answer that its headers give'
+	let asked = "#ifdef __GLIBC__\nearly\n#endif\n#include <features.h>\n#if __GLIBC__ == 2\nlate\n#endif\n#ifdef __USE_MISC\nno\n#endif"
+	var files = withMain(asked, others: glibcFiles)
+	files.append(["c/features.h", "#ifndef _FEATURES_H\n#define _FEATURES_H 1\n#define __GLIBC__ 2\n#endif"])
+	expectOnLinux(files, gives: "late")
+end 'a question about a given library has the answer that its headers give'
+
+test 'a name of the C library that a given library does not have is declared nowhere'
+	let text = "enum e \{ first = __GLIBC__ \};"
+	for (files, why) in [(withMain(text, others: glibcFiles), "'__GLIBC__' is declared nowhere before it"), (withMain(text, others: ["c/time.h", ""]), "'__GLIBC__' belongs to a C library that the reader does not have")] 'given'
+		match HeaderDeclarations.of(readIn(CTarget.x64Linux, from: ["c"], files: files)).refusal 'refusal'
+			some(refusal) then Expect.equal(refusal.describe(), expected: "main.c:1:18: {why}")
+			none then panic("nothing ends the reading of {text}")
+		end 'refusal'
+	end 'given'
+end 'a name of the C library that a given library does not have is declared nowhere'
+
+test 'two C libraries are refused, whatever their order'
+	let both = ["c/gnu-versions.h", "", "m/bits/alltypes.h", "#if __FLT_EVAL_METHOD__ == 2\n#endif\ntypedef int wchar_t;", "main.c", "x"]
+	expectIn(CTarget.x64Linux, from: ["c", "m"], files: both, gives: "refused: m:1:1: the directory holds musl, and c glibc: the headers are read with one C library")
+	expectIn(CTarget.x64Linux, from: ["m", "c"], files: both, gives: "refused: c:1:1: the directory holds glibc, and m musl: the headers are read with one C library")
+	let windows = ["c/corecrt_terminate.h", "", "m/_mingw.h", "", "main.c", "x"]
+	expectIn(CTarget.x64Windows, from: ["c", "m"], files: windows, gives: "refused: m:1:1: the directory holds mingw-w64, and c the UCRT: the headers are read with one C library")
+	expectIn(CTarget.x64Windows, from: ["m", "c"], files: windows, gives: "refused: c:1:1: the directory holds the UCRT, and m mingw-w64: the headers are read with one C library")
+end 'two C libraries are refused, whatever their order'
+
+test 'a library of another processor is refused, since its headers would be read with wrong layouts'
+	let x64 = ["main.c", "x", "c/gnu/stubs.h", "#if defined __x86_64__\n#endif"]
+	expectIn(CTarget.x64Linux, from: ["c"], files: x64, gives: "x")
+	expectIn(CTarget.arm64Linux, from: ["c"], files: x64, gives: "refused: c:1:1: the directory holds glibc for another processor, and the headers are read for arm64-linux")
+	let arm64 = ["main.c", "x", "c/gnu/stubs.h", "#if !defined __AARCH64EB__\n#endif"]
+	expectIn(CTarget.arm64Linux, from: ["c"], files: arm64, gives: "x")
+	expectIn(CTarget.x64Linux, from: ["c"], files: arm64, gives: "refused: c:1:1: the directory holds glibc for another processor, and the headers are read for x64-linux")
+	expectIn(CTarget.arm64Linux, from: ["c"], files: withMain("x", others: muslFiles(CTarget.x64Linux)), gives: "refused: c:1:1: the directory holds musl for another processor, and the headers are read for arm64-linux")
+	let x64Refuses = "refused: c:1:1: the directory holds musl for another processor, and the headers are read for x64-linux"
+	expectIn(CTarget.x64Linux, from: ["c"], files: withMain("x", others: muslFiles(CTarget.arm64Linux)), gives: x64Refuses)
+	expectIn(CTarget.x64Linux, from: ["c"], files: ["main.c", "x", "c/bits/alltypes.h", "typedef long wchar_t;"], gives: x64Refuses)
+	var shadowed = withMain("x", others: muslFiles(CTarget.arm64Linux))
+	shadowed.append(["generic/bits/alltypes.h", "typedef int wchar_t;"])
+	expectIn(CTarget.arm64Linux, from: ["c", "generic"], files: shadowed, gives: "x")
+	expectIn(CTarget.arm64Linux, from: ["generic", "c"], files: shadowed, gives: "refused: generic:1:1: the directory holds musl for another processor, and the headers are read for arm64-linux")
+end 'a library of another processor is refused, since its headers would be read with wrong layouts'
+
+test 'a part of a library that is not given is named, and Maxon fills none of it'
+	let main = ["main.c", "#include <time.h>"]
+	var headers = main.clone()
+	headers.append(["c/gnu-versions.h", "", "c/time.h", "#include <bits/types.h>"])
+	let half = "refused: c/time.h:1:10: the header <bits/types.h> is in no directory that --include= gives; c holds a part of glibc, and the rest is not given: "
+	expectIn(CTarget.x64Linux, from: ["c"], files: headers, gives: "{half}/usr/include/x86_64-linux-gnu on Debian and the systems made from it")
+	expectIn(CTarget.arm64Linux, from: ["c"], files: headers, gives: "{half}/usr/include/aarch64-linux-gnu on Debian and the systems made from it")
+	var processor = main.clone()
+	processor.append(["c/gnu/stubs.h", stubs])
+	expectOnLinux(processor, gives: "refused: main.c:1:10: the header <time.h> is in no directory that --include= gives; c holds a part of glibc, and the rest is not given: /usr/include, or the 'include' directory of a cross compiler's system")
+	var windows = main.clone()
+	windows.append(["c/corecrt_terminate.h", "", "c/time.h", "#include <stddef.h>"])
+	expectIn(CTarget.x64Windows, from: ["c"], files: windows, gives: "refused: c/time.h:1:10: the header <stddef.h> is in no directory that --include= gives; c holds a part of the UCRT, and the rest is not given: the 'include' directory of MSVC's own tools")
+	expectOnLinux(withMain("#include <pthread.h>", others: glibcFiles), gives: "refused: main.c:1:10: the header <pthread.h> is in no directory that --include= gives")
+end 'a part of a library that is not given is named, and Maxon fills none of it'
+
+test 'Maxon brings what a compiler does, where the compiler of the library has it'
+	expectOnLinux(withMain("#include <stdbool.h>\nbool", others: glibcFiles), gives: "_Bool")
+	for cTarget in [CTarget.x64Linux, CTarget.arm64Linux] 'musl'
+		var files = withMain("#include <stdbool.h>\nbool", others: muslFiles(cTarget))
+		files.append(["c/stdbool.h", "#define bool musls"])
+		expectIn(cTarget, from: ["c"], files: files, gives: "musls")
+	end 'musl'
+	let asked = "#include <stdbool.h>\nbool"
+	expectIn(CTarget.arm64Macos, from: ["a", "c"], files: ["main.c", asked.clone(), "c/stdbool.h", "#define bool theirs", "c/crt_externs.h", ""], gives: "_Bool")
+	expectIn(CTarget.arm64Macos, from: ["a", "c"], files: ["main.c", asked.clone(), "a/stdbool.h", "#define bool given", "c/crt_externs.h", ""], gives: "given")
+	expectOnLinux(withMain("#include <stdint.h>\nx", others: ["c/gnu-versions.h", "", "c/gnu/stubs.h", stubs, "c/stdint.h", "theirs"]), gives: "theirs x")
+	var limits = withMain("#include <limits.h>\nCHAR_BIT PATH_MAX SSIZE_MAX", others: glibcFiles)
+	limits.append(["c/limits.h", "#ifndef _LIBC_LIMITS_H_\n#define _LIBC_LIMITS_H_ 1\n#endif\n#include_next <limits.h>"])
+	expectOnLinux(limits, gives: "8 PATH_MAX SSIZE_MAX")
+	expectIn(CTarget.arm64Macos, from: ["c"], files: withMain("#include <stdbool.h>\nbool", others: ["c/crt_externs.h", ""]), gives: "_Bool")
+	expectOnLinux(withMain("#include <errno.h>", others: glibcFiles), gives: "refused: main.c:1:10: the header <errno.h> is in no directory that --include= gives")
+end 'Maxon brings what a compiler does, where the compiler of the library has it'
+
+test 'a library asks stddef.h and stdarg.h for one name at a time'
+	let one = "#define __need_size_t\n#define __need_NULL\n#include <stddef.h>\n#if defined(offsetof) || defined(__need_size_t) || defined(__need_NULL)\nmore\n#endif\nNULL\n"
+	expectOnLinux(withMain(one, others: glibcFiles), gives: "typedef unsigned long size_t ; ( ( void * ) 0 )")
+	expectOnLinux(withMain("#define __need_size_t\n#include <stddef.h>\n#define __need_ptrdiff_t\n#include <stddef.h>\n#define __need_wint_t\n#include <stddef.h>\n#ifdef NULL\nmore\n#endif", others: glibcFiles), gives: "typedef unsigned long size_t ; typedef long ptrdiff_t ; typedef unsigned int wint_t ;")
+	expectOnLinux(withMain("#define __need___va_list\n#include <stdarg.h>\n#if defined(va_start) || !defined(__GNUC_VA_LIST)\nmore\n#endif\n#include <stdarg.h>", others: glibcFiles), gives: "typedef __builtin_va_list __gnuc_va_list ; typedef __gnuc_va_list va_list ;")
+	expectIn(CTarget.x64Linux, from: ["c"], files: withMain("#define __need_wchar_t\n#include <stddef.h>", others: glibcFiles), gives: "typedef int wchar_t ;")
+	let theirs = "#define NULL __DARWIN_NULL\n#define offsetof(type, field) __offsetof(type, field)\n#include <stddef.h>\n#undef NULL\n#define NULL 0\n#define __need_NULL\n#include <stddef.h>\nNULL offsetof(a, b)"
+	let types = "typedef unsigned long size_t ; typedef long ptrdiff_t ; typedef int wchar_t ;"
+	expectIn(CTarget.arm64Macos, from: ["c"], files: withMain(theirs, others: ["c/crt_externs.h", ""]), gives: "{types} typedef __maxon_unknown max_align_t ; ( ( void * ) 0 ) __builtin_offsetof ( a , b )")
+	expectIn(CTarget.x64Windows, from: ast.StringList.create(0), files: ["main.c", "#define __need_NULL\n#include <stddef.h>\n#ifdef offsetof\nall\n#endif"], gives: "typedef unsigned long long size_t ; typedef long long ptrdiff_t ; typedef unsigned short wchar_t ; all")
+end 'a library asks stddef.h and stdarg.h for one name at a time'
+
+test 'whether a header is there is not known where the system may have it'
+	let asks = "#if __has_include(<pthread.h>)\nyes\n#else\nno\n#endif"
+	let unknown = "refused: main.c:1:5: the header asks whether there is a header <pthread.h>"
+	filesEverywhere(["main.c", asks.clone()], gives: "{unknown}, which the C library may have: give the directory of its headers with --include=")
+	expectOnLinux(withMain(asks, others: glibcFiles), gives: "no")
+	expectIn(CTarget.x64Linux, from: ["c"], files: ["main.c", asks.clone(), "c/gnu-versions.h", ""], gives: "{unknown}; c holds a part of glibc, and the rest is not given: /usr/include/x86_64-linux-gnu on Debian and the systems made from it")
+	for name in ["stdatomic.h", "emmintrin.h"] 'compilers'
+		expectOnLinux(withMain("#if __has_include(<{name}>)\nyes\n#endif", others: glibcFiles), gives: "refused: main.c:1:5: the header asks whether there is a header <{name}>, which the compiler brings: give the directory of the compiler's own headers with --include=")
+	end 'compilers'
+	filesEverywhere(["main.c", "#if __has_include(<gone.h>)\n#define A\n#endif\nx"], gives: "x")
+	filesEverywhere(["main.c", "#if __has_include(<time.h>)\nyes\n#endif"], gives: "yes")
+end 'whether a header is there is not known where the system may have it'

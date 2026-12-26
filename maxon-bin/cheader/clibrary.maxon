@@ -1,0 +1,179 @@
+// Whose headers of the C library a reading takes: those of one library that the directories hold, or Maxon's own where they hold
+// none. The two are never mixed, since each half would answer the other's questions wrongly.
+
+// CLibrary is a C library that is told by its headers.
+enum CLibrary
+	glibc = "glibc"
+	musl = "musl"
+	ucrt = "the UCRT"
+	macosSdk = "the macOS SDK"
+	// mingw is told and never read: its headers are written for gcc, and those of Windows are read as cl.
+	mingw = "mingw-w64"
+end 'CLibrary'
+
+// LibraryPart is a part of a library's headers that is installed as one directory.
+type LibraryPart
+	var library as CLibrary
+	// header is one that the part holds and no other library does.
+	var header as String
+	// tells is whether the part alone says that its library is given.
+	var tells as bool
+	var installed as String
+	// signs are texts that the header has where it is for the target's processor.
+	var signs as StringArray
+
+	static function make(library CLibrary, consumes header String, tells bool, consumes installed String) returns LibraryPart
+		return LibraryPart{library: library, header: header, tells: tells, installed: installed, signs: StringArray.create(0)}
+	end 'make'
+
+	// signed is a part that differs by processor in what its headers say, and that tells its library.
+	static function signed(library CLibrary, consumes header String, consumes installed String, consumes signs StringArray) returns LibraryPart
+		return LibraryPart{library: library, header: header, tells: true, installed: installed, signs: signs}
+	end 'signed'
+end 'LibraryPart'
+
+typealias LibraryParts = Array with LibraryPart
+
+function libraryParts(cTarget CTarget) returns LibraryParts
+	return match cTarget 'cTarget'
+		x64Windows gives [LibraryPart.make(CLibrary.ucrt, header: "corecrt_terminate.h", tells: true, installed: "the 'ucrt' directory of the Windows SDK"), LibraryPart.make(CLibrary.ucrt, header: "vcruntime.h", tells: false, installed: "the 'include' directory of MSVC's own tools"), LibraryPart.make(CLibrary.mingw, header: "_mingw.h", tells: true, installed: "its 'include' directory")]
+		x64Linux gives linuxParts("x86_64-linux-gnu", glibcSigns: ["__x86_64__"], muslSigns: ["typedef int wchar_t;", "__FLT_EVAL_METHOD__ == 2"])
+		arm64Linux gives linuxParts("aarch64-linux-gnu", glibcSigns: ["__AARCH64EB__"], muslSigns: ["typedef unsigned wchar_t;", "#define _Addr long"])
+		arm64Macos gives [LibraryPart.make(CLibrary.macosSdk, header: "crt_externs.h", tells: true, installed: "its 'usr/include' directory")]
+	end 'cTarget'
+end 'libraryParts'
+
+function linuxParts(processor String, consumes glibcSigns StringArray, consumes muslSigns StringArray) returns LibraryParts
+	return [LibraryPart.make(CLibrary.glibc, header: "gnu-versions.h", tells: true, installed: "/usr/include, or the 'include' directory of a cross compiler's system"), LibraryPart.signed(CLibrary.glibc, header: "gnu/stubs.h", installed: "/usr/include/{processor} on Debian and the systems made from it", signs: glibcSigns), LibraryPart.signed(CLibrary.musl, header: "bits/alltypes.h", installed: "/usr/include", signs: muslSigns)]
+end 'linuxParts'
+
+// compilerHeaders are the headers that a compiler brings and glibc and the macOS SDK leave to it: those of C11 that a compiler with
+// no C library has too.
+let compilerHeaders = ["float.h", "iso646.h", "limits.h", "stdalign.h", "stdarg.h", "stdbool.h", "stddef.h", "stdint.h", "stdnoreturn.h"]
+
+// sharedHeaders are those of them that the compiler's own version takes from the library where that has one.
+let sharedHeaders = ["limits.h", "stdint.h"]
+
+// unreadCompilerHeaders are the others, which Maxon does not bring, but for those that end in unreadCompilerSuffix.
+let unreadCompilerHeaders = ["ISO_Fortran_binding.h", "acc_prof.h", "altivec.h", "arm64intr.h", "arm_acle.h", "arm_bf16.h", "arm_fp16.h", "arm_neon.h", "arm_neon_sve_bridge.h", "arm_sme.h", "arm_sve.h", "arm_vector_types.h", "cet.h", "cpuid.h", "cross-stdarg.h", "gcov.h", "mm3dnow.h", "mm_malloc.h", "omp.h", "openacc.h", "ptrauth.h", "quadmath.h", "quadmath_weak.h", "stdatomic.h", "stdckdint.h", "stdcountof.h", "stdfix.h", "stdint-gcc.h", "syslimits.h", "tgmath.h", "unwind.h", "varargs.h"]
+
+let unreadCompilerSuffix = "intrin.h"
+
+// ownHeaderPrefix starts the names of the headers that only Maxon's own ask for.
+let ownHeaderPrefix = "__maxon/"
+
+// GivenLibrary is the C library whose headers a reading takes.
+export type GivenLibrary
+	// library is none for Maxon's own headers.
+	var library as Option with CLibrary
+	// isChosen is false until the directories were looked through, where a reading that ends there leaves it.
+	var isChosen as bool
+	// directories are those that hold a part of the library, in the order of the search.
+	export var directories as StringArray
+	// lacking are the parts that no directory holds.
+	var lacking as LibraryParts
+
+	static function ownHeaders(isChosen bool) returns GivenLibrary
+		return GivenLibrary{library: Option.none, isChosen: isChosen, directories: StringArray.create(0), lacking: LibraryParts.create(0)}
+	end 'ownHeaders'
+
+	function isOwn() returns bool
+		return not library.isSome()
+	end 'isOwn'
+
+	export function text() returns String
+		return "Maxon's own" if self.isOwn() else library.clone().unwrap().rawValue
+	end 'text'
+
+	// lackingText says which part of the library a header may be in that no directory holds, or nothing where all are given.
+	function lackingText() returns String
+		var parts = StringArray.create(0)
+		for part in lacking 'parts'
+			parts.push(part.installed.clone())
+		end 'parts'
+		return "" if parts.isEmpty() else "; {directories.joined(separator: ", ")} holds a part of {self.text()}, and the rest is not given: {parts.joined(separator: ", and ")}"
+	end 'lackingText'
+end 'GivenLibrary'
+
+// findLibrary looks for a C library in the directories, and refuses two and one of another processor.
+function findLibrary(mutates r Reader) returns GivenLibrary throws Stop
+	let parts = libraryParts(r.cTarget)
+	var held = StringArray.create(0)
+	var given = GivenLibrary.ownHeaders(true)
+	var first = ""
+	var directories = StringArray.create(0)
+	for directory in r.settings.directories.clone() 'directories'
+		var holds = false
+		for part in parts 'parts'
+			let found = try sourceAt(r, path: headerPath(directory, name: part.header), place: r.lastPlace)
+			if not isThere(found) then continue 'parts'
+			// The first that is found is the one that an #include reads.
+			let isRead = not held.contains(part.header)
+			held.push(part.header.clone())
+			holds = true
+			if isRead and not hasSigns(r, answer: found, signs: part.signs) then try refuseHeader(r, path: directory, why: "the directory holds {part.library.rawValue} for another processor, and the headers are read for {r.cTarget.rawValue}")
+			if not part.tells or given.library.holds(part.library) then continue 'parts'
+			if not given.isOwn() then try refuseHeader(r, path: directory, why: "the directory holds {part.library.rawValue}, and {first} {given.text()}: the headers are read with one C library")
+			given.library = Option.some(part.library)
+			first = directory.clone()
+		end 'parts'
+		if holds then directories.push(directory.clone())
+	end 'directories'
+	if given.isOwn() or given.library.holds(CLibrary.mingw) then return GivenLibrary.ownHeaders(true)
+	given.directories = directories
+	for part in parts 'lacking'
+		if given.library.holds(part.library) and not held.contains(part.header) then given.lacking.push(part.clone())
+	end 'lacking'
+	return given
+end 'findLibrary'
+
+// isThere is whether a file is there, one that is not to be read too.
+function isThere(answer SourceAnswer) returns bool
+	return match answer 'answer'
+		found or
+		refused gives true
+		missing gives false
+	end 'answer'
+end 'isThere'
+
+function hasSigns(r Reader, answer SourceAnswer, signs StringArray) returns bool
+	var text = ""
+	match answer 'answer'
+		found(source) then text = String.from(r.sources.sourceAt(source).clean.bytes.clone())
+		refused or
+		missing then return true
+	end 'answer'
+	for sign in signs 'signs'
+		if not text.contains(sign) then return false
+	end 'signs'
+	return true
+end 'hasSigns'
+
+function headerPath(directory String, name String) returns String
+	return name.clone() if directory.isEmpty() else "{directory}/{name}"
+end 'headerPath'
+
+// OwnPlace is where Maxon's header of a name stands in the search.
+enum OwnPlace
+	first
+	// beforeLibrary is before the directories that hold the library, and after those given ahead of them.
+	beforeLibrary
+	last
+	unread
+end 'OwnPlace'
+
+// ownPlace is where the target's compiler has its own header of a name: gcc and clang before the library's, but for musl's, and cl in
+// the directory of MSVC's own tools, which is to be given.
+function ownPlace(library GivenLibrary, cTarget CTarget, name String) returns OwnPlace
+	if library.isOwn() or name.startsWith(ownHeaderPrefix) then return OwnPlace.first
+	if cTarget.isCl() or not compilerHeaders.contains(name) then return OwnPlace.unread
+	return OwnPlace.last if library.library.holds(CLibrary.musl) or sharedHeaders.contains(name) else OwnPlace.beforeLibrary
+end 'ownPlace'
+
+// absenceUnknown is why it is not known that a system has no header of a name that is nowhere, or none where that is known.
+function absenceUnknown(r Reader, name String) returns Option with String
+	if r.library.isOwn() then return Option.some("whether there is a header <{name}>, which the C library may have: give the directory of its headers with --include=")
+	if not r.library.lacking.isEmpty() then return Option.some("whether there is a header <{name}>{r.library.lackingText()}")
+	if unreadCompilerHeaders.contains(name) or name.endsWith(unreadCompilerSuffix) then return Option.some("whether there is a header <{name}>, which the compiler brings: give the directory of the compiler's own headers with --include=")
+	return Option.none
+end 'absenceUnknown'

@@ -24,9 +24,6 @@
 // frame that nothing is said of: for the handler, a CIE of its frame as its recorded prologue lays it, with each register that it saves, which
 // macOS's unwinder needs to go past the signal's frame, an FDE of 512 bytes from the address that C writes into words 10 and 11, and the end.
 #if os(macOS)
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 18 as CInt
-
 	let unwinder = "/usr/lib/libSystem.B.dylib"
 
 	// Its unwinder reports a frame only where something is said of it, so beside the handler's frames there are those of mx_calls_with_traps, whose
@@ -42,9 +39,6 @@
 		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
 	end 'Walked'
 #else
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 6 as CInt
-
 	let unwinder = "libgcc_s.so.1"
 
 	function handlerFrames() returns Frames
@@ -58,6 +52,9 @@
 		foreign function dlsym(library ForeignPointer, name String) returns ForeignPointer
 	end 'Walked'
 #endif
+
+extension Walked implements LoaderOfC
+end 'Walked'
 
 let trapped = ["the move of the stub", "the branch of the stub", "stp x29, x30", "mov x29, sp", "the first after them", "mov sp, x29", "ldp x29, x30", "ret"]
 
@@ -88,10 +85,9 @@ typealias Called = function(mutates Walked, CInt64) returns CInt64
 
 // found is a bit for each trap from which the walk found C.
 function found(mutates c Walked) returns CInt64 throws ForeignError
-	let loaded = try c.dlopen(unwinder, mode: alreadyLoaded)
-	let walks = try c.dlsym(loaded, name: "_Unwind_Backtrace")
-	let ip = try c.dlsym(loaded, name: "_Unwind_GetIP")
-	var traps = Traps.by(walks, ip: ip, knows: try c.dlsym(loaded, name: "__register_frame"))
+	let walks = codeIn(c, library: unwinder, name: "_Unwind_Backtrace")
+	let ip = codeIn(c, library: unwinder, name: "_Unwind_GetIP")
+	var traps = Traps.by(walks, ip: ip, knows: codeIn(c, library: unwinder, name: "__register_frame"))
 	return try c.mx_calls_with_traps(function(_, number) gives number, traps: traps)
 end 'found'
 

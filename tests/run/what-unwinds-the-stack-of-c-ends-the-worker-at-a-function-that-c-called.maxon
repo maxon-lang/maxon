@@ -39,9 +39,6 @@ typealias Order = function(mutates Unwinds, ForeignPointer, ForeignPointer) retu
 
 	let libraries = [libraryOfCName, unwinder]
 
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 0x12 as CInt
-
 	// How a call fails in whose function the thread has ended.
 	let threadEndInFunction = "exited(0)"
 
@@ -61,9 +58,6 @@ typealias Order = function(mutates Unwinds, ForeignPointer, ForeignPointer) retu
 	let unwinder = "libgcc_s.so.1"
 
 	let libraries = [libraryOfCName, unwinder, "libc.so.6", "libdl.so.2"]
-
-	// RTLD_NOW and RTLD_NOLOAD.
-	let alreadyLoaded = 6 as CInt
 
 	// How a call fails in whose function the thread has ended.
 	let threadEndInFunction = "protocolBroken"
@@ -115,17 +109,12 @@ foreign type Unwinds has library libraries
 	// An address as a number.
 	foreign function labs(address ForeignPointer) returns CUint64
 
-	function code(mutates self, library String, name String) returns ForeignPointer throws ForeignError
-		let loaded = try self.dlopen(library, mode: alreadyLoaded)
-		return try self.dlsym(loaded, name: name)
-	end 'code'
-
 	function exception(mutates self) returns ForeignPointer throws ForeignError
-		return try self.calloc(1, bytes: 32)
+		return nonNull(try self.calloc(1, bytes: 32), reason: "C has no memory for an exception")
 	end 'exception'
 
 	function forces(mutates self, exception ForeignPointer) returns CInt throws ForeignError
-		let stop = try self.code(libraryOfCName, name: "mx_goes_on")
+		let stop = codeIn(self, library: libraryOfCName, name: "mx_goes_on")
 		return try self._Unwind_ForcedUnwind(exception, stop: stop, argument: ForeignPointer.none)
 	end 'forces'
 
@@ -140,11 +129,14 @@ foreign type Unwinds has library libraries
 	end 'cameBack'
 end 'Unwinds'
 
+extension Unwinds implements LoaderOfC
+end 'Unwinds'
+
 function walks(mutates c Unwinds, _ CInt)
-	let caller = try c.code(walkedLibrary, name: walkedCaller) otherwise panic("no caller")
+	let caller = codeIn(c, library: walkedLibrary, name: walkedCaller)
 	let from = try c.labs(caller) otherwise panic("labs")
-	let each = try c.code(libraryOfCName, name: "mx_walked") otherwise panic("no walker")
-	var walk = Walk.by(try c.code(unwinder, name: "_Unwind_GetIP") otherwise panic("no _Unwind_GetIP"))
+	let each = codeIn(c, library: libraryOfCName, name: "mx_walked")
+	var walk = Walk.by(codeIn(c, library: unwinder, name: "_Unwind_GetIP"))
 	_ = try c._Unwind_Backtrace(each, walk: walk) otherwise (e) 'failed'
 		c.within = callText(e)
 		return
@@ -175,7 +167,7 @@ end 'walks'
 // walkedThrough has the C that called call walks, and is 5 where that call of C came back as it is to.
 function walkedThrough(mutates c Unwinds) returns CInt
 	#if os(macOS)
-		let room = try c.calloc(1, bytes: 4) otherwise panic("calloc")
+		let room = nonNull(try c.calloc(1, bytes: 4) otherwise panic("calloc"), reason: "C has no memory for a number")
 		_ = try c.bsearch(room, values: room, count: 1, width: 4, compare: walksAsOrder) otherwise panic("bsearch")
 		return 5
 	#else

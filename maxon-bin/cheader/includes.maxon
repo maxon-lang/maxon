@@ -33,11 +33,11 @@ end 'headerNamed'
 
 // findHeader looks a header up as the compiler does: one with quotes beside the file that asks first, and for cl beside each
 // file that includes it, then in the directories in order. isNext starts after the directory that the asking file was found in.
+// Maxon's own header of the name stands where ownPlace says.
 function findHeader(mutates r Reader, header HeaderName, isNext bool, place Place) returns FoundHeader throws Stop
-	match standardSource(r, name: header.name) 'standard'
-		some(source) then return FoundHeader.at(source, directory: 0)
-		none then break 'standard'
-	end 'standard'
+	let own = standardSource(r, name: header.name)
+	let stands = ownPlace(r.library, cTarget: r.cTarget, name: header.name)
+	if own.isSome() and stands == OwnPlace.first then return FoundHeader.at(own.unwrap(), directory: 0)
 	var directories = ast.StringList.create(0)
 	if header.isQuoted and not isNext 'beside'
 		directories.push(directoryOf(r.sources.pathOf(r.file.source)))
@@ -53,20 +53,21 @@ function findHeader(mutates r Reader, header HeaderName, isNext bool, place Plac
 		directories.push(table.itemAt(r.settings.directories, at: at).clone())
 	end 'given'
 	for (at, directory) in directories.enumerated() 'directories'
-		let isWhole = directory.isEmpty() or isAbsolute(header.name, cTarget: r.cTarget)
-		let path = header.name.clone() if isWhole else "{directory}/{header.name}"
+		let isBeforeOwn = at < besides or stands != OwnPlace.beforeLibrary or not r.library.directories.contains(directory)
+		if own.isSome() and not isBeforeOwn then return FoundHeader.at(own.unwrap(), directory: 0)
+		let path = header.name.clone() if isAbsolute(header.name, cTarget: r.cTarget) else headerPath(directory, name: header.name)
 		match try sourceAt(r, path: path, place: place) 'answer'
 			found(source) then return FoundHeader.at(source, directory: 0 if at < besides else target.sum(first, b: table.successor(at - besides)))
 			missing then continue 'directories'
 			refused(why) then throw Stop.at(place, why: "'{path}': {why}")
 		end 'answer'
 	end 'directories'
-	return FoundHeader.missing
+	return FoundHeader.at(own.unwrap(), directory: 0) if own.isSome() else FoundHeader.missing
 end 'findHeader'
 
-// standardSource is the source of a header that Maxon brings, whose path is its name in angle brackets.
+// standardSource is the source of a header that Maxon brings and that may be read, whose path is its name in angle brackets.
 function standardSource(mutates r Reader, name String) returns Option with Count
-	if not r.settings.bringsStandard then return Option.none
+	if ownPlace(r.library, cTarget: r.cTarget, name: name) == OwnPlace.unread then return Option.none
 	let path = "<{name}>"
 	if let known = try (r.found.get(path)).clone() 'known'
 		return known

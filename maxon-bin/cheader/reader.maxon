@@ -5,14 +5,12 @@ export type HeaderSettings
 	var predefined as String
 	// defines are the macros of the command line, as lines of `#define` and `#undef`.
 	export var defines as String
-	// directories are where a header that is not beside the one that includes it is looked for, in order.
+	// directories are where a header that is not beside the one that includes it is looked for, in order. Where they hold a C library
+	// (clibrary.maxon), its headers are read in place of Maxon's own, which win over a file of their name otherwise.
 	export var directories as ast.StringList
-	// bringsStandard is whether Maxon's own standard headers are read, each of which wins over a file of its name. With them a
-	// condition that asks for a name of the target's C library is refused.
-	var bringsStandard as bool
 
 	static function make(cTarget CTarget, consumes predefined String) returns HeaderSettings
-		return HeaderSettings{cTarget: cTarget, predefined: predefined, defines: "", directories: ast.StringList.create(0), bringsStandard: true}
+		return HeaderSettings{cTarget: cTarget, predefined: predefined, defines: "", directories: ast.StringList.create(0)}
 	end 'make'
 
 	// of starts from what the target's compiler defines itself.
@@ -74,9 +72,10 @@ type HeaderUnit
 	var refusal as Option with HeaderRefusal
 	var macroUses as MacroUses
 	var macros as MacroTable
+	var library as GivenLibrary
 
 	static function of(consumes r Reader, consumes refusal Option with HeaderRefusal) returns HeaderUnit
-		return HeaderUnit{cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros}
+		return HeaderUnit{cTarget: r.cTarget, tokens: r.output, packs: r.packs, spellings: r.spellings, sources: r.sources, refusal: refusal, macroUses: r.macroUses, macros: r.macros, library: r.library}
 	end 'of'
 
 	function textOf(token CToken) returns String
@@ -172,6 +171,7 @@ typealias SeenIdentities = table.StringMap with bool
 type Reader
 	var cTarget as CTarget
 	var settings as HeaderSettings
+	var library as GivenLibrary
 	var files as HeaderFiles
 	var spellings as Spellings
 	var macros as MacroTable
@@ -229,7 +229,7 @@ type Reader
 
 	static function new(consumes settings HeaderSettings, consumes files HeaderFiles) returns Reader
 		let cTarget = settings.cTarget
-		var r = Reader{cTarget: cTarget, settings: settings, files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: PlaceList.create(0), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), nesting: 0, macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
+		var r = Reader{cTarget: cTarget, settings: settings, library: GivenLibrary.ownHeaders(false), files: files, spellings: Spellings.new(), macros: MacroTable.new(), undefined: Words32.create(0), parameterOf: Words32.create(0), sources: Sources.new(), found: FoundSources.new(), once: SeenIdentities.new(), onceSources: PlaceList.create(0), file: OpenFile.make(0, base: 0, firstGroup: 0, directory: 0), below: OpenFiles.create(0), isInFile: false, presumedFile: "", presumedBelow: ast.StringList.create(0), groups: Groups.create(0), line: CTokens.create(0), expanded: CTokens.create(0), isInDirective: false, isInCondition: false, condition: CTokens.create(0), unknowns: table.IntMap.new(), unanswered: Option.none, unsettled: table.IntMap.new(), directivePlace: noPlace, lastPlace: noPlace, pool: CTokens.create(0), top: Context.none(), contexts: Contexts.create(0), pendingSpace: false, arguments: Arguments.create(0), argumentTokens: CTokens.create(0), nesting: 0, macroUses: MacroUses.create(0), usePlace: noPlace, tokensOfUse: 0, tokensMade: 0, tokensInAll: 0, includes: 0, bytesRead: 0, counter: 0, isPredefining: false, output: CTokens.create(0), packs: PackActions.create(0), answers: AnswerTable.new()}
 		for builtIn in BuiltIn.allCases 'builtIns'
 			if not builtIn.isKnownIn(cTarget) then continue 'builtIns'
 			let name = r.spellings.internText(builtIn.rawValue)
@@ -289,6 +289,8 @@ function readHeaders(consumes settings HeaderSettings, headers ast.StringList, c
 	var r = Reader.new(settings, files: files)
 	try 'reading'
 		readTexts(r)
+		let library = findLibrary(r)
+		r.library = library
 		for header in headers 'headers'
 			readHeader(r, path: header)
 		end 'headers'
