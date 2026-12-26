@@ -1,8 +1,8 @@
 # probes
 
-The probes of the scheduler, the allocator and the debug stream: readings that a spec case, run once, cannot take. Most verbs
-build programs of `tools/stress/` with a compiler under test and judge what they do at chosen processor counts, many times over or at
-chosen pacings. People run them. The gate builds and lints the programs and runs none of them (its steps `stress programs` and
+The probes of the scheduler, the allocator, the debug stream and the layouts of C records: readings that a spec case, run once,
+cannot take. Most verbs build programs of `tools/stress/` with a compiler under test and judge what they do at chosen processor
+counts, many times over or at chosen pacings. People run them. The gate builds and lints the programs and runs none of them (its steps `stress programs` and
 `lint tools/stress`), and runs the tests and the lint of probes itself (`probes' tests` and `lint tools/probes`).
 
 ```bash
@@ -33,6 +33,10 @@ compare with; it finds `runtime/` and `stdlib/` above its own path.
   machine that gives one processor nothing races, and the pacing checks fail.
 - **`peak`**: the most memory a command held, which the allocator cannot say of itself (`HeapStats.scavenge` answers only with what
   it handed back).
+- **`layouts`**: the sizes, alignments and offsets of the records of `tests/support/cheader/records.c`, as each target's C compilers
+  give them, are those of the table of the target beside it. It asks `cl` for Windows, gcc (a program or a container image) and
+  clang for Linux on x64, and clang for the two arm64 targets; no program of a target is run. `--write` writes the tables, and
+  `--target=` asks one. Where two compilers answer a query differently, both answers stand in the table.
 
 ## Reading a verdict
 

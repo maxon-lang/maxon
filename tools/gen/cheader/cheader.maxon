@@ -1,0 +1,344 @@
+// The generator of what the header reader brings (maxon-bin/cheader/tables_gen.maxon): the standard headers under
+// maxon-bin/cheader/include/ with headers.tsv saying where each is, and under predefined/ the predefined macros that each
+// target's compiler prints and the names it holds or its C library defines beyond them.
+
+let cheaderDirectory = "maxon-bin/cheader"
+
+let headersTable = "maxon-bin/cheader/headers.tsv"
+
+let includeDirectory = "maxon-bin/cheader/include"
+
+let listsTable = "maxon-bin/cheader/predefined/lists.tsv"
+
+let builtinTable = "maxon-bin/cheader/predefined/builtinnames.tsv"
+
+let libraryTable = "maxon-bin/cheader/predefined/librarynames.tsv"
+
+let tablesOutput = "maxon-bin/cheader/tables_gen.maxon"
+
+let headerSuffix = ".h"
+
+let listSuffix = ".txt"
+
+let targetSeparator = ","
+
+let pathSeparator = "/"
+
+let carriageReturnLineFeed = "\r\n"
+
+let lineFeed = "\n"
+
+let definePrefix = "#define "
+
+let headerShape = tsv.Shape.of(2)
+
+let listShape = tsv.Shape.of(5)
+
+let nameShape = tsv.Shape.of(2)
+
+// TargetWord is a target of the tables, by the word a row names it with and its member of cheader's CTarget.
+type TargetWord
+	var word as String
+	var member as String
+
+	static function make(consumes word String, consumes member String) returns TargetWord
+		return TargetWord{word: word, member: member}
+	end 'make'
+end 'TargetWord'
+
+typealias TargetWords = Array with TargetWord
+
+// targetWords are every target, in the order of cheader's CTarget.
+function targetWords() returns TargetWords
+	return [TargetWord.make("x64-windows", member: "x64Windows"), TargetWord.make("x64-linux", member: "x64Linux"), TargetWord.make("arm64-linux", member: "arm64Linux"), TargetWord.make("arm64-macos", member: "arm64Macos")]
+end 'targetWords'
+
+// Place says on which targets a header is, by the word of its row.
+enum Place
+	all
+	posix
+end 'Place'
+
+// CHeaderError is what stopped the generator: a row or a file that the tables do not take.
+export union CHeaderError implements Error
+	cell(path String, error tsv.CellError)
+	word(path String, line Count, what String, word String)
+	twice(path String, line Count, name String)
+	predefined(path String, name String, target String)
+	unlisted(path String)
+	noList(target String)
+	file(error output.FileError)
+
+	export function text() returns String
+		return match self 'error'
+			cell(path, error) gives "{path}:{error.line()}: {error.what()}"
+			word(path, line, what, word) gives "{path}:{line}: {output.quoted(word)} is no {what}"
+			twice(path, line, name) gives "{path}:{line}: {name} has a row already"
+			predefined(path, name, target) gives "{path}: {name} is in the list of predefined macros of {target}, which its row names"
+			unlisted(path) gives "{path} has no row in {headersTable}"
+			noList(target) gives "{listsTable} has no row for {target}"
+			file(error) gives error.text()
+		end 'error'
+	end 'text'
+end 'CHeaderError'
+
+// Header is a header Maxon brings: its name under includeDirectory and where it is.
+type Header
+	var name as String
+	var place as Place
+
+	static function make(consumes name String, place Place) returns Header
+		return Header{name: name, place: place}
+	end 'make'
+end 'Header'
+
+typealias Headers = Array with Header
+
+// Named is a name of a table and the targets its row gives it, one flag for each of targetWords.
+type Named
+	var name as String
+	var targets as Flags
+
+	static function make(consumes name String, consumes targets Flags) returns Named
+		return Named{name: name, targets: targets}
+	end 'make'
+end 'Named'
+
+typealias Flags = Array with bool
+
+typealias NamedList = Array with Named
+
+// run is the tables of the repository at root.
+export function run(root String) returns output.Outputs throws CHeaderError
+	let headers = try headersOf(try inputText(root, path: headersTable))
+	try refuseUnlisted(try headerFiles(root, directory: includeDirectory), headers: headers)
+	var texts = StringArray.create(0)
+	for header in headers 'headers'
+		texts.push(try inputText(root, path: headerPath(header.name)))
+	end 'headers'
+	try checkLists(try inputText(root, path: listsTable))
+	var lists = StringArray.create(0)
+	for target in targetWords() 'targets'
+		lists.push(try inputText(root, path: "{cheaderDirectory}/predefined/{target.word}{listSuffix}"))
+	end 'targets'
+	let builtins = try namesOf(try inputText(root, path: builtinTable), path: builtinTable)
+	try refusePredefined(builtins, lists: lists, path: builtinTable)
+	let libraries = try namesOf(try inputText(root, path: libraryTable), path: libraryTable)
+	try refusePredefined(libraries, lists: lists, path: libraryTable)
+	var outs = output.Outputs.create(0)
+	outs.push(output.Output.make(tablesOutput.clone(), code: emit(headers, texts: texts, lists: lists, builtins: builtins, libraries: libraries)))
+	return outs
+end 'run'
+
+function inputText(root String, path String) returns String throws CHeaderError
+	let text = try output.readText(root, path: path) otherwise (error) 'unread'
+		throw CHeaderError.file(error)
+	end 'unread'
+	return text.replace(carriageReturnLineFeed, with: lineFeed)
+end 'inputText'
+
+function headerPath(name String) returns String
+	return "{includeDirectory}{pathSeparator}{name}"
+end 'headerPath'
+
+function shapedRows(text String, path String, shape tsv.Shape) returns tsv.Rows throws CHeaderError
+	let rows = tsv.rows(text)
+	for row in rows 'rows'
+		try row.shaped(shape) otherwise (error) 'shape'
+			throw CHeaderError.cell(path.clone(), error: error)
+		end 'shape'
+	end 'rows'
+	return rows
+end 'shapedRows'
+
+function headersOf(table String) returns Headers throws CHeaderError
+	var headers = Headers.create(0)
+	var names = StringArray.create(0)
+	for row in try shapedRows(table, path: headersTable, shape: headerShape) 'rows'
+		let name = row.column(0)
+		if names.contains(name) then throw CHeaderError.twice(headersTable.clone(), line: row.line, name: name)
+		names.push(name.clone())
+		let word = row.column(1)
+		let place = try Place.fromName(word) otherwise throw CHeaderError.word(headersTable.clone(), line: row.line, what: "place of a header", word: word.clone())
+		headers.push(Header.make(name.clone(), place: place))
+	end 'rows'
+	return headers
+end 'headersOf'
+
+// headerFiles are the headers below directory of the repository at root, each by its path from the root, in order.
+function headerFiles(root String, directory String) returns StringArray throws CHeaderError
+	let at = try FilePath.from(FilePath.joinedSpelling(root, name: directory)) otherwise throw CHeaderError.file(output.FileError.notPath(directory.clone()))
+	let entries = try Directory.list(at) otherwise throw CHeaderError.file(output.FileError.unreadable(directory.clone()))
+	var paths = StringArray.create(0)
+	for entry in entries 'entries'
+		let path = "{directory}{pathSeparator}{entry.filename()}"
+		if Directory.isDirectory(entry) 'below'
+			for each in try headerFiles(root, directory: path) 'found'
+				paths.push(each.clone())
+			end 'found'
+		end 'below' else if path.endsWith(headerSuffix) 'header'
+			paths.push(path.clone())
+		end 'header'
+	end 'entries'
+	paths.sort()
+	return paths
+end 'headerFiles'
+
+// refuseUnlisted refuses a header that no row names: it would reach no compiler.
+function refuseUnlisted(paths StringArray, headers Headers) throws CHeaderError
+	var listed = StringArray.create(0)
+	for header in headers 'headers'
+		listed.push(headerPath(header.name))
+	end 'headers'
+	for path in paths 'paths'
+		if not listed.contains(path) then throw CHeaderError.unlisted(path.clone())
+	end 'paths'
+end 'refuseUnlisted'
+
+// checkLists refuses a table of the lists that does not have one row for each target.
+function checkLists(table String) throws CHeaderError
+	var listed = noTargets()
+	for row in try shapedRows(table, path: listsTable, shape: listShape) 'rows'
+		let word = row.column(0)
+		let i = try targetIndex(word, path: listsTable, line: row.line)
+		let seen = try listed.get(i) otherwise panic("gen cheader: a target past the flags")
+		if seen then throw CHeaderError.twice(listsTable.clone(), line: row.line, name: word)
+		try listed.set(i, value: true) otherwise panic("gen cheader: a target past the flags")
+	end 'rows'
+	for (i, target) in targetWords().enumerated() 'targets'
+		let has = try listed.get(i) otherwise panic("gen cheader: a target with no flag")
+		if not has then throw CHeaderError.noList(target.word.clone())
+	end 'targets'
+end 'checkLists'
+
+// noTargets is one flag for each of targetWords, none set.
+function noTargets() returns Flags
+	var targets = Flags.create(0)
+	for _ in targetWords() 'targets'
+		targets.push(false)
+	end 'targets'
+	return targets
+end 'noTargets'
+
+function targetIndex(word String, path String, line Count) returns Count throws CHeaderError
+	for (i, target) in targetWords().enumerated() 'targets'
+		if target.word == word then return i as Count
+	end 'targets'
+	throw CHeaderError.word(path.clone(), line: line, what: "target", word: word.clone())
+end 'targetIndex'
+
+function namesOf(table String, path String) returns NamedList throws CHeaderError
+	var names = NamedList.create(0)
+	var seen = StringArray.create(0)
+	for row in try shapedRows(table, path: path, shape: nameShape) 'rows'
+		let name = row.column(0)
+		if seen.contains(name) then throw CHeaderError.twice(path.clone(), line: row.line, name: name)
+		seen.push(name.clone())
+		var targets = noTargets()
+		for word in row.column(1).split(targetSeparator) 'words'
+			let i = try targetIndex(word, path: path, line: row.line)
+			try targets.set(i, value: true) otherwise panic("gen cheader: a target past the flags")
+		end 'words'
+		names.push(Named.make(name.clone(), targets: targets))
+	end 'rows'
+	return names
+end 'namesOf'
+
+// refusePredefined refuses a name of the table at path that the list of a target its row names defines: such a name is
+// predefined there, and no other table says anything of it.
+function refusePredefined(names NamedList, lists StringArray, path String) throws CHeaderError
+	for (i, target) in targetWords().enumerated() 'targets'
+		let listed = definedNames(try lists.get(i) otherwise panic("gen cheader: a target with no list"))
+		for named in names 'names'
+			let flagged = try named.targets.get(i) otherwise panic("gen cheader: a target with no flag")
+			if flagged and listed.contains(named.name) then throw CHeaderError.predefined(path.clone(), name: named.name.clone(), target: target.word.clone())
+		end 'names'
+	end 'targets'
+end 'refusePredefined'
+
+// definedNames are the names that the `#define` lines of a list define.
+function definedNames(list String) returns StringArray
+	var names = StringArray.create(0)
+	for line in list.split(lineFeed) 'lines'
+		let rest = try line.cutPrefix(definePrefix) otherwise continue 'lines'
+		names.push(macroName(rest.clone()))
+	end 'lines'
+	return names
+end 'definedNames'
+
+// macroName is the name a definition starts with: it ends where its parameters or its value begin.
+function macroName(definition String) returns String
+	var n = 0 as Count
+	while n < definition.byteLength() and output.isNameByte(definition.byteAt(n)) 'name'
+		n = n + 1
+	end 'name'
+	return definition.sliceBytes(0, endPos: n).clone()
+end 'macroName'
+
+function emit(headers Headers, texts StringArray, lists StringArray, builtins NamedList, libraries NamedList) returns String
+	let header = "// Code generated by tools/gen/cheader from {headersTable}, {includeDirectory}/ and the files of {cheaderDirectory}/predefined/; DO NOT EDIT."
+	let builtinNames = emitNames("builtinName", what: "a name that target's compiler holds as defined and does not print with its predefined macros", names: builtins)
+	let libraryNames = emitNames("libraryName", what: "a name that target's C library headers define and the headers Maxon brings do not", names: libraries)
+	return "{header}\n\n{emitHeaders(headers, texts: texts)}\n{emitLists(lists)}\n{builtinNames}\n{libraryNames}"
+end 'emit'
+
+function emitHeaders(headers Headers, texts StringArray) returns String
+	var arms = StringArray.create(0)
+	for (i, header) in headers.enumerated() 'headers'
+		let text = try texts.get(i) otherwise panic("gen cheader: a header with no text")
+		let some = "Option.some({output.literal(text)})"
+		let given = match header.place 'place'
+			all gives some
+			posix gives "Option.none if target == CTarget.x64Windows else {some}"
+		end 'place'
+		arms.push("\t\t{output.literal(header.name)} gives {given}\n")
+	end 'headers'
+	return "// standardHeader is the text of the header that Maxon brings under name for target, none where it brings none.\nfunction standardHeader(name String, target CTarget) returns Option with String\n\treturn match name 'name'\n{output.joined(arms, separator: "")}\t\tdefault gives Option.none\n\tend 'name'\nend 'standardHeader'\n"
+end 'emitHeaders'
+
+function emitLists(lists StringArray) returns String
+	var arms = StringArray.create(0)
+	for (i, target) in targetWords().enumerated() 'targets'
+		let text = try lists.get(i) otherwise panic("gen cheader: a target with no list")
+		arms.push("\t\t{target.member} gives {output.literal(text)}\n")
+	end 'targets'
+	return "// predefinedMacros are the lines that define the macros target's compiler predefines, as it prints them.\nfunction predefinedMacros(target CTarget) returns String\n\treturn match target 'target'\n{output.joined(arms, separator: "")}\tend 'target'\nend 'predefinedMacros'\n"
+end 'emitLists'
+
+// emitNames is the function called predicate, which says whether a name is one of names for a target: the names with the
+// same targets share an arm.
+function emitNames(predicate String, what String, names NamedList) returns String
+	var conditions = StringArray.create(0)
+	for named in names 'names'
+		let condition = conditionOf(named.targets)
+		if not conditions.contains(condition) then conditions.push(condition.clone())
+	end 'names'
+	conditions.sort()
+	var arms = StringArray.create(0)
+	for condition in conditions 'conditions'
+		var literals = StringArray.create(0)
+		for named in names 'names'
+			if conditionOf(named.targets) == condition then literals.push(output.literal(named.name))
+		end 'names'
+		literals.sort()
+		arms.push("\t\t{output.joined(literals, separator: " or\n\t\t")} gives {condition}\n")
+	end 'conditions'
+	return "// {predicate} is whether name is {what}.\nfunction {predicate}(name String, target CTarget) returns bool\n\treturn match name 'name'\n{output.joined(arms, separator: "")}\t\tdefault gives false\n\tend 'name'\nend '{predicate}'\n"
+end 'emitNames'
+
+// conditionOf is the expression that is true of exactly the targets that targets flags, one of them at least.
+function conditionOf(targets Flags) returns String
+	var holding = StringArray.create(0)
+	var lacking = StringArray.create(0)
+	for (i, target) in targetWords().enumerated() 'targets'
+		let flagged = try targets.get(i) otherwise panic("gen cheader: a target with no flag")
+		if flagged 'on'
+			holding.push("target == CTarget.{target.member}")
+		end 'on' else 'off'
+			lacking.push("target != CTarget.{target.member}")
+		end 'off'
+	end 'targets'
+	if lacking.isEmpty() then return "true"
+	if lacking.count() < holding.count() then return output.joined(lacking, separator: " and ")
+	return output.joined(holding, separator: " or ")
+end 'conditionOf'

@@ -1,0 +1,88 @@
+// What the tables of the header reader refuse, and the text they give.
+
+// expectRefusal holds what a check raised to the message want.
+function expectRefusal(error CHeaderError, want String)
+	if error.text() != want then panic("refused for {output.quoted(error.text())}, not for {output.quoted(want)}")
+end 'expectRefusal'
+
+function expectHeadersRefused(table String, want String)
+	let taken = try headersOf(table) otherwise (error) 'refused'
+		expectRefusal(error, want: want)
+		return
+	end 'refused'
+	panic("{taken.count()} headers were taken from {output.quoted(table)}")
+end 'expectHeadersRefused'
+
+function expectListsRefused(table String, want String)
+	try checkLists(table) otherwise (error) 'refused'
+		expectRefusal(error, want: want)
+		return
+	end 'refused'
+	panic("the lists {output.quoted(table)} were taken")
+end 'expectListsRefused'
+
+function expectNamesRefused(table String, want String)
+	let taken = try namesOf(table, path: libraryTable) otherwise (error) 'refused'
+		expectRefusal(error, want: want)
+		return
+	end 'refused'
+	panic("{taken.count()} names were taken from {output.quoted(table)}")
+end 'expectNamesRefused'
+
+let fourLists = "x64-windows\tcl\t1\tcl\t-\nx64-linux\tgcc\t1\tgcc\t-\narm64-linux\tclang\t1\tclang\tgcc\narm64-macos\tclang\t1\tclang\t-\n"
+
+test 'a row of another number of columns is refused at its line'
+	expectHeadersRefused("# c\na.h\n", want: "maxon-bin/cheader/headers.tsv:2: an a.h row has 2 tab-separated columns, found 1")
+end 'a row of another number of columns is refused at its line'
+
+test 'a header is in all targets or the posix ones, and once'
+	expectHeadersRefused("a.h\twindows\n", want: "maxon-bin/cheader/headers.tsv:1: \"windows\" is no place of a header")
+	expectHeadersRefused("a.h\tall\na.h\tposix\n", want: "maxon-bin/cheader/headers.tsv:2: a.h has a row already")
+end 'a header is in all targets or the posix ones, and once'
+
+test 'a header that no row names is refused'
+	let headers = try headersOf("a.h\tall\n") otherwise panic("the rows are refused")
+	try refuseUnlisted(["maxon-bin/cheader/include/a.h"], headers: headers) otherwise panic("a listed header is refused")
+	try refuseUnlisted(["maxon-bin/cheader/include/a.h", "maxon-bin/cheader/include/sys/b.h"], headers: headers) otherwise (error) 'refused'
+		expectRefusal(error, want: "maxon-bin/cheader/include/sys/b.h has no row in maxon-bin/cheader/headers.tsv")
+		return
+	end 'refused'
+	panic("the unlisted header was taken")
+end 'a header that no row names is refused'
+
+test 'the lists have one row for each target'
+	try checkLists(fourLists) otherwise panic("the four rows are refused")
+	expectListsRefused("x64-linux\tgcc\t1\tgcc\t-\n", want: "maxon-bin/cheader/predefined/lists.tsv has no row for x64-windows")
+	expectListsRefused("{fourLists}x64-linux\tgcc\t1\tgcc\t-\n", want: "maxon-bin/cheader/predefined/lists.tsv:5: x64-linux has a row already")
+	expectListsRefused("wasm32-wasi\tclang\t1\tclang\t-\n", want: "maxon-bin/cheader/predefined/lists.tsv:1: \"wasm32-wasi\" is no target")
+end 'the lists have one row for each target'
+
+test 'a name is once, and of targets the reader reads for'
+	expectNamesRefused("A\tx64-linux,x86-linux\n", want: "maxon-bin/cheader/predefined/librarynames.tsv:1: \"x86-linux\" is no target")
+	expectNamesRefused("A\tx64-linux\nA\tx64-linux\n", want: "maxon-bin/cheader/predefined/librarynames.tsv:2: A has a row already")
+end 'a name is once, and of targets the reader reads for'
+
+test 'a name that a target of its row predefines is refused'
+	let names = try namesOf("__linux__\tx64-windows,x64-linux\n", path: builtinTable) otherwise panic("the row is refused")
+	let lists = ["#define _WIN32 1\n", "#define __linux__ 1\n#define __f(x) x\n", "", ""]
+	try refusePredefined(names, lists: lists, path: builtinTable) otherwise (error) 'refused'
+		expectRefusal(error, want: "maxon-bin/cheader/predefined/builtinnames.tsv: __linux__ is in the list of predefined macros of x64-linux, which its row names")
+		return
+	end 'refused'
+	panic("a predefined name was taken")
+end 'a name that a target of its row predefines is refused'
+
+test 'a list defines the names of its lines, a function-like one without its parameters'
+	let names = definedNames("\n#define A 1\n#define B(x) x\nnot a definition\n#define C\n")
+	if output.joined(names, separator: " ") != "A B C" then panic("the names: {output.joined(names, separator: " ")}")
+end 'a list defines the names of its lines, a function-like one without its parameters'
+
+test 'the tables are functions of the name asked for and of the target'
+	let headers = try headersOf("a.h\tall\nb.h\tposix\n") otherwise panic("the rows are refused")
+	let builtins = try namesOf("Z\tx64-windows,x64-linux,arm64-linux,arm64-macos\nY\tx64-linux,arm64-linux,arm64-macos\n", path: builtinTable) otherwise panic("the rows are refused")
+	let libraries = try namesOf("B\tarm64-macos\nA\tx64-linux,arm64-linux\n", path: libraryTable) otherwise panic("the rows are refused")
+	let code = emit(headers, texts: ["int a;\n", "\"b\"\n"], lists: ["w", "l", "a", "m"], builtins: builtins, libraries: libraries)
+	for part in ["\t\t\"a.h\" gives Option.some(\"int a;\\n\")\n\t\t\"b.h\" gives Option.none if target == CTarget.x64Windows else Option.some(\"\\\"b\\\"\\n\")\n\t\tdefault gives Option.none\n", "\t\tx64Windows gives \"w\"\n\t\tx64Linux gives \"l\"\n\t\tarm64Linux gives \"a\"\n\t\tarm64Macos gives \"m\"\n", "\t\t\"Y\" gives target != CTarget.x64Windows\n\t\t\"Z\" gives true\n\t\tdefault gives false\n", "\t\t\"B\" gives target == CTarget.arm64Macos\n\t\t\"A\" gives target == CTarget.x64Linux or target == CTarget.arm64Linux\n"] 'parts'
+		if not code.contains(part) then panic("no {output.quoted(part)} in:\n{code}")
+	end 'parts'
+end 'the tables are functions of the name asked for and of the target'

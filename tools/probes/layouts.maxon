@@ -1,0 +1,386 @@
+// `layouts`: what the compilers of each target answer about the records of tests/support/cheader/records.c, held to the
+// tables checked in beside it. A query is a constant of the object file that holds its name and its value, so that a compiler
+// of any target answers it here, and no program of the target is run.
+
+let clFlag = "cl"
+
+let gccFlag = "gcc"
+
+let gccImageFlag = "gcc-image"
+
+let clangFlag = "clang"
+
+let targetFlag = "target"
+
+let writeFlag = "write"
+
+let layoutsDirectory = "tests/support/cheader"
+
+let recordsSource = "records.c"
+
+let queriesMacro = "MAXON_LAYOUT_QUERIES"
+
+// queryMark starts the name of a query in the object file, and queryNameBytes is the room of the name and its NUL
+// (records.c's MAXON_QUERY), after which the value's bytes follow, the least significant first.
+let queryMark = "MXLQ|"
+
+let queryNameBytes = 96 as Count
+
+let queryValueBytes = 4 as Count
+
+let querySeparator = "|"
+
+let noAnswer = "-"
+
+let dockerProgram = "docker"
+
+// containerSource and containerOutput are where a compiler in a container finds the records and writes its object.
+let containerSource = "/src"
+
+let containerOutput = "/out"
+
+enum LayoutTarget
+	x64Windows = "x64-windows"
+	x64Linux = "x64-linux"
+	arm64Linux = "arm64-linux"
+	arm64Macos = "arm64-macos"
+
+	// compilers are the compilers of the target whose answers its table holds.
+	function compilers() returns CompilerList
+		return match self 'target'
+			x64Windows gives [CompilerKind.cl]
+			x64Linux gives [CompilerKind.gcc, CompilerKind.clang]
+			arm64Linux gives [CompilerKind.clang]
+			arm64Macos gives [CompilerKind.clang]
+		end 'target'
+	end 'compilers'
+
+	function clangTriple() returns String
+		return match self 'target'
+			x64Windows gives "x86_64-pc-windows-msvc"
+			x64Linux gives "x86_64-linux-gnu"
+			arm64Linux gives "aarch64-linux-gnu"
+			arm64Macos gives "arm64-apple-macos13"
+		end 'target'
+	end 'clangTriple'
+
+	function tableName() returns String
+		return "layouts.{self.rawValue}.tsv"
+	end 'tableName'
+end 'LayoutTarget'
+
+typealias LayoutTargets = Array with LayoutTarget
+
+enum CompilerKind
+	cl = "cl"
+	gcc = "gcc"
+	clang = "clang"
+end 'CompilerKind'
+
+typealias CompilerList = Array with CompilerKind
+
+function layoutsUsage() returns StringArray
+	return ["  probes layouts [--{writeFlag}] [--{targetFlag}=<target>]... --{clFlag}=<file> --{gccFlag}=<file>|--{gccImageFlag}=<image> --{clangFlag}=<file>", "      Ask each target's compilers the sizes, alignments and offsets of the records of {layoutsDirectory}/{recordsSource}", "      and hold the answers to the tables beside it, or write them with --{writeFlag}. A target without its compilers is refused."]
+end 'layoutsUsage'
+
+// compilerCommand is the program and the first words that run the compiler where the command line says it is, its sources and
+// outputs in the two directories.
+function compilerCommand(flags Flags, compiler CompilerKind, sources FilePath, outputs FilePath) returns CompilerCommand throws Failure
+	let name = match compiler 'compiler'
+		cl gives clFlag
+		gcc gives gccFlag
+		clang gives clangFlag
+	end 'compiler'
+	match flags.given(name) 'named'
+		some(file) then return CompilerCommand.native(try absolute(file))
+		none then break
+	end 'named'
+	if compiler == CompilerKind.gcc 'contained'
+		match flags.given(gccImageFlag) 'image'
+			some(image) then return CompilerCommand.container(image.clone(), sources: sources.clone(), outputs: outputs.clone())
+			none then break
+		end 'image'
+	end 'contained'
+	throw refuse("the layouts of this target need --{name}=<file>")
+end 'compilerCommand'
+
+// CompilerCommand is how a compiler is run: a program of this machine, or gcc in a container of an image.
+union CompilerCommand
+	native(program FilePath)
+	container(image String, sources FilePath, outputs FilePath)
+
+	function launch(words StringArray, directory FilePath) returns Launch
+		var args = self.firstWords()
+		args.append(words.clone())
+		var launch = Launch.make(self.program(), arguments: args, deadline: compileDeadlineMs)
+		launch.directory = WorkingDirectory.at(directory.clone())
+		return launch
+	end 'launch'
+
+	function program() returns Executable
+		return match self 'command'
+			native(path) gives Executable.path(path.clone())
+			container(_, _, _) gives Executable.name(dockerProgram)
+		end 'command'
+	end 'program'
+
+	// firstWords go before the compiler's own: a container is told its image and where the two directories are.
+	function firstWords() returns StringArray
+		return match self 'command'
+			native(_) gives StringArray.create(0)
+			container(image, sources, outputs) gives ["run", "--rm", "--network", "none", "-v", "{sources.path}:{containerSource}:ro", "-v", "{outputs.path}:{containerOutput}", image.clone(), gccFlag]
+		end 'command'
+	end 'firstWords'
+
+	// sourcePath and objectPath are how the compiler names the records and its object.
+	function sourcePath(records FilePath) returns String
+		return match self 'command'
+			native(_) gives records.path.clone()
+			container(_, _, _) gives "{containerSource}/{recordsSource}"
+		end 'command'
+	end 'sourcePath'
+
+	function objectPath(object FilePath) returns String
+		return match self 'command'
+			native(_) gives object.path.clone()
+			container(_, _, _) gives "{containerOutput}/{object.filename()}"
+		end 'command'
+	end 'objectPath'
+end 'CompilerCommand'
+
+// compileWords are the words that compile source to object with every query, for the target.
+function compileWords(compiler CompilerKind, target LayoutTarget, source String, object String) returns StringArray
+	return match compiler 'compiler'
+		cl gives ["/nologo", "/std:c17", "/Zc:preprocessor", "/w", "/c", "/D{queriesMacro}", source.clone(), "/Fo{object}"]
+		gcc gives ["-std=gnu17", "-w", "-c", "-D{queriesMacro}", source.clone(), "-o", object.clone()]
+		clang gives ["--target={target.clangTriple()}", "-std=gnu17", "-w", "-c", "-D{queriesMacro}", source.clone(), "-o", object.clone()]
+	end 'compiler'
+end 'compileWords'
+
+// versionWords are the words whose first line of output names the compiler: cl says it of itself given none.
+function versionWords(compiler CompilerKind) returns StringArray
+	return match compiler 'compiler'
+		cl gives StringArray.create(0)
+		gcc or
+		clang gives ["--version"]
+	end 'compiler'
+end 'versionWords'
+
+type Answer
+	var query as String
+	var value as Count
+
+	static function make(consumes query String, value Count) returns Self
+		return Self{query: query, value: value}
+	end 'make'
+end 'Answer'
+
+typealias Answers = Array with Answer
+
+typealias QueryValues = Map with String, Count
+
+// answersIn are the queries of an object file and their values, in the order of the queries' names.
+function answersIn(object ByteArray) returns Answers throws Failure
+	var found = QueryValues.create()
+	var at = 0 as Count
+	while at < object.count() 'scan'
+		if not marked(object, at: at) 'other'
+			at = at + 1
+			continue 'scan'
+		end 'other'
+		let next = at + queryNameBytes + queryValueBytes
+		if next > object.count() then throw fail("a query of an object file is cut short")
+		var name = ByteArray.create(0)
+		for i in at + queryMark.byteLength() upto at + queryNameBytes 'name'
+			let byte = try object.get(i) otherwise panic("layouts: a byte of a query is missing")
+			if byte == 0 then break 'name'
+			name.push(byte)
+		end 'name'
+		var value = 0 as Count
+		var scale = 1 as Count
+		for i in at + queryNameBytes upto next 'value'
+			let byte = object.get(i)
+			value = try value + (byte as Count) * scale otherwise panic("layouts: a value of more than four bytes")
+			scale = try scale * 256 otherwise panic("layouts: a scale past a count's reach")
+		end 'value'
+		let query = String.from(name)
+		if found.contains(query) then throw fail("an object file answers {query} twice")
+		found.upsert(query, value: value)
+		at = next
+	end 'scan'
+	var queries = StringArray.create(0)
+	for (query, _) in found 'found'
+		queries.push(query.clone())
+	end 'found'
+	queries.sort()
+	var answers = Answers.create(0)
+	for query in queries 'queries'
+		answers.push(Answer.make(query.clone(), value: try found.get(query) otherwise panic("layouts: a query with no value")))
+	end 'queries'
+	return answers
+end 'answersIn'
+
+function marked(object ByteArray, at Count) returns bool
+	for i in 0 upto queryMark.byteLength() 'mark'
+		let place = try at + i otherwise return false
+		let byte = try object.get(place) otherwise return false
+		if byte != queryMark.byteAt(i) then return false
+	end 'mark'
+	return true
+end 'marked'
+
+// Column is what one compiler answered: its name, its version, the command and the answers.
+type Column
+	var compiler as CompilerKind
+	var version as String
+	var command as String
+	var answers as Answers
+
+	static function make(compiler CompilerKind, consumes version String, consumes command String, consumes answers Answers) returns Self
+		return Self{compiler: compiler, version: version, command: command, answers: answers}
+	end 'make'
+end 'Column'
+
+typealias Columns = Array with Column
+
+// tableText is the table of a target: a row for each query any of its compilers answered.
+function tableText(target LayoutTarget, columns Columns) returns String
+	var lines = ["# Sizes, alignments and offsets of the records of {recordsSource} on {target.rawValue}, as its compilers give them: written by", "# `probes layouts --{writeFlag}`. A query that two compilers answer differently is one that the reader does not decide."]
+	var heads = ["# record", "query"]
+	var rows = StringArray.create(0)
+	var byColumn = AnswerMaps.create(0)
+	for column in columns 'columns'
+		lines.push("# {column.compiler.rawValue}\t{column.version}\t{column.command}")
+		heads.push(column.compiler.rawValue.clone())
+		var values = QueryValues.create()
+		for answer in column.answers 'answers'
+			values.upsert(answer.query.clone(), value: answer.value)
+			if not rows.contains(answer.query) then rows.push(answer.query.clone())
+		end 'answers'
+		byColumn.push(values)
+	end 'columns'
+	rows.sort()
+	lines.push(heads.joined(separator: "\t"))
+	for query in rows 'rows'
+		var cells = query.split(querySeparator)
+		for values in byColumn 'values'
+			if values.contains(query) 'answered'
+				cells.push("{try values.get(query) otherwise panic("layouts: a query with no value")}")
+			end 'answered' else 'silent'
+				cells.push(noAnswer)
+			end 'silent'
+		end 'values'
+		lines.push(cells.joined(separator: "\t"))
+	end 'rows'
+	return "{lines.joined(separator: "\n")}\n"
+end 'tableText'
+
+typealias AnswerMaps = Array with QueryValues
+
+// firstDifference says where two texts first differ, or that they do not.
+function firstDifference(checkedIn String, found String) returns Option with String
+	let had = checkedIn.lines()
+	let has = found.lines()
+	let shorter = had.count() if had.count() < has.count() else has.count()
+	for i in 0 upto shorter 'lines'
+		let before = had.get(i)
+		let now = has.get(i)
+		if before != now then return Option.some("line {i + 1}: checked in `{before}`, the compilers give `{now}`")
+	end 'lines'
+	if had.count() != has.count() then return Option.some("{had.count()} lines are checked in, the compilers give {has.count()}")
+	return Option.none
+end 'firstDifference'
+
+// versionLine is the line of a run of versionWords that names the compiler: cl writes its banner to the error stream and its
+// usage to the output.
+function versionLine(compiler CompilerKind, output MxCollectedOutput) returns Option with String
+	let text = match compiler 'compiler'
+		cl gives output.stderr.clone()
+		gcc or
+		clang gives output.stdout.clone()
+	end 'compiler'
+	for line in text.lines() 'lines'
+		if line.trim() != "" then return Option.some(line.trim().clone())
+	end 'lines'
+	return Option.none
+end 'versionLine'
+
+function ran(launch Launch) returns MxCollectedOutput throws Failure
+	match try launch.run() 'end'
+		finished(output) then return try succeededOf(launch.commandText(), output: output)
+		unfinished(reason, _, _) then throw fail("{launch.commandText()}: {reason}")
+	end 'end'
+end 'ran'
+
+function succeededOf(command String, output MxCollectedOutput) returns MxCollectedOutput throws Failure
+	if not output.succeeded() then throw fail("{command}: {endingOf(output.status)}\n{output.stdout}{output.stderr}")
+	return output.clone()
+end 'succeededOf'
+
+// columnOf asks one compiler the queries of one target.
+function columnOf(target LayoutTarget, compiler CompilerKind, flags Flags, records FilePath, work FilePath) returns Column throws Failure
+	let sources = try records.parent() otherwise throw fail("{records.path} has no directory")
+	let command = try compilerCommand(flags, compiler: compiler, sources: sources, outputs: work)
+	let named = try ran(command.launch(versionWords(compiler), directory: work))
+	let version = match versionLine(compiler, output: named) 'version'
+		some(line) gives line.clone()
+		none throws fail("{compiler.rawValue} names no version")
+	end 'version'
+	let object = work.join("{target.rawValue}-{compiler.rawValue}.o")
+	_ = try ran(command.launch(compileWords(compiler, target: target, source: command.sourcePath(records), object: command.objectPath(object)), directory: work))
+	let bytes = try File.readBinary(object) otherwise throw fail("{compiler.rawValue} wrote no object at {object.path}")
+	let shown = compileWords(compiler, target: target, source: recordsSource, object: "records.o")
+	return Column.make(compiler, version: version, command: "{compiler.rawValue} {shown.joined(separator: " ")}", answers: try answersIn(bytes))
+end 'columnOf'
+
+function targetsOf(flags Flags) returns LayoutTargets throws Failure
+	var chosen = LayoutTargets.create(0)
+	for word in flags.all(targetFlag) 'words'
+		chosen.push(try LayoutTarget.fromRawValue(word) otherwise throw refuse("there is no target {word}"))
+	end 'words'
+	if chosen.isEmpty() then return LayoutTarget.allCases
+	return chosen
+end 'targetsOf'
+
+type Asking implements Probing
+	var targets as LayoutTargets
+	var flags as Flags
+	var directory as FilePath
+	var write as bool
+
+	static function make(consumes targets LayoutTargets, consumes flags Flags, consumes directory FilePath, write bool) returns Self
+		return Self{targets: targets, flags: flags, directory: directory, write: write}
+	end 'make'
+
+	function probe(mutates self, mutates work Work) throws Failure
+		let records = directory.join(recordsSource)
+		for target in targets 'targets'
+			var columns = Columns.create(0)
+			for compiler in target.compilers() 'compilers'
+				columns.push(try columnOf(target, compiler: compiler, flags: flags, records: records, work: work.directory))
+			end 'compilers'
+			let found = tableText(target, columns: columns)
+			let table = directory.join(target.tableName())
+			if write 'writes'
+				try writeText(table, text: found)
+				work.report.pass("{target.rawValue}: {table.path} is written")
+				continue 'targets'
+			end 'writes'
+			let checkedIn = try readText(table)
+			match firstDifference(checkedIn, found: found) 'difference'
+				some(difference) then work.report.fail("{target.rawValue}: {difference}")
+				none then work.report.pass("{target.rawValue}: the compilers answer as {target.tableName()} says")
+			end 'difference'
+		end 'targets'
+	end 'probe'
+end 'Asking'
+
+function layoutsCommand(words StringArray) returns ExitCode throws Failure
+	let flags = try parseFlags(words, switches: [writeFlag])
+	try flags.requireOnly([rootFlag, clFlag, gccFlag, gccImageFlag, clangFlag, targetFlag, writeFlag])
+	try flags.requireNoArguments()
+	let targets = try targetsOf(flags)
+	let directory = (try absolute(flags.value(rootFlag, fallback: defaultRoot))).join(layoutsDirectory)
+	var asking = Asking.make(targets, flags: flags.clone(), directory: directory, write: flags.has(writeFlag))
+	return try probed(asking)
+end 'layoutsCommand'

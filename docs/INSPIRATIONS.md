@@ -16,6 +16,9 @@ each. A credit here is Maxon's thanks, and not an endorsement of Maxon by the pr
   [Fearless FFI](https://verdagon.dev/blog/fearless-ffi) by Evan Ovadia (2022): unsafe C code is kept away from the memory of
   the safe program, and data is copied across and not shared. A separate process is one of the ways that the article proposes,
   and Maxon runs each library in a process of its own.
+- **[wasmtime](https://docs.wasmtime.dev/api/wasmtime/struct.Caller.html).** A function that C calls gets the library value as its first
+  parameter, and reaches through it the library and the state that the program keeps there
+  ([Functions That C Calls](LANGUAGE_REFERENCE.md#functions-that-c-calls)). It is the `Caller` that wasmtime gives a function of the host.
 - **[Verona](https://github.com/microsoft/verona).** A service handles its messages as the behaviours of Verona's concurrency
   model, described in
   [When Concurrency Matters: Behaviour-Oriented Concurrency](https://www.microsoft.com/en-us/research/publication/when-concurrency-matters-behaviour-oriented-concurrency)

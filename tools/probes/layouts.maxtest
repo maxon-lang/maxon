@@ -1,0 +1,100 @@
+// How `layouts` reads an object file's queries and writes and compares a target's table.
+
+// queryBytes is a query as records.c's MAXON_QUERY lays it in an object file.
+function queryBytes(mutates object ByteArray, name String, value Count)
+	var written = 0 as Count
+	for i in 0 upto name.byteLength() 'name'
+		object.push(name.byteAt(i))
+		written = try written + 1 otherwise panic("a name past a count's reach")
+	end 'name'
+	while written < queryNameBytes 'pad'
+		object.push(0)
+		written = written + 1
+	end 'pad'
+	var rest = value
+	for _ in 0 upto queryValueBytes 'value'
+		object.push((rest mod 256) as Byte)
+		rest = rest / 256
+	end 'value'
+end 'queryBytes'
+
+function answered(object ByteArray) returns String
+	let answers = try answersIn(object) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	var words = StringArray.create(0)
+	for answer in answers 'answers'
+		words.push("{answer.query}={answer.value}")
+	end 'answers'
+	return words.joined(separator: " ")
+end 'answered'
+
+function column(compiler CompilerKind, queries StringArray, values Array with Count) returns Column
+	var answers = Answers.create(0)
+	for (i, query) in queries.enumerated() 'queries'
+		answers.push(Answer.make(query.clone(), value: try values.get(i) otherwise panic("a query with no value")))
+	end 'queries'
+	return Column.make(compiler, version: "v", command: "c", answers: answers)
+end 'column'
+
+test 'the queries of an object file are found among its other bytes, in the order of their names'
+	var object = ByteArray.create(0)
+	for byte in b"MXL not a query MXLQ" 'before'
+		object.push(byte)
+	end 'before'
+	queryBytes(object, name: "MXLQ|struct b|size", value: 70000)
+	object.push(7)
+	queryBytes(object, name: "MXLQ|struct a|offset c", value: 4)
+	let found = answered(object)
+	if found != "struct a|offset c=4 struct b|size=70000" then panic("the answers: {found}")
+end 'the queries of an object file are found among its other bytes, in the order of their names'
+
+test 'a query that is cut short or answered twice is refused'
+	var cut = ByteArray.create(0)
+	for byte in b"MXLQ|struct a|size" 'name'
+		cut.push(byte)
+	end 'name'
+	if answered(cut) != "a query of an object file is cut short" then panic("{answered(cut)}")
+	var twice = ByteArray.create(0)
+	queryBytes(twice, name: "MXLQ|a|size", value: 1)
+	queryBytes(twice, name: "MXLQ|a|size", value: 1)
+	if answered(twice) != "an object file answers a|size twice" then panic("{answered(twice)}")
+end 'a query that is cut short or answered twice is refused'
+
+test 'a table has a row for each query of any compiler, and a dash where one has no answer'
+	let columns = [column(CompilerKind.gcc, queries: ["b|size", "a|align"], values: [8, 4]), column(CompilerKind.clang, queries: ["b|size"], values: [5])]
+	let text = tableText(LayoutTarget.x64Linux, columns: columns)
+	if not text.endsWith("# gcc\tv\tc\n# clang\tv\tc\n# record\tquery\tgcc\tclang\na\talign\t4\t-\nb\tsize\t8\t5\n") then panic("{text}")
+end 'a table has a row for each query of any compiler, and a dash where one has no answer'
+
+test 'two tables differ at the first line that does'
+	if firstDifference("a\nb\n", found: "a\nb\n").isSome() then panic("alike tables differ")
+	let changed = match firstDifference("a\nb\n", found: "a\nc\n") 'changed'
+		some(text) gives text.clone()
+		none gives panic("no difference")
+	end 'changed'
+	if changed != "line 2: checked in `b`, the compilers give `c`" then panic("{changed}")
+	let longer = match firstDifference("a\n", found: "a\nb\n") 'longer'
+		some(text) gives text.clone()
+		none gives panic("no difference")
+	end 'longer'
+	if longer != "1 lines are checked in, the compilers give 2" then panic("{longer}")
+end 'two tables differ at the first line that does'
+
+test 'a target there is not and a compiler that is not named are refused'
+	let unknown = exitOf(Verb.layouts, words: ["--target=x86-linux"])
+	let toolless = try compilerCommand(Flags.empty(), compiler: CompilerKind.clang, sources: FilePath from "a", outputs: FilePath from "b") otherwise (e) 'refused'
+		if e.text() != "the layouts of this target need --clang=<file>" then panic("{e.text()}")
+		if unknown != exitUsage then panic("exit {unknown}")
+		return
+	end 'refused'
+	panic("{toolless.firstWords().count()} words for a compiler that was not named")
+end 'a target there is not and a compiler that is not named are refused'
+
+test 'gcc may be the one of a container image, told where the records and the objects are'
+	let flags = try parseFlags(["--gcc-image=gcc:13"]) otherwise panic("refused")
+	let command = try compilerCommand(flags, compiler: CompilerKind.gcc, sources: FilePath from "src", outputs: FilePath from "out") otherwise panic("refused")
+	let words = command.firstWords().joined(separator: " ")
+	if words != "run --rm --network none -v src:/src:ro -v out:/out gcc:13 gcc" then panic("{words}")
+	if command.sourcePath(FilePath from "src/records.c") != "/src/records.c" or command.objectPath(FilePath from "out/a.o") != "/out/a.o" then panic("the paths")
+end 'gcc may be the one of a container image, told where the records and the objects are'

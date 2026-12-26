@@ -1,0 +1,184 @@
+// What the reader brings: the headers, the predefined macros and the names, by target.
+
+let commonHeaders = ["assert.h", "ctype.h", "errno.h", "fcntl.h", "float.h", "inttypes.h", "iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h", "stdarg.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "stdnoreturn.h", "string.h", "sys/stat.h", "sys/types.h", "time.h", "wchar.h", "wctype.h", "__maxon/access_modes.h", "__maxon/block_types.h", "__maxon/file.h", "__maxon/file_ids.h", "__maxon/file_modes.h", "__maxon/file_modes_bsd.h", "__maxon/gid_t.h", "__maxon/intptr_t.h", "__maxon/mode_t.h", "__maxon/null.h", "__maxon/off_t.h", "__maxon/path_limits.h", "__maxon/pid_t.h", "__maxon/seek.h", "__maxon/size_max.h", "__maxon/size_t.h", "__maxon/ssize_t.h", "__maxon/suseconds_t.h", "__maxon/time_t.h", "__maxon/uid_t.h", "__maxon/useconds_t.h", "__maxon/va_list.h", "__maxon/vcruntime.h", "__maxon/wchar_t.h", "__maxon/weof.h", "__maxon/wint_t.h"]
+
+let posixHeaders = ["sys/time.h", "unistd.h"]
+
+// typeNames are the names that the brought headers may declare as types.
+let typeNames = ["FILE", "_dev_t", "_ino_t", "_off_t", "blkcnt_t", "blksize_t", "clock_t", "dev_t", "double_t", "float_t", "fpos_t", "gid_t", "ino_t", "int16_t", "int32_t", "int64_t", "int8_t", "int_fast16_t", "int_fast32_t", "int_fast64_t", "int_fast8_t", "int_least16_t", "int_least32_t", "int_least64_t", "int_least8_t", "intmax_t", "intptr_t", "jmp_buf", "max_align_t", "mbstate_t", "mode_t", "nlink_t", "off_t", "pid_t", "pthread_cond_t", "pthread_mutex_t", "pthread_once_t", "pthread_t", "ptrdiff_t", "sig_atomic_t", "sigset_t", "size_t", "socklen_t", "ssize_t", "suseconds_t", "time_t", "uid_t", "uint16_t", "uint32_t", "uint64_t", "uint8_t", "uint_fast16_t", "uint_fast32_t", "uint_fast64_t", "uint_fast8_t", "uint_least16_t", "uint_least32_t", "uint_least64_t", "uint_least8_t", "uintmax_t", "uintptr_t", "useconds_t", "va_list", "wchar_t", "wctrans_t", "wctype_t", "wint_t"]
+
+// tagNames are the struct tags that the brought headers may declare.
+let tagNames = ["_IO_FILE", "__sFILE", "_iobuf", "lconv", "stat", "timespec", "timeval", "tm"]
+
+// unknownNames are the types whose contents belong to a C library.
+let unknownNames = ["fpos_t", "jmp_buf", "max_align_t", "mbstate_t", "pthread_cond_t", "pthread_mutex_t", "pthread_once_t", "pthread_t", "sigset_t", "va_list"]
+
+function headerText(name String, target CTarget) returns String
+	return match standardHeader(name, target: target) 'header'
+		some(text) gives text.clone()
+		none gives panic("no {name} for {target.rawValue}")
+	end 'header'
+end 'headerText'
+
+function isPosix(target CTarget) returns bool
+	return target != CTarget.x64Windows
+end 'isPosix'
+
+// headersOf are the names of the headers that target has.
+function headersOf(target CTarget) returns StringArray
+	var names = StringArray.create(0)
+	for name in commonHeaders 'common'
+		names.push(name.clone())
+	end 'common'
+	if isPosix(target) 'posix'
+		for name in posixHeaders 'names'
+			names.push(name.clone())
+		end 'names'
+	end 'posix'
+	return names
+end 'headersOf'
+
+function hasLine(text String, line String) returns bool
+	for each in text.split("\n") 'lines'
+		if each == line then return true
+	end 'lines'
+	return false
+end 'hasLine'
+
+// declarationLines are the lines of a header that are not directives.
+function declarationLines(text String) returns StringArray
+	var lines = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		if line != "" and not line.startsWith("#") then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'declarationLines'
+
+// lastWord is the name that ends a declaration, before its `;`.
+function lastWord(declaration String) returns String
+	let words = (try declaration.cutSuffix(";") otherwise panic("no `;` ends {declaration}")).clone().splitOn()
+	let last = try words.get(try words.count() - 1 otherwise panic("an empty declaration")) otherwise panic("an empty declaration")
+	return (try last.cutPrefix("*") otherwise last).clone()
+end 'lastWord'
+
+test 'a target is one of those whose programs declare foreign functions'
+	var seen = StringArray.create(0)
+	for target in ast.foreignTargets() 'foreign'
+		let found = cTargetOf(target).rawValue
+		if found != target.name() then panic("{target.name()} is read as {found}")
+		seen.push(found.clone())
+	end 'foreign'
+	if seen.count() != CTarget.allCases.count() then panic("{seen.count()} foreign targets, and {CTarget.allCases.count()} of C headers")
+end 'a target is one of those whose programs declare foreign functions'
+
+function expectList(target CTarget, has StringArray, lacks StringArray)
+	let text = predefinedMacros(target)
+	if not text.endsWith("\n") then panic("the list of {target.rawValue} ends with no newline")
+	for line in text.split("\n") 'lines'
+		if line != "" and not line.startsWith("#define ") then panic("{target.rawValue} lists {line}")
+	end 'lines'
+	for line in has 'has'
+		if not hasLine(text, line: line) then panic("{target.rawValue} lacks {line}")
+	end 'has'
+	for name in lacks 'lacks'
+		if text.contains("#define {name} ") then panic("{target.rawValue} defines {name}")
+	end 'lacks'
+end 'expectList'
+
+test 'each target has the list of predefined macros that its compiler prints'
+	expectList(CTarget.x64Windows, has: ["#define _M_X64 100", "#define _WIN32 1", "#define _MSC_VER 1952", "#define __STDC_VERSION__ 201710L"], lacks: ["__GNUC__", "__linux__", "__STDC__"])
+	expectList(CTarget.x64Linux, has: ["#define __x86_64__ 1", "#define __GNUC__ 13", "#define __linux__ 1"], lacks: ["_WIN32", "__aarch64__", "__clang__"])
+	expectList(CTarget.arm64Linux, has: ["#define __aarch64__ 1", "#define __linux__ 1", "#define __clang__ 1"], lacks: ["_WIN32", "__x86_64__", "__APPLE__"])
+	expectList(CTarget.arm64Macos, has: ["#define __aarch64__ 1", "#define __APPLE__ 1", "#define __apple_build_version__ 21000503", "#define TARGET_OS_OSX 1"], lacks: ["_WIN32", "__linux__"])
+end 'each target has the list of predefined macros that its compiler prints'
+
+test 'every standard header is found by its name on the targets that have it'
+	for target in CTarget.allCases 'targets'
+		for name in headersOf(target) 'names'
+			_ = headerText(name, target: target)
+		end 'names'
+	end 'targets'
+	for name in posixHeaders 'posix'
+		if standardHeader(name, target: CTarget.x64Windows).isSome() then panic("Windows has {name}")
+	end 'posix'
+	for name in ["windows.h", "pthread.h", "stdatomic.h", "Stddef.h", "stddef", "sys\\types.h", "include/stddef.h", ""] 'absent'
+		if standardHeader(name, target: CTarget.x64Linux).isSome() then panic("a header is brought as {name}")
+	end 'absent'
+end 'every standard header is found by its name on the targets that have it'
+
+test 'each header ends with a newline and includes only headers that its target has'
+	for target in CTarget.allCases 'targets'
+		for name in headersOf(target) 'names'
+			let text = headerText(name, target: target)
+			if not text.startsWith("#pragma once\n") or not text.endsWith("\n") or text.contains("\r") then panic("{name}: {text}")
+			for line in text.split("\n") 'lines'
+				let rest = try line.cutPrefix("#include <") otherwise continue 'lines'
+				let included = (try rest.cutSuffix(">") otherwise panic("{name} includes {rest}")).clone()
+				if not standardHeader(included, target: CTarget.x64Linux).isSome() then panic("{name} includes {included}, which is not brought")
+				if not posixHeaders.contains(name) and posixHeaders.contains(included) then panic("{name} includes the posix {included}")
+			end 'lines'
+		end 'names'
+	end 'targets'
+end 'each header ends with a newline and includes only headers that its target has'
+
+test 'a header declares only the types of the table, and no function'
+	for name in headersOf(CTarget.x64Linux) 'names'
+		var inRecord = false
+		for line in declarationLines(headerText(name, target: CTarget.x64Linux)) 'lines'
+			if line.contains("(") then panic("{name} declares {line}")
+			if line == "\};" 'closes'
+				inRecord = false
+				continue 'lines'
+			end 'closes'
+			if inRecord then continue 'lines'
+			if line.startsWith("typedef ") 'alias'
+				if not typeNames.contains(lastWord(line)) then panic("{name} declares the type {line}")
+				continue 'lines'
+			end 'alias'
+			let rest = try line.cutPrefix("struct ") otherwise panic("{name} declares {line}")
+			inRecord = rest.endsWith(" \{")
+			let tag = (try rest.cutSuffix(" \{") otherwise (try rest.cutSuffix(";") otherwise panic("{name} declares {line}"))).clone()
+			if not tagNames.contains(tag) then panic("{name} declares struct {tag}")
+		end 'lines'
+	end 'names'
+end 'a header declares only the types of the table, and no function'
+
+test 'a type of unknown contents is declared through the marker, and only those are'
+	var declared = StringArray.create(0)
+	for target in CTarget.allCases 'targets'
+		for name in headersOf(target) 'names'
+			for line in headerText(name, target: target).split("\n") 'lines'
+				if not line.contains(unknownContents) then continue 'lines'
+				let word = lastWord(line)
+				if line != "typedef {unknownContents} {word};" then panic("{name} uses the marker as {line}")
+				if not unknownNames.contains(word) then panic("{name} declares {word} with unknown contents")
+				if not declared.contains(word) then declared.push(word.clone())
+			end 'lines'
+		end 'names'
+	end 'targets'
+	if declared.count() != unknownNames.count() then panic("{declared.count()} of {unknownNames.count()} types of unknown contents are declared")
+	if headerText("__maxon/va_list.h", target: CTarget.x64Windows) != "#pragma once\n\ntypedef __maxon_unknown va_list;\n" then panic("va_list")
+	if not hasLine(headerText("stddef.h", target: CTarget.x64Linux), line: "typedef {unknownContents} max_align_t;") then panic("max_align_t")
+end 'a type of unknown contents is declared through the marker, and only those are'
+
+function expectNames(builtin StringArray, library StringArray, target CTarget, lacksBuiltin StringArray, lacksLibrary StringArray)
+	for name in builtin 'builtin'
+		if not builtinName(name, target: target) then panic("{target.rawValue} does not hold {name}")
+	end 'builtin'
+	for name in lacksBuiltin 'noBuiltin'
+		if builtinName(name, target: target) then panic("{target.rawValue} holds {name}")
+	end 'noBuiltin'
+	for name in library 'library'
+		if not libraryName(name, target: target) then panic("the C library of {target.rawValue} has no {name}")
+	end 'library'
+	for name in lacksLibrary 'noLibrary'
+		if libraryName(name, target: target) then panic("the C library of {target.rawValue} has {name}")
+	end 'noLibrary'
+end 'expectNames'
+
+test 'the names a compiler holds and its C library defines are told by target'
+	expectNames(["__has_include", "__COUNTER__", "__FILE__", "__FUNCSIG__"], library: ["_UCRT", "stdin"], target: CTarget.x64Windows, lacksBuiltin: ["__has_include_next", "__has_feature", "_WIN32", "nothing"], lacksLibrary: ["__GLIBC__", "__API_AVAILABLE", "_WIN32"])
+	expectNames(["__has_include", "__has_include_next", "__has_builtin", "_Pragma"], library: ["__GLIBC__", "__GLIBC_PREREQ", "__GLIBC_MINOR__", "__BYTE_ORDER"], target: CTarget.x64Linux, lacksBuiltin: ["__has_feature", "__FUNCSIG__"], lacksLibrary: ["__API_AVAILABLE", "_UCRT", "__linux__", "nothing"])
+	expectNames(["__has_feature", "__is_identifier"], library: ["__GLIBC__"], target: CTarget.arm64Linux, lacksBuiltin: ["__has_cpp_attribute"], lacksLibrary: ["__API_AVAILABLE"])
+	expectNames(["__has_feature", "__is_target_os"], library: ["__API_AVAILABLE", "MAC_OS_X_VERSION_MIN_REQUIRED"], target: CTarget.arm64Macos, lacksBuiltin: ["__FUNCSIG__"], lacksLibrary: ["__GLIBC__", "TARGET_OS_OSX"])
+end 'the names a compiler holds and its C library defines are told by target'
