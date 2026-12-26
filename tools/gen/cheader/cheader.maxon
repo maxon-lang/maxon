@@ -16,6 +16,8 @@ let libraryTable = "maxon-bin/cheader/predefined/librarynames.tsv"
 
 let tablesOutput = "maxon-bin/cheader/tables_gen.maxon"
 
+let generatorName = "cheader"
+
 let headerSuffix = ".h"
 
 let listSuffix = ".txt"
@@ -77,6 +79,7 @@ export union CHeaderError implements Error
 	unlisted(path String)
 	noList(target String)
 	file(error output.FileError)
+	outside(error output.OutsideError)
 
 	export function text() returns String
 		return match self 'error'
@@ -87,6 +90,7 @@ export union CHeaderError implements Error
 			unlisted(path) gives "{path} has no row in {headersTable}"
 			noList(target) gives "{listsTable} has no row for {target}"
 			file(error) gives error.text()
+			outside(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'CHeaderError'
@@ -138,7 +142,9 @@ export function run(root String) returns output.Outputs throws CHeaderError
 	try refusePredefined(libraries, lists: lists, path: libraryTable)
 	var outs = output.Outputs.create(0)
 	outs.push(output.Output.make(tablesOutput.clone(), code: emit(headers, texts: texts, lists: lists, compilers: compilers, builtins: builtins, libraries: libraries)))
-	return outs
+	return try output.withOutside(root, generator: generatorName, outputs: outs) otherwise (error) 'outside'
+		throw CHeaderError.outside(error)
+	end 'outside'
 end 'run'
 
 function inputText(root String, path String) returns String throws CHeaderError
@@ -343,7 +349,7 @@ function emitCompilers(compilers StringArray) returns String
 		let named = try compilers.get(i) otherwise panic("gen cheader: a target with no compiler")
 		arms.push("\t\t{target.member} gives {output.literal(named)}\n")
 	end 'targets'
-	return "// readAsCompiler names the compiler that the headers of target are read as, the one whose predefined macros they see.\nexport function readAsCompiler(target CTarget) returns String\n\treturn match target 'target'\n{output.joined(arms, separator: "")}\tend 'target'\nend 'readAsCompiler'\n"
+	return "// readAsCompiler names the compiler that the headers of target are read as, the one whose predefined macros they see.\nfunction readAsCompiler(target CTarget) returns String\n\treturn match target 'target'\n{output.joined(arms, separator: "")}\tend 'target'\nend 'readAsCompiler'\n"
 end 'emitCompilers'
 
 // emitNames is the function called predicate, which says whether a name is one of names for a target: the names with the
