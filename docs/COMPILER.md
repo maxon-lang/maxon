@@ -5216,7 +5216,7 @@ what a later pass such as reference counting or an optimization changes.
   gets a new entry that jumps to it, since the entry takes no parameters. The slots that stay are numbered again from 0,
   so selection reserves and zeroes only those. On `maxon-bin`, 17,784 of 17,923 slots are promoted.
 - **Jump threading** (`maxon-bin/opt/thread.maxon`, maxon's `threadConstantBranches`) runs next, and again with the fold after leaf
-  inlining: an edge that passes a constant to a block that holds nothing but a branch on its own parameter goes to the side
+  inlining, and once more after common subexpression elimination (below): an edge that passes a constant to a block that holds nothing but a branch on its own parameter goes to the side
   the constant takes, as does an edge of a branch on a register that passes that register, whose value the branch decided
   (the short circuit of `a or b` and `a and b`, which becomes the branches on its operands alone), an edge into a block that holds nothing but a jump goes where it jumps, and a block whose jump goes to a
   block that holds nothing, takes no parameters and branches takes that branch. A `match` that gives a bool which
@@ -5622,6 +5622,13 @@ what a later pass such as reference counting or an optimization changes.
     branches it decided and the joins of constants they leave. A read of an ordered word that the library's fit test
     (`readOrderedWord`) has passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21
     instructions a word.
+  - **Jump threading again** (`opt.Threader.hasConstantJoin`), with the fold, runs right after common subexpression
+    elimination in a function where a join, no loop's header, has an edge that gives its branch a constant condition and
+    that jump threading can move there. The elimination writes such constants on the edges of branches, and a fold leaves
+    such a join where an inlined predicate's join of constants sat behind a jump when the edges were last threaded: the
+    edge then goes straight to the branch's target. This run, and the threading that elimination runs after a comparison it
+    decided, keep a loop's preheader, a block that alone enters the loop by a jump to its header, which the elements pass
+    needs.
   - **Elements kept in registers** (maxon-bin/opt/elements.maxon): an innermost loop that holds nothing that can fail, no
     call and no store but of words to elements of one array of words at constant indices, which it reads only there, reads each
     such element once before the loop into a slot, works on the slots, and writes each element it wrote back on every way

@@ -1,0 +1,72 @@
+// An edge that gives a join its branch's constant condition goes to the branch's target. `both` and `either` keep the
+// test of each operand and lose the join that the other edge jumped to; `either` compares numbers, since a true edge gives
+// its condition a number only where a comparison or a test made it. `smallOnly` tests a join that constants alone enter,
+// which inlining hides behind a jump until the fold, so its test goes. The test of `first` is its loop's header, which no
+// edge is threaded past.
+// expect-ir: both has no jump
+// expect-ir: both has 2 branch
+// expect-ir: either has no jump
+// expect-ir: either has 2 branch
+// expect-ir: smallOnly has 1 branch
+// expect-ir: drain has 2 branch
+typealias Amount = int(0 to 1000000)
+
+typealias Amounts = Array with Amount
+
+function truth(x bool) returns bool
+	return x
+end 'truth'
+
+function isSmall(n Amount) returns bool
+	if n < 10 then return true
+	return false
+end 'isSmall'
+
+function both(a bool, b bool) returns Amount
+	let c = truth(a and b)
+	if c 'yes'
+		print("both\n")
+		return 2
+	end 'yes'
+	return 0
+end 'both'
+
+function either(a Amount, b Amount) returns Amount
+	let c = truth(a > 3 or b > 3)
+	if c 'yes'
+		print("either\n")
+		return 2
+	end 'yes'
+	return 0
+end 'either'
+
+function smallOnly(n Amount) returns Amount
+	let c = truth(isSmall(n))
+	if c 'yes'
+		print("small {n}\n")
+		return 2
+	end 'yes'
+	return 0
+end 'smallOnly'
+
+function drain(mutates left Amounts)
+	var first = true
+	while true 'taking'
+		if first 'lead'
+			print("first\n")
+		end 'lead' else 'rest'
+			print("next\n")
+		end 'rest'
+		first = false
+		if left.count() == 0 then break 'taking'
+		_ = left.pop()
+	end 'taking'
+end 'drain'
+
+function main() returns ExitCode
+	let count = CommandLine.args().count()
+	print("{both(count > 1, b: count > 2)} {either(1, b: 5)} {smallOnly(5)}\n")
+	var left = Amounts.create(3)
+	drain(left)
+	return 0
+end 'main'

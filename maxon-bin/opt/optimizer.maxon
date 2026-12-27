@@ -17,7 +17,8 @@
 // (select.maxon), the split of its element accesses into the read of the array's buffer and the access at the index
 // (buffers.maxon), loop rotation (rotate.maxon), the unrolling of loops that run a constant number of times (unroll.maxon), loop-invariant code motion (licm.maxon), which finds a preheader on the
 // guard that rotation leaves, common subexpression elimination
-// (cse.maxon), which merges what moved out of a loop with what was computed before it, the elements of arrays kept in slots
+// (cse.maxon), which merges what moved out of a loop with what was computed before it, jump threading and the fold again
+// where a join is left with an edge that gives its branch a constant condition, the elements of arrays kept in slots
 // across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave, switch lowering
 // (switches.maxon), which needs the loads that the tests of a chain make merged into one register, copy elision
 // (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move, and last the sinking of
@@ -265,9 +266,10 @@ function reanalyze(mutates o Optimizer, f ir.IrFunction)
 end 'reanalyze'
 
 // threadAndFold threads the edges of f that pass a constant to a branch on it, and folds f, which removes the blocks and
-// the constants the threaded edges left.
-function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool)
-	if o.threader.thread(f) then o.checked(f, phase: OptPhase.threading)
+// the constants the threaded edges left. A run between loop-invariant code motion and the elements pass keepsPreheaders:
+// that pass keeps no elements of a loop that the threading left without one.
+function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool, keepsPreheaders bool = false)
+	if o.threader.thread(f, keepsPreheaders: keepsPreheaders) then o.checked(f, phase: OptPhase.threading)
 	o.lap(OptPhase.threading)
 	o.fold.foldFunction(f, raises: raises)
 	o.checked(f, phase: OptPhase.fold)
@@ -288,13 +290,14 @@ end 'splitAccesses'
 
 // mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold.
 // writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
-// as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller.
+// as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller. A run
+// that writes is refine's, ahead of the elements pass.
 function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
 	let decidedBefore = o.cse.decided
 	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
-	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true)
+	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true, keepsPreheaders: writes)
 end 'mergeCommon'
 
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and
@@ -382,6 +385,9 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 		end 'hoisted'
 	end 'loops'
 	mergeCommon(o, f: f, writes: true)
+	// After the merge, which writes known conditions on edges, and after the folds before it, which can merge a join that
+	// the threading before them ran too early to see.
+	if o.threader.hasConstantJoin(f) then threadAndFold(o, f: f, raises: true, keepsPreheaders: true)
 	if o.analysis.flow.graph.retreatFrom.count() > 0 'elements'
 		reanalyze(o, f: f)
 		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'

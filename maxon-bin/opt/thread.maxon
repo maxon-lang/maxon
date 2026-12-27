@@ -62,8 +62,10 @@ export type Threader
 	var mergeWith as ir.RegList
 	var mergeOther as Array with bool
 	var names as ir.RegList
-	// By register: whether a join's parameter was merged into it this function.
+	// By register: whether a join's parameter was merged into it this function, which anyMerged says any was; the list holds
+	// nothing of this function until then.
 	var mergedInto as Array with bool
+	var anyMerged as bool
 	// The condition of the branch an edge is threaded through, and a fact that the edge's chain says of it.
 	var cond as Condition
 	var fact as Condition
@@ -88,19 +90,20 @@ export type Threader
 	var constantPassed as ir.RegList
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new(), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0)}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), anyMerged: false, cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false, anchors: ir.PastAnchors.new(), bypassed: Array.create(0), passed: PassedValues.new(), constantPassed: ir.RegList.create(0)}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
-	// and gives whether it moved any. f is in SSA form.
-	export function thread(mutates self, mutates f ir.IrFunction) returns bool
+	// and gives whether it moved any. f is in SSA form. keepsPreheaders keeps the preheaders of f (entersLoopAlone), not
+	// those of its bodies, which refine is done with before it takes f.
+	export function thread(mutates self, mutates f ir.IrFunction, keepsPreheaders bool = false) returns bool
 		var changed = false
 		for i in 0 upto f.bodies.count() 'bodies'
 			if self.thread(f.bodies.get(i)) then changed = true
 		end 'bodies'
 		if f.refusals.count() > 0 or not mayForward(f) then return changed
 		if f.keepsSpans then self.beginDebug(f)
-		ir.resetFlags(mergedInto, n: f.regs.count())
+		anyMerged = false
 		ir.resetFlags(madeEdge, n: f.blocks.count())
 		counted = false
 		let threadedBefore = threaded
@@ -109,7 +112,7 @@ export type Threader
 		while again and rounds < maxThreadRounds 'rounds'
 			again = false
 			rounds = rounds + 1
-			if self.facts(f) then changed = true
+			if self.facts(f, keepsPreheaders: keepsPreheaders) then changed = true
 			if not self.threadsThrough(f) then break 'rounds'
 			// A block that a threading adds stands for an edge of the block it was added for, which no round threads from.
 			let blocks = f.blocks.count()
@@ -128,6 +131,48 @@ export type Threader
 		if f.keepsSpans and threaded != threadedBefore then self.settleDebug(f)
 		return changed
 	end 'thread'
+
+	// hasConstantJoin is whether thread would move an edge of f that gives a join the constant condition of its branch, in
+	// its first round and before any parameter is merged (mergeParams), and short of the refusals that only the move itself
+	// meets (sideArgs, shared). It asks of f alone, not of its bodies, and leaves it as it is.
+	export function hasConstantJoin(mutates self, f ir.IrFunction) returns bool
+		let nBlocks = f.blocks.count()
+		anyMerged = false
+		// What a block says alone turns most functions away before any list is filled.
+		var testing = false
+		for b in 0 upto nBlocks 'shapes'
+			if self.testsForwarded(f, b: b) then testing = true
+		end 'shapes'
+		if not testing then return false
+		headersKnown = false
+		self.countEdges(f)
+		ir.resetFlags(shaped, n: nBlocks)
+		var joins = false
+		for b in 0 upto nBlocks 'joins'
+			if not self.joinShaped(f, b: b) or not self.headerFree(f, b: b) then continue 'joins'
+			table.setItemAt(shaped, at: b, value: true)
+			joins = true
+		end 'joins'
+		if not joins then return false
+		ir.countReads(f, counts: reads, scratch: regs)
+		var forwarders = false
+		for b in 0 upto nBlocks 'forwarding'
+			let forwarding = self.forwarder(f, b: b)
+			table.setItemAt(shaped, at: b, value: forwarding)
+			if forwarding then forwarders = true
+		end 'forwarding'
+		if not forwarders then return false
+		self.joinFacts(f)
+		for p in 0 upto nBlocks 'blocks'
+			ir.visitBlock(editor.edges, f: f, b: p)
+			for e in 0 upto editor.edges.out.count() 'edges'
+				let t = ir.blockIndex(editor.edges.outAt(e))
+				if not table.itemAt(shaped, at: t) or not self.edgeCondition(f, t: t, e: e) then continue 'edges'
+				if decide(cond) != Decided.unknown then return true
+			end 'edges'
+		end 'blocks'
+		return false
+	end 'hasConstantJoin'
 
 	// beginDebug readies what the pass keeps of a function that has debug info.
 	function beginDebug(mutates self, f ir.IrFunction)
@@ -197,7 +242,7 @@ export type Threader
 
 	// facts finds what the pass reads of each block and register, after mergeParams, and gives whether that merged any. What
 	// only a join's test reads is found where a join is shaped to be threaded through: most rounds have none.
-	function facts(mutates self, mutates f ir.IrFunction) returns bool
+	function facts(mutates self, mutates f ir.IrFunction, keepsPreheaders bool) returns bool
 		let nBlocks = f.blocks.count()
 		headersKnown = false
 		self.countEdges(f)
@@ -208,9 +253,7 @@ export type Threader
 		var joins = false
 		var mayThread = false
 		for b in 0 upto nBlocks 'shapes'
-			// A block that one edge enters is decided by the branch that dominates it, which CSE takes (takeKnownSide); only a join
-			// has edges a branch decides one by one, and only through what each passes for a parameter its test reads.
-			let join = table.itemAt(inCount, at: b) > 1 and forwarderShaped(f, b: b) and self.testsJoinValue(f, b: b)
+			let join = self.joinShaped(f, b: b)
 			table.setItemAt(shaped, at: b, value: join)
 			table.setItemAt(tests, at: b, value: testShaped(f, b: b))
 			if join then joins = true
@@ -228,10 +271,24 @@ export type Threader
 		for b in 0 upto nBlocks 'forwarders'
 			let forwarding = self.forwarder(f, b: b)
 			table.setItemAt(forwards, at: b, value: forwarding)
-			table.setItemAt(passes, at: b, value: self.passesOn(f, b: b))
+			var passing = self.passesOn(f, b: b)
+			if passing and keepsPreheaders then passing = not self.entersLoopAlone(f, b: b)
+			table.setItemAt(passes, at: b, value: passing)
 		end 'forwarders'
 		return merged
 	end 'facts'
+
+	// joinShaped is whether block b of f is a join shaped to be threaded through, by the edges countEdges counted. A block
+	// that one edge enters is decided by the branch that dominates it, which CSE takes (takeKnownSide); only a join has edges
+	// a branch decides one by one, and only through what each passes for a parameter its test reads.
+	function joinShaped(f ir.IrFunction, b Count) returns bool
+		return table.itemAt(inCount, at: b) > 1 and self.testsForwarded(f, b: b)
+	end 'joinShaped'
+
+	// testsForwarded is whether block b of f may be a forwarder and its branch tests a value of the join it would be.
+	function testsForwarded(f ir.IrFunction, b Count) returns bool
+		return forwarderShaped(f, b: b) and self.testsJoinValue(f, b: b)
+	end 'testsForwarded'
 
 	// countEdges counts the edges into each block of f, keeping the last of each, and clears which the walk back from an
 	// edge goes through (joinFacts).
@@ -378,6 +435,10 @@ export type Threader
 					named = true
 				end 'identity'
 				table.setItemAt(names, at: at, value: table.itemAt(mergeWith, at: at))
+				if not anyMerged 'firstMerge'
+					ir.resetFlags(mergedInto, n: nRegs)
+					anyMerged = true
+				end 'firstMerge'
 				table.setItemAt(mergedInto, at: ir.regIndex(table.itemAt(mergeWith, at: at)), value: true)
 			end 'params'
 		end 'blocks'
@@ -467,6 +528,19 @@ export type Threader
 		end 'find'
 		return not table.itemAt(isHeader, at: b)
 	end 'headerFree'
+
+	// entersLoopAlone is whether block b of f, which jumps on, is all that enters a loop from outside it: its preheader, as
+	// LoopFacts.existingPreheader finds it. The walk that numbers the blocks gives a header a lower number than every block
+	// that an edge back enters it from.
+	function entersLoopAlone(mutates self, f ir.IrFunction, b Count) returns bool
+		let head = ir.blockIndex(ir.jumpTarget(f.blockAt(b).term))
+		if self.headerFree(f, b: head) then return false
+		for e in graph.pred.rowStart(head) upto graph.pred.rowEnd(head) 'preds'
+			let p = graph.pred.entryAt(e)
+			if p != b and graph.reachedAt(p) and graph.rpoAt(p) < graph.rpoAt(head) then return false
+		end 'preds'
+		return graph.rpoAt(b) < graph.rpoAt(head)
+	end 'entersLoopAlone'
 
 	// passesOn is whether block b is shaped to pass edges on (passShaped) and nothing reads its constants, which an edge that
 	// leaves the block out leaves for the fold to remove: an edge that a threading moved off them left them unread.
@@ -795,7 +869,7 @@ export type Threader
 	// joinValue is whether r is one of block b's parameters, or a register a join's parameter was merged into, which stands
 	// for that parameter in the rounds after the merge.
 	function joinValue(f ir.IrFunction, b Count, r ir.Reg) returns bool
-		if table.itemAt(mergedInto, at: ir.regIndex(r)) then return true
+		if anyMerged and table.itemAt(mergedInto, at: ir.regIndex(r)) then return true
 		for i in 0 upto f.blockAt(b).paramCount 'params'
 			if f.blockParam(b, i: i) == r then return true
 		end 'params'

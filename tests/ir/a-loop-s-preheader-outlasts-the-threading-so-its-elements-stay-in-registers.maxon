@@ -1,0 +1,62 @@
+// A loop keeps its elements in registers where a test after it is threaded before they are kept. Both loops read their
+// elements before the loop, which leaves the preheader nothing but its jump, and the threading keeps it: in `heldAfter`
+// for the constant join that a held condition leaves, and in `decidedAfter` for a comparison that the one around it
+// decides. Each element is then read once before the loop and no element is stored in it.
+// expect-ir: heldAfter has 4 elemat
+// expect-ir: heldAfter has 2 storeat
+// expect-ir: decidedAfter has 4 elemat
+// expect-ir: decidedAfter has 2 storeat
+typealias Word = bits(64)
+
+typealias Words = Array with Word
+
+let wordMask = 0xFFFF as Word
+
+function truth(x bool) returns bool
+	return x
+end 'truth'
+
+function heldAfter(mutates w Words, rounds Count, p bool, q bool) returns Word
+	let first = try w.get(0) otherwise panic("heldAfter: no element 0")
+	let second = try w.get(1) otherwise panic("heldAfter: no element 1")
+	for _ in 0 upto rounds 'round'
+		let a = try w.get(0) otherwise panic("heldAfter: no element 0")
+		let b = try w.get(1) otherwise panic("heldAfter: no element 1")
+		try w.set(0, value: (a + b) and wordMask) otherwise panic("heldAfter: no element 0")
+		let c = try w.get(0) otherwise panic("heldAfter: no element 0")
+		try w.set(1, value: (b * 3 + c) and wordMask) otherwise panic("heldAfter: no element 1")
+	end 'round'
+	let c = truth(p and q)
+	if c 'yes'
+		print("both\n")
+		return first
+	end 'yes'
+	return first + second
+end 'heldAfter'
+
+function decidedAfter(mutates w Words, rounds Count, limit Count) returns Word
+	let first = try w.get(0) otherwise panic("decidedAfter: no element 0")
+	let second = try w.get(1) otherwise panic("decidedAfter: no element 1")
+	for _ in 0 upto rounds 'round'
+		let a = try w.get(0) otherwise panic("decidedAfter: no element 0")
+		let b = try w.get(1) otherwise panic("decidedAfter: no element 1")
+		try w.set(0, value: (a + b) and wordMask) otherwise panic("decidedAfter: no element 0")
+		let c = try w.get(0) otherwise panic("decidedAfter: no element 0")
+		try w.set(1, value: (b * 5 + c) and wordMask) otherwise panic("decidedAfter: no element 1")
+	end 'round'
+	if rounds > limit 'many'
+		print("many\n")
+		if rounds <= limit 'few'
+			print("few\n")
+		end 'few'
+	end 'many'
+	return first + second
+end 'decidedAfter'
+
+function main() returns ExitCode
+	var w = Words from [1, 2]
+	let n = CommandLine.args().count()
+	print("{heldAfter(w, rounds: 20, p: n > 0, q: n < 5)} {decidedAfter(w, rounds: 20, limit: n)}\n")
+	print("{try w.get(0) otherwise panic("w: index out of range")} {try w.get(1) otherwise panic("w: index out of range")}\n")
+	return 0
+end 'main'
