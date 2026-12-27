@@ -107,9 +107,30 @@ end 'handGoesOn'
 
 function handReleased(record Count, answer Count)
 	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
-	if answer == releaseHolds and __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold then serviceFreed(svc)
+	if wasLastHold(svc, answer: answer) then serviceFreed(svc)
 	freeUncounted(record)
 end 'handReleased'
+
+// wasLastHold drops the hold that a release left its message with, and says whether it was the last on the service.
+function wasLastHold(svc Count, answer Count) returns bool
+	return answer == releaseHolds and __Raw.atomicAdd(svc, offset: serviceCountOffset, value: stepDown) == behaviourHold
+end 'wasLastHold'
+
+// handEndsOfSpawned is handEnds of a message to a service that was spawned and is never muted. Where its hold is the last, it ends the
+// service's state too, as the drop routine of the service's handle type does: the box of the state, whose fields own none. It reads the state
+// before the record is freed, which may be another service's from then on.
+export function handEndsOfSpawned(record Count)
+	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
+	let answer = behaviourRelease(record, finish: __Raw.codeAddress("handGoesOn"))
+	if answer == releaseMuted then panic("a message made by hand ends no state of a service that is muted")
+	if wasLastHold(svc, answer: answer) 'last'
+		if __Raw.loadWord(svc, offset: serviceEndingOffset) != 0 then panic("a message made by hand runs no finish of its service")
+		let state = __Raw.loadWord(svc, offset: serviceStateOffset)
+		serviceFreed(svc)
+		free(state)
+	end 'last'
+	freeUncounted(record)
+end 'handEndsOfSpawned'
 
 // fireTimersOfTheHour fires every timer due within two hours, on every processor's heap, from the running green thread. No stop lands
 // between a read of its thread's context and the end of what takes it (stopHeldOff): a green thread that is stopped there goes on on

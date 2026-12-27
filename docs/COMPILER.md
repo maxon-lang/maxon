@@ -8864,7 +8864,10 @@ same routines and the same image.
   actions (`signals.maxon`). `kill` of the process's own id sends a signal to the process, which the main thread takes unless it
   blocks it, else the first thread that does not; `kill` of another process is a gap of `processes`; `tgkill` sends it to the
   thread it names. A thread takes a signal at the boundary between two of its IR operations, as a system call returns and at the start of
-  `rt.moreStack` and `rt.moreStackBig`, never inside a routine or the other intrinsic code, which hold it to the next boundary; the search's signal delay holds one sent to
+  `rt.moreStack` and `rt.moreStackBig`. One that a handler's mask held is taken as `rt_sigreturn` opens the mask, before the code that the
+  handler goes back to runs an instruction, `rt.asyncPreempt` among it (`signalsOnReturn`), as the kernel gives it. Never does a thread take one
+  inside a routine or the other intrinsic code, which hold it to the next boundary, that which `rt.fault` lets through with its
+  `rt_sigprocmask` too; the search's signal delay holds one sent to
   another thread that many of its own steps more. A wait the signal breaks ends as Linux's: made again under `SA_RESTART` (a futex
   wait without a timeout, a read of an eventfd or a timerfd) or where no handler runs, `EINTR` otherwise; `epoll_wait` always
   fails with `EINTR`, and a sleep or a futex wait with a timeout fails with `EINTR` after a handler and waits on to its deadline

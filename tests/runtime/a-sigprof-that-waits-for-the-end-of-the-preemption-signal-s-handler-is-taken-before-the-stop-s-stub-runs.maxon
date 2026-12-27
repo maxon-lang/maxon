@@ -1,0 +1,102 @@
+// The handler of the preemption signal has the thread go on in rt.asyncPreempt, and SIGPROF waits for its end. The system gives one that waits
+// before the thread runs its next instruction, which is then the stub's first, so the sample is of the code that was stopped and of its callers.
+// Were it given later, it would find the scheduler on the worker's stack, whose place has no way to them.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the loop was stopped: yes
+//> samples: 1
+//> the sample is of the loop and of its callers: yes
+
+let testMost = 32 as Count
+
+let testReturnsBytes = 256 as Count
+
+// The words that main shares with the thread that stops it: main's context, the profile, that main is in its loop, and that it may leave it.
+let testContextOffset = 0 as Count
+
+let testProfileOffset = 8 as Count
+
+let testHereOffset = 16 as Count
+
+let testGoOffset = 24 as Count
+
+let testWordsBytes = 32 as Count
+
+let testNanos = 10000000000 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		// The one stop is the test's.
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		_ = schedPin()
+		stackStands()
+		let profile = ringProfileBegun()
+		testStopped(scheduler, profile: profile)
+		ringProfileEnded(profile)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testStopped(scheduler Count, profile Count)
+		let wanted = __Raw.frameBuffer(testReturnsBytes)
+		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
+		let context = __Raw.threadContext()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testContextOffset, value: context)
+		__Raw.storeWord(words, offset: testProfileOffset, value: profile)
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		let stops = __Raw.loadWord(proc, offset: procPreemptsOffset)
+		let code = __Raw.loadWord(context, offset: contextSignalCodeOffset)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testInHandler"))
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testStops"), argument: words)
+		// Called by its address, so that its code is not made a part of this function's.
+		_ = __Raw.callCode1(__Raw.codeAddress("testSpins"), arg1: words)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
+		reportIs("the loop was stopped", ok: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procPreemptsOffset), right: stops) == 1)
+		print("samples: {samplesTaken(profile)}\n")
+		let sample = lastSample(profile)
+		reportIs("the sample is of the loop and of its callers", ok: sampleFlags(sample) == 0 and inFunction(sampleFrame(sample, index: 0), code: __Raw.codeAddress("testSpins")) and endsWithCallers(sample, code: __Raw.codeAddress("testStopped"), wanted: wanted, count: callers))
+	end 'testStopped'
+
+	function testSpins(words Count) returns Count
+		__Raw.storeRelease(words, offset: testHereOffset, value: set)
+		var turns = 0 as Count
+		while __Raw.loadAcquire(words, offset: testGoOffset) == unset 'spins'
+			turns = __Raw.wrappingAdd(turns, right: 1)
+		end 'spins'
+		// The call past the loop has the function keep a frame record.
+		osyield()
+		return turns
+	end 'testSpins'
+
+	// testInHandler is what the preemption signal's handler calls: SIGPROF comes first, and waits for the handler's end.
+	function testInHandler(signalContext Count)
+		signalOwnThread(profileSignal)
+		preemptSignal(signalContext)
+	end 'testInHandler'
+
+	// testStops asks main's green thread to stop as the monitor does, once it is in its loop, and lets it go once the ring has a sample.
+	function testStops(context Count)
+		let words = testThreadArgument(context)
+		let profile = __Raw.loadWord(words, offset: testProfileOffset)
+		let spinner = __Raw.loadWord(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testHereOffset), was: unset), withinNanos: testNanos) then panic("main never came to its loop")
+		if not preemptOne(schedulerOf(context), proc: __Raw.loadAcquire(spinner, offset: contextProcOffset), again: false) then panic("no green thread was there to stop")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: mxcpuHeaderBytes), withinNanos: testNanos) then panic("no sample came")
+		__Raw.storeRelease(words, offset: testGoOffset, value: set)
+		endTestThread(context)
+	end 'testStops'
+#endif
