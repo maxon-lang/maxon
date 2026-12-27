@@ -1,0 +1,122 @@
+// The child of a clone runs on its parent's thread and in its memory until it executes, and a kill may end it at any instruction: in a
+// door, whose frame the thread's context then names, and between two stores of a take of the area. The parent goes on with the words
+// that it had before the clone, and with an area that it can use.
+// model-gap: processes
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> killed in a door that is used in another's call: the innermost door yes, the area yes, 16384 bytes keep their words yes
+//> killed as the area's slow path has its reserve: the innermost door yes, the area yes, 16384 bytes keep their words yes
+//> killed as the kept block comes into use: the innermost door yes, the area yes, 16384 bytes keep their words yes
+
+// testLargeBytes is what the objects of testLarge take together, each as large as one may be.
+let testLargeBytes = 16384 as Count
+
+let testPartBytes = 4096 as Count
+
+// testDepth is how many frames of testLarge go past the first block of the area.
+let testDepth = 5 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, and a pinned green thread's clones are all of one thread.
+	sleepMs(0)
+	schedPin()
+	// The area keeps the block that these frames linked.
+	_ = __Raw.onWorkerStack(__Raw.codeAddress("testLarge"), arg1: testDepth)
+	testKilled("in a door that is used in another's call", code: __Raw.codeAddress("testInDoor"))
+	testKilled("as the area's slow path has its reserve", code: __Raw.codeAddress("testWithReserve"))
+	testKilled("as the kept block comes into use", code: __Raw.codeAddress("testAtKeptBlock"))
+	return 0
+end 'main'
+
+// testKilled makes a clone whose child runs the code at an address, and says whether the thread has what it had before.
+function testKilled(place String, code Count)
+	let words = keep(cloneWordsBytes)
+	__Raw.storeWord(words, offset: cloneCodeOffset, value: code)
+	let door = testDoor()
+	let top = testArea(stackRecordAreaTopOffset)
+	let limit = testArea(stackRecordAreaEndOffset)
+	let block = testArea(stackRecordAreaBlockOffset)
+	enterBlocking()
+	let pid = __Raw.onWorkerStack(__Raw.codeAddress("cloneChild"), arg1: words)
+	exitBlocking()
+	if failed(pid) then panic("no child")
+	reapClone(pid)
+	let sameDoor = testDoor() == door
+	let sameArea = testArea(stackRecordAreaTopOffset) == top and testArea(stackRecordAreaEndOffset) == limit and testArea(stackRecordAreaBlockOffset) == block
+	print("killed {place}: the innermost door {testYesNo(sameDoor)}, the area {testYesNo(sameArea)}, ")
+	let holds = __Raw.onWorkerStack(__Raw.codeAddress("testLarge"), arg1: testDepth) != 0
+	print("{testLargeBytes} bytes keep their words {testYesNo(holds)}\n")
+end 'testKilled'
+
+function testDoor() returns Count
+	return __Raw.loadWord(__Raw.threadContext(), offset: contextNestedDoorOffset)
+end 'testDoor'
+
+// testArea is a word of the record of the thread's own stack, on which nothing runs as it is read.
+function testArea(offset Count) returns Count
+	return __Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: offset)
+end 'testArea'
+
+function testInDoor(_ Count) returns Count
+	return __Raw.onWorkerStack(__Raw.codeAddress("testEnds"), arg1: 0)
+end 'testInDoor'
+
+// testWithReserve ends where areaGrown is while it takes memory of the system: the record's end is past the reserve (isOwnArea).
+function testWithReserve(_ Count) returns Count
+	let record = __Raw.runningStackRecord()
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.wrappingAdd(__Raw.loadWord(record, offset: stackRecordAreaEndOffset), right: areaReserveBytes))
+	return testEnds(0)
+end 'testWithReserve'
+
+// testAtKeptBlock ends before the last store of rt.areaMore: the block that the record keeps is the one in use.
+function testAtKeptBlock(_ Count) returns Count
+	let record = __Raw.runningStackRecord()
+	let kept = __Raw.loadWord(record, offset: stackRecordAreaSpareOffset)
+	if kept == noAreaBlock then panic("the area keeps no block")
+	let header = areaHeader(kept)
+	__Raw.storeWord(header, offset: areaBelowTopOffset, value: __Raw.loadWord(record, offset: stackRecordAreaTopOffset))
+	__Raw.storeWord(record, offset: stackRecordAreaTopOffset, value: __Raw.wrappingAdd(kept, right: testPartBytes))
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.loadWord(header, offset: areaReachOffset))
+	__Raw.storeWord(record, offset: stackRecordAreaBlockOffset, value: kept)
+	return testEnds(0)
+end 'testAtKeptBlock'
+
+function testEnds(_ Count) returns Count
+	_ = signalProcess(osProcessId(), signal: killSignal)
+	panic("a killed child went on")
+end 'testEnds'
+
+// testLarge writes the objects of its frame, calls itself, and gives whether every frame has the words that it wrote.
+function testLarge(levels Count) returns Count
+	let first = __Raw.frameBuffer(testPartBytes)
+	let second = __Raw.frameBuffer(testPartBytes)
+	let third = __Raw.frameBuffer(testPartBytes)
+	let fourth = __Raw.frameBuffer(testPartBytes)
+	testWrite(first)
+	testWrite(second)
+	testWrite(third)
+	testWrite(fourth)
+	let below = levels == 0 or testLarge(levels - 1) != 0
+	return 1 if below and testHolds(first) and testHolds(second) and testHolds(third) and testHolds(fourth) else 0
+end 'testLarge'
+
+// testWrite has each word of a part hold its own address, which no other frame's does.
+function testWrite(part Count)
+	var at = 0 as Count
+	while at < testPartBytes 'words'
+		__Raw.storeWord(part, offset: at, value: __Raw.wrappingAdd(part, right: at))
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+end 'testWrite'
+
+function testHolds(part Count) returns bool
+	var at = 0 as Count
+	while at < testPartBytes 'words'
+		if __Raw.loadWord(part, offset: at) != __Raw.wrappingAdd(part, right: at) then return false
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'words'
+	return true
+end 'testHolds'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'

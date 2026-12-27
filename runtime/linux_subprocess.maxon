@@ -378,20 +378,22 @@
 		exitBlocking()
 	end 'reapClone'
 
-	// The words that cloneExec hands cloneChild.
-	let cloneRunOffset = 0 as Count
+	// The words that cloneExec hands cloneChild: what the child runs, its arguments, and room for areaRewound.
+	let cloneCodeOffset = 0 as Count
 
-	let clonePathOffset = 8 as Count
+	let cloneRunOffset = 8 as Count
 
-	let cloneVectorOffset = 16 as Count
+	let clonePathOffset = 16 as Count
 
-	let cloneDirectoryOffset = 24 as Count
+	let cloneVectorOffset = 24 as Count
 
-	let cloneEnvpOffset = 32 as Count
+	let cloneDirectoryOffset = 32 as Count
 
-	let cloneWritersOffset = 40 as Count
+	let cloneEnvpOffset = 40 as Count
 
-	let cloneAreaOffset = 48 as Count
+	let cloneWritersOffset = 48 as Count
+
+	let cloneAreaOffset = 56 as Count
 
 	let cloneWordsBytes = cloneAreaOffset + areaCallBytes
 
@@ -404,6 +406,7 @@
 		_ = __Raw.syscall2(linuxSysRtSigpending, arg1: fieldAt(run, offset: runWaitingOffset), arg2: linuxSignalMaskBytes)
 		if wordAt(run, offset: runLaunchKindOffset) == launchReaper then startNoted(wordAt(run, offset: runWaitingOffset))
 		let words = __Raw.frameBuffer(cloneWordsBytes)
+		__Raw.storeWord(words, offset: cloneCodeOffset, value: __Raw.codeAddress("execChild"))
 		__Raw.storeWord(words, offset: cloneRunOffset, value: run)
 		__Raw.storeWord(words, offset: clonePathOffset, value: path)
 		__Raw.storeWord(words, offset: cloneVectorOffset, value: vector)
@@ -419,16 +422,21 @@
 
 	// cloneChild is the clone and its child, on the worker's stack (__Raw.onWorkerStack): the child runs below this frame until it executes
 	// or exits, and so on a stack that no code of it can outgrow or replace while the parent waits in the clone. The one word it is given
-	// is the address of the arguments of execChild, by the offsets above. Go's child runs on the goroutine's stack, whose growth it forbids
-	// (stackFork). The functions of the child never return, and take their room of the area of the stack that both run on: the parent gives
-	// it back, with a block that the child has linked for it.
+	// is the address of the words by the offsets above, which it gives the function that the child runs. Go's child runs on the goroutine's
+	// stack, whose growth it forbids (stackFork). The functions of the child never return, and take their room of the area of the stack that
+	// both run on: the parent gives it back, with a block that the child has linked for it. A kill may end the child at any instruction, in a
+	// door too, whose frame the thread's context then names: the parent has the word as it was before anything of its own uses a door.
 	function cloneChild(words Count) returns Count
+		let context = __Raw.threadContext()
+		let door = __Raw.loadWord(context, offset: contextNestedDoorOffset)
 		let record = __Raw.runningStackRecord()
 		let block = __Raw.loadWord(record, offset: stackRecordAreaBlockOffset)
 		let top = __Raw.loadWord(record, offset: stackRecordAreaTopOffset)
+		let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
 		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
-		if pid == 0 then execChild(wordAt(words, offset: cloneRunOffset), path: wordAt(words, offset: clonePathOffset), vector: wordAt(words, offset: cloneVectorOffset), directory: wordAt(words, offset: cloneDirectoryOffset), envp: wordAt(words, offset: cloneEnvpOffset), writers: wordAt(words, offset: cloneWritersOffset))
-		areaRewound(record, block: block, top: top, call: __Raw.wrappingAdd(words, right: cloneAreaOffset))
+		if pid == 0 then _ = __Raw.callCode1(wordAt(words, offset: cloneCodeOffset), arg1: words)
+		__Raw.storeWord(context, offset: contextNestedDoorOffset, value: door)
+		areaRewound(record, block: block, top: top, limit: limit, call: __Raw.wrappingAdd(words, right: cloneAreaOffset))
 		return pid
 	end 'cloneChild'
 
@@ -456,7 +464,7 @@
 		end 'signals'
 	end 'handedSignals'
 
-	// execChild is the child of a clone: it closes its copy of each fd of the writers' list but the files of its own streams, a list
+	// execChild is the child of a clone, by the words of cloneExec: it closes its copy of each fd of the writers' list but the files of its own streams, a list
 	// that the fork lock that the run holds alone keeps as it is, before any step that may fail and end it (closeWriters,
 	// linux.maxon); it takes the lead of what the run names, if anything (runLeadsOffset), moves to the zero-terminated directory unless that is noDirectory, gives itself
 	// back the open-file limit the process started with where its limit still reads as raised (restoreFileLimit), and
@@ -471,16 +479,17 @@
 	// clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the parent made for it before the clone
 	// and the writers' list: it allocates nothing, takes no lock, changes no state of the scheduler, and returns from nothing (execve
 	// or exit_group ends it), so no frame of the parent's is used again. The words it writes to the parent's frame past the clone are
-	// the ones the parent writes itself when it resumes (the compiler takes the call of execChild for one that returns, so a value the
+	// the ones the parent writes itself when it resumes (the compiler takes the call of the child's code for one that returns, so a value the
 	// parent holds across the clone keeps its place on the child's path too), and its own frames are below the parent's stack pointer.
 	// Every signal is blocked from before the clone, so that no handler runs on the shared memory: the child gives the preemption
 	// signal and a watched interrupt, the signals with a handler, their default action, in its own table of actions, which clone
 	// without CLONE_SIGHAND copies, and gives itself its mask (execMask) just before the execve, which keeps the mask, as a forked
 	// child had it.
-	function execChild(run Count, path Count, vector Count, directory Count, envp Count, writers Count)
+	function execChild(words Count) returns Count
+		let run = wordAt(words, offset: cloneRunOffset)
 		let kind = wordAt(run, offset: runLaunchKindOffset)
 		if kind != launchReaped 'run'
-			closeWriters(writers, run: run)
+			closeWriters(wordAt(words, offset: cloneWritersOffset), run: run)
 			defaultActions(run)
 		end 'run'
 		let leads = wordAt(run, offset: runLeadsOffset)
@@ -488,6 +497,7 @@
 		if leads == childLeadsGroup then failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
 		if kind != launchReaper then placeStreams(run)
 		if kind != launchReaped 'started'
+			let directory = wordAt(words, offset: cloneDirectoryOffset)
 			if directory != noDirectory 'directory'
 				let moved = __Raw.syscall1(linuxSysChdir, arg1: directory)
 				if failed(moved) then failChild(run, errno: errnoOf(moved) or unmovedMark)
@@ -507,10 +517,11 @@
 		if givenMask(run) then handedSignals(run)
 		var mask = execMask(run, kind: kind)
 		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: __Raw.addressOf(mask), arg3: 0, arg4: linuxSignalMaskBytes))
-		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
+		let result = __Raw.syscall3(linuxSysExecve, arg1: wordAt(words, offset: clonePathOffset), arg2: wordAt(words, offset: cloneVectorOffset), arg3: wordAt(words, offset: cloneEnvpOffset))
 		var errno = errnoOf(result)
 		if kind == launchReaper then errno = errno or reaperMark
 		failChild(run, errno: errno)
+		panic("the child of a clone went on past its end")
 	end 'execChild'
 
 	// defaultActions gives the child the default action of every signal but an ignored one that may stay so, in its own table of actions,

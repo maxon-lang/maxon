@@ -9811,6 +9811,8 @@ Such a nested door names itself in one more word of the context, `contextNestedD
 the word that it found there (`nestedDoorBelowX64`, `nestedDoorBelowArm64`), so the nested doors are a list from the innermost out, which
 ends with 0. The frame has the older word before the context names the frame, and the context has the older word again before the frame goes, so
 the list is true between any two instructions, for a handler's own doors too, and it is 0 as an outermost door begins, which the machine model checks. The
+child of a Linux clone uses doors in its parent's memory, on the parent's thread, and a kill may end it in one with its frame named for good, so
+the parent has the word that it had before the clone put back as it comes out of the clone (`cloneChild`). The
 debugger and the profiler alone read it: the system's code keeps no frame pointer that a walk may follow, and the list is what leads from
 it to the function that called it. The code for it lies past the return of each door, so an outermost door runs none of it; a nested one takes 16
 instructions more on arm64.
@@ -10030,8 +10032,8 @@ block's first object and a block that is kept.
   return address that its own code left there before the start. The blocks after the first 64 KiB are
   mappings of the system's, since the code on that stack may hold the page heap's lock. A give keeps the block that it gives back and
   returns the one kept before to the system, a take that the kept block is too small for returns that one too, and the thread's end returns
-  the last (`endOwnArea`). The child of a Linux clone runs on its parent's stack and record and never returns, so the parent puts the area
-  back as it was (`areaRewound`). Each block is twice as large as the one before it, up to 1 MiB,
+  the last (`endOwnArea`). The child of a Linux clone runs on its parent's stack and record and never returns, and a kill may end it between
+  two stores of a take or a give, so the parent puts the area back as it was (`areaRewound`). Each block is twice as large as the one before it, up to 1 MiB,
   and the blocks of one stack take 256 MiB at most, which bounds a thread's mappings at some 260: a recursion that only fills areas
   ends in `panic: stack overflow` as one that fills the stack does. The last 8 KiB of a block of a thread's own stack are out of reach of
   all but the slow path, which runs on that stack itself. A handler's area does not grow: a handler that spends it is a fatal error.
