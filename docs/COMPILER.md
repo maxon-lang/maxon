@@ -10148,8 +10148,8 @@ fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/d
   records change they are not followed, and the listing says that the stack is unavailable. The bounds in the record hold
   no address until both are of the new stack (`stackIs`), since a door asks them whether it stands on that stack, and a handler of a signal may use one
   between the stores.
-- **The stack that is left** goes back to the system, but not once the world is frozen (`stacksStand`): the dump may be reading it. The green
-  thread goes on to its stop then, from where the dump lists it.
+- **The stack that is left** goes back to the system, in a world that is frozen for a dump too: the dump reads none. A green thread moves only
+  on the thread that runs it, which the dump's list names and so refuses, and one that the list holds does not run.
 - **`MAXON_MOVE_STACKS=<n>`** has every limit above every stack pointer, so that each check comes to `rt.moreStack`, and moves the stack at
   every nth of a thread's, whether it has the room or not, as Go's `stackForceMove`. The stack that is left cannot be read or written any
   more and holds no memory, and stays so until 64 others have been left (`retireStack`), so that a use of an address of it is a fault. The link leaves most checks

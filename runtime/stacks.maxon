@@ -175,21 +175,18 @@ let stackChanges = 2 as Count
 	end 'stackGrown'
 
 	// goneOver has the running green thread's stack go over to one of a class and gives up the stack that it leaves. It gives how far the two are
-	// apart.
+	// apart. It gives it up in a frozen world too, which an end does not (putOtherStack): the dump reads no stack that a move leaves
+	// (dumpGreenStack).
 	function goneOver(context Count, scheduler Count, g Count, class Count, lowest Count) returns Count
 		let span = switchedStackSpan(g)
 		let error = systemError()
 		let distance = stackMoved(context, g: g, onto: takeStack(context, scheduler: scheduler, class: class), lowest: lowest)
-		// Where the world is frozen the old stack stays, and the green thread goes on to the stop that it is asked for: the dump lists its calls
-		// from there, and could not from here.
-		if not stacksStand(scheduler, context: context) 'left'
-			if stackMoves(scheduler) != 0 'moved'
-				retireStack(scheduler, span: span)
-				_ = __Raw.atomicAdd(__Raw.loadWord(scheduler, offset: schedRetiredStacksOffset), offset: movedCountOffset, value: 1)
-			end 'moved' else if not cacheStack(context, span: span) 'grown'
-				shareStack(context, scheduler: scheduler, span: span)
-			end 'grown'
-		end 'left'
+		if stackMoves(scheduler) != 0 'moved'
+			retireStack(scheduler, span: span)
+			_ = __Raw.atomicAdd(__Raw.loadWord(scheduler, offset: schedRetiredStacksOffset), offset: movedCountOffset, value: 1)
+		end 'moved' else if not cacheStack(context, span: span) 'grown'
+			shareStack(context, scheduler: scheduler, span: span)
+		end 'grown'
 		systemErrorIs(error)
 		return distance
 	end 'goneOver'
@@ -363,8 +360,9 @@ let stackChanges = 2 as Count
 		_ = writeSlot(slot, data: word, length: wordBytes)
 	end 'writeMoveCount'
 
-	// retireStack puts the stack of a span that nobody has any more, a dump neither (stacksStand), out of everybody's reach, so that a use of an
-	// address of it is a fault, and has one that has been so for retiredStacks others go back to the system. Only a stack with a mapping of its own is retired (takeStack).
+	// retireStack puts the stack of a span that nobody has any more, a dump neither, out of everybody's reach, so that a use of an address of
+	// it is a fault, and has one that has been so for retiredStacks others go back to the system. Only a stack with a mapping of its own is
+	// retired (takeStack).
 	function retireStack(scheduler Count, span Count)
 		closeStack(span)
 		let ring = __Raw.loadWord(scheduler, offset: schedRetiredStacksOffset)
