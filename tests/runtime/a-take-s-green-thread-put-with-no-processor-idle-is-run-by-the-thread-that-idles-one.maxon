@@ -37,14 +37,20 @@ function runBesideHeld(scheduler Count, onRing bool)
 	greenSetArgument(taken, index: 0, value: ran)
 	if not markReady(taken) then panic("the green thread was not new")
 	setEntryLink(taken, next: noGreen)
+	let mainProc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
 	if onRing 'ring'
-		injectGreenList(scheduler, proc: __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset), list: taken)
+		injectGreenList(scheduler, proc: mainProc, list: taken)
 	end 'ring' else 'global'
 		lock(scheduler, offset: schedLockOffset)
 		injectGreenList(scheduler, proc: noProc, list: taken)
 	end 'global'
 	testHoldsChange(scheduler, clear: 0, add: testDropGo)
 	while __Raw.loadAcquire(ran, offset: 0) == 0 'waiting'
+		// The count of idle processors is read before the queue, which only ever empties from here: idle then queued is both at once.
+		if __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) != 0 'idled'
+			if onRing and not runqEmpty(mainProc) then panic("a processor was idled with the green thread that a take put on its taker's ring still on it")
+			if not onRing and globalQueued(scheduler) then panic("a processor was idled with the green thread that a take put on the global run queue still on it")
+		end 'idled'
 		__Raw.spinPause()
 	end 'waiting'
 	testHoldsChange(scheduler, clear: everyHold, add: 0)

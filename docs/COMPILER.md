@@ -8443,7 +8443,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     and all, and a mark alone is an empty line. The old lines must stand in the file once, as whole lines. A figure of the
     runtime's layout in a new line is written `@abi(<name>+<name>)`, the sum in bytes of those constants of
     `maxon-bin/backend/abi.tsv`, so that a change of the layout moves the fault with it. `red` is a text that the first line of
-    the report of a red seed holds. `seeds` is how many seeds, from 1, may find the fault with that text,
+    the report of a red seed holds, and one that the row's own fault alone gives; where the report of the fault names nothing
+    that another fault would not, a comment of the row says so. `seeds` is how many seeds, from 1, may find the fault with that text,
     at most 10000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where no test of
