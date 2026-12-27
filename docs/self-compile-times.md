@@ -1985,6 +1985,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 14:50:36 | 4c248bde | A program for the machine model keeps no project, so the scheduler lane holds 3.3 GB where it held 6.0 | 516883 | 9641 | 9354 | 9175 | 25756672 | 1956.0 | 2057.6 | eric-pc x64-windows | Lint +31.5% since 04ea43cf | 5180 | 119813 | 2.1 | 1.2 | 0.2 | 29176 | — | 259308703254 (index 97.567073, 9a4a32f2) |
 | 2026-12-27 14:55:25 | 4ab71295 | Each processor keeps service records, and moves them a batch at a time under the table's lock | 516886 | 9256 | 8970 | 9008 | 25758080 | 1957.8 | 2057.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5158 | 119953 | 0.4 | 2.1 | 0.4 | 29409 | — | 259249490132 (index 97.626892, 4c248bde) |
 | 2026-12-27 15:02:28 | 1349206e | An array is refused at its join before a waiting element is, and a waiting integer past the signed word joins | 516981 | 9324 | 9183 | 9020 | 25762496 | 1954.2 | 2054.5 | eric-pc x64-windows | Lint +32.2% since 04ea43cf | 5162 | 119953 | 3.1 | 3.0 | 1.3 | 29334 | — | 259272032746 (index 97.661536, 4ab71295) |
+| 2026-12-27 15:08:14 | a4fbb11d | fuzz --scheduler names a failing seed on standard error as soon as its run ends, so a night that is cut loses none | 516992 | 9271 | 8948 | 9123 | 25763520 | 1954.6 | 2058.2 | eric-pc x64-windows | Lint +31.7% since 04ea43cf | 5113 | 119953 | 5.2 | 2.1 | 0.8 | 29219 | — | 259376320616 (index 97.782528, 1349206e) |
 
 ## Accepted rises
 
@@ -3129,6 +3130,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 14:50:36 | 4c248bde | eric-pc x64-windows | 6 | 49376030 | 11032.7 | 15156 | 1133.4 | 1.998 | 2.39 | 1.82 | — | 31539541 | 2.000 |
 | 2026-12-27 14:55:25 | 4ab71295 | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15640 | 1131.3 | 1.998 | 2.32 | 1.88 | — | 31539541 | 2.000 |
 | 2026-12-27 15:02:28 | 1349206e | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15671 | 1135.9 | 1.998 | 1.98 | 1.79 | — | 31539541 | 2.000 |
+| 2026-12-27 15:08:14 | a4fbb11d | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15421 | 1127.3 | 1.998 | 1.89 | 1.74 | — | 31539541 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
