@@ -1,8 +1,8 @@
-// `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the two jobs that the nightly
+// `manual-tests`: the files of tests that are run by hand (`*.manual.maxtest`), each by itself, in the three jobs that the nightly
 // runs (docs/COMPILER.md, "Manual tests"). The list (tools/ci/manualtests.tsv) names the files that the first job does not run,
 // and why, so that a file with no row runs.
 //
-//     ci manual-tests <first|second> <compiler>
+//     ci manual-tests <first|second|third> <compiler>
 //
 // The program runs in the repository's root.
 
@@ -26,12 +26,19 @@ let secondJobProcessMs = 1000000 as Count
 
 let secondJobRunMs = 1060000 as WaitDeadlineMs
 
+// The bounds of one file of the third job, which has the step's time to itself: the rows of the plants files are one file, whose
+// processes run at once, the longest of them for most of its time.
+let thirdJobProcessMs = 1800000 as Count
+
+let thirdJobRunMs = 2000000 as WaitDeadlineMs
+
 // The most that is kept of each stream of a run.
 let manualKeptBytes = 16 * 1024 * 1024 as ByteLimit
 
 enum ManualJob
 	first = "first"
 	second = "second"
+	third = "third"
 end 'ManualJob'
 
 // The time that one file of a job may take.
@@ -50,16 +57,29 @@ function boundsOf(job ManualJob) returns ManualBounds
 	return match job 'job'
 		first gives ManualBounds.make(firstJobProcessMs, runMs: firstJobRunMs)
 		second gives ManualBounds.make(secondJobProcessMs, runMs: secondJobRunMs)
+		third gives ManualBounds.make(thirdJobProcessMs, runMs: thirdJobRunMs)
 	end 'job'
 end 'boundsOf'
 
-// Where a row puts its file: run by a person, by a step of the gate, by a test whose fixture it is, or by the second job.
+// Where a row puts its file: run by a person, by a step of the gate, by a test whose fixture it is, or by the second or third job.
 enum ManualPlace
 	hand = "hand"
 	gate = "gate"
 	fixture = "fixture"
 	second = "second"
+	third = "third"
 end 'ManualPlace'
+
+// The job that runs a file whose row puts it at place, if any does.
+function jobOfPlace(place ManualPlace) returns Option with ManualJob
+	return match place 'place'
+		hand or
+		gate or
+		fixture gives Option.none
+		second gives Option.some(ManualJob.second)
+		third gives Option.some(ManualJob.third)
+	end 'place'
+end 'jobOfPlace'
 
 type ManualRow
 	let file as String
@@ -112,7 +132,7 @@ end 'manualRows'
 
 function jobRuns(job ManualJob, file String, rows ManualRows) returns bool
 	for row in rows 'rows'
-		if row.file == file then return job == ManualJob.second and row.place == ManualPlace.second
+		if row.file == file then return jobOfPlace(row.place).holds(job)
 	end 'rows'
 	return job == ManualJob.first
 end 'jobRuns'
@@ -302,9 +322,9 @@ end 'reportManualTimes'
 
 // `args` are the words after `manual-tests`, and `tier` is the hash tier that the environment names, empty where it names none.
 function runManualTests(arguments StringArray, root String, tier String, mutates runner R, mutates log L) uses R, L throws CiFault where R implements ManualRunner, L implements Log
-	try expectArguments(arguments, count: 2, form: "<first|second> <compiler>", command: "manual-tests")
+	try expectArguments(arguments, count: 2, form: "<first|second|third> <compiler>", command: "manual-tests")
 	let word = argumentAt(arguments, at: 0)
-	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first and second")
+	let job = try ManualJob.fromRawValue(word) otherwise throw CiFault.usage("`{word}` is no job of manual-tests, which are first, second and third")
 	let text = try repositoryText(root, name: manualListPath)
 	let files = try manualJobFiles(job, rows: try manualRows(text), tracked: try trackedManualFiles(root))
 	try log.summary("## Manual tests, {job.rawValue} job\n")

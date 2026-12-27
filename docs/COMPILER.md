@@ -208,7 +208,7 @@ branch a newer push replaces the older run.
 **What the workflows run is a program, `tools/ci`**, a command for each thing: `targets` (the matrices and lists of the table of
 targets), `verdict` (below), `green <sha> [owner/repo]` (wait for CI's verdict on a commit), `workflows [<dir>|--fresh-clone]` (the
 rule every workflow holds, below), `canra-outdated <owner/repo> <compiler>` (the weekly check of the saved Canra specs, below) and
-`manual-tests <first|second> <compiler>` (the manual files of tests that the nightly runs, "Manual tests" below). A job that runs one builds the program first with the pinned seed, by the composite action
+`manual-tests <first|second|third> <compiler>` (the manual files of tests that the nightly runs, "Manual tests" below). A job that runs one builds the program first with the pinned seed, by the composite action
 `.github/actions/seed-tool` (`source: tools/ci`, giving `bin/ci`), which fetches the seed (`tools/scripts/fetch-seed.sh --if-stale`) and
 builds with the flags of `tools/gate/seed-build-flags` and the cache off, so it needs no compiler of the commit it judges. Such a job's
 checkout holds `tools/ci/`, the action, `tools/scripts/fetch-seed.sh`, `tools/scripts/lib/`, `tools/scripts/seed-tag`,
@@ -416,8 +416,8 @@ replays it, and the artifact holds the logs of the failed shards. The workflow w
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native` (on Windows both executables end in `.exe`).
 
 The same night runs the files of tests that are run by hand, in the job `manual-tests` ("Manual tests" below): one job of the template
-with a matrix of two, `first` and `second`, on the services runner, x64 Linux, alone. Each takes its compiler through
-`nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests <first|second> "$FUZZ_COMPILER"`, the job under
+with a matrix of three, `first`, `second` and `third`, on the services runner, x64 Linux, alone. Each takes its compiler through
+`nightly-fuzz-compiler`, builds `bin/ci` by `seed-tool` and runs `bin/ci manual-tests <first|second|third> "$FUZZ_COMPILER"`, the job under
 `timeout-minutes: 40` and that step under 36, with `GH_TOKEN` empty, so the tests are given no token. It takes no range of seeds and has no permission beyond the workflow's; a red file
 makes the job, and so the night's verdict, red.
 
@@ -1498,7 +1498,7 @@ skipped ticks) are the ones to run on Windows, and on every target, whenever the
 tests that stay in the gate hold only what does not depend on how late a wake comes.
 
 **The nightly runs the manual files of tests.** The job `manual-tests` of `nightly-fuzz.yml` runs the tracked files `*.manual.maxtest` on
-x64 Linux, in two jobs, each by `bin/ci manual-tests <first|second> <compiler>`. `tools/ci/manualtests.tsv` names the files that the first
+x64 Linux, in three jobs, each by `bin/ci manual-tests <first|second|third> <compiler>`. `tools/ci/manualtests.tsv` names the files that the first
 job does not run: tab-separated, a header, then a row `file`, `where`, `reason` for each, sorted by file.
 
 | `where` | The file runs |
@@ -1507,6 +1507,7 @@ job does not run: tab-separated, a header, then a row `file`, `where`, `reason` 
 | `gate` | in CI by a step of the gate, which the reason names |
 | `fixture` | never by itself: it is the fixture of another test |
 | `second` | in the second job, for its time |
+| `third` | in the third job, for a time past the second's bounds |
 
 **A new manual file of tests needs no row**: it runs in the first job, by itself. Give it one only where that job is not to run it. The
 command refuses a list with a row for a file that git does not track, a file listed twice, an unknown `where` or no reason, and a job
@@ -1527,6 +1528,7 @@ Each job bounds a file by its own times, `--timeout=` being the bound of each pr
 |---|---|---|
 | `first` | 600 s | 700 s |
 | `second` | 1000 s | 1060 s |
+| `third` | 1800 s | 2000 s |
 
 **A death of the compiler** on a case of `corpus` or `spec-test` (a program of the corpus, a spec test) fails that case and no
 other. Neither command compiles or runs a case in its own process: a worker does, a child that is a copy of the same compiler in
@@ -8472,7 +8474,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
     ```
 
-    A filter of a harness's name runs that harness's rows alone.
+    A filter of a harness's name runs that harness's rows alone. The nightly runs every row, in the third job of the manual tests
+    ("Manual tests"), so a row that a change of the runtime or the compiler leaves finding nothing turns a night red.
   `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
 
 ### The machine model
