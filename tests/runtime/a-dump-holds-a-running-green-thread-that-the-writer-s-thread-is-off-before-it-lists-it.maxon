@@ -11,6 +11,12 @@
 //> it is listed while the hold stands: yes
 //> it is not listed once the hold is written over: yes
 
+let testWasHeld = 1 as Count
+
+let testWasListed = 2 as Count
+
+let testWasRefused = 4 as Count
+
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
 	// No ask reaches the thread while its context names another green thread than it runs.
@@ -18,29 +24,38 @@ function main() returns ExitCode
 	let g = greenSpawn(__Raw.codeAddress("testNeverRuns"))
 	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunning)
 	let unnamed = heldForList(g, switched: false) == greenRunning and __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning
-	// Taken now: while the context names the other green thread, the stack and its area are not to grow, which would take the one named for
-	// the thread's own.
 	let line = traceLine(__Raw.frameBuffer(traceListBytes))
 	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
-	let context = __Raw.threadContext()
-	let own = greenCurrent()
-	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
-	let status = heldForList(g, switched: true)
-	let held = __Raw.loadAcquire(g, offset: greenStatusOffset) >= greenListed
-	let listed = testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " not started")
-	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunnable)
-	let refused = testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " changing threads, its stack unavailable")
-	__Raw.storeRelease(context, offset: contextGreenOffset, value: own)
+	let found = callWithWords(__Raw.codeAddress("testWhileNamed"), first: g, second: line, third: wanted, fourth: 0)
 	testReport("one that runs and that the thread does not name is not held", ok: unnamed)
-	testReport("one that runs and that the thread is off is held", ok: held)
-	testReport("it is listed while the hold stands", ok: listed)
-	testReport("it is not listed once the hold is written over", ok: refused)
+	testReport("one that runs and that the thread is off is held", ok: (found and testWasHeld) != 0)
+	testReport("it is listed while the hold stands", ok: (found and testWasListed) != 0)
+	testReport("it is not listed once the hold is written over", ok: (found and testWasRefused) != 0)
 	__Raw.exitProcess(0)
 end 'main'
 
 function testNeverRuns(g Count) returns Count
 	return g
 end 'testNeverRuns'
+
+// testWhileNamed has the context name the green thread of its words, which has no stack, and says what the dump then finds. It runs on the
+// thread's own stack: a check on a green thread's would take the one named for the one that runs, and grow or move its stack.
+function testWhileNamed(call Count) returns Count
+	let g = __Raw.loadWord(call, offset: callFirstOffset)
+	let line = __Raw.loadWord(call, offset: callSecondOffset)
+	let wanted = __Raw.loadWord(call, offset: callThirdOffset)
+	let scheduler = schedulerOfThread()
+	let context = __Raw.threadContext()
+	let own = greenCurrent()
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+	let status = heldForList(g, switched: true)
+	let held = testWasHeld if __Raw.loadAcquire(g, offset: greenStatusOffset) >= greenListed else 0
+	let listed = testWasListed if testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " not started") else 0
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunnable)
+	let refused = testWasRefused if testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " changing threads, its stack unavailable") else 0
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: own)
+	return held or listed or refused
+end 'testWhileNamed'
 
 // testLists is whether the dump's line of a green thread that the thread is off says a text.
 function testLists(scheduler Count, g Count, status Count, line Count, wanted Count, text String) returns bool
