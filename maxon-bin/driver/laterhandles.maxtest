@@ -201,10 +201,24 @@ test 'a conformance that an instance of a module between carries calls what diff
 	requireCarried("carried-after", names: namesSource, shapes: "{early}\n{shapes}\n{tag}", own: "", remade: "x64-linux: main, mid, shapes", codes: ["E3219"])
 end 'a conformance that an instance of a module between carries calls what differs on a later target'
 
-test 'a conformance that a module given an instance by another one does not see is the only one on a later target'
+// namerSource is namesSource's interface alone.
+let namerSource = "export interface Namer\n\tfunction name() returns String\nend 'Namer'\n"
+
+// requireGiven holds a program whose module mid gives the root an instance of boxes.Box for shapes.Meter, which declares
+// names.Namer itself but on Linux, where the extension in the module shapes or extra, as given, says it.
+function requireGiven(of String, shapes String, extra String, remade String, codes ast.StringList)
 	let named = "\n\tfunction name() returns String\n\t\treturn {meterText}\n\tend 'name'\nend 'Meter'\n"
 	let own = meterSource.replace("export type Meter\n", with: "export type Meter implements names.Namer\n").replace("end 'Meter'\n", with: named)
-	let added = "{meterSource}\n{namerFor("Meter", namer: "names.Namer", body: meterText)}"
 	let mid = "export function made() returns boxes.Box with shapes.Meter\n\treturn boxes.Box.make(shapes.Meter.make(4))\nend 'made'\n"
-	requireLater("carried-unseen", files: [LaterFile.of("names", text: namesSource), LaterFile.of("shapes", text: onLinux(added, other: own)), LaterFile.of("boxes", text: boxesSource), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("boxes.show(mid.made())"))], remade: wholeAgain, codes: ["E3017"])
-end 'a conformance that a module given an instance by another one does not see is the only one on a later target'
+	var files = [LaterFile.of("names", text: namerSource), LaterFile.of("shapes", text: onLinux("{meterSource}\n{shapes}", other: own)), LaterFile.of("boxes", text: boxesSource), LaterFile.of("mid", text: mid), LaterFile.of("", text: printing("boxes.show(mid.made())"))]
+	if extra != "" then files.push(LaterFile.of("extra", text: onLinuxAlone(extra)))
+	requireLater(of, files: files, remade: remade, codes: codes)
+end 'requireGiven'
+
+test 'a conformance that moves to an extension at home on a later target remakes the modules that are given an instance of it'
+	requireGiven("carried-given", shapes: namerFor("Meter", namer: "names.Namer", body: meterText), extra: "", remade: "x64-linux: main, mid, shapes", codes: noCodes())
+end 'a conformance that moves to an extension at home on a later target remakes the modules that are given an instance of it'
+
+test 'a conformance that a third module gives on a later target alone does not reach a module that is given an instance'
+	requireGiven("carried-third", shapes: "", extra: namerFor("shapes.Meter", namer: "names.Namer", body: meterText), remade: wholeAgain, codes: ["E3017"])
+end 'a conformance that a third module gives on a later target alone does not reach a module that is given an instance'
