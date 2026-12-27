@@ -1,5 +1,6 @@
-// A standard library that is not what the compiler reads: one whose ForeignPointer lacks a declaration or a field, or has
-// another, and one with a file that does not parse.
+// A standard library that is not what the compiler reads: one whose ForeignPointer lacks a declaration or a field, has
+// another, or writes one as another type, one whose __ForeignWorker lacks a function or has one in another shape, and one with
+// a file that does not parse.
 
 let comparesConstant = "function main() returns ExitCode\n\tlet made = ForeignPointer.constant(-1)\n\treturn 0 if made == ForeignPointer.none else 1\nend 'main'\n"
 
@@ -7,27 +8,39 @@ let unreadFields = "the compiler reads the fields 'worker' and 'address' of 'For
 
 let unreadRange = "'ForeignPointer.constant' takes the numbers of 'ConstantAddress', and the standard library's module 'foreign' declares no range of integers of that name"
 
-// libraryPointers is the path of the checkout's file that declares ForeignPointer, as a compile reads it.
-function libraryPointers() returns String
+// callsForeign is a program whose foreign type has a C function for each way a value crosses, so that a compile that lowers it
+// calls the functions of __ForeignWorker.
+let callsForeign = "typealias Visit = function(mutates Total, CInt) returns CInt\n\ntype Cell\n\texport var held as CInt\n\n\tstatic function make() returns Self\n\t\treturn Self\{held: 0\}\n\tend 'make'\nend 'Cell'\n\nforeign type Total has library \"total\"\n\tforeign function name() returns String\n\tforeign function maybe(text String) returns Option with String\n\tforeign function wide(text WideText) returns CInt\n\tforeign function moved(mutates at Cell)\n\tforeign function address(given ForeignPointer) returns ForeignPointer\n\tforeign function visit(each Visit) returns CInt\nend 'Total'\n\nfunction main() returns ExitCode\n\tvar total = try Total.open() otherwise return 1\n\ttotal.close()\n\treturn 0\nend 'main'\n"
+
+// foreignLibraryPath is the path of the checkout's file of the library's module `foreign`, as a compile reads it.
+function foreignLibraryPath(file String) returns String
 	let library = checkoutHome().library.clone()
 	if not library.isSome() then panic("the checkout has no library")
-	return FilePath.joinedSpelling(FilePath.joinedSpelling(library.unwrap(), name: "foreign"), name: "pointers.maxon")
-end 'libraryPointers'
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(library.unwrap(), name: "foreign"), name: file)
+end 'foreignLibraryPath'
+
+// foreignLibraryText is what that file holds.
+function foreignLibraryText(file String) returns String
+	return String.from(fileBytes(foreignLibraryPath(file)))
+end 'foreignLibraryText'
 
 // altered is text with each from replaced by to, and fails where it holds none, so that no case passes by altering nothing.
 function altered(text String, from String, to String) returns String
-	if not text.contains(from) then panic("the library's pointers hold no '{from}'")
+	if not text.contains(from) then panic("the library's file holds no '{from}'")
 	return text.replace(from, with: to)
 end 'altered'
 
-// saidBeside is what a compile of program says where the library's file of ForeignPointer holds pointers.
-function saidBeside(pointers String, program String) returns diag.ErrorList
-	var made = TestDirectory.make("foreignlibrary", of: "pointers")
+// saidBeside is what a compile of program says where the file of the library's module `foreign` holds text. Where lowers, the
+// compile makes the code of what it reads, so that a library which the check passes is lowered.
+function saidBeside(file String, text String, program String, lowers bool = false) returns diag.ErrorList
+	var made = TestDirectory.make("foreignlibrary", of: file)
 	writeSource(FilePath.joinedSpelling(made.path, name: "main.maxon"), text: program)
 	var held = project.SourceFileList.create(0)
-	held.push(project.SourceFile.make(libraryPointers(), text: pointers.clone()))
+	held.push(project.SourceFile.make(foreignLibraryPath(file), text: text.clone()))
+	var options = made.process.options(checkoutHome())
+	options.generatesCode = lowers
 	var errs = diag.ErrorList.create(0)
-	_ = compiledDeclarations(programOfDirectory(made.root.clone()), files: project.SourceFiles.overDisk(held), options: made.process.options(checkoutHome()), errs: errs)
+	_ = compiledDeclarations(programOfDirectory(made.root.clone()), files: project.SourceFiles.overDisk(held), options: options, errs: errs)
 	made.ended()
 	return errs
 end 'saidBeside'
@@ -50,6 +63,28 @@ function mustSayAmong(errs diag.ErrorList, wanted String, label String)
 	let said = errorsSaid(errs)
 	if not said.contains(wanted) then panic("{label}: wanted '{wanted}', and it says:\n{said}")
 end 'mustSayAmong'
+
+// refusalsSaid are the lines of errs by which the compiler says what it takes of the library: an error that follows from another,
+// and what the library's own bodies say of a change, are not among them.
+function refusalsSaid(errs diag.ErrorList) returns StringArray
+	var refusals = StringArray.create(0)
+	for e in errs 'errors'
+		let line = e.format()
+		if not e.consequence and line.contains("the compiler ") then refusals.push(line)
+	end 'errors'
+	return refusals
+end 'refusalsSaid'
+
+// mustRefuseOnce fails unless the compiler refuses the library once, with code and holding each of wanted.
+function mustRefuseOnce(errs diag.ErrorList, code String, wanted StringArray, label String)
+	let refusals = refusalsSaid(errs)
+	let refusal = refusals.joined(separator: "\n")
+	var holds = refusals.count() == 1 and refusal.contains(code)
+	for part in wanted 'wanted'
+		holds = holds and refusal.contains(part)
+	end 'wanted'
+	if not holds then panic("{label}: wanted one refusal {code} of {wanted.joined(separator: ", ")}, and it says:\n{errorsSaid(errs)}")
+end 'mustRefuseOnce'
 
 // plannedBeside is the new file of declarations of `total` and of macros, planned beside a staged library with one more
 // module, called module, whose file holds text.
@@ -85,29 +120,60 @@ function mustWrite(generated safeffigen.ForeignFile, texts StringArray, notes St
 	end 'notes'
 end 'mustWrite'
 
+// mustRefusePointers fails unless the program that compares a pointer constant, beside text as the library's pointers.maxon, says one
+// error, of code and holding wanted.
+function mustRefusePointers(text String, code String, wanted String, label String)
+	mustSayOnly(saidBeside("pointers.maxon", text: text, program: comparesConstant), code: code, wanted: wanted, label: label)
+end 'mustRefusePointers'
+
 test 'a standard library whose ForeignPointer lacks what the compiler reads of it is refused where it declares the type'
-	let pointers = String.from(fileBytes(libraryPointers()))
+	let pointers = foreignLibraryText("pointers.maxon")
 	let renamed = altered(altered(pointers, from: "typealias ConstantAddress", to: "typealias PointerWord"), from: "as ConstantAddress", to: "as PointerWord")
-	mustSayOnly(saidBeside(renamed, program: comparesConstant), code: "E3011", wanted: unreadRange, label: "no range of the name")
-	mustSayAmong(saidBeside(altered(pointers, from: "int(-2147483648 to 65535)", to: "float(0.0 to 1.0)"), program: comparesConstant), wanted: unreadRange, label: "a range of floats")
-	mustSayAmong(saidBeside(altered(pointers, from: "to 65535)", to: "to u64.most)"), program: comparesConstant), wanted: unreadRange, label: "a bound that names no number")
+	mustRefusePointers(renamed, code: "E3011", wanted: unreadRange, label: "no range of the name")
+	mustSayAmong(saidBeside("pointers.maxon", text: altered(pointers, from: "int(-2147483648 to 65535)", to: "float(0.0 to 1.0)"), program: comparesConstant), wanted: unreadRange, label: "a range of floats")
+	mustSayAmong(saidBeside("pointers.maxon", text: altered(pointers, from: "to 65535)", to: "to u64.most)"), program: comparesConstant), wanted: unreadRange, label: "a bound that names no number")
 	let more = altered(pointers, from: "\tlet worker as Count\n", to: "\tlet worker as Count\n\tlet extra = 0 as Count\n")
-	mustSayOnly(saidBeside(more, program: comparesConstant), code: "E3018", wanted: unreadFields, label: "a third field")
+	mustRefusePointers(more, code: "E3018", wanted: unreadFields, label: "a third field")
 	var fewer = altered(pointers, from: "\tlet worker as Count\n", to: "")
 	fewer = altered(fewer, from: "worker: worker, ", to: "")
 	fewer = altered(fewer, from: "worker: noWorker, ", to: "")
 	fewer = altered(fewer, from: "(worker == other.worker or isConstantAddress(address))", to: "isConstantAddress(address)")
-	mustSayOnly(saidBeside(fewer, program: comparesConstant), code: "E3018", wanted: unreadFields, label: "no field of the worker")
-	// A `constant` that takes nothing has no number for the source to write: the call of it is what is refused.
+	mustRefusePointers(fewer, code: "E3018", wanted: unreadFields, label: "no field of the worker")
+	// A `constant` that takes nothing has no number for the source to write.
 	let takesNothing = altered(altered(pointers, from: "constant(number FullRangeInt)", to: "constant()"), from: "address: number\}", to: "address: 0\}")
-	mustSayOnly(saidBeside(takesNothing, program: comparesConstant), code: "E3036", wanted: "expects 0 argument", label: "a constant with no parameter")
+	mustRefuseOnce(saidBeside("pointers.maxon", text: takesNothing, program: comparesConstant), code: "E3005", wanted: ["'ForeignPointer.constant'", "takes (FullRangeInt)"], label: "a constant with no parameter")
 end 'a standard library whose ForeignPointer lacks what the compiler reads of it is refused where it declares the type'
 
+// pointersOf is a ForeignPointer that compiles by itself: its fields are of the types worker and address, and its `constant` takes
+// number and gives given.
+function pointersOf(worker String, address String, number String, given String) returns String
+	return "typealias ConstantAddress = int(-2147483648 to 65535)\n\ntypealias Floats = float(0.0 to 1.0)\n\npublic type ForeignPointer\n\tlet worker as {worker}\n\tlet address as {address}\n\n\tpublic static function constant(number {number}) returns {given}\n\t\tpanic(\"unmade\")\n\tend 'constant'\nend 'ForeignPointer'\n"
+end 'pointersOf'
+
+let makesConstant = "function main() returns ExitCode\n\t_ = ForeignPointer.constant(-1)\n\treturn 0\nend 'main'\n"
+
+// mustRefusePointersType fails unless a program that writes a pointer constant, beside text as the library's pointers.maxon, is
+// refused once for the type of what named names.
+function mustRefusePointersType(text String, named String, label String)
+	mustRefuseOnce(saidBeside("pointers.maxon", text: text, program: makesConstant), code: "E3005", wanted: [named.clone()], label: label)
+end 'mustRefusePointersType'
+
+test 'a standard library whose ForeignPointer writes a field or its constant as another type is refused'
+	let taken = pointersOf("Count", address: "FullRangeInt", number: "FullRangeInt", given: "Self")
+	requireClean(saidBeside("pointers.maxon", text: taken, program: makesConstant), what: "the types the compiler takes")
+	mustRefusePointersType(pointersOf("Count", address: "ByteArray", number: "FullRangeInt", given: "Self"), named: "the field 'address'", label: "an address of bytes")
+	mustRefusePointersType(pointersOf("Count", address: "String", number: "FullRangeInt", given: "Self"), named: "the field 'address'", label: "an address of text")
+	mustRefusePointersType(pointersOf("Count", address: "Floats", number: "FullRangeInt", given: "Self"), named: "the field 'address'", label: "an address of floats")
+	mustRefusePointersType(pointersOf("String", address: "FullRangeInt", number: "FullRangeInt", given: "Self"), named: "the field 'worker'", label: "a worker of text")
+	mustRefusePointersType(pointersOf("Count", address: "FullRangeInt", number: "String", given: "Self"), named: "'ForeignPointer.constant'", label: "a constant that takes text")
+	mustRefusePointersType(pointersOf("Count", address: "FullRangeInt", number: "FullRangeInt", given: "Count"), named: "'ForeignPointer.constant'", label: "a constant that gives no pointer")
+end 'a standard library whose ForeignPointer writes a field or its constant as another type is refused'
+
 test 'the range of the numbers of a pointer constant is read where it is written with upto'
-	let pointers = altered(String.from(fileBytes(libraryPointers())), from: "to 65535)", to: "upto 65536)")
-	requireClean(saidBeside(pointers, program: comparesConstant), what: "a range written with upto")
+	let pointers = altered(foreignLibraryText("pointers.maxon"), from: "to 65535)", to: "upto 65536)")
+	requireClean(saidBeside("pointers.maxon", text: pointers, program: comparesConstant), what: "a range written with upto")
 	let past = comparesConstant.replace("constant(-1)", with: "constant(65536)")
-	mustSayOnly(saidBeside(pointers, program: past), code: "E3992", wanted: "from -2147483648 to 65535", label: "a number past the range")
+	mustSayOnly(saidBeside("pointers.maxon", text: pointers, program: past), code: "E3992", wanted: "from -2147483648 to 65535", label: "a number past the range")
 	let generated = plannedBeside("foreign", text: "typealias ConstantAddress = int(-2147483648 upto 65536)\n", macros: "#define TOTAL_KEPT ((void *)-1)\n#define TOTAL_PAST ((void *)65536)\n")
 	mustWrite(generated, texts: ["let TOTAL_KEPT = ForeignPointer.constant(-1)\n"], notes: ["TOTAL_PAST: is a pointer to an address outside -2147483648 to 65535"])
 end 'the range of the numbers of a pointer constant is read where it is written with upto'
@@ -117,3 +183,79 @@ test 'declarations are planned beside a library with no range and a file that do
 	mustWrite(generated, texts: ["let TOTAL_NULL = ForeignPointer.none\n", "foreign function total("], notes: ["TOTAL_KEPT: is a pointer to an address, and the standard library declares no numbers that `ForeignPointer.constant` takes"])
 	if generated.text.contains("ForeignPointer.constant(") then panic("the plan writes a pointer constant that no program can:\n{generated.text}")
 end 'declarations are planned beside a library with no range and a file that does not parse, with a pointer constant left out'
+
+// otherShape is the text of a function of __ForeignWorker in the library's file, and another that is of another shape.
+type OtherShape
+	let written as String
+	let instead as String
+
+	static function make(consumes written String, consumes instead String) returns Self
+		return Self{written: written, instead: instead}
+	end 'make'
+
+	static function of(member ast.ForeignWorkerMember) returns Self
+		return match member 'member'
+			opened gives Self.make("opened() returns Count throws ForeignOpenError", instead: "opened() returns Count throws ForeignError")
+			loaded gives Self.make("loaded(worker Count, name String)", instead: "loaded(worker Count, consumes name String)")
+			lookedUp gives Self.make("lookedUp(worker Count, owner String) throws ForeignOpenError", instead: "lookedUp(worker Count, owner String)")
+			begin gives Self.make("public static function begin(", instead: "public function begin(")
+			block gives Self.make("cName String) returns Count throws", instead: "cName String) returns String throws")
+			lendText gives Self.make("lendText(worker Count, at Count, text String, cName String)", instead: "lendText(worker Count, at Count, text String)")
+			lendWide gives Self.make("text WideText, cName String", instead: "text String, cName String")
+			bound gives Self.make("bound(worker Count, status Count,", instead: "bound(worker Count, status String,")
+			called gives Self.make("called(worker Count, index Count, cName String)", instead: "called(worker Count, cName String, index Count)")
+			text gives Self.make("cName String) returns String throws", instead: "cName String) returns Count throws")
+			optionalText gives Self.make("returns core.Option with String throws", instead: "returns String throws")
+			outOfRange gives Self.make("outOfRange(cName String) returns ForeignError", instead: "outOfRange(cName String) returns String")
+			nullPointer gives Self.make("public static function nullPointer(", instead: "public function nullPointer(")
+			pointerOfAnother gives Self.make("pointerOfAnother(cName String) returns ForeignError", instead: "pointerOfAnother(cName String) returns ForeignError throws ForeignError")
+			missing gives Self.make("returns StringArray throws", instead: "returns String throws")
+			lastCall gives Self.make("returns ForeignLastError", instead: "returns ForeignError")
+		end 'member'
+	end 'of'
+end 'OtherShape'
+
+test 'a standard library with no __ForeignWorker, or without a function of it that the compiler calls, is refused'
+	let worker = foreignLibraryText("foreignWorker.maxon")
+	for member in ast.ForeignWorkerMember.allCases 'members'
+		let gone = altered(altered(worker, from: "function {member.name}(", to: "function {member.name}Gone("), from: "end '{member.name}'", to: "end '{member.name}Gone'")
+		mustRefuseOnce(saidBeside("foreignWorker.maxon", text: gone, program: callsForeign, lowers: true), code: "E3004", wanted: ["'__ForeignWorker.{member.name}'", ast.ForeignWorkerMember.libraryFile()], label: "{member.name} taken out")
+	end 'members'
+	let renamed = altered(altered(worker, from: "type __ForeignWorker", to: "type __ForeignHelper"), from: "end '__ForeignWorker'", to: "end '__ForeignHelper'")
+	for (label, text) in [("the type under another name", renamed), ("a file with no type", "// no worker\n")] 'missing'
+		let said = saidBeside("foreignWorker.maxon", text: text, program: callsForeign, lowers: true)
+		mustRefuseOnce(said, code: "E3011", wanted: ["'__ForeignWorker'", "declares no type of that name", ast.ForeignWorkerMember.libraryFile()], label: label)
+	end 'missing'
+end 'a standard library with no __ForeignWorker, or without a function of it that the compiler calls, is refused'
+
+test 'a foreign type beside a standard library with no module foreign is refused'
+	var made = TestDirectory.make("foreignlibrary", of: "no-module")
+	let home = stagedHome(made)
+	let program = made.root.join("program")
+	table.madeDirectory(program.clone())
+	writeIn(program, name: "main.maxon", content: "foreign type Total has library \"total\"\n\tforeign function ready() returns bool\nend 'Total'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	var errs = diag.ErrorList.create(0)
+	_ = compiledDeclarations(programOfDirectory(program.clone()), files: project.SourceFiles.overDisk(project.SourceFileList.create(0)), options: made.process.options(home), errs: errs)
+	made.ended()
+	mustRefuseOnce(errs, code: "E3011", wanted: ["'Total' is a foreign type", "no one module 'foreign'", ast.ForeignWorkerMember.libraryFile()], label: "no module foreign")
+end 'a foreign type beside a standard library with no module foreign is refused'
+
+test 'a standard library with a function of __ForeignWorker in a shape the compiler does not take is refused'
+	let worker = foreignLibraryText("foreignWorker.maxon")
+	for member in ast.ForeignWorkerMember.allCases 'members'
+		let shape = OtherShape.of(member)
+		let other = altered(worker, from: shape.written, to: shape.instead)
+		mustRefuseOnce(saidBeside("foreignWorker.maxon", text: other, program: callsForeign, lowers: true), code: "E3005", wanted: ["'__ForeignWorker.{member.name}'", ast.ForeignWorkerMember.libraryFile()], label: "{member.name} in another shape")
+	end 'members'
+	requireClean(saidBeside("foreignWorker.maxon", text: worker, program: callsForeign, lowers: true), what: "the library as it is")
+end 'a standard library with a function of __ForeignWorker in a shape the compiler does not take is refused'
+
+test 'a standard library whose __ForeignWorker a syntax error cuts says the error and refuses nothing for it'
+	let worker = foreignLibraryText("foreignWorker.maxon")
+	let cutSignature = altered(worker, from: "called(worker Count, index Count, cName String)", to: "called(worker Count, index Count, cName String))")
+	let leftOpen = altered(worker, from: "end '__ForeignWorker'", to: "")
+	for (text, label) in [(cutSignature, "in a function's signature"), (leftOpen, "that leaves the type open")] 'cuts'
+		let said = saidBeside("foreignWorker.maxon", text: text, program: callsForeign, lowers: true)
+		if said.count() == 0 or not refusalsSaid(said).isEmpty() then panic("a syntax error {label}: wanted the error alone, and it says:\n{errorsSaid(said)}")
+	end 'cuts'
+end 'a standard library whose __ForeignWorker a syntax error cuts says the error and refuses nothing for it'

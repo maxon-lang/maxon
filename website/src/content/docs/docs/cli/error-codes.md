@@ -560,7 +560,7 @@ The compiler reports it as:
 
 ### E3004 — `callUnknownFunction`
 
-A call names a function or method that does not exist.
+A call names a function or method that does not exist. A standard library whose `__ForeignWorker` lacks a function that the compiler calls for the members of a foreign type is refused at that type: declare the function the message names, or run the compiler with its own standard library.
 
 The compiler reports it as:
 
@@ -570,7 +570,7 @@ The compiler reports it as:
 
 ### E3005 — `typeMismatch`
 
-A value's type is not the type required where it stands.
+A value's type is not the type required where it stands. A standard library is refused at its declaration where it writes, as another type than the compiler takes it to be, a field of `ForeignPointer`, its `constant`, or a function of `__ForeignWorker`, which the compiler calls for the members of a foreign type: a function in whether it is static, its type parameters, its parameters, its result or its error. Declare what the message names, or run the compiler with its own standard library.
 
 The compiler reports it as:
 
@@ -674,7 +674,7 @@ The compiler reports it as:
 
 ### E3011 — `unknownType`
 
-A named type resolves to no type: nothing declares it, and it is none of the types the compiler makes for a service or an interface (its handle, owner or request union, or a message's sendError or awaitError) that the one named has. The message says why such a member is missing. Declare the type, or name one that exists. A standard library whose `ForeignPointer` declares `constant`, and whose module `foreign` declares no range of integers `ConstantAddress` for the numbers it takes, is refused at that type: declare the range, or run the compiler with its own standard library.
+A named type resolves to no type: nothing declares it, and it is none of the types the compiler makes for a service or an interface (its handle, owner or request union, or a message's sendError or awaitError) that the one named has. The message says why such a member is missing. Declare the type, or name one that exists. A standard library whose `ForeignPointer` declares `constant`, and whose module `foreign` declares no range of integers `ConstantAddress` for the numbers it takes, is refused at that type: declare the range, or run the compiler with its own standard library. So is one whose module `foreign` declares no type `__ForeignWorker`, which the compiler calls for the members of a foreign type: declare the type, or run the compiler with its own standard library. A foreign type is refused the same way where the standard library has no module `foreign`, or more than one.
 
 The compiler reports it as:
 

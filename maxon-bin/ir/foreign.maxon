@@ -77,10 +77,13 @@ function lowerForeignMember(p ast.Project, mutates ms ast.ModuleState, fn ast.Fu
 	return f
 end 'lowerForeignMember'
 
-// workerCall calls the static function name of __ForeignWorker and gives its result, noReg for nothing; a failure is the
+// workerCall calls the function of __ForeignWorker that member names and gives its result, noReg for nothing; a failure is the
 // function's own.
-function workerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, name String, args RegList) returns Reg
-	let target = methodNamed(p, ms: ms, t: ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.foreignWorkerName), name: name)
+function workerCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, member ast.ForeignWorkerMember, args RegList) returns Reg
+	let target = match consumes ast.foreignWorkerFunction(p, ms: ms, member: member) 'function'
+		some(f) gives f
+		none gives panic("ir: the check refuses a library without '{member.name}' (requireCalledForeignWorker)")
+	end 'function'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
 	let result = noReg if entry.retTy == p.builtins.voidTy else newReg(l, kind: kindOf(l, p: p, ms: ms, t: entry.retTy))
 	emitCallHandingOn(l, p: p, ms: ms, dst: result, target: target, args: args, errTy: entry.errTy)
@@ -96,13 +99,13 @@ function lowerForeignOpen(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	for (i, param) in entry.params.enumerated() 'params'
 		owned.push(adoptOwned(l, p: p, ms: ms, index: i as Count, t: param.ty) if ast.ownsValue(param.conv) else noSlot)
 	end 'params'
-	let worker = workerCall(l, p: p, ms: ms, name: "opened", args: RegList.create(0))
+	let worker = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.opened, args: RegList.create(0))
 	for library in declaredLibraries(p, ms: ms, owner: owner) 'libraries'
 		let name = strReg(l, value: library.name.clone().unwrap())
-		_ = workerCall(l, p: p, ms: ms, name: "loaded", args: argsOf2(worker, b: name))
+		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.loaded, args: argsOf2(worker, b: name))
 	end 'libraries'
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: owner))
-	_ = workerCall(l, p: p, ms: ms, name: "lookedUp", args: argsOf2(worker, b: key))
+	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.lookedUp, args: argsOf2(worker, b: key))
 	let box = recordAlloc(l, p: p, ms: ms, t: made)
 	emit(l, i: newStoreField(box, offset: foreignWordsOffset, src: worker, borrow: false))
 	for (i, param) in entry.params.enumerated() 'fields'
@@ -151,7 +154,7 @@ end 'lowerForeignClose'
 function lowerForeignLastError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).clone()
 	let worker = workerOfSelf(l, p: p, ms: ms, entry: entry)
-	let last = workerCall(l, p: p, ms: ms, name: "lastCall", args: argsOf1(worker))
+	let last = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.lastCall, args: argsOf1(worker))
 	leaveGiving(l, p: p, ms: ms, v: last, t: entry.retTy)
 end 'lowerForeignLastError'
 
@@ -162,7 +165,7 @@ function lowerForeignMissing(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 	enterForeign(l, worker: worker)
 	let key = strReg(l, value: foreignTypeKey(p, ms: ms, t: entry.ownerTy))
 	let name = strReg(l, value: entry.name)
-	let names = workerCall(l, p: p, ms: ms, name: "missing", args: argsOf3(worker, b: key, c: name))
+	let names = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.missing, args: argsOf3(worker, b: key, c: name))
 	leaveGiving(l, p: p, ms: ms, v: names, t: entry.retTy)
 end 'lowerForeignMissing'
 
@@ -423,7 +426,7 @@ function beginForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	end 'resultPlace'
 	let wordsOf = countReg(l, value: words)
 	let placesOf = countReg(l, value: places)
-	_ = workerCall(l, p: p, ms: ms, name: "begin", args: argsOf4(call.worker, b: wordsOf, c: placesOf, d: call.cName))
+	_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.begin, args: argsOf4(call.worker, b: wordsOf, c: placesOf, d: call.cName))
 	if places > 0 then call.area = runtime(l, symbol: Rt.rtForeignAreaOf, kind: IrKind.kindScalar, args: argsOf1(call.worker))
 	if pointers then call.number = runtime(l, symbol: Rt.rtForeignNumberOf, kind: IrKind.kindScalar, args: argsOf1(call.worker))
 end 'beginForeign'
@@ -453,7 +456,7 @@ function lendBlock(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let bytes = countReg(l, value: each)
 	var args = argsOf4(call.worker, b: at, c: count, d: bytes)
 	args.push(call.cName)
-	let block = workerCall(l, p: p, ms: ms, name: "block", args: args)
+	let block = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.block, args: args)
 	if cleared then emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignBlockCleared, args: argsOf1(call.worker), routine: ast.noFunc)
 	return block
 end 'lendBlock'
@@ -562,10 +565,10 @@ function foreignAsked(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		none gives false
 	end 'result'
 	if not isText 'word'
-		_ = workerCall(l, p: p, ms: ms, name: "called", args: args)
+		_ = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.called, args: args)
 		return noSlot
 	end 'word'
-	let text = workerCall(l, p: p, ms: ms, name: "text" if t == p.builtins.stringTy else "optionalText", args: args)
+	let text = workerCall(l, p: p, ms: ms, member: ast.ForeignWorkerMember.text if t == p.builtins.stringTy else ast.ForeignWorkerMember.optionalText, args: args)
 	let kind = kindOf(l, p: p, ms: ms, t: t)
 	return indexOf(ownedSlot(l, p: p, ms: ms, v: text, kind: kind, t: t))
 end 'foreignAsked'
@@ -689,7 +692,7 @@ function failForeign(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		let block = table.itemAt(call.failures, at: failure.ordinal)
 		if block == noBlock then continue 'failures'
 		l.cur = block
-		let error = workerCall(l, p: p, ms: ms, name: failure.name, args: argsOf1(call.cName))
+		let error = workerCall(l, p: p, ms: ms, member: failure.member(), args: argsOf1(call.cName))
 		throwValue(l, p: p, ms: ms, value: error, thrown: thrown, at: 0 as ast.NodeID)
 		l.b.terminate(l.cur, t: newTrap())
 	end 'failures'
