@@ -1943,6 +1943,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 09:51:37 | e6865063 | The table of the fields that a handler writes itself names them as HTTP fields | 511813 | 9208 | 8967 | 8597 | 25405376 | 1942.4 | 2041.0 | eric-pc x64-windows | Lint +22.6% since 96e129da | 5069 | 119617 | 1.4 | 1.2 | 0.7 | 26963 | — | 249149317999 (index 93.911423, 879bf00a) |
 | 2026-12-27 09:57:35 | 04ea43cf | A harness of the scheduler's lane holds the debugger and the profiler as green threads start, park and grow | 513260 | 9505 | 9136 | 8813 | 25513472 | 1946.3 | 2045.3 | eric-pc x64-windows | Lint +83.5% | 5036 | 119617 | 2.3 | 2.8 | 0.3 | 40459 | — | 250734855204 (index 94.048224, e6865063) |
 | 2026-12-27 09:58:56 | 4769216a | fuzz: some programs end on a path that holds values over calls with arguments on the stack | 513368 | 10397 | 9338 | 9098 | 25523392 | 1940.6 | 2045.1 | eric-pc x64-windows | busy machine | 5269 | 119617 | 3.2 | 6.0 | 0.1 | 42787 | — | 251170809097 (index 94.179215, 04ea43cf) |
+| 2026-12-27 10:13:38 | 48d8511c | Share frozen UnitSections across links instead of cloning CodeSection arrays | 513395 | 9330 | 9336 | 9195 | 25525504 | 1946.4 | 2042.5 | eric-pc x64-windows | Lint +89.9% since 04ea43cf | 5039 | 119617 | 5.6 | 0.8 | 1.5 | 41873 | — | 250870721576 (index 94.205476, 04ea43cf) |
 
 ## Accepted rises
 
@@ -3045,6 +3046,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 09:51:37 | e6865063 | eric-pc x64-windows | 6 | 49378405 | 11037.7 | 14875 | 1139.1 | 1.998 | 2.38 | 1.87 | — | 31529481 | 2.000 |
 | 2026-12-27 09:57:35 | 04ea43cf | eric-pc x64-windows | 6 | 49378411 | 11037.7 | 15312 | 1136.5 | 1.998 | 1.79 | 1.74 | — | 31529481 | 2.000 |
 | 2026-12-27 09:58:56 | 4769216a | eric-pc x64-windows | 6 | 49378411 | 11037.7 | 16906 | 1134.4 | 1.998 | 1.74 | 1.77 | — | 31529481 | 2.000 |
+| 2026-12-27 10:13:38 | 48d8511c | eric-pc x64-windows | 6 | 49355010 | 11032.1 | 14984 | 1134.8 | 1.998 | 2.10 | 1.80 | — | 31529481 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
