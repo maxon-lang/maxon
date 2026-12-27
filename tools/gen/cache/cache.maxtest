@@ -141,6 +141,12 @@ test 'a position in a digest is refused, naming its record and field'
 	expectDigestRefusal(inner, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.nodes: the type NodeID is a position")
 end 'a position in a digest is refused, naming its record and field'
 
+test 'a digest writes an enum by its ordinal, one that writes raw values too, which no store takes'
+	let src = "enum E\n\tone = \"1\"\nend 'E'\ntype Facts\n\tvar e as E\nend 'Facts'"
+	Expect.contains(digested(src, rows: "digest\tast\tFacts"), needle: "\th.addCount(v.e.ordinal)\n")
+	expectRefusal(src, roots: "Facts", says: "E.one writes a raw value")
+end 'a digest writes an enum by its ordinal, one that writes raw values too, which no store takes'
+
 test 'a digest writes a map by names in the order of the names, and a list of texts'
 	let src = "type Facts\n\tvar names as table.StringMap with StringArray\nend 'Facts'"
 	let got = digested(src, rows: "digest\tast\tFacts")
@@ -221,10 +227,12 @@ test 'every stored map has a row that says what its keys are, and its keys are j
 	expectDigestRefusal(src, rows: "{numbers}keyed\tast.Holder.calls\tnumbers\nkeyed\tast.Holder.gone\tnumbers", says: "maxon-bin/driver/cache.tsv:4: no stored field or record is ast.Holder.gone")
 end 'every stored map has a row that says what its keys are, and its keys are judged where they are functions or types'
 
-test 'the store of a case of a union that another module stores is read by the union s file alone'
+// heldTableFile is the file of module table that rows generate of a record of ast that holds a union of table.
+function heldTableFile(rows String) returns String
 	var w = try worldOf("type Holder\n\tvar held as table.Held\nend 'Holder'") otherwise panic("the holder is refused")
 	try readFile(w, module: "table", file: "maxon-bin/table/test.maxon", lines: "union Held\n\tnone\n\tsome(x Count)\nend 'Held'".lines()) otherwise panic("the union is refused")
-	var g = Gen.make(w, table: storedRoots("Holder"), outside: output.Outside.empty())
+	let table = try readTable(rows) otherwise panic("the rows are refused")
+	var g = Gen.make(w, table: table, outside: output.Outside.empty())
 	let files = try g.run() otherwise panic("the union's holder is refused")
 	var outs = output.Outputs.create(0)
 	for (i, m) in layers().enumerated() 'layers'
@@ -236,9 +244,17 @@ test 'the store of a case of a union that another module stores is read by the u
 	for o in applied 'outputs'
 		if o.path == outputPath("table") then tableFile = o.code.clone()
 	end 'outputs'
-	Expect.contains(tableFile, needle: "export function storeHeld(")
-	Expect.contains(tableFile, needle: "\nfunction storeHeldSome(")
-end 'the store of a case of a union that another module stores is read by the union s file alone'
+	return tableFile
+end 'heldTableFile'
+
+test 'the store or the digest of a case of a union that another module stores is read by the union s file alone'
+	let stored = heldTableFile("root\tast\tHolder")
+	Expect.contains(stored, needle: "export function storeHeld(")
+	Expect.contains(stored, needle: "\nfunction storeHeldSome(")
+	let digest = heldTableFile("digest\tast\tHolder")
+	Expect.contains(digest, needle: "export function digestHeld(")
+	Expect.contains(digest, needle: "\nfunction digestHeldSome(")
+end 'the store or the digest of a case of a union that another module stores is read by the union s file alone'
 
 test 'a stored record is written with its fields and its load at a place'
 	let got = generated("type Pair\n\tvar a as Count\n\tvar b as bool\nend 'Pair'\ntype Holder\n\tvar pairs as Array with Pair\nend 'Holder'", roots: "Holder")

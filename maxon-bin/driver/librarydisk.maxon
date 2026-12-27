@@ -52,12 +52,21 @@ function physicalPath(path String) returns String
 	return physical.path.clone()
 end 'physicalPath'
 
-// heldFile is what a path holds whose file has these bytes.
+// heldFile is what a path holds whose file has these bytes. Bytes of a file that the system does not name are taken for the library
+// all the same, so such a path is unsettled, and not unread.
 function heldFile(path String, bytes ByteArray) returns cheader.PathHeld
 	let at = try FilePath.from(path) otherwise panic("driver: a file that was read is at no path")
-	let physical = try at.resolvedPhysically() otherwise return cheader.PathHeld.unread
+	let physical = try at.resolvedPhysically() otherwise return cheader.PathHeld.unsettled
 	return cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical.path.clone())
 end 'heldFile'
+
+// libraryHeldIn is what a path holds at which the look for a library found this.
+function libraryHeldIn(path String, found LibraryBytes) returns cheader.PathHeld
+	return match found 'found'
+		read(bytes) gives heldFile(path, bytes: bytes)
+		unread(reason) gives cheader.PathHeld.unread(reason.clone()) if isAnythingThere(path) else heldForNoFile(path)
+	end 'found'
+end 'libraryHeldIn'
 
 // FoundFile is a file that a library is looked for in, read.
 type FoundFile
@@ -90,11 +99,7 @@ type LibraryDisk
 
 	function bytes(mutates self, path String) returns LibraryBytes
 		let found = libraryBytesOf(path)
-		let held = match found 'found'
-			read(bytes) gives heldFile(path, bytes: bytes)
-			unread gives cheader.PathHeld.unread if isAnythingThere(path) else heldForNoFile(path)
-		end 'found'
-		asked.note(path, held: held)
+		asked.note(path, held: libraryHeldIn(path, found: found))
 		return found
 	end 'bytes'
 
@@ -126,12 +131,7 @@ type LibraryDisk
 end 'LibraryDisk'
 
 // heldForNoFile is what a path holds that is taken for one with no file: absent where the reader of headers would find nothing there
-// either, by which a build judges later that an absent path still is (absenceChange).
+// either, by which a build judges later that an absent path still is.
 function heldForNoFile(path String) returns cheader.PathHeld
-	return match DiskHeaders.make().read(path, most: 0) 'answer'
-		missing gives cheader.PathHeld.absent
-		file or
-		tooLarge or
-		unreadable gives cheader.PathHeld.unread
-	end 'answer'
+	return cheader.PathHeld.absent if isNothingToRead(path) else cheader.PathHeld.unsettled
 end 'heldForNoFile'

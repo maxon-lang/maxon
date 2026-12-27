@@ -147,6 +147,14 @@ type DeclarationsPlan
 		end 'lack'
 	end 'isMarked'
 
+	// declaredWhole is the digest of what the directory declares, where the plan leaves nothing to add, to finish or to mend by hand.
+	function declaredWhole() returns Option with table.Digest
+		return match lack 'lack'
+			file gives Option.none
+			additions(additions, present, _, _, marks) gives Option.some(present.declared.digest()) if additions.isEmpty() and marks.isEmpty() and additions.asked.apart.isEmpty() else Option.none
+		end 'lack'
+	end 'declaredWhole'
+
 	// addWrite adds what writes written() to the writes of a run.
 	function addWrite(mutates newFiles NewFiles, mutates changes SourceWrites)
 		let added = self.written()
@@ -341,24 +349,52 @@ function otherSources(output String) returns DirectoryRead
 	return DirectoryRead.read(sources)
 end 'otherSources'
 
-// plannedAdditions is the plan for declarations that are there.
-function plannedAdditions(line GenerationLine, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, options Options) returns PlannedDeclarations
+// PresentText is the text of a file of declarations as it is on disk, and what its directory declares.
+type PresentText
+	var text as String
+	var directory as safeffigen.PresentDeclarations
+
+	static function make(consumes text String, consumes directory safeffigen.PresentDeclarations) returns Self
+		return Self{text: text, directory: directory}
+	end 'make'
+end 'PresentText'
+
+union PresentRead
+	read(present PresentText)
+	// unparsed is a file of the directory that does not parse, with what the parser refuses of it.
+	unparsed(path String, errors diag.ErrorList)
+	refused(why String)
+end 'PresentRead'
+
+// presentOf reads the declarations of line and the files beside them for target.
+function presentOf(line GenerationLine, target ast.Target) returns PresentRead
 	let held = project.readTextFile(line.output)
-	if not held.isSome() then return PlannedDeclarations.refused("{line.output} cannot be read")
+	if not held.isSome() then return PresentRead.refused("{line.output} cannot be read")
 	let text = held.clone().unwrap()
 	var others as safeffigen.DirectorySources
 	match consumes otherSources(line.output) 'others'
 		read(sources) then others = sources
-		refused(why) then return PlannedDeclarations.refused(why)
+		refused(why) then return PresentRead.refused(why)
 	end 'others'
 	let declarations = safeffigen.DirectorySource.make(line.output, text: text.clone())
-	var directory as safeffigen.PresentDeclarations
-	match consumes safeffigen.presentDeclarations(declarations, others: others, typeName: line.typeName, target: options.target) 'present'
-		read(read) then directory = read
-		unparsed(path, errors) then return PlannedDeclarations.unparsed(path, errors: errors)
-		noType then return PlannedDeclarations.refused("{line.output} declares no foreign type '{line.typeName}'")
-		typeElsewhere then return PlannedDeclarations.refused("{line.output} declares foreign type '{line.typeName}' only under a condition that does not hold for {line.cTarget.rawValue}")
+	return match consumes safeffigen.presentDeclarations(declarations, others: others, typeName: line.typeName, target: target) 'present'
+		read(directory) gives PresentRead.read(PresentText.make(text, directory: directory))
+		unparsed(path, errors) gives PresentRead.unparsed(path, errors: errors)
+		noType gives PresentRead.refused("{line.output} declares no foreign type '{line.typeName}'")
+		typeElsewhere gives PresentRead.refused("{line.output} declares foreign type '{line.typeName}' only under a condition that does not hold for {line.cTarget.rawValue}")
 	end 'present'
+end 'presentOf'
+
+// plannedAdditions is the plan for declarations that are there.
+function plannedAdditions(line GenerationLine, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, options Options) returns PlannedDeclarations
+	var held as PresentText
+	match consumes presentOf(line, target: options.target) 'present'
+		read(found) then held = found
+		unparsed(path, errors) then return PlannedDeclarations.unparsed(path, errors: errors)
+		refused(why) then return PlannedDeclarations.refused(why)
+	end 'present'
+	let text = held.text.clone()
+	let directory = held.directory.clone()
 	match reading.listing.declarations.refusal 'refusal'
 		some(refusal) then return PlannedDeclarations.unreadHeader(refusal.clone())
 		none then break

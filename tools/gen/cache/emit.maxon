@@ -167,9 +167,11 @@ type Gen
 	var placed as Keys
 	// spokenOf are the place and within rows that a stored field or record read.
 	var spokenOf as Keys
+	// digesting is whether the type being resolved is a part of a digest, which writes an enum's ordinal and loads none.
+	var digesting as bool
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), spokenOf: Keys.create()}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), spokenOf: Keys.create(), digesting: false}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -256,7 +258,7 @@ type Gen
 			aliasDecl gives try aliasType(decl, place: place)
 			recordDecl gives add(recordType(n))
 			unionDecl gives add(RType.union(n))
-			enumDecl gives add(try enumType(n, decl: decl, place: place))
+			enumDecl gives add(try enumType(n, decl: decl, place: place, loads: not digesting))
 		end 'kind'
 	end 'named'
 
@@ -1302,10 +1304,10 @@ function recordType(n Named) returns RType
 	return RType.intMap(elem, keys: Option.none)
 end 'recordType'
 
-// enumType is the enum n that decl declares, at place.
-function enumType(consumes n Named, decl Decl, place String) returns RType throws Problem
+// enumType is the enum n that decl declares, at place. One that is loaded writes no raw values (enumLoad).
+function enumType(consumes n Named, decl Decl, place String, loads bool) returns RType throws Problem
 	for c in decl.cases 'cases'
-		if c.writesRaw then throw Problem.rawValue(place.clone(), decl: decl.name.clone(), name: c.name.clone())
+		if loads and c.writesRaw then throw Problem.rawValue(place.clone(), decl: decl.name.clone(), name: c.name.clone())
 	end 'cases'
 	return RType.enum(n, width: tagWidth(decl.cases.count()))
 end 'enumType'

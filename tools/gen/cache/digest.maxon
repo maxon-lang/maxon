@@ -24,6 +24,17 @@ typealias CaseParts = Array with Parts
 let heldValue = "v.expect(key as Count, what: \"a key the map holds\")"
 
 extension Gen
+	// digestedType is resolve for a part that a digest writes.
+	function digestedType(mutates self, module String, text String, subst Subst, place String) returns Count throws Problem
+		digesting = true
+		let t = try resolve(module, text: text, subst: subst, place: place) otherwise (problem) 'refused'
+			digesting = false
+			throw problem
+		end 'refused'
+		digesting = false
+		return t
+	end 'digestedType'
+
 	// recordParts are the fields a digest of the record n writes: the one its only row names, or every field.
 	function recordParts(mutates self, n Named) returns Parts throws Problem
 		let d = w.at(n.decl)
@@ -33,7 +44,7 @@ extension Gen
 		for f in d.fields 'fields'
 			if not writesField(record, field: f.name) then continue 'fields'
 			let place = fieldWhere(d, f: f)
-			var ft = try resolve(d.module, text: f.ty, subst: subst, place: place)
+			var ft = try digestedType(d.module, text: f.ty, subst: subst, place: place)
 			let field = "{record}.{f.name}"
 			if keyTypes.contains(field) then ft = add(ty(ft).keyedBy(try keyTypes.get(field) otherwise panic("cache: keys the map holds are not there")))
 			parts.push(Part.make(f.name.clone(), t: ft, place: place))
@@ -50,7 +61,7 @@ extension Gen
 			var parts = Parts.create(0)
 			for p in c.payload 'payload'
 				let place = "{d.file}:{p.line}: {d.module}.{d.name}.{c.name}.{p.name}"
-				let pt = try resolve(d.module, text: p.ty, subst: subst, place: place)
+				let pt = try digestedType(d.module, text: p.ty, subst: subst, place: place)
 				parts.push(Part.make(p.name.clone(), t: pt, place: place))
 			end 'payload'
 			all.push(parts)
@@ -304,6 +315,7 @@ extension Gen
 				continue 'cases'
 			end 'bare'
 			let caseName = "{name}{output.upperFirst(c.name)}"
+			specOnly.insert("{home}.{caseName}")
 			var binds = StringArray.create(0)
 			var passed = StringArray.create(0)
 			var taken = StringArray.create(0)

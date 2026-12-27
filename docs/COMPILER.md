@@ -3493,8 +3493,9 @@ entries; maxon's compiler is rebuilt hundreds of times a day, so its cache drops
 **The cache's directories are one table** (`cacheFolderRows`), each with the kinds of file the cache writes there and what a trim does
 to each: `compilers` (`trim.txt`, the stamp of the trims, alone: no compiler writes a segment in it),
 `compilers/<identity>` (the store's segments, `.seg`, and their indexes, `.idx`), `compilers/lineages`, `compilers/holders`,
-`projects/v1` (each project's record of the compiler release, `<hex>.mxpv`) and `builds` (the outputs' build records, `<hex>.mxbr`,
-which a build that finds its output up to date marks used), and in each the files beside another that a stopped write left
+`projects/v1` (each project's record of the compiler release, `<hex>.mxpv`), `builds` (the outputs' build records, `<hex>.mxbr`,
+which a build that finds its output up to date marks used) and `foreign` (for each file of foreign declarations and target, the
+agreement with its C header and library, `<hex>.<target>.mxfa`), and in each the files beside another that a stopped write left
 (`besideOf`). A trim deletes every file of the root unused for five days, in whatever directory, a segment with the index beside it
 (the index follows its segment's time, so no fresh index is left beside a deleted segment and no segment that stays loses its
 index; an index with no segment beside it and a merged index go by their own), and every file beside another

@@ -18,29 +18,63 @@ export union PathHeld
 	// read is a file of these bytes (fileDigest), with its identity as FileAnswer has it.
 	read(digest table.Digest, identity String)
 	absent
-	// unread is something that is there and was not read.
-	unread
+	// unread is something that is there and was not read, and why, which tells one such thing from another.
+	unread(why String)
+	// unsettled is something of which it is not known what was read of it: no later look finds it the same.
+	unsettled
 
 	export function isSame(other PathHeld) returns bool
 		return match self 'held'
 			read(digest, identity) gives match other 'file'
 				read(otherDigest, otherIdentity) gives digest.equals(otherDigest) and identity == otherIdentity
 				absent or
-				unread gives false
+				unread or
+				unsettled gives false
 			end 'file'
 			absent gives match other 'nothing'
 				absent gives true
 				read or
-				unread gives false
+				unread or
+				unsettled gives false
 			end 'nothing'
-			unread gives match other 'something'
-				unread gives true
+			unread(why) gives match other 'something'
+				unread(otherWhy) gives why == otherWhy
 				read or
-				absent gives false
+				absent or
+				unsettled gives false
 			end 'something'
+			unsettled gives false
 		end 'held'
 	end 'isSame'
+
+	export function isRead() returns bool
+		return match self 'held'
+			read gives true
+			absent or
+			unread or
+			unsettled gives false
+		end 'held'
+	end 'isRead'
 end 'PathHeld'
+
+// heldIn is what a path holds that gave answer to a reading of headers.
+function heldIn(answer FileAnswer) returns PathHeld
+	return match answer 'answer'
+		file(bytes, identity) gives PathHeld.read(fileDigest(bytes), identity: identity.clone()) if bytes.count() <= mostFileBytes else PathHeld.unread(tooLargeText())
+		missing gives PathHeld.absent
+		tooLarge gives PathHeld.unread(tooLargeText())
+		unreadable(why) gives PathHeld.unread(why.clone())
+	end 'answer'
+end 'heldIn'
+
+// heldAt is what a reading of headers would find at path now.
+export function heldAt(files HeaderFiles, path String) returns PathHeld
+	return heldIn(files.read(path, most: mostFileBytes))
+end 'heldAt'
+
+function tooLargeText() returns String
+	return "the file has more than {mostFileBytes} bytes"
+end 'tooLargeText'
 
 export type AskedPath
 	export var path as String

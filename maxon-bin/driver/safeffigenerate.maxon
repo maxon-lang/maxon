@@ -83,15 +83,35 @@ function programOfText(options Options, path String, text String, mutates errs d
 	return p
 end 'programOfText'
 
+// bareOptions are options for the program that declares nothing. It sees no package of the scriptlib, which a program of one file
+// alone sees: declarations are compiled with their directory, so a name of a package is free for one of them.
+function bareOptions(options Options) returns Options
+	var bare = options.clone()
+	bare.home.scriptlib = Option.none
+	return bare
+end 'bareOptions'
+
 // bareProgramAt is a program that declares nothing, as a file at path reads it: what it sees bare no declaration of that file may
 // take the name of.
 function bareProgramAt(options Options, path String) returns ast.Project
 	var errs = diag.ErrorList.create(0)
-	var p = programOfText(options, path: path, text: bareProgram, errs: errs)
+	var p = programOfText(bareOptions(options), path: path, text: bareProgram, errs: errs)
 	if not errs.isEmpty() then panic("driver: the program that declares nothing is not parsed")
 	p.indexNames()
 	return p
 end 'bareProgramAt'
+
+// bareLibraryAt are the files that bareProgramAt reads: those of every module of its program but its own, which is no file.
+function bareLibraryAt(options Options, path String) returns LibraryFiles
+	var errs = diag.ErrorList.create(0)
+	var p = projectFor(bareOptions(options))
+	_ = project.discoverSourceInto(p, path: path, text: bareProgram, errs: errs)
+	var files = LibraryFiles.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if m != ast.modIndex(p.rootModule) then files.push(LibraryModuleFiles.make(m, files: p.moduleAt(m).filePaths.clone()))
+	end 'modules'
+	return files
+end 'bareLibraryAt'
 
 // subjectOf is what a note is of, which each note of a declaration has.
 function subjectOf(note safeffigen.ForeignNote) returns String

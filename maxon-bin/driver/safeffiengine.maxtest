@@ -370,12 +370,14 @@ function askedLine(asked cheader.AskedPath) returns String
 	match asked.held 'held'
 		read(digest, identity) then mustBeRead(asked.path, digest: digest, identity: identity)
 		absent or
-		unread then break
+		unread or
+		unsettled then break
 	end 'held'
 	let word = match asked.held 'word'
 		read gives "read"
 		absent gives "absent"
 		unread gives "unread"
+		unsettled gives "unsettled"
 	end 'word'
 	return "{word} {asked.path}"
 end 'askedLine'
@@ -433,17 +435,24 @@ end 'declaredTotal'
 // comparedIn is the comparison of line's entry in the program of dir as it is on disk.
 function comparedIn(dir FilePath, line GenerationLine) returns CheckedDirectory
 	var process = TestProcess.start()
-	let options = engineOptions(process, cTarget: line.cTarget)
-	let plan = plannedFor(line, options: options)
-	let place = programOfDirectory(dir)
-	let checked = declarationsOptions(place, options: options)
-	var errs = diag.ErrorList.create(0)
-	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: checked, errs: errs)
-	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
-	let compared = comparedEntry(ComparedProgram.ofEntry(p, typeName: line.typeName, output: line.output), line: plan.line, reading: plan.reading.clone(), options: checked)
+	let compared = comparedWith(dir, line: line, options: engineOptions(process, cTarget: line.cTarget))
 	process.ended()
 	return compared
 end 'comparedIn'
+
+function comparedWith(dir FilePath, line GenerationLine, options Options) returns CheckedDirectory
+	let plan = plannedFor(line, options: options)
+	return comparedEntry(comparedProgramIn(dir, line: line, options: options), line: plan.line, reading: plan.reading.clone(), options: options)
+end 'comparedWith'
+
+// comparedProgramIn is what is compared of the program of dir, as it is on disk, for line.
+function comparedProgramIn(dir FilePath, line GenerationLine, options Options) returns ComparedProgram
+	let place = programOfDirectory(dir)
+	var errs = diag.ErrorList.create(0)
+	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: declarationsOptions(place, options: options), errs: errs)
+	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
+	return ComparedProgram.ofEntry(p, typeName: line.typeName, output: line.output)
+end 'comparedProgramIn'
 
 function entryLine(dir FilePath, typeName String, library String, output String, cTarget cheader.CTarget) returns GenerationLine
 	return GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/{library}", typeName: typeName.clone(), output: dir.join(output).path.clone(), only: StringArray.create(0), headers: HeaderRequest.new(), cTarget: cTarget, tests: false)
@@ -545,6 +554,36 @@ test 'a function that the library has and the header no longer declares is a dif
 	mustCompare(comparedWithHost(dir), wanted: ["Total.total found"], accepted: false)
 	_ = Directory.removeTree(dir)
 end 'a function that the library has and the header no longer declares is a difference'
+
+test 'a function and a constant that are not decided refute no entry, and one that differs does'
+	let decided = declaredTotal("Total", library: linuxLibrary, functions: totalDeclared)
+	let dir = totalDirectory("undecided", header: "int total(int a, int b, ...);\n", declarations: decided)
+	let line = entryLine(dir, typeName: "Total", library: linuxLibrary, output: "decls.maxon", cTarget: cheader.CTarget.x64Linux)
+	mustCompare(comparedIn(dir, line: line), wanted: ["Total.total found"], accepted: true)
+	for (value, accepted) in [("1 < 2", true), ("2", false)] 'constants'
+		writeIn(dir, name: "total.h", content: "#define TOTAL_READY 1\nint total(int a, int b);\n")
+		writeIn(dir, name: "decls.maxon", content: "let TOTAL_READY = {value}\n\n{decided}")
+		mustCompare(comparedIn(dir, line: line), wanted: ["Total.total found"], accepted: accepted)
+	end 'constants'
+	_ = Directory.removeTree(dir)
+end 'a function and a constant that are not decided refute no entry, and one that differs does'
+
+// The scriptlib is seen by a program of one file alone, and declarations are compiled with their directory: a constant that has
+// the name of a package's is the program's own.
+test 'a constant with the name of a scriptlib package\'s is compared as any other'
+	var made = TestDirectory.make("engine", of: "scriptlib")
+	let package = FilePath.joinedSpelling(made.madeBelow("scriptlib"), name: "totals")
+	makeTestDirectory(package)
+	writeTestFile(FilePath.joinedSpelling(package, name: "totals.maxon"), text: "public let TOTAL_READY = 1\n")
+	let dir = totalDirectory("scriptlib", header: "#define TOTAL_READY 1\nint total(int a, int b);\n", declarations: "let TOTAL_READY = 2\n\n{declaredTotal("Total", library: linuxLibrary, functions: totalDeclared)}")
+	let line = entryLine(dir, typeName: "Total", library: linuxLibrary, output: "decls.maxon", cTarget: cheader.CTarget.x64Linux)
+	var options = engineOptions(made.process, cTarget: line.cTarget)
+	options.home.scriptlib = Option.some(FilePath.joinedSpelling(made.path, name: "scriptlib"))
+	let compared = comparedWith(dir, line: line, options: options)
+	made.ended()
+	mustCompare(compared, wanted: ["Total.total found"], accepted: false)
+	_ = Directory.removeTree(dir)
+end 'a constant with the name of a scriptlib package\'s is compared as any other'
 
 // comparedWithAdditions is the comparison of each line's entry in the program of dir as it would be with what the plans write.
 function comparedWithAdditions(dir FilePath, lines GenerationLines) returns CheckedDirectories
