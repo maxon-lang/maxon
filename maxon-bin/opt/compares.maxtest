@@ -162,3 +162,41 @@ test 'a constant that two comparisons share goes with the last of them'
 		if gives(f, r: three) == bothSink then panic("the shared constant does not go with its last reader (both sink: {bothSink})")
 	end 'cases'
 end 'a constant that two comparisons share goes with the last of them'
+
+// operandsGiven is whether an instruction gives each operand of each comparison of f and the condition of each branch.
+function operandsGiven(f ir.IrFunction) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrs.get(k)
+		if x.op == ir.Opcode.opCmp and not (gives(f, r: ir.cmpLeft(x)) and gives(f, r: ir.cmpRight(x))) then return false
+	end 'instrs'
+	for b in 0 upto f.blocks.count() 'blocks'
+		let t = f.blockAt(b).term.clone()
+		if t.kind == ir.TermKind.termBranch and not gives(f, r: ir.branchCond(t)) then return false
+	end 'blocks'
+	return true
+end 'operandsGiven'
+
+test 'a comparison that the copies of a comparison of it read stays, whether a branch reads it too or not'
+	for branched in [false, true] 'cases'
+		var p = ir.irProject()
+		var s = TwoWords.start(p)
+		let first = s.b.block()
+		let second = s.b.block()
+		let yes = s.b.block()
+		let no = s.b.block()
+		let three = s.b.konst(s.entry, value: 3)
+		let isThree = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.x, right: three)
+		let zero = s.b.konst(s.entry, value: 0)
+		let isOther = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: isThree, right: zero)
+		s.b.branchWith(s.entry, cond: isOther, ifTrue: first, trueArgs: ir.RegList.create(0), ifFalse: second, falseArgs: ir.RegList.create(0))
+		s.b.b.terminate(first, t: ir.newBranch(isOther, ifTrue: yes, ifFalse: no))
+		s.b.b.terminate(second, t: ir.newBranch(isThree if branched else isOther, ifTrue: no, ifFalse: yes))
+		s.b.returnsConstant(yes, value: 7)
+		s.b.returnsConstant(no, value: 9)
+		var f = s.b.b.finish()
+		var sinking = CompareSinking.new()
+		if not sinking.sink(f) then panic("the pass sank nothing")
+		if not gives(f, r: isThree) then panic("the comparison went, and copies read it (a branch reads it: {branched})")
+		if not operandsGiven(f) then panic("a comparison or a branch reads what nothing gives (a branch reads it: {branched})")
+	end 'cases'
+end 'a comparison that the copies of a comparison of it read stays, whether a branch reads it too or not'

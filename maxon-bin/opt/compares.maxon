@@ -47,8 +47,8 @@ type CompareSinking
 			if editor.isRemoved(k) then continue 'blocks'
 			editor.remove(k)
 			try ended.set(ir.regIndex(cond), value: true) otherwise panic("opt: a register past the function's")
-			self.dropConstant(f.instrAt(k).a)
-			self.dropConstant(f.instrAt(k).b)
+			self.dropOperand(f.instrAt(k).a)
+			self.dropOperand(f.instrAt(k).b)
 		end 'blocks'
 		if sunk == before then return false
 		if f.keepsSpans then self.endDefinitions(f, ended: ended)
@@ -118,23 +118,25 @@ type CompareSinking
 	end 'copy'
 
 	// operand is what the copy at the end of block b reads for the operand r: a constant of its own, or r, which it holds
-	// longer than the program did.
+	// longer than the program did and which the copy is one more reader of: r may be a comparison, which stays while a copy reads it.
 	function operand(mutates self, mutates f ir.IrFunction, r ir.Reg, b Count) returns ir.Reg
 		if self.isConstant(f, r: r) 'constant'
 			let value = ir.constValue(f.instrAt(table.predecessor(table.itemAt(defAt, at: ir.regIndex(r)))))
 			return editor.appendConst(f, b: b, v: value)
 		end 'constant'
+		table.countUp(reads, at: ir.regIndex(r))
 		f.lengthen(r)
 		return r
 	end 'operand'
 
-	// dropConstant removes the constant that gives r where the comparison that goes was its last reader.
-	function dropConstant(mutates self, r ir.Reg)
+	// dropOperand ends the read of r by the comparison that goes, and removes the constant that gives r where that was its last reader.
+	// Of any other operand the copies are readers (operand).
+	function dropOperand(mutates self, r ir.Reg)
 		let i = ir.regIndex(r)
 		table.setItemAt(reads, at: i, value: table.predecessor(table.itemAt(reads, at: i)))
 		let at = table.itemAt(defAt, at: i)
 		if table.itemAt(reads, at: i) == 0 and at != noComparison then editor.remove(table.predecessor(at))
-	end 'dropConstant'
+	end 'dropOperand'
 
 	// endDefinitions ends what is known of each binding that a comparison which went held: only the branches' copies compute
 	// it, and they give no register a value.
