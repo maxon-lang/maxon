@@ -2005,6 +2005,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 17:06:28 | 785b1e09 | The profiler in the process samples on Windows too, by a thread that suspends each busy thread | 518113 | 9490 | 9496 | 9091 | 25827648 | 1964.1 | 2066.6 | eric-pc x64-windows | Lint +33.7% since 04ea43cf | 5248 | 120313 | 3.3 | 2.4 | 1.3 | 29739 | — | 261742106277 (index 98.887818, 70804df8) |
 | 2026-12-27 17:07:10 | 1399d004 | An x64 Windows program links one routine for both of its fault handlers | 518125 | 9374 | 9609 | 9102 | 25824832 | 1963.0 | 2067.2 | eric-pc x64-windows | Lint +33.6% since 04ea43cf | 5210 | 120323 | 0.9 | 1.1 | 0.1 | 29719 | — | 261646577768 (index 98.852541, 785b1e09) |
 | 2026-12-27 17:11:16 | 2e983cc9 | A declaration named as a built-in type no longer takes over the members of the name | 518110 | 9290 | 9197 | 9059 | 25824320 | 1967.6 | 2068.0 | eric-pc x64-windows | Lint +33.6% since 04ea43cf | 5169 | 120323 | 0.8 | 1.2 | 0.3 | 29713 | — | 261728744775 (index 99.004644, 1399d004) |
+| 2026-12-27 17:14:58 | 6652c00c | A check that moves no stack takes nothing of an area, so a run of MAXON_MOVE_STACKS costs again what its moves do | 518110 | 9559 | 9228 | 9541 | 25824000 | 1974.7 | 2075.9 | eric-pc x64-windows | Lint +34.2% since 04ea43cf | 5208 | 120325 | 7.8 | 1.3 | 0.7 | 29846 | — | 261662094624 (index 99.106516, 2e983cc9) |
 
 ## Accepted rises
 
@@ -3169,6 +3170,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 17:06:28 | 785b1e09 | eric-pc x64-windows | 6 | 49550350 | 11081.7 | 15625 | 1140.7 | 1.998 | 1.98 | 1.81 | — | 31543906 | 2.000 |
 | 2026-12-27 17:07:10 | 1399d004 | eric-pc x64-windows | 6 | 49551078 | 11081.7 | 15343 | 1138.5 | 1.998 | 2.00 | 1.78 | — | 31543906 | 2.000 |
 | 2026-12-27 17:11:16 | 2e983cc9 | eric-pc x64-windows | 6 | 49556379 | 11081.9 | 15140 | 1137.8 | 1.998 | 2.25 | 1.80 | — | 31548904 | 2.000 |
+| 2026-12-27 17:14:58 | 6652c00c | eric-pc x64-windows | 6 | 49556091 | 11081.9 | 15296 | 1138.1 | 1.998 | 2.04 | 1.76 | — | 31548904 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
