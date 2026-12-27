@@ -34,13 +34,16 @@ export type Trace
 
 	// layout is the trace of the tasks of graph, as it is before the order adds to it (traceOrdered), of the modules of p, whose
 	// homes works hold while the tasks run.
-	function layout(p ast.Project, works Array with ModuleWork, graph TaskGraph) returns timeline.TraceLayout
+	function layout(p ast.Project, works Array with Option with ModuleWork, graph TaskGraph) returns timeline.TraceLayout
 		var names = timeline.ModuleNames.create(0)
 		for m in 0 upto p.moduleCount() 'modules'
 			names.push(p.moduleAt(m).display())
 		end 'modules'
 		for work in works 'works'
-			try names.set(ast.modIndex(work.home.module), value: work.home.display()) otherwise panic("names: index out of range")
+			match work 'held'
+				some(w) then try names.set(ast.modIndex(w.home.module), value: w.home.display()) otherwise panic("names: index out of range")
+				none then break
+			end 'held'
 		end 'works'
 		return timeline.TraceLayout.make(path, origin: origin, prepared: prepared, modules: names, tasks: tracedTasks(graph, from: 0))
 	end 'layout'
@@ -55,6 +58,13 @@ function tracedTasks(graph TaskGraph, from Count) returns timeline.TracedTasks
 	end 'tasks'
 	return tasks
 end 'tracedTasks'
+
+// traceExtended registers with the scratch registry tasks added to the graph before the order (reach, resolveSet), past the
+// from it had, without triggering the order's test holds.
+function traceExtended(options Options, graph TaskGraph, from Count)
+	if options.trace == "" then return
+	try options.scratches.extendTrace(tracedTasks(graph, from: from)) otherwise panic("driver: the scratch registry ended before the compile")
+end 'traceExtended'
 
 // traceOrdered registers with the scratch registry the tasks that the order added to the graph of a traced compile, past the from
 // it had.

@@ -155,6 +155,46 @@ service Station has stopPolicy Drain
 	end 'runModule'
 end 'Station'
 
+// StationRequest is a newly reached library module whose Station the coordinator spawns once Stage.reach selects it.
+type StationRequest
+	var slot as Count
+	var work as ModuleWork
+
+	static function make(slot Count, consumes work ModuleWork) returns StationRequest
+		return StationRequest{slot: slot, work: work}
+	end 'make'
+end 'StationRequest'
+
+// SpawnedStation is the handle of a Station spawned in response to a StationRequest.
+type SpawnedStation
+	var slot as Count
+	var handle as Station.handle
+
+	static function make(slot Count, consumes handle Station.handle) returns SpawnedStation
+		return SpawnedStation{slot: slot, handle: handle}
+	end 'make'
+end 'SpawnedStation'
+
+// CoordinatorStep is what ProjectStation gives PreparedCompile.start() when it wakes its signal: either the compile ended, or
+// Stage.reach needs Stations spawned for newly reached library modules before dispatching their parse tasks.
+union CoordinatorStep
+	done(value CompileEnd)
+	spawnStations(requests Array with StationRequest)
+end 'CoordinatorStep'
+
+// PausedReach holds the context, task, and outcome of Stage.reach while the coordinator spawns Stations for newly reached
+// library modules.
+type PausedReach
+	var ctx as frozen with Context
+	var graph as TaskGraph
+	var task as Count
+	var outcome as Outcome
+
+	static function make(consumes ctx frozen with Context, consumes graph TaskGraph, task Count, consumes outcome Outcome) returns PausedReach
+		return PausedReach{ctx: ctx, graph: graph, task: task, outcome: outcome}
+	end 'make'
+end 'PausedReach'
+
 // ProjectStation is the service of the project, whose state is the project, with the modules' homes while a task of the project that
 // reads it whole runs, the units that the program is linked with (ready), the gates of the tasks of the project, and, by task,
 // what became of every task and the errors it found.
@@ -170,8 +210,17 @@ service ProjectStation has stopPolicy Drain
 	var entryPlan as check.EntryPlan
 	// units are the modules' units, by module from first on, which their emit made.
 	var units as backend.UnitList
-	// homes is how many of the modules' homes the project holds.
-	var homes as Count
+	// homeOut is, by slot, whether that compiled module's home is currently out of the project on a Station.
+	var homeOut as Placed
+	// scannedTexts holds cold-scanned file texts from Stage.scan until Stage.reach hands reached ones to their Stations.
+	var scannedTexts as Array with project.SourceFileList
+	// activeStations are the handles of all Stations spawned so far, for stopAsked.
+	var activeStations as Array with Station.handle
+	// wake is the current Signal the coordinator awaits, replaced each time stations are spawned.
+	var wake as Signal.handle
+	// pendingRequests and paused hold a pending Station spawn request from Stage.reach.
+	var pendingRequests as Array with StationRequest
+	var paused as Option with PausedReach
 	var timings as Timings
 	// orderParts, stale and reached are what the order kept of what it decided (Ordered), and endedAtOrder whether the compile ended there.
 	var orderParts as OrderParts
@@ -188,13 +237,17 @@ service ProjectStation has stopPolicy Drain
 	// pending are the files the link made, which finishCompile places once the compile's measurements have ended.
 	var pending as Option with backend.PendingDelivery
 
-	static function create(consumes p ast.Project, consumes ready frozen with Ready, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes ready frozen with Ready, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Signal.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
 		end 'modules'
 		let earlier = errs.count()
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
+		var scannedTexts as Array with project.SourceFileList
+		scannedTexts = Array.create(0)
+		var pendingRequests as Array with StationRequest
+		pendingRequests = Array.create(0)
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: Option.none, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -205,10 +258,10 @@ service ProjectStation has stopPolicy Drain
 	// stopAsked is what the runtime posts once the compile's stop request has ended (PreparedCompile.start): the project records it
 	// and tells each module's service, which skips every task not yet started. A compile that has answered has nothing left to stop,
 	// and its modules' services may have ended.
-	export function stopAsked(mutates self, consumes stations Array with Station.handle)
+	export function stopAsked(mutates self) has backlogPolicy Keep
 		stopped = true
 		if answered then return
-		for station in stations 'stations'
+		for station in activeStations 'stations'
 			try station.skipRest() otherwise panic("driver: a module's service ended before the compile")
 		end 'stations'
 	end 'stopAsked'
@@ -218,17 +271,41 @@ service ProjectStation has stopPolicy Drain
 		record(task, state: state, found: found, stage: stage, module: module, timing: timing)
 	end 'taskEnded'
 
-	// result is what the compile's last task gave, once the compile's signal has ended (answer).
-	export function result(mutates self) returns CompileEnd
-		return exchange(ended, value: CompileEnd.of(PathBuild.ended(0), tests: 0))
-	end 'result'
+	// poll is what PreparedCompile.start() calls once wake has stopped: either the compile ended, or Stage.reach needs Stations.
+	export function poll(mutates self) returns CoordinatorStep
+		if answered then return CoordinatorStep.done(exchange(ended, value: CompileEnd.of(PathBuild.ended(0), tests: 0)))
+		var empty as Array with StationRequest
+		empty = Array.create(0)
+		return CoordinatorStep.spawnStations(exchange(pendingRequests, value: empty))
+	end 'poll'
 
-	// answer keeps what the compile's caller does next, and tells it that the compile has ended by ending the compile's
-	// signal, which it waits for, so that the result it then asks for is this one.
+	// resumeStations installs the newly spawned Station handles and resumes dispatching Stage.reach's dependents.
+	export function resumeStations(mutates self, consumes spawned Array with SpawnedStation, consumes nextWake Signal.handle)
+		wake = nextWake
+		var pausedStep as PausedReach
+		match consumes exchange(paused, value: Option.none as Option with PausedReach) 'p'
+			some(step) then pausedStep = step
+			none then panic("driver: resumeStations called with no paused reach")
+		end 'p'
+		var stations = pausedStep.ctx.stations.clone()
+		for item in spawned 'spawned'
+			if stopped then try item.handle.skipRest() otherwise panic("driver: a module's service ended before the compile")
+			activeStations.push(item.handle.clone())
+			try stations.set(item.slot, value: Option.some(item.handle.clone())) otherwise panic("stations: index out of range")
+		end 'spawned'
+		let next = freeze(pausedStep.ctx.extendedWithStations(pausedStep.graph, nextStations: stations))
+		traceExtended(next.compile.options, graph: next.graph, from: pausedStep.ctx.graph.tasks.count())
+		for i in 0 upto next.dependentCount(pausedStep.task) 'dependents'
+			passOn(next, task: pausedStep.task, i: i, outcome: pausedStep.outcome, payload: Payload.none)
+		end 'dependents'
+	end 'resumeStations'
+
+	// answer keeps what the compile's caller does next, and tells it that the compile has ended by ending wake, which it waits
+	// for, so that the poll it then asks for returns done.
 	function answer(mutates self, ctx frozen with Context, consumes given CompileEnd)
 		ended = given
 		answered = true
-		ctx.signal.requestStop()
+		wake.requestStop()
 	end 'answer'
 
 	// receive takes in what an input gave task, and gives whether the task may start.
@@ -237,16 +314,17 @@ service ProjectStation has stopPolicy Drain
 		match consumes exchange(held.payload, value: Payload.none) 'payload'
 			none then break
 			start(_) then panic("driver: the project is sent the start of a module's check")
-			home(value) then takeIn(value)
+			home(value) then takeIn(ctx, home: value)
 			emitted(value) then takeEmitted(ctx, emitted: value)
 		end 'payload'
 		return pass(gates, graph: ctx.graph, task: task, arrival: held)
 	end 'receive'
 
 	// takeIn makes home the project's again.
-	function takeIn(mutates self, consumes home ast.ModuleHome)
+	function takeIn(mutates self, ctx frozen with Context, consumes home ast.ModuleHome)
+		let slot = ctx.compile.compiled.slotOf(ast.modIndex(home.module))
 		ast.putHome(p, home: home)
-		homes = table.successor(homes)
+		try homeOut.set(slot, value: false) otherwise panic("homeOut: index out of range")
 	end 'takeIn'
 
 	function takeEmitted(mutates self, ctx frozen with Context, consumes emitted Emitted)
@@ -254,12 +332,13 @@ service ProjectStation has stopPolicy Drain
 		let slot = ctx.compile.compiled.slotOf(ast.modIndex(held.home.module))
 		try units.set(slot, value: exchange(held.unit, value: backend.CodeUnit.new())) otherwise panic("units: index out of range")
 		let module = held.home.module
-		takeIn(exchange(held.home, value: ast.ModuleHome.empty(module)))
+		takeIn(ctx, home: exchange(held.home, value: ast.ModuleHome.empty(module)))
 	end 'takeEmitted'
 
 	// giveOut takes the home of module out of the project for the module's next task.
-	function giveOut(mutates self, module diag.ModuleID) returns ast.ModuleHome
-		homes = table.predecessor(homes)
+	function giveOut(mutates self, ctx frozen with Context, module diag.ModuleID) returns ast.ModuleHome
+		let slot = ctx.compile.compiled.slotOf(ast.modIndex(module))
+		try homeOut.set(slot, value: true) otherwise panic("homeOut: index out of range")
 		return ast.takeHome(p, module: module)
 	end 'giveOut'
 
@@ -289,11 +368,25 @@ service ProjectStation has stopPolicy Drain
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
+		var pausedGraph = Option.none as Option with TaskGraph
 		if outcome.opens(stage, refused: refused, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			if isModuleStage(stage) 'kept'
 				appendErrors(found, found: ctx.compile.keeping.checks.errorsOf(ctx.graph.taskAt(task).module, stage: stage))
-			end 'kept' else if stage == Stage.order 'order'
+			end 'kept' else if stage == Stage.scan 'scan'
+				scanProjectTask(ctx.compile, p: p, memory: share(ctx.memory), known: outcome.known, stamps: stamps, scannedTexts: scannedTexts, timing: timing)
+			end 'scan' else if stage == Stage.reach 'reach'
+				let graph = reachProject(ctx, known: outcome.known)
+				if pendingRequests.isEmpty() 'noSpawn'
+					next = freeze(ctx.extended(graph))
+					traceExtended(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
+				end 'noSpawn' else 'spawn'
+					pausedGraph = Option.some(graph)
+				end 'spawn'
+			end 'reach' else if stage == Stage.resolveSet 'resolveSet'
+				next = resolveSetProject(ctx, known: outcome.known)
+				traceExtended(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
+			end 'resolveSet' else if stage == Stage.order 'order'
 				next = orderProject(ctx, known: outcome.known, starts: starts, found: found)
 				if ctx.compile.options.trace != "" then traceOrdered(ctx.compile.options, graph: next.graph, from: ctx.graph.tasks.count())
 			end 'order' else 'other'
@@ -303,6 +396,10 @@ service ProjectStation has stopPolicy Drain
 			state = outcome.ended(found, stage: stage)
 		end 'run'
 		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, timing: timing)
+		if pausedGraph.isSome() 'pause'
+			pauseReach(ctx, graph: pausedGraph.unwrap(), task: task, outcome: outcome)
+			return
+		end 'pause'
 		if next.dependentCount(task) == 0 'last'
 			holdForTest(ctx.compile.options, hold: TraceHold.task)
 			finishCompile(next, known: outcome.known)
@@ -315,11 +412,32 @@ service ProjectStation has stopPolicy Drain
 				let slot = next.compile.compiled.slotOf(next.graph.taskAt(d).module)
 				payload = Payload.start(exchange(try starts.get(slot) otherwise panic("starts: index out of range"), value: CheckStart.none()))
 			end 'start' else if stage == Stage.program and next.graph.taskAt(d).onStation 'home'
-				payload = Payload.home(giveOut(next.compile.compiled.idAt(next.compile.compiled.slotOf(next.graph.taskAt(d).module))))
+				payload = Payload.home(giveOut(next, module: next.compile.compiled.idAt(next.compile.compiled.slotOf(next.graph.taskAt(d).module))))
 			end 'home'
 			passOn(next, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
 	end 'runProject'
+
+	// reachProject computes the reached library modules once, queues StationRequests for newly reached compiled library modules,
+	// and returns the extended graph with their parse tasks, parsed, program resolves, and resolveSet.
+	function reachProject(mutates self, ctx frozen with Context, known Known) returns TaskGraph
+		var graph = ctx.graph.clone()
+		extendReachedGraph(ctx.compile, graph: graph, p: p, known: known, scannedTexts: scannedTexts, homeOut: homeOut, spawned: pendingRequests)
+		return graph
+	end 'reachProject'
+
+	function pauseReach(mutates self, ctx frozen with Context, consumes graph TaskGraph, task Count, consumes outcome Outcome)
+		paused = Option.some(PausedReach.make(share(ctx), graph: graph, task: task, outcome: outcome))
+		wake.requestStop()
+	end 'pauseReach'
+
+	// resolveSetProject computes the set of library modules that resolve once and extends the graph with their resolve tasks and
+	// order.
+	function resolveSetProject(mutates self, ctx frozen with Context, known Known) returns frozen with Context
+		var graph = ctx.graph.clone()
+		graph.addResolvedLibraryTasks(resolvedLibraryOrder(ctx.compile, known: known, stationed: ctx.graph.stationed))
+		return freeze(ctx.extended(graph))
+	end 'resolveSetProject'
 
 	// orderProject runs the order on what the resolves made, and, unless a cycle stopped the compile, keeps the order part of
 	// each module and the modules that end the compile there (Ordered.stale), and, where it goes on (Ordered.checks), gives the context
@@ -340,7 +458,7 @@ service ProjectStation has stopPolicy Drain
 		orderParts = exchange(held.orderParts, value: OrderParts.create(0))
 		stale = exchange(held.stale, value: project.CountList.create(0))
 		endedAtOrder = not checks
-		reached = Option.some(exchange(held.reached, value: Placed.create(0)))
+		reached = Option.some(held.reached.clone())
 		if not checks then return share(ctx)
 		entryPlan = held.plan.clone()
 		var none as Array with CheckStart
@@ -351,10 +469,13 @@ service ProjectStation has stopPolicy Drain
 		return freeze(ctx.extended(graph))
 	end 'extendedBy'
 
-	// projectTask runs the task of stage, a stage of the project other than the order, which knows known.
+	// projectTask runs the task of stage, a stage of the project other than scan, reach, resolveSet, and order, which knows known.
 	function projectTask(mutates self, ctx frozen with Context, stage Stage, mutates known Known, failedBefore bool, mutates found diag.ErrorList)
 		match projectStageOf(stage) 's'
+			scan then panic("driver: scan is run by runProject")
+			reach then panic("driver: reach is run by reachProject")
 			parsed then parsedTask(ctx.compile, known: known, errs: found)
+			resolveSet then panic("driver: resolveSet is run by resolveSetProject")
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
@@ -412,13 +533,11 @@ service ProjectStation has stopPolicy Drain
 			answer(ctx, given: CompileEnd.redo(timings.checkedKept))
 			return
 		end 'again'
-		if homes == 0 'products'
-			for slot in 0 upto known.count() 'modules'
+		for slot in 0 upto known.count() 'modules'
+			if (try homeOut.get(slot) otherwise panic("homeOut: index out of range")) 'out'
 				ast.placeProducts(p, products: known.at(slot).model)
-			end 'modules'
-		end 'products' else if homes != ctx.compile.compiled.count() 'some'
-			panic("driver: the compile ends with {homes} of the modules' homes")
-		end 'some'
+			end 'out'
+		end 'modules'
 		// A check of the store that a kept module does not stand in gives that alone: what it found, the names that the retry looks for
 		// among it, may be of what the module was kept under. One that ended at its order found such modules there already.
 		if ctx.compile.taker.rechecks() 'kept'
@@ -518,21 +637,25 @@ type Context
 	// seats are, beside each of dependents, the place of the task among that dependent's inputs.
 	var seats as Array with TaskIDs
 	var memory as frozen with project.SourceFiles
-	var stations as Array with Station.handle
+	var stations as Array with Option with Station.handle
 	var project as ProjectStation.handle
-	var signal as Signal.handle
 
-	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Station.handle, consumes project ProjectStation.handle, consumes signal Signal.handle) returns Context
+	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Option with Station.handle, consumes project ProjectStation.handle) returns Context
 		var dependents as Array with TaskIDs
 		var seats as Array with TaskIDs
 		graph.dependents(dependents, seats: seats)
-		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project, signal: signal}
+		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project}
 	end 'make'
 
 	// extended is the context of the same compile with the graph longer, which extends this one's.
 	function extended(consumes longer TaskGraph) returns Context
-		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), signal: signal.clone())
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone())
 	end 'extended'
+
+	// extendedWithStations is extended with additional Station handles installed for newly reached library modules.
+	function extendedWithStations(consumes longer TaskGraph, consumes nextStations Array with Option with Station.handle) returns Context
+		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: nextStations, project: project.clone())
+	end 'extendedWithStations'
 
 	function dependentCount(task Count) returns Count
 		return (try dependents.get(task) otherwise panic("dependents: index out of range")).count()
@@ -643,43 +766,15 @@ type CompileEnd
 	end 'stopped'
 end 'CompileEnd'
 
-// CompileRoot owns the services of a compile, those of its modules, the project's and the signal of its end, until its caller
-// ends them.
-type CompileRoot
-	var stations as Array with Station.owner
-	var project as ProjectStation.owner
-	var signal as Signal.owner
-
-	static function of(consumes stations Array with Station.owner, consumes project ProjectStation.owner, consumes signal Signal.owner) returns CompileRoot
-		return CompileRoot{stations: stations, project: project, signal: signal}
-	end 'of'
-
-	// ended waits until the compile has ended, ends the services and gives what the compile's last task gave: nothing is
-	// queued on the services by then, so each ends at once, and every one is asked before any is waited for, so their states are
-	// dropped on their own threads, all at once.
-	function ended(destructs self) returns CompileEnd
-		awaitSignal(signal)
-		let answer = await (try project.result() otherwise panic("driver: the project's service ended before the compile"))
-		for slot in 0 upto stations.count() 'asked'
-			stations.get(slot).requestStop()
-		end 'asked'
-		project.requestStop()
-		for station in stations.drain() 'stopping'
-			station.stop()
-		end 'stopping'
-		project.stop()
-		return answer
-	end 'ended'
-end 'CompileRoot'
-
 // PreparedCompile is a compile that prepareCompile made and that has not started: its project, from which the work of each
-// module it compiles is taken out, its tasks, and what it starts with. Its preparation blocks and never waits, so a message of
-// a service can make it; its start waits, so only a coordinator starts it.
+// initially stationed module is taken out, its tasks, and what it starts with. Its preparation blocks and never waits, so a
+// message of a service can make it; its start waits, so only a coordinator starts it.
 type PreparedCompile
 	var p as ast.Project
 	var c as Compile
 	var graph as TaskGraph
-	var works as Array with ModuleWork
+	var works as Array with Option with ModuleWork
+	var homeOut as Placed
 	var known as Known
 	var memory as project.SourceFiles
 	var ready as frozen with Ready
@@ -690,8 +785,8 @@ type PreparedCompile
 	// testsBesideSources is PathBuild's, which the discovery before the preparation tells.
 	var testsBesideSources as bool
 
-	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with ModuleWork, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
-		return PreparedCompile{p: p, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false}
+	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with Option with ModuleWork, consumes homeOut Placed, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
+		return PreparedCompile{p: p, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false}
 	end 'make'
 
 	// root is the root of the project the compile compiles.
@@ -707,35 +802,50 @@ type PreparedCompile
 	// start runs the compile as messages of services, and gives what the last task (finishCompile) answered, once the services
 	// have ended. A traced compile lays its tasks in the trace the process's scratch registry holds before they start.
 	function start(destructs self) returns CompileEnd
+		return self.startWithPause(noReachPause)
+	end 'start'
+
+	function startWithPause(destructs self, onReachPause ReachPauseHook) returns CompileEnd
 		var owners as Array with Station.owner
 		owners = Array.create(0)
-		var handles as Array with Station.handle
+		var handles as Array with Option with Station.handle
 		handles = Array.create(0)
+		var active as Array with Station.handle
+		active = Array.create(0)
 		if trace.enabled() then traceLaid(c.options, layout: trace.layout(p, works: works, graph: graph))
-		for work in works.drain() 'modules'
-			let station = spawn Station.create(work)
-			handles.push(station.handle)
-			owners.push(station)
+		for entry in works.drain() 'modules'
+			match consumes entry 'held'
+				some(work) then spawnInitialStation(work, handles: handles, active: active, owners: owners)
+				none then handles.push(Option.none)
+			end 'held'
 		end 'modules'
 		let started = Outcome.start(known, earlier: errs)
 		var timings = Timings.off()
 		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
-		let station = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, timings: timings)
-		let signal = spawn Signal.create()
+		var signal = spawn Signal.create()
+		let project = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
-			some(request) then request.notifyStopped(station.handle.post(ProjectStation.Message.stopAsked(handles.clone())))
+			some(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			none then break 'stop'
 		end 'stop'
-		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: station.handle, signal: signal.handle))
-		let root = CompileRoot.of(owners, project: station, signal: signal)
+		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: project.handle))
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
 			if ctx.graph.tasks.get(t).inputCount == 0 'first'
 				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none, seat: 0))
 			end 'first'
 		end 'tasks'
-		return root.ended()
-	end 'start'
+		let answer = runCoordinator(signal, project: project.handle, owners: owners, onReachPause: onReachPause)
+		for slot in 0 upto owners.count() 'asked'
+			owners.get(slot).requestStop()
+		end 'asked'
+		project.requestStop()
+		for station in owners.drain() 'stopping'
+			station.stop()
+		end 'stopping'
+		project.stop()
+		return answer
+	end 'startWithPause'
 end 'PreparedCompile'
 
 // prepareCompile prepares the compile of the modules of p that compiled holds, from their parse, as far as goal, as messages
@@ -749,16 +859,72 @@ function prepareCompile(consumes p ast.Project, consumes memory project.SourceFi
 	var held = p
 	let stop = stopOf(taker)
 	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: taker, keeping: keeping)
-	var graph = TaskGraph.new(c.compiled)
+	let stationed = initialStationed(c, from: Stage.parse)
+	var graph = TaskGraph.of(c.compiled, stationed: stationed)
 	startGraph(graph, c: c, from: Stage.parse)
-	var works as Array with ModuleWork
+	var works as Array with Option with ModuleWork
 	works = Array.create(0)
+	var homeOut = Placed.create(0)
 	for slot in 0 upto c.compiled.count() 'modules'
-		works.push(ModuleWork.make(ast.takeHome(held, module: c.compiled.idAt(slot))))
+		let m = c.compiled.moduleAt(slot)
+		if (try graph.stationed.get(m) otherwise panic("stationed: index out of range")) 'stationed'
+			works.push(Option.some(ModuleWork.make(ast.takeHome(held, module: c.compiled.idAt(slot)))))
+			homeOut.push(true)
+		end 'stationed' else 'deferred'
+			works.push(Option.none)
+			homeOut.push(false)
+		end 'deferred'
 	end 'modules'
-	let known = startedKnown(c, works: works)
-	return PreparedCompile.make(held, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
+	let known = startedKnown(c, p: held, works: works)
+	return PreparedCompile.make(held, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
 end 'prepareCompile'
+
+// spawnInitialStation spawns a Station for an initially stationed module work and records its handle and owner.
+function spawnInitialStation(consumes work ModuleWork, mutates handles Array with Option with Station.handle, mutates active Array with Station.handle, mutates owners Array with Station.owner)
+	let station = spawn Station.create(work)
+	handles.push(Option.some(station.handle.clone()))
+	active.push(station.handle)
+	owners.push(station)
+end 'spawnInitialStation'
+
+typealias ReachPauseHook = function(ProjectStation.handle, Count)
+
+function noReachPause(_ ProjectStation.handle, _ Count)
+end 'noReachPause'
+
+// runCoordinator awaits signals from project, spawning Stations whenever Stage.reach requests them, until the compile ends.
+function runCoordinator(consumes first Signal.owner, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns CompileEnd
+	var signal = first
+	while true 'run'
+		awaitSignal(signal)
+		let step = await (try project.poll() otherwise panic("driver: the project's service ended before the compile"))
+		match consumes step 'step'
+			done(given) then return given
+			spawnStations(requests) then signal = pauseAndSpawnStations(requests, project: project, owners: owners, onReachPause: onReachPause)
+		end 'step'
+	end 'run'
+	panic("driver: coordinator loop exited without an answer")
+end 'runCoordinator'
+
+function pauseAndSpawnStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner, onReachPause ReachPauseHook) returns Signal.owner
+	onReachPause(project, requests.count())
+	return spawnRequestedStations(requests, project: project, owners: owners)
+end 'pauseAndSpawnStations'
+
+// spawnRequestedStations spawns Stations for newly reached library modules, delivers them to project, and returns the next Signal.
+function spawnRequestedStations(consumes requests Array with StationRequest, project ProjectStation.handle, mutates owners Array with Station.owner) returns Signal.owner
+	var held = requests
+	var spawned as Array with SpawnedStation
+	spawned = Array.create(0)
+	for req in held.drain() 'spawn'
+		let st = spawn Station.create(req.work)
+		spawned.push(SpawnedStation.make(req.slot, handle: st.handle))
+		owners.push(st)
+	end 'spawn'
+	let next = spawn Signal.create()
+	try project.resumeStations(spawned, nextWake: next.handle) otherwise panic("driver: the project's service ended before the compile")
+	return next
+end 'spawnRequestedStations'
 
 // stopOf is the request that stops a compile, which only a check of the store has (Recheck).
 function stopOf(taker EndTaker) returns Option with projectfile.StopRequest.handle
@@ -773,8 +939,11 @@ end 'stopOf'
 // module, or of the project, which holds the task's gate, and where the task runs once its last input arrived.
 function sendArrival(ctx frozen with Context, task Count, consumes arrival Arrival)
 	if ctx.graph.taskAt(task).onStation 'ofModule'
-		let station = (try ctx.stations.get(ctx.compile.compiled.slotOf(ctx.graph.taskAt(task).module)) otherwise panic("stations: index out of range")).clone()
-		try station.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
+		let slot = ctx.compile.compiled.slotOf(ctx.graph.taskAt(task).module)
+		match try ctx.stations.get(slot) otherwise panic("stations: index out of range") 'held'
+			some(station) then try station.clone().arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
+			none then panic("driver: a task was sent to an unstationed module")
+		end 'held'
 	end 'ofModule' else 'ofProject'
 		let project = ctx.project.clone()
 		try project.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the project's service ended before the compile")
@@ -792,8 +961,10 @@ function moduleGives(ctx frozen with Context, mutates work ModuleWork, dependent
 	match ctx.graph.taskAt(dependent).stage 's'
 		scan then return Payload.none
 		parse then return Payload.none
+		reach then return Payload.none
 		parsed then return Payload.none
 		resolve then return Payload.none
+		resolveSet then return Payload.none
 		order then return Payload.none
 		settle then return Payload.none
 		aliases then return Payload.none

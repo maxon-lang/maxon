@@ -7,14 +7,20 @@
 
 // Stage is a step of the compile. A stage of the project as a whole is marked so; every other one is of one module.
 enum Stage
-	// scan (of a library module in a program's compile) reads from the text of the module's files the words that reach it and
-	// the library modules it may name, which the parse of every library module waits on (reachedByProgram); it makes no segment.
+	// scan (project) reads from the text of the library modules' files (or the library names index) the words that reach each
+	// library module and the library modules it may name; it makes no segment.
 	scan
 	parse
+	// reach (project) runs once after the library scan and program parses end: it computes the reached library modules once and
+	// adds parse tasks (and stations) for reached library modules only, followed by parsed, program resolves, and resolveSet.
+	reach
 	// parsed (project) joins the parses: resolve may read the declaration table of any module that a qualified name passes
 	// through, which it knows only as it resolves.
 	parsed
 	resolve
+	// resolveSet (project) runs once after program resolves end: it computes the set of library modules that resolve once and
+	// adds resolve tasks for those modules only, followed by order.
+	resolveSet
 	// order (project) makes the module graph from what resolve recorded, refuses a cycle, and adds the tasks of the check.
 	order
 	// settle (in a later target's check) waits on every stage of the modules the module names: it keeps what the first target's
@@ -128,15 +134,21 @@ type TaskGraph
 	var projectSeated as Count
 
 	static function new(compiled ast.CompiledSet) returns TaskGraph
-		var moduleTask = TaskIDs.create(0)
 		var stationed = Placed.create(0)
 		for m in 0 upto compiled.moduleCount() 'each'
-			moduleTask.push(0)
 			stationed.push(compiled.compiles(m))
+		end 'each'
+		return TaskGraph.of(compiled, stationed: stationed)
+	end 'new'
+
+	static function of(compiled ast.CompiledSet, consumes stationed Placed) returns TaskGraph
+		var moduleTask = TaskIDs.create(0)
+		for _ in 0 upto compiled.moduleCount() 'each'
+			moduleTask.push(0)
 		end 'each'
 		let seated = moduleTask.clone()
 		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, refused: Placed.filled(compiled.moduleCount(), value: false), seated: seated, projectSeated: 0}
-	end 'new'
+	end 'of'
 
 	// addProjectTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks
 	// also.
@@ -191,6 +203,7 @@ type TaskGraph
 	// before, or for the task of the project that stage is, and, where the stage reads what the modules it names (deps) made
 	// of it, for their tasks of this stage, which come first in order, of those the compile has tasks of (tasked, by module).
 	function addModuleTasks(mutates self, stage Stage, order check.ModuleOrder, deps ModuleDeps, tasked Placed)
+		if order.isEmpty() then return
 		var added = TaskIDs.create(0)
 		for i in 0 upto order.count() 'modules'
 			let m = ast.modIndex(order.get(i))
@@ -207,44 +220,47 @@ type TaskGraph
 		groupOfModules = true
 	end 'addModuleTasks'
 
-	// addParseTasks adds the scan of each module of library, which waits for nothing, and the parse of each module of program and
-	// then of library, each waiting for the tasks of the stage added before (none, at the start of a compile). The parse of a
-	// module of program waits for the scans of the library, whose words it reads its text for (libraryWords), and the parse of
-	// a module of library for those and for the parses of program: a module of the library is parsed only when the program's
-	// words reach it (reachedByProgram). core, the module reached whatever the program writes (project.LibraryHeads.reachedAlways),
-	// waits for its own scan only, and its parse runs beside the program's.
-	function addParseTasks(mutates self, program check.ModuleOrder, library check.ModuleOrder, core Option with Count)
-		var scans = TaskIDs.create(0)
-		addStageTasks(Stage.scan, order: library, before: group.clone(), also: TaskIDs.create(0), added: scans)
-		var coreScan = TaskIDs.create(0)
-		if core.isSome() 'core'
-			for i in 0 upto library.count() 'library'
-				if ast.modIndex(library.get(i)) == core.clone().unwrap() then coreScan = TaskIDs from [try scans.get(i) otherwise panic("driver: a library module without its scan")]
-			end 'library'
-		end 'core'
-		addTieredTasks(Stage.parse, program: program, library: library, programAlso: scans, core: core, coreAlso: coreScan)
-	end 'addParseTasks'
-
-	// addTieredTasks adds the task of stage of each module of program and then of library, each waiting for the tasks of the stage
-	// added before, those of program for programAlso as well, and those of library for the tasks of program and programAlso, but
-	// core's for coreAlso alone.
-	function addTieredTasks(mutates self, stage Stage, program check.ModuleOrder, library check.ModuleOrder, programAlso TaskIDs, core Option with Count, coreAlso TaskIDs)
-		let before = group.clone()
+	// addOptionalStage adds a stage of each module of order, waiting on the current group, if order is non-empty.
+	function addOptionalStage(mutates self, stage Stage, order check.ModuleOrder)
+		if order.isEmpty() then return
 		var added = TaskIDs.create(0)
-		addStageTasks(stage, order: program, before: before, also: programAlso, added: added)
-		var waited = added.clone()
-		waited.append(programAlso.clone())
-		for i in 0 upto library.count() 'library'
-			let m = ast.modIndex(library.get(i))
-			if core.isSome() and m == core.clone().unwrap() 'core'
-				added.push(pushTask(stage, module: m, before: before.clone(), also: coreAlso))
-			end 'core' else 'other'
-				added.push(pushTask(stage, module: m, before: before.clone(), also: waited))
-			end 'other'
-		end 'library'
+		addStageTasks(stage, order: order, before: group.clone(), also: TaskIDs.create(0), added: added)
 		group = added
 		groupOfModules = true
-	end 'addTieredTasks'
+	end 'addOptionalStage'
+
+	// addScanAndProgramParse adds the library scan (project task), the parses of program modules and core (waiting on the scan),
+	// and the reach project task that will compute reached library modules once and add only their parses.
+	function addScanAndProgramParse(mutates self, program check.ModuleOrder, core Option with Count)
+		addProjectTask(Stage.scan, also: TaskIDs.create(0))
+		let scanned = group.clone()
+		var added = TaskIDs.create(0)
+		addStageTasks(Stage.parse, order: program, before: scanned, also: TaskIDs.create(0), added: added)
+		if core.isSome() 'core'
+			added.push(pushTask(Stage.parse, module: core.clone().unwrap(), before: scanned.clone(), also: TaskIDs.create(0)))
+		end 'core'
+		if not added.isEmpty() 'any'
+			group = added
+			groupOfModules = true
+		end 'any'
+		addProjectTask(Stage.reach, also: TaskIDs.create(0))
+	end 'addScanAndProgramParse'
+
+	// addReachedParseTasks adds the parses of the newly reached library modules (waiting on reach), the parsed barrier, the
+	// resolves of program modules, and the resolveSet project task.
+	function addReachedParseTasks(mutates self, library check.ModuleOrder, program check.ModuleOrder)
+		addOptionalStage(Stage.parse, order: library)
+		addProjectTask(Stage.parsed, also: TaskIDs.create(0))
+		addOptionalStage(Stage.resolve, order: program)
+		addProjectTask(Stage.resolveSet, also: TaskIDs.create(0))
+	end 'addReachedParseTasks'
+
+	// addResolvedLibraryTasks adds the resolves of the library modules in the resolve set (waiting on resolveSet) and the order
+	// project task.
+	function addResolvedLibraryTasks(mutates self, library check.ModuleOrder)
+		addOptionalStage(Stage.resolve, order: library)
+		addProjectTask(Stage.order, also: TaskIDs.create(0))
+	end 'addResolvedLibraryTasks'
 
 	// addSettledTasks adds the tasks of the check of a later target, module by module in order: the settle of each, which waits for
 	// the task of the project that the stage added before is and for every task of the modules that the module names (deps), which
@@ -325,8 +341,10 @@ function readsNamedModules(stage Stage) returns bool
 	return match stage 's'
 		scan gives false
 		parse gives false
+		reach gives false
 		parsed gives false
 		resolve gives false
+		resolveSet gives false
 		order gives false
 		settle gives false
 		aliases gives true
@@ -379,8 +397,10 @@ function coversProgram(stage Stage) returns bool
 	return match stage 's'
 		scan or
 		parse or
+		reach or
 		parsed or
 		resolve or
+		resolveSet or
 		order or
 		settle or
 		aliases or
@@ -505,10 +525,12 @@ end 'endsInProjectTask'
 // isModuleStage is whether a stage is of one module, as against a stage of the project as a whole.
 function isModuleStage(stage Stage) returns bool
 	return match stage 's'
-		scan gives true
+		scan gives false
 		parse gives true
+		reach gives false
 		parsed gives false
 		resolve gives true
+		resolveSet gives false
 		order gives false
 		settle gives true
 		aliases gives true
@@ -533,10 +555,12 @@ end 'isModuleStage'
 // product.
 function phaseOfStage(stage Stage) returns ast.Phase
 	match stage 's'
-		scan then panic("driver: the scan makes no segment of its module")
+		scan then panic("driver: scan is a stage of the project")
 		parse then return ast.Phase.parse
+		reach then panic("driver: reach is a stage of the project")
 		parsed then panic("driver: parsed is a stage of the project")
 		resolve then return ast.Phase.resolve
+		resolveSet then panic("driver: resolveSet is a stage of the project")
 		order then panic("driver: order is a stage of the project")
 		settle then return ast.Phase.resolve
 		aliases then return ast.Phase.aliases
@@ -562,10 +586,13 @@ end 'phaseOfStage'
 type Run
 	var compile as Compile
 	var graph as TaskGraph
-	// work is what the tasks of each module hold between them, by module from first on, out of the project while the tasks run
-	// (homesOut).
-	var work as Array with ModuleWork
-	var homesOut as bool
+	// work is what the tasks of each stationed module hold between them, by slot, out of the project while the tasks run
+	// (homeOut). Unreached library modules hold none.
+	var work as Array with Option with ModuleWork
+	var homeOut as Placed
+	// scannedTexts holds the cold-scanned file texts of library modules from Stage.scan until Stage.reach hands the reached
+	// ones to their ModuleWork and drops the rest.
+	var scannedTexts as Array with project.SourceFileList
 	// outcomes are what each task gave the tasks that wait on it, by task; started is what a task that waits on nothing is
 	// given.
 	var outcomes as Array with Outcome
@@ -609,16 +636,24 @@ type Run
 	// reached is, by module, whether the compile reaches it, as its order decided (Ordered.reached), and none before the order.
 	var reached as ReachedModules
 
-	static function make(consumes compile Compile) returns Run
+	static function make(consumes compile Compile, from Stage) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
-		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		let graph = TaskGraph.of(compile.compiled, stationed: initialStationed(compile, from: from))
+		let slots = compile.compiled.count()
+		var work as Array with Option with ModuleWork
+		work = Array.create(0)
+		for _ in 0 upto slots 'slots'
+			work.push(Option.none)
+		end 'slots'
+		var scannedTexts as Array with project.SourceFileList
+		scannedTexts = Array.create(0)
+		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
 	function doneAgain() returns bool
-		for w in work 'modules'
-			if w.doneAgain() then return true
+		for entry in work 'modules'
+			if isWorkDoneAgain(entry) then return true
 		end 'modules'
 		return false
 	end 'doneAgain'
@@ -629,11 +664,9 @@ type Run
 		if not generates then return Generated.nothing()
 		var modules = backend.FunctionLists.create(0)
 		for slot in 0 upto work.count() 'modules'
-			if compile.options.keepsLowered 'kept'
-				modules.push(exchange(work.get(slot).kept, value: ir.IrFunctionList.create(0)))
-			end 'kept' else if not makesCode(compile.goal) 'lowered'
-				modules.push(exchange(work.get(slot).lowered, value: ir.IrFunctionList.create(0)))
-			end 'lowered' else 'compiled'
+			if compile.options.keepsLowered or not makesCode(compile.goal) 'ir'
+				modules.push(takeWorkFunctions(work.get(slot), kept: compile.options.keepsLowered))
+			end 'ir' else 'compiled'
 				return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, code: code.clone(), irText: exchange(irText, value: ""))
 			end 'compiled'
 		end 'modules'
@@ -641,10 +674,6 @@ type Run
 		linked.code = code.clone()
 		return linked
 	end 'generated'
-
-	function workAt(at Count) returns borrowed ModuleWork
-		return try work.get(at) otherwise panic("Run.work: an index past the end")
-	end 'workAt'
 end 'Run'
 
 // targetReadsOf are what the modules of p that a compile reached read whose answer another target may give otherwise: each
@@ -711,7 +740,7 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	let mixes = keeping.first.isSome()
 	let tasked = taskedOf(compiled, checks: keeping.checks)
 	let libraryLater = libraryLaterOf(p, tasked: tasked, whole: mixes or takesLibraryWhole(p, goal: goal, options: options))
-	let cache = cacheSetupOf(p, compiled: compiled, options: options)
+	let cache = cacheSetupOf(p, compiled: compiled, options: options) if makesProgram or goal == Goal.units else CacheSetup.off()
 	// A stopped compile skips tasks whose products a cache would keep as whole.
 	if taker.rechecks() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
 	var heads = project.LibraryHeads.none()
@@ -720,12 +749,16 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	let libraryFiles = libraryFilesOf(p, libraryLater: libraryLater)
 	if from == Stage.parse 'parsing'
 		if libraryLater.contains(true) then heads = project.LibraryHeads.of(p, compiled: compiled)
-		indexSetup = indexSetupOf(p, files: libraryFiles, options: options, cache: cache)
-		index = readIndex(indexSetup, index: cache.index, store: cache.store)
+		if cache.enabled() 'cached'
+			indexSetup = indexSetupOf(p, files: libraryFiles, options: options, cache: cache)
+			index = readIndex(indexSetup, index: cache.index, store: cache.store)
+		end 'cached' else if not taker.rechecks() 'readOnly'
+			index = readIndexReadOnly(p, files: libraryFiles, options: options)
+		end 'readOnly'
 	end 'parsing'
 	let base = ast.CompileBase.of(p, compiled: compiled, names: names, mixes: mixes, settles: taker.rechecks())
 	let cuts = baseCuts(p, compiled: compiled, base: base, taker: taker)
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: freeze(heads), libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
 end 'compileOf'
 
 // stagesInLibrary is whether a module of p is staged in the library tier, which only the modules of a program can be: one its
@@ -746,17 +779,33 @@ function taskedOf(compiled ast.CompiledSet, checks KeptChecks) returns Placed
 	return tasked
 end 'taskedOf'
 
-// startGraph adds the tasks of the compile c up to the order, from the stage from: those that every compile has, before it
-// knows what the modules name.
+// startGraph adds the initial tasks of the compile c from the stage from: when library modules are deferred, it stops at
+// reach (from parse) or resolveSet (from resolve) so reached library tasks are added once their sets are known.
 function startGraph(mutates graph TaskGraph, c Compile, from Stage)
 	let modules = independentOrder(c)
+	let deferred = c.libraryLater.contains(true)
 	if from == Stage.parse 'parse'
-		graph.addParseTasks(modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true), core: c.heads.reachedAlways())
+		if deferred 'deferred'
+			graph.addScanAndProgramParse(modulesMarked(modules, marks: c.libraryLater, marked: false), core: c.heads.reachedAlways())
+			return
+		end 'deferred'
+		var added = TaskIDs.create(0)
+		graph.addStageTasks(Stage.parse, order: modules, before: graph.group.clone(), also: TaskIDs.create(0), added: added)
+		if not added.isEmpty() 'any'
+			graph.group = added
+			graph.groupOfModules = true
+		end 'any'
 		graph.addProjectTask(Stage.parsed, also: TaskIDs.create(0))
+		graph.addModuleTasks(Stage.resolve, order: modules, deps: ModuleDeps.create(0), tasked: c.tasked)
+		graph.addProjectTask(Stage.order, also: TaskIDs.create(0))
+		return
 	end 'parse'
-	// A resolve of the library waits for the resolves of the program too: it resolves only for a program that names the library
-	// (resolvesModule).
-	graph.addTieredTasks(Stage.resolve, program: modulesMarked(modules, marks: c.libraryLater, marked: false), library: modulesMarked(modules, marks: c.libraryLater, marked: true), programAlso: TaskIDs.create(0), core: Option.none, coreAlso: TaskIDs.create(0))
+	if deferred 'deferredResolve'
+		graph.addModuleTasks(Stage.resolve, order: modulesMarked(modules, marks: c.libraryLater, marked: false), deps: ModuleDeps.create(0), tasked: c.tasked)
+		graph.addProjectTask(Stage.resolveSet, also: TaskIDs.create(0))
+		return
+	end 'deferredResolve'
+	graph.addModuleTasks(Stage.resolve, order: modules, deps: ModuleDeps.create(0), tasked: c.tasked)
 	graph.addProjectTask(Stage.order, also: TaskIDs.create(0))
 end 'startGraph'
 
@@ -765,9 +814,9 @@ end 'startGraph'
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build, keeping: Keeping.none()))
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build, keeping: Keeping.none()), from: from)
 	takeHomes(run, p: p)
-	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
+	run.started = Outcome.start(startedKnown(run.compile, p: p, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
 	if options.measuresCompile() then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: options.checkedKeptBefore)
 	startGraph(run.graph, c: run.compile, from: from)
@@ -781,30 +830,62 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	return run
 end 'runStages'
 
-// takeHomes takes what the tasks of each module the compile compiles write out of the project, into the run's work, so that
-// a task reads another module only in the products of its stages.
+// takeWorkFunctions takes the kept or lowered IR functions out of an optional ModuleWork.
+function takeWorkFunctions(mutates entry Option with ModuleWork, kept bool) returns ir.IrFunctionList
+	return match entry 'held'
+		some(mutates w) gives exchange(w.kept, value: ir.IrFunctionList.create(0)) if kept else exchange(w.lowered, value: ir.IrFunctionList.create(0))
+		none gives ir.IrFunctionList.create(0)
+	end 'held'
+end 'takeWorkFunctions'
+
+// isWorkDoneAgain is whether an optional ModuleWork has doneAgain set.
+function isWorkDoneAgain(entry Option with ModuleWork) returns bool
+	return match entry 'held'
+		some(w) gives w.doneAgain()
+		none gives false
+	end 'held'
+end 'isWorkDoneAgain'
+
+// putWorkHome returns the home held by w back into p.
+function putWorkHome(mutates p ast.Project, mutates w ModuleWork)
+	let module = w.home.module
+	let home = exchange(w.home, value: ast.ModuleHome.empty(module))
+	ast.putHome(p, home: home)
+end 'putWorkHome'
+
+// endWorkCheck ends an unended check on w and places its typing into p.
+function endWorkCheck(mutates p ast.Project, m Count, keepsTests bool, mutates w ModuleWork)
+	if not w.checkStarted or w.checkEnded then return
+	let typing = w.endCheck(p, keepsTests: keepsTests)
+	p.placeTyping(m, typing: freeze(typing))
+end 'endWorkCheck'
+
+// takeHomes takes what the tasks of each stationed module write out of the project, into the run's work, so that a task reads
+// another module only in the products of its stages.
 function takeHomes(mutates run Run, mutates p ast.Project)
-	if run.homesOut then panic("driver: the modules' homes are taken twice")
 	for slot in 0 upto run.compile.compiled.count() 'modules'
+		let m = run.compile.compiled.moduleAt(slot)
+		if not (try run.graph.stationed.get(m) otherwise panic("stationed: index out of range")) then continue 'modules'
+		if (try run.homeOut.get(slot) otherwise panic("homeOut: index out of range")) then continue 'modules'
 		let home = ast.takeHome(p, module: run.compile.compiled.idAt(slot))
-		if slot < run.work.count() 'again'
-			run.work.get(slot).home = home
-		end 'again' else 'first'
-			run.work.push(ModuleWork.make(home))
-		end 'first'
+		match try run.work.get(slot) otherwise panic("Run.work: an index past the end") 'held'
+			some(mutates w) then w.home = home
+			none then try run.work.set(slot, value: Option.some(ModuleWork.make(home))) otherwise panic("Run.work: an index past the end")
+		end 'held'
+		try run.homeOut.set(slot, value: true) otherwise panic("homeOut: index out of range")
 	end 'modules'
-	run.homesOut = true
 end 'takeHomes'
 
 // putHomes gives the project back what takeHomes took, for a task of the project that reads it whole, or when the compile ends.
 function putHomes(mutates run Run, mutates p ast.Project)
-	if not run.homesOut then return
 	for slot in 0 upto run.work.count() 'modules'
-		let module = run.work.get(slot).home.module
-		let home = exchange(run.work.get(slot).home, value: ast.ModuleHome.empty(module))
-		ast.putHome(p, home: home)
+		if not (try run.homeOut.get(slot) otherwise panic("homeOut: index out of range")) then continue 'modules'
+		match run.work.get(slot) 'held'
+			some(mutates w) then putWorkHome(p, w: w)
+			none then panic("driver: a module marked out of the project has no work")
+		end 'held'
+		try run.homeOut.set(slot, value: false) otherwise panic("homeOut: index out of range")
 	end 'modules'
-	run.homesOut = false
 end 'putHomes'
 
 // timingReportOf is the report of a compile's timings, whose stages have ended, for what options ask of it: the table of --timings,
@@ -832,6 +913,7 @@ function chargeTask(mutates timings Timings, stage Stage, module Count, timing T
 		timings.addProject(stage.ordinal, nanos: timing.nanos, allocations: timing.allocations)
 	end 'ofProject'
 	timings.addTask(timing.lower, emitted: timing.emit, inlined: timing.inlined, ranged: timing.ranges, lowersModule: timing.lowered, lines: timing.lines, keptChecked: timing.kept, shares: timing.shares)
+	timings.addWork(timing.parsed, declarations: timing.declarationsEntered, bodies: timing.bodiesChecked)
 end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
@@ -880,12 +962,19 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 	if isModuleStage(stage) and not run.graph.taskAt(task).onStation then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
 	if isModuleStage(stage) 'ofModule'
 		let slot = run.compile.compiled.slotOf(m)
-		let given = moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: failedBefore, memory: memory, timing: timing, errs: errs)
+		var given = Option.none as Option with frozen with Product
+		match try run.work.get(slot) otherwise panic("Run.work: an index past the end") 'held'
+			some(mutates w) then given = moduleTask(run.compile, work: w, stage: stage, m: m, known: outcome.known, failedBefore: failedBefore, memory: memory, timing: timing, errs: errs)
+			none then panic("driver: a module task ran for an unstationed module {m}")
+		end 'held'
 		outcome.known.put(slot, given: given, stamps: stamps)
 		return
 	end 'ofModule'
 	match projectStageOf(stage) 's'
+		scan then scanProjectTask(run.compile, p: p, memory: freeze(memory.clone()), known: outcome.known, stamps: stamps, scannedTexts: run.scannedTexts, timing: timing)
+		reach then reachModulesRun(run, p: p, known: outcome.known)
 		parsed then parsedTask(run.compile, known: outcome.known, errs: errs)
+		resolveSet then resolveSetRun(run, known: outcome.known)
 		order then orderModules(run, known: outcome.known, earlier: earlier, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
 		endCheck then run.generates = not failedBefore
@@ -895,9 +984,29 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 	end 's'
 end 'runTask'
 
+// reachModulesRun computes the reached library modules once, creates ModuleWork (and takes homes out of p) only for newly
+// reached library modules, and appends their parse tasks, parsed, program resolves, and resolveSet to run.graph.
+function reachModulesRun(mutates run Run, mutates p ast.Project, known Known)
+	let c = run.compile.clone()
+	var added as Array with StationRequest
+	added = Array.create(0)
+	extendReachedGraph(c, graph: run.graph, p: p, known: known, scannedTexts: run.scannedTexts, homeOut: run.homeOut, spawned: added)
+	for req in added.drain() 'works'
+		try run.work.set(req.slot, value: Option.some(req.work)) otherwise panic("Run.work: an index past the end")
+	end 'works'
+end 'reachModulesRun'
+
+// resolveSetRun computes the set of library modules that resolve once and appends their resolve tasks and order to run.graph.
+function resolveSetRun(mutates run Run, known Known)
+	run.graph.addResolvedLibraryTasks(resolvedLibraryOrder(run.compile, known: known, stationed: run.graph.stationed))
+end 'resolveSetRun'
+
 // ProjectStage is a stage of the project as a whole, the task of which a run and an executor of behaviours each run.
 enum ProjectStage
+	scan
+	reach
 	parsed
+	resolveSet
 	order
 	entry
 	endCheck
@@ -908,7 +1017,6 @@ end 'ProjectStage'
 
 function projectStageOf(stage Stage) returns ProjectStage
 	return match stage 's'
-		scan or
 		parse or
 		resolve or
 		settle or
@@ -922,7 +1030,10 @@ function projectStageOf(stage Stage) returns ProjectStage
 		inline or
 		emit or
 		keep panic("driver: a stage of a module has no task of the project")
+		scan gives ProjectStage.scan
+		reach gives ProjectStage.reach
 		parsed gives ProjectStage.parsed
+		resolveSet gives ProjectStage.resolveSet
 		order gives ProjectStage.order
 		entry gives ProjectStage.entry
 		endCheck gives ProjectStage.endCheck
@@ -946,11 +1057,18 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 	var held = ordered
 	if not held.checks() then panic("driver: a compile of one thread keeps a module whose order part changed")
 	run.entryPlan = held.plan.clone()
-	run.reached = Option.some(exchange(held.reached, value: Placed.create(0)))
+	let reached = exchange(held.reached, value: Placed.create(0))
 	for slot in 0 upto run.work.count() 'modules'
+		let m = run.compile.compiled.moduleAt(slot)
+		if not (try reached.get(m) otherwise panic("reached: index out of range")) then continue 'modules'
 		let start = exchange(held.startAt(slot), value: CheckStart.none())
-		run.work.get(slot).startCheck(start)
+		match run.work.get(slot) 'held'
+			some(mutates w) then w.startCheck(start)
+			none then panic("driver: a reached module {m} has no work")
+		end 'held'
 	end 'modules'
+	held.reached = reached.clone()
+	run.reached = Option.some(reached)
 	run.checksStarted = true
 	addCheckTasks(run.graph, c: run.compile, ordered: held)
 end 'startChecks'
@@ -978,7 +1096,10 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 	putHomes(run, p: p)
 	var units = backend.UnitList.create(0)
 	for slot in 0 upto run.work.count() 'modules'
-		units.push(exchange(run.work.get(slot).unit, value: backend.CodeUnit.new()))
+		match run.work.get(slot) 'held'
+			some(mutates w) then units.push(exchange(w.unit, value: backend.CodeUnit.new()))
+			none then units.push(backend.CodeUnit.new())
+		end 'held'
 	end 'modules'
 	if run.compile.goal == Goal.units 'units'
 		run.made = units
@@ -1006,7 +1127,10 @@ function endCheck(mutates run Run)
 	run.checked = check.Checked.none()
 	for m in 0 upto run.compile.compiled.moduleCount() 'modules'
 		if run.compile.compiled.compiles(m) 'compiled'
-			run.checked.add(exchange((try run.work.get(run.compile.compiled.slotOf(m)) otherwise panic("driver: a compiled module with no work")).checked, value: check.ModuleChecked.none()))
+			match try run.work.get(run.compile.compiled.slotOf(m)) otherwise panic("driver: a compiled module with no work") 'held'
+				some(mutates w) then run.checked.add(exchange(w.checked, value: check.ModuleChecked.none()))
+				none then run.checked.add(check.ModuleChecked.none())
+			end 'held'
 		end 'compiled' else 'kept'
 			run.checked.add(check.ModuleChecked.none())
 		end 'kept'
@@ -1018,9 +1142,9 @@ end 'endCheck'
 function endUnchecked(mutates run Run, mutates p ast.Project)
 	if not run.checksStarted then return
 	for slot in 0 upto run.work.count() 'modules'
-		if not run.work.get(slot).checkEnded 'unended'
-			let typing = run.work.get(slot).endCheck(p, keepsTests: run.compile.options.runsTests)
-			p.placeTyping(run.compile.compiled.moduleAt(slot), typing: freeze(typing))
-		end 'unended'
+		match run.work.get(slot) 'held'
+			some(mutates w) then endWorkCheck(p, m: run.compile.compiled.moduleAt(slot), keepsTests: run.compile.options.runsTests, w: w)
+			none then break
+		end 'held'
 	end 'modules'
 end 'endUnchecked'

@@ -59,6 +59,27 @@ type HeapUse
 	end 'line'
 end 'HeapUse'
 
+// WorkCounts are the work counts of one compile: how many modules it parsed, how many top-level declarations its declare stage
+// entered, how many bodies its bodies stage checked, and how many tasks its task graph ran.
+type WorkCounts
+	var modulesParsed as Count
+	var declarationsEntered as Count
+	var bodiesChecked as Count
+	var tasksScheduled as Count
+
+	static function none() returns WorkCounts
+		return WorkCounts{modulesParsed: 0, declarationsEntered: 0, bodiesChecked: 0, tasksScheduled: 0}
+	end 'none'
+
+	function equals(other WorkCounts) returns bool
+		return modulesParsed == other.modulesParsed and declarationsEntered == other.declarationsEntered and bodiesChecked == other.bodiesChecked and tasksScheduled == other.tasksScheduled
+	end 'equals'
+
+	function summary() returns String
+		return "modulesParsed={modulesParsed}, declarationsEntered={declarationsEntered}, bodiesChecked={bodiesChecked}, tasksScheduled={tasksScheduled}"
+	end 'summary'
+end 'WorkCounts'
+
 // Timings holds the time of every stage and of every module, in nanoseconds. A compile that is not timed holds none.
 type Timings
 	// enabled is whether the tasks are timed.
@@ -85,6 +106,8 @@ type Timings
 	// same build before this one wrote (a compile done again, a retry), whose reports are dropped: the gate's step cache reads it,
 	// never the cache's files, whose layout is the compiler's alone.
 	var checkedKept as Count
+	// work holds the compile's work counts across modules parsed, declarations entered, bodies checked, and tasks scheduled.
+	var work as WorkCounts
 	// shares counts the runs of work that were split into shares, which varies with the processors that were idle.
 	var split as table.Shares
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
@@ -95,7 +118,7 @@ type Timings
 	var started as MetricsMark
 
 	static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none(), split: table.Shares.make(Option.none)}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), stageAllocations: AllocationTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, checkedKept: 0, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.none(), split: table.Shares.make(Option.none)}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules, whose count of checked states kept starts at
@@ -111,7 +134,7 @@ type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, copies: backend.InstanceCopies.make(false), started: MetricsMark.now(), split: table.Shares.make(Option.none)}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, stageAllocations: stageAllocations, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, checkedKept: checkedKeptBefore, work: WorkCounts.none(), copies: backend.InstanceCopies.make(false), started: MetricsMark.now(), split: table.Shares.make(Option.none)}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -120,7 +143,16 @@ type Timings
 		try stageNanos.set(stage, value: try before + nanos otherwise panic("driver: the time of a stage passes a word of nanoseconds")) otherwise panic("stageNanos: index out of range")
 		let allocated = try stageAllocations.get(stage) otherwise panic("stageAllocations: index out of range")
 		try stageAllocations.set(stage, value: try allocated + allocations otherwise panic("driver: the allocations of a stage pass a word")) otherwise panic("stageAllocations: index out of range")
+		work.tasksScheduled = try work.tasksScheduled + 1 otherwise panic("driver: more tasks scheduled than memory")
 	end 'addProject'
+
+	// addWork charges the work counts of one task: whether it parsed a module, how many declarations it entered, and how many
+	// bodies it checked.
+	function addWork(mutates self, parsed bool, declarations Count, bodies Count)
+		if parsed then work.modulesParsed = try work.modulesParsed + 1 otherwise panic("driver: more modules parsed than memory")
+		work.declarationsEntered = try work.declarationsEntered + declarations otherwise panic("driver: more declarations entered than memory")
+		work.bodiesChecked = try work.bodiesChecked + bodies otherwise panic("driver: more bodies checked than memory")
+	end 'addWork'
 
 	// addModule charges a task of a stage of one module, to the stage and to the module.
 	function addModule(mutates self, stage Count, module Count, nanos Count, allocations Count)
@@ -239,8 +271,8 @@ type Timings
 		rows.push(metricsRow(metricsCountRow, columns: ["checkedKept", "{checkedKept}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["inlinedCalls", "{inlinedCalls}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["spilledLoops", "{emit.spilledLoops}"]))
-		for work in table.SharedWork.allCases 'shared'
-			rows.push(metricsRow(metricsCountRow, columns: ["{metricsSplit}{work.name}", "{split.splitsOf(work)}"]))
+		for shared in table.SharedWork.allCases 'shared'
+			rows.push(metricsRow(metricsCountRow, columns: ["{metricsSplit}{shared.name}", "{split.splitsOf(shared)}"]))
 		end 'shared'
 		rows.push("")
 		return rows.joined(separator: "\n")

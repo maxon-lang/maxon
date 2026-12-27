@@ -1,0 +1,116 @@
+// Work-counting tests for reach-once / resolve-set-once / check-reached-only scheduling.
+// Module slots and file stats may grow with the size of stdlib/, while the four work counts
+// (modulesParsed, declarationsEntered, bodiesChecked, tasksScheduled) stay identical when
+// unused synthetic library modules are added.
+
+function reachWorkFiles(extraUnused Count) returns project.SourceFiles
+	var files = fixtureProgramFiles("function main() returns ExitCode\n\treturn helper()\nend 'main'\n")
+	files.add(coreFile())
+	files.add(libraryFile("util", file: "Util.maxon", text: "public function helper() returns ExitCode\n\treturn 0\nend 'helper'\n"))
+	for i in 0 upto extraUnused 'unused'
+		let body = "public type UnusedType{i}\n\tpublic var n as ExitCode\nend 'UnusedType{i}'\n\npublic function unusedFn{i}() returns ExitCode\n\treturn 0\nend 'unusedFn{i}'\n"
+		files.add(libraryFile("unused{i}", file: "Unused{i}.maxon", text: body))
+	end 'unused'
+	return files
+end 'reachWorkFiles'
+
+function directWorkCounts(mutates p ast.Project, files project.SourceFiles, first Count, options Options, label String) returns WorkCounts
+	var errs = diag.ErrorList.create(0)
+	let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
+	let run = runStages(p, from: Stage.parse, memory: files, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs)
+	requireClean(errs, what: label)
+	if run.timed.count() != 1 then panic("{label}: expected 1 timing report, got {run.timed.count()}")
+	return run.timed.get(0).timings.work.clone()
+end 'directWorkCounts'
+
+function stagedLibraryProject(options Options, files project.SourceFiles, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
+	project.addLibraryFiles(p, dir: fixtureLibrary, files: files, errs: errs)
+	return p
+end 'stagedLibraryProject'
+
+function discoverStagedProgram(mutates p ast.Project, files project.SourceFiles, mutates errs diag.ErrorList)
+	var walk = project.Walk.new()
+	if not project.discoverFilesInto(p, rootPath: fixtureProgram, files: files, walk: walk, errs: errs) then panic("reachwork: fixture program has no root module")
+end 'discoverStagedProgram'
+
+enum ReachWorkMode
+	direct
+	services
+	sharedLibrary
+end 'ReachWorkMode'
+
+function measureReachWork(extraUnused Count, mode ReachWorkMode) returns WorkCounts
+	var process = TestProcess.start()
+	var options = process.options(ast.Home.none())
+	let files = reachWorkFiles(extraUnused)
+	var errs = diag.ErrorList.create(0)
+	var p = stagedLibraryProject(options, files: files, errs: errs)
+	var first = 0 as Count
+	if mode == ReachWorkMode.sharedLibrary 'shared'
+		_ = runStages(p, from: Stage.parse, memory: files, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.checked, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs)
+		requireClean(errs, what: "reachwork shared library prepare ({extraUnused} unused)")
+		first = p.moduleCount()
+	end 'shared'
+	options.timings = true
+	discoverStagedProgram(p, files: files, errs: errs)
+	var counts = WorkCounts.none()
+	if mode == ReachWorkMode.services 'services'
+		let compiled = ast.CompiledSet.from(0, count: p.moduleCount())
+		let prepared = prepareCompile(p, memory: files, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.verdict(false), keeping: Keeping.none())
+		counts = verdictWorkCounts(prepared.start().verdict, extraUnused: extraUnused)
+	end 'services' else 'direct'
+		counts = directWorkCounts(p, files: files, first: first, options: options, label: "reachwork {mode} ({extraUnused} unused)")
+	end 'direct'
+	process.ended()
+	return counts
+end 'measureReachWork'
+
+function verdictWorkCounts(verdict Option with CompileVerdict, extraUnused Count) returns WorkCounts
+	var held as CompileVerdict
+	match verdict 'v'
+		some(found) then held = found.clone()
+		none then panic("reachwork: services compile returned no verdict")
+	end 'v'
+	requireClean(held.errors, what: "reachwork services ({extraUnused} unused)")
+	if held.timed.count() != 1 then panic("reachwork: expected 1 timing report, got {held.timed.count()}")
+	return held.timed.get(0).timings.work.clone()
+end 'verdictWorkCounts'
+
+function assertEqualWork(label String, base WorkCounts, grown WorkCounts)
+	if base.modulesParsed == 0 or base.declarationsEntered == 0 or base.bodiesChecked == 0 or base.tasksScheduled == 0 'zero'
+		panic("{label}: expected non-zero work counts, got {base.summary()}")
+	end 'zero'
+	if not base.equals(grown) 'differs'
+		panic("{label}: work counts grew with 100 unused library modules:\n  base:  {base.summary()}\n  +100:  {grown.summary()}")
+	end 'differs'
+end 'assertEqualWork'
+
+test 'reach work counts stay identical when 100 unused library modules are added'
+	for mode in [ReachWorkMode.direct, ReachWorkMode.services, ReachWorkMode.sharedLibrary] 'modes'
+		let base = measureReachWork(0, mode: mode)
+		let grown = measureReachWork(100, mode: mode)
+		assertEqualWork("{mode}", base: base, grown: grown)
+	end 'modes'
+end 'reach work counts stay identical when 100 unused library modules are added'
+
+function stopOnReachPause(proj ProjectStation.handle, requested Count)
+	if requested == 0 then panic("expected at least one StationRequest from Stage.reach")
+	try proj.stopAsked() otherwise panic("project ended before stopAsked")
+end 'stopOnReachPause'
+
+test 'a stop asked while reach waits for its stations stops the compile cleanly'
+	var process = TestProcess.start()
+	let options = process.options(ast.Home.none(), cache: TestCache.cold)
+	let files = reachWorkFiles(0)
+	var errs = diag.ErrorList.create(0)
+	var p = stagedLibraryProject(options, files: files, errs: errs)
+	discoverStagedProgram(p, files: files, errs: errs)
+	let compiled = ast.CompiledSet.from(0, count: p.moduleCount())
+	let request = spawn projectfile.StopRequest.create()
+	let prepared = prepareCompile(p, memory: files, compiled: compiled, goal: Goal.instances, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs, trace: Trace.off(), taker: EndTaker.recheck(Recheck.make(1, stop: request.handle)), keeping: Keeping.none())
+	let finalEnd = prepared.startWithPause(stopOnReachPause)
+	request.stop()
+	process.ended()
+	if not finalEnd.wasStopped then panic("compile stopped while reach waited for stations did not end as stopped")
+end 'a stop asked while reach waits for its stations stops the compile cleanly'

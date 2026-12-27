@@ -36,6 +36,11 @@ end 'addPlainName'
 // typealias, with the type's name and the member's (project.staticWord), unless the type is a primitive, whose statics are
 // their own names (libscan.maxon).
 function addForeignMembers(mutates words ast.StringList, module ast.Module, extension ast.ExtensionDecl)
+	for i in 0 upto module.tree.listLen(extension.conforms) 'conforms'
+		let tr = module.tree.listAt(extension.conforms, index: i) as ast.NodeID
+		let iface = ast.typeRefName(module.tree, id: tr).clone()
+		if iface != "" then words.push(iface)
+	end 'conforms'
 	let owner = ast.extensionOwnerName(module.tree, xd: extension)
 	if module.names.has(owner) then return
 	let primitive = ast.isAliasedPrimitive(owner)
@@ -242,6 +247,23 @@ test 'a library module reaches the module whose extension adds the static member
 	requireClean(compileWithLibrary(files), what: "a library module that calls String.markCode(), which another one adds")
 end 'a library module reaches the module whose extension adds the static member it calls after a type neither declares'
 
+test 'a library module reached only by a retroactive extension conformance compiles cleanly'
+	var files = fixtureProgramFiles("function accept(x T) uses T returns ExitCode where T implements Marker\n\treturn 0\nend 'accept'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	files.add(coreFile())
+	files.add(libraryFile("marker", file: "Marker.maxon", text: "public interface Marker\nend 'Marker'\n"))
+	files.add(libraryFile("retro", file: "Retro.maxon", text: "extension String implements Marker\nend 'String'\n"))
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	let p = compiledFixture(files, options: process.options(ast.Home.none()), addsFixtureLibrary: true, errs: errs)
+	process.ended()
+	requireClean(errs, what: "a program reaching a library module only through extension String implements Marker")
+	var retroReached = false
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).path.endsWith("retro") and p.moduleAt(m).decls.count() > 0 then retroReached = true
+	end 'modules'
+	if not retroReached then panic("retro module was not reached via extension String implements Marker")
+end 'a library module reached only by a retroactive extension conformance compiles cleanly'
+
 // reachedLibraryOf are the paths of the modules of the library of the checkout that a check of the program of the files, held
 // in memory, parses, in the project's order.
 function reachedLibraryOf(files project.SourceFiles) returns String
@@ -392,3 +414,101 @@ test 'a build record holds the words of the library that decide its reach, and a
 	if commented != "fresh" then panic("a comment added to an unreached module, which adds no word, found the output {commented}")
 	if gained != "libraryWordsChanged" then panic("a member added to an unreached module found the output {gained}, not libraryWordsChanged")
 end 'a build record holds the words of the library that decide its reach, and a module that gains a member stales it'
+
+// directorySnapshot lists every entry in dir with its byte count and content digest, sorted, so comparing snapshots proves
+// nothing in dir was created, deleted, or modified.
+function directorySnapshot(dir String) returns String
+	let at = try FilePath.from(dir) otherwise panic("invalid cache directory {dir}")
+	let listed = try Directory.list(at) otherwise panic("cannot list cache directory {dir}")
+	var lines = ast.StringList.create(0)
+	for entry in listed 'entries'
+		if project.isDirectoryPath(entry.path) 'subdir'
+			lines.push("dir:{entry.path}")
+		end 'subdir' else 'file'
+			let bytes = try File.readBinary(FilePath.init(entry.path)) otherwise panic("cannot read {entry.path}")
+			lines.push("file:{entry.path}:{bytes.count()}:{table.digestOfBytes(bytes).hex()}")
+		end 'file'
+	end 'entries'
+	lines.sort()
+	return lines.joined(separator: "\n")
+end 'directorySnapshot'
+
+function discoverDiskCheckProject(program String, options Options, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
+	var walk = project.Walk.new()
+	var testsBesideSources as bool
+	_ = discoverChecked(p, rootPath: program, files: project.SourceFiles.disk(), goal: Goal.instances, options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources)
+	return p
+end 'discoverDiskCheckProject'
+
+function readOnlyCheckCompile(program String, options Options, label String) returns Compile
+	var errs = diag.ErrorList.create(0)
+	var p = discoverDiskCheckProject(program, options: options, errs: errs)
+	requireClean(errs, what: label)
+	return compileOf(p, from: Stage.parse, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.instances, makesProgram: false, output: "", options: options, taker: EndTaker.build, keeping: Keeping.none())
+end 'readOnlyCheckCompile'
+
+function requireReadOnlyCheckUnchanged(program String, options Options, cacheDir String, snapshotBefore String, label String)
+	let checked = buildPath(program, output: "", options: options, hold: Option.none).unstopped()
+	requireClean(checked.errors, what: label)
+	let snapshotAfter = directorySnapshot(cacheDir)
+	if snapshotAfter != snapshotBefore then panic("{label} wrote to the cache:\nbefore:\n{snapshotBefore}\nafter:\n{snapshotAfter}")
+end 'requireReadOnlyCheckUnchanged'
+
+test 'check reads a warm libindex read-only without writing to the cache and detects stale library files'
+	var made = TestDirectory.make("libindex-check-ro", of: "test")
+	let libDir = made.madeBelow("lib")
+	let coreDir = made.madeBelow("lib/core")
+	let utilDir = made.madeBelow("lib/util")
+	let corePath = FilePath.joinedSpelling(coreDir, name: "Core.maxon")
+	let utilPath = FilePath.joinedSpelling(utilDir, name: "Util.maxon")
+	let initialUtil = "public function utilCode() returns ExitCode\n\treturn 0\nend 'utilCode'\n"
+	try File.writeText(FilePath.init(corePath), content: "export let One = 1\n") otherwise panic("cannot write Core.maxon")
+	try File.writeText(FilePath.init(utilPath), content: initialUtil) otherwise panic("cannot write Util.maxon")
+	let program = made.madeBelow("program")
+	let mainPath = FilePath.joinedSpelling(program, name: "main.maxon")
+	try File.writeText(FilePath.init(mainPath), content: "function main() returns ExitCode\n\treturn utilCode()\nend 'main'\n") otherwise panic("cannot write main.maxon")
+	let cacheDir = made.madeBelow("cache")
+	let home = ast.Home.make(Option.none, library: Option.some(libDir.clone()), scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none)
+	var options = made.process.options(home, cache: TestCache.dedicated(cacheDir.clone()))
+	options.answersErrors = true
+	// Seed a warm, settled libindex for the fixture library in cacheDir.
+	var seedErrs = diag.ErrorList.create(0)
+	var seedProject = discoverDiskCheckProject(program, options: options, errs: seedErrs)
+	requireClean(seedErrs, what: "discovering fixture project for warm libindex")
+	let seedCompiled = ast.CompiledSet.from(0, count: seedProject.moduleCount())
+	let seedLater = libraryLaterOf(seedProject, tasked: taskedOf(seedCompiled, checks: KeptChecks.none()), whole: false)
+	let libFiles = libraryFilesOf(seedProject, libraryLater: seedLater)
+	let baseSetup = indexSetupOver(libFiles, compiler: options.compiler, dir: cacheDir, stamp: 0)
+	let settledStamp = try baseSetup.newest + indexMarginSeconds + 10 otherwise panic("stamp overflow")
+	let warmSetup = IndexSetup.make(cacheDir.clone(), key: baseSetup.key.clone(), stamp: settledStamp, newest: baseSetup.newest)
+	var indexed = IndexedModules.create(0)
+	let heads = project.LibraryHeads.of(seedProject, compiled: seedCompiled)
+	for lf in libFiles 'modules'
+		let scan = project.scanModule(lf.files, heads: heads, memory: project.SourceFiles.disk())
+		var named = project.CountList.create(0)
+		for m in scan.namedModules(heads) 'named'
+			for ord in 0 upto libFiles.count() 'find'
+				if libFiles.get(ord).place == m then named.push(ord)
+			end 'find'
+		end 'named'
+		indexed.push(IndexedModule.make(scan.words(), named: named))
+	end 'modules'
+	let store = made.process.writer()
+	writeIndex(warmSetup, index: StoreIndex.load(cacheDir), store: store, modules: indexed)
+	settledStore(store)
+	let snapshotBefore = directorySnapshot(cacheDir)
+	// 1. Verify check reads the warm libindex read-only and leaves the cache untouched.
+	let warmCompile = readOnlyCheckCompile(program, options: options, label: "discovering project for warm check")
+	if not warmCompile.index.present then panic("check did not read the warm libindex")
+	if warmCompile.cache.enabled() then panic("check enabled writable build cache")
+	if warmCompile.indexSetup.enabled() then panic("check enabled writable indexSetup")
+	requireReadOnlyCheckUnchanged(program, options: options, cacheDir: cacheDir, snapshotBefore: snapshotBefore, label: "warm read-only check")
+	// 2. Modify a library file and update main to use the newly added function: check detects stale index and gives the right answer without writing.
+	try File.writeText(FilePath.init(utilPath), content: "{initialUtil}\npublic function addedAfterIndex() returns ExitCode\n\treturn 0\nend 'addedAfterIndex'\n") otherwise panic("cannot update Util.maxon")
+	try File.writeText(FilePath.init(mainPath), content: "function main() returns ExitCode\n\treturn addedAfterIndex()\nend 'main'\n") otherwise panic("cannot update main.maxon")
+	let staleCompile = readOnlyCheckCompile(program, options: options, label: "discovering project after library change")
+	if staleCompile.index.present then panic("check accepted a stale libindex after a library file changed")
+	requireReadOnlyCheckUnchanged(program, options: options, cacheDir: cacheDir, snapshotBefore: snapshotBefore, label: "check after library file changed")
+	made.ended()
+end 'check reads a warm libindex read-only without writing to the cache and detects stale library files'

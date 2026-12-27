@@ -63,12 +63,27 @@ end 'LibraryHead'
 
 typealias LibraryHeadList = Array with LibraryHead
 
+typealias HeadIndex = table.StringMap with CountList
+
+function addHeadIndex(mutates index HeadIndex, name String, ordinal Count)
+	var list = CountList.create(0)
+	match consumes index.remove(name) 'seen'
+		some(earlier) then list = earlier
+		none then break
+	end 'seen'
+	list.push(ordinal)
+	index.insert(name.clone(), value: list)
+end 'addHeadIndex'
+
 // LibraryHeads is the library modules that a scan names: each by its head, in the order a scan numbers them by, with the place
 // of each in the project's modules, and the core among them.
 export type LibraryHeads
 	// modules are the project's modules that the heads name, in order.
 	export var modules as CountList
 	var heads as LibraryHeadList
+	// byFirst indexes each head's ordinal by its leaf name and (when distinct) its group name, so noteQualifier checks only
+	// heads that can match the identifier before a dot instead of scanning every library module.
+	var byFirst as HeadIndex
 	// core is the place of the core among the heads, if the library has one, which every module of the library names, and testing
 	// that of the testing module, whose TestFailure a module that declares a test throws (declaresTest). coreAlways is whether a
 	// program of the compile reaches the core whatever it writes (reachedAlways): no scan reads it, since the cache's index holds
@@ -78,7 +93,12 @@ export type LibraryHeads
 	var testing as Option with Count
 
 	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes core Option with Count, coreAlways bool, consumes testing Option with Count) returns LibraryHeads
-		return LibraryHeads{modules: modules, heads: heads, core: core, coreAlways: coreAlways, testing: testing}
+		var byFirst = HeadIndex.new()
+		for (ordinal, head) in heads.enumerated() 'heads'
+			addHeadIndex(byFirst, name: head.leaf, ordinal: ordinal as Count)
+			if head.group != head.leaf then addHeadIndex(byFirst, name: head.group, ordinal: ordinal as Count)
+		end 'heads'
+		return LibraryHeads{modules: modules, heads: heads, byFirst: byFirst, core: core, coreAlways: coreAlways, testing: testing}
 	end 'make'
 
 	// none is the heads of a compile that has no library.
@@ -155,6 +175,9 @@ export type LibraryScan
 	// bare name stands for, as ast.namedTypeOf finds it: a diagnostic alone reads both (addsMember).
 	var aliasMembers as BoolList
 	export var namedType as Option with String
+	// conformedInterfaces are the interfaces named after `implements` in the module's extension headers: a program naming one
+	// reaches a module whose only link to the program is a retroactive conformance `extension T implements I`.
+	var conformedInterfaces as ast.StringList
 	// owner is the type that the extension whose lines are being read extends.
 	var owner as String
 	var named as BoolList
@@ -175,7 +198,7 @@ export type LibraryScan
 		for _ in heads.heads 'modules'
 			named.push(false)
 		end 'modules'
-		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: Option.none, owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
+		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: Option.none, conformedInterfaces: ast.StringList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
 		match heads.core.clone() 'core'
 			some(k) then scan.markNamed(k)
 			none then break
@@ -198,6 +221,7 @@ export type LibraryScan
 				words.push(name.clone())
 			end 'new'
 		end 'reaching'
+		addNew(words, from: conformedInterfaces, seen: seen)
 		var place = 0 as Count
 		for member in extensionMembers 'members'
 			let extended = try owners.get(place) otherwise panic("project: an extension member without its type")
@@ -329,6 +353,7 @@ export type LibraryScan
 		let nameEnd = ast.identEnd(text, at: nameAt, stop: stop)
 		if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "extension") 'extension'
 			owner = extendedName(text, from: nameAt, stop: stop)
+			extensionConforms(text, from: nameAt, stop: stop, conformed: conformedInterfaces)
 			return true
 		end 'extension'
 		if nameEnd > nameAt and declaresName(text, at: line.keywordAt, endAt: line.keywordEnd) 'declares'
@@ -376,17 +401,18 @@ export type LibraryScan
 		end 'name'
 		if start == dot or (start > 0 and text.byteAt(start - 1) == dotByte) then return
 		let first = text.sliceBytes(start, endPos: dot)
-		let nameEnd = ast.identEnd(text, at: next, stop: text.byteLength())
-		var ordinal = 0 as Count
 		var namesModule = false
-		for head in heads.heads 'heads'
-			if head.isNamedBy(text, start: start, first: first) 'named'
-				self.markNamed(ordinal)
-				namesModule = true
-			end 'named'
-			ordinal = table.successor(ordinal)
-		end 'heads'
+		var slot as Count
+		if heads.byFirst.find(first, slot: slot) 'matched'
+			for ordinal in heads.byFirst.valueAt(slot) 'heads'
+				if (try heads.heads.get(ordinal) otherwise panic("project: a head past the library's modules")).isNamedBy(text, start: start, first: first) 'named'
+					self.markNamed(ordinal)
+					namesModule = true
+				end 'named'
+			end 'heads'
+		end 'matched'
 		if namesModule or first == "self" then return
+		let nameEnd = ast.identEnd(text, at: next, stop: text.byteLength())
 		let pair = staticWord(first.clone(), member: text.sliceBytes(next, endPos: nameEnd).clone())
 		if not qualifierSet.has(pair) 'qualifier'
 			qualifierSet.insert(pair.clone(), value: 1)
@@ -499,6 +525,98 @@ function extendedName(text String, from Count, stop Count) returns String
 	end 'name'
 	return text.sliceBytes(start, endPos: at).clone()
 end 'extendedName'
+
+let commaByte = 44 as Byte
+
+let openParenByte = 40 as Byte
+
+let closeParenByte = 41 as Byte
+
+// extensionConforms appends to conformed each interface name listed after `implements` in an extension header (from to stop),
+// stopping before any `where` clause or line comment.
+function extensionConforms(text String, from Count, stop Count, mutates conformed ast.StringList)
+	var at = findImplements(text, from: from, stop: stop)
+	while at < stop 'ifaces'
+		at = nextHeaderByte(text, at: at, stop: stop)
+		if at >= stop then return
+		let firstEnd = ast.identEnd(text, at: at, stop: stop)
+		if firstEnd > at and wordIs(text, at: at, endAt: firstEnd, word: "where") then return
+		let iface = extendedName(text, from: at, stop: stop)
+		while at < stop and (ast.isIdentByte(text.byteAt(at)) or text.byteAt(at) == dotByte) 'skipName'
+			at = at + 1
+		end 'skipName'
+		if iface != "" then conformed.push(iface)
+		at = skipToNextConformed(text, from: at, stop: stop)
+	end 'ifaces'
+end 'extensionConforms'
+
+// nextHeaderByte skips spaces from at and returns stop if a comment or end of line is reached.
+function nextHeaderByte(text String, at Count, stop Count) returns Count
+	let p = skipSpaces(text, at: at, stop: stop)
+	if p >= stop or isCommentAt(text, at: p, stop: stop) then return stop
+	return p
+end 'nextHeaderByte'
+
+// findImplements returns the offset immediately after `implements` in an extension header, or stop if none precedes `where` or `//`.
+function findImplements(text String, from Count, stop Count) returns Count
+	var at = from
+	while at < stop 'seek'
+		at = nextHeaderByte(text, at: at, stop: stop)
+		if at >= stop then return stop
+		let endAt = ast.identEnd(text, at: at, stop: stop)
+		if endAt == at 'punct'
+			at = at + 1
+			continue 'seek'
+		end 'punct'
+		if wordIs(text, at: at, endAt: endAt, word: "where") then return stop
+		if wordIs(text, at: at, endAt: endAt, word: "implements") then return endAt
+		at = endAt
+	end 'seek'
+	return stop
+end 'findImplements'
+
+// skipToNextConformed skips past type arguments on one conformed interface to the byte after the separating comma, or stop.
+function skipToNextConformed(text String, from Count, stop Count) returns Count
+	var at = from
+	var depth = 0 as Count
+	while at < stop 'next'
+		at = nextHeaderByte(text, at: at, stop: stop)
+		if at >= stop then return stop
+		let b = text.byteAt(at)
+		if b == openParenByte 'open'
+			depth = table.successor(depth)
+			at = at + 1
+			continue 'next'
+		end 'open'
+		if b == closeParenByte 'close'
+			if depth > 0 then depth = depth - 1
+			at = at + 1
+			continue 'next'
+		end 'close'
+		if b == commaByte and depth == 0 then return at + 1
+		let endAt = ast.identEnd(text, at: at, stop: stop)
+		if endAt == at 'punct'
+			at = at + 1
+			continue 'next'
+		end 'punct'
+		if depth == 0 and wordIs(text, at: at, endAt: endAt, word: "where") then return stop
+		at = endAt
+	end 'next'
+	return stop
+end 'skipToNextConformed'
+
+function skipSpaces(text String, at Count, stop Count) returns Count
+	var p = at
+	while p < stop and text.byteAt(p) == spaceByte 'spaces'
+		p = p + 1
+	end 'spaces'
+	return p
+end 'skipSpaces'
+
+function isCommentAt(text String, at Count, stop Count) returns bool
+	let next = table.successor(at)
+	return next < stop and text.byteAt(at) == slashByte and text.byteAt(next) == slashByte
+end 'isCommentAt'
 
 // wordAfter is where the word after the one that ends at endAt starts: past the spaces, or stop.
 function wordAfter(text String, endAt Count, stop Count) returns Count

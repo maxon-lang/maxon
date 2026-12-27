@@ -1471,6 +1471,40 @@ function withCache(options Options, makesProgram bool) returns Options
 	return cached
 end 'withCache'
 
+// ReadOnlyCache is the directory and compiler identity of an existing build cache that a compile may read without writing
+// anything to it (readOnlyCacheOf).
+type ReadOnlyCache
+	var dir as String
+	var compiler as table.Digest
+
+	static function make(consumes dir String, consumes compiler table.Digest) returns ReadOnlyCache
+		return ReadOnlyCache{dir: dir, compiler: compiler}
+	end 'make'
+end 'ReadOnlyCache'
+
+// readOnlyCacheOf is the build cache directory and compiler identity that a compile which does not write the build cache may
+// read from without creating any directory, hold, lineage, or file: options.cacheDir when already named (and present on disk),
+// or the compiler's directory under the cache root when options.usesCache is set and the cache is not off.
+function readOnlyCacheOf(options Options) returns Option with ReadOnlyCache
+	if refusesCache(options) then return Option.none
+	if options.cacheDir != "" 'explicit'
+		if not project.isDirectoryPath(options.cacheDir) then return Option.none
+		return Option.some(ReadOnlyCache.make(options.cacheDir.clone(), compiler: options.compiler.clone()))
+	end 'explicit'
+	if not options.usesCache then return Option.none
+	let compilers = match cacheFolder(compilersFolder, mode: CacheRootMode.find) 'folder'
+		at(found) gives found.clone()
+		off or
+		absent or
+		unmade gives ""
+	end 'folder'
+	if compilers == "" then return Option.none
+	let compiler = compilerIdentity()
+	let dir = FilePath.joinedSpelling(compilers, name: compiler.hex())
+	if not project.isDirectoryPath(dir) then return Option.none
+	return Option.some(ReadOnlyCache.make(dir, compiler: compiler))
+end 'readOnlyCacheOf'
+
 // speculate takes prediction for what the module at slot will make.
 function speculate(mutates plan CachePlan, consumes prediction Prediction, mutates planned PlannedFunctions, mutates summaries Summaries, mutates base CheckedKeyBase, slot Count, m Count)
 	var held = prediction

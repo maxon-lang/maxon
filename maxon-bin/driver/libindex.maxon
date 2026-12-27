@@ -110,6 +110,13 @@ function libraryFilesOf(p ast.Project, libraryLater Placed) returns LibraryFiles
 	return files
 end 'libraryFilesOf'
 
+function libraryPlaceKept(p ast.Project, keeping CacheKeeping) returns bool
+	return match p.home.library 'library'
+		some(dir) gives cachePlaceOf(p, dir: dir, keeping: keeping).isKept()
+		none gives true
+	end 'library'
+end 'libraryPlaceKept'
+
 // indexSetupOf is the index's setup for a compile of p whose library is files: off unless the compile is a program's whose
 // library resolves after it, uses the build cache and has a library whose place the cache keeps (cachePlaceOf), since its key
 // holds the paths of the library's files, or where the cache has no time of the file system's now (cache.now) to hold the
@@ -121,36 +128,99 @@ function indexSetupOf(p ast.Project, files LibraryFiles, options Options, cache 
 		some(t) then stamp = t
 		none then return IndexSetup.off()
 	end 'now'
-	let kept = match p.home.library 'library'
-		some(dir) gives cachePlaceOf(p, dir: dir, keeping: cache.keeping).isKept()
-		none gives true
-	end 'library'
-	if not kept then return IndexSetup.off()
+	if not libraryPlaceKept(p, keeping: cache.keeping) then return IndexSetup.off()
 	return indexSetupOver(files, compiler: options.compiler, dir: options.cacheDir, stamp: stamp)
 end 'indexSetupOf'
+
+// readIndexReadOnly reads the library's names index for a compile that does not write to the build cache (such as `check`),
+// through the same key and freshness door as `build` (indexSetupOver, readIndex with store: Option.none), without creating or
+// modifying any file in the cache.
+function readIndexReadOnly(p ast.Project, files LibraryFiles, options Options) returns LibraryIndex
+	if files.isEmpty() then return LibraryIndex.absent()
+	var found as ReadOnlyCache
+	match consumes readOnlyCacheOf(options) 'cache'
+		some(c) then found = c
+		none then return LibraryIndex.absent()
+	end 'cache'
+	let keeping = CacheKeeping.of(found.dir, temporary: temporaryDirectory(options.cacheTemporary))
+	if not libraryPlaceKept(p, keeping: keeping) then return LibraryIndex.absent()
+	let setup = indexSetupOver(files, compiler: found.compiler, dir: found.dir, stamp: 0)
+	return readIndex(setup, index: StoreIndex.load(found.dir), store: Option.none)
+end 'readIndexReadOnly'
+
+// leastParallelStatModules is the smallest number of library modules for which indexSetupOver stats files in parallel.
+let leastParallelStatModules = 8 as Count
+
+type IndexedFileStat
+	var path as String
+	var size as Count
+	var written as Count
+	var ok as bool
+
+	static function of(consumes path String) returns IndexedFileStat
+		return IndexedFileStat{path: path, size: 0, written: 0, ok: false}
+	end 'of'
+end 'IndexedFileStat'
+
+type IndexedModuleStats
+	var files as Array with IndexedFileStat
+
+	static function empty() returns IndexedModuleStats
+		var files as Array with IndexedFileStat
+		files = Array.create(0)
+		return IndexedModuleStats{files: files}
+	end 'empty'
+end 'IndexedModuleStats'
+
+function statModuleFiles(mutates moduleStats IndexedModuleStats)
+	for mutates f in moduleStats.files 'files'
+		let path = try FilePath.from(f.path) otherwise return
+		let info = try File.info(path) otherwise return
+		let written = try info.modifiedTime.seconds as Count otherwise return
+		f.size = info.size as Count
+		f.written = written
+		f.ok = true
+	end 'files'
+end 'statModuleFiles'
 
 // indexSetupOver is the setup of the index of the library whose modules are files, kept in the cache's directory dir, for a
 // compile that began at stamp: keyed by the compiler and the path, size and time of last write of every file, as the file system
 // gives them, and off where it gives none.
 function indexSetupOver(files LibraryFiles, compiler table.Digest, dir String, stamp Count) returns IndexSetup
+	var modules as Array with IndexedModuleStats
+	modules = Array.create(0)
+	for module in files 'collect'
+		var moduleStats = IndexedModuleStats.empty()
+		for file in module.files 'files'
+			moduleStats.files.push(IndexedFileStat.of(file.clone()))
+		end 'files'
+		modules.push(moduleStats)
+	end 'collect'
+	if modules.count() >= leastParallelStatModules and Scheduler.processorCount() > 1 'parallel'
+		parallel moduleStats in modules 'stat'
+			statModuleFiles(moduleStats)
+		end 'stat'
+	end 'parallel' else 'serial'
+		for mutates moduleStats in modules 'stat'
+			statModuleFiles(moduleStats)
+		end 'stat'
+	end 'serial'
 	var h = table.Hasher.new()
 	h.addText(indexMagic)
 	h.addCount(indexFormat)
 	h.addDigest(compiler)
 	var newest = 0 as Count
-	for module in files 'modules'
-		h.addCount(module.place)
-		h.addCount(module.files.count())
-		for file in module.files 'files'
-			let path = try FilePath.from(file) otherwise return IndexSetup.off()
-			let info = try File.info(path) otherwise return IndexSetup.off()
-			let written = try info.modifiedTime.seconds as Count otherwise return IndexSetup.off()
-			h.addText(file)
-			h.addCount(info.size as Count)
-			h.addCount(written)
-			if written > newest then newest = written
+	h.addCount(modules.count())
+	for moduleStats in modules 'hash'
+		h.addCount(moduleStats.files.count())
+		for f in moduleStats.files 'files'
+			if not f.ok then return IndexSetup.off()
+			h.addText(f.path)
+			h.addCount(f.size)
+			h.addCount(f.written)
+			if f.written > newest then newest = f.written
 		end 'files'
-	end 'modules'
+	end 'hash'
 	return IndexSetup.make(dir.clone(), key: h.digest(), stamp: stamp, newest: newest)
 end 'indexSetupOver'
 
@@ -293,25 +363,6 @@ function writeIndexWhenMissing(c Compile, known Known)
 	end 'slots'
 	writeIndex(c.indexSetup, index: c.cache.index, store: c.cache.store, modules: modules)
 end 'writeIndexWhenMissing'
-
-// loadIndexed gives the module's work the words and the names that the index holds of library module m, in place of the scan
-// of its files.
-function loadIndexed(c Compile, mutates work ModuleWork, m Count)
-	let ordinal = libraryOrdinal(c, m: m)
-	var place = 0 as Count
-	for module in c.index.modules 'modules'
-		if place == ordinal 'found'
-			work.words = module.words.clone()
-			var named = project.CountList.create(0)
-			for n in module.named 'named'
-				named.push(libraryModuleAt(c, ordinal: n))
-			end 'named'
-			work.named = named
-			work.namesRead = true
-		end 'found'
-		place = table.successor(place)
-	end 'modules'
-end 'loadIndexed'
 
 // programWords are the words of the library that a module of the program writes, each once, whose parse made tree and decls: the
 // names its code writes (ast.Tree.nameUses), the name of the type that a map literal or a range value makes
