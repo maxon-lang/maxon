@@ -180,13 +180,9 @@ function removedEndedRing(path FilePath, removal EndedRemoval) returns FilePathA
 end 'removedEndedRing'
 
 function removedLockedRing(path FilePath, seen Option with ProcessIdentity, consumes lock FileLock, removal EndedRemoval) returns FilePathArray
-	#if os(Windows)
-		// Windows keeps every other handle from the bytes of a locked file. No ring outlives its maker there, so the mark leads to
-		// nothing, and the reading before the lock judges it.
-		let ended = ringMakerEnded(path, maker: seen)
-	#else
-		let ended = ringMakerEnded(path, maker: ringMaker(path))
-	#endif
+	// Windows keeps every other handle from the bytes of a locked file. No ring outlives its maker there, so the mark leads to
+	// nothing, and the reading before the lock judges it.
+	let ended = ringMakerEnded(path, maker: seen) if host.system() == host.System.windows else ringMakerEnded(path, maker: ringMaker(path))
 	var stuck = FilePathArray.create(0)
 	if ended 'ended'
 		withdrawMarked(path)
@@ -199,13 +195,10 @@ end 'removedLockedRing'
 // ringDoorFile is the FIFO of the doorbell of the ring of the segment published under segment, as the runtime names it
 // (docs/internals/debug-stream.md, "The doorbell"): none on a system whose doorbell is an event, which goes with its last handle.
 export function ringDoorFile(segment String) returns Option with FilePath
-	#if os(Linux)
-		return Option.some(FilePath.init("/dev/shm/{segment}.wake"))
-	#endif
-	#if os(macOS)
-		return Option.some(FilePath.init("/tmp/{segment}.wake"))
-	#endif
-	#if os(Windows) or os(Wasi)
-		return Option.none
-	#endif
+	return match host.system() 'system'
+		linux gives Option.some(FilePath.init("/dev/shm/{segment}.wake"))
+		macos gives Option.some(FilePath.init("/tmp/{segment}.wake"))
+		windows or
+		wasi gives Option.none
+	end 'system'
 end 'ringDoorFile'
