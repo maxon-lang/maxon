@@ -486,12 +486,11 @@ function comparedWithGone(dir FilePath, library String, cTarget cheader.CTarget)
 	return comparedIn(dir, line: entryLine(dir, typeName: "Total", library: library, output: "decls.maxon", cTarget: cTarget))
 end 'comparedWithGone'
 
-test 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
-	let dir = newFilesDirectory("engine-compared-paths")
-	writeIn(dir, name: "total.h", content: "int total_again(int a, int b);\n")
-	let library = "libforward-macho-arm64.dylib"
-	writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: library, functions: "\tforeign function total_again(a CInt, b CInt) returns CInt\n"))
-	let line = entryLine(dir, typeName: "Total", library: library, output: "decls.maxon", cTarget: cheader.CTarget.arm64Macos)
+// expectComparedPaths holds that the comparison of the forward library at library, with declarations in dir, rests on the paths of its
+// reading and then on those of lookedUp, and on no other.
+function expectComparedPaths(dir FilePath, library String, lookedUp StringArray)
+	var line = entryLine(dir, typeName: "Total", library: machoForwardLibrary, output: "decls.maxon", cTarget: cheader.CTarget.arm64Macos)
+	line.library = library.clone()
 	let findings = match comparedIn(dir, line: line) 'compared'
 		compared(findings, _) gives findings.clone()
 		uncompiled or
@@ -509,14 +508,25 @@ test 'a comparison gives the paths of the reading and those that the lookup of t
 		expected.push(askedLine(asked))
 	end 'read'
 	if not expected.contains("read {line.library}") or not expected.contains("read {line.header}") then panic("the reading rested on:\n{expected.joined(separator: "\n")}")
-	// The host's own loader looks for a needed library by the host's rules.
-	var named = 0 as Count
-	for asked in findings.asked 'looked'
-		expected.push(askedLine(asked))
-		if asked.path.endsWith("librow-cpp-macho-arm64.dylib") or asked.path.endsWith("libtotal-macho-arm64.dylib") then named = table.successor(named)
-	end 'looked'
-	if named < 2 then panic("the lookup asked for:\n{expected.joined(separator: "\n")}")
+	expected.append(lookedUp.clone())
 	if lines != expected then panic("the comparison rested on:\n{lines.joined(separator: "\n")}\nnot:\n{expected.joined(separator: "\n")}")
+end 'expectComparedPaths'
+
+// For the host's own target a needed library is looked for as its loader does: dyld asks for the system's by its path, and for one
+// that is named by @rpath only where a run path leads. For another target it is looked for beside the library that needs it.
+test 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
+	let dir = newFilesDirectory("engine-compared-paths")
+	writeIn(dir, name: "total.h", content: "int total_again(int a, int b);\n")
+	writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: machoForwardLibrary, functions: "\tforeign function total_again(a CInt, b CInt) returns CInt\n"))
+	let isHosts = hostTarget().name() == macosOn(ast.TargetArch.arm64).name()
+	let system = "absent {machoSystemLibrary}"
+	let beside = ["read {checkedLibraries}/{machoRowLibrary}", "read {checkedLibraries}/{machoNeededByForward}"]
+	expectComparedPaths(dir, library: "{checkedLibraries}/{machoForwardLibrary}", lookedUp: [system.clone()] if isHosts else beside)
+	let row = copyOf(machoRowLibrary, directory: dir.path, name: machoRowLibrary)
+	let needed = copyOf(machoNeededByForward, directory: dir.path, name: machoNeededByForward)
+	var led = ["read {row}", "read {needed}"]
+	if isHosts then led.push(system)
+	expectComparedPaths(dir, library: libraryWritten(dir.path, name: machoForwardLibrary, bytes: withRunPath("@loader_path")), lookedUp: led)
 	_ = Directory.removeTree(dir)
 end 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
 

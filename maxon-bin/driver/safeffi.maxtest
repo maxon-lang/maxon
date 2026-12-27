@@ -747,17 +747,18 @@ test 'two --library= files that answer for a re-exported library are an error, a
 	made.ended()
 end
 
-// askedIn are what the lookups of `total_again` asked the disk for below dir, by the last names.
-function askedIn(dir String) returns StringArray
-	let below = "{FilePath.toSlash(dir)}/"
-	let library = "{dir}/{machoForwardLibrary}"
-	let findings = findingsOf(macosOn(ast.TargetArch.arm64), libraries: [machoForwardLibrary], functions: ["total_again"], named: [library.clone()], places: StringArray.create(0))
+// askedBelow are what the lookups of findings asked the disk for, each path below dir without it.
+function askedBelow(dir String, findings LibraryFindings) returns StringArray
 	var lines = StringArray.create(0)
 	for asked in findings.asked 'asked'
-		if not FilePath.toSlash(asked.path).startsWith(below) then panic("{asked.path} was asked for")
-		lines.push(FilePath.toSlash(askedLine(asked)).replace(below, with: ""))
+		lines.push(FilePath.toSlash(askedLine(asked)).replace("{FilePath.toSlash(dir)}/", with: ""))
 	end 'asked'
 	return lines
+end 'askedBelow'
+
+// askedIn are what the lookups of `total_again` asked the disk for below dir.
+function askedIn(dir String) returns StringArray
+	return askedBelow(dir, findings: findingsOf(macosOn(ast.TargetArch.arm64), libraries: [machoForwardLibrary], functions: ["total_again"], named: ["{dir}/{machoForwardLibrary}"], places: StringArray.create(0)))
 end 'askedIn'
 
 test 'a lookup gives each library that it read, with those that are re-exported and needed, and those that were not there'
@@ -768,6 +769,28 @@ test 'a lookup gives each library that it read, with those that are re-exported 
 	_ = copyOf(machoForwardLibrary, directory: alone, name: machoForwardLibrary)
 	let absent = askedIn(alone)
 	if absent != ["read {machoForwardLibrary}", "absent {machoRowLibrary}", "absent {machoNeededByForward}"] then panic("asked for: {absent.joined(separator: ", ")}")
+	made.ended()
+end
+
+// expectAskedOnMac holds what the lookup of a program in dir, on a macOS host, asks the disk for.
+function expectAskedOnMac(dir String, expected StringArray)
+	let asked = askedBelow(dir, findings: onMacForward(dir, total: "total_again", places: StringArray.create(0)))
+	if asked != expected then panic("asked for: {asked.joined(separator: ", ")}\nnot: {expected.joined(separator: ", ")}")
+end 'expectAskedOnMac'
+
+test 'on macOS a lookup gives the needed and the re-exported libraries where a run path leads to them, and asks for none by @rpath without one'
+	var made = TestDirectory.make("safeffi", of: "asked-on-mac")
+	let own = made.madeBelow("own")
+	_ = copyOf(machoRowLibrary, directory: own, name: machoRowLibrary)
+	_ = copyOf(machoNeededByForward, directory: own, name: machoNeededByForward)
+	_ = copyOf(machoForwardLibrary, directory: own, name: machoForwardLibrary)
+	expectAskedOnMac(own, expected: ["read {machoForwardLibrary}", "absent {machoSystemLibrary}"])
+	// The run path stands where the library named the system's, which the two that it leads to still need.
+	_ = libraryWritten(own, name: machoForwardLibrary, bytes: withRunPath("@loader_path"))
+	expectAskedOnMac(own, expected: ["read {machoForwardLibrary}", "read {machoRowLibrary}", "read {machoNeededByForward}", "absent {machoSystemLibrary}"])
+	let alone = made.madeBelow("alone")
+	_ = libraryWritten(alone, name: machoForwardLibrary, bytes: withRunPath("@loader_path"))
+	expectAskedOnMac(alone, expected: ["read {machoForwardLibrary}", "absent {machoRowLibrary}", "absent {machoNeededByForward}"])
 	made.ended()
 end
 
