@@ -1919,6 +1919,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 06:50:32 | 303dfad7 | A library directory with no source files is no unparsed module, so a compile copies its project once | 508017 | 9122 | 8794 | 8481 | 25296064 | 1923.1 | 2019.5 | eric-pc x64-windows | Lint +19.0% since 96e129da | 5090 | 119544 | 2.2 | 1.9 | 0.7 | 26022 | — | 249164394094 (index 94.782309, 3f4ca65e) |
 | 2026-12-27 07:02:21 | f2a9cb16 | The capture of a held thread is one piece of code over any memory, and the words of its stacks are recorded where they are read | 508017 | 9110 | 8623 | 8791 | 25296000 | 1916.0 | 2020.8 | eric-pc x64-windows | Lint +19.3% since 96e129da | 5048 | 119544 | 3.6 | 1.4 | 1.1 | 26093 | — | 248504672658 (index 94.562875, 303dfad7) |
 | 2026-12-27 07:08:21 | ee21d1db | What a hook that is not on reads for its arguments leaves nothing | 508046 | 9099 | 8701 | 8709 | 25292608 | 1920.7 | 2016.1 | eric-pc x64-windows | Lint +19.9% since 96e129da | 5084 | 119544 | 3.1 | 1.6 | 0.4 | 26210 | — | 249300112561 (index 94.879010, f2a9cb16) |
+| 2026-12-27 07:15:02 | 4274eb68 | A plants file for the other half of the scheduler harnesses, and none of them was blind | 508092 | 9174 | 8794 | 8687 | 25295296 | 1923.4 | 2018.3 | eric-pc x64-windows | Lint +20.2% since 96e129da | 5055 | 119544 | 2.5 | 0.9 | 1.5 | 26290 | — | 249393033773 (index 94.984332, ee21d1db) |
 
 ## Accepted rises
 
@@ -2997,6 +2998,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 06:50:32 | 303dfad7 | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 15093 | 1133.4 | 1.998 | 2.45 | 1.88 | — | 32733127 | 2.000 |
 | 2026-12-27 07:02:21 | f2a9cb16 | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 14828 | 1135.1 | 1.998 | 2.25 | 1.85 | — | 32733127 | 2.000 |
 | 2026-12-27 07:08:21 | ee21d1db | eric-pc x64-windows | 6 | 50729698 | 11002.8 | 15078 | 1137.5 | 1.998 | 2.79 | 1.85 | — | 32733127 | 2.000 |
+| 2026-12-27 07:15:02 | 4274eb68 | eric-pc x64-windows | 6 | 50729698 | 11002.8 | 14781 | 1128.5 | 1.998 | 2.12 | 1.81 | — | 32733127 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
