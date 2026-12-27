@@ -70,6 +70,8 @@ rename` rewrites built-in names by what the checker resolved. New code follows t
 - **The runtime is Maxon source** in `runtime/`, compiled with every program. The intrinsics (raw load and store,
   address arithmetic, DLL import calls) are legal only there. Only drop and copy routines and the entry stub are
   compiler-emitted. `runtime/README.md` has its rules.
+- **A release store is no full fence:** a store followed by an acquire load of a word that another thread stores before
+  it reads the first takes `storeSequential` (`runtime/heap.maxon`), not `__Raw.storeRelease`.
 - **Collections over layout descriptors:** runtime arrays, maps and lists take a descriptor of the element's size and
   layout; only thin typed wrappers are per type.
 - **One instance per project:** a project-wide instance table keyed by type arguments, claimed once; the claimer

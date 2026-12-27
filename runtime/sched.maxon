@@ -1700,7 +1700,9 @@ end 'procAt'
 // only after the thief's reads of it that the head's compare-exchange claimed. The owner reads its own tail plain. A slot is
 // written by a release and a thief copies it by an acquire, since a copy whose claim then fails can meet the owner's overwrite.
 
-// runqPut is Go's runqput: next makes g the processor's runnext, and the green thread it displaces goes to the tail.
+// runqPut is Go's runqput: next makes g the processor's runnext, and the green thread it displaces goes to the tail. The
+// tail is published by storeSequential, as Go's StoreRel is an XCHG on x64: a caller's wakeProc then loads the count of the
+// spinning threads, while the last spinner steps that count down before it loads the tails (takeProcForQueued).
 function runqPut(proc Count, g Count, next bool)
 	var put = g
 	if next 'next'
@@ -1718,7 +1720,7 @@ function runqPut(proc Count, g Count, next bool)
 		let tail = __Raw.loadWord(proc, offset: procRunqTailOffset)
 		if __Raw.wrappingSub(tail, right: head) < procRunqSlots 'room'
 			__Raw.storeRelease(runqSlot(proc, index: tail), offset: 0, value: put)
-			__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
+			storeSequential(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
 			return
 		end 'room'
 		if runqPutSlow(proc, g: put, head: head, tail: tail) then return
@@ -1772,9 +1774,16 @@ function runqGet(proc Count) returns Count
 	panic("runqGet's loop left without a return")
 end 'runqGet'
 
-// runqEmpty is whether a processor has nothing queued.
+// runqEmpty is Go's runqempty: whether a processor has nothing queued. The tail is read again after runnext, since a put may
+// move runnext's green thread to the ring and a get take the new runnext between the reads.
 function runqEmpty(proc Count) returns bool
-	return __Raw.loadAcquire(proc, offset: procRunqHeadOffset) == __Raw.loadAcquire(proc, offset: procRunqTailOffset) and __Raw.loadAcquire(proc, offset: procRunNextOffset) == noGreen
+	while true 'read'
+		let head = __Raw.loadAcquire(proc, offset: procRunqHeadOffset)
+		let tail = __Raw.loadAcquire(proc, offset: procRunqTailOffset)
+		let next = __Raw.loadAcquire(proc, offset: procRunNextOffset)
+		if tail == __Raw.loadAcquire(proc, offset: procRunqTailOffset) then return head == tail and next == noGreen
+	end 'read'
+	panic("runqEmpty's loop left without a return")
 end 'runqEmpty'
 
 // runqSteal is Go's runqsteal: half of a victim's ring goes onto the thief's, past its tail, and the last of it is given
@@ -1790,6 +1799,7 @@ function runqSteal(proc Count, victim Count, takesNext bool) returns Count
 	if __Raw.wrappingAdd(__Raw.wrappingSub(tail, right: head), right: n) >= procRunqSlots 'overflow'
 		panic("a steal overflows the thief's run queue")
 	end 'overflow'
+	// A release alone: the thief is spinning, and stops by a locked add (resetSpinning) before it wakes anyone.
 	__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: n))
 	return g
 end 'runqSteal'
@@ -1927,6 +1937,7 @@ function runqPutUnspilled(proc Count, g Count)
 		panic("the global run queue's share overflows a processor's run queue")
 	end 'full'
 	__Raw.storeRelease(runqSlot(proc, index: tail), offset: 0, value: g)
+	// A release alone: the scheduler's unlock, a locked operation, follows before any wake.
 	__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
 end 'runqPutUnspilled'
 

@@ -545,7 +545,10 @@
 		mutexLock(hub, offset: traceMutexOffset)
 		lock(hub, offset: traceLockOffset)
 		let wanted = __Raw.loadWord(hub, offset: traceTakerRunsOffset) == unset and __Raw.loadWord(hub, offset: traceWaitersOffset) != noTraceWaiter and __Raw.loadAcquire(hub, offset: traceOverOffset) == unset
-		if wanted then __Raw.storeWord(hub, offset: traceTakerRunsOffset, value: set)
+		if wanted 'runs'
+			endHold(false, hold: testHoldTakerStart)
+			__Raw.storeWord(hub, offset: traceTakerRunsOffset, value: set)
+		end 'runs'
 		unlock(hub, offset: traceLockOffset)
 		if wanted 'start'
 			traceTakerCollected(hub)
@@ -1067,7 +1070,11 @@ function traceOver()
 	#if os(Linux)
 		let hub = traceHub()
 		if hub == noTraceHub then return
+		// Stored under the mutex: a start of the taker that is under way has then said that the taker runs, which the look of
+		// traceTakerStopped finds, and a later one reads the word and starts none.
+		mutexLock(hub, offset: traceMutexOffset)
 		__Raw.storeRelease(hub, offset: traceOverOffset, value: set)
+		mutexUnlock(hub, offset: traceMutexOffset)
 		traceTakerStopped(hub, why: TraceStop.over)
 		mutexLock(hub, offset: traceMutexOffset)
 		traceTakerCollected(hub)

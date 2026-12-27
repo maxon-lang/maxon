@@ -1,0 +1,47 @@
+// The end of the program's traced waits (traceOver) ends the taker of their reports though its start is under way as the end comes: the
+// start is held between its look, which finds that a taker is to run, and its word that one does (testHoldTakerStart). The traced child
+// runs on and reports nothing, so nothing else ends the call of a taker that the end has missed. The held thread keeps its processor, so
+// one processor cannot hold the case.
+// with: runtime/untilkilled
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a taker that starts as the program ends is ended with it
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 then endsAsATakerStarts(scheduler)
+	print("a taker that starts as the program ends is ended with it\n")
+	return 0
+end 'main'
+
+function endsAsATakerStarts(scheduler Count)
+	let child = testChild()
+	if failed(traceSeized(child, options: 0, held: false)) then panic("the child cannot be traced")
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	testHoldsChange(scheduler, clear: 0, add: testHoldTakerStart)
+	let waits = partySpawned(__Raw.codeAddress("awaitsReport"), argument: child, cancelled: false)
+	enterBlocking()
+	holdUntil(scheduler, hold: testHoldTakerStart, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	// Parked: the end waits for the start, which holds the trace's mutex.
+	let ends = partyStarted(__Raw.codeAddress("endsTracing"), argument: 0, cancelled: false)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	_ = partyAnswered(ends, step: "the end of the traced waits, as a taker starts")
+	partyCancel(waits)
+	_ = partyAnswered(waits, step: "the cancelled wait for the traced child")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = osProcessSignal(child, signal: heldKillSignal)
+	_ = reaped(child, options: 0)
+end 'endsAsATakerStarts'
+
+// awaitsReport waits for a report of a traced child, which a taker takes for it, until a cancel.
+function awaitsReport(child Count) returns Count
+	var status = 0 as Count
+	return traceAwaited(child, statusAddress: __Raw.addressOf(status), deadline: eventNoDeadline, looks: false, leaves: true, cancels: true)
+end 'awaitsReport'
+
+function endsTracing(_ Count) returns Count
+	traceOver()
+	return 0
+end 'endsTracing'
