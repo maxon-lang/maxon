@@ -7,6 +7,7 @@
 //     * Due and lost: exit claim held (tryLock(schedExitClaimOffset) failed), SuspendThread failed, already suspended by another suspender (prevCount > 0),
 //       GetThreadContext failed, walk found no frame, tryLockSamples failed, or profile mark changed before the ring write.
 //     * Due and sampled: walk found frames and addSample wrote a sample (or counted a ring-full loss).
+//   The periods that went by before a tick, by a late wake or by a last tick that took long, are lost ones of the threads due in it alone.
 // - The exit claim (schedExitClaimOffset) is held for ONE thread at a time, never over the whole tick. Between SuspendThread and ResumeThread
 //   nothing allocates, takes any lock, calls the loader or console, or panics; the 16-byte-aligned CONTEXT buffer and the frames buffer live on
 //   the ticker's own stack. Nothing of the thread is read before GetThreadContext answers, and CONTEXT is zeroed before ResumeThread.
@@ -86,6 +87,8 @@
 		let registers = __Raw.wrappingAdd(contextBuf, right: __Raw.wrappingSub(windowsContextAlignment, right: contextBuf mod windowsContextAlignment))
 		let frames = __Raw.frameBuffer(mostFramesBytes)
 		var due = __Raw.wrappingAdd(monotonicNanos(), right: periodNanos)
+		// passed is how many periods went by while the last tick was made.
+		var passed = 0 as Count
 		while true 'ticks'
 			let before = monotonicNanos()
 			var waitUnits = 1 as Count
@@ -102,14 +105,10 @@
 			let now = monotonicNanos()
 			let skipped = winTicksPassed(due, period: periodNanos, now: now)
 			if not testHeld(scheduler, bits: testHoldNoProfileSource) 'sample'
-				tickThreads(scheduler, profile: profile, mark: mark, skipped: skipped, registers: registers, frames: frames)
+				tickThreads(scheduler, profile: profile, mark: mark, skipped: __Raw.wrappingAdd(passed, right: skipped), registers: registers, frames: frames)
 			end 'sample'
-			let after = monotonicNanos()
 			let currentDue = __Raw.wrappingAdd(due, right: try periodNanos * skipped otherwise panic("a CPU profile elapsed time fits in a word"))
-			let passed = winTicksPassed(currentDue, period: periodNanos, now: after)
-			if passed != 0 and not testHeld(scheduler, bits: testHoldNoProfileSource) 'passed'
-				countSkippedThreads(scheduler, profile: profile, mark: mark, skipped: passed)
-			end 'passed'
+			passed = winTicksPassed(currentDue, period: periodNanos, now: monotonicNanos())
 			due = __Raw.wrappingAdd(currentDue, right: try periodNanos * __Raw.wrappingAdd(passed, right: 1) otherwise panic("a CPU profile elapsed time fits in a word"))
 		end 'ticks'
 	end 'runProfileTicker'
@@ -143,14 +142,6 @@
 		if skipped != 0 then recordTickLost(profile, count: skipped)
 		countTickDue(profile, count: 1)
 	end 'recordTickSampled'
-
-	function countSkippedThreads(scheduler Count, profile Count, mark Count, skipped Count)
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
-		while thread != noThread 'threads'
-			if isCandidateDue(thread, mark: mark) then recordTickLost(profile, count: skipped)
-			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
-		end 'threads'
-	end 'countSkippedThreads'
 
 	function sampleCandidate(scheduler Count, profile Count, thread Count, mark Count, registers Count, frames Count) returns TickOutcome
 		if not tryLock(scheduler, offset: schedExitClaimOffset) then return TickOutcome.lost

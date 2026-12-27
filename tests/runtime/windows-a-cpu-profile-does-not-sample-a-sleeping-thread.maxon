@@ -18,9 +18,9 @@ let testRate = 500 as Count
 
 let testSleepMs = 150 as Count
 
-// mostWakeTicks bounds transient start/stop wake ticks during the 150 ms sleep (~75 ticks at 500 Hz); sampling a sleeping thread
-// at every tick gives ~74 or more due ticks and fails this bound.
-let mostWakeTicks = 20 as Count
+// mostWakeSamples bounds the samples of the wakes around the 150 ms sleep (~75 ticks at 500 Hz); sampling a sleeping thread at every tick
+// gives ~74 or more. It bounds samples and not what was due, which has every period of a tick that comes late, as on a host that stood still.
+let mostWakeSamples = 20 as Count
 
 let testWorkNanos = 150000000 as Count
 
@@ -45,9 +45,7 @@ end 'main'
 		sleepMs(1)
 		let profile = cpuProfileMade(schedulerOfThread())
 		sourcedCpuProfileBegun(testSleepPath, rate: testRate)
-		let dueBeforeSleep = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		sleepMs(testSleepMs)
-		let dueAfterSleep = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		var length as Count
 		let file = cpuProfileEnded(testSleepPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
@@ -55,13 +53,12 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		let dueDuringSleep = __Raw.wrappingSub(dueAfterSleep, right: dueBeforeSleep)
 		let external = externalSamples(first, past: past)
-		// Asleep threads are marked not due, so dueDuringSleep stays below mostWakeTicks and zero samples land in OS sleep/wait calls.
-		let sleepOk = dueDuringSleep <= mostWakeTicks and external == 0
+		// Asleep threads are marked not due, so taken stays below mostWakeSamples and zero samples land in OS sleep/wait calls.
+		let sleepOk = taken <= mostWakeSamples and external == 0
 		reportIs("all threads asleep took no samples from sleep", ok: sleepOk)
 		reportIs("sleeping phase taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due)
-		if not sleepOk or __Raw.wrappingAdd(taken, right: lost) != due then print("sleep-only: taken {taken}, lost {lost}, due {due}, duringSleep {dueDuringSleep}, external {external}\n")
+		if not sleepOk or __Raw.wrappingAdd(taken, right: lost) != due then print("sleep-only: taken {taken}, lost {lost}, due {due}, external {external}\n")
 		fileRemoved(testSleepPath)
 	end 'testAllAsleep'
 

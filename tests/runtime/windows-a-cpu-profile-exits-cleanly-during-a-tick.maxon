@@ -103,18 +103,16 @@ end 'main'
 	function testExitClaimBlocksTicker()
 		let scheduler = schedulerOfThread()
 		let profile = cpuProfileMade(scheduler)
+		// The claim is taken before the first tick, so that no sample that had passed the claim is written under it.
+		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
 		sourcedCpuProfileBegun(testClaimPath, rate: 500)
+		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
 		lock(scheduler, offset: schedExitClaimOffset)
 		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testClaimTimeoutNanos)
-		// Wait for the first lost tick under the claim so any tick already past tryLock before we locked has finished.
-		while monotonicNanos() < deadline 'settle'
-			if __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset) > 0 then break 'settle'
-			if __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset) >= testClaimTicks then break 'settle'
-			procyield(100)
-		end 'settle'
 		let dueStart = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		let lostStart = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
 		let writtenStart = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		while monotonicNanos() < deadline 'hold'
 			let dueDelta = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)
 			let lostNow = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
