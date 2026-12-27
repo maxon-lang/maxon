@@ -104,12 +104,20 @@ function followedOptions(path String, options Options, mutates errs diag.ErrorLi
 	return followed
 end 'followedOptions'
 
-// warnOfTaken says of each look what a name of its declarations keeps out of them, which stops no compile.
-function warnOfTaken(looks ForeignLooks)
+// takenWarnings says of each look what a name of its declarations keeps out of them, which stops no compile.
+function takenWarnings(looks ForeignLooks) returns StringArray
+	var warnings = StringArray.create(0)
 	for look in looks 'looks'
 		let taken = look.taken()
-		if not taken.isEmpty() then printError("warning: {look.entry.output} of the C library `{look.entry.name}` of {look.entry.projectFileName()}:\n{taken}")
+		if not taken.isEmpty() then warnings.push("warning: {look.entry.output} of the C library `{look.entry.name}` of {look.entry.projectFileName()}:\n{taken}")
 	end 'looks'
+	return warnings
+end 'takenWarnings'
+
+function warnOfTaken(looks ForeignLooks)
+	for warning in takenWarnings(looks) 'warnings'
+		printError(warning)
+	end 'warnings'
 end 'warnOfTaken'
 
 // spelledFrom is entries with each path of theirs that lies below the directory here spelled from it. `build`, `run` and `test`
@@ -466,23 +474,45 @@ end 'writePlans'
 // and library files, or takes an agreement for it, says what refutes nothing (warnOfNotices), and gives what the build read for
 // them. errs takes what is not C's.
 function comparedDeclarations(p ast.Project, options Options, known Known, mutates errs diag.ErrorList) returns ForeignInputs
+	let comparison = comparedLooks(options.foreignLooks, p: p, options: options, errs: errs)
 	var asked = cheader.AskedRecord.new()
-	var said = NoticeLines.create(0)
 	var isTold = true
-	var refutations = EntryRefutationList.create(0)
-	for look in options.foreignLooks 'looks'
-		let compared = comparedLook(look, p: p, options: options, said: said, refutations: refutations, errs: errs)
-		match compared 'compared'
+	for (at, look) in options.foreignLooks.enumerated() 'looks'
+		match table.itemAt(comparison.restsOn, at: at as Count) 'rests'
 			some(paths) then asked.append(paths)
 			none then isTold = false
-		end 'compared'
+		end 'rests'
 		isTold = isTold and isOfTheCompile(look.found.seen(), output: look.entry.output, known: known)
+	end 'looks'
+	warnOfNotices(comparison.said, plans: heldPlans(options))
+	return ForeignInputs.read(asked.paths.clone()) if isTold else ForeignInputs.untold
+end 'comparedDeclarations'
+
+// LooksComparison is what comparing looks with a program says beside the errors: what refutes nothing, and of each look, in
+// their order, the paths that its comparison rests on (comparedLook).
+type LooksComparison
+	var said as NoticeLines
+	var restsOn as LooksRests
+
+	static function make(consumes said NoticeLines, consumes restsOn LooksRests) returns Self
+		return Self{said: said, restsOn: restsOn}
+	end 'make'
+end 'LooksComparison'
+
+typealias LooksRests = Array with Option with cheader.AskedPaths
+
+// comparedLooks compares what p declares with each of looks. errs takes what is not C's, and what each shared file is to change.
+function comparedLooks(looks ForeignLooks, p ast.Project, options Options, mutates errs diag.ErrorList) returns LooksComparison
+	var said = NoticeLines.create(0)
+	var restsOn = LooksRests.create(0)
+	var refutations = EntryRefutationList.create(0)
+	for look in looks 'looks'
+		restsOn.push(comparedLook(look, p: p, options: options, said: said, refutations: refutations, errs: errs))
 	end 'looks'
 	let changes = sharedChangesOf(errs, refutations: refutations, root: p.root, files: project.SourceFiles.overDisk(thaw(options.heldSources)), options: options)
 	errs.append(changes)
-	warnOfNotices(said, plans: heldPlans(options))
-	return ForeignInputs.read(asked.paths.clone()) if isTold else ForeignInputs.untold
-end 'comparedDeclarations'
+	return LooksComparison.make(said, restsOn: restsOn)
+end 'comparedLooks'
 
 // heldPlans are the plans of the looks of options whose additions its compile holds in memory (Options.heldSources).
 function heldPlans(options Options) returns DeclarationsPlans
@@ -495,18 +525,22 @@ function heldPlans(options Options) returns DeclarationsPlans
 	return plans
 end 'heldPlans'
 
-// warnOfNotices says on standard error each warning of said, once, at its line on disk. plans are those whose additions the
-// compile holds in memory.
-function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
-	var lines = StringArray.create(0)
+// noticeWarnings are the warnings of said, each once, at its line on disk. plans are those whose additions the compile holds
+// in memory.
+function noticeWarnings(said NoticeLines, plans DeclarationsPlans) returns StringArray
+	var warnings = StringArray.create(0)
 	for notice in said 'said'
 		if not notice.kind.isWarning() then continue 'said'
-		let line = notice.onDisk(plans)
-		if not lines.contains(line) then lines.push(line.clone())
+		let warning = "warning: {notice.onDisk(plans)}\n"
+		if not warnings.contains(warning) then warnings.push(warning.clone())
 	end 'said'
-	for line in lines 'lines'
-		printError("warning: {line}\n")
-	end 'lines'
+	return warnings
+end 'noticeWarnings'
+
+function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
+	for warning in noticeWarnings(said, plans: plans) 'warnings'
+		printError(warning)
+	end 'warnings'
 end 'warnOfNotices'
 
 // comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
@@ -621,6 +655,14 @@ function reportedDeclarations(place ProgramPlace, options Options) returns Repor
 	looking.foreignLooks = freeze(looks)
 	return ReportedDeclarations.make(errs, compiled: Option.some(looking), plans: plans)
 end 'reportedDeclarations'
+
+// declarationErrorsOf are what `check` of the program at place, compiled with the options of a check, checked, says where it
+// reports its C libraries (reportsDeclarations).
+function declarationErrorsOf(place ProgramPlace, checked Options) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	addDeclarationErrors(errs, path: place.path, reported: reportedDeclarations(place, options: checked))
+	return errs
+end 'declarationErrorsOf'
 
 // addDeclarationErrors adds to errs what reported says of the C libraries of the program at path: each error of its compile at a
 // place where errs has none, and each found before it.

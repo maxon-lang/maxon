@@ -1,0 +1,53 @@
+// Which targets `lint` and `fix` of a described root judge (judgedTargets), and what they say of those they leave out.
+
+let JudgedSharedOutput = "src/clib/decls.maxon"
+
+// judgedEntry is the entry of one target, or of every target where target is "", whose declarations stand in the shared file.
+function judgedEntry(target String) returns projectfile.ForeignEntry
+	var named = Option.none as Option with ast.Target
+	if not target.isEmpty() then named = Option.some(ast.targetNamed(target).unwrap())
+	return projectfile.ForeignEntry.make("Total", header: "c/total.h", library: "total", output: JudgedSharedOutput, only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: named, projectFile: "app.maxproj")
+end 'judgedEntry'
+
+// judgedOf is what judgedTargets judges of every target for entries of those targets: the names, and the note.
+function judgedOf(targets StringArray) returns (String, String)
+	var entries = projectfile.ForeignEntries.create(0)
+	for target in targets 'targets'
+		entries.push(judgedEntry(target))
+	end 'targets'
+	let judged = judgedTargets(ast.knownTargets(), entries: entries)
+	var names = StringArray.create(0)
+	for target in judged.targets 'judged'
+		names.push(target.name())
+	end 'judged'
+	let note = match judged.leftOut 'note'
+		some(said) gives said.clone()
+		none gives ""
+	end 'note'
+	return (names.joined(separator: " "), note)
+end 'judgedOf'
+
+function everyTargetName() returns String
+	var names = StringArray.create(0)
+	for target in ast.knownTargets() 'targets'
+		names.push(target.name())
+	end 'targets'
+	return names.joined(separator: " ")
+end 'everyTargetName'
+
+function expectTargetsJudged(targets StringArray, judged String, leftOut String) throws TestFailure
+	let note = "" if leftOut.isEmpty() else "note: not judged for {leftOut}, for which app.maxproj has no entry for a file that targets share: {JudgedSharedOutput}\n"
+	let (names, said) = judgedOf(targets)
+	try Expect.equal(names, expected: judged, message: "the targets judged for entries of {targets.joined(separator: ", ")}")
+	try Expect.equal(said, expected: note, message: "what is said of the targets left out for entries of {targets.joined(separator: ", ")}")
+end 'expectTargetsJudged'
+
+test 'the targets of the entries that share a file are judged, and the others are named'
+	try expectTargetsJudged([SharedWindowsTarget, SharedLinuxTarget], judged: "{SharedWindowsTarget} {SharedLinuxTarget}", leftOut: "arm64-linux, arm64-macos and wasm32-wasi")
+	try expectTargetsJudged([SharedWindowsTarget, SharedLinuxTarget, SharedArmLinuxTarget, SharedMacosTarget], judged: "{SharedWindowsTarget} {SharedLinuxTarget} {SharedArmLinuxTarget} {SharedMacosTarget}", leftOut: "wasm32-wasi")
+end 'the targets of the entries that share a file are judged, and the others are named'
+
+test 'a file of one target, and an entry without `target:`, leave no target out'
+	try expectTargetsJudged([SharedWindowsTarget], judged: everyTargetName(), leftOut: "")
+	try expectTargetsJudged([""], judged: everyTargetName(), leftOut: "")
+end 'a file of one target, and an entry without `target:`, leave no target out'

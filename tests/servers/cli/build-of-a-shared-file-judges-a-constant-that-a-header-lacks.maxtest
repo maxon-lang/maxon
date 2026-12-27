@@ -7,17 +7,6 @@ let WindowsMacroHeader = "#ifdef _WIN32\n#define ONLY_W 5\n#endif\nint total(int
 
 let OwnMacroHeader = "#ifdef _WIN32\n#define ONLY_W 5\n#else\n#define ONLY_L 6\n#endif\nint total(int a, int b);\n"
 
-let KeptHeader = "#include \"kept.h\"\n#define KEPT 7\n#define GONE 8\nint total(int a, int b);\n"
-
-let KeptHeaderWithoutGone = "#include \"kept.h\"\n#define KEPT 7\nint total(int a, int b);\n"
-
-// A header that the entry's includes, whose constant `only:` leaves out of the file and the header has all the same.
-let KeptIncludedName = "c/kept.h"
-
-let KeptIncludedHeader = "#define INNER 9\n"
-
-let KeptIncludedDeclared = "let INNER = 9 as CInt\n"
-
 let MoveAdvice = "move it to another file where it is your own"
 
 // The declaration that a person writes beside what a build wrote, and that no header has.
@@ -84,30 +73,14 @@ test 'a constant of a person in a shared file is refused until it stands in anot
 	project.discard()
 end 'a constant of a person in a shared file is refused until it stands in another file'
 
-test 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'
-	let project = sharedBuild("one-target-own-constant", header: KeptHeader, entries: sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary, more: ", only: [\"total\"]"), libraries: [SharedWindowsLibrary])
-	project.write(KeptIncludedName, content: KeptIncludedHeader)
+test 'a build and a check say on standard error what they compare with nothing'
+	let project = sharedBuild("one-target-own-constant", header: OneTotalHeader, entries: sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), libraries: [SharedWindowsLibrary])
 	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
-	project.write(ForeignHeaderName, content: KeptHeaderWithoutGone)
-	// The names that `has library` reads are no constants of C, through whatever holds them.
-	try project.decide("has library totalLibrary", to: "has library libraries")
-	project.write(ForeignDeclarationsName, content: "{project.declarations()}let libraries = [totalLibrary]\n{OwnDeclared}{KeptIncludedDeclared}")
-	let gone = "'GONE' is in no given header, so this entry does not compare it"
+	project.write(ForeignDeclarationsName, content: "{project.declarations()}{OwnDeclared}")
 	let mine = "'mine' is in no given header, so this entry does not compare it"
-	let check = [harness.CheckCommandName, "--target={SharedWindowsTarget}", "src"]
-	for what in ["the build that reads the header", "the build that keeps the comparison"] 'builds'
-		project.rewrite("{what} ")
-		let said = try project.builtFor(SharedWindowsTarget, what: what)
-		for needle in [gone.clone(), mine.clone()] 'lines'
-			try expectOnce(said, needle: needle, what: what)
-		end 'lines'
-		for name in ["'KEPT'", "'INNER'", "'libraries'", "'totalLibrary'"] 'held'
-			try Expect.isFalse(said.contains(name), message: "{what} says something of {name}:\n{said}")
-		end 'held'
-	end 'builds'
-	let checked = try project.expectAccepted(check.clone(), what: "the check")
-	for needle in [gone.clone(), mine.clone()] 'lines'
-		try expectOnce(checked, needle: needle, what: "the check")
-	end 'lines'
+	let said = try project.builtFor(SharedWindowsTarget, what: "the build with a constant of a person")
+	try expectOnce(said, needle: mine, what: "that build")
+	let checked = try project.expectAccepted([harness.CheckCommandName, "--target={SharedWindowsTarget}", "src"], what: "the check")
+	try expectOnce(checked, needle: mine, what: "the check")
 	project.discard()
-end 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'
+end 'a build and a check say on standard error what they compare with nothing'

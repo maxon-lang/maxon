@@ -1,0 +1,38 @@
+// Two entries whose files of declarations are in one directory: where the two disagree the entry is refused with what to do.
+// The second library is the first under another name.
+
+let PairSecondHeaderName = "c/second.h"
+
+let PairSecondDeclarationsName = "src/clib/second.maxon"
+
+let PairElsewhereDeclarationsName = "src/other/second.maxon"
+
+function pairEntries(second String) returns StagedEntries
+	return [StagedEntry.make("Total", header: StagedHeaderName, library: hostTotal(), output: StagedDeclarationsName), StagedEntry.make("Second", header: PairSecondHeaderName, library: "second-{hostTotal()}", output: second.clone())]
+end 'pairEntries'
+
+// stagedPair is a project of both entries, with the headers given.
+function stagedPair(name String, first String, second String) returns StagedProject
+	var project = StagedProject.make(name, header: first, entries: pairEntries(PairSecondDeclarationsName), libraries: [hostTotal()])
+	project.write(PairSecondHeaderName, content: second)
+	project.copyLibrary(hostTotal(), to: "second-{hostTotal()}")
+	return project
+end 'stagedPair'
+
+// expectOwnDirectory holds the build to refuse the pair, writing neither file, until the second has a directory of its own.
+function expectOwnDirectory(mutates project StagedProject, wanted String) throws TestFailure
+	let host = hostTarget().name()
+	let said = try project.expectRefused(project.buildFor(host), code: "E3937", wanted: [wanted.clone(), "`Second`", project.path(StagedDeclarationsName), "a directory of its own"], what: "the build of two libraries that disagree")
+	try Expect.isFalse(said.contains("delete it and build again"), message: "a file of another library is told to be deleted:\n{said}")
+	for name in [StagedDeclarationsName, PairSecondDeclarationsName] 'names'
+		try Expect.isFalse(project.holds(name), message: "the refused build left {name} in the sources")
+	end 'names'
+	project.list(pairEntries(PairElsewhereDeclarationsName))
+	_ = try project.builtFor(host, what: "the build with a directory for each library")
+end 'expectOwnDirectory'
+
+test 'two libraries whose headers give a constant different values are refused, and nothing is written'
+	var project = stagedPair("pair-constants", first: "#define ROWS 1\nint total(int a, int b);\n", second: "#define ROWS 2\nint total(int a, int b);\n")
+	try expectOwnDirectory(project, wanted: "'ROWS' differs")
+	project.ended()
+end 'two libraries whose headers give a constant different values are refused, and nothing is written'

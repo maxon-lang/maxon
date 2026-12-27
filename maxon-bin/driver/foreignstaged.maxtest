@@ -1,0 +1,416 @@
+// A project of C libraries, staged in a directory of its own, and what `build`, `check` and `safeffi check` make of it, each in
+// the process of the test and with no executable written. What only a process of the command shows (its exit code, its standard
+// error as it writes it, the executable and the program it runs) is held by tests/servers/cli.
+
+let StagedChecked = "../../tests/support/objects"
+
+let StagedHeaderName = "c/total.h"
+
+let StagedDeclarationsName = "src/clib/decls.maxon"
+
+let StagedCallerName = "src/clib/Sum.maxon"
+
+let StagedProjectDirectory = "project"
+
+let StagedCacheDirectory = "cache"
+
+// The name that messages give the project file, which nothing here reads.
+let StagedProjectFileName = "app.maxproj"
+
+let SharedWindowsTarget = "x64-windows"
+
+let SharedLinuxTarget = "x64-linux"
+
+let SharedArmLinuxTarget = "arm64-linux"
+
+let SharedMacosTarget = "arm64-macos"
+
+let SharedWindowsLibrary = "total.dll"
+
+let SharedLinuxLibrary = "libtotal-elf-x64.so"
+
+let SharedArmLinuxLibrary = "libtotal-elf-arm64.so"
+
+// What a text that says a thing once splits into at it.
+let PiecesAroundOneSaying = 2 as Count
+
+let OneEntry = 1 as Count
+
+// LinesMarker stands in the line of an error after which the lines that it gives to paste follow.
+let LinesMarker = " of it with these"
+
+let SettledMarker = "asked for at the start of"
+
+let CorrectAdvice = "correct the declaration"
+
+// The module's own file beside the declarations, and the program that names that module.
+let StagedCaller = "export function sum() returns String\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(2, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+
+let StagedMain = "function main() returns ExitCode\n\tprint(\"\{clib.sum()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// StagedEntry is an entry of the project file, its paths spelled from the project's directory. target is "" for every target,
+// and only is empty for every function.
+type StagedEntry
+	let name as String
+	let header as String
+	let library as String
+	let output as String
+	let target as String
+	let only as ast.StringList
+
+	static function make(consumes name String, consumes header String, consumes library String, consumes output String, consumes target String = "", consumes only ast.StringList = ast.StringList.create(0)) returns StagedEntry
+		return StagedEntry{name: name, header: header, library: library, output: output, target: target, only: only}
+	end 'make'
+end 'StagedEntry'
+
+typealias StagedEntries = Array with StagedEntry
+
+// sharedEntry is the entry of one target whose declarations stand in the one file of the project.
+function sharedEntry(target String, library String, only ast.StringList = ast.StringList.create(0)) returns StagedEntry
+	return StagedEntry.make("Total", header: StagedHeaderName, library: library.clone(), output: StagedDeclarationsName, target: target.clone(), only: only.clone())
+end 'sharedEntry'
+
+// Said is what a command said of the project: its errors as it prints them, and its warnings.
+type Said
+	let errors as String
+	let warnings as String
+
+	static function make(consumes errors String, consumes warnings String) returns Said
+		return Said{errors: errors, warnings: warnings}
+	end 'make'
+
+	function text() returns String
+		return "{warnings}{errors}"
+	end 'text'
+end 'Said'
+
+// Compared is what the comparison of a build's compile says beside its errors: its warnings, how many entries a kept comparison
+// agreed for, and how many had their header read.
+type Compared
+	let warnings as String
+	let agreed as Count
+	let read as Count
+
+	static function make(consumes warnings String, agreed Count, read Count) returns Compared
+		return Compared{warnings: warnings, agreed: agreed, read: read}
+	end 'make'
+end 'Compared'
+
+// agreesStill is whether the comparison kept of look's entry holds against p, so that no header is read for it.
+function agreesStill(look ForeignLook, p ast.Project, options Options) returns bool
+	return match look.found 'found'
+		planned(_) gives false
+		holds(asked) gives isAgreement(asked.atComparison(ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output, options: options)))
+	end 'found'
+end 'agreesStill'
+
+function isAgreement(agreement AgreementAtComparison) returns bool
+	return match agreement 'agreement'
+		agrees(_, _) gives true
+		reads(_) gives false
+	end 'agreement'
+end 'isAgreement'
+
+// StagedHeldFile is a file of the project as a command found it.
+type StagedHeldFile
+	let path as String
+	let content as ByteArray
+	let modified as Timestamp
+
+	static function of(path FilePath) returns StagedHeldFile
+		let held = try File.info(path) otherwise panic("{path.path} cannot be read")
+		return StagedHeldFile{path: path.path.clone(), content: fileBytes(path.path), modified: held.modifiedTime}
+	end 'of'
+end 'StagedHeldFile'
+
+typealias StagedHeldFiles = Array with StagedHeldFile
+
+// StagedProject is the project of a case and the build cache of its commands, which ended removes.
+//
+// The cache is in a directory of temporary files beside the project, not in the one that the environment names: an agreement of
+// a file of such a directory is kept only in a cache that lies there too, and without one every command reads the header and the
+// library anew.
+type StagedProject
+	var dir as TestDirectory
+	var settings as projectfile.Settings
+	var cacheRootBefore as Option with String
+
+	// make stages the header, the caller and the program of the one module, the libraries given beside the project file, and
+	// entries as the file's.
+	static function make(name String, header String, entries StagedEntries, libraries StringArray) returns StagedProject
+		var made = StagedProject{dir: TestDirectory.make(name, of: "foreign"), settings: projectfile.Settings.undescribed(), cacheRootBefore: Option.none}
+		let before = try Process.environmentVariable(cacheRootVariable) otherwise ""
+		if not before.isEmpty() then made.cacheRootBefore = Option.some(before.clone())
+		try Process.setEnvironmentVariable(cacheRootVariable, value: FilePath.joinedSpelling(made.dir.path, name: StagedCacheDirectory)) otherwise panic("{cacheRootVariable} cannot be set")
+		made.write(StagedHeaderName, content: header)
+		made.write(StagedCallerName, content: StagedCaller)
+		made.write("src/main.maxon", content: StagedMain)
+		for library in libraries 'libraries'
+			made.copyLibrary(library, to: library)
+		end 'libraries'
+		made.list(entries)
+		return made
+	end 'make'
+
+	function ended(destructs self)
+		match cacheRootBefore 'before'
+			some(root) then try Process.setEnvironmentVariable(cacheRootVariable, value: root) otherwise panic("{cacheRootVariable} cannot be set")
+			none then try Process.removeEnvironmentVariable(cacheRootVariable) otherwise panic("{cacheRootVariable} cannot be removed")
+		end 'before'
+		dir.ended()
+	end 'ended'
+
+	function root() returns String
+		return FilePath.joinedSpelling(dir.path, name: StagedProjectDirectory)
+	end 'root'
+
+	function path(name String) returns String
+		return FilePath.joinedSpelling(self.root(), name: name)
+	end 'path'
+
+	function write(name String, content String)
+		let at = self.path(name)
+		makeTestDirectory(project.parentDir(at))
+		writeTestFile(at, text: content)
+	end 'write'
+
+	function copyLibrary(checkedName String, to String)
+		writeFileBytes(self.path(to), bytes: fileBytes("{StagedChecked}/{checkedName}"))
+	end 'copyLibrary'
+
+	function text(name String) returns String
+		return readText(self.path(name))
+	end 'text'
+
+	function holds(name String) returns bool
+		return File.exists(try FilePath.from(self.path(name)) otherwise panic("{name} is no path"))
+	end 'holds'
+
+	function declarations() returns String
+		return self.text(StagedDeclarationsName)
+	end 'declarations'
+
+	// list makes entries those of the project file from here on, as an edit of it does.
+	function list(mutates self, entries StagedEntries)
+		var listed = projectfile.ForeignEntries.create(0)
+		for entry in entries 'entries'
+			var target = Option.none as Option with ast.Target
+			if not entry.target.isEmpty() then target = Option.some(ast.targetNamed(entry.target).unwrap())
+			listed.push(projectfile.ForeignEntry.make(entry.name.clone(), header: self.path(entry.header), library: self.path(entry.library), output: self.path(entry.output), only: entry.only.clone(), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: target, projectFile: self.path(StagedProjectFileName)))
+		end 'entries'
+		self.settings.foreignLibraries = listed
+	end 'list'
+
+	function source() returns String
+		return self.path("src")
+	end 'source'
+
+	function place() returns ProgramPlace
+		return ProgramPlace.make(self.source(), testsRoot: Option.none, settings: settings.clone())
+	end 'place'
+
+	function options(target String) returns Options
+		var made = dir.process.options(checkoutHome())
+		made.target = ast.targetNamed(target).unwrap()
+		return made
+	end 'options'
+
+	// buildFor is `build --target=` of the project but for the executable. Its warnings are those of the names that are taken:
+	// comparedFor has those of the comparison.
+	function buildFor(target String) returns Said
+		var errs = diag.ErrorList.create(0)
+		let followed = followedOptions(self.source(), options: self.options(target).builtWith(settings), errs: errs)
+		if errs.isEmpty() then errs = checkErrorsOf(self.source(), options: followed)
+		return Said.make(diagnosticsText(errs, sections: SourceSections.create(0)), warnings: takenWarnings(followed.foreignLooks).joined(separator: ""))
+	end 'buildFor'
+
+	// builtFor holds that build to succeed, and is what it said.
+	function builtFor(target String, what String) returns String throws TestFailure
+		let said = self.buildFor(target)
+		try Expect.isTrue(said.errors.isEmpty(), message: "{what} is refused:\n{said.text()}")
+		return said.text()
+	end 'builtFor'
+
+	// comparedFor is a build for target that says what its comparison warns of and whether it read a header. It holds the build
+	// to succeed.
+	function comparedFor(target String, what String) returns Compared throws TestFailure
+		let place = self.place()
+		var errs = diag.ErrorList.create(0)
+		let followed = followedOptions(self.source(), options: declarationsOptions(place, options: self.options(target)), errs: errs)
+		try Expect.isTrue(errs.isEmpty(), message: "{what} is refused:\n{joinErrors(errs)}")
+		let p = compiledApart(place, options: followed, errs: errs)
+		try Expect.isTrue(errs.isEmpty(), message: "{what} does not compile:\n{joinErrors(errs)}")
+		var agreed = 0 as Count
+		var read = 0 as Count
+		for look in followed.foreignLooks 'looks'
+			if agreesStill(look, p: p, options: followed) 'agrees'
+				agreed = table.successor(agreed)
+			end 'agrees' else 'reads'
+				read = table.successor(read)
+			end 'reads'
+		end 'looks'
+		let comparison = comparedLooks(followed.foreignLooks, p: p, options: followed, errs: errs)
+		try Expect.isTrue(errs.isEmpty(), message: "{what} is refused:\n{joinErrors(errs)}")
+		var warnings = takenWarnings(followed.foreignLooks)
+		warnings.append(noticeWarnings(comparison.said, plans: heldPlans(followed)))
+		return Compared.make(warnings.joined(separator: ""), agreed: agreed, read: read)
+	end 'comparedFor'
+
+	// skipsFor holds the build for target to succeed, by the kept comparison of its one entry and with no header read.
+	function skipsFor(target String, what String) throws TestFailure
+		let compared = try self.comparedFor(target, what: what)
+		try Expect.equal(compared.agreed, expected: OneEntry, message: "{what} has no kept comparison of its one entry")
+		try Expect.equal(compared.read, expected: 0 as Count, message: "{what} read the header")
+	end 'skipsFor'
+
+	// checkFor is `check --target=` of the project, held to write no file of the project or of its cache.
+	function checkFor(target String) returns Said throws TestFailure
+		let before = self.held()
+		let place = self.place()
+		var options = self.options(target)
+		options.cacheUse = CacheUse.writes
+		var errs = declarationErrorsOf(place, checked: checkedOptionsOf(place, options: options))
+		try self.expectAsFound(before, what: "the check for {target}")
+		return Said.make(diagnosticsText(errs, sections: SourceSections.create(0)), warnings: "")
+	end 'checkFor'
+
+	// safeffiFor is `safeffi check --target=` of the project but for what it prints of the types that no entry covers, held to
+	// write nothing. Its warnings are those of its comparison, which `check` of the project warns of too.
+	function safeffiFor(target String) returns Said throws TestFailure
+		let before = self.held()
+		var errs = diag.ErrorList.create(0)
+		var warnings = ""
+		match consumes comparedEntries(self.place(), options: self.options(target), errs: errs) 'compared'
+			stopped then break
+			noForeignType then try Expect.fail("the project declares no foreign type")
+			compared(_, _, said, plans, _) then warnings = noticeWarnings(said, plans: plans).joined(separator: "")
+		end 'compared'
+		try self.expectAsFound(before, what: "safeffi check for {target}")
+		return Said.make(diagnosticsText(errs, sections: SourceSections.create(0)), warnings: warnings)
+	end 'safeffiFor'
+
+	function expectAccepted(said Said, what String) throws TestFailure
+		try Expect.isTrue(said.errors.isEmpty(), message: "{what} is refused:\n{said.text()}")
+	end 'expectAccepted'
+
+	// expectRefused holds said to have an error with code, and to hold each of wanted, and is what it said.
+	function expectRefused(said Said, code String, wanted StringArray, what String) returns String throws TestFailure
+		let text = said.text()
+		try Expect.isTrue(said.errors.contains("error {code}: "), message: "{what} is not refused with {code}:\n{text}")
+		for needle in wanted 'wanted'
+			try Expect.isTrue(text.contains(needle), message: "{what} does not say `{needle}`:\n{text}")
+		end 'wanted'
+		return text
+	end 'expectRefused'
+
+	function expectDeclares(needle String, what String) throws TestFailure
+		try Expect.isTrue(self.declarations().contains(needle), message: "{what} does not hold:\n{needle}\nit is:\n{self.declarations()}")
+	end 'expectDeclares'
+
+	// decide writes into the declarations what a person decides there: to in the place of from.
+	function decide(from String, to String) throws TestFailure
+		try self.expectDeclares(from, what: "the file to decide in")
+		self.write(StagedDeclarationsName, content: self.declarations().replace(from, with: to))
+	end 'decide'
+
+	// expectPasted pastes into the declarations the lines that said gives.
+	function expectPasted(said String) throws TestFailure
+		self.write(StagedDeclarationsName, content: try pasted(self.declarations(), said: said))
+	end 'expectPasted'
+
+	function held() returns StagedHeldFiles
+		var held = StagedHeldFiles.create(0)
+		addStagedHeldFiles(held, directory: self.root())
+		addStagedHeldFiles(held, directory: FilePath.joinedSpelling(dir.path, name: StagedCacheDirectory))
+		return held
+	end 'held'
+
+	// expectAsFound holds what a command ran over to have made no file, removed none and written none.
+	function expectAsFound(before StagedHeldFiles, what String) throws TestFailure
+		let now = self.held()
+		try Expect.equal(now.count(), expected: before.count(), message: "{what} made or removed a file")
+		for file in before 'files'
+			let found = StagedHeldFile.of(try FilePath.from(file.path) otherwise panic("{file.path} is no path"))
+			try Expect.isTrue(found.content.equals(file.content) and found.modified.equals(file.modified), message: "{what} wrote {file.path}")
+		end 'files'
+	end 'expectAsFound'
+end 'StagedProject'
+
+function addStagedHeldFiles(mutates held StagedHeldFiles, directory String)
+	let at = try FilePath.from(directory) otherwise panic("{directory} is no path")
+	for entry in (try Directory.list(at) otherwise panic("{directory} cannot be listed")) 'entries'
+		if Directory.isDirectory(entry) 'below'
+			addStagedHeldFiles(held, directory: entry.path)
+		end 'below' else 'file'
+			held.push(StagedHeldFile.of(entry))
+		end 'file'
+	end 'entries'
+end 'addStagedHeldFiles'
+
+function expectSaidOnce(said String, needle String, what String) throws TestFailure
+	try Expect.equal(said.split(needle).count(), expected: PiecesAroundOneSaying, message: "{what} does not say `{needle}` once:\n{said}")
+end 'expectSaidOnce'
+
+// differenceOf is the error of said at the declaration called name.
+function differenceOf(said String, name String) returns String throws TestFailure
+	let needle = "'{name}'"
+	for line in said.split("\n") 'lines'
+		if line.startsWith("error E3937: ") and line.contains(needle) then return line.clone()
+	end 'lines'
+	try Expect.fail("no error says anything of {needle}:\n{said}")
+	return ""
+end 'differenceOf'
+
+// expectSettled holds said to say of name that it differs and that nothing of it is left to correct apart.
+function expectSettled(said String, name String) throws TestFailure
+	let line = try differenceOf(said, name: name)
+	try Expect.isTrue(line.contains(SettledMarker), message: "`{line}` does not say that what is asked for settles it:\n{said}")
+	try Expect.isFalse(line.contains(CorrectAdvice), message: "`{line}` asks for what the lines settle to be corrected:\n{said}")
+end 'expectSettled'
+
+// pasted is declarations with the lines that said gives put in place of those that it names, unchanged.
+function pasted(declarations String, said String) returns String throws TestFailure
+	var heading = Option.none as Option with String
+	var block = StringArray.create(0)
+	for line in said.split("\n") 'lines'
+		if not heading.isSome() 'before'
+			if line.contains(LinesMarker) then heading = Option.some(line.clone())
+			continue 'lines'
+		end 'before'
+		if line.startsWith("error ") then break 'lines'
+		block.push(line.clone())
+	end 'lines'
+	try Expect.isTrue(heading.isSome(), message: "no lines to paste are given:\n{said}")
+	while not block.isEmpty() and block.last().isEmpty() 'trailing'
+		_ = block.pop()
+	end 'trailing'
+	let (first, last) = try pastedRange(heading.unwrap())
+	var made = StringArray.create(0)
+	var number = 0 as Count
+	for line in declarations.split("\n") 'held'
+		number = table.successor(number)
+		if number == first then made.push(block.joined(separator: "\n"))
+		if number < first or number > last then made.push(line.clone())
+	end 'held'
+	return made.joined(separator: "\n")
+end 'pasted'
+
+// pastedRange are the first and the last line that heading says to replace: `line 3`, or `lines 3 to 5`.
+function pastedRange(heading String) returns (Count, Count) throws TestFailure
+	let after = (try heading.split(": replace ").get(1) otherwise "").clone()
+	let range = (try after.split(LinesMarker).get(0) otherwise "").clone()
+	if range.startsWith("lines ") 'several'
+		let ends = range.replaceFirst("lines ", with: "").split(" to ")
+		return (try lineNumber((try ends.get(0) otherwise "").clone(), heading: heading), try lineNumber((try ends.get(1) otherwise "").clone(), heading: heading))
+	end 'several'
+	try Expect.isTrue(range.startsWith("line "), message: "`{heading}` names no lines")
+	let number = try lineNumber(range.replaceFirst("line ", with: ""), heading: heading)
+	return (number, number)
+end 'pastedRange'
+
+function lineNumber(word String, heading String) returns Count throws TestFailure
+	return try Count.fromString(word) otherwise 'unread'
+		try Expect.fail("`{heading}` names no lines")
+		return 0
+	end 'unread'
+end 'lineNumber'

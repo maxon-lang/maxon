@@ -58,39 +58,62 @@ function checkedNamedProgram(place ProgramPlace, subject String, named StringArr
 	return checkedForeignFunctions(place, subject: subject, named: named, headers: headers, json: json, options: options)
 end 'checkedNamedProgram'
 
-// checkedBesideEntries compares each entry for the target as `check` does, says the conditions of what agrees, and reports the
+// checkedBesideEntries prints what `safeffi check` compares of the entries for the target (comparedEntries), and reports the
 // foreign types that no entry covers as `safeffi check` reports them with no header.
 function checkedBesideEntries(place ProgramPlace, subject String, named StringArray, json bool, options Options) returns ExitCode
+	var errs = diag.ErrorList.create(0)
+	return match consumes comparedEntries(place, options: options, errs: errs) 'compared'
+		stopped gives report(errs)
+		noForeignType gives refusedWithoutForeignType(subject)
+		compared(p, declared, said, plans, compiled) gives printedFindings(p, declared: declared, said: said, plans: plans, named: named, json: json, options: compiled, errs: errs)
+	end 'compared'
+end 'checkedBesideEntries'
+
+// printedFindings prints what a comparison of the entries found, errs being what is wrong with them.
+function printedFindings(p ast.Project, declared ast.TypeIDList, said NoticeLines, plans DeclarationsPlans, named StringArray, json bool, options Options, mutates errs diag.ErrorList) returns ExitCode
+	printSafeffiNotices(said, plans: plans, json: json)
+	let printed = printedUncovered(p, declared: declared, plans: plans, named: named, json: json, options: options)
+	let code = report(errs)
+	return code if code != 0 else printed
+end 'printedFindings'
+
+// EntriesComparison is what `safeffi check` finds of the entries for its target beside its errors: the program that it compiled
+// with options, the foreign types it declares, what the comparisons say and refute nothing, and the plans of what it holds in
+// memory. stopped is a check that ends at its errors, before any comparison.
+union EntriesComparison
+	stopped
+	noForeignType
+	compared(p ast.Project, declared ast.TypeIDList, said NoticeLines, plans DeclarationsPlans, options Options)
+end 'EntriesComparison'
+
+// comparedEntries compares each entry for the target as `check` does, and prints nothing of it. errs takes what is wrong.
+function comparedEntries(place ProgramPlace, options Options, mutates errs diag.ErrorList) returns EntriesComparison
 	let reported = reportedDeclarations(place, options: declarationsOptions(place, options: options))
-	var errs = reported.errors.clone()
-	if not reported.compiled.isSome() then return report(errs)
-	var compiled = reported.compiled.clone().unwrap()
-	let looks = compiled.foreignLooks.clone()
-	// The entries are compared here, where what is wrong with one is told from what keeps the program from compiling.
-	compiled.foreignLooks = freeze(ForeignLooks.create(0))
+	errs.append(reported.errors.clone())
+	if not reported.compiled.isSome() then return EntriesComparison.stopped
+	let compiled = reported.compiled.clone().unwrap()
 	var found = diag.ErrorList.create(0)
-	let p = compiledDeclarations(place, files: project.SourceFiles.overDisk(thaw(compiled.heldSources)), options: compiled, errs: found)
+	let p = compiledApart(place, options: compiled, errs: found)
 	if found.count() > 0 'uncompiled'
 		placeAllOnDisk(found, plans: reported.plans)
 		errs.append(found)
-		return report(errs)
+		return EntriesComparison.stopped
 	end 'uncompiled'
 	let declared = foreignLibraryTypes(p)
-	if declared.isEmpty() then return refusedWithoutForeignType(subject)
-	var said = NoticeLines.create(0)
-	var refutations = EntryRefutationList.create(0)
-	for look in looks 'looks'
-		_ = comparedLook(look, p: p, options: compiled, said: said, refutations: refutations, errs: found)
-	end 'looks'
-	let changes = sharedChangesOf(found, refutations: refutations, root: p.root, files: project.SourceFiles.overDisk(thaw(compiled.heldSources)), options: compiled)
-	found.append(changes)
-	printSafeffiNotices(said, plans: reported.plans, json: json)
+	if declared.isEmpty() then return EntriesComparison.noForeignType
+	let comparison = comparedLooks(compiled.foreignLooks, p: p, options: compiled, errs: found)
 	placeAllOnDisk(found, plans: reported.plans)
 	errs.append(found)
-	let printed = printedUncovered(p, declared: declared, plans: reported.plans, named: named, json: json, options: compiled)
-	let code = report(errs)
-	return code if code != 0 else printed
-end 'checkedBesideEntries'
+	return EntriesComparison.compared(p, declared: declared, said: comparison.said.clone(), plans: reported.plans.clone(), options: compiled)
+end 'comparedEntries'
+
+// compiledApart is the program at place compiled with options but for their looks, which are compared after it
+// (comparedLooks), so that what is wrong with an entry is told from what keeps the program from compiling.
+function compiledApart(place ProgramPlace, options Options, mutates errs diag.ErrorList) returns ast.Project
+	var apart = options.clone()
+	apart.foreignLooks = freeze(ForeignLooks.create(0))
+	return compiledDeclarations(place, files: project.SourceFiles.overDisk(thaw(apart.heldSources)), options: apart, errs: errs)
+end 'compiledApart'
 
 // printSafeffiNotices prints what the comparisons of `safeffi check` say and refute nothing: the warnings, but those of the types
 // that no entry covers, which its report has, and each condition as a line of the report, which `--json` keeps off its document.

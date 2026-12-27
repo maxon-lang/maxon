@@ -1,0 +1,30 @@
+// A file of declarations that several targets share is mended by the lines that a build gives to paste, which keep from a target
+// what it cannot have.
+
+// A function that the header declares for every target and one library does not have.
+let RowHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+let RowlessMacosLibrary = "libtotal-macho-arm64-without-every-row.dylib"
+
+// expectKeptFromMacos builds for Windows a file that declares a function which macOS cannot have, pastes what the build for
+// macOS gives, and holds both builds to agree with the pasted file. project lists an entry for each of the two.
+function expectKeptFromMacos(mutates project StagedProject) throws TestFailure
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares("foreign function total_of_every_row(", what: "the file written by Windows")
+	let said = try project.expectRefused(project.buildFor(SharedMacosTarget), code: "E3937", wanted: [LinesMarker, "#if os(Windows)"], what: "the build for the target that cannot have it")
+	try expectSettled(said, name: "total_of_every_row")
+	try project.expectPasted(said)
+	let pastedText = project.declarations()
+	try project.expectAccepted(try project.checkFor(SharedMacosTarget), what: "the check of the pasted file for macOS")
+	_ = try project.builtFor(SharedMacosTarget, what: "the build for macOS after the paste")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after the paste")
+	// The comparison is kept: a declaration that is not for this target leaves nothing to mend.
+	try project.skipsFor(SharedMacosTarget, what: "the build for macOS of which nothing changed")
+	try Expect.equal(project.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+end 'expectKeptFromMacos'
+
+test 'a function that one library lacks is refused there, with the lines that keep it from that target'
+	var project = StagedProject.make("shared-rowless", header: RowHeader, entries: [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedMacosTarget, library: RowlessMacosLibrary)], libraries: [SharedWindowsLibrary, RowlessMacosLibrary])
+	try expectKeptFromMacos(project)
+	project.ended()
+end 'a function that one library lacks is refused there, with the lines that keep it from that target'
