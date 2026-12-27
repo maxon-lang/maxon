@@ -2035,6 +2035,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 21:00:35 | 6eb1e83a | The follow accepts a gain that two quiet rows in turn show | 522978 | 9728 | 9634 | 9387 | 25932288 | 1975.9 | 2083.7 | eric-pc x64-windows | Instructions +2.67% since 6652c00c | 5175 | 120435 | 19.7 | 1.5 | 0.4 | 29857 | — | 258434994434 (index 96.710502, 3e87cd83) |
 | 2026-12-27 21:15:01 | c2af42b0 | The documentation says what a green lane of the schedule search does not show | 522978 | 10307 | 9327 | 9336 | 25932288 | 1975.9 | 2082.2 | eric-pc x64-windows | busy machine | 5262 | 120435 | 4.0 | 18.9 | 1.3 | 32376 | — | 258753787900 (index 96.796291, 6eb1e83a) |
 | 2026-12-27 21:30:53 | 2cbdfc41 | A landing plants only the rows of the machine model's planted faults that its change touches | 522978 | 9523 | 9185 | 9059 | 25932288 | 1980.9 | 2083.4 | eric-pc x64-windows | Instructions +2.78% since b8fb05af | 5165 | 120435 | 5.7 | 0.8 | 0.2 | 29541 | — | 258469375921 (index 96.807108, 6eb1e83a) |
+| 2026-12-27 21:36:42 | 8862781d | The fold orders the blocks of a function with a loop only where their layout does not tell | 523017 | 9525 | 9488 | 9072 | 25933376 | 1979.3 | 2082.3 | eric-pc x64-windows | Instructions +2.66% since b8fb05af | 5163 | 120435 | 1.9 | 1.9 | 0.3 | 29880 | — | 257861341474 (index 96.695709, 2cbdfc41) |
 
 ## Accepted rises
 
@@ -3232,6 +3233,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 21:00:35 | 6eb1e83a | eric-pc x64-windows | 6 | 49770801 | 11163.7 | 15578 | 1160.6 | 1.998 | 2.35 | 1.87 | — | 31651350 | 2.000 |
 | 2026-12-27 21:15:01 | c2af42b0 | eric-pc x64-windows | 6 | 49770801 | 11163.7 | 16843 | 1164.0 | 1.998 | 1.87 | 1.79 | — | 31651350 | 2.000 |
 | 2026-12-27 21:30:53 | 2cbdfc41 | eric-pc x64-windows | 6 | 49770801 | 11163.7 | 15484 | 1158.5 | 1.998 | 2.21 | 1.82 | — | 31651350 | 2.000 |
+| 2026-12-27 21:36:42 | 8862781d | eric-pc x64-windows | 6 | 49772912 | 11166.8 | 16062 | 1156.1 | 1.998 | 2.51 | 1.93 | — | 31651350 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
