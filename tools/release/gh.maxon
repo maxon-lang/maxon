@@ -46,14 +46,32 @@ function reasonOfStatus(authenticated bool) returns Option with String
 end 'reasonOfStatus'
 
 function ghApi(arguments StringArray, path String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	return try ghRan(ghRequest(arguments, path: path), path: path, processes: processes)
+end 'ghApi'
+
+// ghSend is ghApi with `body` as the request's, which gh reads from its standard input.
+function ghSend(arguments StringArray, path String, body String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	var words = arguments.clone()
+	// gh states no length of what it reads from there, and GitHub takes no upload without one.
+	words.append(["-H", "Content-Length: {body.byteLength()}", "--input", "-"])
+	var request = ghRequest(words, path: path)
+	request.input = Option.some(body.clone())
+	return try ghRan(request, path: path, processes: processes)
+end 'ghSend'
+
+function ghRequest(arguments StringArray, path String) returns ProcessRequest
 	var words = ["api", path.clone()]
 	words.append(arguments.clone())
-	match processes.run(ProcessRequest.of(ghProgram, arguments: words)) 'ran'
+	return ProcessRequest.of(ghProgram, arguments: words)
+end 'ghRequest'
+
+function ghRan(request ProcessRequest, path String, mutates processes P) uses P returns String throws GhError where P implements ProcessDoor
+	match processes.run(request) 'ran'
 		ran(result) then return try ghAnswer(result, path: path)
 		notFound then throw GhError.absent
 		failed(reason) then throw GhError.refused(path.clone(), said: reason.clone())
 	end 'ran'
-end 'ghApi'
+end 'ghRan'
 
 function ghAnswer(result ProcessResult, path String) returns String throws GhError
 	if not result.succeeded() then throw GhError.refused(path.clone(), said: result.stderr.clone())

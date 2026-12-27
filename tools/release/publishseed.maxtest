@@ -40,15 +40,19 @@ function publicationRoot() returns String
 	writeRepositoryTable(root)
 	standInWrite(root, path: seedPinFile, text: publicationOldPin)
 	standInWrite(root, path: seedTagFile, text: "{publicationTag}\n")
-	for file in publicationFiles(root) 'files'
+	let archives = publicationArchives(root)
+	for file in archives 'archives'
 		standInWrite(root, path: "{seedDistDirectory}/{file}", text: "the bytes of {file}")
-	end 'files'
+	end 'archives'
+	_ = try writeChecksums(standInPath(root, name: seedDistDirectory), names: archives) otherwise (refusal) 'unwritten'
+		panic("{refusal.message()}")
+	end 'unwritten'
 	standInWrite(root, path: seedNotesFile, text: "the notes\n")
 	return root
 end 'publicationRoot'
 
-// The names of the files that a publication uploads, in the order of their upload.
-function publicationFiles(root String) returns StringArray
+// The names of the archives that a publication uploads, in the order of their upload.
+function publicationArchives(root String) returns StringArray
 	let targets = try releaseTargets(root) otherwise (error) 'unread'
 		panic("{error.message()}")
 	end 'unread'
@@ -56,6 +60,12 @@ function publicationFiles(root String) returns StringArray
 	for target in targets 'targets'
 		files.push(target.archiveName(publicationTag))
 	end 'targets'
+	return files
+end 'publicationArchives'
+
+// The names of the files that a publication uploads, in the order of their upload.
+function publicationFiles(root String) returns StringArray
+	var files = publicationArchives(root)
 	files.push("SHA256SUMS")
 	return files
 end 'publicationFiles'
@@ -73,14 +83,55 @@ function publicationRefLine(object String, peeled bool = false) returns String
 	return "{object}\t{publicationReference}{"^\{\}" if peeled else ""}\n"
 end 'publicationRefLine'
 
+// An asset of a release as GitHub lists it, `members` being those beside its name.
+function publicationAsset(name String, members String) returns String
+	return "\{\"name\":\"{name}\",{members}\}"
+end 'publicationAsset'
+
+// A release as GitHub lists it, holding the assets as `publicationAsset` writes them.
+function publicationReleaseHolding(id Count, tag String, listed StringArray, prerelease bool = true) returns String
+	return "\{\"id\":{id},\"tag_name\":\"{tag}\",\"prerelease\":{prerelease},\"assets\":[{listed.joined(separator: ",")}]\}"
+end 'publicationReleaseHolding'
+
 // A release as GitHub lists it, holding the assets `name` in the state `state`.
 function publicationRelease(id Count, tag String, assets StringArray, prerelease bool = true, state String = "uploaded") returns String
 	var listed = StringArray.create(0)
 	for asset in assets 'assets'
-		listed.push("\{\"name\":\"{asset}\",\"state\":\"{state}\"\}")
+		listed.push(publicationAsset(asset, members: "\"state\":\"{state}\""))
 	end 'assets'
-	return "\{\"id\":{id},\"tag_name\":\"{tag}\",\"prerelease\":{prerelease},\"assets\":[{listed.joined(separator: ",")}]\}"
+	return publicationReleaseHolding(id, tag: tag, listed: listed, prerelease: prerelease)
 end 'publicationRelease'
+
+// The digest of the freeze's file, as GitHub writes one.
+function publicationDigest(root String, file String) returns String
+	let digest = try fileSha256(standInPath(root, name: "{seedDistDirectory}/{file}")) otherwise (refusal) 'unread'
+		panic("{refusal.message()}")
+	end 'unread'
+	return "sha256:{digest}"
+end 'publicationDigest'
+
+// The members of an asset of that state that holds the bytes of the freeze's file.
+function publicationArrived(root String, file String, state String = "uploaded") returns String
+	return "\"state\":\"{state}\",\"digest\":\"{publicationDigest(root, file: file)}\""
+end 'publicationArrived'
+
+// The archives as GitHub lists them once each has arrived as it was frozen.
+function publicationUploaded(root String) returns StringArray
+	var listed = StringArray.create(0)
+	for file in publicationArchives(root) 'archives'
+		listed.push(publicationAsset(file, members: publicationArrived(root, file: file)))
+	end 'archives'
+	return listed
+end 'publicationUploaded'
+
+// The release that a publication made, read by its id after the archives were uploaded, holding what is given.
+function publicationUploadedLook(listed StringArray) returns PublishStep
+	return PublishStep.make("gh api {publicationReleases}/{publicationCreatedId}", said: publicationReleaseHolding(publicationCreatedId, tag: publicationTag, listed: listed))
+end 'publicationUploadedLook'
+
+function publicationUploadCommand(file String) returns String
+	return "gh api https://uploads.github.com/{publicationReleases}/{publicationCreatedId}/assets?name={file} --method POST -H Content-Type: application/octet-stream --silent"
+end 'publicationUploadCommand'
 
 // The checks of a publication that GitHub and the checkout answer with what is given, in the order they are made.
 function publicationChecks(root String, localTag String = "", remoteTag String = "", releases String = "[]") returns PublishSteps
@@ -94,13 +145,24 @@ function publicationChecks(root String, localTag String = "", remoteTag String =
 	return steps
 end 'publicationChecks'
 
-// The questions of origin's main that are asked where an unfinished release is to be deleted.
-function publicationPinQuestions(pinned String) returns PublishSteps
+// The question of the release repository's main that is asked where an unfinished release is to be deleted.
+function publicationPinQuestion(pinned String) returns PublishStep
+	return PublishStep.make("gh api repos/maxon-lang/maxon/contents/tools/scripts/seed-tag?ref=main -H Accept: application/vnd.github.raw", said: "{pinned}\n")
+end 'publicationPinQuestion'
+
+// The unfinished release read by its id, as GitHub answers it where nothing has happened to it since it was listed.
+function publicationSecondLook() returns PublishStep
+	return PublishStep.make("gh api {publicationReleases}/{publicationUnfinishedId}", said: publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0)))
+end 'publicationSecondLook'
+
+// What is asked again right before the unfinished release is deleted, and its deletion.
+function publicationDeletion() returns PublishSteps
 	var steps = PublishSteps.create(0)
-	steps.push(PublishStep.make("git fetch --quiet origin main"))
-	steps.push(PublishStep.make("git show FETCH_HEAD:tools/scripts/seed-tag", said: "{pinned}\n"))
+	steps.push(publicationPinQuestion(publicationOtherTag))
+	steps.push(publicationSecondLook())
+	steps.push(PublishStep.make("gh api {publicationReleases}/{publicationUnfinishedId} --method DELETE --silent"))
 	return steps
-end 'publicationPinQuestions'
+end 'publicationDeletion'
 
 // The writes of a publication, in their order, the tag made where the checkout lacks it and the unfinished release deleted
 // where GitHub holds one.
@@ -109,13 +171,17 @@ function publicationWrites(root String, makesTag bool = true, deletes bool = fal
 	if makesTag then steps.push(PublishStep.make("git tag {publicationTag} {publicationHead}"))
 	steps.push(PublishStep.make("git push origin {publicationReference}"))
 	steps.push(PublishStep.make("gh api repos/maxon-lang/maxon/commits/tags/{publicationTag}", said: "\{\"sha\":\"{publicationHead}\"\}"))
-	if deletes then steps.push(PublishStep.make("gh api {publicationReleases}/{publicationUnfinishedId} --method DELETE --silent"))
+	if deletes then steps.append(publicationDeletion())
 	let notes = standInPath(root, name: seedNotesFile).path.clone()
 	steps.push(PublishStep.make("gh api {publicationReleases} -f tag_name={publicationTag} -F prerelease=true -f name=Maxon bootstrap seed 2026-03-09-0123456789ab -F body=@{notes}", said: "\{\"id\":{publicationCreatedId}\}"))
-	for file in publicationFiles(root) 'files'
+	for file in publicationArchives(root) 'archives'
 		let path = standInPath(root, name: "{seedDistDirectory}/{file}").path.clone()
-		steps.push(PublishStep.make("gh api https://uploads.github.com/{publicationReleases}/{publicationCreatedId}/assets?name={file} --method POST -H Content-Type: application/octet-stream --input {path} --silent"))
-	end 'files'
+		steps.push(PublishStep.make("{publicationUploadCommand(file)} --input {path}"))
+	end 'archives'
+	steps.push(publicationUploadedLook(publicationUploaded(root)))
+	// The list is sent as text, and gh states no length of what it reads from its standard input, which GitHub requires.
+	let sums = standInRead(root, name: "{seedDistDirectory}/SHA256SUMS")
+	steps.push(PublishStep.make("{publicationUploadCommand("SHA256SUMS")} -H Content-Length: {sums.byteLength()} --input -"))
 	return steps
 end 'publicationWrites'
 
@@ -141,12 +207,25 @@ end 'publicationRan'
 // Runs the publication whose every command the steps hold, in their order, and expects the pin that it then holds.
 function publicationExpect(root String, steps PublishSteps, status ExitCode, pin String) returns VerbResult throws TestFailure
 	var processes = publicationScript(steps)
+	return try publicationExpectScripted(root, processes: processes, status: status, pin: pin)
+end 'publicationExpect'
+
+// Runs the publication whose every command the script holds, in the order scripted, and expects the pin that it then holds.
+function publicationExpectScripted(root String, mutates processes ScriptedProcesses, status ExitCode, pin String) returns VerbResult throws TestFailure
 	let ran = publicationRan(root, args: StringArray.create(0), processes: processes)
 	try Expect.equal(processes.commands(), expected: publicationScripted(processes), message: ran.errors)
 	try Expect.equal(ran.status, expected: status, message: ran.errors)
 	try Expect.equal(standInRead(root, name: seedPinFile), expected: pin, message: ran.errors)
 	return ran
-end 'publicationExpect'
+end 'publicationExpectScripted'
+
+// Runs a publication whose command after the steps fails, saying `stderr`, and expects that to end it with the pin untouched.
+function publicationExpectFailed(root String, steps PublishSteps, command String, stderr String, saying String) throws TestFailure
+	var processes = publicationScript(steps)
+	processes.on(command, stderr: stderr, status: 1)
+	let ran = try publicationExpectScripted(root, processes: processes, status: 1, pin: publicationOldPin)
+	try Expect.contains(ran.errors, needle: saying)
+end 'publicationExpectFailed'
 
 // Runs a publication that the last of the steps ends, and expects the pin untouched.
 function publicationExpectRefused(root String, steps PublishSteps, saying String) throws TestFailure
@@ -168,7 +247,7 @@ end 'a publication tags HEAD, pushes, creates the pre-release, uploads SHA256SUM
 test 'the pin is not written when any one command of a publication fails'
 	let root = publicationRoot()
 	var steps = publicationChecks(root, releases: "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0))}]")
-	steps.append(publicationPinQuestions(publicationOtherTag))
+	steps.push(publicationPinQuestion(publicationOtherTag))
 	steps.append(publicationWrites(root, deletes: true))
 	for failing in 0 upto steps.count() 'failing'
 		var processes = ScriptedProcesses.make()
@@ -194,7 +273,7 @@ test 'a publication that a failed upload stopped is run again: the tag is kept a
 	let files = publicationFiles(root)
 	let arrived = try files.first() otherwise panic("no file")
 	var steps = publicationChecks(root, localTag: publicationRefLine(publicationHead), remoteTag: publicationRefLine(publicationHead), releases: "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: [arrived.clone()])}]")
-	steps.append(publicationPinQuestions(publicationOtherTag))
+	steps.push(publicationPinQuestion(publicationOtherTag))
 	steps.append(publicationWrites(root, makesTag: false, deletes: true))
 	_ = try publicationExpect(root, steps: steps, status: 0, pin: "{publicationTag}\n")
 	publicationRemove(root)
@@ -203,7 +282,7 @@ end 'a publication that a failed upload stopped is run again: the tag is kept an
 test 'a SHA256SUMS whose upload failed publishes nothing, and its release is made again'
 	let root = publicationRoot()
 	var steps = publicationChecks(root, releases: "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: ["SHA256SUMS"], state: "starter")}]")
-	steps.append(publicationPinQuestions(publicationOtherTag))
+	steps.push(publicationPinQuestion(publicationOtherTag))
 	steps.append(publicationWrites(root, deletes: true))
 	_ = try publicationExpect(root, steps: steps, status: 0, pin: "{publicationTag}\n")
 	publicationRemove(root)
@@ -251,27 +330,66 @@ test 'a release of the tag that is no pre-release is not deleted'
 	publicationRemove(root)
 end 'a release of the tag that is no pre-release is not deleted'
 
-test 'an unfinished release that the pin of origin\'s main names, or whose pin cannot be asked, is not deleted'
+test 'an unfinished release that the pin of the release repository\'s main names, or whose pin cannot be asked, is not deleted'
 	let root = publicationRoot()
 	let releases = "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0))}]"
 	var named = publicationChecks(root, releases: releases)
-	named.append(publicationPinQuestions(publicationTag))
-	try publicationExpectRefused(root, steps: named, saying: "release: tools/scripts/seed-tag of origin's main names {publicationTag}: its release is not deleted\n")
-	let questions = publicationPinQuestions(publicationOtherTag)
-	for failing in 0 upto questions.count() 'failing'
-		var processes = publicationScript(publicationChecks(root, releases: releases))
-		for (i, question) in questions.enumerated() 'questions'
-			if i < failing then processes.on(question.command, stdout: question.said)
-			if i == failing then processes.on(question.command, stderr: "no such remote\n", status: 1)
-		end 'questions'
-		let ran = publicationRan(root, args: StringArray.create(0), processes: processes)
-		Expect.equal(ran.status, expected: 1)
-		Expect.contains(ran.errors, needle: "no such remote\nrelease: origin's main cannot be asked which seed it pins, so no release of {publicationTag} is deleted\n")
-		try processes.script.expectAllGiven()
-		Expect.equal(standInRead(root, name: seedPinFile), expected: publicationOldPin)
-	end 'failing'
+	named.push(publicationPinQuestion(publicationTag))
+	try publicationExpectRefused(root, steps: named, saying: "release: tools/scripts/seed-tag of maxon-lang/maxon's main names {publicationTag}: its release is not deleted\n")
+	let question = publicationPinQuestion(publicationOtherTag).command.clone()
+	try publicationExpectFailed(root, steps: publicationChecks(root, releases: releases), command: question, stderr: "gh: Not Found (HTTP 404)\n", saying: "gh: Not Found (HTTP 404)\nrelease: maxon-lang/maxon's main cannot be asked which seed it pins, so no release of {publicationTag} is deleted\n")
 	publicationRemove(root)
-end 'an unfinished release that the pin of origin\'s main names, or whose pin cannot be asked, is not deleted'
+end 'an unfinished release that the pin of the release repository\'s main names, or whose pin cannot be asked, is not deleted'
+
+// The checks and then the writes, up to the write of the command, which is left out.
+function publicationUpTo(checks PublishSteps, writes PublishSteps, command String) returns PublishSteps
+	var steps = checks.clone()
+	for write in writes 'writes'
+		if write.command == command then return steps
+		steps.push(write.clone())
+	end 'writes'
+	panic("publicationUpTo: no write is {command}")
+end 'publicationUpTo'
+
+// The commands of a publication that deletes, up to the second look at the release, which is left out.
+function publicationUpToSecondLook(root String) returns PublishSteps
+	var checks = publicationChecks(root, releases: "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0))}]")
+	checks.push(publicationPinQuestion(publicationOtherTag))
+	return publicationUpTo(checks, writes: publicationWrites(root, deletes: true), command: publicationSecondLook().command)
+end 'publicationUpToSecondLook'
+
+test 'a release that is published, no pre-release or of another tag by the time of its deletion is not deleted'
+	let root = publicationRoot()
+	let published = publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: ["SHA256SUMS"])
+	let released = publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0), prerelease: false)
+	let moved = publicationRelease(publicationUnfinishedId, tag: publicationOtherTag, assets: StringArray.create(0))
+	let unmarked = "\{\"id\":{publicationUnfinishedId},\"tag_name\":\"{publicationTag}\"\}"
+	let look = publicationSecondLook().command.clone()
+	let answers = [published, released, moved, unmarked, "no answer"]
+	let refusals = ["release: {publicationTag} is already published\n", "release: {publicationTag} has a release that is no pre-release, which is not deleted\n", "release: {look} answered no release of {publicationTag}, so it is not deleted\n", "release: {look} answered a release with no id, pre-release mark or assets\n", "release: {look} answered no JSON\nrelease: the release {publicationUnfinishedId} of {publicationTag} cannot be read, so it is not deleted\n"]
+	for (i, answer) in answers.enumerated() 'answers'
+		var steps = publicationUpToSecondLook(root)
+		steps.push(PublishStep.make(look, said: answer.clone()))
+		let saying = try refusals.get(i) otherwise panic("a refusal for each answer")
+		try publicationExpectRefused(root, steps: steps, saying: saying)
+	end 'answers'
+	publicationRemove(root)
+end 'a release that is published, no pre-release or of another tag by the time of its deletion is not deleted'
+
+test 'a release that cannot be read at the time of its deletion is not deleted'
+	let root = publicationRoot()
+	let look = publicationSecondLook().command.clone()
+	try publicationExpectFailed(root, steps: publicationUpToSecondLook(root), command: look, stderr: "gh: Not Found (HTTP 404)\n", saying: "gh: Not Found (HTTP 404)\nrelease: the release {publicationUnfinishedId} of {publicationTag} cannot be read, so it is not deleted\n")
+	publicationRemove(root)
+end 'a release that cannot be read at the time of its deletion is not deleted'
+
+test 'a pin that names the tag by the time of the deletion keeps the release'
+	let root = publicationRoot()
+	var steps = publicationFirst(publicationUpToSecondLook(root), count: publicationUpToSecondLook(root).count() - 1)
+	steps.push(publicationPinQuestion(publicationTag))
+	try publicationExpectRefused(root, steps: steps, saying: "release: tools/scripts/seed-tag of maxon-lang/maxon's main names {publicationTag}: its release is not deleted\n")
+	publicationRemove(root)
+end 'a pin that names the tag by the time of the deletion keeps the release'
 
 test 'a release repository that does not hold the pushed tag gets no release'
 	let root = publicationRoot()
@@ -285,7 +403,7 @@ end 'a release repository that does not hold the pushed tag gets no release'
 test 'a dry run makes every check, says what it would do and sends nothing'
 	let root = publicationRoot()
 	var steps = publicationChecks(root, releases: "[{publicationRelease(publicationUnfinishedId, tag: publicationTag, assets: StringArray.create(0))}]")
-	steps.append(publicationPinQuestions(publicationOtherTag))
+	steps.push(publicationPinQuestion(publicationOtherTag))
 	var processes = publicationScript(steps)
 	let ran = publicationRan(root, args: ["--dry-run"], processes: processes)
 	// The commands of the checks alone: no tag, no push and no write to GitHub.
@@ -340,6 +458,97 @@ test 'a publication with a file of the freeze missing or empty is refused before
 	try publicationExpectRefused(root, steps: PublishSteps.create(0), saying: "release: {seedTagFile} holds no seed tag: seed-2026-03-09-\n")
 	publicationRemove(root)
 end 'a publication with a file of the freeze missing or empty is refused before any command'
+
+test 'an archive that SHA256SUMS does not give its digest, or a line of it that is none of an archive\'s, is refused before any command'
+	let root = publicationRoot()
+	let archives = publicationArchives(root)
+	let archive = try archives.first() otherwise panic("no archive")
+	let shown = "{seedDistDirectory}/{archive}"
+	let list = "{seedDistDirectory}/SHA256SUMS"
+	let sums = standInRead(root, name: list)
+	standInWrite(root, path: shown, text: "other bytes")
+	try publicationExpectRefused(root, steps: PublishSteps.create(0), saying: "release: {shown} does not match its line in {list} — run release freeze-seed again\n")
+	standInWrite(root, path: shown, text: "the bytes of {archive}")
+	var others = StringArray.create(0)
+	var own = ""
+	for line in sums.lines() 'lines'
+		if line.endsWith("  {archive}") 'own'
+			own = line.clone()
+			continue 'lines'
+		end 'own'
+		others.push(line.clone())
+	end 'lines'
+	let stray = "{"0".repeated(sha256HexLength)}  stray.tar.gz"
+	let wrong = [endedLines(others), "{sums}{stray}\n", "{sums}{own}\n", "{sums}no checksum\n"]
+	let refusals = ["release: {list} does not list {archive} — run release freeze-seed again\n", "release: {list} lists stray.tar.gz, which is none of the archives — run release freeze-seed again\n", "release: {list} lists {archive} twice — run release freeze-seed again\n", "release: {list} holds a line that is no checksum: no checksum — run release freeze-seed again\n"]
+	for (i, text) in wrong.enumerated() 'wrong'
+		standInWrite(root, path: list, text: text.clone())
+		let saying = try refusals.get(i) otherwise panic("a refusal for each list")
+		try publicationExpectRefused(root, steps: PublishSteps.create(0), saying: saying)
+	end 'wrong'
+	publicationRemove(root)
+end 'an archive that SHA256SUMS does not give its digest, or a line of it that is none of an archive\'s, is refused before any command'
+
+test 'an archive that GitHub does not hold as it was checked is neither published nor pinned'
+	let root = publicationRoot()
+	let archives = publicationArchives(root)
+	let archive = try archives.first() otherwise panic("no archive")
+	let look = publicationUploadedLook(publicationUploaded(root)).command.clone()
+	let before = publicationUpTo(publicationChecks(root), writes: publicationWrites(root), command: look)
+	let other = "sha256:{"0".repeated(sha256HexLength)}"
+	let checked = publicationDigest(root, file: archive)
+	let ofRelease = "the release {publicationCreatedId}"
+	let unsent = "so SHA256SUMS is not sent\n"
+	let members = ["\"state\":\"uploaded\",\"digest\":\"{other}\"", "\"state\":\"uploaded\"", "\"state\":\"uploaded\",\"digest\":null", publicationArrived(root, file: archive, state: "starter"), publicationArrived(root, file: archive, state: "open")]
+	let refusals = ["release: {archive} of {ofRelease} is {other}, not the {checked} that SHA256SUMS gave it when it was checked, {unsent}", "release: GitHub gives {archive} of {ofRelease} no digest, {unsent}", "release: GitHub gives {archive} of {ofRelease} no digest, {unsent}", "release: {archive} of {ofRelease} did not arrive, {unsent}", "release: {archive} of {ofRelease} did not arrive, {unsent}"]
+	for (i, member) in members.enumerated() 'members'
+		var listed = publicationUploaded(root)
+		try listed.set(0, value: publicationAsset(archive, members: member)) otherwise panic("no archive")
+		var steps = before.clone()
+		steps.push(publicationUploadedLook(listed))
+		let saying = try refusals.get(i) otherwise panic("a refusal for each asset")
+		try publicationExpectRefused(root, steps: steps, saying: saying)
+	end 'members'
+	var lacking = publicationUploaded(root)
+	_ = try lacking.remove(0) otherwise panic("no archive")
+	var steps = before.clone()
+	steps.push(publicationUploadedLook(lacking))
+	try publicationExpectRefused(root, steps: steps, saying: "release: {ofRelease} holds no {archive}, {unsent}")
+	try publicationExpectFailed(root, steps: before, command: look, stderr: "gh: Bad Gateway (HTTP 502)\n", saying: "gh: Bad Gateway (HTTP 502)\nrelease: {ofRelease} of {publicationTag} cannot be read, {unsent}")
+	publicationRemove(root)
+end 'an archive that GitHub does not hold as it was checked is neither published nor pinned'
+
+// The scripted door, on which another run writes the file anew as the first upload is asked for.
+type RefreezingProcesses implements ProcessDoor
+	var scripted as ScriptedProcesses
+	var file as FilePath
+
+	static function make(consumes scripted ScriptedProcesses, file FilePath) returns Self
+		return Self{scripted: scripted, file: file.clone()}
+	end 'make'
+
+	function run(mutates self, request ProcessRequest) returns ProcessOutcome
+		if request.commandText().contains(seedUploadsUrl) then writeTestFile(self.file, text: "of another freeze\n")
+		return self.scripted.run(request)
+	end 'run'
+end 'RefreezingProcesses'
+
+test 'the SHA256SUMS that is sent is the one that was checked, whatever the file holds by then'
+	let root = publicationRoot()
+	let list = "{seedDistDirectory}/SHA256SUMS"
+	let checked = standInRead(root, name: list)
+	var steps = publicationChecks(root)
+	steps.append(publicationWrites(root))
+	var processes = RefreezingProcesses.make(publicationScript(steps), file: standInPath(root, name: list))
+	var terminal = RecordedTerminal.make()
+	let status = runPublishSeed(StringArray.create(0), root: root, host: hostOf(linuxTarget), processes: processes, terminal: terminal)
+	Expect.equal(status, expected: 0, message: terminal.errors)
+	Expect.equal(standInRead(root, name: list), expected: "of another freeze\n")
+	let sent = try processes.scripted.requests.last() otherwise panic("no request")
+	Expect.contains(sent.commandText(), needle: "assets?name=SHA256SUMS ")
+	Expect.isTrue(sent.input.holds(checked))
+	publicationRemove(root)
+end 'the SHA256SUMS that is sent is the one that was checked, whatever the file holds by then'
 
 test 'the commit of a tag is read from git, of a lightweight tag and of an annotated one'
 	let repository = TestRepository.make()

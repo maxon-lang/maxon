@@ -1,9 +1,11 @@
 // `release publish-seed`: publishes what `release freeze-seed` wrote as the `seed-*` pre-release that it names, at HEAD, and pins it
-// for the caller to commit. Every check comes before any write. SHA256SUMS is uploaded last, since a release without it is no
-// published seed, and the pin is written only after every upload. It needs an authenticated gh.
+// for the caller to commit. Every check comes before any write, and a deletion asks its own again. SHA256SUMS is uploaded
+// last, since a release without it is no published seed, and the pin is written only after every upload. Another run may write
+// the freeze's files while gh reads them, so SHA256SUMS is sent as the text that was checked, and only once GitHub holds each
+// archive with the digest that the text gives it. It needs an authenticated gh.
 //
 // A publication that stopped leaves a pre-release without SHA256SUMS, which the next one deletes and makes again, unless the
-// pin of origin's main names its tag.
+// pin of the release repository's main names its tag.
 
 let seedUploadsUrl = "https://uploads.github.com"
 
@@ -16,6 +18,12 @@ let localRepository = "."
 
 // The state that GitHub gives an asset whose upload failed.
 let failedUploadState = "starter"
+
+// The state that GitHub gives an asset that arrived.
+let arrivedUploadState = "uploaded"
+
+// What GitHub writes before an asset's digest.
+let githubDigestPrefix = "sha256:"
 
 let commitHexBytes = "0123456789abcdef"
 
@@ -39,12 +47,13 @@ function publishSeedRequest(args StringArray) returns PublishSeedRequest
 	return PublishSeedRequest.publish(dryRun)
 end 'publishSeedRequest'
 
-// What freeze-seed wrote: the tag and the files to upload, as paths from the repository's root, SHA256SUMS last.
+// What freeze-seed wrote: the tag, the names of the archives to upload and their SHA256SUMS as checked.
 type FrozenSeed
 	var tag as String
 	// The abbreviated commit that the tag ends with.
 	var commit as String
-	var assets as StringArray
+	var archives as StringArray
+	var sums as CheckedSums
 
 	static function read(root String, targets ReleaseTargets) returns Self throws Refusal
 		let tagPath = try atRoot(root, name: seedTagFile)
@@ -52,17 +61,22 @@ type FrozenSeed
 		let tag = (try readFile(tagPath)).trim().clone()
 		let frozenAt = seedTagCommit(tag)
 		if not frozenAt.isSome() then throw Refusal.because("release: {seedTagFile} holds no seed tag: {tag}")
-		var assets = StringArray.create(0)
+		var archives = StringArray.create(0)
+		var needed = StringArray.create(0)
 		for target in targets 'targets'
-			assets.push("{seedDistDirectory}/{target.archiveName(tag)}")
+			archives.push(target.archiveName(tag))
+			needed.push("{seedDistDirectory}/{target.archiveName(tag)}")
 		end 'targets'
-		assets.push("{seedDistDirectory}/{checksumsAsset}")
-		var needed = assets.clone()
+		needed.push("{seedDistDirectory}/{checksumsAsset}")
 		needed.push(seedNotesFile.clone())
 		for file in needed 'files'
 			if not isNonEmptyFile(try atRoot(root, name: file)) then throw Refusal.because("release: {file} is missing or empty — {tag} cannot be published")
 		end 'files'
-		return Self{tag: tag.clone(), commit: frozenAt.clone().unwrap(), assets: assets.clone()}
+		// A published asset is never replaced, so a list that an archive does not match would cost the tag.
+		let sums = try checkedSums(root, directory: seedDistDirectory, names: archives) otherwise (refusal) 'mismatched'
+			throw Refusal.because("{refusal.message()} — run release freeze-seed again")
+		end 'mismatched'
+		return Self{tag: tag.clone(), commit: frozenAt.clone().unwrap(), archives: archives.clone(), sums: sums}
 	end 'read'
 
 	// The release's title, after the tag without its prefix.
@@ -147,7 +161,7 @@ function checkedPublication(root String, host ReleaseHost, mutates processes P, 
 	let remote = try tagCommit(root, repository: publicationRemote, tag: seed.tag, processes: processes)
 	try requireTagAt(remote, head: head, tag: seed.tag, place: publicationRemote)
 	let unfinished = try unfinishedReleases(seed.tag, processes: processes)
-	if unfinished.count() > 0 then try requireNotPinnedOnMain(root, tag: seed.tag, processes: processes)
+	if unfinished.count() > 0 then try requireNotPinnedOnMain(seed.tag, processes: processes)
 	return Publication.make(seed, head: head, makesTag: not local.isSome(), unfinished: unfinished)
 end 'checkedPublication'
 
@@ -187,8 +201,16 @@ function requireTagAt(commit Option with String, head String, tag String, place 
 	throw Refusal.because("release: the tag {tag} of {place} is at {commit.clone().unwrap()}, and HEAD is {head}: a tag is never moved")
 end 'requireTagAt'
 
-// The releases of the tag, every one of them an unfinished pre-release; a published one, or one that is no pre-release, is
-// refused.
+// The release where it is of the tag, none where it is of another. One of the tag that is published, or is no pre-release, is
+// refused, so what this gives may be deleted.
+function unfinishedReleaseOf(page JsonDoc, node JsonNodeId, tag String, path String) returns Option with SeedRelease throws Refusal
+	if not jsonText(page, node: node, name: "tag_name").holds(tag) then return Option.none
+	let release = try seedRelease(page, node: node, path: path)
+	if release.isPublished then throw Refusal.because("release: {tag} is already published")
+	if not release.isPrerelease then throw Refusal.because("release: {tag} has a release that is no pre-release, which is not deleted")
+	return Option.some(release)
+end 'unfinishedReleaseOf'
+
 function unfinishedReleases(tag String, mutates processes P) uses P returns SeedReleases throws Refusal where P implements ProcessDoor
 	let path = "repos/{releaseRepository}/releases"
 	let pages = try ghPages(path, member: Option.none as Option with String, processes: processes) otherwise (error) 'unlisted'
@@ -198,58 +220,69 @@ function unfinishedReleases(tag String, mutates processes P) uses P returns Seed
 	for page in pages 'pages'
 		let items = pageItems(page, member: Option.none as Option with String).unwrap()
 		for item in items 'items'
-			if not jsonText(page, node: item, name: "tag_name").holds(tag) then continue 'items'
-			let release = try seedRelease(page, node: item, path: path)
-			if release.isPublished then throw Refusal.because("release: {tag} is already published")
-			if not release.isPrerelease then throw Refusal.because("release: {tag} has a release that is no pre-release, which is not deleted")
-			releases.push(release)
+			match consumes try unfinishedReleaseOf(page, node: item, tag: tag, path: path) 'found'
+				some(release) then releases.push(release)
+				none then continue 'items'
+			end 'found'
 		end 'items'
 	end 'pages'
 	return releases
 end 'unfinishedReleases'
 
 function seedRelease(page JsonDoc, node JsonNodeId, path String) returns SeedRelease throws Refusal
-	let unread = "release: gh api {path} answered a release with no id, pre-release mark or assets"
 	var id as JsonInt
 	match jsonNumber(page, node: node, name: "id") 'id'
 		some(number) then id = number
-		none then throw Refusal.because(unread.clone())
+		none then throw unreadRelease(path)
 	end 'id'
 	var prerelease as bool
 	match jsonFlag(page, node: node, name: "prerelease") 'mark'
 		some(flag) then prerelease = flag
-		none then throw Refusal.because(unread.clone())
+		none then throw unreadRelease(path)
 	end 'mark'
-	match jsonMember(page, node: node, name: "assets") 'member'
-		some(list) then return SeedRelease.make(id, isPrerelease: prerelease, isPublished: try holdsChecksums(page, list: list, unread: unread))
-		none then throw Refusal.because(unread.clone())
-	end 'member'
+	let assets = try releaseAssets(page, node: node, path: path)
+	return SeedRelease.make(id, isPrerelease: prerelease, isPublished: holdsChecksums(page, assets: assets))
 end 'seedRelease'
 
-// Whether the list of a release's assets holds a SHA256SUMS that arrived.
-function holdsChecksums(page JsonDoc, list JsonNodeId, unread String) returns bool throws Refusal
-	var assets as JsonNodeIdArray
+function unreadRelease(path String) returns Refusal
+	return Refusal.because("release: gh api {path} answered a release with no id, pre-release mark or assets")
+end 'unreadRelease'
+
+// The assets of a release that GitHub answered.
+function releaseAssets(page JsonDoc, node JsonNodeId, path String) returns JsonNodeIdArray throws Refusal
+	var list as JsonNodeId
+	match jsonMember(page, node: node, name: "assets") 'member'
+		some(member) then list = member
+		none then throw unreadRelease(path)
+	end 'member'
 	match consumes jsonElements(page, node: list) 'elements'
-		some(elements) then assets = elements
-		none then throw Refusal.because(unread.clone())
+		some(elements) then return elements
+		none then throw unreadRelease(path)
 	end 'elements'
+end 'releaseAssets'
+
+function assetNamed(page JsonDoc, assets JsonNodeIdArray, name String) returns Option with JsonNodeId
 	for asset in assets 'assets'
-		if not jsonText(page, node: asset, name: "name").holds(checksumsAsset) then continue 'assets'
-		if not jsonText(page, node: asset, name: "state").holds(failedUploadState) then return true
+		if jsonText(page, node: asset, name: "name").holds(name) then return Option.some(asset)
 	end 'assets'
-	return false
+	return Option.none
+end 'assetNamed'
+
+// Whether the assets hold a SHA256SUMS that arrived.
+function holdsChecksums(page JsonDoc, assets JsonNodeIdArray) returns bool
+	match assetNamed(page, assets: assets, name: checksumsAsset) 'named'
+		some(asset) then return not jsonText(page, node: asset, name: "state").holds(failedUploadState)
+		none then return false
+	end 'named'
 end 'holdsChecksums'
 
-// The pin of main is asked of the remote afresh, since what this checkout last saw of it may be old.
-function requireNotPinnedOnMain(root String, tag String, mutates processes P) uses P throws Refusal where P implements ProcessDoor
-	let unasked = "release: {publicationRemote}'s {publicationMainBranch} cannot be asked which seed it pins, so no release of {tag} is deleted"
-	_ = try gitOutput(root, arguments: ["fetch", "--quiet", publicationRemote.clone(), publicationMainBranch.clone()], processes: processes) otherwise (error) 'unfetched'
-		throw Refusal.because("{error.message()}\n{unasked}")
-	end 'unfetched'
-	let pin = try gitOutput(root, arguments: ["show", "FETCH_HEAD:{seedPinFile}"], processes: processes) otherwise (error) 'unread'
-		throw Refusal.because("{error.message()}\n{unasked}")
+// The pin is asked of the repository whose releases are deleted, which no remote of this checkout need be.
+function requireNotPinnedOnMain(tag String, mutates processes P) uses P throws Refusal where P implements ProcessDoor
+	let path = "repos/{releaseRepository}/contents/{seedPinFile}?ref={publicationMainBranch}"
+	let pin = try ghFile(path, processes: processes) otherwise (error) 'unread'
+		throw Refusal.because("{error.message()}\nrelease: {releaseRepository}'s {publicationMainBranch} cannot be asked which seed it pins, so no release of {tag} is deleted")
 	end 'unread'
-	if pin.trim() == tag then throw Refusal.because("release: {seedPinFile} of {publicationRemote}'s {publicationMainBranch} names {tag}: its release is not deleted")
+	if pin.trim() == tag then throw Refusal.because("release: {seedPinFile} of {releaseRepository}'s {publicationMainBranch} names {tag}: its release is not deleted")
 end 'requireNotPinnedOnMain'
 
 function sayPublication(publication Publication, mutates terminal T) uses T where T implements Terminal
@@ -265,9 +298,10 @@ function sayPublication(publication Publication, mutates terminal T) uses T wher
 		terminal.say("{checksumIndent}delete the unfinished pre-release {release.id} of {tag}")
 	end 'unfinished'
 	terminal.say("{checksumIndent}create the pre-release {tag} of {releaseRepository}")
-	for asset in publication.seed.assets 'assets'
-		terminal.say("{checksumIndent}upload {asset}")
-	end 'assets'
+	for archive in publication.seed.archives 'archives'
+		terminal.say("{checksumIndent}upload {seedDistDirectory}/{archive}")
+	end 'archives'
+	terminal.say("{checksumIndent}upload {seedDistDirectory}/{checksumsAsset}")
 	terminal.say("{checksumIndent}write {seedPinFile}")
 end 'sayPublication'
 
@@ -277,16 +311,36 @@ function publish(root String, publication Publication, mutates processes P, muta
 	_ = try requiredRun(ProcessRequest.of("git", arguments: ["push", publicationRemote.clone(), "refs/tags/{tag}"], directory: root), processes: processes, terminal: terminal)
 	try requireTagOnGitHub(tag, head: publication.head, processes: processes)
 	for release in publication.unfinished 'unfinished'
-		terminal.say("release: deleting the unfinished pre-release {release.id} of {tag}")
-		_ = try requiredGh(["--method", "DELETE", "--silent"], path: "repos/{releaseRepository}/releases/{release.id}", processes: processes)
+		try deleteUnfinished(release.id, tag: tag, processes: processes, terminal: terminal)
 	end 'unfinished'
 	let id = try createSeedRelease(root, seed: publication.seed, processes: processes)
-	for asset in publication.seed.assets 'assets'
-		try uploadAsset(root, asset: asset, release: id, processes: processes, terminal: terminal)
-	end 'assets'
+	try uploadSeed(root, seed: publication.seed, release: id, processes: processes, terminal: terminal)
 	try writeFile(try atRoot(root, name: seedPinFile), text: "{tag}\n")
 	terminal.say("release: published {tag} and wrote {seedPinFile}; commit the pin")
 end 'publish'
+
+// The release of that id, `consequence` being what is said of a publication that cannot read it.
+function releaseById(id JsonInt, tag String, consequence String, mutates processes P) uses P returns JsonDoc throws Refusal where P implements ProcessDoor
+	return try ghGet(releasePath(id), processes: processes) otherwise (error) 'unread'
+		throw Refusal.because("{error.message()}\nrelease: the release {id} of {tag} cannot be read, so {consequence}")
+	end 'unread'
+end 'releaseById'
+
+function releasePath(id JsonInt) returns String
+	return "repos/{releaseRepository}/releases/{id}"
+end 'releasePath'
+
+// Another run may have published the release, or main come to pin its tag, since the checks looked, so both are asked again
+// right before the deletion.
+function deleteUnfinished(id JsonInt, tag String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	try requireNotPinnedOnMain(tag, processes: processes)
+	let path = releasePath(id)
+	let answer = try releaseById(id, tag: tag, consequence: "it is not deleted", processes: processes)
+	let again = try unfinishedReleaseOf(answer, node: answer.root, tag: tag, path: path)
+	if not again.isSome() then throw Refusal.because("release: gh api {path} answered no release of {tag}, so it is not deleted")
+	terminal.say("release: deleting the unfinished pre-release {id} of {tag}")
+	_ = try requiredGh(["--method", "DELETE", "--silent"], path: path, processes: processes)
+end 'deleteUnfinished'
 
 // A release of a tag that GitHub does not hold would make the tag at the default branch's head.
 function requireTagOnGitHub(tag String, head String, mutates processes P) uses P throws Refusal where P implements ProcessDoor
@@ -310,12 +364,50 @@ function createSeedRelease(root String, seed FrozenSeed, mutates processes P) us
 	end 'created'
 end 'createSeedRelease'
 
-function uploadAsset(root String, asset String, release JsonInt, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
-	let path = try atRoot(root, name: asset)
-	terminal.say("release: uploading {asset}")
-	let url = "{seedUploadsUrl}/repos/{releaseRepository}/releases/{release}/assets?name={path.filename()}"
-	_ = try requiredGh(["--method", "POST", "-H", "Content-Type: application/octet-stream", "--input", path.path.clone(), "--silent"], path: url, processes: processes)
-end 'uploadAsset'
+// The archives, and then SHA256SUMS where GitHub holds each of them as it was checked. A refusal leaves a release without it,
+// which the next publication makes again.
+function uploadSeed(root String, seed FrozenSeed, release JsonInt, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	let upload = ["--method", "POST", "-H", "Content-Type: application/octet-stream", "--silent"]
+	for archive in seed.archives 'archives'
+		let path = try atRoot(root, name: "{seedDistDirectory}/{archive}")
+		terminal.say("release: uploading {seedDistDirectory}/{archive}")
+		var arguments = upload.clone()
+		arguments.append(["--input", path.path.clone()])
+		_ = try requiredGh(arguments, path: assetUploadUrl(release, name: archive), processes: processes)
+	end 'archives'
+	try requireArchivesArrived(release, seed: seed, processes: processes)
+	terminal.say("release: uploading {seedDistDirectory}/{checksumsAsset}")
+	_ = try ghSend(upload, path: assetUploadUrl(release, name: checksumsAsset), body: seed.sums.text, processes: processes) otherwise (error) 'unsent'
+		throw Refusal.because(error.message())
+	end 'unsent'
+end 'uploadSeed'
+
+function assetUploadUrl(release JsonInt, name String) returns String
+	return "{seedUploadsUrl}/{releasePath(release)}/assets?name={name}"
+end 'assetUploadUrl'
+
+// What GitHub holds is asked once every archive is up, so that nothing rests on what an upload answers.
+function requireArchivesArrived(id JsonInt, seed FrozenSeed, mutates processes P) uses P throws Refusal where P implements ProcessDoor
+	let unsent = "{checksumsAsset} is not sent"
+	let release = try releaseById(id, tag: seed.tag, consequence: unsent, processes: processes)
+	let assets = try releaseAssets(release, node: release.root, path: releasePath(id))
+	for listed in seed.sums.files 'files'
+		var asset as JsonNodeId
+		match assetNamed(release, assets: assets, name: listed.name) 'named'
+			some(node) then asset = node
+			none then throw Refusal.because("release: the release {id} holds no {listed.name}, so {unsent}")
+		end 'named'
+		// Stricter than what keeps a release from deletion: only an asset that GitHub says arrived is published.
+		if not jsonText(release, node: asset, name: "state").holds(arrivedUploadState) then throw Refusal.because("release: {listed.name} of the release {id} did not arrive, so {unsent}")
+		let checked = "{githubDigestPrefix}{listed.digest}"
+		var held as String
+		match jsonText(release, node: asset, name: "digest") 'digest'
+			some(digest) then held = digest.clone()
+			none then throw Refusal.because("release: GitHub gives {listed.name} of the release {id} no digest, so {unsent}")
+		end 'digest'
+		if held != checked then throw Refusal.because("release: {listed.name} of the release {id} is {held}, not the {checked} that {checksumsAsset} gave it when it was checked, so {unsent}")
+	end 'files'
+end 'requireArchivesArrived'
 
 function publishSeedVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
 	return runPublishSeed(args, root: runRoot, host: liveHost(), processes: doors.processes, terminal: doors.terminal)

@@ -58,15 +58,20 @@ four steps, of which the first that fails ends it with its exit code:
    tag is `seed-<date>-<first 12 of HEAD>`, the date being today's in UTC where none is given. It refuses a compiler older than a
    source under `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them (prose aside), because the tag is cut
    at `HEAD`;
-4. `release publish-seed [--dry-run]` makes every check before it writes anything: the files of the freeze, `gate settled`, HEAD
-   being the frozen commit, write access, the tag being at no other commit here or on `origin`, and no published release of the
-   tag. It then tags HEAD (keeping a tag that is there), pushes the tag, has GitHub confirm that it holds it, creates the
-   pre-release, uploads the archives and then `SHA256SUMS`, without which a release is no seed, and writes
-   `tools/scripts/seed-tag`, which the caller commits.
+4. `release publish-seed [--dry-run]` makes every check before it writes anything: the files of the freeze, `SHA256SUMS`
+   giving each archive its digest and listing nothing else, `gate settled`, HEAD being the frozen commit, write access, the tag
+   being at no other commit here or on `origin`, and no published release of the tag. It then tags HEAD (keeping a tag that is
+   there), pushes the tag, has GitHub confirm that it holds it, creates the pre-release and uploads the archives. It reads the
+   release once more and goes on only where GitHub holds every archive with the digest that `SHA256SUMS` gave it when it was
+   checked; then it uploads `SHA256SUMS`, without which a release is no seed, as the text that was checked, and writes
+   `tools/scripts/seed-tag`, which the caller commits. A second freeze in the checkout while the archives upload therefore
+   publishes and pins nothing.
 
 The machine's lock is held for the first three steps and not for the publication. A publication that stopped part of the way is
 run again: its unfinished pre-release, one with no `SHA256SUMS`, is deleted and made again, unless the `tools/scripts/seed-tag`
-of `origin`'s main names its tag. `--dry-run` freezes as a renewal does, then makes the publication's checks, says what it would
+of the release repository's `main`, read through `gh`, names its tag. Right before each deletion the publication reads that
+pin again, and the release by its id, and deletes only what is still an unfinished pre-release of the tag; where either cannot
+be read, it deletes nothing. `--dry-run` freezes as a renewal does, then makes the publication's checks, says what it would
 do and sends nothing: no tag, no push, no write to GitHub and no pin.
 
 Publishing a seed deploys nothing and starts no workflow: none starts at the event `release`, which a pre-release is too, or at

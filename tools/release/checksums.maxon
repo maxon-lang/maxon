@@ -1,6 +1,12 @@
 // A release's SHA256SUMS: a line `<hex>  <name>` for each archive, which the installers, the Dockerfile and `sha256sum -c`
 // read.
 
+// What a line holds between the digest and the name.
+let checksumSeparator = "  "
+
+// The digest and the name.
+let checksumCells = 2
+
 // The SHA-256 of the file's bytes, in hex.
 function fileSha256(path FilePath) returns String throws Refusal
 	return Hex.encode(sha256(try readBytes(path)))
@@ -13,9 +19,56 @@ function writeChecksums(directory FilePath, names StringArray) returns String th
 	sorted.sort()
 	var lines = StringArray.create(0)
 	for name in sorted 'names'
-		lines.push("{try fileSha256(directory.join(name.clone()))}  {name}")
+		lines.push("{try fileSha256(directory.join(name.clone()))}{checksumSeparator}{name}")
 	end 'names'
 	let text = endedLines(lines)
 	try writeFile(directory.join(checksumsAsset), text: text)
 	return text
 end 'writeChecksums'
+
+// The digest that a list gives a file.
+type ListedDigest
+	var name as String
+	var digest as String
+
+	static function make(name String, digest String) returns Self
+		return Self{name: name.clone(), digest: digest.clone()}
+	end 'make'
+end 'ListedDigest'
+
+typealias ListedDigests = Array with ListedDigest
+
+// A list of checksums as it was read, every line of it found to hold.
+type CheckedSums
+	var text as String
+	var files as ListedDigests
+
+	static function make(text String, consumes files ListedDigests) returns Self
+		return Self{text: text.clone(), files: files}
+	end 'make'
+end 'CheckedSums'
+
+// The list in `directory`, a path from the root, which is refused where it does not give each of the files of the names its digest
+// on one line, or holds any other line.
+function checkedSums(root String, directory String, names StringArray) returns CheckedSums throws Refusal
+	let list = "{directory}/{checksumsAsset}"
+	let text = try readFile(try atRoot(root, name: list))
+	var listed = StringArray.create(0)
+	var files = ListedDigests.create(0)
+	for line in text.lines() 'lines'
+		let cells = line.split(checksumSeparator)
+		if cells.count() != checksumCells then throw Refusal.because("release: {list} holds a line that is no checksum: {line}")
+		let digest = cells.get(0)
+		let name = cells.get(1)
+		if not names.contains(name) then throw Refusal.because("release: {list} lists {name}, which is none of the archives")
+		if listed.contains(name) then throw Refusal.because("release: {list} lists {name} twice")
+		let file = "{directory}/{name}"
+		if digest != try fileSha256(try atRoot(root, name: file)) then throw Refusal.because("release: {file} does not match its line in {list}")
+		listed.push(name.clone())
+		files.push(ListedDigest.make(name, digest: digest))
+	end 'lines'
+	for name in names 'names'
+		if not listed.contains(name) then throw Refusal.because("release: {list} does not list {name}")
+	end 'names'
+	return CheckedSums.make(text, files: files)
+end 'checkedSums'
