@@ -5,6 +5,7 @@
 // with: runtime/lots
 // with: runtime/watches
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-scheduler: used
 // deadline-ms: 30000
 //> stop during a held tick completed cleanly: yes
 //> twenty starts and stops completed cleanly: yes
@@ -36,7 +37,7 @@ end 'main'
 #if os(Windows)
 	function testStopDuringTickAndTwentyCycles()
 		let scheduler = schedulerOfThread()
-		let profile = cpuProfileMade(scheduler)
+		let profile = __Raw.cpuProfileAddress()
 		let words = keep(testWordsBytes)
 		fillWords(words, bytes: testWordsBytes, word: 0)
 		let workers = lotStarted(__Raw.codeAddress("testComputeWorker"), argument: words, count: 2)
@@ -50,9 +51,9 @@ end 'main'
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
 		sourcedCpuProfileBegun(testHeldPath, rate: testRate)
 		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
-		let runningMark = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+		let runningMark = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
 		let stopper = lotStarted(__Raw.codeAddress("testStopper"), argument: words, count: 1)
-		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(scheduler, right: schedProfileMarkOffset), was: runningMark), withinNanos: 2000000000) then panic("stopper never cleared profile mark")
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileThreadsMarkOffset), was: runningMark), withinNanos: 2000000000) then panic("stopper never cleared profile mark")
 		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		_ = lotAwaited(stopper, count: 1)
 		let stopDuringTickOk = __Raw.loadAcquire(words, offset: testStoppedOkOffset) == set

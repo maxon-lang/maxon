@@ -1,0 +1,32 @@
+// The system may give a signal of the process's to any thread that does not block it, and so the preemption signal to the thread that writes a CPU
+// profile, which runs no green thread. Its handler finds the words of a thread of the runtime's there (initThread), and the writer goes on.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+//> the writer has a round after the signal: yes
+//> the profile ends whole: yes
+
+let testPath = "signalled.mxcpu"
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
+		cpuProfileBegun(testPath)
+		awaitWriterHeld(scheduler)
+		let writer = __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileWriterOffset)
+		signalThread(__Raw.loadAcquire(writer, offset: contextThreadOffset), signal: preemptionSignal)
+		writerRound(scheduler)
+		reportIs("the writer has a round after the signal", ok: true)
+		testHoldsChange(scheduler, clear: testHoldProfileWriter or testProfileWriterHeld, add: 0)
+		var error as Count
+		reportIs("the profile ends whole", ok: stopCpuProfile(error) == CpuProfileStop.completed)
+		fileRemoved(testPath)
+	#endif
+	return 0
+end 'main'

@@ -679,12 +679,18 @@
 	// relative, opened with flags, or -errno.
 	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
-		enterBlocking()
-		let fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
-		exitBlocking()
+		let fd = openTerminated(cPath, flags: flags, mode: mode, directory: directory)
 		freeUncounted(cPath)
 		return fd
 	end 'openPathBytes'
+
+	// openTerminated is openPathBytes of a zero-terminated path.
+	function openTerminated(cPath Count, flags Count, mode Count, directory Count = atCwd()) returns Count
+		enterBlocking()
+		let fd = syscallRetrying(linuxSysOpenat, arg1: directory, arg2: cPath, arg3: flags, arg4: mode)
+		exitBlocking()
+		return fd
+	end 'openTerminated'
 
 	// openPath is the fd of the file a path names, opened with flags, or -errno.
 	function openPath(path String, flags Count, mode Count) returns Count
@@ -1333,16 +1339,16 @@
 		let top = __Raw.wrappingAdd(block, right: __Raw.wrappingSub(bytes, right: threadWordsBytes))
 		__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
 		__Raw.storeWord(top, offset: threadPointerOffset, value: context)
-		startRetried(__Raw.codeAddress("cloneWorker"), argument: top)
+		startRetried(top)
 	end 'startThread'
 
-	// cloneWorker makes the thread whose stack's top word is at top (rt.threadStart), and answers 0 or the kernel's errno. The new
+	// makeWorker makes the thread whose stack's top word is at top (rt.threadStart), and answers 0 or the kernel's errno. The new
 	// thread starts on that stack and never comes back here.
-	function cloneWorker(top Count) returns Count
+	function makeWorker(top Count) returns Count
 		let made = __Raw.callCode1(__Raw.threadStartAddress(), arg1: top)
 		if failed(made) then return errnoOf(made)
 		return 0
-	end 'cloneWorker'
+	end 'makeWorker'
 
 	// onlineProcessors is how many processors the process may run on, the bits of its affinity mask, which maxon's runtime
 	// counts too; 0 when the kernel does not say.

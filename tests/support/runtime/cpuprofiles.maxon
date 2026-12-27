@@ -58,13 +58,47 @@
 
 	// sourcedRingProfileBegun is ringProfileBegun with the system's sources.
 	export function sourcedRingProfileBegun() returns Count
-		let scheduler = schedulerOfThread()
-		let profile = cpuProfileMade(scheduler)
+		profileHooked()
+		let profile = __Raw.cpuProfileAddress()
 		handleProfileSignal(profile)
 		emptyRing(profile, rate: profileRate)
-		setProfileRate(scheduler, profile: profile, rate: profileRate)
+		setProfileRate(profile, rate: profileRate)
 		return profile
 	end 'sourcedRingProfileBegun'
+
+	// profileHooked has a profile ask this file where it may be held (profileHook), which has the program run the scheduler, whose record has the
+	// holds.
+	export function profileHooked()
+		schedYield()
+		__Raw.storeRelease(__Raw.cpuProfileAddress(), offset: cpuProfileHookOffset, value: __Raw.codeAddress("profileAsks"))
+	end 'profileHooked'
+
+	function profileAsks(what Count, first Count, second Count) returns Count
+		let scheduler = schedulerOfThread()
+		if what == profileHookHeld then return 1 if testHeld(scheduler, bits: first) else 0
+		if what == profileHookThread 'thread'
+			#if os(Linux) or os(macOS)
+				// A test may aim a signal at the writer, which is on no list and so has no identity in its context.
+				if first == testHoldProfileWriter then setThreadIdentity(__Raw.threadContext())
+			#endif
+			_ = holdAt(scheduler, hold: first, mark: second, bits: second, value: 0, blocking: false)
+			return 0
+		end 'thread'
+		if what == profileHookSample 'sample'
+			handlerHold(scheduler, hold: first, mark: second)
+			return 0
+		end 'sample'
+		if what == profileHookOwnStep or what == profileHookWalkStep 'step'
+			profileStep(first, walks: what == profileHookWalkStep, step: second)
+			return 0
+		end 'step'
+		#if os(macOS)
+			tickTallied(first, column: what, value: second)
+			return 0
+		#else
+			panic("a profile asks its test for {what}")
+		#endif
+	end 'profileAsks'
 
 	function profileSourcesHeld()
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoProfileSource)
@@ -72,8 +106,8 @@
 
 	// ringProfileEnded ends it, once the test has read the ring.
 	export function ringProfileEnded(profile Count)
-		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
-		unkeep(__Raw.loadWord(profile, offset: cpuProfileRingOffset), bytes: profileRingBytes)
+		setProfileRate(profile, rate: noProfileRate)
+		unmapRing(profile)
 	end 'ringProfileEnded'
 
 	// ringRecords and ringPast are where the records of a profile's ring start and end, in a ring that has not come round.
@@ -93,6 +127,7 @@
 
 	// sourcedCpuProfileBegun is cpuProfileBegun with the system's sources.
 	export function sourcedCpuProfileBegun(path String, rate Count = profileRate)
+		profileHooked()
 		var osError as Count
 		let started = startCpuProfile(path, rate: rate, osError: osError)
 		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
@@ -107,48 +142,82 @@
 	end 'cpuProfileEnded'
 
 	#if os(macOS)
+		// A row of the table that the ticker counts in: the thread's context, and then the columns.
+		let tallyThreadOffset = 0 as Count
+
+		let tallyRowBytes = 48 as Count
+
+		let tallyRows = 64 as Count
+
+		let tallyBytes = tallyRows * tallyRowBytes
+
+		// tickTallied adds to a column of a thread's row where there is a table, in which the ticker alone writes: the rows are taken as threads
+		// come, and one that finds none left is not counted.
+		function tickTallied(context Count, column Count, value Count)
+			let tally = tallyTable()
+			if tally == 0 then return
+			let offset = tallyOffset(column)
+			for i in 0 upto tallyRows 'rows'
+				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
+				let named = __Raw.loadWord(row, offset: tallyThreadOffset)
+				if named == noThread then __Raw.storeWord(row, offset: tallyThreadOffset, value: context)
+				if named == noThread or named == context 'found'
+					__Raw.storeWord(row, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(row, offset: offset), right: value))
+					return
+				end 'found'
+			end 'rows'
+		end 'tickTallied'
+
+		function tallyTable() returns Count
+			return __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset)
+		end 'tallyTable'
+
+		function tallyOffset(column Count) returns Count
+			return __Raw.wrappingAdd(tallyThreadOffset + wordBytes, right: frameWordsBytes(__Raw.wrappingSub(column, right: profileHookTally)))
+		end 'tallyOffset'
+
 		// ticksTallied has the ticker of the next profile count by thread, for printTicks to tell where a count of samples is off. The test's threads
 		// keep their records to the profile's end.
 		export function ticksTallied()
 			let tally = keep(tallyBytes)
 			fillWords(tally, bytes: tallyBytes, word: 0)
-			__Raw.storeWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTallyOffset, value: tally)
+			__Raw.storeWord(__Raw.cpuProfileAddress(), offset: cpuProfileHookWordOffset, value: tally)
 		end 'ticksTallied'
 
 		// printTicks prints what the ticker counted of each thread that it signalled or asked about, once the profile has stopped: its samples outside
 		// calls and in them, the signals that gave none, since the thread took them late or two as one, and the samples that its calls were still
 		// owed and that were lost.
 		export function printTicks(rate Count)
-			let tally = __Raw.loadWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTallyOffset)
-			let period = tickPeriod(rate)
+			let tally = tallyTable()
+			let period = tickPeriod(rate) as Count
 			for i in 0 upto tallyRows 'rows'
 				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
 				let thread = __Raw.loadWord(row, offset: tallyThreadOffset)
 				if thread == noThread then return
-				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWord(row, offset: tallySettledOffset), right: __Raw.loadWord(thread, offset: contextSampledOffset)), period: period)
-				let dropped = __Raw.wrappingSub(__Raw.loadWord(row, offset: tallyOutsideOffset), right: outside)
-				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyInsideOffset)}; dropped late {dropped}; owed {periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)}, lost {periodsOf(__Raw.loadWord(row, offset: tallyLostOffset), period: period)}\n")
+				let outside = periodsOf(__Raw.wrappingAdd(__Raw.loadWord(row, offset: tallyOffset(tallySettled)), right: __Raw.loadWord(thread, offset: contextSampledOffset)), period: period)
+				let dropped = __Raw.wrappingSub(__Raw.loadWord(row, offset: tallyOffset(tallyOutside)), right: outside)
+				print("thread {threadNumber(thread)}: samples out of a call {outside}, in a call {__Raw.loadWord(row, offset: tallyOffset(tallyInside))}; dropped late {dropped}; owed {periodsOf(__Raw.loadWord(thread, offset: contextOwedOffset), period: period)}, lost {__Raw.loadWord(row, offset: tallyOffset(tallyLost))}\n")
 			end 'rows'
 		end 'printTicks'
 
 		// ticksLost is how many samples the ticker of the last profile has counted as lost for a thread by now, where ticksTallied had it count, and
 		// ticksMissed those among them that it lost by ticks left out.
-		export function ticksLost(thread Count, rate Count) returns Count
-			return periodsTallied(thread, rate: rate, column: tallyLostOffset)
+		export function ticksLost(thread Count) returns Count
+			return tallyOf(thread, column: tallyLost)
 		end 'ticksLost'
 
-		export function ticksMissed(thread Count, rate Count) returns Count
-			return periodsTallied(thread, rate: rate, column: tallyMissedOffset)
+		export function ticksMissed(thread Count) returns Count
+			return tallyOf(thread, column: tallyMissed)
 		end 'ticksMissed'
 
-		function periodsTallied(thread Count, rate Count, column Count) returns Count
-			let tally = __Raw.loadWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTallyOffset)
+		function tallyOf(thread Count, column Count) returns Count
+			let tally = tallyTable()
 			for i in 0 upto tallyRows 'rows'
 				let row = __Raw.wrappingAdd(tally, right: i * tallyRowBytes)
-				if __Raw.loadWord(row, offset: tallyThreadOffset) == thread then return periodsOf(__Raw.loadAcquire(row, offset: column), period: tickPeriod(rate))
+				if __Raw.loadWord(row, offset: tallyThreadOffset) == thread then return __Raw.loadAcquire(row, offset: tallyOffset(column))
 			end 'rows'
 			return 0
-		end 'periodsTallied'
+		end 'tallyOf'
 
 		export function periodsOf(nanos Count, period Count) returns Count
 			return try nanos / period otherwise panic("a profile's period is above 0")
@@ -502,7 +571,7 @@
 					osyield()
 					continue 'rounds'
 				end 'held'
-				var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) if ringHalfEmpty(cpuProfileMade(scheduler)) else noThread
+				var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) if ringHalfEmpty(__Raw.cpuProfileAddress()) else noThread
 				while thread != noThread 'threads'
 					let named = __Raw.loadAcquire(thread, offset: contextThreadOffset)
 					if named != noThread and thread != context and (target == noThread or thread == target) then signalThread(named, signal: profileSignal)

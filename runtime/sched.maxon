@@ -387,7 +387,7 @@ function endThread(context Count, scheduler Count)
 		blockEverySignal()
 	#endif
 	#if os(Windows) or os(Linux) or os(macOS)
-		leaveProfiles(context, scheduler: scheduler)
+		leaveProfiles(context)
 	#endif
 	lock(scheduler, offset: schedLockOffset)
 	_ = __Raw.atomicAdd(scheduler, offset: schedPinnedOffset, value: stepDown)
@@ -403,7 +403,7 @@ end 'endThread'
 #if os(Windows) or os(Linux) or os(macOS)
 	// The word at contextProfileMarkOffset of a thread that no CPU profile samples: noProfileMark where none may, for a thread that is not born
 	// yet, has left or is the runtime's own, and openToProfiles where the next start may. No profile has either for its mark (profileMark),
-	// and noProfileMark is the scheduler's and the profile's where no profile runs.
+	// and noProfileMark is the threads' mark (cpuProfileThreadsMarkOffset) and the profile's where no profile runs.
 	let noProfileMark = 0 as Count
 
 	let openToProfiles = 1 as Count
@@ -416,26 +416,31 @@ end 'endThread'
 	// A program that starts no profile pays this look, and the one of leaveProfiles, for each of its threads and none for a switch of a green
 	// thread, which Go pays (execute).
 	function joinProfiles(context Count, scheduler Count)
+		openProfileWords(context)
+		// Asked here too, where the bit is a constant: every thread of every program comes by.
+		if testHeld(scheduler, bits: testStepStored) then profileStep(context, walks: false, step: testStepStored)
+		if __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) != noProfileMark then meetProfile(context)
+	end 'joinProfiles'
+
+	// openProfileWords has the words of the running thread, whose identity is set, say that it takes part in CPU profiles and in none yet.
+	function openProfileWords(context Count)
 		#if os(Linux)
 			__Raw.storeRelease(context, offset: contextCpuTimerOffset, value: __Raw.loadWord(context, offset: contextThreadOffset))
 		#endif
 		_ = __Raw.atomicExchange(context, offset: contextProfileMarkOffset, value: openToProfiles)
-		// Asked here too, where the bit is a constant: every thread of every program comes by.
-		if testHeld(scheduler, bits: testStepStored) then profileStep(context, walks: false, step: testStepStored)
-		if __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) != noProfileMark then meetProfile(context, scheduler: scheduler)
-	end 'joinProfiles'
+	end 'openProfileWords'
 
 	// leaveProfiles takes a thread that ends out of the CPU profile that runs and out of every later one, so that its record is free of them
 	// for the next thread that has it. Where no profile has run yet, none has given the thread anything: a start stores the code's address
 	// before it gives a mark, and the exchange here meets the one that gave it.
-	function leaveProfiles(context Count, scheduler Count)
+	function leaveProfiles(context Count)
 		_ = __Raw.atomicExchange(context, offset: contextProfileMarkOffset, value: noProfileMark)
-		if __Raw.loadAcquire(scheduler, offset: schedProfileMeetCodeOffset) != 0 then meetProfile(context, scheduler: scheduler)
+		if __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileMeetCodeOffset) != 0 then meetProfile(context)
 	end 'leaveProfiles'
 
 	// meetProfile calls threadProfileMet by the word that the first CPU profile stored.
-	function meetProfile(context Count, scheduler Count)
-		_ = __Raw.callCode1(__Raw.loadAcquire(scheduler, offset: schedProfileMeetCodeOffset), arg1: context)
+	function meetProfile(context Count)
+		_ = __Raw.callCode1(__Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileMeetCodeOffset), arg1: context)
 	end 'meetProfile'
 
 	// profileStep is where a test holds a thread as it joins or leaves a CPU profile, or a start or a stop as it goes over the threads (walks),
@@ -2439,7 +2444,7 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 		panic("a timed sleep on a note left its loop")
 	#endif
 	#if os(Windows) or os(macOS)
-		return callWithWords(__Raw.codeAddress("noteSleptFor"), first: record, second: offset, third: nanos, fourth: 0) != 0
+		return noteSleptOnWorker(record, offset: offset, nanos: nanos) != 0
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
@@ -2447,20 +2452,27 @@ function notetsleep(record Count, offset Count, nanos Count) returns bool
 end 'notetsleep'
 
 #if os(Windows) or os(macOS)
-	// noteSleptFor is notetsleep on its thread's own stack, 1 where the note was woken. From the claim of the note to the end of the sleep
-	// the thread's sema is the note's, so no stack may grow there (lock2).
+	// noteSleptOnWorker is notetsleep on its thread's own stack, 1 where the note was woken. From the claim of the note to the end of the sleep
+	// the thread's sema is the note's, so no stack may grow there (lock2). In a program without the scheduler every stack is a thread's own, and
+	// the link puts noteSlept in its place: its call by an address would count there as a chain with no bound (areadepth.maxon).
+	function noteSleptOnWorker(record Count, offset Count, nanos Count) returns Count
+		return callWithWords(__Raw.codeAddress("noteSleptFor"), first: record, second: offset, third: nanos, fourth: 0)
+	end 'noteSleptOnWorker'
+
 	function noteSleptFor(call Count) returns Count
+		return noteSlept(__Raw.loadWord(call, offset: callFirstOffset), offset: __Raw.loadWord(call, offset: callSecondOffset), nanos: __Raw.loadWord(call, offset: callThirdOffset))
+	end 'noteSleptFor'
+
+	function noteSlept(record Count, offset Count, nanos Count) returns Count
 		let context = __Raw.threadContext()
-		let record = __Raw.loadWord(call, offset: callFirstOffset)
-		let offset = __Raw.loadWord(call, offset: callSecondOffset)
 		if not noteSleepClaimed(record, offset: offset, context: context) then return 1
 		let block = semaBlock(context)
-		if semasleepFor(block, nanos: __Raw.loadWord(call, offset: callThirdOffset)) then return 1
+		if semasleepFor(block, nanos: nanos) then return 1
 		if __Raw.compareExchange(record, offset: offset, expected: context, desired: 0) == context then return 0
 		noteWokenChecked(record, offset: offset)
 		semasleep(block)
 		return 1
-	end 'noteSleptFor'
+	end 'noteSlept'
 #endif
 
 // timeLeft is what a timed wait asks the system for next: the time left until its deadline on nanotime's clock, 0 once it is
@@ -2508,32 +2520,41 @@ end 'shortWaitsHeld'
 #endif
 
 #if os(Windows)
-	// semasleepFor is Go's os_windows.go semasleep with a timeout, which says whether it took the count: WaitForMultipleObjects on the
-	// thread's event for the time left (timeLeft), until its deadline. Its first handle is the event of the dump
-	// where Go's is its resume event: a sleeper that only another process's ask can wake must answer it, so a wait that ends on it
-	// stores the ask (noteDumpAsked) and ends the sleep as a time spent would.
+	// semasleepFor is Go's os_windows.go semasleep with a timeout, which says whether it took the count: a wait on the thread's event for the time
+	// left (timeLeft), until its deadline, or until another process asks for a dump, which ends the sleep as a time spent would.
 	function semasleepFor(block Count, nanos Count) returns bool
 		let context = __Raw.threadContext()
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		let handles = __Raw.frameBuffer(sleepHandlesBytes)
-		__Raw.storeWord(handles, offset: 0, value: __Raw.loadWord(scheduler, offset: schedDumpEventOffset))
-		__Raw.storeWord(handles, offset: wordBytes, value: __Raw.loadWord(block, offset: threadBlockSemaOffset))
 		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
 		while true 'wait'
 			let left = timeLeft(context, deadline: deadline)
 			if left == 0 then return false
 			markAsleep(context)
-			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitMillis(left)))
+			let waited = semaWaited(context, event: __Raw.loadWord(block, offset: threadBlockSemaOffset), millis: waitMillis(left))
 			markAwake(context)
 			if waited == semaWaitSignalled then return true
-			if waited == waitObjectSignalled 'dump'
-				noteDumpAsked(scheduler, waited: waited)
-				return false
-			end 'dump'
+			if waited == waitObjectSignalled then return false
 			if waited != waitTimeout then lockFatal(semaSleepFailed)
 		end 'wait'
 		panic("a timed sleep on a thread's event left its loop")
 	end 'semasleepFor'
+
+	// semaWaited is a timed sleep's one wait, WaitForMultipleObjects, whose first handle is the event of the dump where Go's is its resume event: a
+	// sleeper that only another process's ask can wake must answer it, so a wait that ends on it stores the ask (noteDumpAsked).
+	function semaWaited(context Count, event Count, millis Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let handles = __Raw.frameBuffer(sleepHandlesBytes)
+		__Raw.storeWord(handles, offset: 0, value: __Raw.loadWord(scheduler, offset: schedDumpEventOffset))
+		__Raw.storeWord(handles, offset: wordBytes, value: event)
+		let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: millis))
+		if waited == waitObjectSignalled then noteDumpAsked(scheduler, waited: waited)
+		return waited
+	end 'semaWaited'
+
+	// semaWaitedAlone is semaWaited in a program without the scheduler, which the link puts in its place: no other process can ask it for a dump.
+	function semaWaitedAlone(context Count, event Count, millis Count) returns Count
+		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: event, arg2: millis))
+		return semaWaitSignalled if waited == waitObjectSignalled else waited
+	end 'semaWaitedAlone'
 
 	// The fatal error of a sleep on a thread's event that the system refuses, timed or not.
 	let semaSleepFailed = "semasleep: the wait on a thread's event failed"
@@ -2620,7 +2641,11 @@ end 'newContext'
 // newThreadBlock is a thread's block with its sema made (Go's semacreate, here eager): the thread's event on Windows, its mutex
 // and condition on macOS; on Linux the count's word starts at 0.
 function newThreadBlock() returns Count
-	let block = keep(threadBlockBytes)
+	return semaMade(keep(threadBlockBytes))
+end 'newThreadBlock'
+
+// semaMade is a zeroed thread's block, whose sema it makes.
+function semaMade(block Count) returns Count
 	#if os(Windows)
 		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: newEvent())
 	#endif
@@ -2631,7 +2656,7 @@ function newThreadBlock() returns Count
 		runtimeFatal(noSchedulerReason)
 	#endif
 	return block
-end 'newThreadBlock'
+end 'semaMade'
 
 // waitingTag marks a published word that holds its newest waiter's context in place of its busy value (wordWait). Every context,
 // request slot and box is a multiple of a word, so the tag is part of none, and neither is a busy value of 0 or 1.
@@ -2804,13 +2829,19 @@ end 'addThread'
 // themselves hardly tell apart, so new threads would all draw alike. Go's mrandinit seeds each thread from its global generator;
 // this takes nothing of the system's randomness, so that a run of the machine model draws as the one before it did.
 function initThread(scheduler Count, context Count)
-	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
-	__Raw.storeWord(context, offset: contextBlockOffset, value: newThreadBlock())
 	#if os(Linux) or os(macOS)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
 	#endif
-	__Raw.storeWord(context, offset: contextRandomOffset, value: hashEmptyFold(context as HashWord) as Count)
+	initThreadOn(scheduler, context: context, block: newThreadBlock())
 end 'initThread'
+
+// initThreadOn is the part of initThread that a thread of a program without the scheduler has too, on a block that its caller has made
+// (semaMade). Such a thread takes no preemption signal: nothing sets that signal's action there.
+function initThreadOn(scheduler Count, context Count, block Count)
+	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
+	__Raw.storeWord(context, offset: contextBlockOffset, value: block)
+	__Raw.storeWord(context, offset: contextRandomOffset, value: hashEmptyFold(context as HashWord) as Count)
+end 'initThreadOn'
 
 // setThreadStart gives a thread's context what each of its starts sets: the thread's number (Go's m.id), the processor it starts
 // with and whether it starts by looking for work.
@@ -2932,6 +2963,18 @@ end 'startTemplateThread'
 		startThread(thread, bytes: runtimeStackBytes(thread))
 		takeGreenClockBack(context)
 	end 'startRuntimeThread'
+
+	// startRuntimeThreadAlone is startRuntimeThread in a program without the scheduler, which the link puts in its place. The new thread has its
+	// maker's mask, which blocks every signal but the synchronous ones over the start: a signal of the program's is its one thread's.
+	function startRuntimeThreadAlone(scheduler Count, thread Count)
+		#if os(Linux) or os(macOS)
+			let blocked = asynchronousSignalsBlocked()
+			startThread(thread)
+			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
+		#else
+			startThread(thread)
+		#endif
+	end 'startRuntimeThreadAlone'
 
 	// runtimeStackBytes is the reserve of the stack that a thread is started with here (threadBlockStackBytesOffset).
 	function runtimeStackBytes(thread Count) returns Count

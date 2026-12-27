@@ -151,7 +151,7 @@ end 'standardSlot'
 		_ = writeSlotBytes(slot, data: __Raw.stringBytes(fatalPrefix), length: __Raw.stringLength(fatalPrefix))
 		_ = writeSlotBytes(slot, data: __Raw.stringBytes(reason), length: __Raw.stringLength(reason))
 		_ = writeSlotBytes(slot, data: __Raw.stringBytes(fatalLineEnd), length: __Raw.stringLength(fatalLineEnd))
-		__Raw.exitProcess(fatalExitCode)
+		systemExit(fatalExitCode)
 	end 'slotFatal'
 
 	let consoleEscape = 0x1B as Count
@@ -619,7 +619,7 @@ end 'runtimeFatalNumbered'
 function lockFatal(reason String)
 	writeFatal(reason)
 	lastActs(schedulerOfThread())
-	__Raw.exitProcess(fatalExitCode)
+	systemExit(fatalExitCode)
 end 'lockFatal'
 
 // writeFatal writes the fatal error of a reason, with no lock.
@@ -931,15 +931,61 @@ function schedulerOfThread() returns Count
 	return __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 end 'schedulerOfThread'
 
-// exitProcess ends the process, every thread of it, with a code. On Windows it takes the exit claim first, so that ExitProcess
-// never meets a thread the monitor has suspended.
+// exitProcess ends the process, every thread of it, with a code. On Windows it takes the exit claim first, so that one thread alone does.
 function exitProcess(code Count)
 	lastActs(schedulerOfThread())
 	#if os(Windows)
 		takeExitClaim(__Raw.threadContext())
 	#endif
-	__Raw.exitProcess(code)
+	systemExit(code)
 end 'exitProcess'
+
+// systemExit is the system's end of the process, by which every end of a program goes: on Windows none may meet a suspended thread. Where a
+// suspension does not end, TerminateProcess ends the process: it takes no lock and waits for no thread, but no DLL hears of the end.
+function systemExit(code Count)
+	#if os(Windows)
+		if not suspensionsEnded() then _ = __Raw.callImport2("TerminateProcess", arg1: currentProcess, arg2: code)
+	#endif
+	__Raw.exitProcess(code)
+end 'systemExit'
+
+#if os(Windows)
+	// The states of the word of the suspensions (suspensionOffset): none is under way, one is, or the process is at its end and there are no more.
+	let suspensionNone = 0 as Count
+
+	let suspensionUnderWay = 1 as Count
+
+	let suspensionsOver = 2 as Count
+
+	// suspensionBegun is whether the running thread may suspend another now, until its suspensionDone: the monitor (preemptThread) and the ticker of
+	// a CPU profile (sampleCandidate) do. ExitProcess ends every other thread first. Were a suspender among them, between SuspendThread and
+	// ResumeThread, the thread that ends the process would stay suspended for good, or wait for good for a lock that a suspended one holds.
+	// So who suspends takes this word, and every end of the process takes it for good (suspensionsEnded). It is no lock of the runtime's,
+	// since the end of a broken lock takes it too (lockFatal), and is there without the scheduler.
+	function suspensionBegun() returns bool
+		return __Raw.compareExchange(__Raw.cpuProfileAddress(), offset: suspensionOffset, expected: suspensionNone, desired: suspensionUnderWay) == suspensionNone
+	end 'suspensionBegun'
+
+	function suspensionDone()
+		__Raw.storeRelease(__Raw.cpuProfileAddress(), offset: suspensionOffset, value: suspensionNone)
+	end 'suspensionDone'
+
+	// suspensionAwaitedMillis is how long an end waits for a suspension, which takes some microseconds.
+	let suspensionAwaitedMillis = 1000 as Count
+
+	// suspensionsEnded comes back once no thread is suspended or will be, for ExitProcess to be called, and is false where a suspension does not end: its
+	// thread is stopped, or is the running one, whose walk of the suspended thread failed.
+	function suspensionsEnded() returns bool
+		var until = 0 as Count
+		while __Raw.compareExchange(__Raw.cpuProfileAddress(), offset: suspensionOffset, expected: suspensionNone, desired: suspensionsOver) == suspensionUnderWay 'suspended'
+			let now = endingClockMillis()
+			if until == 0 then until = __Raw.wrappingAdd(now, right: suspensionAwaitedMillis)
+			if now >= until then return false
+			osyield()
+		end 'suspended'
+		return true
+	end 'suspensionsEnded'
+#endif
 
 // lastActs is what the process does last at every end that its own code makes: it writes what the slots of standard output and standard
 // error still carry, and on macOS has the terminal back from its runs, before a shell can hear of the end. It may run in a signal's

@@ -1,0 +1,111 @@
+// ExitProcess ends the other threads first, and were one of them in the middle of a suspension of the thread that calls it, that one would stay
+// suspended for good. So on Windows each end of a program waits until a suspension that is under way is over: here one of a thread of the test's own,
+// which writes a line once the program is at its end, and only then is done. A program whose end did not wait would be gone before the line.
+//
+// An end does not wait without a bound (suspensionAwaitedMillis). A run without the line that took as long tells nothing, since the thread may have had
+// no processor that long, and is made again.
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-scheduler: used
+//> main returns: waits, code 3
+//> Process.exit: waits, code 4
+//> a panic: waits, code 2
+//> the end of a broken lock: waits, code 2
+//> a dump: waits, code 2
+
+let testBegunOffset = 0 as Count
+
+let testEndsOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+let testOver = "the suspension is over"
+
+// testHoldNanos is how long the suspension goes on once the program has said that it ends. A dump freezes the program's threads first.
+let testHoldNanos = 200000000 as Count
+
+let testWaitMs = 8000 as Count
+
+let testLooksNanos = 6000000000 as Count
+
+// The bound of an end's wait less a tick of the clock that it is measured by, in nanoseconds.
+let testBoundNanos = 900000000 as Count
+
+let testReturnCode = 3 as Count
+
+let testExitCode = 4 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		let verb = ownArgument(verbArgument)
+		if verb != "" 'child'
+			testEnds(verb)
+		end 'child'
+		testRuns("main returns")
+		testRuns("Process.exit")
+		testRuns("a panic")
+		testRuns("the end of a broken lock")
+		testRuns("a dump")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testRuns(verb String)
+		while true 'runs'
+			let argv = bytesWithOwnBox()
+			token(argv, text: ownPath())
+			token(argv, text: verb)
+			let began = monotonicNanos()
+			let result = runCollected(runStarted(argv, argc: 2, output: spawnOutputCollect, flags: 0), ms: testWaitMs)
+			let took = __Raw.wrappingSub(monotonicNanos(), right: began)
+			let exited = subprocessResultStatusKind(result) == resultExited
+			let code = subprocessResultStatusCode(result)
+			let text = takenText(subprocessResultStdout(result))
+			subprocessResultRelease(result)
+			if not text.contains(testOver) and took >= testBoundNanos and exited then continue 'runs'
+			print("{verb}: {"waits" if text.contains(testOver) else "does not wait"}, {"code" if exited else "not ended"} {code}\n")
+			return
+		end 'runs'
+	end 'testRuns'
+
+	function testEnds(verb String)
+		let scheduler = schedulerOfThread()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSuspends"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testBegunOffset), was: unset), withinNanos: testLooksNanos) then panic("no suspension began")
+		__Raw.storeRelease(words, offset: testEndsOffset, value: set)
+		// By the door that the entry ends the program through: an executable that counts its allocations waits for the test's thread before it.
+		if verb == "main returns" then exitProgram(testReturnCode, ending: ProgramEnd.returned)
+		if verb == "Process.exit" then exitProgram(testExitCode, ending: ProgramEnd.exited)
+		if verb == "a panic" then panic("the program ends")
+		if verb == "the end of a broken lock" then lockFatal("the program ends")
+		if verb != "a dump" or not askDump(osProcessId()) then panic("the test has no end {verb}")
+		_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)
+		panic("the program outlived its dump")
+	end 'testEnds'
+
+	// testSuspends has a suspension under way until the program has been at its end for a while. The line goes past the slot of standard output,
+	// which the end has written by then.
+	function testSuspends(context Count)
+		let words = testThreadArgument(context)
+		while not suspensionBegun() 'another'
+			__Raw.spinPause()
+		end 'another'
+		__Raw.storeRelease(words, offset: testBegunOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testEndsOffset), was: unset), withinNanos: testLooksNanos) then panic("the program never came to its end")
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testHoldNanos)
+		while monotonicNanos() < until 'gap'
+			osyield()
+		end 'gap'
+		var written = 0 as Count
+		_ = __Raw.callImport5("WriteFile", arg1: slotHandle(__Raw.stdoutAddress()), arg2: __Raw.stringBytes(testOver), arg3: __Raw.stringLength(testOver), arg4: __Raw.addressOf(written), arg5: noOverlapped)
+		suspensionDone()
+		endTestThread(context)
+	end 'testSuspends'
+#endif

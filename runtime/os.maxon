@@ -1416,12 +1416,16 @@ let nanosPerFileTimeStep = 100 as Count
 	// extendWidePath puts the extended prefix before a full path of drive or share root in the buffer that holds it and the
 	// slack of extendedPrefixSlackUnits.
 	function extendWidePath(text Count, units Count, root Count)
-		var prefix = extendedPrefix
-		var skipped = 0 as Count
 		if root == widePathShare 'share'
-			prefix = extendedSharePrefix
-			skipped = shareSkippedUnits
-		end 'share'
+			prefixWidePath(text, units: units, prefix: extendedSharePrefix, skipped: shareSkippedUnits)
+		end 'share' else 'drive'
+			prefixWidePath(text, units: units, prefix: extendedPrefix, skipped: 0)
+		end 'drive'
+	end 'extendWidePath'
+
+	// prefixWidePath puts a prefix in place of the first skipped units of a path. The prefix is lent: a String of the function's own would bring its
+	// drop, and the heap with it, to a program that has none (systemWidePathIn).
+	function prefixWidePath(text Count, units Count, prefix String, skipped Count)
 		let prefixUnits = stringLength(prefix)
 		let shift = __Raw.wrappingSub(prefixUnits, right: skipped)
 		for step in 0 upto __Raw.wrappingSub(__Raw.wrappingAdd(units, right: 1), right: skipped) 'move'
@@ -1431,7 +1435,7 @@ let nanosPerFileTimeStep = 100 as Count
 		for i in 0 upto prefixUnits 'prefix'
 			storeUnit(text, index: i, value: stringByteAt(prefix, index: i) as Count)
 		end 'prefix'
-	end 'extendWidePath'
+	end 'prefixWidePath'
 
 	// widePathOfBytes is a new zero-terminated UTF-16 copy of the length bytes of a path at an address in the form that Win32
 	// takes (above), which the caller frees with freeUncounted: scratch of a system call. A path that holds a NUL is the empty path (`pathExtentOf`).
@@ -1450,20 +1454,38 @@ let nanosPerFileTimeStep = 100 as Count
 	// freed for, which the caller frees with freeUncounted. A path that Windows cannot resolve goes as it is, for the call
 	// that uses it to report its own error.
 	function systemWidePath(wide Count) returns Count
-		let units = wideLength(wide)
-		let root = widePathRootOf(wide, units: units)
-		if root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative) then return wide
+		if systemTakesAsSpelled(wide) then return wide
 		let full = fullWidePath(wide, slack: extendedPrefixSlackUnits)
 		if full == 0 then return wide
 		freeUncounted(wide)
-		let fullUnits = wideLength(full)
-		let fullRoot = widePathRootOf(full, units: fullUnits)
-		if fullUnits >= extendedPathThresholdUnits and fullRoot != widePathDevice 'extend'
-			if fullRoot == widePathRelative then panic("a resolved path has no extended form")
-			extendWidePath(full, units: fullUnits, root: fullRoot)
-		end 'extend'
+		extendLongPath(full)
 		return full
 	end 'systemWidePath'
+
+	// systemWidePathIn is systemWidePath with no heap, for a path that is read before there is one or in a program that has none: a path that has to be
+	// another is made in room, of capacity units. One whose full path does not fit there goes as it is too.
+	function systemWidePathIn(wide Count, room Count, capacity Count) returns Count
+		if systemTakesAsSpelled(wide) then return wide
+		let written = dword(__Raw.callImport4("GetFullPathNameW", arg1: wide, arg2: capacity, arg3: room, arg4: 0))
+		if written == 0 or __Raw.wrappingAdd(written, right: extendedPrefixSlackUnits) >= capacity then return wide
+		extendLongPath(room)
+		return room
+	end 'systemWidePathIn'
+
+	function systemTakesAsSpelled(wide Count) returns bool
+		let units = wideLength(wide)
+		let root = widePathRootOf(wide, units: units)
+		return root == widePathDevice or (units < extendedPathThresholdUnits and root != widePathRelative)
+	end 'systemTakesAsSpelled'
+
+	// extendLongPath gives a full path the extended prefix where it is long, in the buffer that holds it and the slack of extendedPrefixSlackUnits.
+	function extendLongPath(full Count)
+		let units = wideLength(full)
+		let root = widePathRootOf(full, units: units)
+		if units < extendedPathThresholdUnits or root == widePathDevice then return
+		if root == widePathRelative then panic("a resolved path has no extended form")
+		extendWidePath(full, units: units, root: root)
+	end 'extendLongPath'
 
 	// widePathOf is widePathOfBytes of a string.
 	function widePathOf(path String) returns Count

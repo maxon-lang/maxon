@@ -815,23 +815,41 @@
 		return eagain
 	end 'retryOnEAGAIN'
 
-	// blockAsynchronousSignals has the running thread block every signal but the synchronous ones, whose handler then says what failed.
-	function blockAsynchronousSignals()
-		if not changeSignalMask(signalMaskBecomes, set: everySignal xor synchronousSignals) then panic("cannot block the signals of a thread")
-	end 'blockAsynchronousSignals'
-
-	// asynchronousSignalsBlocked blocks every signal on the running thread but the synchronous ones, and gives the set that it blocked before.
+	// asynchronousSignalsBlocked blocks every signal on the running thread but the synchronous ones, whose handler then says what failed, and gives
+	// the set that it blocked before.
 	function asynchronousSignalsBlocked() returns Count
 		return signalsBlockedWith(everySignal xor synchronousSignals)
 	end 'asynchronousSignalsBlocked'
 
-	// startRetried starts a thread by code, under retryOnEAGAIN, and ends the program where the system still refuses it, with Go's
-	// hint where it is for want of processes (Go's newosproc). Its caller holds no lock, since the tries sleep.
-	function startRetried(code Count, argument Count)
-		let answer = retryOnEAGAIN(code, argument: argument)
+	// startRetried makes a thread by makeWorker, under retryOnEAGAIN, and ends the program where the system still refuses it. Its caller holds no
+	// lock, since the tries sleep.
+	function startRetried(argument Count)
+		startAnswered(retryOnEAGAIN(__Raw.codeAddress("makeWorker"), argument: argument))
+	end 'startRetried'
+
+	// startRetriedAlone is startRetried in a program without the scheduler, which the link puts in its place. It calls makeWorker by its name, since
+	// the thread's code would count as called by each call of an address, that of the fatal door among them (profileThreadMain).
+	function startRetriedAlone(argument Count)
+		let context = __Raw.threadContext()
+		var gap = nanosPerMilli
+		for _ in 0 upto startTries 'tries'
+			let answer = makeWorker(argument)
+			if answer != eagain 'answered'
+				startAnswered(answer)
+				return
+			end 'answered'
+			sleepMicros(context, micros: gap / nanosPerMicro)
+			gap = __Raw.wrappingAdd(gap, right: nanosPerMilli)
+		end 'tries'
+		startAnswered(eagain)
+	end 'startRetriedAlone'
+
+	// startAnswered ends the program where the last answer to the start of a thread is an errno, with Go's hint where it is for want of processes
+	// (Go's newosproc).
+	function startAnswered(answer Count)
 		if answer == eagain then panic("cannot start a worker thread; may need to increase max user processes (ulimit -u)")
 		if answer != 0 then panic("cannot start a worker thread")
-	end 'startRetried'
+	end 'startAnswered'
 
 	// sleepMicros sleeps a thread for at least a number of microseconds, through the timespec of its block, or of its frame on a thread
 	// that no scheduler has given a block (WSL's launcher). A signal ends a nanosleep, whatever SA_RESTART says, so the sleep is

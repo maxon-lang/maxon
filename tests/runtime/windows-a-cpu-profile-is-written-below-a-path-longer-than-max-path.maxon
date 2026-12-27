@@ -1,0 +1,51 @@
+// A CPU profile on Windows takes each path that the library's files take, one longer than MAX_PATH too, and refuses with the system's error what
+// no path of the system's may be.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-scheduler: none
+//> a path past MAX_PATH: started, errno 0
+//> its stop: completed
+//> the file is there: yes
+//> a path past every system's: refused, an error yes
+
+let testNameDoubles = 7 as Count
+
+let testLongDoubles = 16 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		let name = testDoubled("a", times: testNameDoubles)
+		_ = osCreateDirectory(name)
+		let deep = "{name}/{name}"
+		_ = osCreateDirectory(deep)
+		let path = "{deep}/p.mxcpu"
+		var error as Count
+		let started = startCpuProfile(path, rate: profileRate, osError: error)
+		print("a path past MAX_PATH: {started.name}, errno {error}\n")
+		var stopError as Count
+		print("its stop: {stopCpuProfile(stopError).name}\n")
+		var length as Count
+		_ = fileRead(path, length: length)
+		reportIs("the file is there", ok: length >= mxcpuHeaderBytes)
+		fileRemoved(path)
+		let words = __Raw.frameBuffer(wordBytes)
+		osDeleteDirectory(deep, errorAddress: words)
+		osDeleteDirectory(name, errorAddress: words)
+		var refusal as Count
+		let refused = startCpuProfile(testDoubled("b", times: testLongDoubles), rate: profileRate, osError: refusal)
+		print("a path past every system's: {refused.name}, an error {"no" if refusal == 0 else "yes"}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testDoubled(text String, times Count) returns String
+		var doubled = "{text}"
+		for _ in 0 upto times 'doubles'
+			doubled = "{doubled}{doubled}"
+		end 'doubles'
+		return doubled
+	end 'testDoubled'
+#endif

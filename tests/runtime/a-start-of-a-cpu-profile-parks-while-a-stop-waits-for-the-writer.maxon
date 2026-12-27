@@ -1,0 +1,84 @@
+// A stop of a CPU profile waits for the writer with the profile's lock held and its processor given up. The starts that wait for the lock meanwhile
+// park: as many of them as the program has processors leave one to the stop. A thread of the test's own, which has no processor, holds the writer
+// until all of them have asked.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+//> the stop is done: yes
+//> the starts are done: yes
+
+let testAskedOffset = 0 as Count
+
+let testStartersOffset = 8 as Count
+
+let testAllAskedOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+let testLooksNanos = 8000000000 as Count
+
+// testAskNanos gives the last start that has said that it asks the time to do so. No answer depends on it.
+let testAskNanos = 50000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		testWaits()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testWaits()
+		let scheduler = schedulerOfThread()
+		let starters = procCount(scheduler)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(words, offset: testStartersOffset, value: starters)
+		testHoldsChange(scheduler, clear: 0, add: testHoldProfileWriter)
+		cpuProfileBegun("stopped.mxcpu")
+		let stops = lotStarted(__Raw.codeAddress("testStops"), argument: words, count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the stop never took the lock")
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testReleases"), argument: words)
+		let starts = lotStarted(__Raw.codeAddress("testStarts"), argument: words, count: starters)
+		reportIs("the stop is done", ok: lotAwaited(stops, count: 1) == 1)
+		reportIs("the starts are done", ok: lotAwaited(starts, count: starters) == starters)
+		fileRemoved("stopped.mxcpu")
+	end 'testWaits'
+
+	function testStops(g Count) returns Count
+		var error as Count
+		return 0 if stopCpuProfile(error) == CpuProfileStop.completed else 1
+	end 'testStops'
+
+	function testStarts(g Count) returns Count
+		let path = "start{greenArgument(g, index: 1)}.mxcpu"
+		let words = greenArgument(g, index: 0)
+		let before = __Raw.atomicAdd(words, offset: testAskedOffset, value: 1)
+		if __Raw.wrappingAdd(before, right: 1) == __Raw.loadWord(words, offset: testStartersOffset) then __Raw.storeRelease(words, offset: testAllAskedOffset, value: set)
+		var error as Count
+		let started = startCpuProfile(path, rate: profileRate, osError: error)
+		if started == CpuProfileStart.runs then return 0
+		if started != CpuProfileStart.started then return 1
+		var stopError as Count
+		_ = stopCpuProfile(stopError)
+		fileRemoved(path)
+		return 0
+	end 'testStarts'
+
+	function testReleases(context Count)
+		let words = testThreadArgument(context)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testAllAskedOffset), was: unset), withinNanos: testLooksNanos) then panic("not every start asked")
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testAskNanos)
+		while monotonicNanos() < until 'gap'
+			osyield()
+		end 'gap'
+		testHoldsChange(schedulerOf(context), clear: testHoldProfileWriter or testProfileWriterHeld, add: 0)
+		endTestThread(context)
+	end 'testReleases'
+#endif

@@ -404,9 +404,8 @@ function askHolder(proc Count, mutates thread Count, mutates g Count) returns bo
 	return true
 end 'askHolder'
 
-// The exit claim, Go's suspendLock of os_windows.go: a thread the monitor has suspended may hold a lock of the system's that
-// ExitProcess takes, so the monitor suspends a thread only while it holds the claim, a runtime lock, and a thread that ends
-// the process takes the claim for good first; once it has, the monitor stops no thread again. schedExitingOffset holds the
+// The exit claim, Go's suspendLock of os_windows.go: a thread that ends the process takes it for good first, a runtime lock, so that one alone
+// does, and the monitor holds it while it stops a thread, so that it stops none once an end has begun. schedExitingOffset holds the
 // claimant (exitClaimant), so the code that has it may end the process again (checkLeaks after mainRunCounted).
 
 // takeExitClaim is Go's lock of suspendLock before ExitProcess, which is never let go: it takes the claim for good for the
@@ -520,12 +519,17 @@ end 'exitClaimant'
 		let suspender = __Raw.threadContext()
 		let claimed = holdsExitClaim(scheduler, context: suspender)
 		if not claimed and not tryLock(scheduler, offset: schedExitClaimOffset) then return
-		// Read under the claim, as Go's preemptM reads mp.thread under its threadLock: a thread that ends closes it there
-		// (clearThreadIdentity), and a handle closed may be another object's by now.
+		if not suspensionBegun() 'another'
+			if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
+			return
+		end 'another'
+		// Read once the suspension has begun, as Go's preemptM reads mp.thread under its threadLock: a thread that ends waits for its end before
+		// it closes the handle (clearThreadIdentity), and a handle closed may be another object's by now.
 		let handle = __Raw.loadAcquire(context, offset: contextThreadOffset)
 		let pending = handle != 0 and not ranSinceSuspended(context, handle: handle)
 		if pending then countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
 		if handle == 0 or pending 'left'
+			suspensionDone()
 			if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
 			return
 		end 'left'
@@ -566,6 +570,7 @@ end 'exitClaimant'
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
 		__Raw.storeWord(context, offset: contextSuspenderOffset, value: noThread)
+		suspensionDone()
 		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
 		// After the resume and the claim's release: the panic's exit takes the claim, and ExitProcess may need a lock that the suspended
 		// thread holds.
@@ -605,8 +610,12 @@ end 'exitClaimant'
 	// 1803, and where a test holds testHoldNoFineTimer).
 	function highResolutionTimer(scheduler Count) returns Count
 		if testHeld(scheduler, bits: testHoldNoFineTimer) then return 0
-		return __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: createWaitableTimerHighResolution, arg4: timerAllAccess)
+		return fineTimer()
 	end 'highResolutionTimer'
+
+	function fineTimer() returns Count
+		return __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: createWaitableTimerHighResolution, arg4: timerAllAccess)
+	end 'fineTimer'
 
 	// fineTickMillis is the period of the fine timer tick that timeBeginPeriod asks for and timeEndPeriod gives back.
 	let fineTickMillis = 1 as Count
@@ -689,8 +698,8 @@ end 'exitClaimant'
 	end 'nanotime'
 
 	// setThreadIdentity keeps what the monitor stops the running thread by: a handle of its own, with the access to
-	// suspend it and read and set its registers. Go's minit stores mp.thread under its threadLock; the claim here may be held for good,
-	// so the store is a release, which the monitor's acquire of a context used again reads (preemptThread).
+	// suspend it and read and set its registers. Go's minit stores mp.thread under its threadLock; here the store is a release, which the
+	// monitor's acquire of a context used again reads (preemptThread).
 	function setThreadIdentity(context Count)
 		__Raw.storeRelease(context, offset: contextThreadOffset, value: ownThreadHandle())
 	end 'setThreadIdentity'
@@ -707,15 +716,14 @@ end 'exitClaimant'
 
 	let duplicateSameAccess = 2 as Count
 
-	// clearThreadIdentity is Go's unminit: the running thread, which ends, takes its handle from its context under the claim that the monitor
-	// stops a thread under. A thread that ends the process may hold that for good, and the wait here is then for the process's end. The handle
-	// is closed after, since a failure of the close would wait for the claim that its own thread has.
+	// clearThreadIdentity is Go's unminit: the running thread, which ends, takes its handle from its context, and closes it once no suspension that
+	// may have read it is under way. The exchange here and the one by which a suspension begins are in one order for all, so of a suspension
+	// that this does not see under way the read of the handle comes later, and finds none.
 	function clearThreadIdentity(context Count)
-		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-		lock(scheduler, offset: schedExitClaimOffset)
-		let handle = __Raw.loadWord(context, offset: contextThreadOffset)
-		__Raw.storeWord(context, offset: contextThreadOffset, value: 0)
-		unlock(scheduler, offset: schedExitClaimOffset)
+		let handle = __Raw.atomicExchange(context, offset: contextThreadOffset, value: 0)
+		while __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: suspensionOffset) == suspensionUnderWay 'suspended'
+			osyield()
+		end 'suspended'
 		closeHandle(handle)
 	end 'clearThreadIdentity'
 

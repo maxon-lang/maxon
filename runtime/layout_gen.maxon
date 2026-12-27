@@ -549,7 +549,7 @@ let contextSystemRecordOffset = 192 as Count
 // contextLocksOffset is where a thread's context holds the count of the runtime's locks (lock) it holds, Go's m.locks, which a blocking call's entry (enterBlocking) requires to be 0. A hold of the page heap's lock or of the central record's adds a mark above the count (runtime/pages.maxon, lockHeap), by which a lock taken under one is found.
 let contextLocksOffset = 216 as Count
 
-// contextSuspenderOffset is where a thread's context on Windows holds the context of the thread suspending it for preemption, or 0. Linux and macOS use this word for contextSignalledOffset.
+// contextSuspenderOffset is where a thread's context on Windows holds the context of the thread that suspends it, the monitor for a preemption or the ticker of a CPU profile for a sample, or 0. Linux and macOS use this word for contextSignalledOffset.
 let contextSuspenderOffset = 224 as Count
 
 // stackFaultReach is how far from the faulting stack pointer, on either side, a fault is a stack overflow, and how far from the guard of the thread's own stack that stack pointer may be (maxon's StackFaultReachBytes): a frame's first touch is within a page of the stack pointer, and the probe of a large frame at it, while a nil or a wild address is nowhere near a live stack. The list of a failure takes a stack pointer as far below the guard for the own stack's (pastLowEnd).
@@ -779,6 +779,9 @@ let environmentCapacityOffset = 16 as Count
 
 // environmentStoreBytes is the size of the environment store, g.environment.
 let environmentStoreBytes = 24 as Count
+
+// cpuProfileBytes is the size of the record of the process's CPU profile, g.cpuProfile (runtime/cpuprofile.maxon).
+let cpuProfileBytes = 248 as Count
 
 // stackRecordLimitOffset is where a stack record holds the address that the stack pointer of a function's frame may not pass, the first word, which a check reads with the shortest load.
 let stackRecordLimitOffset = 0 as Count
@@ -1266,7 +1269,7 @@ let schedEventWakeSigOffset = 192 as Count
 // schedEventWaitersOffset is where the scheduler's record holds how many green threads wait on an event entry, stepped atomically.
 let schedEventWaitersOffset = 200 as Count
 
-// schedExitClaimOffset is where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores its claimant in schedExitingOffset), so ExitProcess never meets a thread the monitor suspended.
+// schedExitClaimOffset is where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores its claimant in schedExitingOffset), so the monitor suspends none once an end has begun.
 let schedExitClaimOffset = 208 as Count
 
 // schedMainThreadOffset is where the scheduler's record holds the main thread's context.
@@ -1623,17 +1626,8 @@ let schedMoveCountFileOffset = 1232 as Count
 // schedProfileNtdllOffset is where the scheduler's record holds, on Windows, the address of the table of ntdll's profiler and debugger functions (profile.maxon: NtGetNextThread, NtQueryInformationThread, NtQueryInformationProcess and DbgUiGetThreadDebugObject), found once by name before any thread is held, 0 until the first open or watch.
 let schedProfileNtdllOffset = 1240 as Count
 
-// schedProfileMarkOffset is where the scheduler's record holds the mark of the CPU profile that runs, which is to sample each thread that runs green threads, 0 while none runs (Go's sched.profilehz). A mark is the rate and which profile of the process it is, so that no two profiles have the same (profileMark). A start or a stop stores it by an exchange before it goes over the threads (setProfileRate), and a thread reads it after it has made itself known to that walk (joinProfiles).
-let schedProfileMarkOffset = 1248 as Count
-
-// schedProfileMeetCodeOffset is where the scheduler's record holds the address of the code by which a thread goes over to the profile at schedProfileMarkOffset at its birth, and out of every profile at its end (threadProfileMet), 0 until the first profile. The code that a program with no profile runs reads it alone, so that such a program does not carry the profile's.
-let schedProfileMeetCodeOffset = 1256 as Count
-
-// schedProfileOffset is where the scheduler's record holds the address of the CPU profile's record (runtime/cpuprofile.maxon), 0 until the first profile, which makes it for the life of the process.
-let schedProfileOffset = 1264 as Count
-
 // schedOffthreadOffset is where the scheduler's record holds the address of the record of the threads that make a call of the system's off the scheduler's (runtime/offthread.maxon), 0 until the first such call, which makes it for the life of the process.
-let schedOffthreadOffset = 1272 as Count
+let schedOffthreadOffset = 1248 as Count
 
 // schedStackLockOffset is where the scheduler's record holds the lock of its lists of free stacks, under which no other is taken.
 let schedStackLockOffset = 1280 as Count
@@ -7136,16 +7130,16 @@ let testHoldOwnMeet = 288230376151711808 as Count
 // testOwnMeetHeld is a bit of schedTestHoldsOffset: set by the thread testHoldOwnMeet holds.
 let testOwnMeetHeld = 288230376151711872 as Count
 
-// testHoldWalkMeet is a bit of schedTestHoldsOffset: holds the start or the stop of a CPU profile that a test's thread makes as testHoldOwnMeet holds the thread itself, where it has set the scheduler's mark and at the other steps where it stands at a thread that runs code of a test's, until the test clears testWalkMeetHeld.
+// testHoldWalkMeet is a bit of schedTestHoldsOffset: holds the start or the stop of a CPU profile that a test's thread makes as testHoldOwnMeet holds the thread itself, where it has set the threads' mark (cpuProfileThreadsMarkOffset) and at the other steps where it stands at a thread that runs code of a test's, until the test clears testWalkMeetHeld.
 let testHoldWalkMeet = 288230376151712000 as Count
 
 // testWalkMeetHeld is a bit of schedTestHoldsOffset: set by the thread testHoldWalkMeet holds.
 let testWalkMeetHeld = 288230376151712256 as Count
 
-// testStepStored is a bit of schedTestHoldsOffset: the step of testHoldOwnMeet and testHoldWalkMeet at which the party has stored what the other looks for, and has not looked itself: a birth its own word, an end that it is out, a start or a stop the scheduler's mark.
+// testStepStored is a bit of schedTestHoldsOffset: the step of testHoldOwnMeet and testHoldWalkMeet at which the party has stored what the other looks for, and has not looked itself: a birth its own word, an end that it is out, a start or a stop the threads' mark.
 let testStepStored = 288230376151712768 as Count
 
-// testStepRead is a bit of schedTestHoldsOffset: the step at which the scheduler's mark is read, and the thread has not taken it.
+// testStepRead is a bit of schedTestHoldsOffset: the step at which the threads' mark is read, and the thread has not taken it.
 let testStepRead = 288230376151713792 as Count
 
 // testStepMarked is a bit of schedTestHoldsOffset: the step at which the thread has its mark, or has it no more, and its timer is as it was.
@@ -7154,7 +7148,7 @@ let testStepMarked = 288230376151715840 as Count
 // testStepLoose is a bit of schedTestHoldsOffset: the step at which a timer of the thread stands in no word: made and not given yet, or taken out and not deleted.
 let testStepLoose = 288230376151719936 as Count
 
-// testStepGiven is a bit of schedTestHoldsOffset: the step at which mark and timer are as the scheduler's mark says, and it is not looked at again yet.
+// testStepGiven is a bit of schedTestHoldsOffset: the step at which mark and timer are as the threads' mark says, and it is not looked at again yet.
 let testStepGiven = 288230376151728128 as Count
 
 // testStepNamed is a bit of schedTestHoldsOffset: the step on Linux at which the id of the thread is read and no timer is asked for on its clock yet: a thread that ends meanwhile has none (EINVAL).
@@ -7192,6 +7186,12 @@ let testShortStartWait = 288230376185266176 as Count
 
 // testHoldTakerStart is a bit of schedTestHoldsOffset: holds a start of the taker of the reports of traced threads between its look, which finds that a taker is to run, and its word that one does (traceTakerStarted), as endHold holds it: the program's end then comes between them, which no timing reaches for certain.
 let testHoldTakerStart = 288230376218820608 as Count
+
+// testHoldTickStart is a bit of schedTestHoldsOffset: holds the ticker of a CPU profile on macOS before it reads the profile's mark, until the test clears testTickStartHeld, as the system does that starts its thread late.
+let testHoldTickStart = 288230376285929472 as Count
+
+// testTickStartHeld is a bit of schedTestHoldsOffset: set by the ticker testHoldTickStart holds, and cleared by the test to let it read the mark.
+let testTickStartHeld = 288230376420147200 as Count
 
 // workerImportLibcStartMain is the place of __libc_start_main among the functions that the worker of a foreign type calls of the system's libraries.
 let workerImportLibcStartMain = 0 as Count

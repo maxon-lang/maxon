@@ -19,6 +19,7 @@
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, wasm32-wasi
+// expect-scheduler: used
 // deadline-ms: 60000
 //> a start: right at each step
 //> a start with the mark of a profile that is over: right at each step
@@ -82,7 +83,7 @@ end 'main'
 		// The first start gives SIGPROF its handler, without which the first one sent would end the process, and makes the ring of all the others.
 		let profile = ringProfileBegun()
 		testFilled(profile)
-		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
+		setProfileRate(profile, rate: noProfileRate)
 		#if os(Linux)
 			if testCountsSteps(words) then __Raw.storeWord(words, offset: testTimerOffset, value: threadTimerMade())
 		#endif
@@ -160,10 +161,10 @@ end 'main'
 		let target = testThreadArgument(context)
 		while true 'holds'
 			holdUntil(scheduler, hold: testHoldWalkMeet, bits: testWalkMeetHeld, value: testWalkMeetHeld)
-			if __Raw.loadAcquire(target, offset: contextProfileMarkOffset) == __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset) then break 'holds'
+			if __Raw.loadAcquire(target, offset: contextProfileMarkOffset) == __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) then break 'holds'
 			testHoldsChange(scheduler, clear: testWalkMeetHeld, add: 0)
 		end 'holds'
-		sampledBySignal(cpuProfileMade(scheduler), thread: __Raw.loadAcquire(target, offset: contextThreadOffset))
+		sampledBySignal(__Raw.cpuProfileAddress(), thread: __Raw.loadAcquire(target, offset: contextThreadOffset))
 		testHoldsChange(scheduler, clear: testHoldWalkMeet or testStepMarked or testWalkMeetHeld, add: 0)
 		endTestThread(context)
 	end 'testAims'
@@ -173,18 +174,18 @@ end 'main'
 	function testRound(words Count, kind Count, nanos Count, sets came bool, aimed bool = false) returns Count
 		let scheduler = schedulerOfThread()
 		let context = __Raw.threadContext()
-		let profile = cpuProfileMade(scheduler)
+		let profile = __Raw.cpuProfileAddress()
 		var rate = profileRate
 		var over = openToProfiles
 		testEmptied(profile)
 		if kind != testStarts 'before'
-			setProfileRate(scheduler, profile: profile, rate: rate)
+			setProfileRate(profile, rate: rate)
 			over = __Raw.loadAcquire(context, offset: contextProfileMarkOffset)
 		end 'before'
 		if kind == testStops 'stops'
 			rate = noProfileRate
 		end 'stops' else 'starts'
-			if kind == testStartsLate then setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+			if kind == testStartsLate then setProfileRate(profile, rate: noProfileRate)
 			testEmptied(profile)
 			// As a thread that the stop of the last profile has not reached.
 			__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: over)
@@ -192,11 +193,11 @@ end 'main'
 		let before = testSamples(profile)
 		if aimed then testAim(kind)
 		testArmed(words, nanos: nanos)
-		setProfileRate(scheduler, profile: profile, rate: rate)
+		setProfileRate(profile, rate: rate)
 		came = testDisarmed(words)
 		let samples = __Raw.wrappingSub(testSamples(profile), right: before)
 		testLooked(words, profile: profile)
-		if kind != testStops then setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+		if kind != testStops then setProfileRate(profile, rate: noProfileRate)
 		testOver(words, profile: profile)
 		return samples
 	end 'testRound'
@@ -226,9 +227,9 @@ end 'main'
 		if ringWritten(profile) != written or __Raw.loadWord(profile, offset: cpuProfileLostOffset) != lost then __Raw.storeWord(words, offset: testAfterOffset, value: set)
 		if not testCountsSteps(words) then return
 		testEmptied(profile)
-		setProfileRate(schedulerOfThread(), profile: profile, rate: profileRate)
+		setProfileRate(profile, rate: profileRate)
 		if testSamples(profile) != 0 then __Raw.storeWord(words, offset: testAfterOffset, value: set)
-		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
+		setProfileRate(profile, rate: noProfileRate)
 	end 'testOver'
 
 	function testSamples(profile Count) returns Count

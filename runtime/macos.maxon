@@ -505,16 +505,22 @@
 		return fd
 	end 'openHeld'
 
-	// openPathBytes is openHeld of the file that the bytes of a path name. errno is read before exitBlocking, which may move the
-	// green thread to another thread, whose errno is its own.
+	// openPathBytes is openTerminated of the file that the bytes of a path name.
 	function openPathBytes(path Count, length Count, flags Count, mode Count, directory Count = atCwd()) returns Count
 		let cPath = cPathOfBytes(path, length: length)
-		enterBlocking()
-		let fd = openHeld(cPath, flags: flags, mode: mode, directory: directory)
-		exitBlocking()
+		let fd = openTerminated(cPath, flags: flags, mode: mode, directory: directory)
 		freeUncounted(cPath)
 		return fd
 	end 'openPathBytes'
+
+	// openTerminated is openHeld of a zero-terminated path. errno is read before exitBlocking, which may move the green thread to another
+	// thread, whose errno is its own.
+	function openTerminated(cPath Count, flags Count, mode Count, directory Count = atCwd()) returns Count
+		enterBlocking()
+		let fd = openHeld(cPath, flags: flags, mode: mode, directory: directory)
+		exitBlocking()
+		return fd
+	end 'openTerminated'
 
 	// openPath is the fd of the file a path names, opened with flags, or -errno.
 	function openPath(path String, flags Count, mode Count) returns Count
@@ -1072,7 +1078,7 @@
 
 	// startThread starts a worker's thread at once, with a stack reserve, the main thread's where none is given, which pthread maps and the
 	// system commits a page at a time. The thread starts in rt.threadStart with its context. It is made detached, since nothing
-	// joins it (Go's newosproc). The pthread_attr_t and the context beside it, which createWorker reads, live in this frame, so the
+	// joins it (Go's newosproc). The pthread_attr_t and the context beside it, which makeWorker reads, live in this frame, so the
 	// monitor thread allocates no heap box when it starts one. A pthread_create refused for want of processes is asked again
 	// (startRetried).
 	function startThread(context Count, bytes Count = stackReserveBytes)
@@ -1087,16 +1093,16 @@
 		if intResult(__Raw.callImport2("pthread_attr_setdetachstate", arg1: attributes, arg2: macosPthreadCreateDetached)) != 0 'detached'
 			panic("cannot make a worker thread detached")
 		end 'detached'
-		startRetried(__Raw.codeAddress("createWorker"), argument: attributes)
+		startRetried(attributes)
 		_ = __Raw.callImport1("pthread_attr_destroy", arg1: attributes)
 	end 'startThread'
 
-	// createWorker makes the thread of the attributes, with the context that follows them, and answers 0 or the errno.
-	function createWorker(attributes Count) returns Count
+	// makeWorker makes the thread of the attributes, with the context that follows them, and answers 0 or the errno.
+	function makeWorker(attributes Count) returns Count
 		var thread = 0 as Count
 		let context = __Raw.loadWord(attributes, offset: macosPthreadAttrBytes)
 		return intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: attributes, arg3: __Raw.threadStartAddress(), arg4: context))
-	end 'createWorker'
+	end 'makeWorker'
 
 	// onlineProcessors is how many processors are online, as maxon's runtime counts them; 0 when libSystem does not say.
 	function onlineProcessors() returns Count

@@ -1,4 +1,4 @@
-// A program's CPU profile of itself on Linux and macOS, Go's runtime/pprof CPU profile (cpuprof.go, profbuf.go, and sigprof and
+// A program's CPU profile of itself, Go's runtime/pprof CPU profile (cpuprof.go, profbuf.go, and sigprof and
 // setcpuprofilerate of proc.go): SIGPROF comes to a thread that runs green threads, whose handler walks the stack that the signal stopped
 // and writes a sample to a ring, and a thread of the runtime's own writes what the ring holds to a .mxcpu file (abi.tsv, mxcpu...).
 //
@@ -12,12 +12,16 @@
 //   profile first (leaveProfiles). A signal counts where the mark is the running profile's. One that comes late is no sample: past a stop it
 //   finds no profile's mark, and in a later profile it is not of the thread's timer (profileSignalCounts) or is older than the profile (tickCounts).
 // - On Linux each such thread has a timer of its processor time, which sends it SIGPROF, and ITIMER_PROF samples a thread that the system
-//   refused one (linux_cputimer.maxon). On macOS a thread of the runtime's own signals each that uses a processor (macos_cputicker.maxon).
+//   refused one (linux_cputimer.maxon). On macOS a thread of the runtime's own signals each that uses a processor (macos_cputicker.maxon), and on
+//   Windows one suspends it and samples it from outside (windows_cputicker.maxon).
+// - A program without the scheduler has the same profile of its one thread. What differs there are the functions that the link puts in the place
+//   of others (schedulerSwaps, maxon-bin/ir): the lock, the making and the start of the profile's threads, and the list of the threads to sample.
+//   Its profile takes nothing from the heap, whose pages would come with it.
 //
 // Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of a thread's birth and end alone.
 
 #if os(Windows) or os(Linux) or os(macOS)
-	// The profile's record, made at the first start and kept. The mutex is between starts and stops, and guards the words after
+	// The profile's record is g.cpuProfile, of cpuProfileBytes. The mutex is between starts and stops, and guards the words after
 	// cpuProfileLostOffset but for those that say otherwise.
 	let cpuProfileMutexOffset = 0 as Count
 
@@ -66,36 +70,50 @@
 	// cpuProfileCountOffset is how many profiles were started.
 	let cpuProfileCountOffset = 136 as Count
 
-	// The words of macOS's ticker: the context of its thread, noThread before the first, the note that ends its wait, and how many times a
-	// second the clock ticks that its policy counts in.
+	// cpuProfileTickerOffset is the context of the ticker's thread on macOS and Windows, noThread before the first, and cpuProfileTickOffset
+	// the note that ends its wait on macOS.
 	let cpuProfileTickerOffset = 144 as Count
 
 	let cpuProfileTickOffset = 152 as Count
 
-	let cpuProfileTickHertzOffset = 160 as Count
-
-	// cpuProfileTallyOffset is the table that a test has the ticker count in, by thread (tallied), and 0 otherwise.
-	let cpuProfileTallyOffset = 168 as Count
-
 	// cpuProfileTickLostOffset is how many samples the ticker has counted as lost that no one has taken yet, and cpuProfileTickMarkOffset the mark of
 	// the profile whose ticker that was, the last that has started (ticksLostTaken). They need no lock.
-	let cpuProfileTickLostOffset = 176 as Count
+	let cpuProfileTickLostOffset = 160 as Count
 
-	let cpuProfileTickMarkOffset = 184 as Count
+	let cpuProfileTickMarkOffset = 168 as Count
 
 	// The words of Windows's ticker: how many samples were due (for taken + lost = due), the stop event handle, the waitable timer handle,
 	// and the note that says the ticker thread has finished.
-	let cpuProfileTickDueOffset = 192 as Count
+	let cpuProfileTickDueOffset = 176 as Count
 
-	let cpuProfileStopEventOffset = 200 as Count
+	let cpuProfileStopEventOffset = 184 as Count
 
-	let cpuProfileTimerOffset = 208 as Count
+	let cpuProfileTimerOffset = 192 as Count
 
-	let cpuProfileTickerDoneOffset = 216 as Count
+	let cpuProfileTickerDoneOffset = 200 as Count
 
-	let cpuProfileBytes = 224 as Count
+	// cpuProfileThreadsMarkOffset is the mark that each thread is to have, noProfileMark while no profile runs (Go's sched.profilehz). A start or a
+	// stop stores it by an exchange before it goes over the threads (setProfileRate), and a thread reads it after it has made itself known to
+	// that walk (joinProfiles).
+	let cpuProfileThreadsMarkOffset = 208 as Count
 
-	let noCpuProfile = 0 as Count
+	// cpuProfileMeetCodeOffset is the address of the code by which a thread goes over to that mark at its birth, and out of every profile at
+	// its end (threadProfileMet), 0 until the first profile. The code that a program with no profile runs reads it alone, so that such a
+	// program does not carry the profile's.
+	let cpuProfileMeetCodeOffset = 216 as Count
+
+	// cpuProfileHookOffset is the address of the code that a test of the runtime has the profile call where it may be held (profileHook), 0 in
+	// every other program.
+	let cpuProfileHookOffset = 224 as Count
+
+	// cpuProfileHookWordOffset is a word for that code to keep what it likes in.
+	let cpuProfileHookWordOffset = 232 as Count
+
+	#if os(Windows)
+		// suspensionOffset says whether a thread of the program's is suspended by another of the runtime's, or may be again (suspensionBegun).
+		// It is there without a profile too.
+		let suspensionOffset = 240 as Count
+	#endif
 
 	let noProfileRate = 0 as Count
 
@@ -109,10 +127,19 @@
 
 	let profileRingMask = profileRingBytes - 1
 
+	// profilePathMost is the most bytes of a path that openProfileFile converts: each gives a unit of UTF-16 at most, and they lie with a zero after them
+	// between the header and the middle of the ring.
+	let profilePathMost = (profileRingBytes / 2 - mxcpuHeaderBytes) / 2 - 1
+
 	// profileWritePeriod is how long the writer lets the ring fill, in nanoseconds: Go's profileWriter reads it every 100 ms.
 	let profileWritePeriod = 100000000 as Count
 
 	let mostFramesBytes = mxcpuMostFrames * wordBytes
+
+	#if os(Windows) or os(macOS)
+		// ProfilePeriod is the time between two ticks of a profile, in nanoseconds: at most the second of the lowest rate.
+		typealias ProfilePeriod = int(1 to 1000000000)
+	#endif
 
 	#if os(Linux)
 		// profileFileFlags opens a new file for the profile, never one behind a link. What is written goes to its end wherever a failed
@@ -124,12 +151,10 @@
 		let profileFileFlags = (macosOpenCreateNew or macosOpenNoFollow or macosOpenAppend) as Count
 	#endif
 
-	// CpuProfileStart is what a start came to: a profile already runs; the program has no scheduler, whose threads alone are sampled; or
-	// the system refused the file.
+	// CpuProfileStart is what a start came to: a profile already runs, or the system refused the file.
 	enum CpuProfileStart
 		started
 		runs
-		unscheduled
 		refused
 	end 'CpuProfileStart'
 
@@ -144,45 +169,58 @@
 	// file that the system refused. The file stays off the writers' list as a log's does (openLogFile), since no program is run from it, so
 	// the writer closes it with no fork lock.
 	function startCpuProfile(path String, rate Count, sets osError Count) returns CpuProfileStart
-		if rate < mxcpuMinRate or rate > mxcpuMaxRate then panic("a CPU profile takes from {mxcpuMinRate} to {mxcpuMaxRate} samples a second, not {rate}")
+		if rate < mxcpuMinRate or rate > mxcpuMaxRate then runtimeFatalNumbered("a CPU profile takes from 1 to 1000 samples a second, not ", n: rate, rest: "")
 		osError = 0
-		let scheduler = schedulerOfThread()
-		if scheduler == noScheduler then return CpuProfileStart.unscheduled
-		let profile = profileLocked(scheduler, runs: unset)
-		if profile == noCpuProfile then return CpuProfileStart.runs
-		let file = openProfileFile(path, osError: osError)
+		let profile = __Raw.cpuProfileAddress()
+		if not profileLocked(profile, runs: unset) then return CpuProfileStart.runs
+		emptyRing(profile, rate: rate)
+		let file = openProfileFile(path, ring: __Raw.loadWord(profile, offset: cpuProfileRingOffset), osError: osError)
 		if profileOpenFailed(file) 'refused'
-			mutexUnlock(profile, offset: cpuProfileMutexOffset)
+			unmapRing(profile)
+			profileUnlock(profile)
 			return CpuProfileStart.refused
 		end 'refused'
 		handleProfileSignal(profile)
+		// Before the mark is stored and a note is cleared: a ticker of the last profile's that has yet to read either would take them for its own.
+		let writer = profileThread(profile, offset: cpuProfileWriterOffset)
+		#if os(Windows) or os(macOS)
+			let ticker = profileThread(profile, offset: cpuProfileTickerOffset)
+		#endif
 		__Raw.storeWord(profile, offset: cpuProfileFileOffset, value: file)
-		emptyRing(profile, rate: rate)
 		__Raw.storeWord(profile, offset: cpuProfileErrorOffset, value: 0)
 		noteclear(profile, offset: cpuProfileWakeOffset)
 		noteclear(profile, offset: cpuProfileDoneOffset)
 		__Raw.storeWord(profile, offset: cpuProfileStartedOffset, value: monotonicNanos())
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: set)
 		// The writer comes after the mark, which it takes away where a write fails.
-		setProfileRate(scheduler, profile: profile, rate: rate)
-		startProfileWriter(scheduler, profile: profile)
+		setProfileRate(profile, rate: rate)
+		startRuntimeThread(schedulerOfThread(), thread: writer)
 		#if os(Windows) or os(macOS)
-			startProfileTicker(scheduler, profile: profile)
+			startProfileTicker(profile, ticker: ticker)
 		#endif
-		mutexUnlock(profile, offset: cpuProfileMutexOffset)
+		profileUnlock(profile)
 		return CpuProfileStart.started
 	end 'startCpuProfile'
 
-	// openProfileFile opens a new file for the profile, never following a link, and stores the OS error on refusal.
-	function openProfileFile(path String, mutates osError Count) returns Count
-		osError = 0
+	// openProfileFile opens a new file for the profile, never following a link, and stores the OS error on refusal. The form of the path that the
+	// system reads goes to the ring, which has no record yet, past its header. A path that does not fit there is cut: it is still longer than
+	// any that a system takes, so the refusal is the system's own.
+	function openProfileFile(path String, ring Count, mutates osError Count) returns Count
+		let room = __Raw.wrappingAdd(ring, right: mxcpuHeaderBytes)
+		let bytes = __Raw.stringBytes(path)
+		let length = lesser(pathExtentOf(bytes, length: __Raw.stringLength(path)), right: profilePathMost)
 		#if os(Windows)
+			_ = utf16FromUtf8(bytes, byteLength: length, dst: room)
+			let system = systemWidePathIn(room, room: __Raw.wrappingAdd(ring, right: profileRingBytes / 2), capacity: profilePathMost)
 			var win32 = 0 as Count
-			let handle = openWide(widePathOf(path), access: genericWrite, disposition: createNew, flags: fileAttributeNormal or fileFlagOpenReparsePoint, win32Address: __Raw.addressOf(win32))
-			if handle == invalidHandle then osError = win32
+			enterBlocking()
+			let handle = createFile(system, access: genericWrite, security: noSecurity, disposition: createNew, flags: fileAttributeNormal or fileFlagOpenReparsePoint, win32Address: __Raw.addressOf(win32))
+			exitBlocking()
+			osError = win32
 			return handle
 		#else
-			let fd = openPath(path, flags: profileFileFlags, mode: privateFileMode)
+			if length != 0 then copyBytes(bytes, target: room, count: length)
+			let fd = openTerminated(room, flags: profileFileFlags, mode: privateFileMode)
 			if failed(fd) then osError = errnoOf(fd)
 			return fd
 		#endif
@@ -201,11 +239,9 @@
 	// this one's to free.
 	function stopCpuProfile(sets osError Count) returns CpuProfileStop
 		osError = 0
-		let scheduler = schedulerOfThread()
-		if scheduler == noScheduler then return CpuProfileStop.noneRan
-		let profile = profileLocked(scheduler, runs: set)
-		if profile == noCpuProfile then return CpuProfileStop.noneRan
-		setProfileRate(scheduler, profile: profile, rate: noProfileRate)
+		let profile = __Raw.cpuProfileAddress()
+		if not profileLocked(profile, runs: set) then return CpuProfileStop.noneRan
+		setProfileRate(profile, rate: noProfileRate)
 		#if os(Windows) or os(macOS)
 			stopProfileTicker(profile)
 		#endif
@@ -215,39 +251,50 @@
 		notesleep(profile, offset: cpuProfileDoneOffset)
 		exitBlocking()
 		osError = __Raw.loadWord(profile, offset: cpuProfileErrorOffset)
-		unkeep(__Raw.loadWord(profile, offset: cpuProfileRingOffset), bytes: profileRingBytes)
+		unmapRing(profile)
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: unset)
-		mutexUnlock(profile, offset: cpuProfileMutexOffset)
+		profileUnlock(profile)
 		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
 	end 'stopCpuProfile'
 
-	// cpuProfileMade is the profile's record, made by the first who asks.
-	function cpuProfileMade(scheduler Count) returns Count
-		return recordKept(scheduler, offset: schedProfileOffset, bytes: cpuProfileBytes)
-	end 'cpuProfileMade'
-
-	// profileLocked is the profile's record with its mutex taken where a profile runs or runs none, as runs says, or else noCpuProfile.
-	function profileLocked(scheduler Count, runs Count) returns Count
-		let profile = cpuProfileMade(scheduler)
-		mutexLock(profile, offset: cpuProfileMutexOffset)
-		if __Raw.loadWord(profile, offset: cpuProfileRunsOffset) == runs then return profile
-		mutexUnlock(profile, offset: cpuProfileMutexOffset)
-		return noCpuProfile
+	// profileLocked takes the profile's lock where a profile runs or runs none, as runs says, and is whether it did.
+	function profileLocked(profile Count, runs Count) returns bool
+		profileLock(profile)
+		if __Raw.loadWord(profile, offset: cpuProfileRunsOffset) == runs then return true
+		profileUnlock(profile)
+		return false
 	end 'profileLocked'
+
+	// profileLock and profileUnlock take and give the profile's lock, the runtime's mutex: a stop waits for the writer with it held, so who waits
+	// for it parks. A program without the scheduler has no one to park, and the link puts the two after them in their place there.
+	function profileLock(profile Count)
+		mutexLock(profile, offset: cpuProfileMutexOffset)
+	end 'profileLock'
+
+	function profileUnlock(profile Count)
+		mutexUnlock(profile, offset: cpuProfileMutexOffset)
+	end 'profileUnlock'
+
+	function profileLockAlone(profile Count)
+		if __Raw.compareExchange(profile, offset: cpuProfileMutexOffset, expected: unset, desired: set) != unset then panic("the one thread of a program starts or stops a CPU profile while it does so")
+	end 'profileLockAlone'
+
+	function profileUnlockAlone(profile Count)
+		__Raw.storeRelease(profile, offset: cpuProfileMutexOffset, value: unset)
+	end 'profileUnlockAlone'
 
 	// handleProfileSignal gives SIGPROF its action, the first time.
 	function handleProfileSignal(profile Count)
 		#if os(Linux) or os(macOS)
-			if __Raw.loadWord(profile, offset: cpuProfileHandledOffset) == set then return
+			if __Raw.atomicExchange(profile, offset: cpuProfileHandledOffset, value: set) == set then return
 			if not setAction(profileSignal, handler: __Raw.profileHandlerAddress(), flags: preemptActionFlags, blocked: everySignal xor synchronousSignals) then panic("cannot set the action of SIGPROF")
-			__Raw.storeWord(profile, offset: cpuProfileHandledOffset, value: set)
 		#endif
 	end 'handleProfileSignal'
 
 	// emptyRing gives the profile a new ring, which holds the file's header, before any thread is sampled or the writer runs.
 	function emptyRing(profile Count, rate Count)
-		// Kept, not allocated: a program that ends while a profile runs has leaked nothing.
-		let ring = keep(profileRingBytes)
+		// The system's own pages, not the heap's: a program that ends while a profile runs has leaked nothing.
+		let ring = pagesTaken(profileRingBytes)
 		__Raw.storeWord(ring, offset: mxcpuMagicOffset, value: mxcpuMagic)
 		__Raw.storeWord(ring, offset: mxcpuVersionOffset, value: mxcpuVersion)
 		__Raw.storeWord(ring, offset: mxcpuBuildIdOffset, value: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset))
@@ -260,10 +307,14 @@
 		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: 0)
 	end 'emptyRing'
 
+	function unmapRing(profile Count)
+		pagesRelease(__Raw.loadWord(profile, offset: cpuProfileRingOffset), bytes: profileRingBytes)
+	end 'unmapRing'
+
 	// setProfileRate is Go's setcpuprofilerate, but for the threads' own sources: Go's threads open and close theirs as each next runs a
 	// goroutine, which one that computes for long does late and which each switch would pay a look for, so here the start and the stop do it
-	// for every thread. The process's source and the profile's mark change under the spin word, then the scheduler's mark, then the threads.
-	function setProfileRate(scheduler Count, profile Count, rate Count)
+	// for every thread. The process's source and the profile's mark change under the spin word, then the threads' mark, then the threads.
+	function setProfileRate(profile Count, rate Count)
 		// No signal may find this thread with the spin word held. A SIGPROF that waits for the end of the block finds the thread with the mark
 		// of the profile that a stop has ended, or with none.
 		#if os(Linux) or os(macOS)
@@ -274,27 +325,49 @@
 		setProcessSource(rate)
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: mark)
 		unlockSamples(profile)
-		// The code goes before the mark: who finds the mark calls it.
-		__Raw.storeRelease(scheduler, offset: schedProfileMeetCodeOffset, value: __Raw.codeAddress("threadProfileMet"))
-		_ = __Raw.atomicExchange(scheduler, offset: schedProfileMarkOffset, value: mark)
+		// Before the mark: who finds the mark calls it.
+		profileMeetStored(profile)
+		_ = __Raw.atomicExchange(profile, offset: cpuProfileThreadsMarkOffset, value: mark)
 		#if os(Linux) or os(macOS)
 			if not changeSignalMask(signalMaskBecomes, set: blocked) then panic("cannot give a thread its signals back")
 		#endif
-		profileStep(__Raw.threadContext(), walks: true, step: testStepStored)
-		everyThreadMeets(scheduler)
+		profileStepped(__Raw.threadContext(), walks: true, step: testStepStored)
+		everyThreadMeets()
 	end 'setProfileRate'
 
-	// everyThreadMeets has every thread go over to the scheduler's mark, which its caller has stored by an exchange. A thread that this walk
+	// profileMeetStored stores the code by which a thread that is born or ends meets the profile. The link leaves it out of a program without the
+	// scheduler, whose one thread does neither.
+	function profileMeetStored(profile Count)
+		__Raw.storeRelease(profile, offset: cpuProfileMeetCodeOffset, value: __Raw.codeAddress("threadProfileMet"))
+	end 'profileMeetStored'
+
+	// everyThreadMeets has every thread go over to the threads' mark, which its caller has stored by an exchange. A thread that this walk
 	// does not find on the list, or finds not born yet, reads the mark itself after it has stored that it is (joinProfiles): each side stores
 	// before it loads, in one order for all, so at least one of the two sees the other. It waits for none of them: a thread may be stopped,
 	// asleep or in a handler.
-	function everyThreadMeets(scheduler Count)
-		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	function everyThreadMeets()
+		var thread = profileThreads()
 		while thread != noThread 'threads'
-			profileMet(thread, scheduler: scheduler, walks: true)
+			profileMet(thread, walks: true)
 			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 		end 'threads'
 	end 'everyThreadMeets'
+
+	// profileThreads is the first of the threads that a profile samples, which contextAllNextOffset links: those that run green threads.
+	function profileThreads() returns Count
+		return __Raw.loadAcquire(schedulerOfThread(), offset: schedAllThreadsOffset)
+	end 'profileThreads'
+
+	// profileThreadsAlone is profileThreads in a program without the scheduler, which the link puts in its place: the main thread. The first start,
+	// which runs on it, asks first of all, and has it be a thread that a profile may sample, as initThread and workerMain do the scheduler's.
+	function profileThreadsAlone() returns Count
+		let main = __Raw.mainContextAddress()
+		if __Raw.loadAcquire(main, offset: contextProfileMarkOffset) != noProfileMark then return main
+		initThreadOn(noScheduler, context: main, block: semaMade(pagesTaken(threadBlockBytes)))
+		setThreadIdentity(main)
+		openProfileWords(main)
+		return main
+	end 'profileThreadsAlone'
 
 	// profileMark is the mark of the next profile of a rate, which it counts, or noProfileMark for noProfileRate.
 	function profileMark(profile Count, rate Count) returns Count
@@ -305,13 +378,13 @@
 	end 'profileMark'
 
 	// threadProfileMet is what the running thread does at its birth, where a profile runs (joinProfiles), and at its end, where one has run and
-	// the thread's word says already that it is out of them all (leaveProfiles). Both call it by schedProfileMeetCodeOffset.
+	// the thread's word says already that it is out of them all (leaveProfiles). Both call it by cpuProfileMeetCodeOffset.
 	function threadProfileMet(context Count) returns Count
 		if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) != noProfileMark 'born'
-			profileMet(context, scheduler: schedulerOf(context), walks: false)
+			profileMet(context, walks: false)
 			return 0
 		end 'born'
-		profileStep(context, walks: false, step: testStepStored)
+		profileStepped(context, walks: false, step: testStepStored)
 		#if os(Linux)
 			endCpuTimer(context)
 		#endif
@@ -321,19 +394,19 @@
 		return 0
 	end 'threadProfileMet'
 
-	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the scheduler's mark says. The thread itself
+	// profileMet is Go's setThreadCPUProfiler: a thread's mark, and on Linux its timer, become what the threads' mark says. The thread itself
 	// may run it, or a start or a stop for it (walks), or both at once. Every change is a compare-exchange, and one that fails has met another that
 	// did, so none waits for another.
 	//
-	// It looks at the scheduler's mark again after its changes. One that went by an older mark, because a stop came, or a stop and the next start,
+	// It looks at the threads' mark again after its changes. One that went by an older mark, because a stop came, or a stop and the next start,
 	// may have changed the thread after their walk was past it: it sees that here, takes back the timer that it gave, whose rate was the older
 	// profile's, and goes round.
-	function profileMet(context Count, scheduler Count, walks bool)
-		var mark = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+	function profileMet(context Count, walks bool)
+		var mark = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
 		while true 'meets'
-			profileStep(context, walks: walks, step: testStepRead)
+			profileStepped(context, walks: walks, step: testStepRead)
 			let open = profileMarkGiven(context, mark: mark if mark != noProfileMark else openToProfiles)
-			profileStep(context, walks: walks, step: testStepMarked)
+			profileStepped(context, walks: walks, step: testStepMarked)
 			#if os(Linux)
 				var gave = false
 				if mark == noProfileMark 'none'
@@ -341,11 +414,11 @@
 					takeCpuTimer(context, walks: walks)
 				end 'none' else 'runs'
 					// A thread that is refused a timer is sampled by the process's source (setProcessSource).
-					if open and not testHeld(scheduler, bits: testHoldNoProfileSource) then gave = giveCpuTimer(context, rate: mark and profileMarkRateMask, walks: walks)
+					if open and not profileHeld(testHoldNoProfileSource) then gave = giveCpuTimer(context, rate: mark and profileMarkRateMask, walks: walks)
 				end 'runs'
 			#endif
-			profileStep(context, walks: walks, step: testStepGiven)
-			let now = __Raw.loadAcquire(scheduler, offset: schedProfileMarkOffset)
+			profileStepped(context, walks: walks, step: testStepGiven)
+			let now = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset)
 			if not open or now == mark then return
 			#if os(Linux)
 				if gave then takeCpuTimer(context, walks: walks)
@@ -369,7 +442,7 @@
 	// as it is until the stop (endFailed).
 	function setProcessSource(rate Count)
 		#if os(Linux)
-			if rate != noProfileRate and testHeld(schedulerOfThread(), bits: testHoldNoProfileSource) then return
+			if rate != noProfileRate and profileHeld(testHoldNoProfileSource) then return
 			// The result is not looked at, as Go does not: the call takes the period of every rate, and none could be reported from here.
 			_ = setProcessCpuTimer(rate)
 		#endif
@@ -409,14 +482,14 @@
 			#endif
 			#if os(Linux)
 				var missed as Count
-				if not profileSignalCounts(context, signalContext: signalContext, missed: missed) and not testHeld(schedulerOf(context), bits: testHoldAnyProfileSource) then return 0
+				if not profileSignalCounts(context, signalContext: signalContext, missed: missed) and not profileHeld(testHoldAnyProfileSource) then return 0
 			#else
 				// What macOS lets go by is counted by the ticker (ticksLostTaken).
 				let missed = 0 as Count
 			#endif
 			let error = systemError()
 			takeSample(context, registers: signalContext, missed: missed)
-			if testHeld(schedulerOf(context), bits: testFailSampleCall) then _ = sysClose(noFd)
+			if profileHeld(testFailSampleCall) then _ = sysClose(noFd)
 			systemErrorIs(error)
 			return 0
 		end 'profileSignalled'
@@ -425,15 +498,14 @@
 		// sample is one: a thread that a stop has not reached yet, or a start, has another than the profile's. missed is how many further periods the
 		// signal stands for. They are lost samples, not a weight of this one: the time went by, and nobody saw where. Go's sigprof ignores them.
 		function takeSample(context Count, registers Count, missed Count)
-			let scheduler = schedulerOf(context)
-			let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
+			let profile = __Raw.cpuProfileAddress()
 			let frames = __Raw.frameBuffer(mostFramesBytes)
 			var count as Count
 			let flags = sampleStack(context, registers: registers, into: frames, count: count)
 			lockSamples(profile)
 			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == __Raw.loadAcquire(context, offset: contextProfileMarkOffset) 'sampled'
 				samplesLost(profile, count: missed)
-				addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
+				addSample(profile, flags: flags, frames: frames, count: count)
 			end 'sampled'
 			unlockSamples(profile)
 		end 'takeSample'
@@ -455,14 +527,31 @@
 
 	#if os(Windows) or os(macOS)
 		// ticksLostTaken takes what the ticker of the profile that runs, or that has just stopped, has counted as lost since the last take. A ticker
-		// may count for a tick that a stop overtook while the next profile runs already, whose own ticker then has not stored its mark yet: it starts
-		// once the last one is gone, and clears the count before it does. So no profile takes another's.
+		// may count for a tick that its stop overtook, and the count stays until the next ticker, which starts once the last one is gone, clears it
+		// and only then stores its mark. So no profile takes another's.
 		function ticksLostTaken(profile Count) returns Count
 			let mark = __Raw.loadAcquire(profile, offset: cpuProfileTickMarkOffset)
 			if (mark shr profileMarkCountShift) != __Raw.loadWord(profile, offset: cpuProfileCountOffset) then return 0
 			if __Raw.loadWord(profile, offset: cpuProfileTickLostOffset) == 0 then return 0
 			return __Raw.atomicExchange(profile, offset: cpuProfileTickLostOffset, value: 0)
 		end 'ticksLostTaken'
+	#endif
+
+	#if os(Windows) or os(macOS)
+		// tickPeriod is the time between two ticks of the profile with a mark.
+		function tickPeriod(mark Count) returns ProfilePeriod
+			return try (try nanosPerSecond / (mark and profileMarkRateMask) otherwise 0) as ProfilePeriod otherwise panic("a CPU profile has a rate from 1 to 1000")
+		end 'tickPeriod'
+
+		// ticksPassed is how many ticks after the one due at due have come due too.
+		function ticksPassed(due Count, period ProfilePeriod, now Count) returns Count
+			return leftUntil(now, now: due) / (period as Count)
+		end 'ticksPassed'
+
+		// tickPast is the deadline of the tick so many ticks after the one due at due.
+		function tickPast(due Count, period ProfilePeriod, ticks Count) returns Count
+			return __Raw.wrappingAdd(due, right: try (period as Count) * ticks otherwise panic("a program runs for less than all the time that a word holds"))
+		end 'tickPast'
 	#endif
 
 	// addSample writes a sample to the ring, after a record of the samples lost before it where there are any, or counts it lost where the
@@ -472,7 +561,7 @@
 	// the last, publishes the whole of what was written before it: a release, which arm64 orders after every store of the records, and which
 	// the writer's acquire of the word meets (ringWritten). The acquire of the other end meets the writer's release in the same way: the
 	// room that it says is free holds nothing that the writer still reads.
-	function addSample(scheduler Count, profile Count, flags Count, frames Count, count Count)
+	function addSample(profile Count, flags Count, frames Count, count Count)
 		let ring = __Raw.loadWord(profile, offset: cpuProfileRingOffset)
 		let written = __Raw.loadWord(profile, offset: cpuProfileWrittenOffset)
 		let lost = lostUnrecorded(profile)
@@ -495,7 +584,7 @@
 		for i in 0 upto count 'frames'
 			ringWord(ring, at: __Raw.wrappingAdd(__Raw.wrappingAdd(at, right: mxcpuSampleFramesOffset), right: frameWordsBytes(i)), value: __Raw.loadWord(frames, offset: frameWordsBytes(i)))
 		end 'frames'
-		handlerHold(scheduler, hold: testHoldSample, mark: testSampleHeld)
+		_ = profileHook(profileHookSample, first: testHoldSample, second: testSampleHeld)
 		publishRecords(profile, written: __Raw.wrappingAdd(at, right: bytes))
 	end 'addSample'
 
@@ -616,26 +705,52 @@
 		return 0
 	end 'sampleCallers'
 
-	// startProfileWriter starts the writer's thread.
-	function startProfileWriter(scheduler Count, profile Count)
-		startRuntimeThread(scheduler, thread: profileThread(scheduler, profile: profile, offset: cpuProfileWriterOffset, code: __Raw.codeAddress("profileWriterMain")))
-	end 'startProfileWriter'
-
 	// profileThread is the context for the next thread of the runtime's own that a word of the profile's names. The context of the last one is
 	// used again once that thread is gone from it, which it soon is: the stop has told it to end.
-	function profileThread(scheduler Count, profile Count, offset Count, code Count) returns Count
+	function profileThread(profile Count, offset Count) returns Count
 		var thread = __Raw.loadWord(profile, offset: offset)
 		if thread == noThread 'first'
-			thread = newRuntimeThread(scheduler, code: code)
+			thread = newProfileThread(offset)
 			__Raw.storeWord(profile, offset: offset, value: thread)
 			return thread
 		end 'first'
 		while __Raw.loadAcquire(thread, offset: contextEndOffset) != threadEndGone 'leaving'
 			osyield()
 		end 'leaving'
-		renewRuntimeThread(thread, code: code)
+		renewRuntimeThread(thread, code: __Raw.loadWord(thread, offset: contextStartCodeOffset))
 		return thread
 	end 'profileThread'
+
+	// newProfileThread is the context for the thread of the profile's that the word at offset is to name.
+	function newProfileThread(offset Count) returns Count
+		var code = __Raw.codeAddress("profileWriterMain")
+		#if os(Windows) or os(macOS)
+			if offset == cpuProfileTickerOffset then code = __Raw.codeAddress("profileTickerMain")
+		#endif
+		return newRuntimeThread(schedulerOfThread(), code: code)
+	end 'newProfileThread'
+
+	// newProfileThreadAlone is newProfileThread in a program without the scheduler, which the link puts in its place. The context and its block are
+	// pages of the system's own, so that such a program carries no heap for them, and the thread finds its code itself (profileThreadMain).
+	function newProfileThreadAlone(offset Count) returns Count
+		let context = pagesTaken(contextBytes + threadBlockBytes)
+		initThreadOn(noScheduler, context: context, block: semaMade(__Raw.wrappingAdd(context, right: contextBytes)))
+		return context
+	end 'newProfileThreadAlone'
+
+	// profileThreadMain is what a thread that the runtime makes runs in a program without the scheduler (workerMainAlone), whose only such threads are
+	// the profile's. It calls their code by name: a call by an address counts in the bound of a stack as one of each function whose address is
+	// taken (areadepth.maxon), so the fatal end that this code may come to would come back to it, and with no bound the program would carry the
+	// code by which an area grows.
+	function profileThreadMain(context Count)
+		#if os(Windows) or os(macOS)
+			if context == __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickerOffset) 'ticker'
+				profileTickerMain(context)
+				return
+			end 'ticker'
+		#endif
+		profileWriterMain(context)
+	end 'profileThreadMain'
 
 	// profileWriterMain is the writer, Go's profileWriter on a thread of its own: it writes what the ring holds every profileWritePeriod until
 	// the stop asks, or a write fails, then the end record, and closes the file. It is on no list of the threads that run green threads, so
@@ -647,13 +762,12 @@
 		#if os(Linux) or os(macOS)
 			if not changeSignalMask(signalMaskAdds, set: signalSetBit(profileSignal)) then panic("cannot block SIGPROF on the thread that writes a CPU profile")
 		#endif
-		let scheduler = schedulerOf(context)
-		let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
+		let profile = __Raw.cpuProfileAddress()
 		var error = 0 as Count
 		var whole = 0 as Count
 		while error == 0 'writes'
 			let asked = notetsleep(profile, offset: cpuProfileWakeOffset, nanos: profileWritePeriod)
-			_ = holdAt(scheduler, hold: testHoldProfileWriter, mark: testProfileWriterHeld, bits: testProfileWriterHeld, value: 0, blocking: false)
+			_ = profileHook(profileHookThread, first: testHoldProfileWriter, second: testProfileWriterHeld)
 			error = ringTaken(profile)
 			if error == 0 then whole = __Raw.loadWord(profile, offset: cpuProfileTakenOffset)
 			if asked and error == 0 'asked'
@@ -661,8 +775,8 @@
 				break 'writes'
 			end 'asked'
 		end 'writes'
-		if error != 0 then endFailed(context, scheduler: scheduler, profile: profile, length: whole)
-		let closeError = profileFileClosed(scheduler, profile: profile)
+		if error != 0 then endFailed(context, profile: profile, length: whole)
+		let closeError = profileFileClosed(profile)
 		if error == 0 then error = closeError
 		__Raw.storeWord(profile, offset: cpuProfileErrorOffset, value: error)
 		#if os(Linux) or os(macOS)
@@ -674,15 +788,15 @@
 	// profileFileClosed closes the file and gives 0 or the errno of a write whose failure the file system kept for the close. A close that a
 	// signal breaks off has closed the file, all of whose writes were taken, so the profile is whole. File.close gives that error to the
 	// program instead, as Go's Close does.
-	function profileFileClosed(scheduler Count, profile Count) returns Count
+	function profileFileClosed(profile Count) returns Count
 		#if os(Windows)
 			let handle = __Raw.loadWord(profile, offset: cpuProfileFileOffset)
 			__Raw.storeWord(profile, offset: cpuProfileFileOffset, value: invalidHandle)
 			return win32ErrorUnless(__Raw.callImport1("CloseHandle", arg1: handle))
 		#else
 			var closed = sysClose(__Raw.loadWord(profile, offset: cpuProfileFileOffset))
-			if testHeld(scheduler, bits: testBreakProfileClose) then closed = __Raw.wrappingSub(0, right: eintr)
-			if testHeld(scheduler, bits: testRefuseProfileClose) then closed = __Raw.wrappingSub(0, right: eio)
+			if profileHeld(testBreakProfileClose) then closed = __Raw.wrappingSub(0, right: eintr)
+			if profileHeld(testRefuseProfileClose) then closed = __Raw.wrappingSub(0, right: eio)
 			return 0 if interrupted(closed) else osErrorOf(closed)
 		#endif
 	end 'profileFileClosed'
@@ -742,9 +856,9 @@
 
 	// endFailed ends the profile whose write failed: no thread is sampled from here on, and the file, cut back to the length that holds whole
 	// records alone, has an end record that says so where the system still takes one. The stop may store the same marks at the same time.
-	function endFailed(context Count, scheduler Count, profile Count, length Count)
+	function endFailed(context Count, profile Count, length Count)
 		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: noProfileMark)
-		__Raw.storeRelease(scheduler, offset: schedProfileMarkOffset, value: noProfileMark)
+		__Raw.storeRelease(profile, offset: cpuProfileThreadsMarkOffset, value: noProfileMark)
 		if not profileTruncated(profile, length: length) or length < mxcpuHeaderBytes then return
 		let record = __Raw.frameBuffer(mxcpuEndBytes)
 		endRecord(record, status: mxcpuStatusAborted, duration: __Raw.wrappingSub(nanotime(context), right: __Raw.loadWord(profile, offset: cpuProfileStartedOffset)))
@@ -767,4 +881,41 @@
 		__Raw.storeWord(record, offset: mxcpuEndStatusOffset, value: status)
 		__Raw.storeWord(record, offset: mxcpuEndDurationOffset, value: duration)
 	end 'endRecord'
+
+	// What the profile asks a test's hook for: whether a bit of the hold set stands (first); a hold (first) of a thread, or of a signal's handler
+	// that takes a sample, with its mark (second); or a hold of a thread (first) at a step of its joining or leaving (second), as the thread
+	// itself or as the walk of a start or a stop makes it. Past them come the columns of macOS's tally, by a thread (first), whose value is second.
+	let profileHookHeld = 0 as Count
+
+	let profileHookThread = 1 as Count
+
+	let profileHookSample = 2 as Count
+
+	let profileHookOwnStep = 3 as Count
+
+	let profileHookWalkStep = 4 as Count
+
+	let profileHookTally = 8 as Count
+
+	// profileHook is where a test of the runtime holds a profile, by the code that it has stored in the profile's record: so the other programs carry
+	// none of the holds' code.
+	function profileHook(what Count, first Count, second Count) returns Count
+		let hook = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileHookOffset)
+		if hook == 0 then return 0
+		return __Raw.callCode3(hook, arg1: what, arg2: first, arg3: second)
+	end 'profileHook'
+
+	// profileHookAlone is profileHook in a program without the scheduler, whose record has the holds.
+	function profileHookAlone(what Count, first Count, second Count) returns Count
+		return 0
+	end 'profileHookAlone'
+
+	function profileHeld(bits Count) returns bool
+		return profileHook(profileHookHeld, first: bits, second: 0) != 0
+	end 'profileHeld'
+
+	// profileStepped is profileStep by the hook.
+	function profileStepped(context Count, walks bool, step Count)
+		_ = profileHook(profileHookWalkStep if walks else profileHookOwnStep, first: context, second: step)
+	end 'profileStepped'
 #endif

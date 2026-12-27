@@ -10747,9 +10747,14 @@ so the code at `run` must have released and freed what the behaviour holds by th
   with no bracket, and the read ends in the check of an ask (`preemptionPoint`). On Windows it holds the exit claim
   while a thread it stopped is suspended, which a thread that ends the process takes for good first (the runtime's
   exit door `exitProgram`, which the stub's fault handler and its end after main go through too, `exitProcess` and
-  `drainScheduler`), so `ExitProcess` never meets a suspended thread (Go's
-  suspendLock). The dump of the runtime's state ends the process without it: its writer is the monitor, and a stuck thread may hold
-  the claim for good.
+  `drainScheduler`), so it stops none once an end has begun. The dump of the runtime's state ends the process without it: its writer is the monitor,
+  and a stuck thread may hold the claim for good.
+- **`ExitProcess` never meets a suspended thread** (Go's suspendLock). It ends the other threads first, and a suspender among them would leave its
+  thread suspended for good. So whoever suspends a thread, the monitor or a CPU profile's ticker, takes one word for as long
+  (`suspensionBegun`, `suspensionDone`), and every end of the process, with the exit claim or without, goes through one function that takes the word for
+  good (`systemExit`, `suspensionsEnded`). It is no lock of the runtime's, since the fatal error of a broken lock ends the process too. An end
+  waits for a second at most, then ends the process by `TerminateProcess`, which waits for no thread. A thread that ends has its handle closed once no suspension
+  that may have read it is under way (`clearThreadIdentity`).
 - **An open on macOS blocks signals on its thread** (`openHeld`). XNU's `fifo_open` keeps nothing of an other end that
   comes as a signal breaks the open off, so the open made again, as Go's `os.OpenFile` makes it on darwin, can wait for
   good for an end that has come and gone. Linux's gives success once the other end has come, so nothing is blocked there.
@@ -10890,14 +10895,15 @@ processor or stop one, `Process.setExitCode`, which keeps its code in the stub's
 rather than in the scheduler's record, the semaphores' doors (`rt.sem.acquireAlone`, `rt.sem.acquireUntilAlone`,
 `rt.sem.releaseAlone`), whose one thread nobody else gives a unit, so that an acquire with no deadline that finds none ends the
 program with the report of a deadlock, its one line `main` and the reason (`deadlockAlone`, `runtime/deadlock.maxon`), and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
-one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
+one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is, and the forms of what a CPU profile takes
+of the scheduler (its lock, its threads and their starts and timed waits; "A CPU profile"); `exitBlocking` may switch to the scheduler, so without its substitute every program
 that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
 bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls
 `rt.runMain` either way:
 
 - **Without the scheduler** it is `rt.mainAlone`, which calls `main` (or each test of an executable of tests) by
   `rt.mainGreen` on the main thread's own stack, as the entry did before green threads, and gives its code, or the code
-  `Process.setExitCode` set last. The process has one thread; no scheduler, processor, monitor, event queue or green stack is
+  `Process.setExitCode` set last. The process has one thread, beside which only a CPU profile's writer and ticker run; no scheduler, processor, monitor, event queue or green stack is
   made, the main thread's context never names a scheduler, and a panic, a fault, the leak count (`liveBoxes`) and the exit
   read nothing of one. An empty program is about 5 KB, its code about 1.3 KB.
 - **With it**, `rt.runMain` calls the runtime's `mainRun` with the address of `rt.mainGreen`, and `main` runs as a green
@@ -11323,23 +11329,31 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   the door's second ending, with no exit hook run, so a coverage or heap profile file is then not written. On the machine
   model the path of the executable is no file, and the program ends with its offsets (`maxon-bin/model/fds.maxon`).
 
-**A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, on Linux and macOS, after Go's `runtime/pprof`: SIGPROF comes
-to a thread that runs green threads, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's
+**A CPU profile.** `runtime/cpuprofile.maxon` samples a program from inside, after Go's `runtime/pprof`: on Linux and macOS SIGPROF comes
+to a thread that runs green threads, or to the one thread of a program without the scheduler, its handler writes the calls of the code it stopped to a ring, and a thread of the runtime's
 writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.tsv`; the reader is `maxon-bin/mxdbg/mxcpu.maxon`).
 
 - **What a program pays.** Each thread looks for a profile once as it is born and once as it ends (`joinProfiles`, `leaveProfiles`), and a
   switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. The code that a look leads to is
-  called by its address in the scheduler's record, so nothing but `startCpuProfile` and `stopCpuProfile` names the rest, and a program
-  that reaches neither links none of it.
+  called by its address in the profile's record (`g.cpuProfile`, a part of the image's data), so nothing but `startCpuProfile` and
+  `stopCpuProfile` names the rest, and a program that reaches neither links none of it.
+- **Without the scheduler** a program of one thread runs the same profile and is given no scheduler for it, no monitor and no heap
+  ("Main with or without the scheduler"). The link puts a short form in the place of each routine that would need one: the profile's lock
+  (`profileLock`, the runtime's mutex, whose waiters park) is a word that nobody waits for; the threads that a profile samples
+  (`profileThreads`) are the main one; and the writer's and the ticker's records are pages of the system's own (`newProfileThread`), which
+  the thread finds its code by itself (`profileThreadMain`). Such a thread blocks every signal but the synchronous ones from its start on,
+  so a signal of the program's comes to its one thread. No code of the profile's is called by an address there, which would leave the stack's
+  area with no bound that the link can tell (`areadepth.maxon`). The path of the file is converted in the ring, which has no record yet, and the ring
+  is pages of the system's own in every program.
 - **Whose sample it is.** A mark is the rate and the number of the profile in the process. The handler returns at once on a thread with
   no profile's mark, and adds its sample only where the thread's mark is the profile's, which it asks under the profile's spin word. So a
   signal that comes late, after a stop or in the next profile, is no sample.
 - **How a thread meets a profile** (`profileMet`). The thread that starts or stops one goes over the scheduler's list of threads and gives each
   the mark, and on Linux the timer, or takes them away (`everyThreadMeets`), so a thread that computes without a switch is sampled from
-  the start on, and one that is idle at the stop keeps nothing. The start or the stop stores the scheduler's mark first and goes over the list
-  after; a thread that is born joins the list, opens its word, and reads the scheduler's mark after. Each stores before it loads, by exchanges in one
+  the start on, and one that is idle at the stop keeps nothing. The start or the stop stores the threads' mark first and goes over the list
+  after; a thread that is born joins the list, opens its word, and reads the threads' mark after. Each stores before it loads, by exchanges in one
   order for all, so at least one of the two sees the other. Where both do, each change is one compare-exchange, and the one that loses deletes
-  the timer that it made. Whoever has changed a thread looks at the scheduler's mark once more, and goes round where another start or stop has
+  the timer that it made. Whoever has changed a thread looks at the threads' mark once more, and goes round where another start or stop has
   come meanwhile. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for a thread, which may
   be stopped, asleep or in a handler.
 - **What sends SIGPROF on Linux** (`linux_cputimer.maxon`). As Go, each thread has a timer of its own processor time (`timer_create`), at the
@@ -11353,7 +11367,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   so a thread on it is sampled less often on a machine that is shared.
 - **What sends SIGPROF on macOS** (`macos_cputicker.maxon`). A thread of the runtime's own, the ticker, that starts and ends with
   the profile. Go has `setitimer` do it, but macOS gives that signal to whichever thread enters the system next, which charges work to the wait
-  after it (golang/go#57722). The ticker has every signal blocked and macOS's real-time policy, and its deadlines stand a period apart
+  after it (golang/go#57722). The ticker blocks every signal but the synchronous ones and has macOS's real-time policy, and its deadlines stand a period apart
   however late it wakes; of those that have passed as it wakes it makes the last and leaves the others out, and what the threads used meanwhile is lost samples. A program
   that macOS holds in the background (`taskpolicy -b`) gets few samples, about one in ten, since macOS has the ticker run as seldom there as the rest of the program. At each tick it looks at every thread that runs green threads and
   has the profile's mark. One in a sleep of the runtime's own (`contextAsleepOffset`), as an idle
@@ -11386,8 +11400,12 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   nothing, and the ticker never waits for a thread: it counts lost samples in a word of its own, by an atomic add, and the next record of lost ones takes them in (`ticksLostTaken`), since
   the thread that holds the profile's spin word may have no processor for a tenth of a second. A system that refuses the ticker one of the calls ends the program, since it would be
   such a pthread.
-- **The last signal of a ticker.** A stop does not wait for the ticker, so a signal of its may come once the next profile has given the thread its
-  mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
+- **The last signal of a ticker.** A stop does not wait for the ticker. The next start does, before it stores its mark or clears the note that the
+  stop woke: a ticker that found either would tick on, and the start would wait for its end for good. A signal that the ticker sent may still
+  come once the next profile has given the thread its mark. Each signal carries the time at which the ticker looked at the thread, and one from before the profile began is no sample (`tickCounts`).
+- **On Windows** (`windows_cputicker.maxon`) the ticker suspends each thread that has run since its last tick, walks its stack and lets it go. It does
+  so under the word of the suspensions (`suspensionBegun`), which every end of the process takes for good ("Green threads"), so no program
+  ends with its thread suspended, one without the scheduler either. A tick that finds the word taken counts the thread's sample as lost.
 - **The walk** (`sampleStack`). The place, then the stopped function's own return where no frame record holds it (`stoppedReturn`, as a stack trace asks), then
   the return of each frame record, 64 addresses at most. Returns are written as they lie on the stack, a changed one as the one it had. A thread
   in the system's code or on its own stack for a green thread is sampled by its system record, at the call. A stop in `rt.asyncPreempt` or

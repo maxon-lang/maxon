@@ -1,13 +1,14 @@
 // On Windows exiting during a 1000 Hz CPU profile tick succeeds cleanly every time (20 children exiting with code 42 while
-// worker threads are sampled), and holding schedExitClaimOffset causes ticks to be counted as due and lost without suspending.
+// worker threads are sampled), and while another holds the word of the suspensions (suspensionBegun) ticks are counted as due and lost without suspending.
 // with: runtime/cpuprofiles
 // with: runtime/lots
 // with: runtime/members
 // with: runtime/runs
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// expect-scheduler: used
 // deadline-ms: 30000
 //> twenty children exited cleanly during ticks: yes
-//> holding exit claim counts ticks as lost: yes
+//> holding the word of the suspensions counts ticks as lost: yes
 //> taken plus lost equals due: yes
 
 let testVerb = "exit-child"
@@ -22,11 +23,11 @@ let testChildMs = 15 as Count
 
 let testChildRate = 1000 as Count
 
-let testClaimPath = "win-exit-claim.mxcpu"
+let testWordPath = "win-word.mxcpu"
 
-let testClaimTicks = 10 as Count
+let testWordTicks = 10 as Count
 
-let testClaimTimeoutNanos = 5000000000 as Count
+let testWordTimeoutNanos = 5000000000 as Count
 
 let testWaitMs = 15000 as Count
 
@@ -37,7 +38,7 @@ function main() returns ExitCode
 			return 0
 		end 'child'
 		testTwentyExits()
-		testExitClaimBlocksTicker()
+		testSuspensionBlocksTicker()
 	#endif
 	return 0
 end 'main'
@@ -100,15 +101,17 @@ end 'main'
 		reportIs("twenty children exited cleanly during ticks", ok: ok)
 	end 'testTwentyExits'
 
-	function testExitClaimBlocksTicker()
+	function testSuspensionBlocksTicker()
 		let scheduler = schedulerOfThread()
-		let profile = cpuProfileMade(scheduler)
-		// The claim is taken before the first tick, so that no sample that had passed the claim is written under it.
+		let profile = __Raw.cpuProfileAddress()
+		// The word is taken before the first tick, so that no sample that had passed it is written under it.
 		testHoldsChange(scheduler, clear: 0, add: testHoldTickWake)
-		sourcedCpuProfileBegun(testClaimPath, rate: 500)
+		sourcedCpuProfileBegun(testWordPath, rate: 500)
 		holdUntil(scheduler, hold: testHoldTickWake, bits: testTickWakeHeld, value: testTickWakeHeld)
-		lock(scheduler, offset: schedExitClaimOffset)
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testClaimTimeoutNanos)
+		while not suspensionBegun() 'another'
+			__Raw.spinPause()
+		end 'another'
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testWordTimeoutNanos)
 		let dueStart = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		let lostStart = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
 		let writtenStart = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
@@ -117,26 +120,26 @@ end 'main'
 			let dueDelta = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)
 			let lostNow = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
 			let lostDelta = __Raw.wrappingSub(lostNow, right: lostStart) if lostNow >= lostStart else 0
-			if dueDelta >= testClaimTicks and (lostDelta >= testClaimTicks or __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) != writtenStart) then break 'hold'
+			if dueDelta >= testWordTicks and (lostDelta >= testWordTicks or __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) != writtenStart) then break 'hold'
 			procyield(100)
 		end 'hold'
 		let lostEnd = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
 		let lostWhileHeld = __Raw.wrappingSub(lostEnd, right: lostStart) if lostEnd >= lostStart else 0
 		let dueWhileHeld = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)
 		let writtenWhileHeld = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset), right: writtenStart)
-		unlock(scheduler, offset: schedExitClaimOffset)
-		if dueWhileHeld < testClaimTicks then panic("ticker did not reach {testClaimTicks} due ticks while exit claim was held (due {dueWhileHeld}, lost {lostWhileHeld})")
+		suspensionDone()
+		if dueWhileHeld < testWordTicks then panic("ticker did not reach {testWordTicks} due ticks while the word of the suspensions was held (due {dueWhileHeld}, lost {lostWhileHeld})")
 		var length as Count
-		let file = cpuProfileEnded(testClaimPath, length: length)
+		let file = cpuProfileEnded(testWordPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		let claimOk = dueWhileHeld >= testClaimTicks and writtenWhileHeld == 0 and lostWhileHeld >= testClaimTicks and lost >= lostWhileHeld
-		reportIs("holding exit claim counts ticks as lost", ok: claimOk)
+		let wordOk = dueWhileHeld >= testWordTicks and writtenWhileHeld == 0 and lostWhileHeld >= testWordTicks and lost >= lostWhileHeld
+		reportIs("holding the word of the suspensions counts ticks as lost", ok: wordOk)
 		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
-		if not claimOk or __Raw.wrappingAdd(taken, right: lost) != due then print("claim: taken {taken}, lost {lost}, due {due}, heldDue {dueWhileHeld}, heldLost {lostWhileHeld}, heldWritten {writtenWhileHeld}\n")
-		fileRemoved(testClaimPath)
-	end 'testExitClaimBlocksTicker'
+		if not wordOk or __Raw.wrappingAdd(taken, right: lost) != due then print("word: taken {taken}, lost {lost}, due {due}, heldDue {dueWhileHeld}, heldLost {lostWhileHeld}, heldWritten {writtenWhileHeld}\n")
+		fileRemoved(testWordPath)
+	end 'testSuspensionBlocksTicker'
 #endif

@@ -17,6 +17,7 @@
 // at a period of a thousand.
 // with: runtime/looks
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: used
 //> 400 used: owed 400, sampled 0, lost 0, more
 //> 700 more: owed 1100, sampled 0, lost 0, more
 //> nothing: owed 1100, sampled 0, lost 0, no more
@@ -48,8 +49,6 @@
 //> of the last profile: no sample, sampled 1000
 //> of the last profile, in a call: no sample, sampled 1000
 
-let testPeriod = 1000000 as Count
-
 // A profile's mark holds its rate alone in its lowest bits.
 let testMark = 1000 as Count
 
@@ -71,7 +70,7 @@ end 'main'
 		let used = keep(wordBytes)
 		__Raw.storeWord(used, offset: 0, value: 0)
 		let context = __Raw.threadContext()
-		let profile = cpuProfileMade(schedulerOfThread())
+		let profile = __Raw.cpuProfileAddress()
 		meetThread(context, mark: testMark, leftOut: 0)
 		__Raw.storeWord(context, offset: contextUsedOffset, value: 0)
 		testUsed("400 used", used: used, samples: 0, micros: 400)
@@ -129,7 +128,7 @@ end 'main'
 			end 'late'
 		end 'samples'
 		let nanos = try micros * testMicro otherwise panic("the test's times are small")
-		let more = settleUse(context, profile: cpuProfileMade(schedulerOfThread()), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: testPeriod, leftOut: leftOut, leftBefore: leftBefore, spares: spares)
+		let more = settleUse(context, profile: __Raw.cpuProfileAddress(), used: __Raw.wrappingAdd(__Raw.atomicAdd(used, offset: 0, value: nanos), right: nanos), period: tickPeriod(testMark), leftOut: leftOut, leftBefore: leftBefore, spares: spares)
 		print("{name}: {testDebts(context)}, {"more" if more else "no more"}\n")
 	end 'testUsed'
 
@@ -140,6 +139,6 @@ end 'main'
 	end 'testTaken'
 
 	function testDebts(context Count) returns String
-		return "owed {__Raw.loadWord(context, offset: contextOwedOffset) / testMicro}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}, lost {__Raw.loadWord(cpuProfileMade(schedulerOfThread()), offset: cpuProfileTickLostOffset)}"
+		return "owed {__Raw.loadWord(context, offset: contextOwedOffset) / testMicro}, sampled {__Raw.loadWord(context, offset: contextSampledOffset) / testMicro}, lost {__Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickLostOffset)}"
 	end 'testDebts'
 #endif
