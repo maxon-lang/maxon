@@ -505,12 +505,10 @@ release's version as its heading when the release is cut.
   Fix: rename or remove one of the two members or conformances, meet the region bound at the conformer, or mark the
   method `export`. Where the method the call ran before was meant, call it through a bound of its interface, or rename the
   new one.
-- A type parameter that a literal and a value of an alias both name is of that alias whichever is written first, where a literal
-  written first could make it the type that its own numbers have: a float beside a `Price`, or an integer in a literal in
-  another beside an `Amount`. So with `lastOf(a Array with T, b T)`, `lastOf([2.5], b: price())` is a `Price` where it was a
-  `FullRangeFloat`, and `lastOf([("a", 1)], b: ("b", amount()))` a `(String, Amount)`. A use that needs the wider type is
-  `E3005`, as it was with the arguments the other way round, and a literal beside values of two aliases that share none is
-  `E3180`, as those two alone are: `[2.5]` before the arrays `[price]` and `[rate]`.
+- A type parameter that a float literal and a value of an alias both name is of that alias whichever is written first, where a
+  literal written first made it the type that its own numbers have. So with `lastOf(a Array with T, b T)`,
+  `lastOf([2.5], b: price())` is a `Price` where it was a `FullRangeFloat`. A use that needs the wider type is `E3005`, as it
+  was with the arguments the other way round.
   Fix: cast the result to the type the use needs (`lastOf([2.5], b: price()) as FullRangeFloat`), or the value where it is given.
 - A user-declared generic union's `fromName` call is `E3179` when nothing supplies its type arguments. A `Droppable` bound on
   `T` leaves `T` unknown even when `Choice.fromName("empty")` selects a case without a payload.
