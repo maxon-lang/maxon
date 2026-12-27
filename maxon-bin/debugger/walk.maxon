@@ -486,14 +486,16 @@ type FrameWalk
 
 	// placeIn is placeOf by the context of the thread. A stack pointer that no stack of the thread's holds, below the low end of its own, is of
 	// that one where the thread is on it, as the runtime's listings have it (pastLowEnd, runtime/trace.maxon): code of the system's that takes
-	// a frame of many pages and touches none on the way down has it there at an overflow.
+	// a frame of many pages and touches none on the way down has it there at an overflow. A thread that names no green thread may have yet to
+	// switch off the stack of the one that it named last, so there the stack pointer has to be near the low end.
 	function placeIn(memory M, context Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
 		if not stacks.isSome() then return StackPlace.of(StackEnds.unrecorded(), sp: sp)
 		let records = stacks.clone().unwrap()
 		let held = records.endsHolding(memory, context: context, thread: thread, sp: sp)
 		if context == 0 or kindOfStack(held.name) != StackKind.unrecorded then return StackPlace.of(held, sp: sp)
 		let own = records.ownEnds(memory, context: context, thread: thread)
-		let isOwn = sp < own.low and (not records.namesGreen(memory, context: context) or self.hasLeftGreen(memory, context: context))
+		if sp >= own.low then return StackPlace.of(held, sp: sp)
+		let isOwn = self.hasLeftGreen(memory, context: context) if records.namesGreen(memory, context: context) else target.withinStackFaultReach(sp, b: own.low)
 		return StackPlace.of(own if isOwn else held, sp: sp)
 	end 'placeIn'
 

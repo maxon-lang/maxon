@@ -4979,7 +4979,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
     from are so told each by its own end. A stack pointer below the low end of the thread's own stack that is on no other of its stacks is of that
-    one where the thread is on it (`placeIn`), as in the runtime's lists ("Stack traces", "What a walk trusts"). A stack of no record never moves and is measured from the end of memory. The CPU
+    one where the thread is on it (`placeIn`), as in the runtime's lists ("Stack traces", "What a walk trusts"), and near its low end where the
+    context names no green thread. A stack of no record never moves and is measured from the end of memory. The CPU
     profile tells one stack from another by the same place of its outermost frame, so a green thread is one row of its
     stacks wherever its stack lies, and a later green thread on the same memory another.
   - **Frames** are unwound by the frame pointer: the top frame by the code of its function (`push rbp; mov rbp, rsp`, or
@@ -11064,8 +11065,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
   address read is the frame record that the list starts from; for a fault on a thread's own stack it is the higher of the faulting
   stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard, or further down where code of the
-  system's took a frame of many pages and touched none on the way. One below the guard is of the thread's own stack where the thread is on
-  that stack, by its context's words, and the address is not of its signal stack (`runningStack`, `pastLowEnd`). The guard is where the maker of the stack put
+  system's took a frame of many pages and touched none on the way. One below the guard is of the thread's own stack where a call has left
+  the green thread's, or where the context names no green thread and the guard is within `stackFaultReach`, and the address is not of the thread's
+  signal stack (`failedStackHolds`, `pastLowEnd`): a thread names its green thread no more before it switches off that one's stack, which may lie
+  below the guard. A sample of the CPU profiler's takes no stack pointer below the guard for the own stack's (`stackHolds`). The guard is where the maker of the stack put
   it: for a macOS worker's, pthread is asked for the bounds of the stack, which it makes larger than it is told to. On Windows that floor is the
   listing's own frame record: the stack is committed down to there, since the handler stays on it. A green thread's stack has no
   guard and is committed whole, so all of it may be read (`failingStart`).

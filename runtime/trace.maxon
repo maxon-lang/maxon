@@ -138,8 +138,8 @@ function stoppedRegister(registers Count, register SignalRegister) returns Count
 end 'stoppedRegister'
 
 // threadStack is whether the stack of context's thread holds an address of live stack, and what a walk of the records above it may
-// read, low up to high, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there or
-// further down (pastLowEnd), but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
+// read, low up to high, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there,
+// but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
 // tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
 // is into the program's code.
 function threadStack(context Count, live Count, sets low Count, sets high Count) returns bool
@@ -147,7 +147,7 @@ function threadStack(context Count, live Count, sets low Count, sets high Count)
 		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
 		let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
 		let top = __Raw.loadWord(context, offset: contextStackRootOffset)
-		let held = live <= top and (live >= guard or pastLowEnd(context, live: live))
+		let held = live >= guard and live <= top
 		low = live if live > floor else floor
 		high = top if held else noStackTop
 		return held
@@ -157,11 +157,29 @@ function threadStack(context Count, live Count, sets low Count, sets high Count)
 	#endif
 end 'threadStack'
 
-// pastLowEnd is whether a stack pointer below the guard of the own stack of context's thread may be that stack's: code of the system's that
+// failedStackHolds is threadStack for the list of a failure, whose stack pointer may be the stack's from below its guard (pastLowEnd), g being
+// the green thread that the thread names.
+function failedStackHolds(context Count, g Count, live Count, sets low Count, sets high Count) returns bool
+	if threadStack(context, live: live, low: low, high: high) then return true
+	if not pastLowEnd(context, g: g, live: live) then return false
+	high = __Raw.loadWord(context, offset: contextStackRootOffset)
+	return true
+end 'failedStackHolds'
+
+// pastLowEnd is whether a stack pointer below the guard of the own stack of context's thread is that stack's: code of the system's that
 // takes a frame of many pages and touches none on the way down has it there at an overflow. It is not where it lies on the thread's signal
-// stack or in the guard below that, since a handler runs there. Whether the thread is on its green thread's stack, the caller asks.
-function pastLowEnd(context Count, live Count) returns bool
+// stack or in the guard below that, since a handler runs there.
+//
+// A thread that has left the stack of its green thread g is on its own, however far down. One that names no green thread may have
+// yet to switch off the stack of the one that it named last, so there the stack pointer has to be as near to the guard as that of a
+// fault that is a stack overflow (stackFaultReach). A green thread's stack that lies as near below the guard is still taken for the thread's
+// own: the list then reads the own stack from the guard up, which a frame pointer into the green one's leads nowhere in.
+function pastLowEnd(context Count, g Count, live Count) returns bool
 	#if os(Linux) or os(macOS)
+		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+		if live >= guard then return false
+		let near = __Raw.wrappingSub(guard, right: live) <= stackFaultReach
+		if not (near if g == noGreen else leftGreenStack(context, g: g)) then return false
 		let signals = __Raw.loadWord(context, offset: contextSignalStackOffset)
 		return signals == noStack or live < __Raw.wrappingSub(signals, right: stackGuardBytes) or live > __Raw.wrappingAdd(signals, right: faultStackGuarantee)
 	#else
@@ -188,29 +206,21 @@ function greenStackHolds(g Count, live Count, sets low Count, sets high Count) r
 	return held
 end 'greenStackHolds'
 
-// runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own.
+// runningStack is threadStack of either stack of the running thread, its green thread's (greenStackHolds) or its own (failedStackHolds).
 //
 // While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
 // it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
 // (nextFrameRecord). On x64 the stack pointer is above that record from its load to the push that starts the record, and nothing lies
 // between the two bounds.
-//
-// A stack pointer below the guard of the thread's own stack is that stack's only where the thread is on it (pastLowEnd): it names no green
-// thread, or a call has left the green one's.
 function runningStack(live Count, sets low Count, sets high Count) returns RunningStack
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g != noGreen 'green'
 		if greenStackHolds(g, live: live, low: low, high: high) then return RunningStack.green
 	end 'green'
-	if not threadStack(context, live: live, low: low, high: high) then return RunningStack.neither
-	let left = g != noGreen and leftGreenStack(context, g: g)
-	if g != noGreen and not left and live < __Raw.loadWord(context, offset: contextStackGuardOffset) 'notOwn'
-		high = noStackTop
-		return RunningStack.neither
-	end 'notOwn'
+	if not failedStackHolds(context, g: g, live: live, low: low, high: high) then return RunningStack.neither
 	high = threadBound(context, g: g)
-	return RunningStack.green if left else RunningStack.thread
+	return RunningStack.green if g != noGreen and leftGreenStack(context, g: g) else RunningStack.thread
 end 'runningStack'
 
 // threadBound is what the frame records on the own stack of context's thread lie below: the record of the call that left the stack of the
@@ -485,7 +495,8 @@ function listAlone(registers Count, caller Count) returns Count
 	var fp as Count
 	var low as Count
 	var high as Count
-	_ = threadStack(__Raw.threadContext(), live: failingStart(registers, own: caller, first: first, fp: fp), low: low, high: high)
+	let live = failingStart(registers, own: caller, first: first, fp: fp)
+	_ = failedStackHolds(__Raw.threadContext(), g: noGreen, live: live, low: low, high: high)
 	var line = traceLine(__Raw.frameBuffer(traceListBytes))
 	traceHeader(line)
 	while line != noLine 'lists'
