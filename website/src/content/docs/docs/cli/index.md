@@ -211,7 +211,7 @@ file or directory and `build.why=<text>` where it carries a text. The reason is 
 `optionsChanged` (the options, the absolute path of the program built, and the absolute paths of the compiler's runtime and library
 directories), `sourceChanged` and `sourceMissing` (a file the build read), `listingChanged` (a directory its discovery
 listed), `libraryWordsChanged` (the words declared by the library's modules that the program does not name, which decide which
-of them it reaches), `outputChanged` and `outputMissing` (a file it wrote), `staleDebugInfo` (the build keeps no debug info, and a `.mxdbg` file
+of them it reaches), `headerAppeared` (a file is at a path where a C header was looked for and not found), `outputChanged` and `outputMissing` (a file it wrote), `staleDebugInfo` (the build keeps no debug info, and a `.mxdbg` file
 that it removes lies beside the output); or, for a build that keeps no record, `cacheUnused` (the cache
 off, or an option that uses none), `noCacheRoot`, `outputUnkept` (an output in the system's directory of temporary files
 while the cache root is outside it, or in a build directory of `test`, `.maxon/test/`, whose record no later build would read) and `outputUnidentified` (an output with no identity to key a record by), the last after its warning.

@@ -1,8 +1,9 @@
 // A build's record: what `build` keeps, under the cache root, of the output it delivers (Options.deliversBuild), so that a build
 // of an output that nothing it was made from has changed since says Up to date and compiles nothing. The record holds the
 // digest of the build's options (BuildKeyInputs), the compiler's identity, each file the build read with the digest of the
-// bytes it read, each directory its discovery listed with the digest of what the listing admitted, and each file the build
-// wrote with its digest as written. Freshness is decided by those contents alone, never by a file's time.
+// bytes it read, each directory its discovery listed with the digest of what the listing admitted, each path at which the
+// reader of C headers found nothing, and each file the build wrote with its digest as written. Freshness is decided by those
+// contents and by what is there alone, never by a file's time.
 
 let buildRecordsFolder = "builds"
 
@@ -10,7 +11,7 @@ let buildRecordExtension = ".mxbr"
 
 let buildRecordMagic = "maxon build record"
 
-let buildRecordFormat = 3 as Count
+let buildRecordFormat = 4 as Count
 
 // compiledReport and upToDateReport start the one line a delivered build writes on standard output, and waitingReport the line
 // it writes on standard error when another build holds its output: tests/servers/cli's build cases match them.
@@ -20,12 +21,15 @@ let upToDateReport = "Up to date -> "
 
 let waitingReport = "waiting for another build of "
 
-// fileInputTag, listingInputTag and libraryWordsInputTag write which kind of input a record holds (RecordedInput).
+// fileInputTag, listingInputTag, libraryWordsInputTag and absentInputTag write which kind of input a record holds
+// (RecordedInput).
 let fileInputTag = 0 as Count
 
 let listingInputTag = 1 as Count
 
 let libraryWordsInputTag = 2 as Count
+
+let absentInputTag = 3 as Count
 
 // everyEntryTag, suffixedEntriesTag and namedEntryTag write which entries a recorded listing read (project.EntryNames).
 let everyEntryTag = 0 as Count
@@ -60,11 +64,13 @@ end 'sourceReadsOf'
 // digest of its bytes; a directory its discovery listed, with the entries the listing admitted and their digest; or the words of
 // the library's modules, by the files of the modules, with their digest (reachDigest), which decide which modules the program
 // reaches beside the files the record holds of them, and which the record reads from the library's names index, kept by the
-// files' times, or a scan of the files where the index is not kept for them.
+// files' times, or a scan of the files where the index is not kept for them; or a path at which the reader of C headers
+// found nothing.
 union RecordedInput
 	file(read SourceRead)
 	listing(listed project.RecordedListing)
 	libraryWords(files LibraryFiles, digest table.Digest)
+	absent(path String)
 end 'RecordedInput'
 
 typealias RecordedInputs = Array with RecordedInput
@@ -165,16 +171,17 @@ function buildKeyOf(options Options, compiler table.Digest, program String) retu
 end 'buildKeyOf'
 
 // BuildPlan is where a delivered build keeps its record, the digests the record is held to, and what the build read before its
-// compile began: the directories its discovery listed and the runtime's files.
+// compile began: the directories its discovery listed, the runtime's files and what was read for the C libraries.
 type BuildPlan
 	var record as String
 	var key as table.Digest
 	var compiler as table.Digest
 	var listings as project.RecordedListings
 	var runtime as SourceReads
+	var foreign as RecordedInputs
 
 	static function make(consumes record String, consumes key table.Digest, consumes compiler table.Digest) returns BuildPlan
-		return BuildPlan{record: record, key: key, compiler: compiler, listings: project.RecordedListings.create(0), runtime: SourceReads.create(0)}
+		return BuildPlan{record: record, key: key, compiler: compiler, listings: project.RecordedListings.create(0), runtime: SourceReads.create(0), foreign: RecordedInputs.create(0)}
 	end 'make'
 end 'BuildPlan'
 
@@ -200,6 +207,28 @@ function planWithReads(consumes plan BuildPlan, listings project.RecordedListing
 	read.runtime = runtime.clone()
 	return read
 end 'planWithReads'
+
+// readForForeignLibraries keeps in the plan of recording what was read for the C libraries of a build's foreignLibraries:
+// each file read, a header or a library, with the digest of the bytes read (project.contentDigest), and each path where the
+// reader of headers found nothing. A call adds to what the calls before it kept, and no later prepare of the build drops it.
+function readForForeignLibraries(mutates recording BuildRecording, files SourceReads, absent ast.StringList)
+	let was = exchange(recording, value: BuildRecording.unkept)
+	match consumes was 'recording'
+		kept(plan) then recording = BuildRecording.kept(planWithForeign(plan, files: files, absent: absent))
+		unkept then return
+	end 'recording'
+end 'readForForeignLibraries'
+
+function planWithForeign(consumes plan BuildPlan, files SourceReads, absent ast.StringList) returns BuildPlan
+	var read = plan
+	for file in files 'files'
+		read.foreign.push(RecordedInput.file(file.clone()))
+	end 'files'
+	for path in absent 'absent'
+		read.foreign.push(RecordedInput.absent(path.clone()))
+	end 'absent'
+	return read
+end 'planWithForeign'
 
 // discoveryWalk is the walk of a build's runtime and discovery: one that records each directory it lists where the build keeps a
 // record, so that an entry added or removed is seen.
@@ -357,6 +386,8 @@ union CompileReason
 	sourceMissing(path String)
 	listingChanged(dir String)
 	libraryWordsChanged
+	// headerAppeared is a file at a path where the reader of C headers found nothing.
+	headerAppeared(path String)
 	outputChanged(path String)
 	outputMissing(path String)
 	staleDebugInfo(path String)
@@ -380,6 +411,7 @@ union CompileReason
 			sourceMissing gives "sourceMissing"
 			listingChanged gives "listingChanged"
 			libraryWordsChanged gives "libraryWordsChanged"
+			headerAppeared gives "headerAppeared"
 			outputChanged gives "outputChanged"
 			outputMissing gives "outputMissing"
 			staleDebugInfo gives "staleDebugInfo"
@@ -402,6 +434,7 @@ union CompileReason
 			sourceChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			sourceMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			listingChanged(dir) then attrs.push(LogAttr.string(pathAttribute, value: dir.clone()))
+			headerAppeared(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			staleDebugInfo(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
@@ -433,9 +466,9 @@ function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known
 	print("{compiledReport}{c.output}\n")
 end 'deliverBuild'
 
-// inputsOf are the inputs the build of the compile c read, the one list its record holds them in: the runtime's files, which it
-// read before its compile, those of each module its compile parsed, each directory its discovery listed, and the words of the
-// library's modules where it compiled the library.
+// inputsOf are the inputs the build of the compile c read, which its record holds in one list with what was read for the C
+// libraries (keepBuildRecord): the runtime's files, which it read before its compile, those of each module its compile parsed,
+// each directory its discovery listed, and the words of the library's modules where it compiled the library.
 function inputsOf(plan BuildPlan, c Compile, known Known) returns RecordedInputs
 	var inputs = RecordedInputs.create(0)
 	for read in plan.runtime 'runtime'
@@ -461,8 +494,9 @@ function placedFiles(delivered Option with ast.Delivery) returns ast.StringList
 	end 'delivered'
 end 'placedFiles'
 
-// keepBuildRecord writes the record of plan, of a build that read inputs and wrote written, whole (replaceWhole), and keeps
-// the records' directory bounded; a written file that cannot be read back keeps no record.
+// keepBuildRecord writes the record of plan, of a build that read inputs, and for its C libraries what the plan holds, and
+// wrote written, whole (replaceWhole), and keeps the records' directory bounded; a written file that cannot be read back
+// keeps no record.
 function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs RecordedInputs)
 	var outputs = SourceReads.create(0)
 	for path in written 'written'
@@ -476,10 +510,13 @@ function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs Recorded
 	w.count(buildRecordFormat)
 	w.digest(plan.key)
 	w.digest(plan.compiler)
-	w.count(inputs.count())
+	w.count(inputs.count() + plan.foreign.count())
 	for input in inputs 'inputs'
 		writeInput(w, input: input)
 	end 'inputs'
+	for input in plan.foreign 'foreign'
+		writeInput(w, input: input)
+	end 'foreign'
 	writeReads(w, reads: outputs)
 	let at = try FilePath.from(plan.record) otherwise return
 	try replaceWhole(at, bytes: w.bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
@@ -491,6 +528,7 @@ function writeInput(mutates w table.ByteWriter, input RecordedInput)
 		file(read) then writeFileInput(w, read: read)
 		listing(listed) then writeListingInput(w, listed: listed)
 		libraryWords(files, digest) then writeLibraryWordsInput(w, files: files, digest: digest)
+		absent(path) then writeAbsentInput(w, path: path)
 	end 'input'
 end 'writeInput'
 
@@ -519,6 +557,11 @@ function writeLibraryWordsInput(mutates w table.ByteWriter, files LibraryFiles, 
 	w.digest(digest)
 end 'writeLibraryWordsInput'
 
+function writeAbsentInput(mutates w table.ByteWriter, path String)
+	w.count(absentInputTag)
+	writeRecordedPath(w, path: path)
+end 'writeAbsentInput'
+
 function writeRead(mutates w table.ByteWriter, read SourceRead)
 	writeRecordedPath(w, path: read.path)
 	w.digest(read.digest)
@@ -533,8 +576,10 @@ end 'writeReads'
 
 // writeRecordedPath writes a path a record holds absolute: the record is read by a build from any working directory, where a
 // relative path names another file, and a build that names its program or output relatively records the paths as named.
+// Every `..` stays for the file system to answer: after a symbolic link, folding it would name another file.
 function writeRecordedPath(mutates w table.ByteWriter, path String)
-	w.text(project.absolutePath(path))
+	let named = try FilePath.from(path) otherwise panic("driver: a build's record of {path}, which is no path")
+	w.text(named.anchoredAt(table.workingDirectory()).path)
 end 'writeRecordedPath'
 
 function writeEntryNames(mutates w table.ByteWriter, names project.EntryNames)
@@ -623,15 +668,30 @@ enum RecordedFiles
 end 'RecordedFiles'
 
 // inputChange reads an input of the build from r, and is why the build compiles where the input no longer holds what the build
-// read, or none where it does: a file its bytes, a listing the entries it admitted, and the library the words of its modules, read
-// as a compile by compiler with its cache at cacheDir reads them (reachNow).
+// read, or none where it does: a file its bytes, a listing the entries it admitted, the library the words of its modules, read
+// as a compile by compiler with its cache at cacheDir reads them (reachNow), and an absent path still nothing to read.
 function inputChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
 	let tag = r.count()
 	if tag == fileInputTag then return fileChange(r, of: RecordedFiles.read)
 	if tag == listingInputTag then return listingChange(r)
 	if tag == libraryWordsInputTag then return libraryWordsChange(r, compiler: compiler, cacheDir: cacheDir)
+	if tag == absentInputTag then return absenceChange(r)
 	return Option.some(CompileReason.recordBroken)
 end 'inputChange'
+
+// absenceChange reads an absent path from r, and is why the build compiles where the reader of C headers no longer finds
+// nothing there. The reader itself is asked (DiskHeaders), which takes a directory or a device for nothing.
+function absenceChange(mutates r table.ByteReader) returns Option with CompileReason
+	let path = r.text()
+	if r.broken then return Option.some(CompileReason.recordBroken)
+	// A read of at most no bytes reads none of a file that holds any.
+	return match DiskHeaders.make().read(path, most: 0) 'answer'
+		missing gives Option.none
+		file or
+		tooLarge or
+		unreadable gives Option.some(CompileReason.headerAppeared(path.clone()))
+	end 'answer'
+end 'absenceChange'
 
 function listingChange(mutates r table.ByteReader) returns Option with CompileReason
 	let dir = r.text()

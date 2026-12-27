@@ -96,20 +96,32 @@ function sourceAt(mutates r Reader, path String, place Place) returns SourceAnsw
 	let answer = r.files.read(path, most: mostFileBytes)
 	match consumes answer 'answer'
 		file(bytes, identity) then return try readSource(r, path: path, bytes: bytes, identity: identity, place: place)
-		missing then r.found.insert(path.clone(), value: Option.none)
-		tooLarge then return SourceAnswer.refused("the file has more than {mostFileBytes} bytes")
-		unreadable(why) then return SourceAnswer.refused(why.clone())
+		missing then return absentSource(r, path: path)
+		tooLarge then return unreadSource(r, path: path, why: "the file has more than {mostFileBytes} bytes")
+		unreadable(why) then return unreadSource(r, path: path, why: why)
 	end 'answer'
-	return SourceAnswer.missing
 end 'sourceAt'
 
 function readSource(mutates r Reader, path String, bytes ByteArray, consumes identity String, place Place) returns SourceAnswer throws Stop
-	if bytes.count() > mostFileBytes then return SourceAnswer.refused("the file has more than {mostFileBytes} bytes")
+	if bytes.count() > mostFileBytes then return unreadSource(r, path: path, why: "the file has more than {mostFileBytes} bytes")
+	r.asked.push(AskedPath.make(path.clone(), held: PathHeld.read(fileDigest(bytes))))
 	try countBytes(r, n: bytes.count(), place: place)
 	let source = r.sources.add(Source.make(path.clone(), identity: identity, clean: CleanText.of(bytes), size: bytes.count(), origin: SourceOrigin.file))
 	r.found.insert(path.clone(), value: Option.some(source))
 	return SourceAnswer.found(source)
 end 'readSource'
+
+function absentSource(mutates r Reader, path String) returns SourceAnswer
+	r.found.insert(path.clone(), value: Option.none)
+	r.asked.push(AskedPath.make(path.clone(), held: PathHeld.absent))
+	return SourceAnswer.missing
+end 'absentSource'
+
+// unreadSource is the answer for something at a path that is not read.
+function unreadSource(mutates r Reader, path String, consumes why String) returns SourceAnswer
+	r.asked.push(AskedPath.make(path.clone(), held: PathHeld.unread))
+	return SourceAnswer.refused(why)
+end 'unreadSource'
 
 function countBytes(mutates r Reader, n Count, place Place) throws Stop
 	r.bytesRead = target.sum(r.bytesRead, b: n)

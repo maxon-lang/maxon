@@ -91,7 +91,7 @@ test 'a file that changes between the plan and the write stops the whole write'
 	if not plan.writes() then panic("the plan writes nothing")
 	let changed = "// Theirs.\n{oneTotalDeclared}"
 	writeIn(dir, name: "decls.maxon", content: changed)
-	try writeGeneration(plan, errs: errs) otherwise panic("the write was refused by the system")
+	try writeDeclarations(plan.changes, newFiles: plan.newFiles, errs: errs) otherwise panic("the write was refused by the system")
 	if errs.count() != 1 then panic("the write named {errs.count()} files")
 	if textIn(dir, name: "decls.maxon") != changed then panic("the changed file was written over")
 	if File.exists(dir.join("decls_calls.maxtest")) then panic("a file of tests was made beside a file that was not written")
@@ -123,14 +123,14 @@ let everyRowAdded = "\t// int total_of_every_row(int a);\n\tforeign function tot
 
 let weakAdded = "\t// int total_weak(int a);\n\tforeign function total_weak(a CInt) returns CInt\n"
 
-// linuxDirectory is a directory of the temporary files, for the test called test, with header as total.h and, where it is not
+// totalDirectory is a directory of the temporary files, for the test called test, with header as total.h and, where it is not
 // empty, declarations.
-function linuxDirectory(test String, header String, declarations String) returns FilePath
+function totalDirectory(test String, header String, declarations String) returns FilePath
 	let dir = newFilesDirectory("engine-{test}")
 	writeIn(dir, name: "total.h", content: header)
 	if not declarations.isEmpty() then writeIn(dir, name: "decls.maxon", content: declarations)
 	return dir
-end 'linuxDirectory'
+end 'totalDirectory'
 
 // linuxLine asks for the functions that only gives, with the header read with the macro that define names where it names one.
 function linuxLine(dir FilePath, only StringArray, define String) returns GenerationLine
@@ -174,7 +174,7 @@ end 'expectNothingAdded'
 // expectBothAdded holds that a run over declarations, ahead and behind the place for them, adds there the two functions
 // that they lack, one tab deeper.
 function expectBothAdded(test String, ahead String, behind String)
-	let dir = linuxDirectory(test, header: threeHeader, declarations: "{ahead}{behind}")
+	let dir = totalDirectory(test, header: threeHeader, declarations: "{ahead}{behind}")
 	if not writtenPlan(linuxLine(dir, only: StringArray.create(0), define: "")).isSettled() then panic("the plan is not settled")
 	let added = "{everyRowAdded}{weakAdded}".replace("\t", with: "\t\t")
 	expectText(dir, expected: "{ahead}{added}{behind}")
@@ -196,7 +196,7 @@ end 'functions are added after the last one that the target compiles, in its bra
 
 test 'a declaration is named alike by a run for one function, a later run for all and the check'
 	let header = "struct limit;\nenum \{ limit = 5 \};\nint total(int a);\nint total_of_every_row(struct limit *a);\n"
-	let dir = linuxDirectory("names", header: header, declarations: "")
+	let dir = totalDirectory("names", header: header, declarations: "")
 	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
 	expectHolds(dir, part: "let limit_ = 5 as ")
 	let plan = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
@@ -209,7 +209,7 @@ end 'a declaration is named alike by a run for one function, a later run for all
 
 test 'a later run types no function with the declaration that an earlier run made for another of C\'s'
 	let header = "struct node;\ntypedef int node;\nint total(node n);\nint total_of_every_row(struct node *n);\n"
-	let dir = linuxDirectory("node", header: header, declarations: "")
+	let dir = totalDirectory("node", header: header, declarations: "")
 	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
 	let plan = writtenPlan(linuxLine(dir, only: ["total_of_every_row"], define: ""))
 	if not plan.isSettled() or plan.added != ["total_of_every_row"] then panic("the second run is not settled with one function added:\n{textIn(dir, name: "decls.maxon")}")
@@ -221,7 +221,7 @@ end 'a later run types no function with the declaration that an earlier run made
 test 'no function is typed with a name that the declarations have for something else'
 	let header = "struct node \{ int x; \};\nint total(int a, int b);\nint total_of_every_row(const struct node *n);\n"
 	let declarations = "let node = 1 as CInt\n\n{totalOpened}{totalDeclared}{totalClosed}"
-	let dir = linuxDirectory("held-name", header: header, declarations: declarations)
+	let dir = totalDirectory("held-name", header: header, declarations: declarations)
 	expectNothingAdded(dir, declarations: declarations)
 	_ = Directory.removeTree(dir)
 end 'no function is typed with a name that the declarations have for something else'
@@ -230,13 +230,13 @@ test 'no function is typed with a record that the declarations use for another o
 	let header = "struct pair \{ int a; \};\nstruct other \{ int a; \};\nint total(struct other p);\nint total_of_every_row(struct pair q);\n"
 	let pair = "type pair\n\tvar a as CInt\n\n\tstatic function create() returns Self\n\t\treturn Self\{a: 0\}\n\tend 'create'\nend 'pair'\n\n"
 	let declarations = "{pair}{totalOpened}\tforeign function total(consumes p pair) returns CInt\n{totalClosed}"
-	let dir = linuxDirectory("held-record", header: header, declarations: declarations)
+	let dir = totalDirectory("held-record", header: header, declarations: declarations)
 	expectNothingAdded(dir, declarations: declarations)
 	_ = Directory.removeTree(dir)
 end 'no function is typed with a record that the declarations use for another of C\'s'
 
 test 'an added function says what it was read from where the note above it says another'
-	let dir = linuxDirectory("notes", header: threeHeader, declarations: "")
+	let dir = totalDirectory("notes", header: threeHeader, declarations: "")
 	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
 	_ = writtenPlan(linuxLine(dir, only: ["total_of_every_row"], define: "B"))
 	_ = writtenPlan(linuxLine(dir, only: ["total_weak"], define: ""))
@@ -247,7 +247,7 @@ end 'an added function says what it was read from where the note above it says a
 
 test 'an addition ends its lines as the line before it does'
 	let first = "foreign type Total has library \"libtotal-elf-x64.so\"\r\n"
-	let dir = linuxDirectory("line-ends", header: threeHeader, declarations: "{first}{totalDeclared}{totalClosed}")
+	let dir = totalDirectory("line-ends", header: threeHeader, declarations: "{first}{totalDeclared}{totalClosed}")
 	_ = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
 	expectText(dir, expected: "{first}{totalDeclared}{everyRowAdded}{weakAdded}{totalClosed}")
 	_ = Directory.removeTree(dir)
@@ -257,7 +257,7 @@ test 'what is declared for another target is not added again'
 	let header = "#define K 1\n{threeHeader}"
 	let constant = "#if os(Windows)\n\tlet K = 1 as CInt\n#endif\n\n"
 	let weak = "\t#if os(Windows)\n\t\tforeign function total_weak(a CInt) returns CInt\n\t#endif\n"
-	let dir = linuxDirectory("elsewhere", header: header, declarations: "{constant}{totalOpened}{totalDeclared}{weak}{totalClosed}")
+	let dir = totalDirectory("elsewhere", header: header, declarations: "{constant}{totalOpened}{totalDeclared}{weak}{totalClosed}")
 	let plan = writtenPlan(linuxLine(dir, only: StringArray.create(0), define: ""))
 	if plan.isSettled() or plan.added != ["total_of_every_row"] then panic("the run added {plan.added.joined(separator: ", ")}")
 	expectText(dir, expected: "{constant}{totalOpened}{totalDeclared}{everyRowAdded}{weak}{totalClosed}")
@@ -266,7 +266,7 @@ end 'what is declared for another target is not added again'
 
 test 'a foreign type of another target alone is said to be one'
 	let declarations = "#if os(Windows)\n\t{totalOpened}\t{totalDeclared}\t{totalClosed}#endif\n"
-	let dir = linuxDirectory("elsewhere-type", header: threeHeader, declarations: declarations)
+	let dir = totalDirectory("elsewhere-type", header: threeHeader, declarations: declarations)
 	let line = linuxLine(dir, only: StringArray.create(0), define: "")
 	let why = engineRefusal(line)
 	if why != "{line.output} declares foreign type 'Total' only under a condition that does not hold for x64-linux" then panic("the engine said: {why}")
@@ -291,9 +291,282 @@ end 'a write that fails after another was made names what was written'
 
 test 'a test of an added function leaves to you no name that the declarations have'
 	let declarations = "let decideResult = 1 as CInt\n\n{totalOpened}{totalDeclared}{totalClosed}"
-	let dir = linuxDirectory("decide-name", header: threeHeader, declarations: declarations)
+	let dir = totalDirectory("decide-name", header: threeHeader, declarations: declarations)
 	_ = writtenPlan(GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/{linuxLibrary}", typeName: "Total", output: dir.join("decls.maxon").path.clone(), only: ["total_of_every_row"], headers: HeaderRequest.new(), cTarget: cheader.CTarget.x64Linux, tests: true))
 	let calls = textIn(dir, name: "decls_calls.maxtest")
 	if not calls.contains("if result != decideResult_ then") then panic("the test of the added function reads:\n{calls}")
 	_ = Directory.removeTree(dir)
 end 'a test of an added function leaves to you no name that the declarations have'
+
+function engineOptions(process TestProcess, cTarget cheader.CTarget) returns Options
+	var options = process.options(checkoutHome())
+	options.target = foreignTargetOf(cTarget)
+	return options
+end 'engineOptions'
+
+// plannedFor is the plan of line's declarations, made with options.
+function plannedFor(line GenerationLine, options Options) returns DeclarationsPlan
+	let planned = try plannedDeclarations(line, options: options) otherwise panic("the engine could not plan")
+	return match consumes planned 'planned'
+		planned(plan) gives plan
+		refusedInput(_, why) panic("refused: {why}")
+		unreadHeader(refusal) panic("unread: {refusal.describe()}")
+		refused(why) panic("refused: {why}")
+		unparsed(path, _) panic("unparsed: {path}")
+	end 'planned'
+end 'plannedFor'
+
+function programOfDirectory(dir FilePath) returns ProgramPlace
+	return ProgramPlace.make(dir.path.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed())
+end 'programOfDirectory'
+
+// verdictsOf is a line for each function that a comparison looked up.
+function verdictsOf(checked CheckedDirectory) returns StringArray
+	return match checked 'checked'
+		compared(findings, _) gives verdictLines(findings)
+		uncompiled(errors) panic("uncompiled: {joinErrors(errors)}")
+		noForeignType panic("no foreign type was compared")
+	end 'checked'
+end 'verdictsOf'
+
+function verdictLines(findings LibraryFindings) returns StringArray
+	var lines = StringArray.create(0)
+	for declaredType in findings.types 'types'
+		for finding in declaredType.functions 'functions'
+			let word = match finding.verdict 'verdict'
+				found gives "found"
+				foundNeeded gives "found in a needed library"
+				missing gives "missing"
+				notFound gives "not found"
+				notChecked gives "not checked"
+			end 'verdict'
+			lines.push("{declaredType.name}.{finding.declared.name} {word}")
+		end 'functions'
+	end 'types'
+	return lines
+end 'verdictLines'
+
+function mustCompare(checked CheckedDirectory, wanted StringArray, accepted bool)
+	let lines = verdictsOf(checked)
+	if lines != wanted then panic("compared: {lines.joined(separator: ", ")}")
+	if checked.acceptsEntry() != accepted then panic("the comparison is {"not " if accepted else ""}accepted: {lines.joined(separator: ", ")}")
+end 'mustCompare'
+
+// mustHaveDigest holds that digest is that of the file at path as a build's record takes it.
+function mustHaveDigest(path String, digest table.Digest)
+	let text = project.readTextFile(path)
+	if not text.isSome() or not digest.equals(project.contentDigest(text.unwrap())) then panic("{path} has not the digest of its file")
+end 'mustHaveDigest'
+
+// askedLine says what was asked, and holds the digest of a file that was read.
+function askedLine(asked cheader.AskedPath) returns String
+	match asked.held 'held'
+		read(digest) then mustHaveDigest(asked.path, digest: digest)
+		absent or
+		unread then break
+	end 'held'
+	let word = match asked.held 'word'
+		read gives "read"
+		absent gives "absent"
+		unread gives "unread"
+	end 'word'
+	return "{word} {asked.path}"
+end 'askedLine'
+
+test 'the reading of a plan gives each path it rested on, in order, with a header found in the second include directory'
+	let dir = newFilesDirectory("engine-reading")
+	let one = dir.join("one")
+	let two = dir.join("two")
+	for directory in [one.clone(), two.clone()] 'directories'
+		try Directory.createAll(directory) otherwise panic("a directory cannot be made")
+	end 'directories'
+	writeIn(two, name: "engine_second.h", content: "#if 1 || __has_include(<engine_gone.h>)\n#endif\n{engineHeader}")
+	var headers = HeaderRequest.new()
+	headers.include(one.path)
+	headers.include(two.path)
+	let library = "{checkedLibraries}/total.dll"
+	let line = GenerationLine.make("engine_second.h", library: library.clone(), typeName: "Total", output: dir.join("decls.maxon").path.clone(), only: StringArray.create(0), headers: headers, cTarget: cheader.CTarget.x64Windows, tests: false)
+	var process = TestProcess.start()
+	let plan = plannedFor(line, options: engineOptions(process, cTarget: line.cTarget))
+	process.ended()
+	var lines = StringArray.create(0)
+	for asked in plan.reading.askedPaths() 'asked'
+		if asked.path.endsWith("engine_second.h") or asked.path.endsWith("engine_gone.h") then lines.push(askedLine(asked))
+	end 'asked'
+	let expected = ["absent engine_second.h", "absent {one.path}/engine_second.h", "read {two.path}/engine_second.h", "absent {one.path}/engine_gone.h", "absent {two.path}/engine_gone.h"]
+	if lines != expected then panic("the reading rested on:\n{lines.joined(separator: "\n")}")
+	mustHaveDigest(library, digest: plan.reading.libraryDigest)
+	_ = Directory.removeTree(dir)
+end 'the reading of a plan gives each path it rested on, in order, with a header found in the second include directory'
+
+// hostTotal is a library of the support objects that has `total` for the host.
+function hostTotal() returns String
+	let host = hostTarget()
+	return match host.system 'system'
+		windows gives "total.dll"
+		linux gives "libtotal-elf-arm64.so" if host.arch == ast.TargetArch.arm64 else "libtotal-elf-x64.so"
+		macos gives "libtotal-macho-arm64.dylib"
+		wasi panic("no compiler runs on wasi")
+	end 'system'
+end 'hostTotal'
+
+// hostSystemLibrary is a library that the host's loader finds by its name, where the command looks for the host's own.
+function hostSystemLibrary() returns String
+	return match hostTarget().system 'system'
+		windows gives "kernel32.dll"
+		linux gives "libc.so.6"
+		macos gives "libSystem.B.dylib"
+		wasi panic("no compiler runs on wasi")
+	end 'system'
+end 'hostSystemLibrary'
+
+function declaredTotal(typeName String, library String, functions String) returns String
+	return "foreign type {typeName} has library \"{library}\"\n{functions}end '{typeName}'\n"
+end 'declaredTotal'
+
+// comparedIn is the comparison of line's entry in the program of dir as it is on disk.
+function comparedIn(dir FilePath, line GenerationLine) returns CheckedDirectory
+	var process = TestProcess.start()
+	let options = engineOptions(process, cTarget: line.cTarget)
+	let plan = plannedFor(line, options: options)
+	let place = programOfDirectory(dir)
+	let checked = declarationsOptions(place, options: options)
+	var errs = diag.ErrorList.create(0)
+	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: checked, errs: errs)
+	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
+	let compared = comparedEntry(p, line: plan.line, reading: plan.reading.clone(), options: checked)
+	process.ended()
+	return compared
+end 'comparedIn'
+
+function entryLine(dir FilePath, typeName String, library String, output String, cTarget cheader.CTarget) returns GenerationLine
+	return GenerationLine.make(dir.join("total.h").path.clone(), library: "{checkedLibraries}/{library}", typeName: typeName.clone(), output: dir.join(output).path.clone(), only: StringArray.create(0), headers: HeaderRequest.new(), cTarget: cTarget, tests: false)
+end 'entryLine'
+
+// hostEntry is a directory with header and a declaration of Total, one function of the library declared, for the test called
+// test.
+function hostEntry(test String, header String, declared String) returns FilePath
+	return totalDirectory(test, header: header, declarations: declaredTotal("Total", library: declared, functions: totalDeclared))
+end 'hostEntry'
+
+// comparedWithHost is the comparison of the entry of Total in dir with the host's library file.
+function comparedWithHost(dir FilePath) returns CheckedDirectory
+	return comparedIn(dir, line: entryLine(dir, typeName: "Total", library: hostTotal(), output: "decls.maxon", cTarget: cheader.cTargetOf(hostTarget())))
+end 'comparedWithHost'
+
+test 'an entry is compared as its one foreign type with its one library file'
+	let dir = hostEntry("one-type", header: "int total(int a, int b);\n", declared: hostTotal())
+	writeIn(dir, name: "other.maxon", content: declaredTotal("Other", library: "engine-nowhere.dll", functions: totalDeclared))
+	let compared = comparedWithHost(dir)
+	mustCompare(compared, wanted: ["Total.total found"], accepted: true)
+	let said = match compared 'compared'
+		compared(findings, headers) gives "{findings.reports.count()} libraries, {findings.optionErrors.count()} errors\n{findings.text()}{headers.text()}"
+		uncompiled or
+		noForeignType panic("nothing was compared")
+	end 'compared'
+	if not said.startsWith("1 libraries, 0 errors\n") or not said.contains("1 agrees") then panic("more than the entry's library is said, or not that the header agrees:\n{said}")
+	_ = Directory.removeTree(dir)
+end 'an entry is compared as its one foreign type with its one library file'
+
+test 'an entry is compared with no search of the host for another file than its library'
+	let dir = hostEntry("no-search", header: "int total(int a, int b);\n", declared: hostSystemLibrary())
+	mustCompare(comparedWithHost(dir), wanted: ["Total.total not checked"], accepted: false)
+	_ = Directory.removeTree(dir)
+end 'an entry is compared with no search of the host for another file than its library'
+
+// comparedWithGone is the comparison of the entry of Total in dir, which declares `total` and `total_gone` of library.
+function comparedWithGone(dir FilePath, library String, cTarget cheader.CTarget) returns CheckedDirectory
+	writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: library, functions: "{totalDeclared}\tforeign function total_gone(a CInt) returns CInt\n"))
+	return comparedIn(dir, line: entryLine(dir, typeName: "Total", library: library, output: "decls.maxon", cTarget: cTarget))
+end 'comparedWithGone'
+
+test 'a function that the library lacks is a difference, unless a library that it needs was not read'
+	let dir = newFilesDirectory("engine-lacks")
+	writeIn(dir, name: "total.h", content: "int total(int a, int b);\nint total_gone(int a);\n")
+	let linux = comparedWithGone(dir, library: linuxLibrary, cTarget: cheader.CTarget.x64Linux)
+	mustCompare(linux, wanted: ["Total.total found", "Total.total_gone missing"], accepted: false)
+	let macos = comparedWithGone(dir, library: "libtotal-macho-arm64.dylib", cTarget: cheader.CTarget.arm64Macos)
+	mustCompare(macos, wanted: ["Total.total found", "Total.total_gone not found"], accepted: true)
+	_ = Directory.removeTree(dir)
+end 'a function that the library lacks is a difference, unless a library that it needs was not read'
+
+test 'a function that the library has and the header no longer declares is a difference'
+	let dir = hostEntry("header-gone", header: "int other(int a);\n", declared: hostTotal())
+	mustCompare(comparedWithHost(dir), wanted: ["Total.total found"], accepted: false)
+	_ = Directory.removeTree(dir)
+end 'a function that the library has and the header no longer declares is a difference'
+
+// comparedWithAdditions is the comparison of each line's entry in the program of dir as it would be with what the plans write.
+function comparedWithAdditions(dir FilePath, lines GenerationLines) returns CheckedDirectories
+	var process = TestProcess.start()
+	let options = engineOptions(process, cTarget: cheader.CTarget.x64Linux)
+	var plans = DeclarationsPlans.create(0)
+	for line in lines 'lines'
+		plans.push(plannedFor(line.clone(), options: options))
+	end 'lines'
+	let checked = comparedAdditions(plans, place: programOfDirectory(dir), options: options)
+	process.ended()
+	return match consumes checked 'checked'
+		compared(entries) gives entries
+		uncompiled(errors) panic("the program does not compile with what is added: {joinErrors(errors)}")
+	end 'checked'
+end 'comparedWithAdditions'
+
+typealias GenerationLines = Array with GenerationLine
+
+test 'one front end compiles the program with every addition and every new file in memory, and writes nothing'
+	let declarations = "{totalOpened}{totalDeclared}{totalClosed}"
+	let dir = totalDirectory("front-end", header: threeHeader, declarations: declarations)
+	writeIn(dir, name: "main.maxon", content: "function main() returns ExitCode\n\tvar total = try Total.open() otherwise panic(\"no Total\")\n\tvar weak = try Weak.open() otherwise panic(\"no Weak\")\n\t_ = try total.total_of_every_row(1) otherwise 0\n\t_ = try weak.total_weak(1) otherwise 0\n\ttotal.close()\n\tweak.close()\n\treturn 0\nend 'main'\n")
+	let added = linuxLine(dir, only: ["total", "total_of_every_row"], define: "")
+	let unwritten = entryLine(dir, typeName: "Weak", library: linuxLibrary, output: "weak.maxon", cTarget: cheader.CTarget.x64Linux)
+	var weak = unwritten.clone()
+	weak.only = ["total_weak"]
+	let entries = comparedWithAdditions(dir, lines: [added.clone(), weak.clone()])
+	if entries.count() != 2 then panic("{entries.count()} entries were compared")
+	mustCompare(entries.get(0), wanted: ["Total.total found", "Total.total_of_every_row found"], accepted: true)
+	mustCompare(entries.get(1), wanted: ["Weak.total_weak found"], accepted: true)
+	expectText(dir, expected: declarations)
+	if File.exists(dir.join("weak.maxon")) then panic("the new file was written")
+	_ = Directory.removeTree(dir)
+end 'one front end compiles the program with every addition and every new file in memory, and writes nothing'
+
+// lineBelow writes in dir a program whose file of declarations lies below its root, and gives the line that adds to it.
+function lineBelow(dir FilePath) returns GenerationLine
+	let below = dir.join("gen")
+	try Directory.createAll(below.clone()) otherwise panic("a directory cannot be made")
+	writeIn(dir, name: "total.h", content: threeHeader)
+	writeIn(dir, name: "main.maxon", content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	writeIn(below, name: "decls.maxon", content: "{totalOpened}{totalDeclared}{totalClosed}")
+	var line = entryLine(dir, typeName: "Total", library: linuxLibrary, output: "gen/decls.maxon", cTarget: cheader.CTarget.x64Linux)
+	line.only = ["total", "total_of_every_row"]
+	return line
+end 'lineBelow'
+
+test 'an addition lies over its own file where that is below the program\'s root'
+	let dir = newFilesDirectory("engine-below")
+	let entries = comparedWithAdditions(dir, lines: [lineBelow(dir)])
+	mustCompare(entries.get(0), wanted: ["Total.total found", "Total.total_of_every_row found"], accepted: true)
+	_ = Directory.removeTree(dir)
+end 'an addition lies over its own file where that is below the program\'s root'
+
+// The program of a file in a tier of the compiler's home is the tier's whole directory, so the file of declarations may lie
+// below it.
+test 'the command compares what it adds over the file of declarations where that is below the program\'s root'
+	let dir = newFilesDirectory("engine-command-below")
+	let line = lineBelow(dir)
+	var process = TestProcess.start()
+	let options = engineOptions(process, cTarget: line.cTarget)
+	let plan = plannedFor(line, options: options)
+	let comparison = match plan.lack 'lack'
+		additions(additions, present, _, _, marks) gives comparisonOf(plan, place: programOfDirectory(dir), additions: additions, present: present, marks: marks, options: options)
+		file(_, _) panic("the file of declarations is not there")
+	end 'lack'
+	process.ended()
+	match comparison 'comparison'
+		checked(directory, _) then mustCompare(directory, wanted: ["Total.total found", "Total.total_of_every_row found"], accepted: true)
+		unchecked then panic("nothing was compared")
+		marked(_) then panic("marked")
+	end 'comparison'
+	_ = Directory.removeTree(dir)
+end 'the command compares what it adds over the file of declarations where that is below the program\'s root'

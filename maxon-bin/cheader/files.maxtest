@@ -215,3 +215,66 @@ end 'a header in the root is beside the others there, and not in the working dir
 		Expect.equal(headerPath("C:", name: "b.h"), expected: "C:/b.h")
 	end 'a colon is a part of a name off Windows, where there is no drive'
 #endif
+
+// askedOf is a line for each path that a reading asked for whose name ends with one of names, in the order of asking.
+function askedOf(unit HeaderUnit, names StringArray) returns StringArray
+	var lines = StringArray.create(0)
+	for asked in unit.asked 'asked'
+		var isNamed = false
+		for name in names 'names'
+			if asked.path.endsWith(name) then isNamed = true
+		end 'names'
+		if not isNamed then continue 'asked'
+		match asked.held 'held'
+			read then lines.push("read {asked.path}")
+			absent then lines.push("absent {asked.path}")
+			unread then lines.push("unread {asked.path}")
+		end 'held'
+	end 'asked'
+	return lines
+end 'askedOf'
+
+// `later.h` is beside no file and in the second directory, `gone.h` in neither, and `__has_include` asks for it whatever the rest
+// of its condition says.
+test 'a reading gives each path that it asked for, in order, those where no header was among them'
+	let main = "#include <second.h>\n#if 1 || __has_include(<gone.h>)\n#endif\n#include \"later.h\"\n"
+	let expected = ["read main.c", "absent one/second.h", "read two/second.h", "absent one/gone.h", "absent two/gone.h", "absent later.h", "absent one/later.h", "read two/later.h"]
+	for cTarget in CTarget.allCases 'targets'
+		let unit = readWith(cTarget, defines: "", directories: ["one", "two"], files: ["main.c", main.clone(), "two/second.h", "int second;\n", "two/later.h", "int later;\n"])
+		if outcome(unit) != "int second ; int later ;" then panic("{cTarget.rawValue}: {outcome(unit)}")
+		let asked = askedOf(unit, names: ["main.c", "second.h", "gone.h", "later.h"])
+		if asked != expected then panic("{cTarget.rawValue}: the reading asked for {asked.joined(separator: ", ")}")
+	end 'targets'
+end 'a reading gives each path that it asked for, in order, those where no header was among them'
+
+test 'a header of the reading that is not there is an absent path, and one that is not read is unread'
+	let gone = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: ["gone.h"], files: MemoryFiles.new())
+	let asked = askedOf(gone, names: ["gone.h"])
+	if asked != ["absent gone.h"] then panic("the reading asked for {asked.joined(separator: ", ")}")
+	let locked = askedOf(readText(CTarget.x64Linux, text: "#include \"locked.h\"\n"), names: ["locked.h"])
+	if locked != ["unread locked.h"] then panic("the reading asked for {locked.joined(separator: ", ")}")
+end 'a header of the reading that is not there is an absent path, and one that is not read is unread'
+
+// The digest is of the bytes as they are on disk, a byte order mark and a carriage return among them.
+test 'a header that is read is given with the digest of its bytes'
+	var bytes = ByteArray.create(0)
+	for b in [0xEF as Byte, 0xBB as Byte, 0xBF as Byte] 'mark'
+		bytes.push(b)
+	end 'mark'
+	bytes.append("int a;\r\n".toByteArray())
+	var files = MemoryFiles.new()
+	files.held.insert("main.c", value: bytes.clone())
+	let unit = readHeaders(HeaderSettings.of(CTarget.x64Linux), headers: ["main.c"], files: files)
+	var hasher = table.Hasher.new()
+	hasher.addBytes(bytes)
+	let expected = hasher.digest()
+	var digests = StringArray.create(0)
+	for asked in unit.asked 'asked'
+		match asked.held 'held'
+			read(digest) then digests.push(digest.hex())
+			absent or
+			unread then panic("{asked.path} is not read")
+		end 'held'
+	end 'asked'
+	if digests != [expected.hex()] then panic("the reading read {digests.joined(separator: ", ")}, not {expected.hex()}")
+end 'a header that is read is given with the digest of its bytes'

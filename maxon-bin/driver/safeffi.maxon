@@ -99,6 +99,16 @@ union CheckedDirectory
 			noForeignType gives false
 		end 'directory'
 	end 'isCompared'
+
+	// acceptsEntry is whether the comparison of one entry, its type with its library file and its header, refutes nothing of
+	// what is declared.
+	function acceptsEntry() returns bool
+		return match self 'directory'
+			compared(findings, headers) gives not findings.refutesEntry() and not headers.refutesEntry()
+			uncompiled or
+			noForeignType gives false
+		end 'directory'
+	end 'acceptsEntry'
 end 'CheckedDirectory'
 
 // checkedForeignFunctions compiles the program at place and looks its C functions up, reading no library where the program has
@@ -134,21 +144,34 @@ function printedErrorList(consumes errors diag.ErrorList) returns ExitCode
 	return report(errs)
 end 'printedErrorList'
 
-// checkedDirectory is checkedForeignFunctions of the program that files gives, as data.
-function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options) returns CheckedDirectory
+// declarationsOptions are what the program at place is compiled with for its declarations alone. Declarations are what is looked
+// up, which a directory may hold with no program: no `main` is asked for, and no file of tests is read, which
+// `safeffi generate --tests` writes to be finished.
+function declarationsOptions(place ProgramPlace, options Options) returns Options
 	var checked = checkedOptionsOf(place, options: options)
-	// Declarations are what is looked up, which a directory may hold with no program: the check asks for no `main`, and reads
-	// no file of tests, which `safeffi generate --tests` writes to be finished.
 	checked.checksTests = false
 	checked.owesNoMain = true
-	var p = projectFor(checked)
-	var errs = diag.ErrorList.create(0)
+	return checked
+end 'declarationsOptions'
+
+// compiledDeclarations is the program at place that files give, compiled with options of declarationsOptions; errs takes what
+// refuses it.
+function compiledDeclarations(place ProgramPlace, consumes files project.SourceFiles, options Options, mutates errs diag.ErrorList) returns ast.Project
+	var p = projectFor(options)
 	var walk = project.Walk.new()
 	var testsBesideSources as bool
-	match consumes discoverChecked(p, rootPath: place.path, files: files, goal: goalOf("", options: checked), options: checked, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
-		some(memory) then _ = compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: checked, errs: errs)
+	match consumes discoverChecked(p, rootPath: place.path, files: files, goal: goalOf("", options: options), options: options, walk: walk, errs: errs, testsBesideSources: testsBesideSources) 'found'
+		some(memory) then _ = compileDiscovered(p, memory: memory, first: 0, ready: Ready.none(), output: "", options: options, errs: errs)
 		none then break
 	end 'found'
+	return p
+end 'compiledDeclarations'
+
+// checkedDirectory is checkedForeignFunctions of the program that files gives, as data.
+function checkedDirectory(place ProgramPlace, consumes files project.SourceFiles, named StringArray, headers HeaderRequest, options Options) returns CheckedDirectory
+	let checked = declarationsOptions(place, options: options)
+	var errs = diag.ErrorList.create(0)
+	let p = compiledDeclarations(place, files: files, options: checked, errs: errs)
 	if errs.count() > 0 then return CheckedDirectory.uncompiled(errs)
 	let types = declaredLibraryTypes(p)
 	if types.isEmpty() then return CheckedDirectory.noForeignType
@@ -815,23 +838,34 @@ function refusedContent(reason String) returns LibraryContent
 	return LibraryContent.unread(reason.clone(), otherClass: false)
 end 'refusedContent'
 
-function unreadable(failure FileAccessError) returns LibraryContent
-	if failure == FileAccessError.notFound then return refusedContent(noFileThere)
-	return refusedContent("it could not be read: {failure.name}")
-end 'unreadable'
+function unreadableReason(failure FileAccessError) returns String
+	if failure == FileAccessError.notFound then return noFileThere
+	return "it could not be read: {failure.name}"
+end 'unreadableReason'
 
-// libraryContentOf reads the file at path, no further than the size that the system gives of it. A FIFO and a device have
-// none, and the open of one can wait, or its read not end, so such a file is refused unopened.
-function libraryContentOf(path String) returns LibraryContent
-	let named = try FilePath.from(path) otherwise return refusedContent("it is no path of this system")
+// LibraryBytes are the bytes of a file that may be a library, or why it is not read.
+union LibraryBytes
+	read(bytes ByteArray)
+	unread(reason String)
+end 'LibraryBytes'
+
+// libraryBytesOf reads the file at path, no further than the size that the system gives of it. A FIFO and a device have none,
+// and the open of one can wait, or its read not end, so such a file is refused unopened.
+function libraryBytesOf(path String) returns LibraryBytes
+	let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
 	let info = try File.info(named) otherwise (e) 'unseen'
-		return unreadable(e)
+		return LibraryBytes.unread(unreadableReason(e))
 	end 'unseen'
-	if info.isDirectory then return refusedContent("it is a directory")
-	if info.size == 0 then return refusedContent("it is empty or no ordinary file")
+	if info.isDirectory then return LibraryBytes.unread("it is a directory")
+	if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
 	let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
-		return unreadable(e)
+		return LibraryBytes.unread(unreadableReason(e))
 	end 'unread'
+	return LibraryBytes.read(bytes)
+end 'libraryBytesOf'
+
+// libraryContentIn is what the bytes of a file are as a library.
+function libraryContentIn(bytes ByteArray) returns LibraryContent
 	let file = try objects.readLibrary(bytes) otherwise (refusal) 'refused'
 		let otherClass = match refusal 'refusal'
 			otherClass gives true
@@ -842,6 +876,13 @@ function libraryContentOf(path String) returns LibraryContent
 		return LibraryContent.unread(refusal.describe(), otherClass: otherClass)
 	end 'refused'
 	return LibraryContent.read(file)
+end 'libraryContentIn'
+
+function libraryContentOf(path String) returns LibraryContent
+	return match consumes libraryBytesOf(path) 'bytes'
+		read(bytes) gives libraryContentIn(bytes)
+		unread(reason) gives refusedContent(reason)
+	end 'bytes'
 end 'libraryContentOf'
 
 let behindSystemReason = "macOS may hold a library of this name in no file, which the program would load in the place of this one"
@@ -1028,12 +1069,8 @@ type LibrarySearch
 	var cache as Option with String
 	var named as NamedLibraries
 
-	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache Option with String, named StringArray) returns Self
-		var libraries = NamedLibraries.create(0)
-		for spelled in named 'named'
-			libraries.push(NamedLibrary.make(spelled.clone(), content: libraryContentOf(spelled)))
-		end 'named'
-		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: libraries}
+	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache Option with String, consumes named NamedLibraries) returns Self
+		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: named}
 	end 'make'
 
 	function sameName(a String, b String) returns bool
@@ -1639,6 +1676,24 @@ type LibraryFindings
 		return false
 	end 'lacksFunction'
 
+	// refutesEntry is whether the one `--library=` file of an entry is in error, or a function is missing from it or was not
+	// looked up. One that was looked for where a library that the file needs was not read is not decided, which refutes nothing.
+	function refutesEntry() returns bool
+		if not optionErrors.isEmpty() then return true
+		for declaredType in types 'types'
+			for finding in declaredType.functions 'functions'
+				match finding.verdict 'verdict'
+					found or
+					foundNeeded or
+					notFound then continue 'functions'
+					missing or
+					notChecked then return true
+				end 'verdict'
+			end 'functions'
+		end 'types'
+		return false
+	end 'refutesEntry'
+
 	// unfoundCounts says how many functions were not found, by what was said of them, and nothing where all were.
 	function unfoundCounts() returns StringArray
 		var missing = 0 as Count
@@ -1937,7 +1992,17 @@ end 'addNearest'
 // checkDeclarations looks up each function of types for target on host, where named are the `--library=` files, places the
 // directories that the host's system searches for a plain name and overrides those that it searches before any other place.
 function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray = StringArray.create(0), cache Option with String = Option.none) returns LibraryFindings
-	var lookup = Lookup.make(LibrarySearch.make(target, host: host, places: places, overrides: overrides, moving: moving, cache: cache, named: named))
+	var libraries = NamedLibraries.create(0)
+	for spelled in named 'named'
+		libraries.push(NamedLibrary.make(spelled.clone(), content: libraryContentOf(spelled)))
+	end 'named'
+	return lookedUp(types, search: LibrarySearch.make(target, host: host, places: places, overrides: overrides, moving: moving, cache: cache, named: libraries))
+end 'checkDeclarations'
+
+// lookedUp looks up each function of types as search does.
+function lookedUp(types DeclaredLibraryTypes, consumes search LibrarySearch) returns LibraryFindings
+	let target = search.target.clone()
+	var lookup = Lookup.make(search)
 	var findings = TypeFindings.create(0)
 	for declaredType in types 'types'
 		let dir = project.parentDir(declaredType.at.file)
@@ -1955,8 +2020,8 @@ function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target
 	end 'types'
 	let optionErrors = optionErrorsOf(lookup.search.named, use: lookup.use)
 	let reports = exchange(lookup.reports, value: LibraryReports.create(0))
-	return LibraryFindings.make(target.clone(), reports: reports, types: findings, optionErrors: optionErrors)
-end 'checkDeclarations'
+	return LibraryFindings.make(target, reports: reports, types: findings, optionErrors: optionErrors)
+end 'lookedUp'
 
 // optionErrorsOf are the errors of the `--library=` files: each that was not read, or fits nothing that was asked for, and each
 // name that more than one answers for.

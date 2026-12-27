@@ -116,13 +116,13 @@ end 'NamedHeader'
 
 // namedHeader finds a header of the command line as gcc's `-include` and cl's `/FI` do: as it is written, from the working
 // directory, and where nothing is there and the name is relative, in the directories of `--include=` in order. A name with a drive
-// of Windows is not relative in this.
-function namedHeader(written String, directories ast.StringList) returns NamedHeader
+// of Windows is not relative in this. probes takes each path looked at where the reader of headers would find no header.
+function namedHeader(written String, directories ast.StringList, mutates probes cheader.AskedPaths) returns NamedHeader
 	match headerEntryAt(written) 'written'
 		file then return readableHeader(written)
 		other(why) then return NamedHeader.refused(why.clone())
 		unseen(why) then return NamedHeader.refused(why.clone())
-		nothing then break
+		nothing then probes.push(cheader.AskedPath.make(written.clone(), held: cheader.PathHeld.absent))
 	end 'written'
 	if FilePath.rootLengthOf(written) > 0 then return NamedHeader.refused(noHeaderReason)
 	for directory in directories 'directories'
@@ -131,7 +131,7 @@ function namedHeader(written String, directories ast.StringList) returns NamedHe
 			file then return readableHeader(path)
 			unseen(why) then return NamedHeader.refused("'{path}': {why}")
 			other or
-			nothing then continue 'directories'
+			nothing then probes.push(cheader.AskedPath.make(path.clone(), held: cheader.PathHeld.absent))
 		end 'there'
 	end 'directories'
 	if directories.isEmpty() then return NamedHeader.refused("{noHeaderReason}; {commandline.includeFlag}<dir> has it looked for in <dir> too")

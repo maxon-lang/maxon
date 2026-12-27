@@ -20,3 +20,127 @@ test 'an up-to-date build writes down the use of the record it judged, which it 
 	made.ended()
 	if not written.equals(judged) then panic("the use written down is not of the record judged: the record was read again, and holds {String.from(written)}")
 end 'an up-to-date build writes down the use of the record it judged, which it does not read again'
+
+// pathPartOf is value after a space where key is that of the path attribute, and nothing otherwise.
+function pathPartOf(key String, value String) returns String
+	return " {value}" if key == pathAttribute else ""
+end 'pathPartOf'
+
+// pathOfReason is the path attribute of the line that says why a build compiles, after a space, or nothing where it has none.
+function pathOfReason(reason CompileReason) returns String
+	var found = ""
+	for attr in reason.attrs("out") 'attrs'
+		match attr 'attr'
+			string(key, value) then found = "{found}{pathPartOf(key, value: value)}"
+			count or
+			int or
+			float or
+			bool or
+			group then continue 'attrs'
+		end 'attr'
+	end 'attrs'
+	return found
+end 'pathOfReason'
+
+// foundOf is "fresh", or why the record at record finds its output stale, with the path the reason names.
+function foundOf(record String, made TestDirectory) returns String
+	let found = freshness(record, key: table.Hasher.new().digest(), compiler: table.Hasher.new().digest(), cacheDir: made.path)
+	return match consumes found 'found'
+		fresh(_) gives "fresh"
+		stale(reason) gives "{reason.name()}{pathOfReason(reason)}"
+	end 'found'
+end 'foundOf'
+
+// recordOfReading keeps in made the record of a build that read files for its C libraries and found nothing at each path of
+// absent, and is where it is.
+function recordOfReading(made TestDirectory, files SourceReads, absent ast.StringList) returns String
+	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
+	var recording = BuildRecording.kept(BuildPlan.make(record.clone(), key: table.Hasher.new().digest(), compiler: table.Hasher.new().digest()))
+	readForForeignLibraries(recording, files: files, absent: absent)
+	match consumes recording 'recording'
+		kept(plan) then keepBuildRecord(plan, written: ast.StringList.create(0), inputs: RecordedInputs.create(0))
+		unkept then panic("what was read for the C libraries left the build no record to keep")
+	end 'recording'
+	return record
+end 'recordOfReading'
+
+// requireRecordFinds panics unless the record at record finds expected (foundOf), saying what the record is of.
+function requireRecordFinds(record String, made TestDirectory, expected String, of String)
+	let found = foundOf(record, made: made)
+	if found != expected then panic("a record of {of} found its output {found}, not {expected}")
+end 'requireRecordFinds'
+
+// requireStaledByAFile holds a record of nothing at path to be fresh, and stale once text is written at written, which is the
+// file that the system reads at path.
+function requireStaledByAFile(made TestDirectory, path String, written String, text String)
+	let record = recordOfReading(made, files: SourceReads.create(0), absent: [path.clone()])
+	requireRecordFinds(record, made: made, expected: "fresh", of: "nothing at {path}")
+	writeFileBytes(written, bytes: text.toByteArray())
+	requireRecordFinds(record, made: made, expected: "headerAppeared {path}", of: "nothing at {path}, where a file is now")
+end 'requireStaledByAFile'
+
+// recordOfFile is recordOfReading of the one file at path, which was read as text.
+function recordOfFile(made TestDirectory, path String, text String) returns String
+	return recordOfReading(made, files: [SourceRead.make(path.clone(), digest: project.contentDigest(text))], absent: ast.StringList.create(0))
+end 'recordOfFile'
+
+test 'a record of a path with nothing there is fresh, and a file there stales it, naming the path'
+	var made = TestDirectory.make("buildrecord-absent", of: "test")
+	let header = FilePath.joinedSpelling(made.path, name: "found.h")
+	requireStaledByAFile(made, path: header, written: header, text: "int f(void);\n")
+	made.ended()
+end 'a record of a path with nothing there is fresh, and a file there stales it, naming the path'
+
+test 'a record holds a file read for the C libraries by its bytes'
+	var made = TestDirectory.make("buildrecord-header", of: "test")
+	let header = FilePath.joinedSpelling(made.path, name: "read.h")
+	let text = "int f(void);\n"
+	writeFileBytes(header, bytes: text.toByteArray())
+	let record = recordOfFile(made, path: header, text: text)
+	requireRecordFinds(record, made: made, expected: "fresh", of: "a header as it is")
+	writeFileBytes(header, bytes: "int g(void);\n".toByteArray())
+	requireRecordFinds(record, made: made, expected: "sourceChanged {header}", of: "a header that changed")
+	made.ended()
+end 'a record holds a file read for the C libraries by its bytes'
+
+test 'a directory at a path that a record holds as absent is still absent'
+	var made = TestDirectory.make("buildrecord-directory", of: "test")
+	let header = FilePath.joinedSpelling(made.path, name: "found.h")
+	let record = recordOfReading(made, files: SourceReads.create(0), absent: [header.clone()])
+	_ = made.madeBelow("found.h")
+	requireRecordFinds(record, made: made, expected: "fresh", of: "nothing at a path that is a directory now")
+	made.ended()
+end 'a directory at a path that a record holds as absent is still absent'
+
+test 'a record of format 3 is stale, and not an error'
+	var made = TestDirectory.make("buildrecord-format", of: "test")
+	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
+	var w = table.ByteWriter.new()
+	w.text(buildRecordMagic)
+	w.count(3)
+	w.digest(table.Hasher.new().digest())
+	w.digest(table.Hasher.new().digest())
+	w.count(0)
+	w.count(0)
+	writeFileBytes(record, bytes: w.bytes)
+	requireRecordFinds(record, made: made, expected: "recordFormat", of: "format 3")
+	made.ended()
+end 'a record of format 3 is stale, and not an error'
+
+#if not os(Windows)
+	// A `..` after a link steps out of the directory that the link leads to, which folding the text would not.
+	test 'a record reads a path through a link and dot-dot as the system does'
+		var made = TestDirectory.make("buildrecord-link", of: "test")
+		let other = made.madeBelow("other")
+		_ = made.madeBelow("other/sub")
+		let dir = made.madeBelow("dir")
+		try Link.create(FilePath.init(FilePath.joinedSpelling(dir, name: "link")), target: "../other/sub") otherwise panic("the link below {dir} cannot be made")
+		let through = FilePath.joinedSpelling(made.path, name: "dir/link/../found.h")
+		writeFileBytes(FilePath.joinedSpelling(dir, name: "found.h"), bytes: "int beside_the_link;\n".toByteArray())
+		let text = "int beside_the_target;\n"
+		requireStaledByAFile(made, path: through, written: FilePath.joinedSpelling(other, name: "found.h"), text: text)
+		let record = recordOfFile(made, path: through, text: text)
+		requireRecordFinds(record, made: made, expected: "fresh", of: "the file read behind the link")
+		made.ended()
+	end 'a record reads a path through a link and dot-dot as the system does'
+#endif

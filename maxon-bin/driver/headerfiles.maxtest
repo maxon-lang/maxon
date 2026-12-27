@@ -28,11 +28,39 @@ function identityAt(path String) returns String
 end 'identityAt'
 
 function namedSaid(written String, directories ast.StringList) returns String
-	return match namedHeader(written, directories: directories) 'named'
+	var probes = cheader.AskedPaths.create(0)
+	return match namedHeader(written, directories: directories, probes: probes) 'named'
 		found(path) gives "found {path}"
 		refused(why) gives "refused: {why}"
 	end 'named'
 end 'namedSaid'
+
+// absentProbes are the paths where the header of the command line written was looked for and was absent.
+function absentProbes(written String, directories ast.StringList) returns StringArray
+	var probes = cheader.AskedPaths.create(0)
+	_ = namedHeader(written, directories: directories, probes: probes)
+	var paths = StringArray.create(0)
+	for asked in probes 'probes'
+		match asked.held 'held'
+			absent then paths.push(asked.path.clone())
+			read or
+			unread then panic("{asked.path} is not absent")
+		end 'held'
+	end 'probes'
+	return paths
+end 'absentProbes'
+
+test 'a header of the command line gives each path where it was looked for and was absent, in order'
+	var made = TestDirectory.make("headers", of: "probes")
+	let first = made.madeBelow("first")
+	let second = made.madeBelow("second")
+	_ = headerWritten(second, name: "probed.h", text: "int b;\n")
+	let found = absentProbes("probed.h", directories: [first.clone(), second.clone()])
+	if found != ["probed.h", "{first}/probed.h"] then panic("absent: {found.joined(separator: ", ")}")
+	let none = absentProbes("headers-nowhere.h", directories: [first.clone(), second.clone()])
+	if none != ["headers-nowhere.h", "{first}/headers-nowhere.h", "{second}/headers-nowhere.h"] then panic("absent: {none.joined(separator: ", ")}")
+	made.ended()
+end 'a header of the command line gives each path where it was looked for and was absent, in order'
 
 function headerWritten(directory String, name String, text String) returns String
 	let path = FilePath.joinedSpelling(directory, name: name)
