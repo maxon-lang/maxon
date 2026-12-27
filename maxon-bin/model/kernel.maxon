@@ -5,6 +5,9 @@
 // modelProcessId is the id of the process the model runs, which is its main thread's id too.
 let modelProcessId = 4242 as Count
 
+// modelNodename is the name of the machine the model runs on, which uname gives.
+let modelNodename = "model"
+
 // mostRandomBytes is the most that one getrandom gives.
 let mostRandomBytes = 33554431 as Count
 
@@ -77,7 +80,7 @@ type Kernel
 		return gapOf(gapKindOf(number), what: callName(number))
 	end 'syscall'
 
-	// processCall answers the calls of the process's memory, its limits, its entropy, its id and its end.
+	// processCall answers the calls of the process's memory, its limits, its entropy, its id, the name of its system and its end.
 	function processCall(mutates self, mutates memory Memory, number Count, args Words) returns Option with SyscallOutcome
 		if number == linuxSysMmap then return Option.some(mmapCall(memory, args: args, limit: table.itemAt(limits, at: limitsOfAddressSpace)))
 		if number == linuxSysMunmap then return Option.some(munmapCall(memory, args: args))
@@ -87,6 +90,7 @@ type Kernel
 		if number == linuxSysGetrandom then return Option.some(self.randomCall(memory, args: args))
 		if number == linuxSysExitGroup then return Option.some(exitedWith(args))
 		if number == linuxSysGetpid then return Option.some(SyscallOutcome.returned(modelProcessId))
+		if number == linuxSysUname then return Option.some(unameCall(memory, args: args))
 		return Option.none
 	end 'processCall'
 
@@ -132,6 +136,28 @@ type Kernel
 		return SyscallOutcome.returned(count)
 	end 'randomCall'
 end 'Kernel'
+
+// unameCall is uname(buffer). Its sysname is the model's own (ir.modelSysname), by which a test of the runtime knows that
+// the model runs it.
+function unameCall(mutates memory Memory, args Words) returns SyscallOutcome
+	var names = ByteArray.create(0)
+	appendUtsnameField(names, text: ir.modelSysname)
+	appendUtsnameField(names, text: modelNodename)
+	while names.count() < linuxUtsnameBytes 'rest'
+		names.push(0)
+	end 'rest'
+	try memory.writeBytes(argumentAt(args, at: 0), bytes: names) otherwise return failure(linuxEfault)
+	return SyscallOutcome.returned(0)
+end 'unameCall'
+
+// appendUtsnameField adds a text of a struct new_utsname, filled with zeros to the size of a field.
+function appendUtsnameField(mutates names ByteArray, text String)
+	let past = names.count() + linuxUtsnameLengthMost + 1
+	names.append(text.toByteArray())
+	while names.count() < past 'pad'
+		names.push(0)
+	end 'pad'
+end 'appendUtsnameField'
 
 // affinityCall is sched_getaffinity(pid, size, mask): the processors the process may run on.
 function affinityCall(mutates memory Memory, args Words, processors ProcessorCount) returns SyscallOutcome

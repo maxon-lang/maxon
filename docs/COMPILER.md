@@ -8452,7 +8452,11 @@ same routines and the same image.
   native code makes first; a routine by its steps over the register file; the entry stub, the stack wipe and the
   store of the vector registers, the switch of stacks and the start of a thread by code written once for them
   (`intrinsics.maxon`); a system call by the table of `Kernel.syscall` (`kernel.maxon`) and of the calls of the process's
-  threads (`threads.maxon`), answered as Linux answers it, with fixed limits. A call by the host convention (`callhost`) goes
+  threads (`threads.maxon`), answered as Linux answers it, with fixed limits. One answer is the model's alone: that to `uname`,
+  which gives the sysname `MaxonModel` (the row `modelSysname` of `abi.tsv`), where every Linux kernel says `Linux`, and the nodename
+  `model`. By it a test of the runtime asks whether the model runs it (`onMachineModel`,
+  `tests/support/runtime/machinemodel.maxon`), whatever the run's seed and pins; it is there for tests alone, and no code of
+  `runtime/` or `stdlib/` reads the sysname. A call by the host convention (`callhost`) goes
   through `rt.hostCall` as natively, to a function of the program's: its words are in System V's registers, each argument
   register of the internal convention that has none of them holds an address that nothing is mapped at, and so does the
   caller's result, since such a function gives its own in another register than System V's. The auxiliary vector names no

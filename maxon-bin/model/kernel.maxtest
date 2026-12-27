@@ -78,6 +78,10 @@ type KernelRig
 		try memory.storeWords(address, words: words) otherwise panic("a store to the scratch page faulted")
 	end 'putWords'
 
+	function text(mutates self, address Count, count Count) returns String
+		return String.from(try memory.readBytes(address, count: count) otherwise panic("a read of the scratch page faulted"))
+	end 'text'
+
 	function word(mutates self, address Count) returns Count
 		return try memory.loadWord(address, width: ir.RawWidth.width64) otherwise panic("a load of the scratch page faulted")
 	end 'word'
@@ -188,6 +192,17 @@ test 'a limit, the processors and the process ids are the model fixed ones'
 	Expect.equal(m.call(linuxSysGetpid, args: Words.create(0)), expected: modelProcessId)
 	Expect.equal(m.call(linuxSysGettid, args: Words.create(0)), expected: modelProcessId)
 end 'a limit, the processors and the process ids are the model fixed ones'
+
+test 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	Expect.equal(m.call(linuxSysUname, args: [scratch] as Words), expected: 0)
+	let sysname = ir.modelSysname.toByteArray().count()
+	Expect.equal(m.text(scratch, count: sysname), expected: ir.modelSysname)
+	let terminator = try m.memory.loadWord(scratch + sysname, width: ir.RawWidth.width8) otherwise panic("a load of the scratch page faulted")
+	Expect.equal(terminator, expected: 0)
+	Expect.equal(m.text(scratch + linuxUtsnameNodenameOffset, count: modelNodename.toByteArray().count()), expected: modelNodename)
+	Expect.equal(m.errnoOf(linuxSysUname, args: [0x1000] as Words), expected: linuxEfault)
+end 'uname names the model as its system, which a test of the runtime asks, and faults where it cannot write'
 
 test 'a limit of the address space refuses a map that would grow it past the limit'
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
