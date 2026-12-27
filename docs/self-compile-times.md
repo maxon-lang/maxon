@@ -1973,6 +1973,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 13:40:17 | a95ce0ea | C's frames are 1 MB in the recursion that takes C's whole stack, where stacks move at their checks | 515947 | 9312 | 9200 | 9093 | 25691008 | 1950.4 | 2054.1 | eric-pc x64-windows | Lint +30.9% since 04ea43cf | 5127 | 119713 | 1.9 | 0.5 | 0.3 | 28994 | — | 258559874037 (index 96.950207, 9eac2259) |
 | 2026-12-27 13:42:04 | a0be8304 | A walk by C of the stack of a foreign library's worker ends at the code that starts the worker, on Linux | 515970 | 9281 | 8957 | 9016 | 25705920 | 1954.3 | 2052.6 | eric-pc x64-windows | Lint +32.4% since 04ea43cf | 5149 | 119713 | 0.9 | 1.6 | 0.3 | 29332 | — | 258701440969 (index 96.868187, a95ce0ea) |
 | 2026-12-27 13:49:16 | fa20a902 | The parent of a clone whose child is killed goes on with its own nested door and with an area that it can use | 516195 | 9202 | 8894 | 9016 | 25726848 | 1950.7 | 2055.0 | eric-pc x64-windows | Lint +32.9% since 04ea43cf | 5141 | 119728 | 2.4 | 0.9 | 0.2 | 29442 | — | 258902093252 (index 96.910214, a0be8304) |
+| 2026-12-27 13:52:31 | 31e08919 | publish-seed looks again before it deletes, and publishes only archives that match their SHA256SUMS | 516195 | 9253 | 9231 | 8999 | 25726848 | 1951.6 | 2054.7 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5116 | 119728 | 1.3 | 1.3 | 1.0 | 29161 | — | 258714304135 (index 96.924630, fa20a902) |
 
 ## Accepted rises
 
@@ -3105,6 +3106,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 13:40:17 | a95ce0ea | eric-pc x64-windows | 6 | 49363754 | 11032.7 | 15109 | 1134.6 | 1.998 | 2.08 | 1.78 | — | 31524435 | 2.000 |
 | 2026-12-27 13:42:04 | a0be8304 | eric-pc x64-windows | 6 | 49363754 | 11032.7 | 15640 | 1132.2 | 1.998 | 2.35 | 1.87 | — | 31524435 | 2.000 |
 | 2026-12-27 13:49:16 | fa20a902 | eric-pc x64-windows | 6 | 49364571 | 11032.7 | 15625 | 1134.7 | 1.998 | 2.44 | 1.88 | — | 31524435 | 2.000 |
+| 2026-12-27 13:52:31 | 31e08919 | eric-pc x64-windows | 6 | 49364571 | 11032.7 | 15171 | 1131.6 | 1.998 | 2.11 | 1.81 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
