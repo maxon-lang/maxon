@@ -731,24 +731,28 @@
 	end 'newProfileThread'
 
 	// newProfileThreadAlone is newProfileThread in a program without the scheduler, which the link puts in its place. The context and its block are
-	// pages of the system's own, so that such a program carries no heap for them, and the thread finds its code itself (profileThreadMain).
+	// pages of the system's own, so that such a program carries no heap for them, and in place of the address of its code the context names the word
+	// of the profile's that the thread is for (profileThreadMain).
 	function newProfileThreadAlone(offset Count) returns Count
 		let context = pagesTaken(contextBytes + threadBlockBytes)
 		initThreadOn(noScheduler, context: context, block: semaMade(__Raw.wrappingAdd(context, right: contextBytes)))
+		__Raw.storeWord(context, offset: contextStartCodeOffset, value: offset)
 		return context
 	end 'newProfileThreadAlone'
 
 	// profileThreadMain is what a thread that the runtime makes runs in a program without the scheduler (workerMainAlone), whose only such threads are
 	// the profile's. It calls their code by name: a call by an address counts in the bound of a stack as one of each function whose address is
 	// taken (areadepth.maxon), so the fatal end that this code may come to would come back to it, and with no bound the program would carry the
-	// code by which an area grows.
+	// code by which an area grows. A thread whose context names other code ends the program, since this one cannot run it.
 	function profileThreadMain(context Count)
+		let code = __Raw.loadWord(context, offset: contextStartCodeOffset)
 		#if os(Windows) or os(macOS)
-			if context == __Raw.loadWord(__Raw.cpuProfileAddress(), offset: cpuProfileTickerOffset) 'ticker'
+			if code == cpuProfileTickerOffset 'ticker'
 				profileTickerMain(context)
 				return
 			end 'ticker'
 		#endif
+		if code != cpuProfileWriterOffset then runtimeFatalNumbered("a program with no scheduler started a thread for code that is not a CPU profile's: ", n: code, rest: "")
 		profileWriterMain(context)
 	end 'profileThreadMain'
 

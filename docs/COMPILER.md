@@ -10161,7 +10161,8 @@ which its scheduler runs (Go's g0; `contextSwitchOffset`), the stack record of i
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code that the
 preemption signal calls, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
-(`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
+(`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set; a program without the
+scheduler has a word of the CPU profile's there, "A CPU profile"), and its
 system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorkerStack` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
@@ -10899,7 +10900,8 @@ or park a green thread reach it, in whichever function or module they are, as do
 count from the scheduler's record and so makes the record, whose monitor hands processors to threads. Printing, files,
 the environment, allocation, `Process.setExitCode`, panics and the leak count
 do not. `Scheduler.counters()` is a witness of its own (`rt.schedCounter`): asking for the scheduler's counts installs it,
-as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the preemption point (`preemptionPoint`), the
+as maxon's does, so a program that only prints and asks counts its print's bracket. The context of a new thread is the third (`rt.newContext`;
+`ir.schedulerWitnesses` lists them): the thread runs the code that its context names, which the scheduler's `rt.workerMain` calls by its address. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the preemption point (`preemptionPoint`), the
 exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
 processor or stop one, `Process.setExitCode`, which keeps its code in the stub's `g.exitCode` (`rt.setExitCodeAlone`)
 rather than in the scheduler's record, the semaphores' doors (`rt.sem.acquireAlone`, `rt.sem.acquireUntilAlone`,
@@ -11351,7 +11353,8 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   ("Main with or without the scheduler"). The link puts a short form in the place of each routine that would need one: the profile's lock
   (`profileLock`, the runtime's mutex, whose waiters park) is a word that nobody waits for; the threads that a profile samples
   (`profileThreads`) are the main one; and the writer's and the ticker's records are pages of the system's own (`newProfileThread`), which
-  the thread finds its code by itself (`profileThreadMain`). Such a thread blocks every signal but the synchronous ones from its start on,
+  name the profile's word that the thread is for in place of the address of its code (`profileThreadMain`): a thread there that names anything
+  else ends the program with a fatal error. Such a thread blocks every signal but the synchronous ones from its start on,
   so a signal of the program's comes to its one thread. No code of the profile's is called by an address there, which would leave the stack's
   area with no bound that the link can tell (`areadepth.maxon`). The path of the file is converted in the ring, which has no record yet, and the ring
   is pages of the system's own in every program.
