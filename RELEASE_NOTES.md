@@ -107,6 +107,12 @@ release's version as its heading when the release is cut.
   field `max`, and with `let u16 = 5` the member is refused, as of any integer.
   Fix: where the limit is meant, give the local, parameter, field or binding another name.
 
+- A field or a top-level binding named `bool`, `float`, `String` or `Character` is what stands before a `.` after its
+  name, where 0.7.0 read the built-in type: beside a field `float`, `float.fromString("1")` is a call on the field.
+  So is a type parameter of one of these names in a call, as it was in a read: in a type that `uses float`,
+  `float.fromString` no longer calls the built-in parser and is refused.
+  Fix: where the built-in type is meant, give the field, binding or type parameter another name.
+
 - A program writes no name that starts with `__`, whatever it names, but for `__DebugStream`, `__EnumLookupError`,
   `__file__` and `__line__` (`E3185`). 0.7.0 refused the raw types and calls of its tables alone, and accepted the rest:
   an error of a built-in such as `__ManagedFileError`, `__Raw` written as a type, and an `extension` of such a type,

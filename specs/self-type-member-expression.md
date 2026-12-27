@@ -1072,7 +1072,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:12:3: Undefined variable 'Self'
+error E2073: <fragment>:12:8: type 'Gate' has no static member named 'n'
 ```
 
 <!-- test: error.store-through-the-enclosing-type-name -->
@@ -1096,5 +1096,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2004: <fragment>:8:3: Undefined variable 'Gate'
+error E2073: <fragment>:8:8: type 'Gate' has no static member named 'n'
 ```

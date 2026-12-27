@@ -1699,19 +1699,9 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		wrong = Mismatch.assignment(varPlace.clone(), bare: varPlace)
 	end 'name' else if k == ast.NodeKind.memberExpr 'member'
 		c.assigned = targetNode
-		let mark = errs.count()
-		let head = ast.memberExprObj(ms.tree(), id: targetNode)
 		target = checkMember(c, p: p, ms: ms, e: targetNode, errs: errs)
 		c.assigned = 0 as ast.NodeID
 		if target != ast.noType then recordUseBrand(c, p: p, ms: ms, e: targetNode, t: target)
-		if failedSince(errs, mark: mark) and (try errs.get(mark) otherwise panic("errs: index out of range")).code == diag.errUnknownStaticMember and storesThroughDeclaredType(c, p: p, ms: ms, head: head) 'typeBase'
-			// A store through a declared type's name to a member it has no static of is a store through a base that binds no
-			// value, which maxon refuses as that name's undefined variable, at the statement, `Self` too where a parameter takes
-			// the name. A type whose statics the compiler owns keeps the refusal of its roster.
-			errs.truncate(mark)
-			failAt(c, p: p, ms: ms, node: s, code: diag.errExpressionError, msg: diag.undefinedVariable(ast.nameExprName(ms.tree(), id: head)), errs: errs)
-			return
-		end 'typeBase'
 		if target == ast.noType or refusesConstantTarget(c, p: p, ms: ms, s: s, targetNode: targetNode, errs: errs) then return
 		let memberName = ast.memberExprName(ms.tree(), id: targetNode)
 		if memberKindOf(c, node: targetNode) != ast.MemberKind.memberField 'notField'
@@ -1807,14 +1797,6 @@ function holdVerifiedMisfits(mutates c Checker, mutates errs diag.ErrorList, mar
 	errs.truncate(mark)
 	errs.append(kept)
 end 'holdVerifiedMisfits'
-
-// storesThroughDeclaredType is whether the head of a store's target is a name of a type whose members its declaration gives,
-// not one whose surface the compiler owns.
-function storesThroughDeclaredType(mutates c Checker, p ast.Project, ms ast.ModuleState, head ast.NodeID) returns bool
-	var t as ast.TypeID
-	_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: t)
-	return t != ast.noType and surfaceOf(p, ms: ms, t: t) == Surface.none
-end 'storesThroughDeclaredType'
 
 // checkTryTarget types the target of `try p.get(k).n = v`: a field or an element of what a throwing call lends, which the try
 // covers and whose failure it passes on, so nothing is written where the call fails. A try that handles the failure

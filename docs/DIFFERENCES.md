@@ -220,7 +220,8 @@
   `makeCharFromBytes` of a buffer, and a `String`'s `append`), and is never in the list. A static that such a type, or a number or a `bool`
   written by its keyword, lacks is `E2073`, as is a member read after an interface or an alias of an instance of one, and an
   instance requirement called through a type parameter; a static that a declared type lacks, and one that a typealias of a
-  number lacks, stays `E3004`. A static called on a value of its type, an `Array`'s as a declared type's, is `E3036` saying that a static has no receiver
+  number lacks, stays `E3004`. A member read or stored through a declared type's name that the type has no static of is
+  `E2073`, where maxon refuses the store as the type name's `Undefined variable` (`E2004`). A static called on a value of its type, an `Array`'s as a declared type's, is `E3036` saying that a static has no receiver
   (`'P.make' is a static function, which has no receiver: call it on the type, not on a value`), where maxon counts the value as
   an argument (`'P.make' expects 0 argument(s) but 1 were provided`). `E2015` and `E4006` end the check of the body
   they are in, as their codes' `halts` says, so a body has one such refusal.

@@ -236,9 +236,15 @@ file whose absolute path, with `/` separators, sorts first byte by byte; each ot
 name. Directories are separate scopes, so a name two directories declare is two names. Locals and parameters
 keep block scope and may shadow a top-level name.
 
-At the head of a member, the name of a built-in type (`u16.max`, `float.fromString`) means that type where the
-program has nothing of the name. A local, a parameter or a field named `u16` is what `u16.max` reads there, and
-so is a top-level binding of that name.
+At the head of a member, `String`, `Character`, `bool` and `float` mean the built-in types, as they do where a
+type is written: a type, an enum, a union, an interface, a typealias or a function that the program declares by one
+of these names does not take over its static functions or methods, so `float.fromString` and what an `extension`
+of the built-in type adds are still reached, and `String.create` is no member of a program's `type String`
+(**E2073**). A `static let` of such a `type` is still read through the name. The name of a sized type is no built-in
+type's, so `u16.max` reads the limit unless the program declares a type, an enum, a union, an interface or a
+typealias `u16`, which is then what is named. A directory of either kind of name is reached through it, as above.
+A value takes either kind of name over too: a local, a parameter, a field or a top-level binding named `u16` or
+`float` is what stands before the `.`, and so is a type parameter of the name.
 
 A bare name resolves the same way for every kind of declaration, and the first step that has a declaration
 decides:
