@@ -1,0 +1,219 @@
+// The cases of the ownership generator (ownership.maxon) in which a closure over a type parameter, whose type shows no place
+// for what it is lent, is called with a function value that borrows a String. What it keeps of that value outlives the String.
+
+// KeptBody is what the closure does with what it is lent.
+enum KeptBody
+	ignored = "leaves it alone"
+	applied = "gives it only to a function value that it holds"
+	sent = "sends it in an interface value through a handle that it captured"
+	handed = "sends it in an interface value through a handle that it is lent"
+	consumed = "clones it for a consumes parameter of a function value, and sends what that boxes"
+	nested = "captures it in a closure inside it, which sends it"
+	layered = "sends it, made through a second generic layer"
+end 'KeptBody'
+
+// KeptInstance is what the type parameter stands for and how the closure takes a value of it.
+enum KeptInstance
+	lent = "a function type, the value lent"
+	taken = "a function type, the value consumed"
+	text = "a String, the value lent"
+end 'KeptInstance'
+
+// The share of the cases whose type parameter stands for a function type that the closure is only lent.
+let keptLentPercent = 60 as Count
+
+// KeptCase is a case's draw and the writer of its lines. Each declares the generic types of its own, since one refused instance
+// can keep another of the same code from being reported.
+type KeptCase
+	var body as KeptBody
+	var instance as KeptInstance
+	var helper as String
+
+	static function draw(mutates rng Rand, helper String) returns KeptCase
+		let body = chosen(rng, from: KeptBody.allCases)
+		var instance = chosen(rng, from: [KeptInstance.taken, KeptInstance.text])
+		if rng.chance(keptLentPercent) then instance = KeptInstance.lent
+		return KeptCase{body: body, instance: instance, helper: helper.clone()}
+	end 'draw'
+
+	function keeps() returns bool
+		return match body 'body'
+			ignored or
+			applied gives false
+			sent or
+			handed or
+			consumed or
+			nested or
+			layered gives true
+		end 'body'
+	end 'keeps'
+
+	// refuses is whether the closure may keep a function value that it is only lent.
+	function refuses() returns bool
+		return self.keeps() and instance == KeptInstance.lent
+	end 'refuses'
+
+	// valueType is what the type parameter stands for.
+	function valueType() returns String
+		return "String" if instance == KeptInstance.text else "Reader"
+	end 'valueType'
+
+	// taking is how a parameter of the value is written where the closure consumes it.
+	function taking() returns String
+		return "{kwConsumes} " if instance == KeptInstance.taken else ""
+	end 'taking'
+
+	// readsValue is a function value that reads what a value of the type parameter's type holds.
+	function readsValue() returns String
+		return "{kwFunction}(x String) {kwGives} digestText(x)" if instance == KeptInstance.text else "{kwFunction}(x Reader) {kwGives} x()"
+	end 'readsValue'
+
+	// opType is the type of the closure over T: its result has no place for a value, and neither has a parameter.
+	function opType(over String) returns String
+		let handle = ", {helper}Box.handle" if body == KeptBody.handed else ""
+		return "{kwTypealias} Op = {kwFunction}({self.taking()}{over}{handle}) {kwReturns} Tag"
+	end 'opType'
+
+	function runType(over String) returns String
+		return "{kwTypealias} Run = {kwFunction}({over}) {kwReturns} Tag"
+	end 'runType'
+
+	// putType is the generic type whose static makes the closure.
+	function putType() returns StringList
+		let ways = "{helper}Ways"
+		let counted = "{helper}Counted"
+		let held = "{helper}Held"
+		let handle = "{helper}Box.handle"
+		var members = ["{kwExport} {kwVar} v {kwAs} T", self.opType("T"), self.runType("T")]
+		if body == KeptBody.consumed then members.push("{kwTypealias} Mk = {kwFunction}({kwConsumes} T) {kwReturns} {counted}")
+		members.append(self.putFunction())
+		if body == KeptBody.consumed 'boxed'
+			members.append(block("{kwStatic} {kwFunction} post(h {handle}, {kwConsumes} made {counted}) {kwReturns} Tag", label: "post", body: ["{kwTry} h.stash(made) {kwOtherwise} {kwIgnore}", "{kwReturn} 1"]))
+		end 'boxed' else if self.keeps() 'sends'
+			members.append(block("{kwStatic} {kwFunction} send(h {handle}, x T, {kwConsumes} r Run) {kwReturns} Tag", label: "send", body: ["{kwTry} h.stash({held}.make(x.clone(), r: r)) {kwOtherwise} {kwIgnore}", "{kwReturn} 1"]))
+		end 'sends'
+		return block("{kwType} {ways} {kwUses} T {kwWhere} T {kwImplements} Copyable {kwAnd} Droppable", label: ways, body: members)
+	end 'putType'
+
+	// putFunction is the static that makes the closure and captures what it needs.
+	function putFunction() returns StringList
+		let handle = "{helper}Box.handle"
+		let given = match body 'parameters'
+			ignored gives "{kwConsumes} r Run"
+			applied gives "{kwConsumes} onward Run"
+			consumed gives "h {handle}, {kwConsumes} mk Mk"
+			sent or
+			handed or
+			nested or
+			layered gives "h {handle}, {kwConsumes} r Run"
+		end 'parameters'
+		var lines = StringList.create(0)
+		if self.keeps() and body != KeptBody.handed then lines.push("{kwLet} g = h.clone()")
+		// What the closure captured it only lends, so a send takes a copy of the function value that an array of the closure holds.
+		if self.keeps() and body != KeptBody.consumed then lines.push("{kwLet} q = [r]")
+		let run = "(try q.get(0) {kwOtherwise} panic(\"no reader\")).clone()"
+		let value = "{self.taking()}x T"
+		lines.push(match body 'closure'
+			ignored gives "{kwReturn} {kwFunction}({self.taking()}_ T) {kwGives} 7"
+			applied gives "{kwReturn} {kwFunction}({value}) {kwGives} onward(x)"
+			sent or
+			layered gives "{kwReturn} {kwFunction}({value}) {kwGives} Self.send(g, x: x, r: {run})"
+			handed gives "{kwReturn} {kwFunction}({value}, h {handle}) {kwGives} Self.send(h, x: x, r: {run})"
+			consumed gives "{kwReturn} {kwFunction}({value}) {kwGives} Self.post(g, made: mk(x.clone()))"
+			nested gives "{kwReturn} {kwFunction}({value}) {kwGives} ({kwFunction}() {kwGives} Self.send(g, x: x, r: {run}))()"
+		end 'closure')
+		return block("{kwStatic} {kwFunction} put({given}) {kwReturns} Op", label: "put", body: lines)
+	end 'putFunction'
+
+	// layerType is a generic type that has the closure made by another over its own type parameter.
+	function layerType() returns StringList
+		let outer = "{helper}Outer"
+		var members = ["{kwExport} {kwVar} u {kwAs} U", "{kwTypealias} In = {helper}Ways {kwWith} U", self.opType("U"), self.runType("U")]
+		members.append(block("{kwStatic} {kwFunction} put(h {helper}Box.handle, {kwConsumes} r Run) {kwReturns} Op", label: "put", body: ["{kwReturn} In.put(h, r: r)"]))
+		return block("{kwType} {outer} {kwUses} U {kwWhere} U {kwImplements} Copyable {kwAnd} Droppable", label: outer, body: members)
+	end 'layerType'
+
+	// serviceHelpers are the interface whose value is sent, the generic type that boxes what the closure was lent, and the
+	// service that keeps it until it is asked for.
+	function serviceHelpers() returns Blocks
+		let counted = "{helper}Counted"
+		let held = "{helper}Held"
+		let box = "{helper}Box"
+		var boxed = ["{kwExport} {kwVar} v {kwAs} T", self.runType("T"), "{kwVar} r {kwAs} Run"]
+		boxed.append(block("{kwStatic} {kwFunction} make({kwConsumes} v T, {kwConsumes} r Run) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("v: v, r: r")}"]))
+		boxed.append(block("{kwFunction} count() {kwReturns} Tag", label: "count", body: ["{kwReturn} self.r(self.v)"]))
+		var kept = ["{kwVar} kept {kwAs} Array {kwWith} {counted}"]
+		kept.append(block("{kwStatic} {kwFunction} create() {kwReturns} Self", label: "create", body: ["{kwReturn} Self{braced("kept: Array.create(0)")}"]))
+		kept.append(block("{kwExport} {kwFunction} stash({kwMutates} self, {kwConsumes} x {counted})", label: "stash", body: ["self.kept.push(x)"]))
+		kept.append(block("{kwExport} {kwFunction} ask({kwMutates} self) {kwReturns} {counted} {kwThrows} ArrayError", label: "ask", body: ["{kwReturn} {kwTry} self.kept.pop()"]))
+		return [block("{kwInterface} {counted}", label: counted, body: ["{kwFunction} count() {kwReturns} Tag"]), block("{kwType} {held} {kwUses} T {kwImplements} {counted} {kwWhere} T {kwImplements} Copyable {kwAnd} Droppable", label: held, body: boxed), block("{kwService} {box} {drainClause}", label: box, body: kept)]
+	end 'serviceHelpers'
+
+	// callers are the function that calls the closure with what it is lent or given, and the one that makes that value over a
+	// String that ends with the call of it.
+	function callers() returns Blocks
+		let leak = "{helper}Leak"
+		let run = "{helper}Do"
+		let made = "{helper}Instance"
+		let handle = "{helper}Box.handle"
+		let passed = "f, h" if body == KeptBody.handed else "f"
+		let lentHandle = ", h {handle}" if body == KeptBody.handed else ""
+		let result = "" if self.keeps() else " {kwReturns} Tag"
+		let call = "_ = e({passed})" if self.keeps() else "{kwReturn} e(f)"
+		var lines = StringList.create(0)
+		if instance == KeptInstance.taken then lines.push("{kwLet} copy = s.clone()")
+		if instance != KeptInstance.text then lines.push("{kwLet} g = {reading("copy" if instance == KeptInstance.taken else "s")}")
+		let value = "s" if instance == KeptInstance.text else "g"
+		let reader = self.readsValue()
+		let stored = "{helper}Stored"
+		let boxing = "{kwFunction}({kwConsumes} f {self.valueType()}) {kwReturns} {helper}Counted {kwGives} {stored}.make(f, r: {reader})"
+		let put = match body 'making'
+			ignored or
+			applied gives "{made}.put({reader})"
+			consumed gives "{made}.put(h, mk: {boxing})"
+			sent or
+			handed or
+			nested or
+			layered gives "{made}.put(h, r: {reader})"
+		end 'making'
+		let called = "{leak}({put}, f: {value}{", h: h" if body == KeptBody.handed else ""})"
+		lines.push(called if self.keeps() else printed(called))
+		let maker = "{helper}Outer" if body == KeptBody.layered else "{helper}Ways"
+		var out = Blocks.create(0)
+		out.push(["{kwTypealias} {made} = {maker} {kwWith} {self.valueType()}"])
+		if body == KeptBody.consumed then out.push(["{kwTypealias} {stored} = {helper}Held {kwWith} {self.valueType()}"])
+		out.push(block("{kwFunction} {leak}(e {made}.Op, {self.taking()}f {self.valueType()}{lentHandle}){result}", label: leak, body: [call]))
+		out.push(block("{kwFunction} {run}({"h {handle}, " if self.keeps() else ""}s String)", label: run, body: lines))
+		return out
+	end 'callers'
+
+	function helpers() returns Blocks
+		var out = self.serviceHelpers() if self.keeps() else Blocks.create(0)
+		out.push(self.putType())
+		if body == KeptBody.layered then out.push(self.layerType())
+		out.append(self.callers())
+		return out
+	end 'helpers'
+
+	// lines are the statements of the case's own function: what was kept is asked for after the String that it borrows ended.
+	function lines() returns StringList
+		if not self.keeps() then return ["{helper}Do({made("lent")})"]
+		return ["{kwLet} box = {kwSpawn} {helper}Box.create()", "{helper}Do(box.handle, s: {made("lent")})", "{kwLet} back = {tried("{kwAwait} box.ask()", fallback: panicking("nothing was sent"))}", printed("back.count()"), "box.stop()"]
+	end 'lines'
+end 'KeptCase'
+
+// lentKeptCase calls a closure over a type parameter, whose type has no place for what it is given, with a function value that
+// borrows a String. Where the closure may keep what it is only lent it is refused, at the instance that makes it stand for a
+// function type. Calmed, the closure consumes a value that owns its String.
+function lentKeptCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	var c = KeptCase.draw(rng, helper: helper)
+	let refuses = c.refuses()
+	let facts = "a closure that {c.body.rawValue}, over {c.instance.rawValue}"
+	if calm then c.instance = KeptInstance.taken
+	var out = CaseText.make(c.lines(), facts: facts)
+	out.helpers = c.helpers()
+	out.judged(refuses, broken: refuses, code: diag.errClosureBorrow, shown: freedKinds())
+	if refuses then out.stage = RefusalStage.instance
+	return out
+end 'lentKeptCase'
