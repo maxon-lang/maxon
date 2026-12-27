@@ -4313,7 +4313,12 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   block's first span, or in a block with none, such as the copies on an edge, of the statement whose branch enters it.
 - **Rows.** The encoders note a row where the span of the code changes (`CodeUnit.noteSpan`); the function's first row is at
   its start, so its prologue is its first statement's code; where the first code is an inlined copy, a row of the call that
-  the copy stands for covers what comes before it, so a copy begins no earlier than its own code. The link places each
+  the copy stands for covers what comes before it, so a copy begins no earlier than its own code. Where the first statement has
+  no code of its own (a `let` of a constant or of a parameter), the prologue with its moves of the parameters is that
+  statement's all the same, and the row of the first statement with code starts at that code: a breakpoint there stops where the
+  parameters are in their places and the locals of the statements before it hold their values, and one on the first statement
+  stops ahead of them. What allocation puts at the start of a block that no code falls into, where a local is given a value past
+  it, goes by the same rule to the block's first statement (`findLeads`). The link places each
   unit's rows with its live sections
   (`describeLines`), and the sidecar writer places each span in its file by where its anchor starts and the module's line starts
   (`sidecarBytes`). Both work on every processor at what does not depend on order: each unit is described by numbers
@@ -4336,7 +4341,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   begins no inline frame (an inline range starts where the code not moved does), and is passed over when the row after it
   is compared with the one before: that row continues its statement where it is the one the moved code interrupted.
 - **Statements with no code.** A statement whose code the fold or CSE took, whose only copy allocation removed, or that is a
-  jump the layout left out has no row, so the sidecar gives it *places*, which a breakpoint on its line arms. The lowering
+  jump the layout left out has no row, unless the code that no statement wrote ahead of the next one is its (above), so the
+  sidecar gives it *places*, which a breakpoint on its line arms. The lowering
   anchors each statement in the debug list (`ir.DebugKind.debugStatement`), and the passes carry the anchor as they carry a
   definition's, so it says where control reaches the statement whatever is left of it. Where paths that never ran a statement come
   to run its block (the fold's join, if-conversion, a chain of tests lowered to a table), it is dropped rather than claimed for
@@ -4676,7 +4682,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     a separator; files that several such ends name are `ambiguous`), a bare `LINE` in the file of
     `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
     prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
-    `line-entry` rows, past the prologue of a function whose first row it is, and the places of its statements that have no code
+    `line-entry` rows, past the frame setup of a function whose first row it is, where the parameters are still as they were
+    passed, and the places of its statements that have no code
     (a stop at one shows the statement's line and body, and one on a branch comes only where the branch goes the statement's way,
     which the engine learns by stepping the branch and putting the thread back on it, `BranchAsked`; a `next` or `step` from
     it ends at the line of the code it stands on, where that is another), and a function the inliner copied into its
@@ -4885,7 +4892,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   `debug info` step builds programs on the four native targets with and without the flag, compares the executables, verifies the
   spans of `maxon-bin` and those programs, walks the sidecar of `maxon-bin`, holds every parameter word of `maxon-bin`, and
   on each target of the params program (`tests/check/debug-info-params.maxon`), to a register or a slot where a breakpoint on its
-  function stops, but for a `sets` parameter, which nothing holds there, holds the dump of a program's locals to a register, a frame
+  function stops, but for a `sets` parameter, which nothing holds there, reads on a host the debugger serves, at each pass of a loop
+  after a first statement with no code, the local that statement declares, holds the dump of a program's locals to a register, a frame
   slot, a String's second word and a record's fields on each target, holds the dump of that program on each target to where
   its sessions stop (a breakpoint on a function inside it on its first statement's line, and a local held where control
   enters the line its session breaks on and prints it; each line found in the program's source by its statement), on a host the

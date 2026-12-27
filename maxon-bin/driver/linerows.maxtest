@@ -58,13 +58,53 @@ test 'a parallel loop s chunk shows a local of the function around it past a blo
 		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == programLine(chunkedProgram, marker: "print(\"\{held\} \{i\}") then after = Option.some(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
 	end 'rows'
 	let at = after.unwrap()
-	let locals = reader.windowOf(reader.funcs, i: chunk, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
-	for k in locals.first upto locals.stop 'locals'
-		if reader.nameOf(reader.locals, i: k) != "held" then continue 'locals'
-		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= at and at < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count then return
-	end 'locals'
-	panic("held is in no place at the chunk's statement after its block, at {at}")
+	if not isPlacedAt(reader, f: chunk, name: "held", at: at) then panic("held is in no place at the chunk's statement after its block, at {at}")
 end 'a parallel loop s chunk shows a local of the function around it past a block of its body'
+
+// isPlacedAt is whether a record of the function f's local name, in a place or a constant, holds at the code offset at.
+function isPlacedAt(reader mxdbg.MxdbgReader, f Count, name String, at Count) returns bool
+	let locals = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+	for k in locals.first upto locals.stop 'locals'
+		if reader.nameOf(reader.locals, i: k) != name or reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut then continue 'locals'
+		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= at and at < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count then return true
+	end 'locals'
+	return false
+end 'isPlacedAt'
+
+// foldedProgram has statements with no code ahead of the first statement with some: at the start of folded, whose moves of
+// its parameters come between, and in the loop of passes, whose body starts with stores that allocation adds. Each function
+// calls itself, so that it keeps a body.
+let foldedProgram = "typealias Count = int(0 to 100000)\n\nfunction folded(x Count, y Count, depth Count) returns Count\n\tlet five = 5 as Count\n\tlet same = y\n\tprint(\"first \{x\}\\n\")\n\tprint(\"\{y\} \{five\} \{same\}\\n\")\n\tif depth > 0 then return folded(same, y: x, depth: depth - 1)\n\treturn five\nend 'folded'\n\nfunction passes(n Count, x Count, y Count, depth Count) returns Count\n\tvar total = 0 as Count\n\tlet least = x mod 11\n\tfor i in 0 upto n 'l1'\n\t\tlet nine = 9 as Count\n\t\tlet eight = 8 as Count\n\t\tprint(\"pass \{i\} \{n\} \{nine\} \{least\}\\n\")\n\t\ttotal = (total + i) mod 777\n\tend 'l1'\n\ttotal = (total + least + least) mod 1000\n\ttotal = (total + x + x) mod 1000\n\tprint(\"\{x\} \{y\} \{least\} \{n\}\\n\")\n\tif depth > 0 then return passes(n, x: y, y: x, depth: depth - 1)\n\treturn total\nend 'passes'\n\nfunction main() returns ExitCode\n\tprint(\"\{folded(3, y: 4, depth: 1)\} \{passes(3, x: 3, y: 4, depth: 1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// requireShown holds the line of foldedProgram that starts with marker, in the function owner, to one line entry, where each
+// of names is in a place or a constant.
+function requireShown(reader mxdbg.MxdbgReader, owner String, marker String, names StringArray)
+	let (f, start) = sidecarFunction(reader, name: "export::{owner}")
+	let body = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+	let line = programLine(foldedProgram, marker: marker)
+	var stops = project.CountList.create(0)
+	for r in body.first upto body.stop 'rows'
+		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
+		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == line and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then stops.push(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count)
+	end 'rows'
+	if stops.count() != 1 then panic("the line `{marker}` of {owner} has {stops.count()} line entries, and 1 was expected")
+	let row = stops.get(0)
+	let prologue = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
+	// Where the debugger stands for a row (lineTarget): a function's first one is entered past its frame setup.
+	let at = try row + prologue otherwise panic("a prologue past memory") if row == start else row
+	for name in names 'names'
+		if not isPlacedAt(reader, f: f, name: name, at: at) then panic("a breakpoint on the line `{marker}` of {owner} stops at {at}, where {name} is in no place: the code ahead of the statement is that of the folded ones before it")
+	end 'names'
+end 'requireShown'
+
+test 'a line after statements with no code is entered past what no statement wrote ahead of it'
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		let reader = builtSidecar(foldedProgram, of: "folded", coverage: false, target: target)
+		requireShown(reader, owner: "folded", marker: "let five", names: ["x", "y", "depth"])
+		requireShown(reader, owner: "folded", marker: "print(\"first", names: ["x", "y", "depth", "five", "same"])
+		requireShown(reader, owner: "passes", marker: "print(\"pass", names: ["i", "n", "least", "nine", "eight"])
+	end 'targets'
+end 'a line after statements with no code is entered past what no statement wrote ahead of it'
 
 // framedProgram keeps a body for fingerprint, which is called through a value. It has a frame, and its first statement is
 // a copy of the library's String.hash.

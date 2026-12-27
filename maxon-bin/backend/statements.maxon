@@ -273,6 +273,82 @@ type StatementPlaces
 	end 'add'
 end 'StatementPlaces'
 
+// findLeads finds for lay the statement that the code no statement wrote at the start of a block belongs to, where it is not
+// that of the block's first code but one before it (BlockLayout.leads): past the frame setup the moves of the parameters, and
+// elsewhere what allocation puts there, as long as a local is given a value past it. A breakpoint on the statement with the
+// first code then stands on that code, where the locals of the statements before it hold their values. Whether the one found
+// has code of its own is for keepCodelessLeads to tell, once fn is laid out.
+function findLeads(mutates lay BlockLayout, u CodeUnit, f ir.IrFunction, fn MirFunction)
+	lay.leads = ir.SpanList.filled(fn.blocks.count(), value: ir.noSpan)
+	var entry as Count
+	_ = frameSetupAt(fn, block: entry)
+	let body = fn.edgeAt(refIndex(fn.instrAt(bodyJumpOf(fn, b: entry)))).target as Count
+	var codeAt = project.CountList.create(0)
+	for b in 0 upto fn.blocks.count() 'blocks'
+		codeAt.push(firstStatementIn(fn, b: b))
+	end 'blocks'
+	// firsts are the first statement of each block, begins whether the statement with the block's first code starts there (a jump
+	// that ends a statement of a block before is no start of it), and defines whether a local is given a value between
+	// allocation's code and that one.
+	var firsts = project.CountList.filled(fn.blocks.count(), value: ir.noAnchor)
+	var begins = BoolList.filled(fn.blocks.count(), value: false)
+	var defines = BoolList.filled(fn.blocks.count(), value: false)
+	for i in 0 upto f.debug.count() 'statements'
+		let b = table.itemAt(fn.anchorBlock, at: i)
+		if b == ir.noAnchor or (b != body and not opensUnspanned(fn, b: b)) then continue 'statements'
+		let k = table.itemAt(codeAt, at: b)
+		if anchorPlace(fn, i: i) > k then continue 'statements'
+		if f.debugAt(i).kind == ir.DebugKind.debugValue and anchorPlace(fn, i: i) > fn.blockFirst(b) then table.setItemAt(defines, at: b, value: true)
+		if f.debugAt(i).kind != ir.DebugKind.debugStatement then continue 'statements'
+		if k < fn.blockEnd(b) and fn.spanAt(k) == f.debugAt(i).call then table.setItemAt(begins, at: b, value: true)
+		let first = table.itemAt(firsts, at: b)
+		if first == ir.noAnchor or happensBefore(fn, i: i, other: first) then table.setItemAt(firsts, at: b, value: i)
+	end 'statements'
+	for b in 0 upto firsts.count() 'leads'
+		let i = table.itemAt(firsts, at: b)
+		if i == ir.noAnchor or (b != body and not (table.itemAt(begins, at: b) and table.itemAt(defines, at: b))) then continue 'leads'
+		let k = table.itemAt(codeAt, at: b)
+		if k < fn.blockEnd(b) and fn.spanAt(k) == f.debugAt(i).call then continue 'leads'
+		// The code past the frame setup is the function's own, never a copy's.
+		let span = ir.movedSpan(f.debugAt(i).call, base: u.originBase)
+		if b != body or ir.spanSite(u.lineOrigins, s: span) == ir.ownBody then table.setItemAt(lay.leads, at: entry if b == body else b, value: span)
+	end 'leads'
+end 'findLeads'
+
+// keepCodelessLeads takes from the leads of lay, laid out, each statement that some code is of: its own, or that of a copy
+// that its call stands for. A jump left out and a copy of a register to itself write none.
+function keepCodelessLeads(mutates lay BlockLayout, u CodeUnit, fn MirFunction)
+	var written = table.IntMap.new() as table.IntMap with bool
+	for lead in lay.leads 'leads'
+		if lead != ir.noSpan then written.insert(spanMapKey(lead), value: false)
+	end 'leads'
+	if written.count() == 0 then return
+	var last = ir.noSpan
+	for pos in 0 upto lay.order.count() 'blocks'
+		let b = lay.orderAt(pos) as Count
+		for k in fn.blockFirst(b) upto fn.blockEnd(b) 'instrs'
+			let own = fn.spanAt(k)
+			if own == last or not startsStatement(own) or isLeftOut(fn, lay: lay, k: k, next: lay.nextOf(pos)) then continue 'instrs'
+			if fn.kindAt(k) == MKind.copy and fn.instrAt(k).a == fn.instrAt(k).b then continue 'instrs'
+			last = own
+			var at = ir.movedSpan(own, base: u.originBase)
+			while at != ir.noSpan 'calls'
+				if written.has(spanMapKey(at)) then written.insert(spanMapKey(at), value: true)
+				at = ir.calledFrom(u.lineOrigins, calls: u.siteCalls, s: at)
+			end 'calls'
+		end 'instrs'
+	end 'blocks'
+	for b in 0 upto lay.leads.count() 'codeless'
+		let lead = table.itemAt(lay.leads, at: b)
+		if lead != ir.noSpan and written.getOr(spanMapKey(lead), fallback: true) then table.setItemAt(lay.leads, at: b, value: ir.noSpan)
+	end 'codeless'
+end 'keepCodelessLeads'
+
+// opensUnspanned is whether block b of fn starts with code that no statement wrote.
+function opensUnspanned(fn MirFunction, b Count) returns bool
+	return fn.blockFirst(b) < fn.blockEnd(b) and fn.spanAt(fn.blockFirst(b)) == ir.noSpan
+end 'opensUnspanned'
+
 // cutBack leaves the first count items of list.
 function cutBack(mutates list project.CountList, count Count)
 	while list.count() > count 'past'
