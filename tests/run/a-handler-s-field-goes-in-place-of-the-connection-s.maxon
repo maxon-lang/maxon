@@ -1,0 +1,122 @@
+// A field that a handler states is sent as it stands and in place of the one the connection would write: a Date, a
+// Content-Length, a Transfer-Encoding, which takes the place of the length too, and a Connection, which closes the connection
+// after the answer where it says close. A stream whose handler states its length sends its parts bare, and keeps the
+// connection, of an HTTP/1.0 client too; one whose handler states a coding sends its parts in chunks.
+//> date: HTTP/1.1 200 OK\r\nContent-Length: 2\r\nDate: Sun, 06 Nov 1994 08:49:37 GMT\r\n\r\nok
+//> length: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Length: 1\r\n\r\no
+//> head: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Length: 700\r\n\r\n
+//> coding: HTTP/1.1 200 OK\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n
+//> close: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Length: 2\r\nConnection: x-a, Close\r\n\r\nok[closed]
+//> stream of a length: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Length: 4\r\n\r\nab, then cd
+//> stream of a length over HTTP/1.0: HTTP/1.1 200 OK\r\nDate: <date>\r\nConnection: keep-alive\r\nContent-Length: 4\r\n\r\nab, then cd
+//> stream of a coding: HTTP/1.1 200 OK\r\nDate: <date>\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n
+//> stream that closes: HTTP/1.1 200 OK\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n[closed]
+let StatedDate = "Sun, 06 Nov 1994 08:49:37 GMT"
+
+let DateStart = "Date: "
+
+function shown(text String) returns String
+	return undated(text).replace("\r\n", with: "\\r\\n")
+end 'shown'
+
+// undated is text with the value of its first Date field as <date>, but where it is the one a handler states.
+function undated(text String) returns String
+	for line in text.split("\r\n") 'each'
+		if line.startsWith(DateStart) and line != "{DateStart}{StatedDate}" then return text.replace(line, with: "{DateStart}<date>")
+	end 'each'
+	return text.clone()
+end 'undated'
+
+function fieldsOf(name String, value String) returns HttpFields
+	let named = try HttpFieldName.of(name) otherwise panic("a token names a field")
+	let held = try HttpFieldValue.of(value) otherwise panic("the text is a field's value")
+	var fields = HttpFields.create()
+	fields.add(named, value: held)
+	return fields
+end 'fieldsOf'
+
+function answerOf(name String, value String, body String) returns HttpAnswer
+	return HttpAnswer.create(StatusCode.ok, fields: fieldsOf(name, value: value), body: body)
+end 'answerOf'
+
+type Stating implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let target = exchange.request.target()
+		if target == "/date" then return exchange.respond(answerOf("date", value: StatedDate, body: "ok"))
+		if target == "/length" then return exchange.respond(answerOf("content-length", value: "1", body: "o"))
+		if target == "/head" then return exchange.respond(answerOf("Content-Length", value: "700", body: ""))
+		if target == "/coding" then return exchange.respond(answerOf("Transfer-Encoding", value: "chunked", body: "2\r\nok\r\n0\r\n\r\n"))
+		if target == "/close" then return exchange.respond(answerOf("Connection", value: "x-a, Close", body: "ok"))
+		if target == "/stream-length" then return streamed(exchange, fields: fieldsOf("Content-Length", value: "4"))
+		if target == "/stream-coding" then return streamed(exchange, fields: fieldsOf("Transfer-Encoding", value: "gzip, chunked"))
+		if target == "/stream-close" then return streamed(exchange, fields: fieldsOf("Connection", value: "close"))
+		return exchange.fail(StatusCode.notFound)
+	end 'handle'
+end 'Stating'
+
+function streamed(consumes exchange HttpExchange, fields HttpFields) returns HttpAnswered
+	let (responder, answered) = exchange.respondLater()
+	var stream = responder.openStream(StatusCode.ok, fields: fields)
+	stream.send("ab")
+	stream.send("cd")
+	stream.finish()
+	return answered
+end 'streamed'
+
+function connected(port NetworkPort) returns TcpClient
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	try client.setReadDeadline(5000) otherwise ignore
+	return client
+end 'connected'
+
+// answerTo is what comes until it ends with `marker`, or until the server closes, which `[closed]` says.
+function answerTo(mutates client TcpClient, request String, marker String) returns String
+	_ = try client.send(request) otherwise 0
+	var all = ByteArray.create(0)
+	while not String.from(all).endsWith(marker) 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{shown(String.from(all))}[the read failed]"
+		if chunk.isEmpty() then return "{shown(String.from(all))}[closed]"
+		all.append(chunk)
+	end 'reading'
+	return shown(String.from(all))
+end 'answerTo'
+
+function get(target String, version String = "1.1", more String = "") returns String
+	return "GET {target} HTTP/{version}\r\nHost: a\r\n{more}\r\n"
+end 'get'
+
+let NeverSent = "[nothing ends so]"
+
+function main() returns ExitCode
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Stating.create()))
+	// One connection takes every answer that keeps it, so an answer framed otherwise than its head says shows in the next.
+	var kept = connected(port)
+	print("date: {answerTo(kept, request: get("/date"), marker: "\r\n\r\nok")}\n")
+	print("length: {answerTo(kept, request: get("/length"), marker: "\r\n\r\no")}\n")
+	print("head: {answerTo(kept, request: "HEAD /head HTTP/1.1\r\nHost: a\r\n\r\n", marker: "\r\n\r\n")}\n")
+	print("coding: {answerTo(kept, request: get("/coding"), marker: "0\r\n\r\n")}\n")
+	var closing = connected(port)
+	print("close: {answerTo(closing, request: get("/close"), marker: NeverSent)}\n")
+	print("stream of a length: {answerTo(kept, request: get("/stream-length"), marker: "cd").replace("abcd", with: "ab, then cd")}\n")
+	var older = connected(port)
+	print("stream of a length over HTTP/1.0: {answerTo(older, request: get("/stream-length", version: "1.0", more: "Connection: keep-alive\r\n"), marker: "cd").replace("abcd", with: "ab, then cd")}\n")
+	print("stream of a coding: {answerTo(kept, request: get("/stream-coding"), marker: "0\r\n\r\n")}\n")
+	print("stream that closes: {answerTo(kept, request: get("/stream-close"), marker: NeverSent)}\n")
+	try kept.close() otherwise ignore
+	try closing.close() otherwise ignore
+	try older.close() otherwise ignore
+	serving.stop(1000)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

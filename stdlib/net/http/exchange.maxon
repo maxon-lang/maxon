@@ -335,13 +335,21 @@ type Answering
 	end 'of'
 
 	// answer writes an answer: its status and the status's reason, its length where the status has a body and the Connection
-	// field, which the connection states, its fields, and its body, which a HEAD and a status that has none (204, 304) must not
-	// be sent (RFC 9110 §6.4.1, §9.3.2).
+	// field, but where its fields state them, its fields, and its body, which a HEAD and a status that has none (204, 304) must
+	// not be sent (RFC 9110 §6.4.1, §9.3.2). One whose fields say close is the connection's last.
 	function answer(mutates wire Wire, answer HttpAnswer)
+		if self.keeps and answer.fields.closes() 'last'
+			self.closing().answer(wire, answer: answer)
+			return
+		end 'last'
 		let carries = httpStatusAllowsContent(answer.status)
 		let dateAt = writeFieldsHead(wire.out, code: answer.status, fields: answer.fields, length: answer.body.byteLength() as Count, carries: carries, chunked: false, connection: self.connection())
 		self.sendBody(wire, body: answer.body, carries: carries, dateAt: dateAt)
 	end 'answer'
+
+	function closing() returns Answering
+		return Answering.of(false, minorVersion: self.minorVersion, headOnly: self.headOnly, writeDeadlineMs: self.writeDeadlineMs)
+	end 'closing'
 
 	// bodied writes `code`, its reason phrase, and `body` of the type `contentType`, the body left out where the status has
 	// none (204, 304) or the request is a HEAD.
@@ -372,19 +380,22 @@ type Answering
 		wire.send("", keeps: self.keeps, writeDeadlineMs: self.writeDeadlineMs, dateAt: dateAt)
 	end 'failure'
 
-	// streamFraming is how the parts of a stream of `code` go to this client: an HTTP/1.0 one takes no transfer coding, so its
-	// body ends at the close (RFC 9112 §6.3).
-	function streamFraming(code StatusCode) returns StreamFraming
+	// streamFraming is how the parts of a stream of `code` go to this client: as they are where the handler states the body's
+	// length and no coding, and otherwise in chunks. An HTTP/1.0 one takes no transfer coding, so its body ends at the close
+	// (RFC 9112 §6.3).
+	function streamFraming(code StatusCode, fields HttpFields) returns StreamFraming
 		if self.headOnly or not httpStatusAllowsContent(code) then return StreamFraming.headOnly
+		if fields.states(HttpFieldName.contentLength) and not fields.states(HttpFieldName.transferEncoding) then return StreamFraming.lengthStated
 		return StreamFraming.chunked if self.minorVersion > 0 else StreamFraming.closeDelimited
 	end 'streamFraming'
 
-	// streamed is how a stream of `framing` is answered: one whose body ends at the close keeps no connection.
-	function streamed(framing StreamFraming) returns Answering
-		return Answering.of(self.keeps and framing != StreamFraming.closeDelimited, minorVersion: self.minorVersion, headOnly: self.headOnly, writeDeadlineMs: self.writeDeadlineMs)
+	// streamed is how a stream of `framing` is answered: one whose body ends at the close keeps no connection, and one whose
+	// fields say close none.
+	function streamed(framing StreamFraming, fields HttpFields) returns Answering
+		return self.closing() if framing == StreamFraming.closeDelimited or fields.closes() else self.clone()
 	end 'streamed'
 
-	// streamHead writes the head of an answer whose body comes in parts, which states no length. A HEAD gets the head a GET
+	// streamHead writes the head of an answer whose body comes in parts, whose length only the handler can state. A HEAD gets the head a GET
 	// would, its transfer coding included.
 	function streamHead(mutates wire Wire, code StatusCode, fields HttpFields)
 		let chunked = self.minorVersion > 0 and httpStatusAllowsContent(code)
@@ -397,7 +408,8 @@ type Answering
 		match framing 'framing'
 			headOnly then return
 			chunked then self.framedPart(wire, text: text, chunked: true)
-			closeDelimited then self.framedPart(wire, text: text, chunked: false)
+			closeDelimited or
+			lengthStated then self.framedPart(wire, text: text, chunked: false)
 		end 'framing'
 	end 'part'
 
@@ -423,7 +435,8 @@ type Answering
 	function endBody(mutates wire Wire, framing StreamFraming)
 		match framing 'framing'
 			headOnly or
-			closeDelimited then return
+			closeDelimited or
+			lengthStated then return
 			chunked then self.lastChunk(wire)
 		end 'framing'
 	end 'endBody'
@@ -492,7 +505,7 @@ public type HttpExchange
 	end 'security'
 
 	/// Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's
-	/// length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a
+	/// length and whether the connection is kept, where the fields do not. A body on a status that has none (204, 304) is left out, as the answer to a
 	/// HEAD leaves out every body.
 	public function respond(consumes self, answer HttpAnswer) returns HttpAnswered
 		var wire = self.held
@@ -625,7 +638,8 @@ public type HttpResponder
 
 	/// Answer with `code` and `fields` and a body sent in parts: the connection writes the head at once, with
 	/// `Transfer-Encoding: chunked` and no `Content-Length`, and each part of the `HttpStream` as a chunk. A client of
-	/// HTTP/1.0 takes no transfer coding: its parts go as they are, and the connection closes where the body ends. The answer
+	/// HTTP/1.0 takes no transfer coding: its parts go as they are, and the connection closes where the body ends. Where
+	/// `fields` state a `Content-Length`, the parts go as they are, and are to come to that many bytes together. The answer
 	/// to a HEAD, and one of a status that has no content (204, 304), is the head alone.
 	public function openStream(destructs self, code StatusCode, fields HttpFields) returns HttpStream
 		let parts = HttpStream.over(self.conn.clone())
@@ -695,10 +709,12 @@ public type HttpStream
 	end 'close'
 end 'HttpStream'
 
-// How the parts of a stream's body are written: as chunks, as they are with the body ended by the close, or not at all.
+// How the parts of a stream's body are written: as chunks, as they are with the body ended by the close or by the length
+// that the handler stated, or not at all.
 enum StreamFraming
 	chunked
 	closeDelimited
+	lengthStated
 	headOnly
 end 'StreamFraming'
 

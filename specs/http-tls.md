@@ -1751,7 +1751,7 @@ type RedirectHandler implements HttpHandler
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var fields = HttpFields.create()
 		let value = try HttpFieldValue.of(self.location) otherwise return exchange.fail(StatusCode.internalServerError)
-		try fields.add(HttpFieldName.location, value: value) otherwise return exchange.fail(StatusCode.internalServerError)
+		fields.add(HttpFieldName.location, value: value)
 		return exchange.respond(HttpAnswer.create(StatusCode.movedPermanently, fields: fields, body: ""))
 	end 'handle'
 end 'RedirectHandler'
@@ -1958,7 +1958,7 @@ type RedirectHandler implements HttpHandler
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		var fields = HttpFields.create()
 		let value = try HttpFieldValue.of(self.location) otherwise return exchange.fail(StatusCode.internalServerError)
-		try fields.add(HttpFieldName.location, value: value) otherwise return exchange.fail(StatusCode.internalServerError)
+		fields.add(HttpFieldName.location, value: value)
 		return exchange.respond(HttpAnswer.create(StatusCode.movedPermanently, fields: fields, body: ""))
 	end 'handle'
 end 'RedirectHandler'
@@ -2215,7 +2215,7 @@ type CertificateHandler implements HttpHandler
 		let to = "{self.elsewhere.clone() if target == "/away" else ""}/who?saw={seen}"
 		var fields = HttpFields.create()
 		let value = try HttpFieldValue.of(to) otherwise return live.fail(StatusCode.internalServerError)
-		try fields.add(HttpFieldName.location, value: value) otherwise return live.fail(StatusCode.internalServerError)
+		fields.add(HttpFieldName.location, value: value)
 		return live.respond(HttpAnswer.create(StatusCode.found, fields: fields, body: ""))
 	end 'handle'
 end 'CertificateHandler'

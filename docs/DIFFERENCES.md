@@ -3273,8 +3273,9 @@
   case, so either is a key of a `Map`. `name()` and `value()` give a common case's literal, which allocates nothing, or the custom text; the head
   writer writes those bytes. A module-level `let` holds a common case (`let Kind = HttpFieldName.contentType`) or a part written
   from a literal (`let MadeBy = HttpFieldName from "X-Made-By"`), which maxon's `from` allows there whatever `init` runs, so
-  a handler names its parts as constants of its module. `HttpFields` sends its fields in name order, without regard to case, those of one name in the order they were added, and refuses, by the case, Content-Length,
-  Connection, Transfer-Encoding and Date at `add` (`statedByTheConnection`), which the connection states; there is no
+  a handler names its parts as constants of its module. `HttpFields` sends its fields in name order, without regard to case, those of one name in the order they were added, and
+  one that the connection writes itself (Date, Content-Length, Transfer-Encoding, Connection) goes as the handler gave it, in
+  place of the connection's; there is no
   custom reason, an answer's reason being its status's (`reasonPhraseOf`); `respondWith`'s and `respondFile`'s
   `contentType` is an `HttpFieldValue`; and a body given with a status that has none (204, 304) is left out, the head sent
   and the connection kept. A handler in this style:
@@ -3320,8 +3321,8 @@
   			absent gives "nobody"
   		end 'by'
   		var fields = HttpFields.create()
-  		try fields.add(MadeBy, value: TheHandler) otherwise return exchange.fail(StatusCode.internalServerError)
-  		try fields.add(HttpFieldName.cacheControl, value: HttpFieldValue.noStore) otherwise return exchange.fail(StatusCode.internalServerError)
+  		fields.add(MadeBy, value: TheHandler)
+  		fields.add(HttpFieldName.cacheControl, value: HttpFieldValue.noStore)
   		return exchange.respond(HttpAnswer.create(StatusCode.ok, fields: fields, body: "made for {by}"))
   	end 'handle'
   end 'Site'

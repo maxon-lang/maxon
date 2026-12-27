@@ -1,13 +1,9 @@
 // An answer's parts are sendable by their types (RFC 9110 §5.1, §5.5): a field's name is made of token bytes only, a field's
-// value of no CR, LF or NUL, and the fields refuse Content-Length, Connection, Transfer-Encoding and Date, which the
-// connection states; each refusal comes where the part is made, so the handler can answer otherwise. A status is a final one, its reason
+// value of no CR, LF or NUL; each refusal comes where the part is made, so the handler can answer otherwise. A status is a final one, its reason
 // the status's own. A body given with a status that has none (204, 304, RFC 9110 §6.4.1) is not sent, and the connection is
 // kept for the next request.
 //> a name with a space: invalidName
 //> a value with a line feed: invalidValue
-//> a Content-Length of the handler's: statedByTheConnection
-//> a Connection of the handler's: statedByTheConnection
-//> a Date of the handler's: statedByTheConnection
 //> HTTP/1.1 204 No Content\r\nDate: <date>\r\n\r\nHTTP/1.1 304 Not Modified\r\nDate: <date>\r\nETag: "a"\r\n\r\nHTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok
 function shown(text String) returns String
 	return undated(text).replace("\r\n", with: "\\r\\n")
@@ -40,7 +36,6 @@ function nameOf(e HttpFieldError) returns String
 	return match e 'e'
 		invalidName gives "invalidName"
 		invalidValue gives "invalidValue"
-		statedByTheConnection gives "statedByTheConnection"
 	end 'e'
 end 'nameOf'
 
@@ -57,17 +52,6 @@ function refusalOfValue(text String) returns String
 	end 'refused'
 	return "made"
 end 'refusalOfValue'
-
-function refusalOfAdding(name String) returns String
-	var fields = HttpFields.create()
-	let named = try HttpFieldName.of(name) otherwise (e) 'refused'
-		return nameOf(e)
-	end 'refused'
-	try fields.add(named, value: HttpFieldValue.plainText) otherwise (e) 'refused'
-		return nameOf(e)
-	end 'refused'
-	return "added"
-end 'refusalOfAdding'
 
 let Version = HttpFieldValue from "\"a\""
 
@@ -87,7 +71,7 @@ type Bodiless implements HttpHandler
 		end 'none'
 		if target == "/same" 'same'
 			var fields = HttpFields.create()
-			try fields.add(HttpFieldName.etag, value: Version) otherwise return exchange.fail(StatusCode.internalServerError)
+			fields.add(HttpFieldName.etag, value: Version)
 			return exchange.respond(HttpAnswer.create(StatusCode.notModified, fields: fields, body: "dropped too"))
 		end 'same'
 		return exchange.respondWith(StatusCode.ok, body: "ok", contentType: HttpFieldValue.plainText)
@@ -97,9 +81,6 @@ end 'Bodiless'
 function main() returns ExitCode
 	print("a name with a space: {refusalOfName("X Made")}\n")
 	print("a value with a line feed: {refusalOfValue("a\nb")}\n")
-	print("a Content-Length of the handler's: {refusalOfAdding("content-length")}\n")
-	print("a Connection of the handler's: {refusalOfAdding("Connection")}\n")
-	print("a Date of the handler's: {refusalOfAdding("DATE")}\n")
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
 	let port = server.port()
 	let serving = server.serve(freeze(Bodiless.create()))

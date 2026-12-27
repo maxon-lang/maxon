@@ -1433,7 +1433,7 @@ throws nothing.
 | `request` | `RequestHead` | The request's head. |
 | `requestBody` | `ByteArray` | The request's body, whole, read up to `ServerConfig.maxBodyBytes`. |
 | `security(mutates self)` | `HttpConnectionSecurity` | What the connection the request arrived on settled: `plaintext` over a plain connection, and over TLS the protocol and cipher suite negotiated, the ALPN protocol and the chain the client presented. It reads the exchange without answering it, and throws nothing: the handshake has completed by the time a request is read. |
-| `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
+| `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept, where the [fields](#httpfields) do not. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
 | `respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue)` | `HttpAnswered` | Answer with `code`, its reason phrase and `body` of the type `contentType`. |
 | `fail(consumes self, code StatusCode)` | `HttpAnswered` | Answer with `code` and no body: `return exchange.fail(StatusCode.internalServerError)`. |
 | `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. Exactly that many bytes are sent, whatever becomes of the file meanwhile: of one that grows no more goes, and one that has become shorter ends the connection after what it had. A file whose size the system gives as 0, as those of Linux's `/proc`, is answered with an empty body. The file is closed within the call. |
@@ -1500,7 +1500,21 @@ one name in the order they were added.
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `HttpFields.create()` | `HttpFields` | — | No fields. |
-| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | `HttpFieldError` | Add a field, after those of its name added before it; `statedByTheConnection` for `Content-Length`, `Connection`, `Transfer-Encoding` and `Date`, which the connection states as the answer, its keep-alive and its clock say. |
+| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | — | Add a field, after those of its name added before it. |
+
+The connection writes some fields itself. Where a handler adds one of them, it is sent as given, in place of the
+connection's:
+
+| Field | What the handler's does |
+|-------|-------------------------|
+| `Date` | Replaces the time the answer is sent. |
+| `Content-Length` | Replaces the length of the body. The parts of a stream then go as they are, not as chunks, and the connection is kept after them. |
+| `Transfer-Encoding` | Replaces the length or the coding the connection would state. A whole body is sent as given, so the handler encodes it; the parts of a stream are still sent as chunks, to a client of HTTP/1.1. |
+| `Connection` | Replaces what the connection says of itself. With the option `close`, the connection closes after the answer. |
+
+Nothing checks such a field against the answer. A length that is not the body's, or a coding that the body does not have,
+makes a client misread the answer and those after it on the connection, and so may a proxy that shares the connection
+between clients.
 
 ### HttpFieldError
 
@@ -1510,7 +1524,6 @@ Why a part of an answer cannot be made.
 enum HttpFieldError implements Error
 	invalidName
 	invalidValue
-	statedByTheConnection
 end 'HttpFieldError'
 ```
 
@@ -1518,7 +1531,6 @@ end 'HttpFieldError'
 |------|---------|
 | `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
 | `invalidValue` | A field's value holds a control byte other than a tab (RFC 9110 section 5.5), or a `Host` is not a host and an optional port (section 7.2). |
-| `statedByTheConnection` | The field is one the connection states itself: `Content-Length`, `Connection`, `Transfer-Encoding` or `Date`. |
 
 ### HttpFieldName
 
@@ -1620,7 +1632,8 @@ coroutine that was asked to stop or cancelled sends it too. An answer to a conne
 
 `responder.openStream(code, fields:)` starts an answer whose body comes in parts. The connection writes the head at once,
 with `Transfer-Encoding: chunked` and no `Content-Length`, and then each part as a chunk of its own as it is sent. A
-client of HTTP/1.0 takes no transfer coding: its parts go as they are and the connection closes where the body ends. The
+client of HTTP/1.0 takes no transfer coding: its parts go as they are and the connection closes where the body ends. Where `fields`
+state a `Content-Length`, the parts go as they are, and are to come to that many bytes together. The
 answer to a `HEAD`, and one of a status that has no content (204, 304), is the head alone, and its parts are dropped.
 
 An `HttpStream` is linear: `finish()` or `abandon()` ends it, once, so dropping it unfinished is refused at compile time.

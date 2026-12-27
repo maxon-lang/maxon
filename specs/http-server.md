@@ -1949,7 +1949,7 @@ answers whose fields were added in two orders that agree within each name are th
 function addTo(mutates fields HttpFields, name String, value String)
 	let named = try HttpFieldName.of(name) otherwise panic("a token names a field")
 	let held = try HttpFieldValue.of(value) otherwise panic("the text is a field's value")
-	try fields.add(named, value: held) otherwise panic("the handler may state the field")
+	fields.add(named, value: held)
 end 'addTo'
 
 function written(fields HttpFields) returns String
@@ -2014,7 +2014,7 @@ type StatusHandler implements HttpHandler
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let target = exchange.request.target()
 		var fields = HttpFields.create()
-		try fields.add(HttpFieldName from "x-kind", value: HttpFieldValue from "empty") otherwise panic("a plain field is accepted")
+		fields.add(HttpFieldName from "x-kind", value: HttpFieldValue from "empty")
 		if target == "/204" 'noContent'
 			return exchange.respond(HttpAnswer.create(StatusCode.noContent, fields: fields, body: ""))
 		end 'noContent'
@@ -2062,7 +2062,6 @@ function nameOf(e HttpFieldError) returns String
 	return match e 'e'
 		invalidName gives "invalidName"
 		invalidValue gives "invalidValue"
-		statedByTheConnection gives "statedByTheConnection"
 	end 'e'
 end 'nameOf'
 

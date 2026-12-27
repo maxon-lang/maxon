@@ -1081,6 +1081,11 @@ release's version as its heading when the release is cut.
   `httpBuildResponseHead`; and the `HttpFields` of an `HttpAnswer`, which were sent in the order they were added. A common
   name is sent as it is usually spelled (`Content-Type`) and any other as it was set, where the first two sent each in lower case.
   Fix: read a field by its name, not by where it stands in the head.
+- `HttpFields.add` throws nothing, and `HttpFieldError.statedByTheConnection` is gone: a `Date`, `Content-Length`,
+  `Transfer-Encoding` or `Connection` that a handler adds is sent as given, in place of the server's own.
+  Fix: remove the `try` and its `otherwise` from `HttpFields.add` (`E3944`), and `statedByTheConnection` from the arms of a
+  `match` on an `HttpFieldError` (`E3034`). Where a handler adds fields it does not choose, such as those of an answer it
+  passes on, leave these four out.
 - `HttpHeaders.set` and `HttpRequest.setHeader` throw `HttpFieldError`: `invalidName` for a name that is no token, such as
   one with a space or a colon, and `invalidValue` for a value that holds a control byte other than a tab, or a `Host` that is
   not a host and an optional port.

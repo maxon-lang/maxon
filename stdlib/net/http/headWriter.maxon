@@ -24,7 +24,7 @@ let DateFieldStart = "Date: "
 // DatePlaceholder holds the 29 bytes of the Date field's value in a head until its send writes the second over them.
 let DatePlaceholder = "Thu, 01 Jan 1970 00:00:00 GMT"
 
-// NoDateField is the dateAt of a head that carries no Date field: a 100 Continue.
+// NoDateField is the dateAt of a head whose Date field no send writes: a 100 Continue, and an answer whose handler states one.
 let NoDateField = 0 as Count
 
 // The fields of type and length of an answer that has no body of the handler's: the connection's refusals and fail.
@@ -181,32 +181,40 @@ function writeResponseHead(mutates out ByteArray, response HttpResponse, reason 
 	writeText(out, text: HttpLineBreak)
 end 'writeResponseHead'
 
-// writeStatusLine writes an answer's status line and its Date field at the end of `out`, and gives where the field's value
+// writeStatusLine writes an answer's status line at the end of `out`.
+function writeStatusLine(mutates out ByteArray, code StatusCode)
+	writeStatusStart(out, code: code)
+	writeText(out, text: reasonOf(code))
+	writeText(out, text: HttpLineBreak)
+end 'writeStatusLine'
+
+// writeDateField writes an answer's Date field at the end of `out`, and gives where the field's value
 // begins in it. Every answer of a server with a clock carries the field (RFC 9110 §6.6.1): the second it is sent in, as an
 // IMF-fixdate, which the running processor formats once a second and keeps (runtime/httpdate.maxon). The line holds
 // DatePlaceholder, and the send writes the field over it in the buffer the head is sent from (Wire.send, at the place this
 // gives), so no String is made for it and no timer refreshes it.
-function writeStatusLine(mutates out ByteArray, code StatusCode) returns Count
-	writeStatusStart(out, code: code)
-	writeText(out, text: reasonOf(code))
-	writeText(out, text: HttpLineBreak)
+function writeDateField(mutates out ByteArray) returns Count
 	writeText(out, text: DateFieldStart)
 	let dateAt = out.count()
 	writeText(out, text: DatePlaceholder)
 	writeText(out, text: HttpLineBreak)
 	return dateAt
-end 'writeStatusLine'
+end 'writeDateField'
 
 // writeFieldsHead writes over `out` the head of an answer of `code` that carries a handler's `fields`, and gives where its
 // Date field's value begins: its body's length where `carries`, the chunked coding where `chunked`, and neither for a status
-// that has no body (1xx, 204, 304; RFC 9110 §8.6) or a body that ends at the close. Its arguments are scalars, so that an
+// that has no body (1xx, 204, 304; RFC 9110 §8.6) or a body that ends at the close. A field that the handler states goes in
+// place of the head's own, since a peer may read either of two: a coding in place of a length too (RFC 9112 §6.2). Its arguments are scalars, so that an
 // answer allocates no box for them.
 function writeFieldsHead(mutates out ByteArray, code StatusCode, fields HttpFields, length Count, carries bool, chunked bool, connection ConnectionStatement) returns Count
 	out.truncate(0)
-	let dateAt = writeStatusLine(out, code: code)
-	if carries then writeLengthField(out, length: length)
-	if chunked then writeText(out, text: ChunkedCodingField)
-	writeConnection(out, statement: connection)
+	writeStatusLine(out, code: code)
+	let dateAt = NoDateField if fields.states(HttpFieldName.date) else writeDateField(out)
+	if not fields.states(HttpFieldName.contentLength) and not fields.states(HttpFieldName.transferEncoding) 'framed'
+		if carries then writeLengthField(out, length: length)
+		if chunked then writeText(out, text: ChunkedCodingField)
+	end 'framed'
+	if not fields.states(HttpFieldName.connection) then writeConnection(out, statement: connection)
 	fields.writeLines(out)
 	writeText(out, text: HttpLineBreak)
 	return dateAt
@@ -222,7 +230,8 @@ end 'writeChunkStart'
 // writeFieldsHead does.
 function writeAnswerHead(mutates out ByteArray, code StatusCode, contentType HttpFieldValue, length Count, carries bool, connection ConnectionStatement) returns Count
 	out.truncate(0)
-	let dateAt = writeStatusLine(out, code: code)
+	writeStatusLine(out, code: code)
+	let dateAt = writeDateField(out)
 	if carries 'typed'
 		writeField(out, name: HttpFieldName.contentType, value: contentType)
 		writeLengthField(out, length: length)
@@ -236,7 +245,8 @@ end 'writeAnswerHead'
 // text: a refusal of the connection's, or a handler's fail.
 function writeBodilessHead(mutates out ByteArray, code StatusCode, carries bool, connection ConnectionStatement) returns Count
 	out.truncate(0)
-	let dateAt = writeStatusLine(out, code: code)
+	writeStatusLine(out, code: code)
+	let dateAt = writeDateField(out)
 	if carries then writeText(out, text: BodilessFields)
 	writeConnection(out, statement: connection)
 	writeText(out, text: HttpLineBreak)

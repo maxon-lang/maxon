@@ -778,10 +778,10 @@ type OriginHandler implements HttpHandler
 				absent gives "-"
 			end 'type'
 			let echo = try HttpFieldValue.of("{live.request.method.name}({String.from(live.requestBody)},{contentType})") otherwise return live.fail(StatusCode.internalServerError)
-			try fields.add(Echoed, value: echo) otherwise return live.fail(StatusCode.internalServerError)
+			fields.add(Echoed, value: echo)
 			return live.respond(HttpAnswer.create(StatusCode.ok, fields: fields, body: ""))
 		end 'echo'
-		try fields.add(HttpFieldName.location, value: HttpFieldValue from "/echo") otherwise return live.fail(StatusCode.internalServerError)
+		fields.add(HttpFieldName.location, value: HttpFieldValue from "/echo")
 		return live.respond(HttpAnswer.create(statusFor(target), fields: fields, body: ""))
 	end 'handle'
 end 'OriginHandler'
