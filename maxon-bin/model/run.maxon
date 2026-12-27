@@ -58,7 +58,7 @@ function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	if checks and not passesCheck(m, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) then return
 	let kind = m.program.part(at).kind.clone()
 	match consumes kind 'kind'
-		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, entry: entry, body: m.program.part(at).body, walk: m.program.part(at).walk.clone())
+		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, part: at, entry: entry)
 		routineCode(routine) then runRoutine(m, routine: routine)
 		intrinsicCode(symbol) then runIntrinsic(m, symbol: symbol, start: entry)
 		unloweredCode(symbol) then m.gap(GapKind.unmodelled, what: "{symbol}, whose IR the build kept none of")
@@ -74,12 +74,12 @@ function unheldCode(mutates m Machine)
 	if not m.halted() then m.gap(GapKind.unmodelled, what: "a jump to {address:x}, which holds no code of the image")
 end 'unheldCode'
 
-// runFunction runs a function that a call enters at entry, whose code past its entry check starts at body.
-function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, entry Count, body Count, walk backend.CodeWalk)
+// runFunction runs the function at code, whose code is the part of the image at part, which a call enters at entry.
+function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, part Count, entry Count)
 	let path = m.program.pathOf(code).clone()
 	let f = functionAlong(lowered, path: path)
 	if m.thread.pc == entry 'entered'
-		m.enterFrame(f, code: code, unit: unit, entry: body, walk: walk)
+		m.enterFrame(f, code: code, unit: unit, part: part)
 	end 'entered' else 'resumed'
 		// The call that returns is before the instruction that its frame goes on at.
 		if m.thread.frames.atInstr != 0 then m.memory.races.steps(instrStep(table.predecessor(m.thread.frames.atInstr)))
@@ -100,9 +100,11 @@ end 'functionAlong'
 // instruction goes elsewhere. The boundary of an instruction is a thread's point of delivery (delivery.maxon), which a thread
 // that takes the answer of its system call has not reached yet. At a switch point the scheduler is asked first, and the frame
 // stays at the instruction when another thread is given the processor. An instruction that raised a signal stays where it
-// was, with the frame as it found it, where its signal's handler goes back to.
+// was, with the frame as it found it, where its signal's handler goes back to. The area that is due at an instruction is taken before all of
+// that: where the runtime's slow path takes it, the frame comes back to the instruction with it.
 function stepInstr(mutates m Machine, f ir.IrFunction)
 	m.memory.races.steps(instrStep(m.thread.frames.atInstr))
+	if m.thread.frames.atInstr == m.thread.frames.areaDue and not m.takesDueArea(f) then return
 	if m.thread.resume != Resume.answered and (m.thread.broken.isSome() or m.signalDue()) 'signal'
 		if m.switchesAt(SwitchPoint.signalEntry) then return
 		m.signalBoundary(f)

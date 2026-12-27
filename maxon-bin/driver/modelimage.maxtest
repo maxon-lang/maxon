@@ -463,19 +463,22 @@ let spinningSource = "function main() returns ExitCode\n\tvar n = 0 as Count\n\t
 // spinningSteps are the steps that spinningSource is given: more than the program's start takes, which it spends in its loop.
 let spinningSteps = 2000000 as Count
 
-function assertSpinning(failure interp.OracleFailure, main String)
-	if failure.oracle != interp.Oracle.livelock then panic("model run: the spinning program ended in the {failure.text()}, not a livelock")
-	let wanted = "more than {spinningSteps} steps, the last in {main}, block "
-	if not failure.found.startsWith(wanted) then panic("model run: the livelock says \"{failure.found}\", which does not begin \"{wanted}\"")
-end 'assertSpinning'
+// foundBy is what oracle found at the end of the run, which ended in nothing else.
+function foundBy(oracle interp.Oracle, run SourceRun) returns String
+	let text = run.outcome.text()
+	let failure = match run.outcome.ending 'ending'
+		found(failure) gives failure.clone()
+		default panic("model run: the {oracle.name} oracle found nothing, and the run ended as {text}")
+	end 'ending'
+	if failure.oracle != oracle then panic("model run: the {oracle.name} oracle found nothing, and the run ended as {text}")
+	return failure.found.clone()
+end 'foundBy'
 
 test 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 	let run = outcomeOfSource("spinning", source: spinningSource, steps: spinningSteps, races: model.RaceMode.ends)
-	let text = run.outcome.text()
-	match consumes run.outcome.ending 'ending'
-		found(failure) then assertSpinning(failure, main: run.main)
-		default panic("model run: the spinning program ended as {text}, not as a livelock")
-	end 'ending'
+	let found = foundBy(interp.Oracle.livelock, run: run)
+	let wanted = "more than {spinningSteps} steps, the last in {run.main}, block "
+	if not found.startsWith(wanted) then panic("model run: the livelock says \"{found}\", which does not begin \"{wanted}\"")
 	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
 end 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 

@@ -157,12 +157,19 @@ export type LinkedSection
 	export var askedDepth as Count
 	// asksDepth says that the section's function asks for its whole depth, which the map of the code marks on its row.
 	export var asksDepth as bool
+	// stackBytes and pushedBytes are the stack that the section's code takes of its stack and the part of it that a call's arguments take
+	// (CodeSection), and areaBytes the room that it takes in the stack's area, where area says it does and for what. A compiled function's
+	// alone are given.
+	export var stackBytes as Count
+	export var pushedBytes as Count
+	export var areaBytes as Count
+	export var area as Option with AreaTake
 	export var finish as Count
 	export var source as SectionSource
 	export var walk as CodeWalk
 
 	static function make(start Count, finish Count, consumes source SectionSource, consumes walk CodeWalk) returns LinkedSection
-		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, asksDepth: false, finish: finish, source: source, walk: walk}
+		return LinkedSection{start: start, entry: start, body: start, checkedBytes: 0, askedDepth: 0, asksDepth: false, stackBytes: 0, pushedBytes: 0, areaBytes: 0, area: Option.none, finish: finish, source: source, walk: walk}
 	end 'make'
 
 	// checked is a section of code that is entered at entry, has its body at body and asks its stack for bytes between, and for the depth
@@ -176,6 +183,17 @@ export type LinkedSection
 		made.body = body
 		return made
 	end 'checked'
+
+	// framed is the part of a compiled function whose code is section, with what it takes of its stack and of the area there.
+	static function framed(consumes part LinkedSection, section CodeSection, consumes area Option with AreaTake) returns LinkedSection
+		if area.isSome() != (section.areaBytes > 0) then panic("link: a compiled section that takes an area says nowhere where, or says where and takes none")
+		var made = part
+		made.stackBytes = section.stackBytes
+		made.pushedBytes = section.pushedBytes
+		made.areaBytes = section.areaBytes
+		made.area = area
+		return made
+	end 'framed'
 end 'LinkedSection'
 
 export typealias LinkedSections = Array with LinkedSection
@@ -372,8 +390,10 @@ end 'liveTexts'
 // of every unit before it.
 function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit Count, image Image)
 	var symbol = 0 as Count
+	var nextArea = 0 as Count
 	for s in 0 upto l.liveCode.count() 'sections'
 		let section = l.sectionAt(s)
+		let area = takeOfSection(u.areas, section: s, next: nextArea)
 		while symbol < u.codeSymbols.count() and u.codeSymbolAt(symbol).offset < section.code 'before'
 			symbol = table.successor(symbol)
 		end 'before'
@@ -390,7 +410,7 @@ function addLiveSections(mutates parts LinkedParts, l LinkUnit, u CodeUnit, unit
 			askedDepth = addressIn(parts.depthWords, unit: unit, key: named).unwrap()
 		end 'whole'
 		match section.kind 'kind'
-			compiled then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth, asksDepth: section.asksDepth))
+			compiled then parts.add(LinkedSection.framed(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.irFunction(named, unit: unit), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth, asksDepth: section.asksDepth), section: section, area: area))
 			routine then parts.add(LinkedSection.checked(LinkedSection.make(start, finish: finish, source: SectionSource.routine(named, steps: placedSteps(l, u: u, s: s, codeStart: codeStart)), walk: section.walk.clone()), entry: entry, body: body, bytes: bytes, askedDepth: askedDepth, asksDepth: section.asksDepth))
 			intrinsic then addIntrinsicParts(parts, l: l, u: u, s: s, symbol: symbol, codeStart: codeStart)
 		end 'kind'

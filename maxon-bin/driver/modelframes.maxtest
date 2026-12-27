@@ -1,0 +1,193 @@
+// The frames of the machine model against the native code of the image that it runs: where a function takes its area, how far its stack pointer
+// goes down, and that nothing goes below the low end of a green thread's stack unseen.
+
+// waysTest is the test of the runtime whose functions take their area at their start, in a later block and past the comparison before a table.
+let waysTest = "a-function-takes-its-area-where-its-ways-part-and-a-way-that-goes-another-way-takes-none.maxon"
+
+// functionEnding is the part of the image of the one function whose link name ends in name.
+function functionEnding(linked backend.Linked, name String) returns backend.LinkedSection
+	var found = Option.none as Option with backend.LinkedSection
+	for section in linked.sections() 'sections'
+		let isNamed = match section.source 'source'
+			irFunction(linkName, _) gives linkName == name or linkName.endsWith("::{name}")
+			routine or
+			intrinsic or
+			data gives false
+		end 'source'
+		if not isNamed then continue 'sections'
+		if found.isSome() then panic("model frames: two functions of the image are named {name}")
+		found = Option.some(section.clone())
+	end 'sections'
+	return match consumes found 'found'
+		some(section) gives section
+		none gives panic("model frames: the image holds no function named {name}")
+	end 'found'
+end 'functionEnding'
+
+// takeText is where the function name takes its area.
+function takeText(linked backend.Linked, name String) returns String
+	return match functionEnding(linked, name: name).area 'area'
+		some(take) gives takePlaceText(take.place)
+		none gives "nowhere"
+	end 'area'
+end 'takeText'
+
+function takePlaceText(place backend.AreaTakePlace) returns String
+	return match place 'place'
+		prologue gives "in the prologue"
+		before gives "before an instruction"
+		inlineArm gives "in the arm of a String's bytes"
+		compared(_, tests) gives "past {tests} comparison of a switch"
+		unnamed gives "at a place with no name"
+	end 'place'
+end 'takePlaceText'
+
+test 'the image says of each function where it takes its area: in its prologue, before an instruction or past the comparison of a switch'
+	let program = modelProgramOf(waysTest)
+	let linked = program.image.linked.clone()
+	table.assertEqStr(takeText(linked, name: "testAtStart"), expected: "in the prologue", label: "the function that needs its area on every way")
+	table.assertEqStr(takeText(linked, name: "testOnWay"), expected: "before an instruction", label: "the function that needs it on one way")
+	table.assertEqStr(takeText(linked, name: "testByTable"), expected: "past 1 comparison of a switch", label: "the function that needs it on the ways of a table")
+	table.assertEqStr(takeText(linked, name: "testFill"), expected: "nowhere", label: "the function with no object")
+end 'the image says of each function where it takes its area: in its prologue, before an instruction or past the comparison of a switch'
+
+test 'the model takes the area of a function on the ways that native code takes it on, and gives it back on those alone'
+	assertRunsAsNative(waysTest)
+	assertRunsAsNativeUnder(waysTest, searched: true)
+end 'the model takes the area of a function on the ways that native code takes it on, and gives it back on those alone'
+
+// A program that has the runtime choose its hash tier twice: once as if no variable were read, and once on a processor without the
+// instructions of the tier that MAXON_HASH_TIER names, which ends it with the bytes of that name, which its String holds in its words. The
+// block of the area ends at its top there, so that nothing has room in it.
+let hashTierSource = "function main() returns ExitCode\n\tlet room = __Raw.frameBuffer(hashPinBytes)\n\tif chooseHashTier(room, honoured: false) != hashTierAes then return 3\n\t__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: 0)\n\tlet record = __Raw.runningStackRecord()\n\t__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: __Raw.loadWord(record, offset: stackRecordAreaTopOffset))\n\treturn 4 if chooseHashTier(room, honoured: true) == hashTierAes else 5\nend 'main'\n"
+
+test 'a function that takes its area for the bytes of a String takes it in the arm where the String holds them in its words'
+	let program = modelProgramOfSource("hash-tier", source: hashTierSource)
+	table.assertEqStr(takeText(program.image.linked, name: "chooseHashTier"), expected: "in the arm of a String's bytes", label: "the function that chooses the hash tier")
+	let outcome = program.run(["hash-tier"] as ast.StringList, env: ["{ir.hashTierVariable}={ir.hashTierAesName}"] as ast.StringList, input: ByteArray.create(0), seed: 0, schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends)
+	table.assertEqStr(String.from(outcome.err), expected: "{ir.hashTierVariable}={ir.hashTierAesName} is not available on this host: its best hash tier is software\n", label: "the refusal of the tier")
+	let text = outcome.text()
+	match consumes outcome.ending 'ending'
+		exited(code) then assertExitCode("hash-tier", code: code, expected: 1)
+		default panic("model frames: the program that names a hash tier ended as {text}")
+	end 'ending'
+end 'a function that takes its area for the bytes of a String takes it in the arm where the String holds them in its words'
+
+// heldInRegisters is more than the registers that an x64 function saves take of its frame.
+let heldInRegisters = 64 as Count
+
+// The bytes that start the code of an x64 function that keeps a frame record: push rbp, mov rbp, rsp, and then sub rsp of a byte or of four.
+let frameRecordCode = [0x55, 0x48, 0x89, 0xE5, 0x48] as ByteArray
+
+let subOfByte = 0x83 as Byte
+
+let subOfWord = 0x81 as Byte
+
+let subFromSp = 0xEC as Byte
+
+// frameBytesOf is what the code at body of the image takes off the stack pointer once it has made its frame record, read from its bytes,
+// and none for code that does not start so.
+function frameBytesOf(code backend.LoadSegment, body Count) returns Option with Count
+	let at = ir.wrapSub(body, b: code.address)
+	for (i, wanted) in frameRecordCode.enumerated() 'record'
+		if byteOf(code, at: ir.wrapAdd(at, b: i as Count)) != wanted then return Option.none
+	end 'record'
+	let sub = ir.wrapAdd(at, b: frameRecordCode.count())
+	if byteOf(code, at: ir.wrapAdd(sub, b: 1)) != subFromSp then return Option.none
+	if byteOf(code, at: sub) == subOfByte then return Option.some(ir.wrapAdd(byteOf(code, at: ir.wrapAdd(sub, b: 2)) as Count, b: pushedAt(code, first: ir.wrapAdd(sub, b: 3))))
+	if byteOf(code, at: sub) != subOfWord then return Option.none
+	var bytes = pushedAt(code, first: ir.wrapAdd(sub, b: 6))
+	for i in 0 upto 4 'immediate'
+		bytes = ir.wrapAdd(bytes, b: (byteOf(code, at: ir.wrapAdd(sub, b: 2 + i)) as Count) shl (8 * i))
+	end 'immediate'
+	return Option.some(bytes)
+end 'frameBytesOf'
+
+// pushedAt is the bytes that the pushes of saved registers from first on take: push of a register, with a prefix for r8 to r15.
+function pushedAt(code backend.LoadSegment, first Count) returns Count
+	var at = first
+	var bytes = 0 as Count
+	while true 'pushes'
+		if byteOf(code, at: at) == prefixOfHigh then at = table.successor(at)
+		let opcode = byteOf(code, at: at)
+		if opcode < pushOfFirst or opcode > pushOfLast then return bytes
+		at = table.successor(at)
+		bytes = ir.wrapAdd(bytes, b: ir.wordBytes)
+	end 'pushes'
+	return bytes
+end 'pushedAt'
+
+let prefixOfHigh = 0x41 as Byte
+
+let pushOfFirst = 0x50 as Byte
+
+let pushOfLast = 0x57 as Byte
+
+function byteOf(code backend.LoadSegment, at Count) returns Byte
+	return try code.bytes.get(at) otherwise panic("model frames: a byte past the code")
+end 'byteOf'
+
+// codeOf is the segment of the image that holds its code.
+function codeOf(linked backend.Linked) returns backend.LoadSegment
+	for segment in linked.segments() 'segments'
+		if segment.access.executable then return segment.clone()
+	end 'segments'
+	panic("model frames: an image with no code")
+end 'codeOf'
+
+// A program whose testHolds keeps more values over a call than there are registers, and prints how far the stack pointer lies below its frame
+// pointer there: the return address and the frame record of the function that it calls lie right under it.
+let heldValuesSource = "let testValues = 24 as Count\n\nlet testRecordBytes = 16 as Count\n\nfunction main() returns ExitCode\n\tlet words = __Raw.frameBuffer(192)\n\tfor i in 0 upto testValues 'words'\n\t\t__Raw.storeWord(words, offset: i * wordBytes, value: i)\n\tend 'words'\n\tprint(\"\{__Raw.callCode1(__Raw.codeAddress(\"testHolds\"), arg1: words)\}\\n\")\n\treturn 0\nend 'main'\n\nfunction testHolds(words Count) returns Count\n\tlet held0 = __Raw.loadWord(words, offset: 0)\n\tlet held1 = __Raw.loadWord(words, offset: 8)\n\tlet held2 = __Raw.loadWord(words, offset: 16)\n\tlet held3 = __Raw.loadWord(words, offset: 24)\n\tlet held4 = __Raw.loadWord(words, offset: 32)\n\tlet held5 = __Raw.loadWord(words, offset: 40)\n\tlet held6 = __Raw.loadWord(words, offset: 48)\n\tlet held7 = __Raw.loadWord(words, offset: 56)\n\tlet held8 = __Raw.loadWord(words, offset: 64)\n\tlet held9 = __Raw.loadWord(words, offset: 72)\n\tlet held10 = __Raw.loadWord(words, offset: 80)\n\tlet held11 = __Raw.loadWord(words, offset: 88)\n\tlet held12 = __Raw.loadWord(words, offset: 96)\n\tlet held13 = __Raw.loadWord(words, offset: 104)\n\tlet held14 = __Raw.loadWord(words, offset: 112)\n\tlet held15 = __Raw.loadWord(words, offset: 120)\n\tlet held16 = __Raw.loadWord(words, offset: 128)\n\tlet held17 = __Raw.loadWord(words, offset: 136)\n\tlet held18 = __Raw.loadWord(words, offset: 144)\n\tlet held19 = __Raw.loadWord(words, offset: 152)\n\tlet held20 = __Raw.loadWord(words, offset: 160)\n\tlet held21 = __Raw.loadWord(words, offset: 168)\n\tlet held22 = __Raw.loadWord(words, offset: 176)\n\tlet held23 = __Raw.loadWord(words, offset: 184)\n\tlet bytes = __Raw.callCode1(__Raw.codeAddress(\"testCallersFrame\"), arg1: words)\n\tvar sum = 0 as Count\n\tsum = __Raw.wrappingAdd(sum, right: held0)\n\tsum = __Raw.wrappingAdd(sum, right: held1)\n\tsum = __Raw.wrappingAdd(sum, right: held2)\n\tsum = __Raw.wrappingAdd(sum, right: held3)\n\tsum = __Raw.wrappingAdd(sum, right: held4)\n\tsum = __Raw.wrappingAdd(sum, right: held5)\n\tsum = __Raw.wrappingAdd(sum, right: held6)\n\tsum = __Raw.wrappingAdd(sum, right: held7)\n\tsum = __Raw.wrappingAdd(sum, right: held8)\n\tsum = __Raw.wrappingAdd(sum, right: held9)\n\tsum = __Raw.wrappingAdd(sum, right: held10)\n\tsum = __Raw.wrappingAdd(sum, right: held11)\n\tsum = __Raw.wrappingAdd(sum, right: held12)\n\tsum = __Raw.wrappingAdd(sum, right: held13)\n\tsum = __Raw.wrappingAdd(sum, right: held14)\n\tsum = __Raw.wrappingAdd(sum, right: held15)\n\tsum = __Raw.wrappingAdd(sum, right: held16)\n\tsum = __Raw.wrappingAdd(sum, right: held17)\n\tsum = __Raw.wrappingAdd(sum, right: held18)\n\tsum = __Raw.wrappingAdd(sum, right: held19)\n\tsum = __Raw.wrappingAdd(sum, right: held20)\n\tsum = __Raw.wrappingAdd(sum, right: held21)\n\tsum = __Raw.wrappingAdd(sum, right: held22)\n\tsum = __Raw.wrappingAdd(sum, right: held23)\n\tif sum != 276 then return 0\n\treturn bytes\nend 'testHolds'\n\nfunction testCallersFrame(_ Count) returns Count\n\treturn __Raw.onWorkerStack(__Raw.codeAddress(\"testBetween\"), arg1: 0)\nend 'testCallersFrame'\n\nfunction testBetween(_ Count, frame Count) returns Count\n\treturn __Raw.wrappingSub(__Raw.loadWord(frame, offset: 0), right: __Raw.wrappingAdd(frame, right: testRecordBytes))\nend 'testBetween'\n"
+
+test 'the stack pointer of a frame lies where its native code has it, for a function with spills and saved registers'
+	let program = modelProgramOfSource("held-values", source: heldValuesSource)
+	let linked = program.image.linked.clone()
+	let native = match consumes frameBytesOf(codeOf(linked), body: functionEnding(linked, name: "testHolds").body) 'native'
+		some(bytes) gives bytes
+		none gives panic("model frames: testHolds makes no frame that the test can read")
+	end 'native'
+	let outcome = runOnModel(program, file: "held-values", schedule: model.Schedule.roundRobin, steps: model.stepBound, races: model.RaceMode.ends)
+	table.assertEqStr(String.from(outcome.out), expected: "{native}\n", label: "the bytes that a frame takes of its stack on the model, against its native code")
+	if native <= heldInRegisters then panic("model frames: testHolds takes {native} bytes, which hold no value beside the saved registers")
+end 'the stack pointer of a frame lies where its native code has it, for a function with spills and saved registers'
+
+test 'every function of an image that makes a frame takes of its stack what the image says of it, by its native code'
+	let program = modelProgramOf(waysTest)
+	let linked = program.image.linked.clone()
+	let code = codeOf(linked)
+	var read = 0 as Count
+	for section in linked.sections() 'sections'
+		match section.source 'source'
+			irFunction(name, _) then read = ir.wrapAdd(read, b: checkedFrame(section, name: name, code: code))
+			routine or
+			intrinsic or
+			data then continue 'sections'
+		end 'source'
+	end 'sections'
+	if read < leastFrames then panic("model frames: the test read the frames of {read} functions, fewer than {leastFrames}")
+end 'every function of an image that makes a frame takes of its stack what the image says of it, by its native code'
+
+// leastFrames is fewer than the functions with a frame of any program that runs the scheduler.
+let leastFrames = 100 as Count
+
+// checkedFrame holds the stack that the image says that section, the code of the function name, takes to what its native code takes, and is
+// 1, or 0 where the code does not start with a frame that the test can read.
+function checkedFrame(section backend.LinkedSection, name String, code backend.LoadSegment) returns Count
+	let native = frameBytesOf(code, body: section.body)
+	if not native.isSome() then return 0
+	let taken = ir.wrapSub(section.stackBytes, b: section.pushedBytes)
+	if taken != ir.wrapAdd(native.clone().unwrap(), b: returnAndRecordBytes) then panic("model frames: the image says that {name} takes {taken} bytes, and its code takes {native.unwrap()} below its frame record")
+	return 1
+end 'checkedFrame'
+
+// returnAndRecordBytes are the return address and the caller's frame pointer, which a frame starts with.
+let returnAndRecordBytes = 16 as Count
+
+// lowEndSource is a program whose green thread takes the limit off its stack and recurses, past its low end.
+let lowEndSource = "function main() returns ExitCode\n\t__Raw.storeWord(__Raw.stackDoublingsAddress(), offset: 0, value: 0)\n\tlet g = greenSpawn(__Raw.codeAddress(\"testUnchecked\"))\n\tgreenReady(g)\n\treturn 1 if greenAwait(g) == 0 else 2\nend 'main'\n\nfunction testUnchecked(_ Count) returns Count\n\t_ = __Raw.setStackLimit(0)\n\treturn testDeeper(1000000)\nend 'testUnchecked'\n\nfunction testDeeper(levels Count) returns Count\n\tif levels == 0 then return 0\n\tlet below = testDeeper(__Raw.wrappingSub(levels, right: 1))\n\treturn __Raw.wrappingAdd(__Raw.wrappingAdd(below, right: below), right: __Raw.wrappingAdd(testDeeper(0), right: levels))\nend 'testDeeper'\n"
+
+test 'a frame that goes below the low end of the stack of a green thread is a finding that names the function'
+	let run = outcomeOfSource("low-end", source: lowEndSource, steps: model.stepBound, races: model.RaceMode.ends)
+	let found = foundBy(interp.Oracle.stackEnd, run: run)
+	if not found.contains("testDeeper takes the stack pointer from ") or not found.contains("below the low end of the stack") then panic("model frames: the finding says \"{found}\"")
+end 'a frame that goes below the low end of the stack of a green thread is a finding that names the function'

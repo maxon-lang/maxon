@@ -1,0 +1,73 @@
+// The area of a function's frame, on a machine that stands on the probe's stack.
+
+// reacherAreaBytes is the area of the reacher, whose slot lies reacherOffset into it.
+let reacherAreaBytes = 32 as Count
+
+let reacherOffset = 16 as Count
+
+let reacherStart = 0x1000 as Count
+
+// ReacherRun is a machine whose program is one function, the reacher, of one instruction and one slot, which its area is for.
+type ReacherRun
+	var m as Machine
+	var lowered as opt.LoweredLists
+
+	// takingAt is the machine at the start of the reacher, whose native code takes its area at place.
+	static function takingAt(consumes place backend.AreaTakePlace) returns ReacherRun
+		var p = ir.irProject(target: ast.Target.linuxX64())
+		var b = ir.FnBuilder.new(ir.interpFunction(p, name: reacherName, convs: ir.convs0()), name: reacherName, paramCount: 0)
+		_ = b.slot(ir.IrKind.kindScalar)
+		let value = b.constant(1)
+		b.finish(ir.newRet(value))
+		let slot = backend.FrameObject.make(backend.slotDisp(0), bytes: bytesPerWord as backend.ObjectBytes)
+		let take = backend.AreaTake.make(place, objects: [backend.AreaObject.make(slot, offset: reacherOffset)])
+		let linked = backend.linkOfTake(ast.funcLinkName(p, fid: b.f.decl), start: reacherStart, stackBytes: frameRecordBytes, areaBytes: reacherAreaBytes, take: take)
+		let lowered = [freeze(ir.oneFunction(b.f.clone()))] as opt.LoweredLists
+		let program = ProgramIndex.of(p, lowered: lowered, linked: linked)
+		var memory = Memory.new()
+		memory.mapProbeStack()
+		var m = Machine.make(memory, kernel: Kernel.new(ByteArray.create(0), seed: 0), program: program, linked: linked, scheduler: Schedule.roundRobin.scheduler(0), pc: reacherStart, limit: stepBound)
+		let stack = ProbeStack.made(m, context: 0)
+		m.thread.threadPointer = stack.threadPointer
+		m.thread.regs.setSp(stack.record)
+		setStackWord(m, record: stack.record)
+		return ReacherRun{m: m, lowered: lowered}
+	end 'takingAt'
+
+	function enter(mutates self)
+		m.enterFrame(functionAlong(lowered, path: [0, 0]), code: 0, unit: 0, part: 0)
+	end 'enter'
+
+	function takesArea(mutates self) returns bool
+		return m.takesDueArea(functionAlong(lowered, path: [0, 0]))
+	end 'takesArea'
+end 'ReacherRun'
+
+let reacherName = "reacher"
+
+let reachesUntakenOption = "reaches-an-object-of-an-area-not-taken"
+
+test 'an object of the area is reached in it once it is taken, and an access before that is a panic that names the function'
+	var run = ReacherRun.takingAt(backend.AreaTakePlace.prologue)
+	run.enter()
+	Expect.isTrue(run.m.liesInArea(backend.slotDisp(0)))
+	if table.startedWith(reachesUntakenOption) 'child'
+		_ = run.m.slotAddress(0)
+		return
+	end 'child'
+	let record = run.m.stackWord()
+	let top = run.m.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))
+	Expect.isTrue(run.takesArea())
+	Expect.equal(run.m.slotAddress(0), expected: top + reacherOffset)
+	Expect.equal(run.m.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset)), expected: top + reacherAreaBytes)
+	table.expectPanicOfSecondRun(reachesUntakenOption, expected: "{reacherName} reaches its object at {backend.slotDisp(0)}, which lies in its area, where it has taken none")
+end 'an object of the area is reached in it once it is taken, and an access before that is a panic that names the function'
+
+test 'a function that takes its area at a place with no name ends the run as a gap that names it'
+	var run = ReacherRun.takingAt(backend.AreaTakePlace.unnamed)
+	run.enter()
+	Expect.isTrue(run.m.ended())
+	let ending = run.m.takeEnding()
+	Expect.isTrue(ending.gapKind().holds(GapKind.unmodelled))
+	Expect.isTrue(ending.text().contains("{reacherName} in the middle of an instruction or a terminator"), message: ending.text())
+end 'a function that takes its area at a place with no name ends the run as a gap that names it'

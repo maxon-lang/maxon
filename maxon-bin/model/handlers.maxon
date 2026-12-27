@@ -78,7 +78,7 @@ end 'callCodeAt'
 // useHandlerRecord puts a stack record in use for as long as a handler runs the runtime's code, and keeps the words that it found on the
 // stack, which handlerReturned gives back, with a word between them that aligns it.
 function useHandlerRecord(mutates m Machine, record Count)
-	let found = stackWord(m)
+	let found = m.stackWord()
 	let limit = limitWord(m)
 	m.push(found)
 	m.push(found)
@@ -86,13 +86,14 @@ function useHandlerRecord(mutates m Machine, record Count)
 	setStackWord(m, record: record)
 end 'useHandlerRecord'
 
-// recordOnStack is the stack record that a handler which serves every thread makes on its stack where the thread has no context. It has no
-// area: the machine keeps the objects of a function in its frame.
+// recordOnStack is the stack record that a handler which serves every thread makes on its stack where the thread has no context, with an
+// area above it (backend.MadeRecord).
 function recordOnStack(mutates m Machine) returns Count
-	for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
-		m.push(0)
-	end 'words'
-	return m.thread.regs.sp()
+	let record = ir.wrapSub(m.thread.regs.sp(), b: backend.MadeRecord.handler.bytes())
+	m.thread.regs.setSp(record)
+	emptyRecord(m, record: record)
+	startArea(m, record: record, low: ir.wrapAdd(record, b: stackRecordBytes), reach: backend.MadeRecord.handler.reach())
+	return record
 end 'recordOnStack'
 
 // handlerReturned is a handler that calls code and returns once it has: a step past those is no step of it.
@@ -105,11 +106,7 @@ function handlerReturned(mutates m Machine, symbol String, step Count)
 	_ = m.pop()
 	let found = m.pop()
 	giveWordsBack(m, record: found, limit: limit)
-	if m.threadContext() == 0 'contextless'
-		for _ in 0 upto stackRecordBytes / bytesPerWord 'words'
-			_ = m.pop()
-		end 'words'
-	end 'contextless'
+	if m.threadContext() == 0 then m.thread.regs.setSp(ir.wrapAdd(m.thread.regs.sp(), b: backend.MadeRecord.handler.bytes()))
 	m.returnFrom()
 end 'handlerReturned'
 
@@ -212,7 +209,8 @@ function asyncPreempt(mutates m Machine, step Count, start Count)
 	let record = ir.wrapSub(asyncPreemptX64FrameBytes, b: wordsPast(0, words: 2))
 	if step == stubStart 'start'
 		let frame = ir.wrapSub(m.thread.regs.sp(), b: ir.wrapSub(asyncPreemptX64FrameBytes, b: target.preemptResumeMoved(ast.TargetSystem.linux)))
-		m.thread.regs.setSp(frame)
+		m.lowerSp(frame)
+		if m.halted() then return
 		m.storeWord(ir.wrapAdd(frame, b: record), value: m.thread.regs.fp())
 		m.thread.regs.setFp(ir.wrapAdd(frame, b: record))
 		m.push(preemptFlags)
@@ -248,7 +246,8 @@ function returnPreempt(mutates m Machine, step Count)
 	end 'inside'
 	let returned = m.thread.regs.sp()
 	let frame = ir.wrapSub(returned, b: returnPreemptX64FrameBytes)
-	m.thread.regs.setSp(frame)
+	m.lowerSp(frame)
+	if m.halted() then return
 	m.storeWord(wordsPast(frame, words: returnPreemptSavedRax), value: m.thread.regs.of(target.X64Register.rax))
 	m.storeWord(wordsPast(frame, words: returnPreemptSavedRcx), value: m.thread.regs.of(target.X64Register.rcx))
 	let context = m.threadContext()
@@ -279,25 +278,11 @@ function preemptRegisters(mutates m Machine, saves bool)
 	var at = bytesPerWord
 	for number in 0 upto generalCount 'generals'
 		if not backend.isFrameKept(target.x64RegisterOf(number as target.RegNum)) then continue 'generals'
-		let address = ir.wrapAdd(sp, b: at)
-		if saves 'save'
-			m.storeWord(address, value: m.thread.regs.word(number as Count))
-		end 'save' else 'load'
-			let value = m.loadWord(address)
-			m.thread.regs.setWord(number as Count, value: value)
-		end 'load'
+		keepGeneral(m, n: number as Count, at: ir.wrapAdd(sp, b: at), saves: saves)
 		at = at + bytesPerWord
 	end 'generals'
 	for nth in 0 upto backend.vectorRegisters 'vectors'
-		for lane in 0 upto xmmLanes 'lanes'
-			let address = wordsPast(ir.wrapAdd(sp, b: target.sum(at, b: target.product(nth, b: backend.xmmSlotBytes))), words: lane)
-			if saves 'save'
-				m.storeWord(address, value: m.thread.regs.lane(vectorNumber(nth as Count), lane: lane))
-			end 'save' else 'load'
-				let value = m.loadWord(address)
-				m.thread.regs.setLane(vectorNumber(nth as Count), lane: lane, value: value)
-			end 'load'
-		end 'lanes'
+		keepVector(m, n: nth as Count, at: ir.wrapAdd(sp, b: target.sum(at, b: target.product(nth, b: backend.xmmSlotBytes))), saves: saves)
 	end 'vectors'
 end 'preemptRegisters'
 

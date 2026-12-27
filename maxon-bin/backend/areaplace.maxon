@@ -1,0 +1,172 @@
+// Where the code of a compiled function takes its area (areatake.maxon), in the words of its IR, and which objects lie there: what a model
+// of the machine, which runs a function by its IR, lays out the function's frame by. The homes decide both over the machine code; this
+// says what they decided, and decides nothing.
+//
+// A block of the machine code that takes the area is a block of the IR, the prologue, or one that selection added in the middle of an
+// instruction or a terminator. Selection notes each block of the last kind as it adds it (TakeNotes), so a place that the notes have no
+// name for is told from the others and is never passed off as one of them.
+
+// AreaTakePlace is where a function takes its area. A way through the function that does not come by the place takes none, and returns with
+// nothing to give back.
+export union AreaTakePlace
+	prologue
+	// before is before instruction at of the IR, in block, whose terminator follows the last: the first of one block may have the number
+	// of the terminator of another.
+	before(block Count, at Count)
+	// inlineArm is inside instruction at, an opStrBytes, where the String holds its bytes in its words.
+	inlineArm(at Count)
+	// compared is inside the switch that ends block, past its first tests comparisons, none of which sent the value on: one with each case,
+	// or, in an indexed switch, the one that says whether the value is a case's.
+	compared(block Count, tests Count)
+	// unnamed is any other place inside an instruction or a terminator.
+	unnamed
+end 'AreaTakePlace'
+
+// AreaTakeKind is the kind of an AreaTakePlace, one member for each, by which the notes of selection and a kept unit hold one in flat words.
+enum AreaTakeKind
+	prologue
+	before
+	inlineArm
+	compared
+	unnamed
+end 'AreaTakeKind'
+
+// TakeWords is an AreaTakePlace in flat words: at is the instruction, or the comparisons of a switch, and each word is 0 where the kind has
+// none.
+type TakeWords
+	var kind as AreaTakeKind
+	var block as Count
+	var at as Count
+
+	static function make(kind AreaTakeKind, block Count, at Count) returns TakeWords
+		return TakeWords{kind: kind, block: block, at: at}
+	end 'make'
+
+	static function of(place AreaTakePlace) returns TakeWords
+		return match place 'place'
+			prologue gives TakeWords.make(AreaTakeKind.prologue, block: 0, at: 0)
+			before(block, at) gives TakeWords.make(AreaTakeKind.before, block: block, at: at)
+			inlineArm(at) gives TakeWords.make(AreaTakeKind.inlineArm, block: 0, at: at)
+			compared(block, tests) gives TakeWords.make(AreaTakeKind.compared, block: block, at: tests)
+			unnamed gives TakeWords.make(AreaTakeKind.unnamed, block: 0, at: 0)
+		end 'place'
+	end 'of'
+
+	function place() returns AreaTakePlace
+		return match kind 'kind'
+			prologue gives AreaTakePlace.prologue
+			before gives AreaTakePlace.before(block, at: at)
+			inlineArm gives AreaTakePlace.inlineArm(at)
+			compared gives AreaTakePlace.compared(block, tests: at)
+			unnamed gives AreaTakePlace.unnamed
+		end 'kind'
+	end 'place'
+end 'TakeWords'
+
+// AreaTake is where a function takes its area, and the objects that lie there: none in one that takes it for its callees alone
+// (MirFunction.asksForCallees).
+export type AreaTake
+	export var place as AreaTakePlace
+	export var objects as AreaObjects
+
+	export static function make(consumes place AreaTakePlace, consumes objects AreaObjects) returns AreaTake
+		return AreaTake{place: place, objects: objects}
+	end 'make'
+end 'AreaTake'
+
+// SectionArea is the AreaTake of the section of a unit at place section.
+export type SectionArea
+	export var section as Count
+	export var take as AreaTake
+
+	static function make(section Count, consumes take AreaTake) returns SectionArea
+		return SectionArea{section: section, take: take}
+	end 'make'
+end 'SectionArea'
+
+export typealias SectionAreas = Array with SectionArea
+
+// takeOfSection is the AreaTake of the section at place section, none for one that takes no area, asked of the sections in their order: next
+// is the first of areas that no section before it had, and goes past the one given.
+function takeOfSection(areas SectionAreas, section Count, mutates next Count) returns Option with AreaTake
+	if next >= areas.count() or areas.get(next).section != section then return Option.none
+	let take = areas.get(next).take.clone()
+	next = table.successor(next)
+	return Option.some(take)
+end 'takeOfSection'
+
+// TakeNotes names the places of the blocks that selection adds past the function's prologue, by the order it adds them in, in the flat words
+// of a TakeWords each: first is the first of them. Its lists are reused from one function to the next.
+type TakeNotes
+	var first as Count
+	var kinds as Array with AreaTakeKind
+	var irBlocks as project.CountList
+	var ats as project.CountList
+
+	static function new() returns TakeNotes
+		return TakeNotes{first: 0, kinds: Array.create(0), irBlocks: project.CountList.create(0), ats: project.CountList.create(0)}
+	end 'new'
+
+	function begin(mutates self, fn MirFunction)
+		first = fn.blocks.count()
+		kinds.clear()
+		irBlocks.clear()
+		ats.clear()
+	end 'begin'
+
+	// reach notes the blocks added since the last note as ones in the middle of what added them.
+	function reach(mutates self, fn MirFunction)
+		while addCounts(first, b: kinds.count()) < fn.blocks.count() 'added'
+			kinds.push(AreaTakeKind.unnamed)
+			irBlocks.push(0)
+			ats.push(0)
+		end 'added'
+	end 'reach'
+
+	function set(mutates self, note Count, kind AreaTakeKind, block Count, at Count)
+		try kinds.set(note, value: kind) otherwise panic("backend: a block noted past the function's")
+		table.setItemAt(irBlocks, at: note, value: block)
+		table.setItemAt(ats, at: note, value: at)
+	end 'set'
+
+	// mark notes that the block id, which an instruction added, lies at place.
+	function mark(mutates self, fn MirFunction, id MBlockID, place AreaTakePlace)
+		self.reach(fn)
+		let words = TakeWords.of(place)
+		self.set(self.noteOf(id as Count), kind: words.kind, block: words.block, at: words.at)
+	end 'mark'
+
+	// markCompared notes that the block being written lies past the first tests comparisons of the switch that ends the IR's block.
+	function markCompared(mutates self, fn MirFunction, block Count, tests Count)
+		let id = try fn.writing() as MBlockID otherwise panic("backend: more blocks than a branch names")
+		self.mark(fn, id: id, place: AreaTakePlace.compared(block, tests: tests))
+	end 'markCompared'
+
+	// boundary notes that selection has come to before instruction at of the IR's block: a block that it added and has written nothing in
+	// yet starts there. One that starts at such a place already, before an instruction that wrote nothing, stays there.
+	function boundary(mutates self, fn MirFunction, block Count, at Count)
+		self.reach(fn)
+		let writing = fn.writing()
+		if writing < first or fn.blockAt(writing).first != fn.instrs.count() then return
+		let note = self.noteOf(writing)
+		if self.kindAt(note) == AreaTakeKind.unnamed then self.set(note, kind: AreaTakeKind.before, block: block, at: at)
+	end 'boundary'
+
+	function noteOf(block Count) returns Count
+		return try block - first otherwise panic("backend: a block that no instruction added has no note")
+	end 'noteOf'
+
+	function kindAt(note Count) returns AreaTakeKind
+		return try kinds.get(note) otherwise panic("backend: a block that selection added and never noted")
+	end 'kindAt'
+
+	// placeOf is where fn, the machine code of f, takes its area, which its homes have settled.
+	function placeOf(fn MirFunction, homes FrameHomes, f ir.IrFunction) returns AreaTakePlace
+		if not fn.takesInBody then return AreaTakePlace.prologue
+		let block = homes.takes.block
+		if block < f.blocks.count() then return AreaTakePlace.before(block, at: f.blockAt(block).first)
+		if block < first then return AreaTakePlace.prologue
+		let note = self.noteOf(block)
+		return TakeWords.make(self.kindAt(note), block: table.itemAt(irBlocks, at: note), at: table.itemAt(ats, at: note)).place()
+	end 'placeOf'
+end 'TakeNotes'

@@ -138,6 +138,8 @@ export type Selector
 	// dead removes the code that fusing left without a reader, and layout lays out the blocks for the encoder.
 	var dead as DeadCode
 	var homes as FrameHomes
+	// takeNotes names the blocks that selection adds, for the place where the function takes its area.
+	var takeNotes as TakeNotes
 	// addressWalk is the check of each allocated function's stack addresses.
 	var addressWalk as AddressWalk
 	var layout as BlockLayout
@@ -175,7 +177,7 @@ export type Selector
 	var sanitized as bool
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
+		return Selector{passesOn: noMReg, u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: NamedTables.new(), due: ir.WitnessTableList.create(0), thunks: ThunkSet.new(), dueThunks: DueThunks.create(0), asyncWords: CoroutineWordCounts.new(), datums: NamedDatums.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, pairs: BlockPairs.new(), dead: DeadCode.new(), homes: FrameHomes.new(), takeNotes: TakeNotes.new(), addressWalk: AddressWalk.new(), layout: BlockLayout.new(target.system), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), statements: StatementPlaces.new(), harvestInstrs: 0, sharedWords: WordSharing.new(), dueHere: project.CountList.create(0), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new(), sanitized: false, latePlaces: Array.create(0)}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -2296,6 +2298,7 @@ function emitSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 		let at = try start + i otherwise panic("backend: a case past the pool")
 		sel.compareWith(value, value: fn.caseAt(at).value)
 		branchToSlot(sel, fn: fn, ins: ins, slot: i, cond: MCond.equal)
+		sel.takeNotes.markCompared(sel.mir, block: sel.irBlock, tests: table.successor(i))
 	end 'cases'
 	let fallback = switchEdge(sel, fn: fn, ins: ins, slot: ir.switchCasesCount(ins))
 	sel.jumpAlong(fallback)
@@ -2334,6 +2337,7 @@ function emitIndexedSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 	let index = sel.subtractWord(vregOf(ir.switchValue(ins)), value: first)
 	sel.compareWith(index, value: try (count - 1) as ir.Word otherwise panic("backend: an indexed switch with no case"))
 	branchToSlot(sel, fn: fn, ins: ins, slot: count, cond: MCond.above)
+	sel.takeNotes.markCompared(sel.mir, block: sel.irBlock, tests: 1)
 	let base = sel.tableBase()
 	let target = sel.tableTarget(base, index: index)
 	for i in 0 upto count 'cases'
@@ -2437,6 +2441,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.zeroing.place(f)
 	sel.zeroManagedSlots(f)
 	sel.jumpBare(0)
+	sel.takeNotes.begin(sel.mir)
 	let anchored = f.keepsSpans
 	sel.anchors.begin(f)
 	for i in 0 upto f.blocks.count() 'blocks'
@@ -2453,12 +2458,14 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		sel.mir.origin = f.blockAt(i).origin
 		for k in first upto f.blocks.get(i).endAt 'instrs'
 			sel.irAt = k
+			sel.takeNotes.boundary(sel.mir, block: i, at: k)
 			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
 			sel.mir.pos = originSpan(f.instrAt(k).origin()) if rule.traces() else ir.spanAt(f, k: k)
 			sel.makeDueWords(i, at: k)
 			if not table.itemAt(sel.latePlaces, at: k) then selectInstruction(sel, fn: f, ins: f.instrAt(k))
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
+		sel.takeNotes.boundary(sel.mir, block: i, at: sel.irAt)
 		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
 		sel.mir.pos = originSpan(f.blockAt(i).origin) if rule.traces() else ir.termSpanAt(f, b: i)
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
@@ -2473,6 +2480,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	// The passes after selection emit code no statement wrote (an edge's block, a preheader) at whatever span is current:
 	// the last terminator's, left here, would give that jump the line of the function's last block.
 	sel.mir.pos = ir.noSpan
+	sel.takeNotes.reach(sel.mir)
 	sel.mir.endBlock()
 	sel.anchors.anchor(f, fn: sel.mir)
 	var mir = exchange(sel.mir, value: MirFunction.new("", canThrow: false, arch: sel.arch))
@@ -2498,6 +2506,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	if mir.asksForCallees or ((f.slots.count() > 0 or f.frameBoxes > 0) and sel.homes.namesFrame(mir)) 'homes'
 		settleHomes(sel.homes, fn: mir, moves: sel.allocator.spiller.moves, objects: frameObjectsOf(sel, f: f), verifies: sel.allocator.verifies)
 		if mir.areaBytes > 0 and takesNoArea(symbol) then panic("backend: {symbol} takes an area, which it is called to make")
+		mir.takePlace = sel.takeNotes.placeOf(mir, homes: sel.homes, f: f)
 		if f.keepsSpans then nameHomes(sel.harvest.named, homes: sel.homes, fn: mir)
 	end 'homes'
 	sel.allocator.spiller.clock.lap(EmitPhase.selection)
@@ -2570,6 +2579,7 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
 	sel.u.setSectionArea(fn.areaBytes)
+	if fn.areaBytes > 0 then sel.u.setAreaTake(AreaTake.make(fn.takePlace.clone(), objects: fn.areaObjects.clone()))
 	if fn.asksForCallees then sel.u.setSectionAsks()
 	sel.u.setSectionPushes(fn.belowFrame)
 	if not holdsReturn(fn) then sel.u.noteSection(SectionNote.neverReturns)

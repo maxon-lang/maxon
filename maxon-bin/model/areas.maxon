@@ -1,0 +1,294 @@
+// The area of a stack (backend's homes.maxon and areastack.maxon) as the model has it: where an object of a frame is, the take of a
+// function's area and the give of it, through the record of the stack in use, as the prologue and the exits of the native code do them, the
+// slow path of both, and the areas that a thread has from its start.
+//
+// A function takes its area where its native code does (backend.AreaTakePlace), which every access to an object there comes after and a way
+// through the function may never come by. The crossing to the block that a record keeps, and back, is made in place, as rt.areaMore and
+// rt.areaLess, which keep every register, make it.
+
+extension Machine
+	// objectAddress is where the byte is that the back end put at disp from the frame pointer of the running function: there, or, for an
+	// object of its area, in the room that it has taken of the stack's. Every access to an object of a frame asks for its place here.
+	function objectAddress(disp backend.Imm32) returns Count
+		return match consumes backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset) 'place'
+			some(offset) gives ir.wrapAdd(self.areaBase(disp), b: offset)
+			none gives displaced(thread.frames.base(), disp: disp)
+		end 'place'
+	end 'objectAddress'
+
+	function liesInArea(disp backend.Imm32) returns bool
+		return backend.areaPlaceOf(self.runningLayout().take.objects, disp: disp as backend.FrameOffset).isSome()
+	end 'liesInArea'
+
+	// areaBase is where the running function's area starts, for its object at disp.
+	function areaBase(disp backend.Imm32) returns Count
+		return match consumes thread.frames.area() 'area'
+			some(base) gives base
+			none gives panic("model: {program.symbolOf(self.runningCode())} reaches its object at {disp}, which lies in its area, where it has taken none")
+		end 'area'
+	end 'areaBase'
+
+	// awaitsArea has the area of f, which its frame starts without, due at the instruction that its native code takes it before. One that is
+	// taken in the middle of an instruction or a terminator is taken as that runs (takesInArm, takesPastTests).
+	function awaitsArea(mutates self, f ir.IrFunction)
+		match self.runningLayout().take.place 'place'
+			prologue then thread.frames.awaitArea(f.blockAt(0).first)
+			before(_, at) then thread.frames.awaitArea(at)
+			inlineArm or
+			compared or
+			unnamed then return
+		end 'place'
+	end 'awaitsArea'
+
+	// takesDueArea takes the area that is due before the instruction the frame is at, where the frame is in the block that the place is in,
+	// and is whether the instruction runs now (takesArea). An empty block has the number of another's first instruction.
+	function takesDueArea(mutates self, f ir.IrFunction) returns bool
+		let block = match self.runningLayout().take.place 'place'
+			prologue gives 0 as Count
+			before(taking, _) gives taking
+			inlineArm or
+			compared or
+			unnamed gives panic("model: an area due before an instruction, which its function takes in the middle of one")
+		end 'place'
+		return thread.frames.inBlock != block or self.takesArea(f)
+	end 'takesDueArea'
+
+	// takesNowhereNamed is whether the running function takes its area at a place that the back end has no name for.
+	function takesNowhereNamed(layout FrameLayout) returns bool
+		return match layout.take.place 'place'
+			unnamed gives true
+			prologue or
+			before or
+			inlineArm or
+			compared gives false
+		end 'place'
+	end 'takesNowhereNamed'
+
+	// takesInArm is whether the running function takes its area in the arm of instruction at for a String that holds its bytes in its words.
+	function takesInArm(at Count) returns bool
+		return match self.runningLayout().take.place 'place'
+			inlineArm(taking) gives taking == at and not thread.frames.area().isSome()
+			prologue or
+			before or
+			compared or
+			unnamed gives false
+		end 'place'
+	end 'takesInArm'
+
+	// takesPastTests is whether the running function takes its area in the switch that ends the block it is in, past its first tests
+	// comparisons.
+	function takesPastTests(tests Count) returns bool
+		if self.runningLayout().areaBytes == 0 then return false
+		return match self.runningLayout().take.place 'place'
+			compared(block, taking) gives block == thread.frames.inBlock and taking == tests and not thread.frames.area().isSome()
+			prologue or
+			before or
+			inlineArm or
+			unnamed gives false
+		end 'place'
+	end 'takesPastTests'
+
+	// takesArea takes the area of the running function f, and is whether it has done so. Where the block that the record's top lies in and the
+	// one that the record keeps are both too short, the runtime's slow path takes it: the frame then goes on, with the area, at the
+	// instruction that it is left at.
+	function takesArea(mutates self, f ir.IrFunction) returns bool
+		let record = self.stackWord()
+		let room = self.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))
+		let bytes = ir.wrapAdd(self.runningLayout().areaBytes, b: self.calleesArea())
+		if ir.wrapAdd(room, b: bytes) <= self.loadWord(ir.wrapAdd(record, b: stackRecordAreaEndOffset)) 'here'
+			self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: ir.wrapAdd(room, b: bytes))
+			self.areaStarts(f, base: room)
+			return not self.halted()
+		end 'here'
+		match consumes self.crossedUp(record, bytes: bytes) 'kept'
+			some(base) then self.areaStarts(f, base: base)
+			none then self.takesSlowly(bytes)
+		end 'kept'
+		return thread.inFrame and not self.halted()
+	end 'takesArea'
+
+	// calleesArea is what a function that asks for its callees' room asks for above its own: the area's half of the word of their depths.
+	function calleesArea(mutates self) returns Count
+		if not self.runningLayout().asksForCallees then return 0
+		return self.loadWord(self.depthWordAddress()) shr backend.stackDepthBits
+	end 'calleesArea'
+
+	// areaStarts has the running function f have its area from base on, where the top of the record's area is past the room that it asked
+	// for, and empties its owning slots there. One that asks for its callees' room takes its own alone.
+	function areaStarts(mutates self, f ir.IrFunction, base Count)
+		if self.halted() then return
+		if self.runningLayout().asksForCallees 'own'
+			let record = self.stackWord()
+			self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: ir.wrapAdd(base, b: self.runningLayout().areaBytes))
+		end 'own'
+		thread.frames.setArea(base)
+		self.emptySlots(f, inArea: true)
+	end 'areaStarts'
+
+	// crossedUp takes bytes at the start of the block that the record keeps for the next need, and gives where, or none where it keeps none
+	// or one that is too short.
+	function crossedUp(mutates self, record Count, bytes Count) returns Option with Count
+		let spare = self.loadWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset))
+		if self.halted() or spare == 0 then return Option.none
+		let reach = self.loadWord(headerWordAt(spare, offset: areaReachOffset))
+		if ir.wrapAdd(spare, b: bytes) > reach then return Option.none
+		let top = self.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))
+		self.storeWord(headerWordAt(spare, offset: areaBelowTopOffset), value: top)
+		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: ir.wrapAdd(spare, b: bytes))
+		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaEndOffset), value: reach)
+		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaBlockOffset), value: spare)
+		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset), value: 0)
+		return Option.some(spare)
+	end 'crossedUp'
+
+	function takesSlowly(mutates self, bytes Count)
+		thread.regs.set(backend.takeRoom, value: bytes)
+		self.callsSlowPath(ir.Rt.rtAreaMoreSlow, after: AfterCall.areaTaken)
+	end 'takesSlowly'
+
+	// callsSlowPath calls a slow path of the area, which has what it is given in registers of its own and no argument of the convention's.
+	function callsSlowPath(mutates self, path ir.Rt, consumes after AfterCall)
+		let slow = self.resolve(ir.rtSymbol(path))
+		if not self.halted() then self.callFrom(slow, args: CallWords.new(), after: after)
+	end 'callsSlowPath'
+
+	// givesArea gives back the area of the running function, and is whether it has none left. Where the runtime's slow path gives it back, the
+	// frame then goes on, without it, at the terminator that it is left at.
+	function givesArea(mutates self) returns bool
+		match consumes thread.frames.area() 'area'
+			some(room) then return self.givesRoom(room)
+			none then return true
+		end 'area'
+	end 'givesArea'
+
+	function givesRoom(mutates self, room Count) returns bool
+		let record = self.stackWord()
+		if room != self.loadWord(ir.wrapAdd(record, b: stackRecordAreaBlockOffset)) 'here'
+			self.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: room)
+		end 'here' else if not self.crossedDown(record, room: room) 'slow'
+			self.givesSlowly(record, room: room)
+		end 'slow'
+		if self.halted() then return false
+		thread.frames.setArea(areaNone)
+		return thread.inFrame
+	end 'givesRoom'
+
+	// crossedDown is whether the block that starts at room goes back in place, to be the one that the record keeps.
+	function crossedDown(mutates self, record Count, room Count) returns bool
+		if self.loadWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset)) != 0 then return false
+		if self.loadWord(headerWordAt(room, offset: areaReachOffset)) == 0 then return false
+		self.regive(record, room: room, held: areaBelowOffset, to: stackRecordAreaBlockOffset)
+		self.regive(record, room: room, held: areaBelowEndOffset, to: stackRecordAreaEndOffset)
+		self.regive(record, room: room, held: areaBelowTopOffset, to: stackRecordAreaTopOffset)
+		self.storeWord(ir.wrapAdd(record, b: stackRecordAreaSpareOffset), value: room)
+		return true
+	end 'crossedDown'
+
+	// regive has the record hold a word of the header of the block at room again.
+	function regive(mutates self, record Count, room Count, held Count, to Count)
+		let word = self.loadWord(headerWordAt(room, offset: held))
+		self.storeWord(ir.wrapAdd(record, b: to), value: word)
+	end 'regive'
+
+	function givesSlowly(mutates self, record Count, room Count)
+		thread.regs.set(backend.giveRoom, value: room)
+		thread.regs.set(backend.giveRecord, value: record)
+		self.callsSlowPath(ir.Rt.rtAreaLessSlow, after: AfterCall.nothing)
+	end 'givesSlowly'
+end 'Machine'
+
+// headerWordAt is where a word of the header of the block of an area is whose first object is at block.
+function headerWordAt(block Count, offset Count) returns Count
+	return ir.wrapAdd(ir.wrapSub(block, b: areaHeaderBytes), b: offset)
+end 'headerWordAt'
+
+// The step of a slow path that the runtime's part of it returns to.
+let slowPathReturned = 1 as Count
+
+// areaSlowPath is rt.areaMoreSlow or rt.areaLessSlow, the way from a function to the runtime's code for its area, code, which runs on the
+// thread's own stack: it keeps the registers that a call may change in its frame, with the words of the call under them, the one that it is
+// given in the register given and the record of the stack in use, and has the answer in that register where answers says that there is one.
+function areaSlowPath(mutates m Machine, step Count, start Count, code ir.Rt, given target.X64Register, answers bool)
+	if step == stubStart 'start'
+		m.push(m.thread.regs.fp())
+		if m.halted() then return
+		m.thread.regs.setFp(m.thread.regs.sp())
+		m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.areaFrameBelow(x64)))
+		if m.halted() then return
+		let frame = m.thread.regs.sp()
+		slowPathRegisters(m, frame: frame, saves: true)
+		m.storeWord(ir.wrapAdd(frame, b: areaCallWordOffset), value: m.thread.regs.of(given))
+		let record = m.stackWord()
+		m.storeWord(ir.wrapAdd(frame, b: areaCallRecordOffset), value: record)
+		let part = m.resolve(ir.rtSymbol(code))
+		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), first: part, second: Option.some(frame), start: start, step: slowPathReturned)
+		return
+	end 'start'
+	if step != slowPathReturned 'inside'
+		m.gap(GapKind.unmodelled, what: "a jump into the slow path of an area past its steps")
+		return
+	end 'inside'
+	let answer = m.thread.regs.word(resultNumber(false))
+	slowPathRegisters(m, frame: m.thread.regs.sp(), saves: false)
+	if answers then m.thread.regs.set(given, value: answer)
+	m.thread.regs.setSp(m.thread.regs.fp())
+	let caller = m.pop()
+	m.thread.regs.setFp(caller)
+	m.returnFrom()
+end 'areaSlowPath'
+
+// slowPathRegisters stores the registers that a slow path keeps above the words of its call at frame, the vector ones first, or loads them.
+function slowPathRegisters(mutates m Machine, frame Count, saves bool)
+	var at = ir.wrapAdd(frame, b: areaCallBytes)
+	for n in backend.changedVectors(x64) 'vectors'
+		keepVector(m, n: n as Count, at: at, saves: saves)
+		at = ir.wrapAdd(at, b: backend.vectorBytes)
+	end 'vectors'
+	for n in backend.keptGenerals(x64) 'generals'
+		keepGeneral(m, n: n, at: at, saves: saves)
+		at = ir.wrapAdd(at, b: bytesPerWord)
+	end 'generals'
+end 'slowPathRegisters'
+
+// keepGeneral stores a general register at an address, or loads it from there, and keepVector an xmm register.
+function keepGeneral(mutates m Machine, n Count, at Count, saves bool)
+	if saves 'save'
+		m.storeWord(at, value: m.thread.regs.word(n))
+		return
+	end 'save'
+	let value = m.loadWord(at)
+	m.thread.regs.setWord(n, value: value)
+end 'keepGeneral'
+
+function keepVector(mutates m Machine, n Count, at Count, saves bool)
+	for lane in 0 upto xmmLanes 'lanes'
+		let address = wordsPast(at, words: lane)
+		if saves 'save'
+			m.storeWord(address, value: m.thread.regs.lane(vectorNumber(n), lane: lane))
+		end 'save' else 'load'
+			let value = m.loadWord(address)
+			m.thread.regs.setLane(vectorNumber(n), lane: lane, value: value)
+		end 'load'
+	end 'lanes'
+end 'keepVector'
+
+// ownAreas has the records of a thread's context start their areas in the room at the top of its stack that starts at low
+// (backend.ownAreasBytes): the thread's own, and the one of its handlers.
+function ownAreas(mutates m Machine, context Count, low Count)
+	let own = ir.wrapAdd(low, b: backend.ownAreasGap)
+	startArea(m, record: ir.wrapAdd(context, b: contextSwitchOffset), low: own, reach: backend.blockReach(systemAreaBytes))
+	startArea(m, record: ir.wrapAdd(context, b: contextHandlerRecordOffset), low: ir.wrapAdd(own, b: systemAreaBytes), reach: backend.blockReach(handlerAreaBytes))
+end 'ownAreas'
+
+// startArea has a stack record start its area at low, whose code may go reach bytes far.
+function startArea(mutates m Machine, record Count, low Count, reach Count)
+	m.storeWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset), value: low)
+	m.storeWord(ir.wrapAdd(record, b: stackRecordAreaEndOffset), value: ir.wrapAdd(low, b: reach))
+end 'startArea'
+
+// emptyRecord makes a stack record with no limit at a place on the stack.
+function emptyRecord(mutates m Machine, record Count)
+	for w in 0 upto stackRecordBytes / bytesPerWord 'words'
+		m.storeWord(wordsPast(record, words: w), value: 0)
+	end 'words'
+end 'emptyRecord'

@@ -39,6 +39,22 @@ function linkIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, 
 	return buildProgram(p, modules: modules, ready: testReady(p.targetReadBy(unrecorded), count: count), entry: entry, options: RuntimeOptions.make(count), mapsSymbols: false)
 end 'linkIr'
 
+// linkOfTake is what a link says of a program of one function, symbol, which keeps a frame record, takes stackBytes of its stack and
+// areaBytes of the area, where and for what take says. It made no image, and its function's code starts at start.
+export function linkOfTake(symbol String, start Count, stackBytes Count, areaBytes Count, consumes take AreaTake) returns Linked
+	var section = LinkedSection.make(start, finish: target.sum(start, b: testSectionBytes), source: SectionSource.irFunction(symbol.clone(), unit: 0), walk: CodeWalk.framed)
+	section.stackBytes = stackBytes
+	section.areaBytes = areaBytes
+	section.area = Option.some(take)
+	var linked = Linked.refusing(ast.StringList.create(0), copies: InstanceCopies.make(false), format: ast.ImageFormat.elf)
+	linked.parts.described = true
+	linked.parts.add(section)
+	return linked
+end 'linkOfTake'
+
+// testSectionBytes is more than the code that a stop of a thread is placed in.
+let testSectionBytes = 256 as Count
+
 // runIr links the functions with the entry stub and the test runtime, and runs the executable.
 export function runIr(mutates p ast.Project, fns ir.IrFunctionList, entry ast.FuncID, count bool, name String, expectedCode ExitCode, expectedOutput String)
 	let linked = linkIr(p, fns: fns, entry: entry, count: count)
@@ -252,7 +268,7 @@ function windowsRuntimeUnit(count bool) returns CodeUnit
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
 	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	asmPrologue(u)
-	u.asm.movImm(rcx, imm: testPanicExitCode)
+	u.asm.movImm(rcx, imm: table.testPanicExitCode)
 	emitExit(u, system: ast.TargetSystem.windows)
 	return u
 end 'windowsRuntimeUnit'
@@ -295,7 +311,7 @@ function linuxRuntimeUnit(count bool) returns CodeUnit
 	u.asm.ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
 	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
-	u.asm.movImm(rdi, imm: testPanicExitCode)
+	u.asm.movImm(rdi, imm: table.testPanicExitCode)
 	emitExit(u, system: ast.TargetSystem.linux)
 	return u
 end 'linuxRuntimeUnit'
@@ -356,7 +372,7 @@ function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	u.asm.arm64Ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
 	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
-	u.asm.arm64MovImm(arm64StubArg(0), value: testPanicExitCode)
+	u.asm.arm64MovImm(arm64StubArg(0), value: table.testPanicExitCode)
 	emitArm64Exit(u, system: system)
 	return u
 end 'arm64RuntimeUnit'
@@ -441,6 +457,3 @@ let inlineBitCount = 16
 // testLiveSymbol is the word in which the test's runtime counts its live boxes, as the real one counts them in each
 // thread's context.
 let testLiveSymbol = "test.live"
-
-// testPanicExitCode is the runtime's exit code for a panic, which a fault ends as.
-let testPanicExitCode = 2

@@ -11,10 +11,13 @@ let wideReg = 5 as Count
 
 // knownWords is the words of a frame of the known function: the header's, a word for each register, the String's second, the
 // vector's second, the wide vector's three, and the words of its parameters, one and a String's two.
-let knownWords = 20 as Count
+let knownWords = 21 as Count
 
 // oneChunkBytes is what a chunk of chunkWords words holds of the host: the box of its list, its buffer and its place.
 let oneChunkBytes = 4144 as Count
+
+// longChunkBytes is what the chunk of a frame of 600 registers of a word holds of the host.
+let longChunkBytes = 5168 as Count
 
 // knownFunction takes a word and a String.
 function knownFunction() returns ir.IrFunction
@@ -35,11 +38,16 @@ function wideFunction(registers Count) returns ir.IrFunction
 	return f
 end 'wideFunction'
 
+// plainFrame is the frame of native code that keeps a frame record and has nothing in its frame but stackBytes under it.
+function plainFrame(stackBytes Count, pushedBytes Count) returns NativeFrame
+	return NativeFrame.make(ir.wrapAdd(frameRecordBytes, b: ir.wrapAdd(stackBytes, b: pushedBytes)), pushedBytes: pushedBytes, areaBytes: 0, take: Option.none, asksForCallees: false)
+end 'plainFrame'
+
 // layoutsOfKnown holds the layout of the known function at place 0 and that of a function of wideRegisters registers at 1.
 function layoutsOfKnown(wideRegisters Count) returns FrameLayouts
 	var layouts = FrameLayouts.new()
-	_ = layouts.add(FrameLayout.of(knownFunction(), closure: false, code: 0, unit: 0, entry: 0x1000, walk: backend.CodeWalk.framed, stoppedOffset: interruptOffset))
-	_ = layouts.add(FrameLayout.of(wideFunction(wideRegisters), closure: false, code: 1, unit: 0, entry: 0x2000, walk: backend.CodeWalk.framed, stoppedOffset: interruptOffset))
+	_ = layouts.add(FrameLayout.of(knownFunction(), symbol: "known", closure: false, code: 0, unit: 0, entry: 0x1000, walk: backend.CodeWalk.framed, native: plainFrame(0, pushedBytes: 0), stoppedOffset: interruptOffset))
+	_ = layouts.add(FrameLayout.of(wideFunction(wideRegisters), symbol: "wide", closure: false, code: 1, unit: 0, entry: 0x2000, walk: backend.CodeWalk.framed, native: plainFrame(48, pushedBytes: 16), stoppedOffset: interruptOffset))
 	return layouts
 end 'layoutsOfKnown'
 
@@ -84,11 +92,11 @@ test 'a frame holds its header, a word for each register, the further lanes of i
 	let layouts = layoutsOfKnown(1)
 	let layout = layouts.at(0).words
 	Expect.equal(layout, expected: knownWords, message: "a frame of the known function takes {layout * bytesPerWord} bytes")
-	Expect.equal(layouts.at(0).laneAt(stringReg, lane: 1), expected: 12)
-	Expect.equal(layouts.at(0).laneAt(vectorReg, lane: 1), expected: 13)
-	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 1), expected: 14)
-	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 3), expected: 16)
-	Expect.equal(layouts.at(0).paramsAt(), expected: 17)
+	Expect.equal(layouts.at(0).laneAt(stringReg, lane: 1), expected: 13)
+	Expect.equal(layouts.at(0).laneAt(vectorReg, lane: 1), expected: 14)
+	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 1), expected: 15)
+	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 3), expected: 17)
+	Expect.equal(layouts.at(0).paramsAt(), expected: 18)
 	Expect.equal(layouts.at(0).places.count(), expected: 3, message: "a word and a String's two")
 	Expect.equal(table.itemAt(layouts.at(0).wordAt, at: 1), expected: 1, message: "the String's first word among the parameters'")
 	var chain = framedChain(layouts, frames: 1)
@@ -145,16 +153,16 @@ end 'frames go past a chunk and back with their words, and a chunk stays spare w
 test 'a frame longer than a chunk has a chunk of its own length, which goes with it'
 	let layouts = layoutsOfKnown(600)
 	let wide = layouts.at(1).words
-	Expect.equal(wide, expected: 606)
+	Expect.equal(wide, expected: 607)
 	var chain = framedChain(layouts, frames: 1)
 	marks(chain, from: 100)
 	chain.push(layouts, place: 1)
 	expectZero(chain, words: wide)
 	chain.setWord(wide - 1, value: 7)
-	Expect.equal(chain.heldBytes(), expected: oneChunkBytes + 5168)
+	Expect.equal(chain.heldBytes(), expected: oneChunkBytes + longChunkBytes)
 	chain.push(layouts, place: 0)
 	marks(chain, from: 200)
-	Expect.equal(chain.heldBytes(), expected: 2 * oneChunkBytes + 5168)
+	Expect.equal(chain.heldBytes(), expected: 2 * oneChunkBytes + longChunkBytes)
 	chain.pop()
 	Expect.equal(chain.word(wide - 1), expected: 7)
 	chain.pop()
@@ -163,7 +171,7 @@ test 'a frame longer than a chunk has a chunk of its own length, which goes with
 	chain.pop()
 	Expect.equal(chain.heldBytes(), expected: 0)
 	chain.push(layouts, place: 1)
-	Expect.equal(chain.heldBytes(), expected: 5168)
+	Expect.equal(chain.heldBytes(), expected: longChunkBytes)
 	chain.pop()
 	Expect.equal(chain.heldBytes(), expected: 0)
 end 'a frame longer than a chunk has a chunk of its own length, which goes with it'
@@ -212,6 +220,46 @@ test 'what a call does when it returns is in its frame, or aside, and each frame
 	chain.pop()
 	Expect.equal(chain.heldBytes(), expected: 0, message: "a frame that leaves takes what it kept aside")
 end 'what a call does when it returns is in its frame, or aside, and each frame keeps its own under the calls it makes'
+
+test 'a frame of the model takes of the stack what its native code takes between its frame pointer and its stack pointer'
+	Expect.equal(layoutsOfKnown(1).at(1).stackBytes, expected: 48, message: "what the function pushes for a call is no part of its frame")
+	let leaf = NativeFrame.make(24, pushedBytes: 0, areaBytes: 0, take: Option.none, asksForCallees: false)
+	Expect.equal(nativeStackBytes(leaf, symbol: "leaf", leaf: true, pushes: 2), expected: 0, message: "a leaf takes its pushes alone")
+end 'a frame of the model takes of the stack what its native code takes between its frame pointer and its stack pointer'
+
+// expectArea holds the running frame to have its area at base, or none where that is areaNone, and due before the instruction due.
+function expectArea(chain FrameChain, base Count, due Count) throws TestFailure
+	try Expect.equal(chain.areaDue, expected: due)
+	match chain.area() 'area'
+		some(found) then try Expect.equal(found, expected: base)
+		none then try Expect.equal(base, expected: areaNone)
+	end 'area'
+end 'expectArea'
+
+test 'each frame keeps where its area is, or before which instruction it is due, under the calls it makes'
+	let layouts = layoutsOfKnown(1)
+	var chain = framedChain(layouts, frames: 1)
+	expectArea(chain, base: areaNone, due: neverDue)
+	chain.awaitArea(0)
+	expectArea(chain, base: areaNone, due: 0)
+	chain.push(layouts, place: 0)
+	expectArea(chain, base: areaNone, due: neverDue)
+	chain.awaitArea(7)
+	chain.setArea(0x7000)
+	expectArea(chain, base: 0x7000, due: neverDue)
+	chain.setAfter(AfterCall.areaTaken)
+	chain.push(layouts, place: 0)
+	chain.pop()
+	expectArea(chain, base: 0x7000, due: neverDue)
+	match consumes chain.takeAfter() 'after'
+		areaTaken then Expect.isTrue(true)
+		default panic("the frame has no area taken after its call")
+	end 'after'
+	chain.setArea(areaNone)
+	expectArea(chain, base: areaNone, due: neverDue)
+	chain.pop()
+	expectArea(chain, base: areaNone, due: 0)
+end 'each frame keeps where its area is, or before which instruction it is due, under the calls it makes'
 
 test 'the innermost frames of a chain are named from the running one down, across its chunks, and no more than are asked for'
 	let layouts = layoutsOfKnown(600)

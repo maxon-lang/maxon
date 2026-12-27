@@ -1,7 +1,8 @@
 // The executor: the model's x64 running the program's code, its memory, its registers and its kernel. A function of the
 // IR runs by the meaning of its operations over a frame the executor keeps (FrameChain), whose slots and frame boxes are in
-// the model's memory below a frame record of the convention, as the native code's are, and whose registers are the executor's
-// own: no code but the function's reads them. A function that the map of the code walks as a leaf keeps no frame record and
+// the model's memory where the native code has them, below a frame record of the convention or in the area of the stack (areas.maxon), and
+// whose registers are the executor's own: no code but the function's reads them. The frame takes as much of the stack as the native one, so
+// the stack pointer at each call is the native code's. A function that the map of the code walks as a leaf keeps no frame record and
 // pushes what its native code pushes, so that the runtime's finder of a return reads what it reads natively. A routine runs by its steps over the register file (routineexec.maxon), and
 // intrinsic code by the meaning written for it once here (intrinsics.maxon).
 
@@ -422,9 +423,36 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.store(address, value: value, width: ir.RawWidth.width64)
 	end 'storeWord'
 
+	// passesLowEnd is whether taking the stack pointer down to sp takes it past the low end of the green thread's stack that it lies in. Below
+	// one there is memory of others and no guard page, as there is below a thread's own stack and its signal stack, where the store faults.
+	function passesLowEnd(sp Count) returns bool
+		let from = thread.regs.sp()
+		return sp < thread.stack.low and from >= thread.stack.low and from <= thread.stack.high
+	end 'passesLowEnd'
+
+	// lowEndPassed ends the run for the code symbol, which takes the stack pointer past the low end of the stack, down to sp.
+	function lowEndPassed(mutates self, symbol String, sp Count)
+		self.found(interp.Oracle.stackEnd, what: "{symbol} takes the stack pointer from {thread.regs.sp():x} to {sp:x}, below the low end of the stack that it runs on, [{thread.stack.low:x}, {thread.stack.high:x})")
+	end 'lowEndPassed'
+
+	// lowerSp takes the stack pointer of the code that runs down to sp, unless that is past the low end of the stack, which ends the run.
+	function lowerSp(mutates self, sp Count)
+		if self.passesLowEnd(sp) 'past'
+			let symbol = self.placeName()
+			self.lowEndPassed(symbol, sp: sp)
+			return
+		end 'past'
+		thread.regs.setSp(sp)
+	end 'lowerSp'
+
 	// push leaves the stack pointer where it was where its store faults, as x64's push does.
 	function push(mutates self, value Count)
 		let sp = ir.wrapSub(thread.regs.sp(), b: bytesPerWord)
+		if self.passesLowEnd(sp) 'past'
+			let symbol = self.placeName()
+			self.lowEndPassed(symbol, sp: sp)
+			return
+		end 'past'
 		self.storeWord(sp, value: value)
 		if self.halted() then return
 		thread.regs.setSp(sp)
@@ -714,22 +742,38 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'emptyValue'
 
 	function slotAddress(slot Count) returns Count
-		return displaced(thread.frames.base(), disp: backend.slotDisp(slot))
+		return self.objectAddress(backend.slotDisp(slot))
 	end 'slotAddress'
+
+	// emptySlots empties the owning slots of the running function f that lie in its area, or those that do not.
+	function emptySlots(mutates self, f ir.IrFunction, inArea bool)
+		for (slot, kind) in f.slots.enumerated() 'slots'
+			if not ir.owning(kind) or self.liesInArea(backend.slotDisp(slot as Count)) != inArea then continue 'slots'
+			let address = self.slotAddress(slot as Count)
+			self.storeWord(address, value: 0)
+			if kind == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(address, b: stringWordOffset), value: 0)
+		end 'slots'
+	end 'emptySlots'
 
 	function argWord(f ir.IrFunction, start Count, at Count) returns Count
 		return self.word(operandAt(f, start: start, at: at))
 	end 'argWord'
 
 	// enterFrame starts a function of the IR at its first instruction, as its prologue does: the frame record, or the pushes of
-	// a leaf, which keeps none, the frame of its slots and frame boxes, its parameters taken from where the convention passed
-	// them, and its owning slots emptied.
-	function enterFrame(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk)
+	// a leaf, which keeps none, the frame of the native code's size, its parameters taken from where the convention passed
+	// them, and its owning slots emptied, all but those in its area, which the first instruction takes where the prologue does.
+	function enterFrame(mutates self, f ir.IrFunction, code Count, unit Count, part Count)
 		thread.running = Running.irRunning
-		let place = self.layoutPlaceOf(f, code: code, unit: unit, entry: entry, walk: walk)
+		let place = self.layoutPlaceOf(f, code: code, unit: unit, part: part)
 		if self.halted() then return
 		let leaf = layouts.at(place).leaf
 		let pushes = layouts.at(place).pushes if leaf else 1
+		let lowest = ir.wrapSub(ir.wrapSub(thread.regs.sp(), b: wordsPast(0, words: pushes)), b: layouts.at(place).stackBytes)
+		if self.passesLowEnd(lowest) 'past'
+			let symbol = program.symbolOf(code).clone()
+			self.lowEndPassed(symbol, sp: lowest)
+			return
+		end 'past'
 		for _ in 0 upto pushes 'pushes'
 			self.push(leafPushed if leaf else thread.regs.fp())
 		end 'pushes'
@@ -745,7 +789,6 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			base = ir.wrapSub(wordsPast(top, words: pushes), b: bytesPerWord)
 			thread.frames.setBase(thread.regs.fp())
 			thread.frames.setCallSp(top)
-			if self.runningLayout().stackBytes != 0 then self.gap(GapKind.unmodelled, what: "a slot of {program.symbolOf(code)}, which the map of the code walks as a leaf")
 		end 'bare' else 'framed'
 			thread.regs.setFp(top)
 			thread.frames.setBase(top)
@@ -763,25 +806,30 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			let at = try paramsAt + i otherwise panic("model: a parameter past memory")
 			thread.frames.setWord(at, value: value)
 		end 'params'
-		for (slot, kind) in f.slots.enumerated() 'slots'
-			if not ir.owning(kind) then continue 'slots'
-			self.storeWord(self.slotAddress(slot as Count), value: 0)
-			if kind == ir.IrKind.kindString then self.storeWord(ir.wrapAdd(self.slotAddress(slot as Count), b: stringWordOffset), value: 0)
-		end 'slots'
+		self.emptySlots(f, inArea: false)
+		if self.runningLayout().areaBytes > 0 then self.awaitsArea(f)
 		thread.inFrame = true
 	end 'enterFrame'
 
 	// layoutPlaceOf is the place of the layout of the function at code, made at its first entry.
-	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk) returns Count
+	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, part Count) returns Count
 		match consumes layouts.placeOf(code) 'made'
-			some(place) then return self.layoutStillAt(place, entry: entry)
-			none then return self.layoutMade(f, code: code, unit: unit, entry: entry, walk: walk)
+			some(place) then return self.layoutStillAt(place, entry: program.part(part).body)
+			none then return self.layoutMade(f, code: code, unit: unit, part: part)
 		end 'made'
 	end 'layoutPlaceOf'
 
-	function layoutMade(mutates self, f ir.IrFunction, code Count, unit Count, entry Count, walk backend.CodeWalk) returns Count
+	// layoutMade is the layout of a function at its first entry, whose code past its entry check is what the layout has for its entry. One
+	// that takes its area where the back end has no name for the place (backend.AreaTakePlace.unnamed) is a gap.
+	function layoutMade(mutates self, f ir.IrFunction, code Count, unit Count, part Count) returns Count
+		let entry = program.part(part).body
+		let walk = program.part(part).walk.clone()
+		let native = program.part(part).native.clone()
+		let symbol = program.symbolOf(code).clone()
 		let offset = self.stoppedOffsetOf(entry, walk: walk)
-		return layouts.add(FrameLayout.of(f, closure: program.isClosure(code), code: code, unit: unit, entry: entry, walk: walk, stoppedOffset: offset))
+		let layout = FrameLayout.of(f, symbol: symbol, closure: program.isClosure(code), code: code, unit: unit, entry: entry, walk: walk, native: native, stoppedOffset: offset)
+		if self.takesNowhereNamed(layout) then self.gap(GapKind.unmodelled, what: "the take of the area of {symbol} in the middle of an instruction or a terminator, at a place that its code has no name for")
+		return layouts.add(layout)
 	end 'layoutMade'
 
 	// stoppedOffsetOf is how far past entry, the start of the code of a function, the address of a thread stopped in it is:
@@ -880,6 +928,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			frozen(dst, value) then self.frozenTaken(f, dst: dst, box: returned, value: value)
 			witness(dst, float, err, iface, frees) then self.methodReturned(f, dst: dst, float: float, err: err, iface: iface, frees: frees)
 			owned(ins) then self.owned(f, ins: ins)
+			areaTaken then self.areaStarts(f, base: thread.regs.of(backend.takeRoom))
 		end 'after'
 	end 'afterCall'
 
@@ -1236,13 +1285,17 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// visitCalleeStackDepth reads the word the link wrote of the most of the stack the calls of the function's code take, as the
 	// native code does.
 	function visitCalleeStackDepth(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = match consumes linked.depthWordAddress(self.runningLayout().unit, symbol: program.symbolOf(self.runningLayout().code)) 'word'
+		let depth = self.loadWord(self.depthWordAddress())
+		self.setWord(x.dst, value: depth)
+	end 'visitCalleeStackDepth'
+
+	// depthWordAddress is where the link keeps the word of the depths of the calls of the running function.
+	function depthWordAddress() returns Count
+		return match consumes linked.depthWordAddress(self.runningLayout().unit, symbol: program.symbolOf(self.runningLayout().code)) 'word'
 			some(at) gives at
 			none gives panic("model: a stack depth of {program.symbolOf(self.runningLayout().code)} whose word the link did not keep")
 		end 'word'
-		let depth = self.loadWord(address)
-		self.setWord(x.dst, value: depth)
-	end 'visitCalleeStackDepth'
+	end 'depthWordAddress'
 
 	function visitFramePointer(mutates self, f ir.IrFunction, x ir.Instr)
 		self.setWord(x.dst, value: thread.frames.base())
@@ -1569,7 +1622,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitStrPtr'
 
 	// visitStrBytes is the address of a String's first byte: its first word, or, where it holds its bytes in its words, the
-	// frame box the instruction names, which they are written to in order.
+	// frame box the instruction names, which they are written to in order. A function may take its area for that box here.
 	function visitStrBytes(mutates self, f ir.IrFunction, x ir.Instr)
 		let src = ir.strBytesSrc(x)
 		let word = self.lane(src, lane: 1)
@@ -1577,7 +1630,12 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.setWord(x.dst, value: self.word(src))
 			return
 		end 'elsewhere'
-		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
+		let at = table.predecessor(thread.frames.atInstr)
+		if self.takesInArm(at) and not self.takesArea(f) 'again'
+			thread.frames.atInstr = at
+			return
+		end 'again'
+		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
 		self.storeWord(box, value: self.word(src))
 		self.storeWord(ir.wrapAdd(box, b: stringWordOffset), value: ir.inlineStringRest(word))
 		self.setWord(x.dst, value: box)
@@ -1699,14 +1757,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitBox'
 
 	function visitFrameBox(mutates self, f ir.IrFunction, x ir.Instr)
-		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
+		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
 		self.fillBox(f, box: box, stores: backend.ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList)
 		self.setWord(x.dst, value: box)
 	end 'visitFrameBox'
 
 	function visitFrameCopy(mutates self, f ir.IrFunction, x ir.Instr)
 		let from = self.word(ir.frameCopySrc(x))
-		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.frameCopyBox(x)))
+		let box = self.objectAddress(backend.frameBoxDisp(f, box: ir.frameCopyBox(x)))
 		for w in 0 upto backend.ifaceBoxWords 'words'
 			self.storeWord(wordsPast(box, words: w), value: self.loadWord(wordsPast(from, words: w)))
 		end 'words'
@@ -1714,11 +1772,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitFrameCopy'
 
 	function visitFrameArea(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: displaced(thread.frames.base(), disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
+		self.setWord(x.dst, value: self.objectAddress(backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
 	end 'visitFrameArea'
 
 	function visitFrameWipe(mutates self, f ir.IrFunction, x ir.Instr)
-		let start = displaced(thread.frames.base(), disp: backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
+		let start = self.objectAddress(backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
 		for w in 0 upto ir.frameWipeWords(x) 'words'
 			self.storeWord(wordsPast(start, words: w), value: 0)
 		end 'words'
@@ -1738,14 +1796,21 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.callLowered(f, call: backend.isTypeCall(), inputs: CallInputs.subject(self.word(ir.isTypeSrc(x))), after: AfterCall.typeTest(x.dst, wanted: wanted))
 	end 'visitIsType'
 
-	// dropValue calls the drop routine of the type ty with a value, which every drop does (backend.typeRoutineCall): the
-	// routine of a String does nothing with one whose word has no bit it acts on.
+	// needsNone is whether native code calls no routine of kind for the String that word is the second word of: it has no bit the routine
+	// acts on.
+	function needsNone(kind backend.RoutineKind, word Count) returns bool
+		return (ir.wordOfBits(word) and (kind.stringBits() as ir.Word)) == 0
+	end 'needsNone'
+
+	// dropValue calls the drop routine of the type ty with a value (backend.typeRoutineCall).
 	function dropValue(mutates self, f ir.IrFunction, ty ast.TypeID, inputs CallInputs)
 		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.dropRoutine, ty: ty)), inputs: inputs, after: AfterCall.nothing)
 	end 'dropValue'
 
 	function visitDrop(mutates self, f ir.IrFunction, x ir.Instr)
-		self.dropValue(f, ty: ir.dropTy(f, x: x), inputs: CallInputs.value(ir.dropSrc(x)))
+		let src = ir.dropSrc(x)
+		if f.kindAt(src) == ir.IrKind.kindString and needsNone(backend.RoutineKind.dropRoutine, word: self.lane(src, lane: 1)) then return
+		self.dropValue(f, ty: ir.dropTy(f, x: x), inputs: CallInputs.value(src))
 	end 'visitDrop'
 
 	function dropPlace(mutates self, f ir.IrFunction, address Count, ty ast.TypeID)
@@ -1755,6 +1820,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			words.push(self.loadWord(at))
 			self.storeWord(at, value: 0)
 		end 'words'
+		if program.dropsString(ty) and needsNone(backend.RoutineKind.dropRoutine, word: table.itemAt(words, at: 1)) then return
 		self.dropValue(f, ty: ty, inputs: CallInputs.placed(words))
 	end 'dropPlace'
 
@@ -1812,10 +1878,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		if ins.op == ir.Opcode.opOwnAt then self.storeValue(f, r: ins.dst, address: ir.wrapAdd(self.word(ir.ownAtBase(ins)), b: ir.ownAtOffset(ins)))
 	end 'owned'
 
-	// visitCopy calls the copy routine of the value's type, whose result is the copy: a String's routine gives one whose word
-	// has no bit it acts on as it is.
+	// visitCopy calls the copy routine of the value's type, whose result is the copy. A String that needs none is its own copy.
 	function visitCopy(mutates self, f ir.IrFunction, x ir.Instr)
-		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))), inputs: CallInputs.value(ir.copySrc(x)), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
+		let src = ir.copySrc(x)
+		if f.kindAt(src) == ir.IrKind.kindString and needsNone(backend.RoutineKind.copyRoutine, word: self.lane(src, lane: 1)) 'same'
+			self.setString(x.dst, bytes: self.word(src), word: self.lane(src, lane: 1))
+			return
+		end 'same'
+		self.callLowered(f, call: backend.typeRoutineCall(self.routineSymbol(backend.RoutineKind.copyRoutine, ty: ir.copyTy(f, x: x))), inputs: CallInputs.value(src), after: AfterCall.result(x.dst, float: false, err: ir.noReg))
 	end 'visitCopy'
 
 	// The terminators.
@@ -1832,22 +1902,27 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'notTaken'
 	end 'visitBranch'
 
+	// visitSwitch compares a value with each case in turn, and an indexed one knows by one comparison whether the value is a case's. A
+	// function may take its area past some of the comparisons.
 	function visitSwitch(mutates self, f ir.IrFunction, t ir.Term)
 		let value = self.signed(ir.switchValue(t))
 		let start = ir.switchCasesStart(t)
 		for i in 0 upto ir.switchCasesCount(t) 'cases'
 			let arm = f.caseAt(try start + i otherwise panic("model: a case past the function's"))
 			if arm.value == value 'match'
+				if ir.switchIndexed(t) and self.takesPastTests(1) and not self.takesArea(f) then return
 				self.goTo(f, target: arm.target, start: arm.argsStart(), count: arm.argsCount())
 				return
 			end 'match'
+			if not ir.switchIndexed(t) and self.takesPastTests(table.successor(i)) and not self.takesArea(f) then return
 		end 'cases'
 		self.goTo(f, target: ir.switchFallback(t), start: ir.switchFallbackArgsStart(t), count: ir.switchFallbackArgsCount(t))
 	end 'visitSwitch'
 
 	// visitRet returns the value in the convention's register for it, a float's or a word's, a String's second word in its
-	// own, and 0 in the error register of a function that throws.
+	// own, and 0 in the error register of a function that throws. It gives the area back first.
 	function visitRet(mutates self, f ir.IrFunction, t ir.Term)
+		if not self.givesArea() then return
 		let value = ir.retValue(t)
 		thread.regs.setWord(resultNumber(f.floatResult), value: self.word(value))
 		if f.kindAt(value) == ir.IrKind.kindString then thread.regs.setWord(backend.internalSecondResultOf(x64) as Count, value: self.lane(value, lane: 1))
@@ -1855,8 +1930,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.leaveFrame()
 	end 'visitRet'
 
-	// visitThrow returns an error, with the result registers cleared.
+	// visitThrow returns an error, with the result registers cleared, and the area given back first.
 	function visitThrow(mutates self, f ir.IrFunction, t ir.Term)
+		if not self.givesArea() then return
 		thread.regs.setWord(backend.internalErrorOf(x64) as Count, value: self.word(ir.throwErr(t)))
 		thread.regs.setWord(resultNumber(f.floatResult), value: 0)
 		if f.stringResult then thread.regs.setWord(backend.internalSecondResultOf(x64) as Count, value: 0)

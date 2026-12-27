@@ -1,0 +1,174 @@
+// A function takes the room of its area where all the ways that need it come by: at its start, at the start of a block, or past the
+// comparison that says whether a table has the way. A way that leaves before that place takes none and gives none back. Each way says what the top of the area is as
+// it has it, and where its object is, if it has one whose address it passes on: from the caller's top on and under its own. Where the block
+// of the area has no room left, each place takes another block, which the end of the way gives back.
+// unsupported-targets: wasm32-wasi
+//> at the start: in the area
+//> on a way: none, in the area, in the area
+//> by a table: none, in the area, in the area
+//> own stack: none, in the area, none, in the area
+//> rooms left: 0
+//> in another block: at the start 1, on a way 1, by a table 1
+
+let testRoomBytes = 64 as Count
+
+let testReplyBytes = 24 as Count
+
+// What a way writes in the reply that it is given: the area's top as it has it, the address of its object, testNoObject where it has none,
+// and the block that the top is in.
+let testTopOffset = 0 as Count
+
+let testObjectOffset = 8 as Count
+
+let testBlockOffset = 16 as Count
+
+let testNoObject = 0 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let onWay = __Raw.codeAddress("testOnWay")
+	let byTable = __Raw.codeAddress("testByTable")
+	var left = 0 as Count
+	print("at the start: {testAsked(__Raw.codeAddress("testAtStart"), way: 0, left: left)}\n")
+	print("on a way: {testAsked(onWay, way: 0, left: left)}, {testAsked(onWay, way: 1, left: left)}, {testAsked(onWay, way: 2, left: left)}\n")
+	print("by a table: {testAsked(byTable, way: 6, left: left)}, {testAsked(byTable, way: 0, left: left)}, {testAsked(byTable, way: 5, left: left)}\n")
+	left = __Raw.wrappingAdd(left, right: __Raw.onWorkerStack(__Raw.codeAddress("testOwnStack"), arg1: 0))
+	print("rooms left: {left}\n")
+	print("in another block: at the start {testOnThread(__Raw.codeAddress("testStartCrosses"))}, on a way {testOnThread(__Raw.codeAddress("testWayCrosses"))}, by a table {testOnThread(__Raw.codeAddress("testTableCrosses"))}\n")
+	return 0
+end 'main'
+
+// testOnThread is what the function at code gives on a green thread of its own, whose record keeps no block yet.
+function testOnThread(code Count) returns Count
+	let g = greenSpawn(code)
+	greenReady(g)
+	return greenAwait(g)
+end 'testOnThread'
+
+function testStartCrosses(_ Count) returns Count
+	return testCrossed(__Raw.codeAddress("testAtStart"), way: 1)
+end 'testStartCrosses'
+
+function testWayCrosses(_ Count) returns Count
+	return testCrossed(__Raw.codeAddress("testOnWay"), way: 1)
+end 'testWayCrosses'
+
+function testTableCrosses(_ Count) returns Count
+	return testCrossed(__Raw.codeAddress("testByTable"), way: 2)
+end 'testTableCrosses'
+
+// testCrossed has the function at code go a way with no room left in the block of the area, and is 1 where its object lies in another block,
+// which the record keeps once the way is over, with the top and the block that it had before.
+function testCrossed(code Count, way Count) returns Count
+	let reply = __Raw.frameBuffer(testReplyBytes)
+	let record = __Raw.runningStackRecord()
+	let top = testTop()
+	let block = __Raw.loadWord(record, offset: stackRecordAreaBlockOffset)
+	let limit = __Raw.loadWord(record, offset: stackRecordAreaEndOffset)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: top)
+	_ = __Raw.callCode2(code, arg1: way, arg2: reply)
+	__Raw.storeWord(record, offset: stackRecordAreaEndOffset, value: limit)
+	let another = __Raw.loadWord(reply, offset: testBlockOffset)
+	if another == block or not testLies(reply, from: another) then return 0
+	if testTop() != top or __Raw.loadWord(record, offset: stackRecordAreaBlockOffset) != block then return 0
+	return 1 if __Raw.loadWord(record, offset: stackRecordAreaSpareOffset) == another else 0
+end 'testCrossed'
+
+// testLies is whether the object of a way lies from an address on and under the top that the way had.
+function testLies(reply Count, from Count) returns bool
+	let object = __Raw.loadWord(reply, offset: testObjectOffset)
+	return object >= from and __Raw.wrappingAdd(object, right: testRoomBytes) <= __Raw.loadWord(reply, offset: testTopOffset)
+end 'testLies'
+
+function testOwnStack(_ Count) returns Count
+	let onWay = __Raw.codeAddress("testOnWay")
+	let byTable = __Raw.codeAddress("testByTable")
+	var left = 0 as Count
+	print("own stack: {testAsked(onWay, way: 0, left: left)}, {testAsked(onWay, way: 1, left: left)}, {testAsked(byTable, way: 6, left: left)}, {testAsked(byTable, way: 2, left: left)}\n")
+	return left
+end 'testOwnStack'
+
+// testAsked has the function at code go a way, and gives what the way said. It adds to left a way after which the area's top is another.
+function testAsked(code Count, way Count, mutates left Count) returns String
+	let reply = __Raw.frameBuffer(testReplyBytes)
+	let before = testTop()
+	_ = __Raw.callCode2(code, arg1: way, arg2: reply)
+	if testTop() != before then left = __Raw.wrappingAdd(left, right: 1)
+	if __Raw.loadWord(reply, offset: testObjectOffset) == testNoObject then return "none" if __Raw.loadWord(reply, offset: testTopOffset) == before else "a room and no object"
+	return "in the area" if testLies(reply, from: before) else "elsewhere"
+end 'testAsked'
+
+function testTop() returns Count
+	return __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaTopOffset)
+end 'testTop'
+
+// testSaid says of a way that it has no object.
+function testSaid(reply Count)
+	__Raw.storeWord(reply, offset: testTopOffset, value: testTop())
+	__Raw.storeWord(reply, offset: testObjectOffset, value: testNoObject)
+end 'testSaid'
+
+// testFill says of a way that its object is room, and writes a word in it. It is called by its address, so that the room's address leaves
+// the way's frame.
+function testFill(room Count, reply Count) returns Count
+	__Raw.storeWord(reply, offset: testTopOffset, value: testTop())
+	__Raw.storeWord(reply, offset: testObjectOffset, value: room)
+	__Raw.storeWord(reply, offset: testBlockOffset, value: __Raw.loadWord(__Raw.runningStackRecord(), offset: stackRecordAreaBlockOffset))
+	__Raw.storeWord(room, offset: 0, value: reply)
+	return 0
+end 'testFill'
+
+function testAtStart(way Count, reply Count) returns Count
+	let room = __Raw.frameBuffer(testRoomBytes)
+	_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+	return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: way)
+end 'testAtStart'
+
+function testOnWay(way Count, reply Count) returns Count
+	if way == 0 'none'
+		testSaid(reply)
+		return 0
+	end 'none'
+	let room = __Raw.frameBuffer(testRoomBytes)
+	_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+	if way == 1 then return way
+	return __Raw.loadWord(room, offset: 0)
+end 'testOnWay'
+
+// testByTable asks the way by one comparison after another, of which the compiler makes one that sends a way of none of them on, and then a
+// jump through a table.
+function testByTable(way Count, reply Count) returns Count
+	if way == 0 'way0'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 0)
+	end 'way0'
+	if way == 1 'way1'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 1)
+	end 'way1'
+	if way == 2 'way2'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 2)
+	end 'way2'
+	if way == 3 'way3'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 3)
+	end 'way3'
+	if way == 4 'way4'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 4)
+	end 'way4'
+	if way == 5 'way5'
+		let room = __Raw.frameBuffer(testRoomBytes)
+		_ = __Raw.callCode2(__Raw.codeAddress("testFill"), arg1: room, arg2: reply)
+		return __Raw.wrappingAdd(__Raw.loadWord(room, offset: 0), right: 5)
+	end 'way5'
+	testSaid(reply)
+	return 0
+end 'testByTable'

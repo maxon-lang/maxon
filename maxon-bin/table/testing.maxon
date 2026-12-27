@@ -6,6 +6,46 @@ export function assertEqStr(got String, expected String, label String)
 	if got != expected then panic("{label}: expected '{expected}', got '{got}'")
 end 'assertEqStr'
 
+// startedWith is whether this process of the test executable was given --option, as expectPanicOfSecondRun gives it.
+export function startedWith(option String) returns bool
+	let arguments = CommandLine.args()
+	for i in 1 upto arguments.count() 'arguments'
+		if arguments.get(i) == "--{option}" then return true
+	end 'arguments'
+	return false
+end 'startedWith'
+
+// secondRunDeadlineMs is a backstop against a hang, far above what the tests of a module take.
+let secondRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// testPanicExitCode is the runtime's exit code for a panic, which a fault ends as.
+export let testPanicExitCode = 2
+
+export let secondRunOption = "second-run"
+
+// expectPanicOfSecondRun runs this test executable again, with its arguments and --option, and holds that run to end in a
+// panic that says expected.
+//
+// The second run makes every test before that one again, so it makes no run of its own for any: each would make all of them again.
+export function expectPanicOfSecondRun(option String, expected String)
+	if startedWith(secondRunOption) then return
+	let own = CommandLine.args()
+	var arguments = StringArray.create(0)
+	for i in 1 upto own.count() 'arguments'
+		arguments.push(own.get(i).clone())
+	end 'arguments'
+	arguments.push("--{secondRunOption}")
+	arguments.push("--{option}")
+	let running = try Process.executablePath() otherwise panic("the running test has no path")
+	let out = try MxSubprocess.run(Executable.path(running), arguments: arguments, deadline: secondRunDeadlineMs) otherwise panic("cannot run the test's executable again")
+	let code = match out.status 'status'
+		exited(code) gives code as Count
+		signalled(number) gives panic("the signal {number} ends the second run: {out.stderr}")
+	end 'status'
+	if code != testPanicExitCode then panic("the second run exits with {code}: {out.stderr}")
+	if not out.stderr.contains(expected) then panic("the second run reports `{out.stderr}`, without `{expected}`")
+end 'expectPanicOfSecondRun'
+
 // onWindows is whether the host is Windows, whose paths, separators and tools a test expects otherwise than the others'.
 export function onWindows() returns bool
 	return host.system() == host.System.windows

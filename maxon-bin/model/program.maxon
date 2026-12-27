@@ -34,9 +34,28 @@ union CodeKind
 	end 'irFunction'
 end 'CodeKind'
 
+// NativeFrame is what the native code of a function of the IR takes of its stack and of the stack's area (backend.LinkedSection): stackBytes
+// from its return address down, of which pushedBytes are for the arguments of a call alone, and areaBytes of the area, where take says and
+// for the objects that it names. asksForCallees is whether the function asks the area for the room of its callees too.
+type NativeFrame
+	var stackBytes as Count
+	var pushedBytes as Count
+	var areaBytes as Count
+	var take as Option with backend.AreaTake
+	var asksForCallees as bool
+
+	static function of(section backend.LinkedSection) returns NativeFrame
+		return NativeFrame.make(section.stackBytes, pushedBytes: section.pushedBytes, areaBytes: section.areaBytes, take: section.area.clone(), asksForCallees: section.asksDepth)
+	end 'of'
+
+	static function make(stackBytes Count, pushedBytes Count, areaBytes Count, consumes take Option with backend.AreaTake, asksForCallees bool) returns NativeFrame
+		return NativeFrame{stackBytes: stackBytes, pushedBytes: pushedBytes, areaBytes: areaBytes, take: take, asksForCallees: asksForCallees}
+	end 'make'
+end 'NativeFrame'
+
 // CodePart is a live part of the image, from its first address up to the one past its last, with what its code is to a stop of
 // a green thread (backend.CodeWalk), which the map of the code in the image says. A function is entered at entry, and its code past
-// its entry check starts at body (backend.LinkedSection).
+// its entry check starts at body (backend.LinkedSection). native is what a function's native code takes of the stack.
 type CodePart
 	var start as Count
 	var entry as Count
@@ -46,9 +65,10 @@ type CodePart
 	var finish as Count
 	var kind as CodeKind
 	var walk as backend.CodeWalk
+	var native as NativeFrame
 
 	static function of(section backend.LinkedSection, consumes kind CodeKind) returns CodePart
-		return CodePart{start: section.start, entry: section.entry, body: section.body, checkedBytes: section.checkedBytes, askedDepth: section.askedDepth, finish: section.finish, kind: kind, walk: section.walk.clone()}
+		return CodePart{start: section.start, entry: section.entry, body: section.body, checkedBytes: section.checkedBytes, askedDepth: section.askedDepth, finish: section.finish, kind: kind, walk: section.walk.clone(), native: NativeFrame.of(section)}
 	end 'of'
 end 'CodePart'
 

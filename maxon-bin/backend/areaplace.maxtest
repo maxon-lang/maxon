@@ -1,0 +1,88 @@
+// The places that selection's notes name, and the areas of a kept unit.
+
+// notedCode is a function whose IR has irBlocks blocks and whose prologue is written, where the notes begin.
+function notedCode(irBlocks Count, mutates notes TakeNotes) returns MirFunction
+	var fn = MirFunction.new("noted", canThrow: false, arch: ast.TargetArch.x64)
+	for _ in 0 upto irBlocks 'blocks'
+		_ = fn.addBlock()
+	end 'blocks'
+	_ = fn.startBlock()
+	fn.emit(newFrameSetup())
+	notes.begin(fn)
+	return fn
+end 'notedCode'
+
+// notedPlace is what notes say of the block id, in words.
+function notedPlace(notes TakeNotes, id MBlockID) returns String
+	let note = notes.noteOf(id as Count)
+	return "{notes.kindAt(note).name} {table.itemAt(notes.irBlocks, at: note)} {table.itemAt(notes.ats, at: note)}"
+end 'notedPlace'
+
+test 'a block that selection adds is before the instruction that finds it empty, and unnamed where another starts in it'
+	var notes = TakeNotes.new()
+	var fn = notedCode(2, notes: notes)
+	fn.writeBlock(0)
+	notes.boundary(fn, block: 0, at: 0)
+	let arm = fn.addBlock()
+	let after = fn.addBlock()
+	fn.writeBlock(arm)
+	fn.emit(newFrameSetup())
+	fn.writeBlock(after)
+	notes.boundary(fn, block: 0, at: 1)
+	Expect.equal(notedPlace(notes, id: arm), expected: "unnamed 0 0", message: "the arm inside instruction 0")
+	Expect.equal(notedPlace(notes, id: after), expected: "before 0 1", message: "the block that instruction 1 starts")
+	notes.boundary(fn, block: 0, at: 2)
+	Expect.equal(notedPlace(notes, id: after), expected: "before 0 1", message: "the block, where instruction 1 wrote nothing")
+	fn.emit(newFrameSetup())
+	notes.boundary(fn, block: 0, at: 3)
+	Expect.equal(notedPlace(notes, id: after), expected: "before 0 1", message: "the block, past the code of instruction 2")
+end 'a block that selection adds is before the instruction that finds it empty, and unnamed where another starts in it'
+
+test 'a block that an instruction or a switch names keeps its place, and the notes of the next function start anew'
+	var notes = TakeNotes.new()
+	var fn = notedCode(1, notes: notes)
+	fn.writeBlock(0)
+	let held = fn.addBlock()
+	notes.mark(fn, id: held, place: AreaTakePlace.inlineArm(4))
+	fn.writeBlock(held)
+	notes.boundary(fn, block: 0, at: 5)
+	Expect.equal(notedPlace(notes, id: held), expected: "inlineArm 0 4")
+	let past = fn.addBlock()
+	fn.writeBlock(past)
+	notes.markCompared(fn, block: 0, tests: 2)
+	Expect.equal(notedPlace(notes, id: past), expected: "compared 0 2")
+	var next = notedCode(3, notes: notes)
+	let only = next.addBlock()
+	notes.reach(next)
+	Expect.equal(notedPlace(notes, id: only), expected: "unnamed 0 0")
+end 'a block that an instruction or a switch names keeps its place, and the notes of the next function start anew'
+
+// areasText is the areas of a unit in words.
+function areasText(areas SectionAreas) returns String
+	var text = ""
+	for area in areas 'areas'
+		let place = TakeWords.of(area.take.place)
+		text = "{text}{area.section}: {place.kind.name} {place.block} {place.at}"
+		for moved in area.take.objects 'objects'
+			text = "{text}, {moved.object.bytes} at {moved.object.disp} to {moved.offset}"
+		end 'objects'
+		text = "{text}\n"
+	end 'areas'
+	return text
+end 'areasText'
+
+test 'a kept unit reads back where each section takes its area and what lies there'
+	var areas = SectionAreas.create(0)
+	let objects = AreaObjects from [AreaObject.make(FrameObject.make(-24, bytes: 16), offset: 8), AreaObject.make(FrameObject.make(-8, bytes: 8), offset: 0)]
+	areas.push(SectionArea.make(0, take: AreaTake.make(AreaTakePlace.prologue, objects: AreaObjects.create(0))))
+	areas.push(SectionArea.make(2, take: AreaTake.make(AreaTakePlace.before(3, at: 70), objects: objects.clone())))
+	areas.push(SectionArea.make(3, take: AreaTake.make(AreaTakePlace.inlineArm(9), objects: objects.clone())))
+	areas.push(SectionArea.make(5, take: AreaTake.make(AreaTakePlace.compared(4, tests: 2), objects: objects.clone())))
+	areas.push(SectionArea.make(6, take: AreaTake.make(AreaTakePlace.unnamed, objects: objects)))
+	var w = table.ByteWriter.new()
+	writeAreas(w, areas: areas)
+	var r = table.ByteReader.of(String.from(w.bytes))
+	let lies = ", 16 at -24 to 8, 8 at -8 to 0\n"
+	let want = "0: prologue 0 0\n2: before 3 70{lies}3: inlineArm 0 9{lies}5: compared 4 2{lies}6: unnamed 0 0{lies}"
+	Expect.equal(areasText(readAreas(r)), expected: want)
+end 'a kept unit reads back where each section takes its area and what lies there'

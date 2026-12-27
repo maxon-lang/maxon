@@ -111,6 +111,7 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.flag(u.sections.get(i).checkAsks)
 		w.flag(u.sections.get(i).keepsRecord)
 	end 'sections'
+	writeAreas(w, areas: u.areas)
 	w.count(u.steps.count())
 	for step in u.steps 'steps'
 		writeStep(w, step: step)
@@ -119,6 +120,42 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 	writeLines(u, w: w, modules: modules, p: p, own: own)
 	writeDebugTypes(w, types: u.debugTypes)
 end 'writeUnit'
+
+// writeAreas lays out where the sections take their areas and what lies there, which readAreas reads back.
+function writeAreas(mutates w table.ByteWriter, areas SectionAreas)
+	w.count(areas.count())
+	for area in areas 'areas'
+		let place = TakeWords.of(area.take.place)
+		w.count(area.section)
+		w.count(place.kind.rawValue)
+		w.count(place.block)
+		w.count(place.at)
+		w.count(area.take.objects.count())
+		for moved in area.take.objects 'objects'
+			writeFigure(w, figure: try moved.object.disp as mxdbg.MxdbgRecordFigure otherwise panic("backend: an object past the reach of a frame's address"))
+			w.count(moved.object.bytes as Count)
+			w.count(moved.offset)
+		end 'objects'
+	end 'areas'
+end 'writeAreas'
+
+function readAreas(mutates r table.ByteReader) returns SectionAreas
+	var areas = SectionAreas.create(0)
+	for _ in 0 upto r.items() 'areas'
+		let section = r.count()
+		let kind = try AreaTakeKind.fromRawValue(r.count()) otherwise panic("backend: a kept unit takes an area at a place of no kind")
+		let block = r.count()
+		let place = TakeWords.make(kind, block: block, at: r.count()).place()
+		var objects = AreaObjects.create(0)
+		for _ in 0 upto r.items() 'objects'
+			let disp = readFigure(r) as Imm32
+			let object = FrameObject.make(disp, bytes: try r.count() as ObjectBytes otherwise panic("backend: a kept object past memory"))
+			objects.push(AreaObject.make(object, offset: r.count()))
+		end 'objects'
+		areas.push(SectionArea.make(section, take: AreaTake.make(place, objects: objects)))
+	end 'areas'
+	return areas
+end 'readAreas'
 
 function writeForeignRow(mutates w table.ByteWriter, row ir.ForeignFunctionRow)
 	w.text(row.owner)
@@ -463,6 +500,7 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		section.keepsRecord = r.flag()
 		u.sections.push(section)
 	end 'sections'
+	u.areas = readAreas(r)
 	for _ in 0 upto r.items() 'steps'
 		u.steps.push(readStep(r))
 	end 'steps'
