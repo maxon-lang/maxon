@@ -1936,6 +1936,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 08:58:42 | 025d5a2d | `build` and `execute` of a described folder take the settings of its project | 510794 | 9091 | 8748 | 8710 | 25371264 | 1941.8 | 2039.3 | eric-pc x64-windows | Lint +23.0% since 96e129da | 5029 | 119559 | 5.2 | 1.3 | 0.4 | 27004 | — | 248891135636 (index 94.179076, dde36835) |
 | 2026-12-27 09:06:21 | 62427b2e | Who judges a discarded read of memory: the machine model, on the IR | 511473 | 9308 | 8703 | 8713 | 25390912 | 1937.5 | 2036.4 | eric-pc x64-windows | Lint +22.9% since 96e129da | 5044 | 119588 | 2.9 | 1.1 | 0.7 | 27029 | — | 249145537776 (index 94.169571, per 1000 lines) |
 | 2026-12-27 09:09:35 | 97964a84 | A comparison of a project's C declarations now says what it leaves unchecked | 511755 | 9078 | 9082 | 8634 | 25402944 | 1931.7 | 2033.1 | eric-pc x64-windows | Lint +22.0% since 96e129da | 5021 | 119588 | 7.7 | 0.4 | 0.4 | 26846 | — | 249112955590 (index 94.110903, 62427b2e) |
+| 2026-12-27 09:21:08 | 7711ec63 | A lock that the growth of a stack may take is refused on a green thread's stack | 511755 | 9181 | 8904 | 8611 | 25403136 | 1940.1 | 2037.8 | eric-pc x64-windows | Lint +23.2% since 96e129da | 5017 | 119615 | 2.3 | 2.3 | 0.7 | 27100 | — | 249099873737 (index 94.203893, 97964a84) |
 
 ## Accepted rises
 
@@ -3031,6 +3032,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 08:58:42 | 025d5a2d | eric-pc x64-windows | 6 | 50206548 | 11068.2 | 15296 | 1132.3 | 1.998 | 2.20 | 1.85 | — | 32203143 | 2.000 |
 | 2026-12-27 09:06:21 | 62427b2e | eric-pc x64-windows | 6 | 49376139 | 11037.7 | 14687 | 1131.5 | 1.998 | 2.32 | 1.81 | — | 31529481 | 2.000 |
 | 2026-12-27 09:09:35 | 97964a84 | eric-pc x64-windows | 6 | 49376139 | 11037.7 | 14796 | 1132.1 | 1.998 | 2.40 | 1.85 | — | 31529481 | 2.000 |
+| 2026-12-27 09:21:08 | 7711ec63 | eric-pc x64-windows | 6 | 49378323 | 11037.7 | 14718 | 1136.0 | 1.998 | 2.14 | 1.82 | — | 31529481 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
