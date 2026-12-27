@@ -1871,6 +1871,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 00:57:50 | 4013bb57 | Add fast decimal-to-double parsing from one source for library and compiler | 498425 | 8976 | 8403 | 8299 | 24943268 | 1888.7 | 1980.4 | eric-pc x64-windows | Lint +15.7% since 96e129da | 5023 | 118917 | 1.2 | 1.4 | 1.2 | 24895 | — | 244948064116 (index 96.618783, per 1000 lines) |
 | 2026-12-27 01:07:26 | e264b55c | writeLineIfs leaves the library for the generators, and the converter asks the compiler for its single-line ifs | 498426 | 9095 | 8376 | 8452 | 24943268 | 1881.5 | 1971.6 | eric-pc x64-windows | Lint +15.2% since 96e129da | 5029 | 118917 | 2.2 | 2.2 | 1.8 | 24770 | — | 244804114112 (index 96.525974, 4013bb57) |
 | 2026-12-27 01:19:47 | 02f1ee4d | A landing that changes the server tests' list of commands holds it to what the compiler prints | 498426 | 8996 | 8320 | 8577 | 24943268 | 1878.4 | 1971.8 | eric-pc x64-windows | Lint +16.2% since 96e129da | 5014 | 118917 | 1.5 | 1.7 | 0.4 | 24999 | — | 244844020957 (index 96.484067, e264b55c) |
+| 2026-12-27 01:26:00 | 173dd5d5 | A function that keeps its own check leaves none under it, and a long walk over its calls is linear | 498664 | 9021 | 8384 | 8540 | 24923428 | 1881.0 | 1977.0 | eric-pc x64-windows | Lint +16.6% since 96e129da | 5056 | 118917 | 3.6 | 1.7 | 0.5 | 25083 | — | 245180339845 (index 96.421847, 02f1ee4d) |
 
 ## Accepted rises
 
@@ -2901,6 +2902,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 00:57:50 | 4013bb57 | eric-pc x64-windows | 6 | 49659945 | 10937.7 | 14968 | 1128.8 | 1.998 | 2.24 | 1.85 | — | 32112744 | 2.000 |
 | 2026-12-27 01:07:26 | e264b55c | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 15250 | 1136.7 | 1.998 | 2.31 | 1.86 | — | 32105142 | 2.000 |
 | 2026-12-27 01:19:47 | 02f1ee4d | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14796 | 1130.4 | 1.998 | 2.15 | 1.82 | — | 32105142 | 2.000 |
+| 2026-12-27 01:26:00 | 173dd5d5 | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14968 | 1126.7 | 1.998 | 2.18 | 1.84 | — | 32105142 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
