@@ -1,7 +1,6 @@
 // Block ifs that the single-line form says the same are written in that form (docs/SUBSET.md, "The subset"), by the rule that
 // `maxon rewrite --single-line-if` follows (maxon-bin/syntax/lineif.maxon), over text in fmt's layout, where an if is three
-// lines of a known shape. The programs that write Maxon as text, the converter (tools/convert/) and the generators (tools/gen/), put
-// what they write through it.
+// lines of a known shape: a generator's output is text in memory, which no run of the compiler has read.
 
 // lineIfWidth and tabColumns are lineif.maxon's: the widest a single-line if is written, with a tab of its indent taking
 // tabColumns columns.
@@ -9,50 +8,27 @@ let lineIfWidth = 120 as Count
 
 let tabColumns = 4 as Count
 
-let newlineByte = 10 as Byte
-
-let tabByte = 9 as Byte
-
-let quoteByte = 34 as Byte
-
 let apostropheByte = 39 as Byte
 
 let slashByte = 47 as Byte
 
 let starByte = 42 as Byte
 
-let backslashByte = 92 as Byte
-
 let openBraceByte = 123 as Byte
 
 let closeBraceByte = 125 as Byte
 
-let lowerA = 97 as Byte
-
 let lowerB = 98 as Byte
-
-let lowerZ = 122 as Byte
-
-let upperA = 65 as Byte
-
-let upperZ = 90 as Byte
-
-let digitZero = 48 as Byte
-
-let digitNine = 57 as Byte
-
-let underscoreByte = 95 as Byte
 
 let firstContinuationByte = 128 as Byte
 
 let firstLeadByte = 192 as Byte
 
-/// Maxon text in fmt's layout with every block if that the single-line form says the same written in that form: an if with
-/// no else whose block is one statement that the form takes, laid out as its header, the statement on one line and its end,
-/// with no comment on those lines and none of them inside a byte string or a block comment, no break or continue in it that
-/// names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four.
-/// @category Text
-public function writeLineIfs(text String) returns String
+// writeLineIfs is Maxon text in fmt's layout with every block if that the single-line form says the same written in that form: an if with
+// no else whose block is one statement that the form takes, laid out as its header, the statement on one line and its end,
+// with no comment on those lines and none of them inside a byte string or a block comment, no break or continue in it that
+// names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four.
+function writeLineIfs(text String) returns String
 	let lines = linesWithEnds(text)
 	let facts = lineFactsOf(text)
 	var out = ""
@@ -104,25 +80,25 @@ end 'leadingTabs'
 
 // lineIf is the single-line if that the three lines of code, none holding a comment (plainCode), say, when they are a block
 // if that the form says the same, and none otherwise.
-function lineIf(headerLine String, body String, closing String) returns core.Option with String
+function lineIf(headerLine String, body String, closing String) returns Option with String
 	let header = (try headerLine.cutSuffix("\n") otherwise headerLine).clone()
 	let stmtLine = (try body.cutSuffix("\n") otherwise body).clone()
 	let endLine = (try closing.cutSuffix("\n") otherwise closing).clone()
 	let tabs = leadingTabs(header)
 	let indent = header.sliceBytes(0, endPos: tabs).clone()
 	let code = header.sliceBytes(tabs, endPos: header.byteLength()).clone()
-	if not code.startsWith("if ") or not code.endsWith("'") or code.startsWith("if try ") or code.startsWith("if let ") or code.startsWith("if var ") then return core.Option.none
+	if not code.startsWith("if ") or not code.endsWith("'") or code.startsWith("if try ") or code.startsWith("if let ") or code.startsWith("if var ") then return Option.none
 	let beforeQuote = code.sliceBytes(0, endPos: code.byteLength() - 1)
-	let open = (try beforeQuote.findLast(" '") otherwise return core.Option.none).bytePos()
+	let open = (try beforeQuote.findLast(" '") otherwise return Option.none).bytePos()
 	let label = code.sliceBytes(try open + 2 otherwise panic("lineif: a label lies inside its line"), endPos: code.byteLength() - 1).clone()
 	let cond = code.sliceBytes(3, endPos: open).clone()
-	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then return core.Option.none
+	if not stmtLine.startsWith("{indent}\t") or stmtLine.startsWith("{indent}\t\t") then return Option.none
 	let stmt = stmtLine.sliceBytes(try tabs + 1 otherwise panic("lineif: a statement lies inside its line"), endPos: stmtLine.byteLength()).clone()
-	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then return core.Option.none
-	if not takesLine(stmt, label: label) then return core.Option.none
+	if endLine != "{indent}end" and endLine != "{indent}end '{label}'" then return Option.none
+	if not takesLine(stmt, label: label) then return Option.none
 	let line = "if {cond} then {stmt}"
-	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then return core.Option.none
-	return core.Option.some("{indent}{line}\n")
+	if (try tabs * tabColumns + runeCount(line) otherwise panic("lineif: a line wider than a Count")) > lineIfWidth then return Option.none
+	return Option.some("{indent}{line}\n")
 end 'lineIf'
 
 // runeCount is how many characters of UTF-8 text holds: its bytes that start one.
@@ -236,7 +212,7 @@ function lineFactsOf(text String) returns LineFacts
 			lineComment = next == slashByte
 			blockComment = next == starByte
 			i = i + 1
-		end 'comment' else if c == lowerB and next == quoteByte and not (i > 0 and isNamePart(text.byteAt(i - 1))) 'byteString'
+		end 'comment' else if c == lowerB and next == quoteByte and not (i > 0 and isNameByte(text.byteAt(i - 1))) 'byteString'
 			byteString = true
 			i = i + 1
 		end 'byteString' else if c == quoteByte or c == apostropheByte 'quote'
@@ -251,11 +227,3 @@ function lineFactsOf(text String) returns LineFacts
 	facts.push(LineFact.make(inside, commented: commented))
 	return facts
 end 'lineFactsOf'
-
-// isNamePart is whether c may be in a name, so that a `b` after it is no byte string's prefix.
-function isNamePart(c Byte) returns bool
-	return (c >= lowerA and c <= lowerZ) or (c >= upperA and c <= upperZ) or (c >= digitZero and c <= digitNine) or c == underscoreByte
-end 'isNamePart'
-
-function stringAnchor(anchored string.GraphemeIndex)
-end 'stringAnchor'

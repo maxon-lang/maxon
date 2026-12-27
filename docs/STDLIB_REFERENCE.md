@@ -697,12 +697,6 @@ end 'main'
 '\'' '😀' '\U000e0001'
 ```
 
-### Maxon source text
-
-| Function | Returns | Description |
-|----------|---------|-------------|
-| `writeLineIfs(text String)` | `String` | Maxon text in the formatter's layout with every block `if` that the single-line form says the same written in that form: an `if` with no `else` whose block is one statement that the form takes, with no comment on its lines, none of them inside a byte string or a block comment, no `break` or `continue` in it that names its label, and a single-line form at most 120 columns wide, a tab of its indent taking four. Programs that write Maxon as text (the converter, the generators) put what they write through it. |
-
 ## Markdown
 
 `Markdown` reads the structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment

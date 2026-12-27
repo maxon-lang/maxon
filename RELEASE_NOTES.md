@@ -60,6 +60,9 @@ release's version as its heading when the release is cut.
   that 0x80 was U+0080 and 0xE9 was U+00E9.
   Fix: ask `utf8SequenceWidth(s, pos: at)`, which is 0 for such a byte, and take the byte with `s.byteAt(at as Count)`.
 
+- `writeLineIfs` is gone from the library: it wrote Maxon source for this compiler's own tools (`E3004`).
+  Fix: write the source to a file and run `maxon rewrite --single-line-if <path>`.
+
 #### Syntax
 
 - Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves

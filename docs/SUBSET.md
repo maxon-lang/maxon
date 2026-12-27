@@ -74,8 +74,8 @@ is rewritten from; where a rule differs from the old compiler, `DIFFERENCES.md` 
   `single-line ifs` (`tools/gate/suites`, in the focused gate too, over the changed files) runs it over `self runtime stdlib` and fails with
   the command that fixes it, `maxon-bin\.maxon\maxon.exe rewrite --single-line-if maxon-bin runtime stdlib`; the converted files of
   `stdlib/` are checked like the rest, since the converter writes their ifs by the same rule.
-  The converter writes a converted source file's ifs by the same rule (the library's `writeLineIfs`, `stdlib/text/lineif`, over
-  the text `fmt` laid out), as every generator writes the Maxon it generates (`tools/gen/` through the same function), so the rewrite finds nothing to do in a generated file; a
+  The converter writes a converted source file's ifs by running this rewrite over the text
+  `fmt` laid out, and every generator writes the Maxon it generates by the same rule (`writeLineIfs`, `tools/gen/output`), so the rewrite finds nothing to do in a generated file; a
   converted spec test's program keeps maxon's block ifs, since the places its test compares are on maxon's lines.
 - A `default` arm is the last arm of its match (`E2029`, at the first arm after it), the action of an arm is one statement, so
   a block-form `try` or a `try` with a block handler there is `E2049` as an `if` is, and the operand of a cast is no cast, with

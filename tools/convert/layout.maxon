@@ -77,12 +77,24 @@ type Layout
 		one.push(text.clone())
 		let path = compilerPath()
 		let number = nextBatch()
-		let done = formatTexts(one, compiler: path, dir: dir, batch: number)
+		let done = compilerPass(formatPass(), texts: one, compiler: path, dir: dir, batch: number)
 		for out in done 'each'
 			results.upsert(text.clone(), value: out.clone())
 		end 'each'
 		return try results.get(text).clone() otherwise panic("convert: a layout went missing")
 	end 'format'
+
+	// singleLineIfs is text, which is in the layout, with each block if that the single-line form says the same in that form.
+	function singleLineIfs(mutates self, text String) returns String
+		var one = StringArray.create(0)
+		one.push(text.clone())
+		let path = compilerPath()
+		let number = nextBatch()
+		let done = compilerPass(singleLineIfPass(), texts: one, compiler: path, dir: dir, batch: number)
+		let out = try done.get(0) otherwise panic("convert: a pass over one text gave none")
+		if not out.formatted then fail("{path.path} refuses its own layout: {out.rejected}")
+		return out.text.clone()
+	end 'singleLineIfs'
 
 	function nextBatch(mutates self) returns Count
 		batches = try batches + 1 otherwise panic("convert: too many runs of fmt")
@@ -125,7 +137,7 @@ type Layout
 		let path = compilerPath()
 		let scratch = dir.clone()
 		parallel b in runs 'run'
-			b.done = formatTexts(b.texts, compiler: path, dir: scratch, batch: b.number)
+			b.done = compilerPass(formatPass(), texts: b.texts, compiler: path, dir: scratch, batch: b.number)
 		end 'run'
 		for b in runs 'keep'
 			for (j, text) in b.texts.enumerated() 'each'
@@ -190,10 +202,19 @@ let fmtDeadlineMs = 600000 as WaitDeadlineMs
 // layoutScratchPrefix starts the name of a run's scratch directory of one batch, which the batch's number ends.
 let layoutScratchPrefix = "convert-layout-"
 
-// formatTexts formats texts in one run of the compiler, each as a file of its own in a scratch directory, and gives what
-// each became, in their order. The scratch directories that runs which have ended left are removed first; one that cannot be
+// formatPass and singleLineIfPass are the commands of the compiler that rewrite, in place, the files named after them.
+function formatPass() returns StringArray
+	return ["fmt"]
+end 'formatPass'
+
+function singleLineIfPass() returns StringArray
+	return ["rewrite", "--single-line-if"]
+end 'singleLineIfPass'
+
+// compilerPass runs the command pass of the compiler once over texts, each a file of its own in a scratch directory, and gives
+// what each became, in their order. The scratch directories that runs which have ended left are removed first; one that cannot be
 // is named on standard error and left for the next run.
-function formatTexts(texts StringArray, compiler FilePath, dir String, batch Count) returns LaidOuts
+function compilerPass(pass StringArray, texts StringArray, compiler FilePath, dir String, batch Count) returns LaidOuts
 	let base = (try Directory.temporary() otherwise fail("the system names no directory of temporary files: pass --layout-dir")).path.clone() if dir == "" else dir.clone()
 	let scratch = try FilePath.from(base) otherwise panic("convert: {base} is not a path")
 	var swept = StringArray.create(0)
@@ -202,15 +223,15 @@ function formatTexts(texts StringArray, compiler FilePath, dir String, batch Cou
 		printError("convert: {problem}\n")
 	end 'swept'
 	try Directory.createAll(place) otherwise fail("cannot create {place.path}")
-	var names = StringArray.create(0)
-	names.push("fmt")
+	let command = "{compiler.path} {pass.joined(separator: " ")}"
+	var names = pass.clone()
 	for (i, text) in texts.enumerated() 'write'
 		let name = "{i}{layoutExt}"
 		try File.writeText(place.join(name), content: text) otherwise panic("convert: cannot write {name} in {place.path}")
 		names.push(name)
 	end 'write'
-	let ran = try Subprocess.runInDirectory(Executable.path(compiler.clone()), arguments: names, directory: place.clone(), deadline: fmtDeadlineMs) otherwise fail("{compiler.path} fmt: cannot run it")
-	if not ran.succeeded() and not ran.status.exitCode().holds(fmtRefused as ExitInt) then fail("{compiler.path} fmt: {ran.status.description()}\n{ran.stderr}")
+	let ran = try Subprocess.runInDirectory(Executable.path(compiler.clone()), arguments: names, directory: place.clone(), deadline: fmtDeadlineMs) otherwise fail("{command}: cannot run it")
+	if not ran.succeeded() and not ran.status.exitCode().holds(fmtRefused as ExitInt) then fail("{command}: {ran.status.description()}\n{ran.stderr}")
 	let rejected = refusals(ran.stderr, count: texts.count())
 	var outs = LaidOuts.create(0)
 	for (i, text) in texts.enumerated() 'read'
@@ -224,7 +245,7 @@ function formatTexts(texts StringArray, compiler FilePath, dir String, batch Cou
 	end 'read'
 	_ = Directory.removeTree(place)
 	return outs
-end 'formatTexts'
+end 'compilerPass'
 
 // refusals is the message of the first error fmt wrote for each file it was named, by the file's number, empty for a file it
 // formatted. An error starts a line `error E<code>: <number>.maxon:<line>:<column>: ` and its message runs up to the
