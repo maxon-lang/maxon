@@ -265,12 +265,17 @@ function reanalyze(mutates o Optimizer, f ir.IrFunction)
 end 'reanalyze'
 
 // threadAndFold threads the edges of f that pass a constant to a branch on it, and folds f, which removes the blocks and
-// the constants the threaded edges left.
+// the constants the threaded edges left. A block that the fold leaves with nothing in it is one more to thread past, so that
+// what an inlined call left in a block goes with the block. Each round but the last empties a block, so the rounds end.
 function threadAndFold(mutates o Optimizer, mutates f ir.IrFunction, raises bool)
-	if o.threader.thread(f) then o.checked(f, phase: OptPhase.threading)
-	o.lap(OptPhase.threading)
-	o.fold.foldFunction(f, raises: raises)
-	o.checked(f, phase: OptPhase.fold)
+	var again = true
+	while again 'rounds'
+		if o.threader.thread(f) then o.checked(f, phase: OptPhase.threading)
+		o.lap(OptPhase.threading)
+		o.fold.foldFunction(f, raises: raises)
+		o.checked(f, phase: OptPhase.fold)
+		again = o.fold.emptied
+	end 'rounds'
 end 'threadAndFold'
 
 // splitAccesses splits f's element accesses and displaces them (buffers.maxon), and leaves f's dominators in o.analysis. It

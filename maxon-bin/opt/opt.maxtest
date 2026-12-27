@@ -1369,6 +1369,39 @@ test 'a read of a byte of a literal whose value nothing reads folds away'
 	expectOps(f, op: ir.Opcode.opCallRuntime, count: 0, label: "unread")
 end 'a read of a byte of a literal whose value nothing reads folds away'
 
+// What a call read for a hook whose copy is nothing goes, and the edge into the arm that held it alone goes past the arm: the
+// code is what it would be with no hook. An acquire orders the thread's memory beside its read, so an unread one stays.
+test 'an arm that holds only a read of memory whose value nothing reads is threaded past'
+	for ordered in [false, true] 'orders'
+		let label = "ordered {ordered}"
+		var p = ir.irProject()
+		var b = ir.BpFn.new(p)
+		let entry = b.block()
+		let arm = b.block()
+		let other = b.block()
+		let join = b.block()
+		let xy = twoParams(b, block: entry)
+		let x = table.itemAt(xy, at: 0)
+		branchOnNonzero(b, block: entry, x: x, ifTrue: arm, ifFalse: other)
+		let read = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(arm, i: ir.newLoadAcquire(read, addr: x) if ordered else ir.newLoadRaw(read, addr: x, width: ir.RawWidth.width64))
+		_ = b.bin(arm, op: ir.BinOp.binAdd, left: read, right: x, fail: ir.noBlock)
+		b.jumpTo(arm, target: join, args: ir.regs1(x))
+		let mixed = b.bin(other, op: ir.BinOp.binXor, left: x, right: table.itemAt(xy, at: 1), fail: ir.noBlock)
+		b.jumpTo(other, target: join, args: ir.regs1(mixed))
+		_ = b.returnsParam(join)
+		var f = b.b.finish()
+		ir.markOrigins(f)
+		var o = Optimizer.new(false, arch: ast.TargetArch.x64)
+		threadAndFold(o, f: f, raises: true)
+		ir.expectVerified(label, p: p, f: f, optimized: true)
+		if f.blocks.count() != (4 if ordered else 3) then panic("{label}: {f.blocks.count()} blocks")
+		expectOps(f, op: ir.Opcode.opLoadRaw, count: 0, label: label)
+		expectOps(f, op: ir.Opcode.opLoadAcquire, count: 1 if ordered else 0, label: label)
+		expectOps(f, op: ir.Opcode.opBin, count: 1, label: label)
+	end 'orders'
+end 'an arm that holds only a read of memory whose value nothing reads is threaded past'
+
 // loopsFound finishes b's function, analyzes it and finds its loops.
 function loopsFound(mutates b ir.BpFn, sets analysis Analysis, sets facts LoopFacts) returns ir.IrFunction
 	var f = b.b.clone().finish()

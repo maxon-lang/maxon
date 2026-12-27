@@ -5082,13 +5082,15 @@ what a later pass such as reference counting or an optimization changes.
   and a test that it holds the bool itself (`opt.negationOf` is the one test of a negation that both make), decides the guards and checked operations whose operands are
   constants, removes the `drop` of a register that holds 0, and makes a block parameter that every edge passes one value
   (or itself) that value, and one that every edge passes the same constant a `const`; then it removes the blocks nothing
-  reaches, the parameters nothing reads and every instruction whose value nothing reads that has no effect in the IR table
-  and cannot fail, and lays out a block whose one edge in is the jump of another block at the end of that block, as one
+  reaches, the parameters nothing reads and every instruction whose value nothing reads that does nothing in the IR table but
+  read memory and cannot fail, and lays out a block whose one edge in is the jump of another block at the end of that block, as one
   block in its place (an edge counts whatever it is, an instruction's failure and each side of a branch, and the entry
   counts one more, so the entry, a loop's header and a failure's block stay blocks of their own). Its invariant is that a folded program fails exactly where and as it failed before: a check goes only
   where its constants pass it, an instruction whose constants fail its check becomes the jump to its failure block (and
   what followed it in its block goes), an operation with no meaning on its constants (a division by 0, a negative shift
-  count) is left to its guard, and nothing that can fail or has an effect is removed, moved or merged. It is linear in the
+  count) is left to its guard, and nothing that can fail or has an effect but an unread read of memory is removed, moved or merged.
+  A block that it leaves with nothing in it is one more to thread past, so jump threading and the fold run again until a
+  fold empties none (`Fold.emptied`): what an inlined call that does nothing read for its arguments leaves no block. The fold is linear in the
   function plus its rewrites: a register is learnt constant or a copy at most once, only its readers are visited again,
   through use lists that a copy splices into its value's, and an edge is dropped at most once. On `maxon-bin` it takes 287,030
   instructions to 269,402, folds 816 branches and removes 786 parameters; it decides no check there, since the range

@@ -15,8 +15,8 @@
 //   that has no meaning on its constants (a division by 0, a negative shift count) is left as it is: the guard before it
 //   decides it.
 // - Nothing that can fail, and nothing that the IR table marks with an effect (a call, a drop, a box, a load, a store,
-//   the atomic and raw operations of the runtime), is ever removed, moved or merged, so no check is reordered either. The
-//   one exception is the drop of a register that holds 0, which drops nothing.
+//   the atomic and raw operations of the runtime), is ever moved or merged, so no check is reordered either. Of these it
+//   removes a plain read of memory whose value nothing reads, and the drop of a register that holds 0, which drops nothing.
 // - A rule replaces only the instruction it matches and keeps its check unless it can never fail (generic.rules).
 //
 // The cost is linear in the function plus what is rewritten: every register is learnt constant or a copy at most once,
@@ -40,6 +40,8 @@ export type Fold
 	export var branchesFolded as Count
 	export var paramsRemoved as Count
 	export var checksDecided as Count
+	// emptied is whether the last function it was given holds a block that an edge may now be threaded past (emptiedRun).
+	export var emptied as bool
 	// defs is where each register is defined, which the rules read: the pass's own, since it needs neither the segments
 	// nor the dominators of an ir.Flow.
 	var defs as ir.Defs
@@ -130,16 +132,21 @@ export type Fold
 	var differing as ir.RegList
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, emptied: false, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
 	// with raises, which only IR past its source form may take (optimizer.maxon), it applies the rules that may raise register
 	// pressure too. A function with a refusal is never compiled, so it is left as it is.
 	export function foldFunction(mutates self, mutates f ir.IrFunction, raises bool)
+		emptied = false
+		self.foldWithBodies(f, raises: raises)
+	end 'foldFunction'
+
+	function foldWithBodies(mutates self, mutates f ir.IrFunction, raises bool)
 		if f.refusals.count() > 0 then return
 		for i in 0 upto f.bodies.count() 'bodies'
-			self.foldFunction(f.bodies.get(i), raises: raises)
+			self.foldWithBodies(f.bodies.get(i), raises: raises)
 		end 'bodies'
 		self.raising = raises
 		if f.blocks.count() == 0 then return
@@ -161,7 +168,7 @@ export type Fold
 		if f.keepsSpans then self.renameBound(f)
 		self.compact(f)
 		instrsAfter = try instrsAfter + f.instrs.count() otherwise panic("opt: a count past memory")
-	end 'foldFunction'
+	end 'foldWithBodies'
 
 	// renameBound makes each register that holds a value of the source's locals the one it is read as now.
 	function renameBound(mutates self, mutates f ir.IrFunction)
@@ -1407,6 +1414,22 @@ export type Fold
 		return id
 	end 'renumbered'
 
+	// emptiedRun is whether the run of blocks from b to last, laid out as one block from source's instruction first on, held
+	// something and holds nothing now, and jumps on or branches: a shape the threader passes edges through or copies the
+	// branch of, and did not see. Nothing enters the entry.
+	function emptiedRun(f ir.IrFunction, b Count, last Count, first Count) returns bool
+		let kind = f.blockAt(last).term.kind
+		if b == 0 or (kind != ir.TermKind.termJump and kind != ir.TermKind.termBranch) then return false
+		for i in first upto source.count() 'laid'
+			if not ir.isCounter(f.instrAt(source.get(i))) then return false
+		end 'laid'
+		var at = b
+		while at != last and heldIn(f, b: at) == 0 'run'
+			at = ir.blockIndex(ir.jumpTarget(f.blockAt(at).term))
+		end 'run'
+		return heldIn(f, b: at) > 0
+	end 'emptiedRun'
+
 	// compact lays out the blocks that live, numbered again in their order, with the instructions that are read or have an
 	// effect, the parameters that stay and the edges that pass them. A block and the run of blocks it absorbs (findAbsorbed)
 	// are laid out as one block, in its place and with its number.
@@ -1448,6 +1471,7 @@ export type Fold
 			end 'run'
 			let term = self.newTerm(f, t: f.blockAt(last).term.clone())
 			blockList.push(ir.Block.make(first, endAt: source.count(), params: firstParam, paramCount: blockParams.count() - firstParam, term: term, origin: f.blockAt(last).origin))
+			if firstParam == blockParams.count() and self.emptiedRun(f, b: b, last: last, first: first) then emptied = true
 		end 'blocks'
 		if absorbedLaid != joined then panic("opt: {ir.panicName(f)} lays out {absorbedLaid} of the {joined} blocks it absorbs")
 		let kept = source.count()
@@ -1529,10 +1553,11 @@ function truth(holds bool) returns ir.Word
 	return 1 if holds else 0
 end 'truth'
 
-// removable is whether an instruction may go when nothing reads its value: it has no effect in the IR table and cannot
-// fail.
+// removable is whether an instruction may go when nothing reads its value: it does nothing in the IR table but read memory and
+// cannot fail.
 function removable(x ir.Instr) returns bool
-	return (ir.opEffects(x.op) or ir.effectFails) == ir.effectFails and not ir.instrCanFail(x)
+	let allowed = ir.effectReads or ir.effectFails
+	return (ir.opEffects(x.op) or allowed) == allowed and not ir.instrCanFail(x)
 end 'removable'
 
 // readsValue is whether the terminator t reads its value: a branch's condition, a switch's value, what a return gives or a throw

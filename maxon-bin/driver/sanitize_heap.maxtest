@@ -208,27 +208,39 @@ function bareRuntime(made TestDirectory, home ast.Home) returns String
 	return bare
 end 'bareRuntime'
 
-// plainBuildOn is the bytes of heapSource compiled without --sanitize on the runtime of home, named side in a failure. Each
-// build is written to the one path, which an executable may name.
-function plainBuildOn(made TestDirectory, home ast.Home, side String) returns ByteArray
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(home.clone(), cache: TestCache.cold))
-	let exe = stagedExecutable(made.path, name: heapName, target: hostTarget())
+// plainBuildOn is the bytes of heapSource compiled for machine without --sanitize on the runtime of home, named side in a
+// failure. Each build is written to the one path, which an executable may name.
+function plainBuildOn(made TestDirectory, home ast.Home, machine ast.Target, side String) returns ByteArray
+	let shared = prepareSharedRuntime(machine.clone(), given: made.process.options(home.clone(), cache: TestCache.cold))
+	let exe = stagedExecutable(made.path, name: heapName, target: machine.clone())
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: "{heapName}{sourceExtension}", text: heapSource(), output: exe, options: testOptions(shared.blankOptions()), errs: errs)
-	if errs.count() > 0 then panic("sanitize heap: the program does not compile on the {side} runtime: {joinErrors(errs)}")
+	if errs.count() > 0 then panic("sanitize heap: the program does not compile for {machine.name()} on the {side} runtime: {joinErrors(errs)}")
 	return try File.readBinary(try FilePath.from(exe) otherwise panic("sanitize heap: {exe} is not a path")) otherwise panic("sanitize heap: cannot read {exe}")
 end 'plainBuildOn'
+
+// linuxOfOtherArch is Linux on the native architecture that the host is not, whose code of the runtime no build for the host
+// shows.
+function linuxOfOtherArch() returns ast.Target
+	return match hostTarget().arch 'arch'
+		x64 gives ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+		arm64 gives ast.Target.linuxX64()
+		wasm32 gives panic("sanitize heap: the host is no machine")
+	end 'arch'
+end 'linuxOfOtherArch'
 
 test 'a build without --sanitize is byte for byte the build on a runtime with no sanitizer'
 	var made = TestDirectory.make("sanitize-heap", of: "bare")
 	let home = project.findHome()
 	var bareHome = home.clone()
 	bareHome.runtime = Option.some(bareRuntime(made, home: home))
-	let plain = plainBuildOn(made, home: home, side: "the tree's")
-	let bare = plainBuildOn(made, home: bareHome, side: "bare")
+	for machine in [hostTarget(), linuxOfOtherArch()] 'targets'
+		let plain = plainBuildOn(made, home: home, machine: machine, side: "the tree's")
+		let bare = plainBuildOn(made, home: bareHome, machine: machine, side: "bare")
+		if plain.count() != bare.count() then panic("sanitize heap: a build for {machine.name()} without --sanitize is {plain.count()} bytes, and on a runtime with no sanitizer {bare.count()}")
+		for at in 0 upto plain.count() 'bytes'
+			if plain.get(at) != bare.get(at) then panic("sanitize heap: a build for {machine.name()} without --sanitize differs at byte {at} from the build on a runtime with no sanitizer")
+		end 'bytes'
+	end 'targets'
 	made.ended()
-	if plain.count() != bare.count() then panic("sanitize heap: a build without --sanitize is {plain.count()} bytes, and on a runtime with no sanitizer {bare.count()}")
-	for at in 0 upto plain.count() 'bytes'
-		if plain.get(at) != bare.get(at) then panic("sanitize heap: a build without --sanitize differs at byte {at} from the build on a runtime with no sanitizer")
-	end 'bytes'
 end 'a build without --sanitize is byte for byte the build on a runtime with no sanitizer'
