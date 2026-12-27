@@ -2019,6 +2019,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 18:42:39 | 952228cf | A standard library that lacks what the compiler reads of ForeignPointer is told, not a panic | 519301 | 9349 | 9899 | 9952 | 25783232 | 1966.6 | 2069.1 | eric-pc x64-windows | busy machine | 5254 | 120338 | 6.2 | 4.4 | 0.5 | 45880 | — | 262090902527 (index 99.269036, 71c4ff96) |
 | 2026-12-27 18:54:45 | be95d6ff | An extension of a type that its file of tests declares calls for no second check | 519249 | 9409 | 9407 | 9302 | 25783296 | 1967.0 | 2066.5 | eric-pc x64-windows | Lint +34.7% since 71c4ff96 | 5231 | 120338 | 2.5 | 1.6 | 3.1 | 30011 | — | 262242292370 (index 99.294150, 71c4ff96) |
 | 2026-12-27 19:01:09 | c48ef0b6 | A failure in the system's code lists the program's calls that led there, from the door that called it | 519253 | 9329 | 9260 | 9210 | 25787328 | 1964.9 | 2064.6 | eric-pc x64-windows | Lint +34.0% since 71c4ff96 | 5249 | 120381 | 3.7 | 1.0 | 0.5 | 29868 | — | 262000766053 (index 99.237503, be95d6ff) |
+| 2026-12-27 19:05:49 | 551f4c46 | The release note on a literal beside an alias names only what 0.7.0 accepted | 519253 | 9421 | 9661 | 9088 | 25787328 | 1965.6 | 2063.4 | eric-pc x64-windows | Lint +35.3% since 04ea43cf | 5216 | 120381 | 3.5 | 0.9 | 0.5 | 30147 | — | 262308062309 (index 99.204629, c48ef0b6) |
 
 ## Accepted rises
 
@@ -3197,6 +3198,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 18:42:39 | 952228cf | eric-pc x64-windows | 6 | 49647953 | 11129.3 | 16984 | 1149.1 | 1.998 | 2.07 | 1.76 | — | 31549566 | 2.000 |
 | 2026-12-27 18:54:45 | be95d6ff | eric-pc x64-windows | 6 | 49647910 | 11129.1 | 15359 | 1144.2 | 1.998 | 1.77 | 1.72 | — | 31549523 | 2.000 |
 | 2026-12-27 19:01:09 | c48ef0b6 | eric-pc x64-windows | 6 | 49657046 | 11130.2 | 15656 | 1141.4 | 1.998 | 2.00 | 1.80 | — | 31549523 | 2.000 |
+| 2026-12-27 19:05:49 | 551f4c46 | eric-pc x64-windows | 6 | 49657046 | 11130.2 | 15203 | 1145.7 | 1.998 | 2.32 | 1.85 | — | 31549523 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
