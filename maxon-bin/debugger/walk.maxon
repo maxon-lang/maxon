@@ -859,9 +859,10 @@ type FrameWalk
 		end 'f'
 	end 'functionNameOf'
 
-	// interruptedStackPointer walks a frozen signal-stack snapshot to find the stack pointer of the interrupted code below
-	// rt.sigreturn, so the profiler can snapshot the interrupted stack before resuming the thread.
-	function interruptedStackPointer(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
+	// interruptedStackPointer walks a frozen snapshot of the signal stack at signalBase to the stack pointer of the code below rt.sigreturn
+	// that stands on another stack, so the profiler can snapshot that one before resuming the thread. A signal may have stopped the handler
+	// of another, on the same signal stack, so it is the code that the first of them stopped.
+	function interruptedStackPointer(memory M, code C, seed PhysicalFrame, base Option with Count, signalBase Count) uses M, C returns Option with Count where M implements ProgramMemory, C implements CodeSource
 		let changed = self.changedReturn(memory, base: base)
 		let entered = self.programEntry(memory, code: code, seed: seed, base: base, changed: changed)
 		if not entered.isSome() then return Option.none
@@ -875,7 +876,7 @@ type FrameWalk
 				let entry = self.programEntry(memory, code: code, seed: stopped.unwrap(), base: base, changed: changed)
 				if not entry.isSome() then return Option.none
 				let resumed = entry.unwrap()
-				if not self.inTrampoline(code, frame: resumed) then return Option.some(resumed.sp)
+				if not self.inTrampoline(code, frame: resumed) and not self.isOnSignalStack(resumed.sp, signalBase: signalBase) then return Option.some(resumed.sp)
 				frame = resumed
 			end 'trampoline' else 'next'
 				let next = self.callerOf(memory, code: code, frame: frame, base: base, changed: changed)
@@ -886,6 +887,10 @@ type FrameWalk
 		end 'walk'
 		return Option.none
 	end 'interruptedStackPointer'
+
+	function isOnSignalStack(sp Count, signalBase Count) returns bool
+		return signalBase != 0 and sp >= signalBase and minus(sp, by: signalBase) < signalStackBytes
+	end 'isOnSignalStack'
 
 	// snapshotStackBase records the runtime words a walk reads outside the stack window and returns the active stack pointer and
 	// kept-return address to snapshot before the thread resumes.
@@ -906,10 +911,10 @@ type FrameWalk
 		if base.isSome() and route.isSome() 'context'
 			context = self.recordedContext(recorder, at: base.clone().unwrap(), by: route.clone().unwrap())
 		end 'context'
-		var onSignalStack = false
+		var signalStack = Option.none as Option with Count
 		if hasSignals and context != 0 and signalStackBytes > 0 'signalStack'
-			let sigBase = recorder.recordWord(plus(context, by: signalStackOffset))
-			onSignalStack = sigBase != 0 and sp >= sigBase and minus(sp, by: sigBase) < signalStackBytes
+			let signalBase = recorder.recordWord(plus(context, by: signalStackOffset))
+			if self.isOnSignalStack(sp, signalBase: signalBase) then signalStack = Option.some(signalBase)
 		end 'signalStack'
 		var keptAt = Option.none as Option with Count
 		if context != 0 and stub.isSome() 'kept'
@@ -920,7 +925,7 @@ type FrameWalk
 		if context != 0 and needStacks then stacks.clone().unwrap().recordEnds(recorder, context: context)
 		var activeSp = sp
 		var recordedSp = Option.none as Option with Count
-		if context == 0 then return StackSnapshotBase.of(activeSp, keptAt: keptAt, onSignalStack: onSignalStack)
+		if context == 0 then return StackSnapshotBase.of(activeSp, keptAt: keptAt, signalStack: signalStack)
 		if needSystem 'system'
 			let r = record.clone().unwrap()
 			let at = plus(context, by: r.at)
@@ -943,7 +948,7 @@ type FrameWalk
 				if not inSwitch or sp == resumed then _ = recorder.recordWord(plus(onto, by: place.fp))
 			end 'onto'
 		end 'switched'
-		return StackSnapshotBase.of(activeSp, keptAt: keptAt, onSignalStack: onSignalStack, recordedSp: recordedSp)
+		return StackSnapshotBase.of(activeSp, keptAt: keptAt, signalStack: signalStack, recordedSp: recordedSp)
 	end 'snapshotStackBase'
 
 	function recordedKey(mutates self, mutates recorder R, keyOffset Count) uses R returns Count where R implements WordRecorder
@@ -976,10 +981,11 @@ end 'WordRecorder'
 type StackSnapshotBase
 	var sp as Count
 	var keptAt as Option with Count
-	var onSignalStack as bool
+	// signalStack is the low end of the thread's signal stack, where the thread stands on it.
+	var signalStack as Option with Count
 	var recordedSp as Option with Count
 
-	static function of(sp Count, consumes keptAt Option with Count, onSignalStack bool = false, consumes recordedSp Option with Count = Option.none) returns StackSnapshotBase
-		return StackSnapshotBase{sp: sp, keptAt: keptAt, onSignalStack: onSignalStack, recordedSp: recordedSp}
+	static function of(sp Count, consumes keptAt Option with Count, consumes signalStack Option with Count = Option.none, consumes recordedSp Option with Count = Option.none) returns StackSnapshotBase
+		return StackSnapshotBase{sp: sp, keptAt: keptAt, signalStack: signalStack, recordedSp: recordedSp}
 	end 'of'
 end 'StackSnapshotBase'

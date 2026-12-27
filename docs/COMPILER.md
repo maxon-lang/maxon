@@ -4811,7 +4811,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     return, which lands on the trampoline's first instruction (a return address at that instruction is a top frame, the
     trampoline's, never the function before it), has left it (the `linux*Sigframe`, `linux*Ucontext` and `linuxX64Fpstate`
     rows of `abi.tsv`); a signal delivered at the trampoline is walked through every delivery to the first code outside it,
-    and where that code is in the system, to the frame the thread's system record holds. A selection (`gt <id>`) reads its thread's innermost program frame from that frame's fp, and a register local is
+    and where that code is in the system, to the frame the thread's system record holds. The profiler copies the stacks that a walk
+    needs while it holds the thread: of one on its signal stack, that stack and the one of the code that the first signal stopped, past
+    each handler there that a later signal stopped (`interruptedStackPointer`). A selection (`gt <id>`) reads its thread's innermost program frame from that frame's fp, and a register local is
     `unavailable` (`in-register`) unless the frame is the top of a stopped OS thread. A hold writes `greenHeld` into the record
     and counts it in `schedHoldsOffset` ("Green threads" of the runtime); the engine lets every hold go (`liftHolds`) before a
     detach, a kill and the session's end. Every walk ends at its entry, `rt.entry` (the main thread), `rt.threadStart` (a

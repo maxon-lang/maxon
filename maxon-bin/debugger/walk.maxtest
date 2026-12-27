@@ -978,10 +978,12 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
 		let reader = MultiStackReader.of(bases, spans: spans, records: WordMemory.of(walkMemoryBase, words: contextWords))
 		var capture = HeldCapture.begun(reader, walk: walk, code: code, seed: seed.clone(), base: Option.some(base))
-		if capture.stands.onSignalStack != expectSignal then panic("{what}: onSignalStack was {capture.stands.onSignalStack}")
+		if capture.stands.signalStack.isSome() != expectSignal then panic("{what}: the thread stands on its signal stack: {capture.stands.signalStack.isSome()}")
 		copyFurther(capture, walk: walk, code: code)
-		let frames = walk.frames(FrozenWindow.of(capture.takeWindow()), code: code, seed: seed, base: Option.some(base))
-		return walkedNames(code.sidecar(), frames: frames)
+		let frozen = FrozenWindow.of(capture.takeWindow())
+		let frames = walk.frames(frozen, code: code, seed: seed, base: Option.some(base))
+		let missed = missedSnapshot(frozen, walk: walk, code: code, physical: frames, base: Option.some(base))
+		return "{walkedNames(code.sidecar(), frames: frames)}{" missed" if missed else ""}"
 	end 'walkFrozenSnapshot'
 
 	function workerStackWords() returns project.CountList
@@ -1011,27 +1013,45 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		return altWords
 	end 'linuxAltStackWords'
 
-	test 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
-		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
-			let x64 = arch == ast.TargetArch.x64
-			let triple = "x64-linux" if x64 else "arm64-linux"
-			let handler = ir.rtSymbol(ir.Rt.rtPreemptHandler)
-			let prologue = x64FramedPrologue if x64 else arm64FramedPrologue
-			let room = (0 if x64 else frameRecordBytes) as mxdbg.MxdbgIndex
-			let code = ImageCode.of(walkSidecar(triple, prologue: prologue, handler: handler, room: room), text: walkText(arch))
-			let mainWords = altStackMainWords(0, entryFp: 0)
-			var altWords = linuxAltStackWords(arch, pc: plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
-			let handlerSlot = minus(walkAltSignalFrame, by: wordBytes)
-			let handlerRecord = minus(handlerSlot, by: wordBytes)
-			placeWalkWord(altWords, address: handlerSlot, value: walkSigreturnStart, base: walkAltStackBase)
-			if not x64 then placeWalkWord(altWords, address: handlerRecord, value: walkWaitFp, base: walkAltStackBase)
-			let handlerFp = walkWaitFp if x64 else handlerRecord
-			let calleeFp = minus(handlerSlot, by: frameRecordBytes) if x64 else minus(handlerRecord, by: 0x20)
-			placeWalkWord(altWords, address: calleeFp, value: handlerFp, base: walkAltStackBase)
+	// deliveryBytes is the room between the kernel's frames of two signals, the later one delivered over the handler of the one before.
+	let deliveryBytes = 0x700 as Count
+
+	// mostDeliveries is as many as the alternate stack of a test has room for.
+	let mostDeliveries = 3 as Count
+
+	// expectDeliveriesWalk walks a thread that stands in a function that the handler of a signal called, where that signal stopped the handler
+	// of the one before at the same place, and so on, deliveries times on one alternate stack, and the first of them stopped wait. The thread
+	// is in no call of the system, whose record would lead to the stack below as well.
+	function expectDeliveriesWalk(triple String, arch ast.TargetArch, deliveries Count)
+		let x64 = arch == ast.TargetArch.x64
+		let handler = ir.rtSymbol(ir.Rt.rtPreemptHandler)
+		let prologue = x64FramedPrologue if x64 else arm64FramedPrologue
+		let code = ImageCode.of(walkSidecar(triple, prologue: prologue, handler: handler, room: (0 if x64 else frameRecordBytes) as mxdbg.MxdbgIndex), text: walkText(arch))
+		var altWords = project.CountList.filled(walkMemoryWords, value: 0)
+		var frame = walkAltSignalFrame
+		var stopped = PhysicalFrame.make(plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: Option.some(walkMainReturn), top: true)
+		var wanted = "runtime::wait main rt.entry"
+		for _ in 0 upto deliveries 'deliveries'
+			placeLinuxSigframe(altWords, arch: arch, frame: frame, pc: stopped.pc, sp: stopped.sp, fp: stopped.fp, link: stopped.link.clone().unwrap(), base: walkAltStackBase)
+			let slot = minus(frame, by: wordBytes)
+			let record = minus(slot, by: wordBytes)
+			placeWalkWord(altWords, address: slot, value: walkSigreturnStart, base: walkAltStackBase)
+			if not x64 then placeWalkWord(altWords, address: record, value: stopped.fp, base: walkAltStackBase)
+			let calleeFp = minus(slot, by: frameRecordBytes) if x64 else minus(record, by: 0x20)
+			placeWalkWord(altWords, address: calleeFp, value: stopped.fp if x64 else record, base: walkAltStackBase)
 			placeWalkWord(altWords, address: plus(calleeFp, by: wordBytes), value: plus(walkHandlerStart, by: 12), base: walkAltStackBase)
-			let calleeSp = minus(calleeFp, by: 0x10) if x64 else minus(handlerRecord, by: walkFrameBytes as Count)
-			expectAltStackWalk("{triple} alternate stack callee", code: code, arch: arch, mainWords: mainWords, altWords: altWords, calleePc: plus(walkFaultStart, by: 12), calleeSp: calleeSp, calleeFp: calleeFp, base: walkLinuxBase(arch), wanted: "runtime::fault {handler} rt.sigreturn runtime::wait main rt.entry")
-		end 'arches'
+			stopped = PhysicalFrame.make(plus(walkFaultStart, by: 12), sp: minus(calleeFp, by: 0x10) if x64 else minus(record, by: walkFrameBytes as Count), fp: calleeFp, link: Option.some(0 as Count), top: true)
+			wanted = "runtime::fault {handler} rt.sigreturn {wanted}"
+			frame = minus(frame, by: deliveryBytes)
+		end 'deliveries'
+		var mainWords = altStackMainWords(0, entryFp: 0)
+		placeWalkWord(mainWords, address: plus(walkContext, by: plus(contractRecord().at, by: contractRecord().pc)), value: 0)
+		expectAltStackWalk("{triple} alternate stack callee, {deliveries} deliveries", code: code, arch: arch, mainWords: mainWords, altWords: altWords, calleePc: stopped.pc, calleeSp: stopped.sp, calleeFp: stopped.fp, base: walkLinuxBase(arch), wanted: wanted)
+	end 'expectDeliveriesWalk'
+
+	test 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+		expectDeliveriesWalk("x64-linux", arch: ast.TargetArch.x64, deliveries: 1)
+		expectDeliveriesWalk("arm64-linux", arch: ast.TargetArch.arm64, deliveries: 1)
 		let macCode = walkCode("arm64-macos", arch: ast.TargetArch.arm64)
 		let macMain = altStackMainWords(walkMacosKey, entryFp: walkEntryFp)
 		var macAlt = project.CountList.filled(walkMemoryWords, value: 0)
@@ -1045,6 +1065,13 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		placeWalkWord(macAlt, address: plus(macCalleeFp, by: wordBytes), value: plus(walkSigreturnStart, by: macosTrampolinePrologue as Count), base: walkAltStackBase)
 		expectAltStackWalk("arm64-macos alternate stack callee", code: macCode, arch: ast.TargetArch.arm64, mainWords: macMain, altWords: macAlt, calleePc: plus(walkFaultStart, by: 12), calleeSp: minus(macCalleeFp, by: 0x10), calleeFp: macCalleeFp, base: walkTsd, wanted: "runtime::fault rt.sigreturn runtime::wait main rt.entry")
 	end 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
+
+	test 'a frozen snapshot of a handler that a signal stopped the handler of another signal for walks through each to the stack below them all'
+		for deliveries in 2 to mostDeliveries 'deliveries'
+			expectDeliveriesWalk("x64-linux", arch: ast.TargetArch.x64, deliveries: deliveries)
+			expectDeliveriesWalk("arm64-linux", arch: ast.TargetArch.arm64, deliveries: deliveries)
+		end 'deliveries'
+	end 'a frozen snapshot of a handler that a signal stopped the handler of another signal for walks through each to the stack below them all'
 
 	function snapshotDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count, nested bool = false) returns String
 		let code = workerDoorCode(triple, arch: arch, door: door)
