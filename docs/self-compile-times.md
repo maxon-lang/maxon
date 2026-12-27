@@ -1953,6 +1953,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 11:30:39 | 5e3b7d6b | The profiler samples the stack below every signal that stopped another one's handler | 515176 | 9348 | 9066 | 9225 | 25646144 | 1945.0 | 2048.9 | eric-pc x64-windows | Lint +31.2% since 04ea43cf | 5105 | 119624 | 3.9 | 0.6 | 2.4 | 29027 | — | 258096093700 (index 96.794836, a9289281) |
 | 2026-12-27 11:34:11 | a39f716e | The tests of the seed's fetch, the installers and the unpacking are Maxon, and run on every host | 515176 | 9362 | 9025 | 9011 | 25646144 | 1944.6 | 2048.0 | eric-pc x64-windows | Lint +34.1% since 04ea43cf | 5093 | 119624 | 1.6 | 1.5 | 1.3 | 29671 | — | 257974923850 (index 96.831449, 5e3b7d6b) |
 | 2026-12-27 11:37:01 | 5cebf115 | `gate build` is the only build of the compiler from the seed | 515176 | 9377 | 8989 | 8976 | 25646144 | 1947.7 | 2049.1 | eric-pc x64-windows | Lint +31.4% since 04ea43cf | 5177 | 119624 | 2.7 | 5.9 | 0.2 | 29067 | — | 257914417688 (index 96.859559, a39f716e) |
+| 2026-12-27 11:48:02 | 2b8f473d | The scan of the library reads the core's files, so a second build says Up to date | 515196 | 9143 | 9163 | 8976 | 25646400 | 1946.4 | 2047.4 | eric-pc x64-windows | Lint +31.9% since 04ea43cf | 5132 | 119624 | 3.9 | 2.1 | 1.3 | 29185 | — | 258399061445 (index 97.055339, 5cebf115) |
 
 ## Accepted rises
 
@@ -3065,6 +3066,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 11:30:39 | 5e3b7d6b | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15125 | 1137.6 | 1.998 | 2.09 | 1.81 | — | 31520251 | 2.000 |
 | 2026-12-27 11:34:11 | a39f716e | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15468 | 1140.4 | 1.998 | 2.11 | 1.82 | — | 31520251 | 2.000 |
 | 2026-12-27 11:37:01 | 5cebf115 | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15218 | 1137.4 | 1.998 | 2.13 | 1.79 | — | 31520251 | 2.000 |
+| 2026-12-27 11:48:02 | 2b8f473d | eric-pc x64-windows | 6 | 49348040 | 11031.2 | 15265 | 1136.6 | 1.998 | 1.92 | 1.78 | — | 31524439 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
