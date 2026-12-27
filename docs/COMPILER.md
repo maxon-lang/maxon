@@ -5118,7 +5118,7 @@ what a later pass such as reference counting or an optimization changes.
   constants, removes the `drop` of a register that holds 0, and makes a block parameter that every edge passes one value
   (or itself) that value, and one that every edge passes the same constant a `const`; then it removes the blocks nothing
   reaches, the parameters nothing reads and every instruction whose value nothing reads that the IR table lets go
-  (its `unread` cell), that reads no memory (a read that the runtime's source discards is there for the read) and that cannot fail, and lays out a block whose one edge in is the jump of another block at the end of that block, as one
+  (its `unread` cell), that reads no memory (the machine model runs the IR and judges a read that the runtime's source discards, which the backend drops) and that cannot fail, and lays out a block whose one edge in is the jump of another block at the end of that block, as one
   block in its place (an edge counts whatever it is, an instruction's failure and each side of a branch, and the entry
   counts one more, so the entry, a loop's header and a failure's block stay blocks of their own). Its invariant is that a folded program fails exactly where and as it failed before: a check goes only
   where its constants pass it, an instruction whose constants fail its check becomes the jump to its failure block (and
