@@ -77,6 +77,17 @@ type AgreementCase
 		writeIn(dir.join("program"), name: "decls.maxon", content: content)
 	end 'writeDeclarations'
 
+	// secondLine is an entry beside the case's, of the same header and library, whose declarations stand in a directory of their
+	// own.
+	function secondLine() returns GenerationLine
+		let second = dir.join("second")
+		try Directory.createAll(second.clone()) otherwise panic("a directory cannot be made")
+		writeIn(second, name: "decls.maxon", content: textIn(dir.join("program"), name: "decls.maxon"))
+		var made = line.clone()
+		made.output = second.join("decls.maxon").path.clone()
+		return made
+	end 'secondLine'
+
 	function ended(destructs self)
 		_ = Directory.removeTree(dir)
 		process.ended()
@@ -654,6 +665,113 @@ test 'a library whose files change, or whose times do not tell, has the header r
 	staged.ended()
 	case.ended()
 end 'a library whose files change, or whose times do not tell, has the header read anew, and the second keeps no agreement'
+
+// KeptPointerHeader is the function of OneTotalHeader and a macro that a constant holds only as the library's
+// ConstantAddress.
+let KeptPointerHeader = "#define TOTAL_KEPT ((void *)-1)\nint total(int a, int b);\n"
+
+let stagedWithoutAddressText = "typealias ForeignCount = int(0 to 65535)\n"
+
+// lookedThenChanged looks at the case's entry as lookedAt does, by a library that has no ConstantAddress, so that nothing of
+// TOTAL_KEPT is lacking, and then gives the library one. The point between two entries of one command is held by taking each
+// step of theirs here.
+function lookedThenChanged(mutates case AgreementCase, mutates staged TestDirectory) returns ForeignLooks
+	let library = staged.root.join("stdlib")
+	let pointers = library.join("foreign").join("Pointers.maxon")
+	case.options.home = stagedHome(staged)
+	table.madeDirectory(library.join("foreign"))
+	try File.writeText(pointers.clone(), content: stagedWithoutAddressText) otherwise panic("the library's foreign pointers cannot be written")
+	for file in [library.join("core").join("Core.maxon"), library.join("services").join("Stops.maxon"), pointers.clone()] 'files'
+		makeOld(file.path, dir: case.folder, age: 100)
+	end 'files'
+	var looks = ForeignLooks.create(0)
+	var errs = diag.ErrorList.create(0)
+	addReadLook(looks, entry: entryOfLine(case.line, target: case.options.target), asked: case.asked(), reason: AgreementReason.noAgreement, options: case.options, errs: errs)
+	if not errs.isEmpty() then panic("the first entry is not read: {joinErrors(errs)}")
+	if (try looks.get(0) otherwise panic("the first entry is not looked at")).lacking().isSome() then panic("the first entry lacks something by a library with no ConstantAddress")
+	try File.writeText(pointers.clone(), content: stagedForeignText) otherwise panic("the library's foreign pointers cannot be written")
+	makeOld(pointers.path, dir: case.folder, age: 50)
+	return looks
+end 'lookedThenChanged'
+
+function entryOfLine(line GenerationLine, target ast.Target) returns projectfile.ForeignEntry
+	return projectfile.ForeignEntry.make(line.typeName.clone(), header: line.header.clone(), library: line.library.clone(), output: line.output.clone(), only: ast.StringList.create(0), includes: ast.StringList.create(0), macros: ast.StringList.create(0), target: Option.some(target.clone()), projectFile: "app.maxproj")
+end 'entryOfLine'
+
+function expectAddsKept(plan DeclarationsPlan)
+	let written = plan.written()
+	if not written.isSome() or not written.unwrap().contains("TOTAL_KEPT") then panic("the plan is of the library as it was: it adds no TOTAL_KEPT")
+end 'expectAddsKept'
+
+// keptPointerCase is linux over KeptPointerHeader.
+function keptPointerCase(test String) returns AgreementCase
+	return AgreementCase.make(test, header: KeptPointerHeader, library: linuxLibrary, declarations: declaredTotal("Total", library: linuxLibrary, functions: totalDeclared), cTarget: cheader.CTarget.x64Linux)
+end 'keptPointerCase'
+
+// ChangedBetween is a case whose first entry has been looked at and whose library has changed since, with a second entry that
+// is yet to be looked at and its compiled program.
+type ChangedBetween
+	var case as AgreementCase
+	var staged as TestDirectory
+	var looks as ForeignLooks
+	var second as GenerationLine
+	var program as ComparedProgram
+
+	static function make(test String) returns ChangedBetween
+		var case = keptPointerCase(test)
+		let second = case.secondLine()
+		let program = comparedProgramIn(case.dir.join("second"), line: second, options: case.options)
+		var staged = TestDirectory.make("agreement", of: test)
+		let looks = lookedThenChanged(case, staged: staged)
+		return ChangedBetween{case: case, staged: staged, looks: looks, second: second, program: program}
+	end 'make'
+
+	function asked() returns AskedAgreement
+		return case.askedOf(second, given: case.options)
+	end 'asked'
+
+	function entry() returns projectfile.ForeignEntry
+		return entryOfLine(second, target: case.options.target)
+	end 'entry'
+
+	// expectKeepsNone holds that no agreement is kept, the second entry's plan adding something.
+	function expectKeepsNone()
+		if case.files().count() != 0 then panic("an agreement is kept of a plan that lacks TOTAL_KEPT")
+	end 'expectKeepsNone'
+
+	function ended(destructs self)
+		staged.ended()
+		case.ended()
+	end 'ended'
+end 'ChangedBetween'
+
+test 'an entry looked at after the library changed is planned by the library as it is then, and keeps no agreement of the old one'
+	var between = ChangedBetween.make("entries")
+	var errs = diag.ErrorList.create(0)
+	addReadLook(between.looks, entry: between.entry(), asked: between.asked(), reason: AgreementReason.noAgreement, options: between.case.options, errs: errs)
+	if not errs.isEmpty() then panic("the second entry is not read: {joinErrors(errs)}")
+	let look = try between.looks.get(1) otherwise panic("the second entry is not looked at")
+	expectAddsKept(look.plan())
+	_ = match look.found 'found'
+		planned(plan) gives plan.comparedAnew(between.program, options: between.case.options)
+		holds panic("an agreement holds of an entry that has none")
+	end 'found'
+	between.expectKeepsNone()
+	between.ended()
+end 'an entry looked at after the library changed is planned by the library as it is then, and keeps no agreement of the old one'
+
+test 'an entry planned at its comparison is planned by the library as it was asked beside, not as an earlier entry read it'
+	var between = ChangedBetween.make("at-comparison")
+	var bare = keptBare(between.looks)
+	var said = NoticeLines.create(0)
+	var refutations = EntryRefutationList.create(0)
+	var errs = diag.ErrorList.create(0)
+	_ = comparedByAgreement(between.asked(), entry: between.entry(), program: between.program, options: between.case.options, bare: bare, said: said, refutations: refutations, errs: errs)
+	if not errs.isEmpty() then panic("the second entry is refuted: {joinErrors(errs)}")
+	expectAddsKept((try refutations.get(0) otherwise panic("the second entry is not compared")).plan)
+	between.expectKeepsNone()
+	between.ended()
+end 'an entry planned at its comparison is planned by the library as it was asked beside, not as an earlier entry read it'
 
 test 'what the directory declares is held to before the compile, and what crosses at the comparison'
 	var case = AgreementCase.linux("facts")

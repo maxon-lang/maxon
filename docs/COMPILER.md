@@ -3503,8 +3503,11 @@ last stays, and both are true. A file that is damaged, cut short or of another f
 for a file with no lasting identity, there is none, and every compile reads. The folder is bounded as the records' is.
 
 **The library's names.** A plan of an entry and the comparisons made with it name what C declares by a program that declares
-nothing, which is the whole standard library parsed (`bareProgramAt`). A command reads it once: each plan holds the one it was
-made with (`DeclarationsPlan.bare`), by which its comparisons and every later plan of the run are made (`keptBare`).
+nothing, which is the whole standard library parsed (`bareProgramAt`). A command reads it once while the library stays as it
+is: each plan holds the one it was made with (`DeclarationsPlan.bare`), by which its comparisons and every later plan of the run
+are made (`keptBare`). The reading holds the key of the library that it was read under (`KeyedBare`), taken before it. An entry
+whose agreement may be kept takes a kept reading only where that key is its own (`keptOrRead`) and reads the library again
+otherwise, so that no agreement is kept under the key of one library of a comparison made with another.
 
 **The locks of a build:**
 

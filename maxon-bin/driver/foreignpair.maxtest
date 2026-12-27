@@ -12,24 +12,32 @@ let PairPointName = "c/point.h"
 
 let PairWidePointName = "c/wide.h"
 
-let PairPointHeader = "typedef struct point \{ int x; int y; \} point;\n#define ORIGIN 0\n"
+// The headers of a pair are files, which the cases of a pair among the server tests read too: those and these are
+// two projects, which share no source.
+let PairHeadersDir = "../../tests/support/pairs"
 
-let PairWidePointHeader = "typedef struct point \{ int x; long long y; \} point;\n"
+let PairPointFile = "point.h"
 
-// PairSharingFirstHeader and PairSharingSecondHeader both take `point` of PairPointName. FIRST_ALONE is of the first alone,
-// whose file the second header is compared beside.
-let PairSharingFirstHeader = "#include \"point.h\"\n#define FIRST_ALONE 1\nint total(int a, int b);\nint total_of_every_row(point p);\n"
+let PairWidePointFile = "wide.h"
 
-let PairSharingSecondHeader = "#include \"point.h\"\nint total(point p, int b);\n"
+// PairSharingFirstFile and PairSharingSecondFile both take `point` of PairPointName. FIRST_ALONE is of the first alone, whose
+// file the second header is compared beside.
+let PairSharingFirstFile = "sharing-first.h"
 
-// PairGainedSecondHeader is OneTotalHeader with a function that takes `point`.
-let PairGainedSecondHeader = "#include \"point.h\"\nint total(int a, int b);\nint total_of_every_row(point p);\n"
+let PairSharingSecondFile = "sharing-second.h"
+
+// PairGainedSecondFile is OneTotalHeader with a function that takes `point`.
+let PairGainedSecondFile = "gained-second.h"
 
 let PairPointTypeLine = "type point\n"
 
 let PairWindowsOnlyRow = "\t#if os(Windows)\n\t\t// int total_of_every_row(int a);\n\t\tforeign function total_of_every_row(a CInt) returns CInt\n\t#endif\n"
 
 let PairRowsValueHeader = "int total(int a, int b);\n#ifdef _WIN32\n#define ROWS 1\n#else\n#define ROWS 2\n#endif\n"
+
+function sharedPairHeader(file String) returns String
+	return readText("{PairHeadersDir}/{file}")
+end 'sharedPairHeader'
 
 // hostTotalEntry is the entry of the header and of the host's library, for every target.
 function hostTotalEntry() returns StagedEntry
@@ -44,8 +52,8 @@ end 'pairEntries'
 function stagedPair(name String, first String, second String) returns StagedProject
 	var project = StagedProject.make(name, header: first, entries: pairEntries(PairSecondDeclarationsName), libraries: [hostTotal()])
 	project.write(PairSecondHeaderName, content: second)
-	project.write(PairPointName, content: PairPointHeader)
-	project.write(PairWidePointName, content: PairWidePointHeader)
+	project.write(PairPointName, content: sharedPairHeader(PairPointFile))
+	project.write(PairWidePointName, content: sharedPairHeader(PairWidePointFile))
 	project.copyLibrary(hostTotal(), to: "second-{hostTotal()}")
 	return project
 end 'stagedPair'
@@ -127,7 +135,7 @@ test 'safeffi check of a shared file whose value differs on a target gives the l
 end 'safeffi check of a shared file whose value differs on a target gives the lines that check gives'
 
 test 'the check before a build names what both lack, and declares nothing twice'
-	var project = stagedPair("pair-check", first: PairSharingFirstHeader, second: PairSharingSecondHeader)
+	var project = stagedPair("pair-check", first: sharedPairHeader(PairSharingFirstFile), second: sharedPairHeader(PairSharingSecondFile))
 	let said = try project.expectRefused(try project.checkFor(hostTarget().name()), code: "E3938", wanted: ["`Total`", "`Second`"], what: "the check of two files that are not there")
 	try Expect.isFalse(said.contains("E3006"), message: "the check declares what both headers share twice:\n{said}")
 	try expectNeitherWritten(project, what: "the check")
@@ -138,8 +146,8 @@ test 'a record that both headers gain later is declared once'
 	var project = stagedPair("pair-gains-record", first: OneTotalHeader, second: OneTotalHeader)
 	let host = hostTarget().name()
 	_ = try project.builtFor(host, what: "the build before the headers gained it")
-	project.write(StagedHeaderName, content: PairSharingFirstHeader)
-	project.write(PairSecondHeaderName, content: PairGainedSecondHeader)
+	project.write(StagedHeaderName, content: sharedPairHeader(PairSharingFirstFile))
+	project.write(PairSecondHeaderName, content: sharedPairHeader(PairGainedSecondFile))
 	_ = try project.builtFor(host, what: "the build after the headers gained it")
 	try expectPointDeclaredOnce(project, what: "the build after the headers gained it")
 	try project.expectAccepted(try project.checkFor(host), what: "the check of both files")
@@ -174,8 +182,8 @@ test 'two entries of one foreign type in one directory are refused, and nothing 
 end 'two entries of one foreign type in one directory are refused, and nothing is written'
 
 test 'a name of the header that the directory holds for something else keeps the new file from being written'
-	var project = StagedProject.make("pair-taken", header: PairSharingFirstHeader, entries: [hostTotalEntry()], libraries: [hostTotal()])
-	project.write(PairPointName, content: PairPointHeader)
+	var project = StagedProject.make("pair-taken", header: sharedPairHeader(PairSharingFirstFile), entries: [hostTotalEntry()], libraries: [hostTotal()])
+	project.write(PairPointName, content: sharedPairHeader(PairPointFile))
 	try expectWrittenOnlyWithout(project, name: "src/clib/Taken.maxon", content: "let point = 1 as CInt\n", code: "E3939", wanted: ["`point`", "for something else", "rename that declaration"], what: "the build over a name that is taken")
 	project.ended()
 end 'a name of the header that the directory holds for something else keeps the new file from being written'
@@ -187,7 +195,7 @@ test 'a new file of declarations is written only where the program compiles with
 end 'a new file of declarations is written only where the program compiles with it'
 
 test 'safeffi generate writes a new file beside what its directory declares'
-	var project = stagedPair("pair-generate", first: PairSharingFirstHeader, second: PairSharingSecondHeader)
+	var project = stagedPair("pair-generate", first: sharedPairHeader(PairSharingFirstFile), second: sharedPairHeader(PairSharingSecondFile))
 	project.list(StagedEntries.create(0))
 	try expectCommandWrites(project, header: StagedHeaderName, typeName: "Total", output: StagedDeclarationsName)
 	try expectCommandWrites(project, header: PairSecondHeaderName, typeName: "Second", output: PairSecondDeclarationsName)

@@ -346,7 +346,8 @@ The second is followed by `build.path=<path>` where the reason is about a file. 
 | `noCache` | the compile uses no build cache, or the file of declarations has no lasting place to keep an agreement by, as in a project in the system's directory of temporary files while the cache is outside it |
 
 A build that reads a header also reads the standard library, for the names that no declaration of C may take. It does that once,
-however many entries it has, and `--log=build:debug` writes `level=DEBUG msg="reading the library's names"` as it does.
+however many entries it has, and again for an entry whose agreement it keeps where the library's files have changed since;
+`--log=build:debug` writes `level=DEBUG msg="reading the library's names"` at each reading.
 
 ### Delegating to another directory
 

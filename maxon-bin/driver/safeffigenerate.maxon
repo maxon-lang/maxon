@@ -102,14 +102,37 @@ function bareProgramAt(options Options, path String) returns ast.Project
 	return p
 end 'bareProgramAt'
 
-// KeptBare is a bareProgramAt that its caller keeps, since each reads the whole library.
-typealias KeptBare = Option with frozen with ast.Project
+// KeyedBare is a bareProgramAt with the key of the library it was read under (libraryKey), none where no key was asked of
+// that reading. The key is taken before the reading.
+type KeyedBare
+	var program as frozen with ast.Project
+	var under as Option with table.Digest
 
-function keptOrRead(kept KeptBare, options Options, path String) returns frozen with ast.Project
-	return match kept 'kept'
-		some(bare) gives share(bare)
-		none gives freeze(bareProgramAt(options, path: path))
+	static function make(consumes program frozen with ast.Project, consumes under Option with table.Digest) returns Self
+		return Self{program: program, under: under}
+	end 'make'
+
+	// serves is whether the reading answers for an entry whose agreement would be kept by wanted, none where none is kept of
+	// it: an agreement says what the names of the library of its key keep out.
+	function serves(wanted Option with table.Digest) returns bool
+		return match wanted 'wanted'
+			some(key) gives under.isSome() and under.clone().unwrap().equals(key)
+			none gives true
+		end 'wanted'
+	end 'serves'
+end 'KeyedBare'
+
+// KeptBare is a reading that its caller keeps, since each reads the whole library.
+typealias KeptBare = Option with frozen with KeyedBare
+
+// keptOrRead is kept where it serves an entry of the key under, and a reading made now otherwise.
+function keptOrRead(kept KeptBare, options Options, path String, under Option with table.Digest) returns frozen with KeyedBare
+	if kept.isSome() 'kept'
+		let held = kept.clone().unwrap()
+		if held.serves(under) then return held
 	end 'kept'
+	let program = freeze(bareProgramAt(options, path: path))
+	return freeze(KeyedBare.make(program, under: under.clone()))
 end 'keptOrRead'
 
 // bareProgramThrough is bareProgramAt with every place that it reads read through walk first, so that what changes as it is made is
