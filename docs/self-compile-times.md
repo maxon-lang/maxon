@@ -1929,6 +1929,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 08:10:33 | 5a28d3b1 | A breakpoint past folded statements stops past the prologue's moves of the parameters | 510395 | 9092 | 8734 | 8589 | 25398400 | 1930.6 | 2026.7 | eric-pc x64-windows | Lint +23.4% since 96e129da | 5080 | 119544 | 1.8 | 0.6 | 0.6 | 27095 | — | 250202569080 (index 94.734361, 240e0fbe) |
 | 2026-12-27 08:22:31 | b8dee631 | The model searches a dump and a freeze against stacks that move | 510397 | 9152 | 8552 | 8682 | 25398400 | 1926.5 | 2024.5 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5074 | 119544 | 1.6 | 3.3 | 0.5 | 26959 | — | 250232370231 (index 94.737600, 5a28d3b1) |
 | 2026-12-27 08:28:10 | ea4e85b3 | The race cases of the machine model use what they read, so the read is compiled | 510397 | 9306 | 8727 | 8671 | 25398400 | 1928.4 | 2023.8 | eric-pc x64-windows | Lint +23.5% since 96e129da | 5055 | 119544 | 5.7 | 1.2 | 0.5 | 27101 | — | 250139047140 (index 94.811614, b8dee631) |
+| 2026-12-27 08:36:53 | d64bc5f0 | HttpFields.add takes any field, and a handler's goes in place of the connection's | 510405 | 9261 | 8698 | 8674 | 25402368 | 1918.5 | 2020.3 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5078 | 119554 | 4.6 | 0.7 | 1.3 | 26943 | — | 250251408229 (index 94.826799, ea4e85b3) |
 
 ## Accepted rises
 
@@ -3017,6 +3018,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 08:10:33 | 5a28d3b1 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 14781 | 1135.0 | 1.998 | 2.21 | 1.83 | — | 32205053 | 2.000 |
 | 2026-12-27 08:22:31 | b8dee631 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 15812 | 1133.7 | 1.998 | 2.23 | 1.87 | — | 32205053 | 2.000 |
 | 2026-12-27 08:28:10 | ea4e85b3 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 15140 | 1122.0 | 1.998 | 2.28 | 1.87 | — | 32205053 | 2.000 |
+| 2026-12-27 08:36:53 | d64bc5f0 | eric-pc x64-windows | 6 | 50208401 | 11062.8 | 14640 | 1123.6 | 1.998 | 2.25 | 1.81 | — | 32205069 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
