@@ -38,8 +38,9 @@ type ModelPlan
 			let harness = expect.modelHarness.clone().unwrap()
 			steps = harness.stepLimit()
 			processors = harness.processors.clone()
-			if harness.stackMoves.isSome() then env.push("{ir.moveStacksVariable}={harness.stackMoves.clone().unwrap()}")
 		end 'harness'
+		let moves = modelStackMoves(expect)
+		if moves.isSome() then env.push("{ir.moveStacksVariable}={moves.clone().unwrap()}")
 		var schedule = model.Schedule.roundRobin
 		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps), processors: processors)
 		return ModelPlan{args: args, env: env, pins: pins.clone(), stdin: expect.stdin.clone(), schedule: schedule, steps: steps}
@@ -67,10 +68,10 @@ type ModelTest
 
 	// load is the test at file compiled for the model with its directives read.
 	static function load(file String, given Options, mutates errs diag.ErrorList) returns ModelTestRead
-		let compiled = compileForModel(file, given: given, errs: errs)
-		if not compiled.isSome() then return ModelTestRead.broken
 		let expect = readExpectation(file, errs: errs)
 		if errs.count() > 0 then return ModelTestRead.broken
+		let compiled = compileForModel(file, expect: expect, given: given, errs: errs)
+		if not compiled.isSome() or errs.count() > 0 then return ModelTestRead.broken
 		if expect.refusals.count() > 0 then return ModelTestRead.refused(expect.refusals.joined(separator: newlineText))
 		return ModelTestRead.loaded(ModelTest{file: file.clone(), program: compiled.unwrap(), expect: expect})
 	end 'load'
@@ -126,6 +127,13 @@ type ModelHarness
 		end 'baseline'
 	end 'stepLimit'
 end 'ModelHarness'
+
+// modelStackMoves is the checks between two moves of a stack of the runs of a test on the machine model, none where they move none:
+// what both its compile (compileForModel) and its plan (ModelPlan.of) ask.
+function modelStackMoves(expect Expectation) returns Option with ChecksPerMove
+	if not expect.modelHarness.isSome() then return Option.none
+	return expect.modelHarness.clone().unwrap().stackMoves.clone()
+end 'modelStackMoves'
 
 // ModelHarnessRead is what the value of a model-harness directive says, or why it says nothing.
 union ModelHarnessRead
