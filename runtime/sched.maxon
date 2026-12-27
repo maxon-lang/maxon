@@ -2074,6 +2074,11 @@ function lock2(record Count, offset Count)
 			end 'passive'
 		end 'spin'
 		if (v and mutexLocked) == 0 then lockFatal("runtime lock: sleeping while the lock is available")
+		if frozeWorld(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context) 'ending'
+			frozenLockAwaited(record, offset: offset)
+			v = __Raw.loadAcquire(record, offset: offset)
+			continue 'tryAcquire'
+		end 'ending'
 		__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: mutexWaitListHead(scheduler, v: v))
 		var next = __Raw.wrappingSub(context, right: context and mutexMMask) or (v and mutexMMask) or mutexSleeping
 		if weSpin then next = __Raw.wrappingSub(next, right: next and mutexSpinning)
@@ -2088,6 +2093,24 @@ function lock2(record Count, offset Count)
 		i = __Raw.wrappingAdd(i, right: 1)
 	end 'tryAcquire'
 end 'lock2'
+
+// The naps in which the thread that froze the world waits for a lock, together a second or more, far past the time for which running code
+// holds one.
+let frozenLockNaps = 50 as Count
+
+let frozenLockNapNanos = 20000000 as Count
+
+// frozenLockAwaited returns once a lock that the thread which froze the world waits for is given back, and ends the process where it is not
+// within its naps: a thread that the freeze missed gives its lock back, but one that failed under a lock, that thread itself
+// among them, has it for good. Go takes no lock between the listing of a panic and exit (dopanic_m, runtime/panic.go), where the exit
+// hooks here do, as the end of the descendants on macOS.
+function frozenLockAwaited(record Count, offset Count)
+	for _ in 0 upto frozenLockNaps 'naps'
+		if not bitsSet(record, offset: offset, bits: mutexLocked) then return
+		threadNap(frozenLockNapNanos)
+	end 'naps'
+	if bitsSet(record, offset: offset, bits: mutexLocked) then lockFatal("runtime lock: held for good, and needed to end the failed program")
+end 'frozenLockAwaited'
 
 // unlock2 is Go's unlock2 with no profile of the contention: the low byte cleared at once, and a sleeper woken where the lock had
 // one. The wake reads the word, and may write it, once another thread can have taken the lock and let it go. Go's collector keeps the

@@ -9384,7 +9384,8 @@ Code on the worker's stack may not park, and takes no stop: `switchToScheduler` 
 on g0, an ask waits for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). The
 same holds of the fatal door that a fault goes through, which stands on the thread's signal stack on Linux and macOS: a switch
 from there would leave it on a stack that the thread's next signal writes over. A fault that waits there for the exit claim of
-another failure leaves its processor for good to that one, which may need it to come back from a call (`exitClaimWait`). On Linux
+another failure, and a failure under a lock of the runtime's on any stack, leaves its processor for good to that one, which may need it to
+come back from a call (`exitClaimWait`). On Linux
 the runtime makes
 its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
 clock of the vDSO (`clockGettime`), a `callhost`, and the clone that starts a process (`cloneChild`), since the child runs on its
@@ -10547,6 +10548,11 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   dump with the context of the thread that writes it. A failure of the dump's own writer writes its line and exits 2. A
   SIGQUIT that finds the door's claim in the word, or that comes to the dump's writer, returns, and the ending goes on;
   without the scheduler the fault handler lets go of a SIGQUIT once `g.fatalBegun` is set.
+- **From the listing to the exit.** Every thread but the failing one stops at the freeze and keeps what it holds, its processor too, while the
+  monitor runs on. So the frozen world counts as a lock that the failing thread holds until the process has ended (`worldKept`, Go's
+  `paniclk` in `m.locks`): the blocking calls of what ends the process, such as the end of the descendants on macOS, keep the
+  processor, and no ask stops the green thread. A lock that another failure holds for good is waited for a second and then ends the
+  process with `fatal error: runtime lock: held for good, and needed to end the failed program` (`frozenLockAwaited`).
 - **The names** (`runtime/tracenames.maxon`; the text is in CLI_REFERENCE.md). Once every offset of every thread is written,
   the same walks run again (`traceFrames`), and `traceCall` writes a line for each call in place of its offset, so the names
   are of the calls listed, cut where the list is cut. The sidecar is opened under the path the system gives the running

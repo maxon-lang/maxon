@@ -465,6 +465,7 @@ One call of a function and what it must answer.
 | `id` | `String` | the vector's name |
 | `operation` | `String` | the function it calls |
 | `given` | `SpecValue` | the arguments, a record |
+| `beside` | `SpecValue` | what else the vector's `input` holds, a record, as the answers of a scripted server: empty for most |
 | `expected` | `SpecValue` | the whole `expected` object, a record |
 | `tags` | `StringArray` | its tags |
 

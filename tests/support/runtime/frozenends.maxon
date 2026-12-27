@@ -1,0 +1,35 @@
+// The program as its fatal door leaves it for what ends the process: the failure listed, the world frozen, and only the thread that failed
+// going on (exitProgram), with every processor but its own kept for good by a thread that the freeze stopped. A test keeps the others
+// (othersKept), fails (failureListed) and then does as an exit hook does.
+// with: runtime/calls
+// with: runtime/lots
+
+// wasm32-wasi has no scheduler to freeze.
+#if os(Windows) or os(Linux) or os(macOS)
+	let failingAlone = 1 as Count
+
+	// othersKept starts a green thread on every processor but the caller's, which never ends, and returns once each runs.
+	export function othersKept()
+		let started = newWord()
+		let others = __Raw.wrappingSub(procCount(schedulerOfThread()), right: failingAlone)
+		if others != 0 then _ = lotStarted(__Raw.codeAddress("testTurnsForGood"), argument: started, count: others)
+		while __Raw.loadAcquire(started, offset: 0) != others 'starting'
+			__Raw.spinPause()
+		end 'starting'
+	end 'othersKept'
+
+	function testTurnsForGood(g Count) returns Count
+		_ = __Raw.atomicAdd(greenArgument(g, index: lotArgument), offset: 0, value: 1)
+		while true 'turns'
+			__Raw.spinPause()
+		end 'turns'
+		panic("a loop without an end ended")
+	end 'testTurnsForGood'
+
+	// failureListed goes through the fatal door by hand, up to the end of its listing.
+	export function failureListed()
+		fatalClaim()
+		writeFatal("the test's failure")
+		fatalListing(noRegisters)
+	end 'failureListed'
+#endif

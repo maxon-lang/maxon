@@ -61,11 +61,7 @@ let dumpExitCode = 2 as Count
 // Go's freezetheworld's five rounds of a millisecond.
 let freezeRounds = 5 as Count
 
-#if os(Windows)
-	let freezeWaitMillis = 1 as Count
-#else
-	let freezeWaitNanos = 1000000 as Count
-#endif
+let freezeWaitNanos = 1000000 as Count
 
 // noSignalContext is the signal's context of a dump that no signal asked for, the monitor's on Windows.
 let noSignalContext = 0 as Count
@@ -84,7 +80,7 @@ function isFrozen(scheduler Count) returns bool
 end 'isFrozen'
 
 // stopsAtFreeze is whether a thread stops for good at a schedule point (freezeStop): the world is frozen, and not by the thread's
-// own listing of the fatal door, whose exit hooks may still make a blocking call.
+// own listing of the fatal door, whose exit hooks may still make a blocking call (worldKept).
 function stopsAtFreeze(scheduler Count, context Count) returns bool
 	return frozenByAnother(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context)
 end 'stopsAtFreeze'
@@ -146,12 +142,22 @@ function listFatally(registers Count, caller Count) returns Count
 			freezeWait()
 		end 'ending'
 	end 'dumping'
+	worldKept(context)
 	freezeWorld(scheduler, writer: context)
 	let full = registers == fullStack
 	let own = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if full else caller
 	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: noRegisters if full else registers, own: own, now: monotonicNanos())
 	return 0
 end 'listFatally'
+
+// worldKept counts the frozen world as a lock that the thread which froze it holds for good, as Go's startpanic_m counts paniclk in m.locks
+// (runtime/panic.go). What ends the process after the listing then keeps its processor through a blocking call (keepsProcLocked) and
+// takes no ask to stop (stopHeldOff): every other thread stops at the freeze with what it holds, so a processor given up would never
+// come back, and the end would wait for one for good. A thread that failed under a lock is counted already, and one under the heap's
+// can count no other.
+function worldKept(context Count)
+	if __Raw.loadWord(context, offset: contextLocksOffset) == 0 then locksHeldStep(1)
+end 'worldKept'
 
 // freezeStop is the stop of a thread at a freeze, Go's gcstopm while freezetheworld's stopwait is set, which never ends: the thread
 // parks on its note for good, holding what it holds, so the world the dump reads no longer moves. Nothing wakes the note of a thread
@@ -210,20 +216,25 @@ end 'preemptAll'
 
 // freezeWait is freezetheworld's usleep(1000).
 function freezeWait()
-	#if os(Windows) or os(Linux) or os(macOS)
-		#if os(Windows)
-			_ = __Raw.callImport1("Sleep", arg1: freezeWaitMillis)
-		#else
-			let time = __Raw.frameBuffer(timespecBytes)
-			__Raw.storeWord(time, offset: 0, value: 0)
-			__Raw.storeWord(time, offset: wordBytes, value: freezeWaitNanos)
-			_ = sysNanosleep(time, remaining: noRemaining)
-		#endif
+	threadNap(freezeWaitNanos)
+end 'freezeWait'
+
+// threadNap sleeps the thread for less than a second, given in nanoseconds, by the system's clock alone, with no path to a failure: a lock's
+// wait makes it too (frozenLockAwaited), whose stack depth the link refuses through the fatal door.
+function threadNap(nanos Count)
+	#if os(Windows)
+		_ = __Raw.callImport1("Sleep", arg1: nanos / nanosPerMilli)
+	#endif
+	#if os(Linux) or os(macOS)
+		let time = __Raw.frameBuffer(timespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: wordBytes, value: nanos)
+		_ = sysNanosleep(time, remaining: noRemaining)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
-end 'freezeWait'
+end 'threadNap'
 
 #if os(Linux) or os(macOS)
 	// dumpSignalled is Go's sighandler for SIGQUIT, which rt.dumpHandler calls (schedDumpCodeOffset) with the signal's context and the
