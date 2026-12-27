@@ -52,12 +52,31 @@ A directory is built one way, whether `maxon build <directory>` names it or a pr
 - **It holds a `.maxproj` file:** its target is built as `maxon build` run inside the directory builds it, with the directory
   as the project file's working directory, so `maxon build app` and `cd app && maxon build` write the same output. The one
   target is built where it declares one, and several are listed and refused; a delegation's `target:` picks one of them.
-- **It holds none:** the directory is its own root, compiled as one program (above) to `<directory>/<directory name>` with the
-  target's extension unless `--output=` names the output. No target can be asked for there: a delegation that names one
-  is refused, `` error: <file> asks for the target `<word>` of `<directory>`, which holds no `.maxproj` file, so it has no
-  targets: drop `target:`, or give `<directory>` a project file ``.
+- **It holds none:** the directory is its own root, compiled as one program (above), with [the settings of a
+  directory](#the-settings-of-a-directory), to `<directory>/<directory name>` with the target's extension unless `--output=`
+  names the output. No target can be asked for there: a delegation that names one is refused, `` error: <file> asks for the
+  target `<word>` of `<directory>`, which holds no `.maxproj` file, so it has no targets: drop `target:`, or give
+  `<directory>` a project file ``.
 
 A file is always compiled as it is; `maxon build app.maxon` compiles that file whatever project file sits beside it.
+
+#### The settings of a directory
+
+`maxon check <directory>`, `maxon execute <directory>`, `maxon build <directory>` of a directory that holds no `.maxproj` file
+and a delegation to such a directory compile it with the settings that a project file gives it: the outermost one in or above
+the directory. Every target of that file is run as far as it describes its sources, in the order they are declared, and the
+settings are those of the first one whose source is exactly that directory:
+
+- its `defines`, before those of the command line, so that `--define=` wins;
+- for `build` and `execute`, its `debug_info` and `version`;
+- its [C libraries](#c-libraries), whose declarations `build` and `execute` write and compare as a build of the target does,
+  and `check` compares.
+
+A directory that no target builds, and one with no project file in or above it, is compiled with no settings. A project file
+that does not compile, or a target that fails or is refused, refuses the command. Because the targets run, what they print comes
+before the output of the command, and before that of the program that `execute` runs, and they are handed the command's
+standard input, as the programs that `check` runs are. A target that delegates to such a directory of its own project is run
+once more for it. Naming one file, as `maxon execute tools/gen/main.maxon`, runs no target and takes no settings.
 
 **One project per tree.** A `.maxproj` file inside the tree of another project is refused with
 `E2074`, whichever of the two projects is built, and `maxon init` refuses to create one there. A nested project file is refused
@@ -142,7 +161,7 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 | `target` | string | With `directory`, which of the delegated project's targets to build, as `maxon build` spells it; without it, its sole one. An empty string is refused, and so is any where the directory holds no `.maxproj` file. |
 | `debug_info` | `true` or `false` | Whether the description allows the `.mxdbg` sidecar (default `true`); it is written unless the command line gives `--no-debug-info`. |
 | `version` | string | A dotted version stamped into the binary: a `VS_VERSIONINFO` resource on Windows and `LC_SOURCE_VERSION` on macOS. Linux binaries carry no product version. Without it, the binary reports `0.0.0.0`, and a missing component is 0. A component that is not a number is refused on every target, and one the target's field cannot hold is refused too: each Windows component holds 0 to 65535 (four at most); on macOS the first holds 0 to 16777215 and the next four 0 to 1023. |
-| `defines` | list of `name=value` strings | The same as `--define=` on the command line, for every command that compiles the root: `build`, `check`, `lint`, `fix`, `safeffi check`, `test`, `interp`, `rename` and `rewrite --services` of it, and of a file of tests in it, and the language server's checks of it and its `maxon/generateIR` of a file in it. |
+| `defines` | list of `name=value` strings | The same as `--define=` on the command line, for every command that compiles the root: `build`, `execute` of the directory, `check`, `lint`, `fix`, `safeffi check`, `test`, `interp`, `rename` and `rewrite --services` of it, and of a file of tests in it, and the language server's checks of it and its `maxon/generateIR` of a file in it. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
 | `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. A build checks them and nothing else; `maxon lsp` runs the project file again when one of them appears, disappears or changes its bytes (see [The language server](/docs/cli/#the-language-server)). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
 | `foreign_libraries` | list of objects | The [C libraries](#c-libraries) whose declarations the build writes, each with `name`, `header`, `library` and `output` (strings), and optionally `only`, `includes` and `macros` (lists of strings) and `target`. Stating it alongside `directory` is refused. |
@@ -160,13 +179,14 @@ the header:
 | Command | The entries it takes |
 |---|---|
 | `maxon build` of a project's target, or of a directory that holds a `.maxproj` file | those of the described build; a delegating build takes those of the project it delegates to |
+| `maxon build` of a directory that holds no `.maxproj` file, and `maxon execute` of any directory | those of [the settings of the directory](#the-settings-of-a-directory) |
 | `maxon run <task>`, where the task describes a build | those of that build |
 | `maxon test` | those of the target from whose source root the tests are compiled: the target named, the only one, or for a path the first that describes the root holding it. Every run that compiles tests takes them, `--compile-only` among them; `--list` alone compiles nothing and writes nothing |
 | the MCP server's `build` and `debug_start`, `maxon dap`'s `launch` | those of the build that each makes of a project, by running `maxon build` |
 | `maxon check`, `maxon lint` and, with no `--header=`, `maxon safeffi check` of a source root that the `.maxproj` file describes | those of the settings that the root is checked with; they write nothing ([below](#checking-without-writing)) |
 
 A command takes the entries for its target: one whose `target` is another is left out, and `wasm32-wasi`, which has no
-foreign types, takes none. A build of a file or directory with no `.maxproj` file has no entries. A `.maxproj` file in a
+foreign types, takes none. A file that is built or executed has no entries, nor has a directory that no target's settings reach. A `.maxproj` file in a
 directory that the project reaches only through a link (a package) is not run, and nothing is written for it.
 
 **What is written.** Before the compile, the header and the library of an entry are read, unless an agreement holds (below),
@@ -210,8 +230,8 @@ build, and what the header does not decide is a `warning:` line. The program is 
 memory, so no error stands that only follows from what is lacking, and `lint` judges what is added once it is written. Where a build would write a mark to decide, or an entry
 cannot be read, those errors and E3938 are all that is reported. `check` takes an agreement that a build kept, and reads no
 header where one holds; `lint` and `safeffi check` read the headers each time. The language server says the same of an open
-project ([The language server](/docs/cli/#the-language-server)). A subdirectory or a single file is compiled with no settings, so it
-has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
+project ([The language server](/docs/cli/#the-language-server)). A directory or a single file that no target builds is compiled with no
+settings, so it has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
 
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it
@@ -370,13 +390,24 @@ same project. So what a target of a project may ask of its own project follows f
 
 | Command | The targets it runs |
 |---|---|
-| `build`, `lint`, `test` and `safeffi check` with no path, `build <directory>` | the project's one target |
+| `build`, `lint`, `test` and `safeffi check` with no path, `build <directory>` of the directory that holds the project file | the project's one target |
 | `build <target>`, `lint <target>`, `test <target>`, `safeffi check <target>` | that target |
-| `check`, `lint`, `test`, `fix`, `qualify`, `rename`, `interp` and `safeffi check` of a path below the project file, and `rewrite --owners` and `rewrite --services` of one that holds a `spawn` | every target, to find the root that holds the path and its settings |
+| `check`, `lint`, `test`, `fix`, `qualify`, `rename`, `interp` and `safeffi check` of a path below the project file, `build <directory>` of a directory below it, `execute <directory>` of it or of one below it, and `rewrite --owners` and `rewrite --services` of one that holds a `spawn` | every target, to find the root that holds the path and its settings |
 | `safeffi generate` where the file of `--output=` is there already | every target, for the check it then makes in place of writing |
 | `lsp`, for a project that it serves | the targets that it checks |
 | `run <task>` | none; the task, and the targets of the directory that it delegates to |
-| `safeffi generate` that writes a new file, `check` and `lint` of the `.maxproj` or `.maxtasks` file itself, `build <file>`, `execute`, `fmt`, and every other command | none |
+| `safeffi generate` that writes a new file, `check` and `lint` of the `.maxproj` or `.maxtasks` file itself, `build <file>`, `execute <file>`, `fmt`, and every other command | none |
+
+So a target cannot run a generator of its own project by `maxon execute <directory>` or `maxon build <directory>`: the
+command would run the target again to learn how the directory is built.
+
+```text
+error: /home/me/app/app.maxproj: the target `build` started this command, which asks the targets of app.maxproj how '/home/me/app/tools/gen' is built and so would run `build` again without end.
+Move this step to a task of a `.maxtasks` file that no target starts, move '/home/me/app/tools/gen' out of the directory of app.maxproj, or name the file itself where the program is one file.
+```
+
+A task that no target starts runs either command, a directory outside the project's directory is no part of it, and naming
+the one file of a generator (`maxon execute tools/gen/main.maxon`) runs no target.
 
 A target that is delegated to runs once the program that delegates to it has ended, so it is not inside it; a cycle of
 delegations is refused by its depth (see [Delegating to another directory](#delegating-to-another-directory)).

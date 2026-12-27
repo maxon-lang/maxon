@@ -141,6 +141,102 @@ test 'a target that builds another target of its project runs it, and is refused
 	staged.discard()
 end 'a target that builds another target of its project runs it, and is refused where that one builds it again'
 
+// folderRefusalOf is the refusal of `execute` or `build` of folder by a command that the target started, folder being written as
+// a path from the project file's directory, which is `""`. The directory itself has no way out of itself.
+function folderRefusalOf(projectFile String, target String, folder String) returns String
+	let directory = "<TREE>" if folder == "" else "<TREE>/{folder}"
+	let file = "<TREE>/{projectFile}"
+	let out = "" if folder == "" else " move '{directory}' out of the directory of {harness.StagedProjectFileName},"
+	return "error: {file}: the target `{target}` started this command, which asks the targets of {harness.StagedProjectFileName} how '{directory}' is built and so would run `{target}` again without end.\nMove this step to a task of a `.maxtasks` file that no target starts,{out} or name the file itself where the program is one file.\n"
+end 'folderRefusalOf'
+
+// buildingSources is a target called name that builds `src` and, before it, asks the compiler for each of commands, the words of
+// one command each, in order, and ends as the compiler did where one failed.
+function buildingSources(name String, commands StringArray) returns String
+	var asks = ""
+	for command in commands 'commands'
+		var listed = ""
+		for word in command.split(" ") 'words'
+			listed = "\"{word}\"" if listed == "" else "{listed}, \"{word}\""
+		end 'words'
+		asks = "{asks}\tif asked(\".\", words: [{listed}]) != 0 then return InnerFailed\n"
+	end 'commands'
+	return "\nexport function {name}() returns ExitCode\n{asks}\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend '{name}'\n"
+end 'buildingSources'
+
+function greetingFile(path String, greeting String) returns harness.TreeFile
+	return harness.TreeFile.make(path, content: harness.greetingSource(greeting))
+end 'greetingFile'
+
+let OwnFolderCaseDirName = "cli-run-of-a-target-inside-itself-by-a-folder"
+
+test 'a target that executes or builds a folder of its own project is refused, naming the folder and the ways out'
+	let target = "\nexport function app() returns ExitCode\n\tnoted(\"app\")\n\tlet code = asked(\".\", words: variable(\"{AskedVariable}\").split(\" \"))\n\tif code != 0 then return code\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'app'\n"
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: "{RunnerHelpers}{target}"), greetingFile("src/{harness.StagedProgramFileName}", greeting: "src"), greetingFile("tools/gen/{harness.StagedProgramFileName}", greeting: "gen")]
+	let staged = harness.CommandCase.stagedIn(OwnFolderCaseDirName, files: files)
+	for (asked, folder) in [("execute src", "src"), ("build src", "src"), ("execute tools/gen", "tools/gen"), ("build tools/gen", "tools/gen"), ("execute .", "")] 'commands'
+		let what = "`maxon build` of a project whose target runs `maxon {asked}`"
+		let ran = runJournaled(staged, directory: "", arguments: [harness.BuildCommandName], value: asked.clone())
+		try expectJournal(staged, runs: "app\n", what: what)
+		try Expect.equal(harness.normalizedOutput(ran.stderr, staged: staged.tree), expected: "{folderRefusalOf(harness.StagedProjectFileName, target: "app", folder: folder)}{OuterEnd}", message: "{what} wrote another standard error.")
+		try Expect.isTrue(ran.status.exitCode().holds(InnerFailedExit), message: "{what} {ran.status.description()}.")
+	end 'commands'
+	harness.expectTree(staged.tree, tree: files, what: "the folders that a target builds of its own project")
+	try staged.expectTemporaryAreaEmpty("the folders that a target builds of its own project")
+	staged.discard()
+end 'a target that executes or builds a folder of its own project is refused, naming the folder and the ways out'
+
+let TaskWayOutCaseDirName = "cli-run-of-a-folder-moved-to-a-task"
+
+test 'a folder of a project is executed and built by a task that no target starts'
+	let task = "\nexport function made() returns ExitCode\n\tif asked(\".\", words: [\"execute\", \"tools/gen\"]) != 0 then return InnerFailed\n\tif asked(\".\", words: [\"build\", \"tools/gen\", \"--output=gen-built\"]) != 0 then return InnerFailed\n\treturn asked(\".\", words: [\"build\"])\nend 'made'\n"
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: buildingSources("app", commands: StringArray.create(0))), harness.TreeFile.make("app.maxtasks", content: "{RunnerHelpers}{task}"), greetingFile("src/{harness.StagedProgramFileName}", greeting: "src"), greetingFile("tools/gen/{harness.StagedProgramFileName}", greeting: "gen")]
+	let staged = harness.CommandCase.stagedIn(TaskWayOutCaseDirName, files: files)
+	let ran = runJournaled(staged, directory: "", arguments: [harness.RunCommandName, "made"])
+	try expectSucceeded(ran, what: "`maxon run made`")
+	try Expect.contains(ran.stdout, needle: "gen\n", message: "the task did not run the generator.")
+	staged.discard()
+end 'a folder of a project is executed and built by a task that no target starts'
+
+let OutsideWayOutCaseDirName = "cli-run-of-a-folder-outside-the-project"
+
+test 'a target executes and builds a folder outside its project, with a project file of its own or none, and one file of its project'
+	let commands = ["execute ../bare", "build ../bare --output=bare-built", "execute ../owned", "build ../owned", "execute tools/gen/main.maxon", "build tools/gen/main.maxon --output=file-built"]
+	let owned = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", defines: [\"Greeting=owned\"])\n\treturn 0\nend 'build'\n"
+	let files = [harness.TreeFile.make("project/{harness.StagedProjectFileName}", content: "{RunnerHelpers}{buildingSources("app", commands: commands)}"), greetingFile("project/src/{harness.StagedProgramFileName}", greeting: "src"), greetingFile("project/tools/gen/{harness.StagedProgramFileName}", greeting: "file"), greetingFile("bare/{harness.StagedProgramFileName}", greeting: "bare"), greetingFile("owned/{harness.StagedProgramFileName}", greeting: harness.DefaultGreeting), harness.TreeFile.make("owned/{harness.StagedProjectFileName}", content: owned)]
+	let staged = harness.CommandCase.stagedIn(OutsideWayOutCaseDirName, files: files)
+	let what = "`maxon build` of a project whose target runs folders outside it and a file of it"
+	let ran = runJournaled(staged, directory: "project", arguments: [harness.BuildCommandName])
+	try expectSucceeded(ran, what: what)
+	for printed in ["bare\n", "owned\n", "file\n"] 'programs'
+		try Expect.contains(ran.stdout, needle: printed.clone(), message: "{what} did not run the program that prints {printed}")
+	end 'programs'
+	staged.discard()
+end 'a target executes and builds a folder outside its project, with a project file of its own or none, and one file of its project'
+
+let AnotherProjectFoldersCaseDirName = "cli-run-of-a-folder-of-another-project"
+
+test 'a target executes a folder of another project with its settings, and is refused where that project comes back to it'
+	var files = [harness.TreeFile.make("a/{harness.StagedProjectFileName}", content: "{RunnerHelpers}{buildingSources("app", commands: ["execute ../b/src", "execute ../b/tools"])}"), greetingFile("a/src/{harness.StagedProgramFileName}", greeting: "a")]
+	let other = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"Greeting=taken\"])\n\treturn 0\nend 'build'\n"
+	files.push(harness.TreeFile.make("b/{harness.StagedProjectFileName}", content: other))
+	files.push(greetingFile("b/src/{harness.StagedProgramFileName}", greeting: harness.DefaultGreeting))
+	files.push(greetingFile("b/tools/{harness.StagedProgramFileName}", greeting: "plain"))
+	files.push(harness.TreeFile.make("c/{harness.StagedProjectFileName}", content: "{RunnerHelpers}{buildingSources("app", commands: ["build ../d/src"])}"))
+	files.push(greetingFile("c/src/{harness.StagedProgramFileName}", greeting: "c"))
+	files.push(harness.TreeFile.make("d/{harness.StagedProjectFileName}", content: "{RunnerHelpers}{buildingSources("app", commands: ["execute ../c/src"])}"))
+	files.push(greetingFile("d/src/{harness.StagedProgramFileName}", greeting: "d"))
+	let staged = harness.CommandCase.stagedIn(AnotherProjectFoldersCaseDirName, files: files)
+	let ran = runJournaled(staged, directory: "a", arguments: [harness.BuildCommandName])
+	try expectSucceeded(ran, what: "`maxon build` of `a`")
+	for printed in ["taken\n", "plain\n"] 'programs'
+		try Expect.contains(ran.stdout, needle: printed.clone(), message: "`maxon build` of `a` did not run the program that prints {printed}")
+	end 'programs'
+	let back = runJournaled(staged, directory: "c", arguments: [harness.BuildCommandName])
+	try Expect.equal(harness.normalizedOutput(back.stderr, staged: staged.tree), expected: "{folderRefusalOf("c/{harness.StagedProjectFileName}", target: "app", folder: "c/src")}{OuterEnd}{OuterEnd}", message: "`maxon build` of `c`, which builds a folder of `d`, which executes one of `c`, wrote another standard error.")
+	staged.discard()
+end 'a target executes a folder of another project with its settings, and is refused where that project comes back to it'
+
 let RootsCaseDirName = "cli-run-of-a-target-inside-itself-beside-others"
 
 test 'a command that runs every target of a project is refused before it runs any where one of them started it'

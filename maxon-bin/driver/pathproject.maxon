@@ -45,11 +45,13 @@ typealias ProjectRootsList = Array with ProjectRoots
 // directory, with the options of the command that asks, whose home and build cache its runners take (describedThroughSteps).
 type RootDecisions
 	var options as Options
+	// builtFolder is the directory that `build` or `execute` asks about (programSettings), none for any other command.
+	var builtFolder as Option with String
 	var decided as ProjectRootsList
 	var byDir as table.StringMap with Count
 
 	static function make(options Options) returns RootDecisions
-		return RootDecisions{options: options.clone(), decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
+		return RootDecisions{options: options.clone(), builtFolder: Option.none, decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
 	end 'make'
 
 	// projectOf is the one decision of the project a path is part of (statementOf). In a tier of the home it is the tier's root.
@@ -97,7 +99,7 @@ type RootDecisions
 	function decisionIn(mutates self, dir String) returns Option with Count
 		var at as Count
 		if byDir.find(dir, slot: at) then return Option.some(byDir.valueAt(at))
-		let roots = projectRootsIn(dir, options: options)
+		let roots = projectRootsIn(dir, builtFolder: builtFolder, options: options)
 		if not roots.isSome() then return Option.none
 		let index = decided.count()
 		decided.push(roots.unwrap())
@@ -143,17 +145,17 @@ function projectOfPath(path String, options Options) returns PathProject
 end 'projectOfPath'
 
 // projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
-function projectRootsIn(dir String, options Options) returns Option with ProjectRoots
+function projectRootsIn(dir String, builtFolder Option with String, options Options) returns Option with ProjectRoots
 	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension, conditions: projectfile.runnerConditions(), climbing: true) 'roster'
-		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, options: options))
+		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, builtFolder: builtFolder, options: options))
 		refused(refusal) gives Option.some(ProjectRoots.refused(refusal, dir: dir.clone()))
 		noProjectFile gives Option.none
 	end 'roster'
 end 'projectRootsIn'
 
-function describedRoots(projectFile String, targets projectfile.DeclaredTargets, options Options) returns ProjectRoots
+function describedRoots(projectFile String, targets projectfile.DeclaredTargets, builtFolder Option with String, options Options) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
-	match consumes projectfile.refusedAmong(projectFile, targets: targets) 'again'
+	match consumes projectfile.refusedAmong(projectFile, targets: targets, builtFolder: builtFolder) 'again'
 		some(refusal) then return ProjectRoots.refused(refusal, dir: dir)
 		none then break
 	end 'again'
@@ -222,9 +224,10 @@ function rootAmong(path String, projectFile String, roots projectfile.DescribedR
 end 'rootAmong'
 
 // programSettings is the settings that a program read from path is compiled with: those of the root that the project file above
-// it describes where path is that root, as `build` compiles it, and none for any other path, a project file or a file of tasks,
-// which is checked alone, among them.
-function programSettings(path String, options Options) returns ProgramSettings
+// it describes where path is that root, and none for any other path, a project file or a file of tasks, which is checked alone,
+// among them. `check` asks it of its path. `build` and `execute` ask it of a directory and state compiles, which words their
+// refusal inside a run of a target.
+function programSettings(path String, compiles bool, options Options) returns ProgramSettings
 	if project.isDriverFilePath(path) then return ProgramSettings.read(projectfile.Settings.undescribed())
 	let full = project.absolutePath(path)
 	var file as String
@@ -235,6 +238,7 @@ function programSettings(path String, options Options) returns ProgramSettings
 	end 'stated'
 	var places = project.Places.new()
 	var decisions = RootDecisions.make(options)
+	if compiles then decisions.builtFolder = Option.some(full.clone())
 	let index = decisions.decisionFor(full, dir: project.parentDir(file))
 	if not index.isSome() then return ProgramSettings.read(projectfile.Settings.undescribed())
 	return match decisions.atIndex(index.unwrap()) 'roots'
@@ -418,7 +422,7 @@ function placedPathOf(path String, options Options) returns PlacedPath
 end 'placedPathOf'
 
 function programPlaced(path String, options Options) returns PlacedPath
-	return match consumes programSettings(path, options: options) 'settings'
+	return match consumes programSettings(path, compiles: false, options: options) 'settings'
 		read(settings) gives PlacedPath.found(ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: settings))
 		refused(refusal) gives PlacedPath.refused(refusal)
 	end 'settings'

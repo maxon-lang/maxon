@@ -263,6 +263,15 @@ type Options
 		return settled
 	end 'settledBy'
 
+	// builtWith is settledBy for a compile that makes an executable, which is stamped with the settings' version and has debug
+	// info only where neither side turns it off.
+	function builtWith(settings projectfile.Settings) returns Options
+		var built = self.settledBy(settings)
+		built.productVersion = settings.version.clone()
+		built.debugInfo = built.debugInfo and settings.debugInfo
+		return built
+	end 'builtWith'
+
 	// conditions is what the directives of a compile with these options read.
 	function conditions() returns syntax.BuildConditions
 		return syntax.BuildConditions.make(target, debugStream: debugStream, bootstrap: bootstrap)
@@ -743,7 +752,7 @@ end 'buildCommand'
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode throws ast.OutputRefusal
 	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
 		resolved(described, settings) gives try buildDescribed(described, settings: settings, output: output, options: options)
-		rooted(directory, _) gives try buildRoot(directory, output: output, options: options)
+		rooted(directory, _) gives try buildFolder(directory, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
 		stopped panic("buildThroughSteps: a command-line build is never stopped")
@@ -859,16 +868,27 @@ end 'buildDescribed'
 // projectDir are reported first, and the compile writes its record once it succeeds.
 function builtAndRepeated(source String, output String, settings projectfile.Settings, rebuild bool, projectDir String, options Options) returns ExitCode throws ast.OutputRefusal
 	if reportBreakingChanges(projectDir) == RecordVerdict.refused then return commandline.refusedExitCode
-	var built = options.settledBy(settings)
+	var built = options.builtWith(settings)
 	built.recordedProject = ProjectRecord.keptFor(projectDir.clone())
-	built.productVersion = settings.version.clone()
-	built.debugInfo = built.debugInfo and settings.debugInfo
-	if built.sidecarFlag.isSome() and not built.debugInfo then return refusedWithoutSidecar(built.sidecarFlag.unwrap(), projectTurnsOff: not settings.debugInfo)
+	match consumes sidecarRefusal(built, settings: settings) 'sidecar'
+		some(code) then return code
+		none then break
+	end 'sidecar'
 	built.keepsRunning = rebuild
 	let code = try deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput(projectfile.ProgramPlace.followed)))
 end 'builtAndRepeated'
+
+// sidecarRefusal is the exit of a build under settings, once it is refused, where built, its options, were given an option that
+// needs the debug-info sidecar and write none.
+function sidecarRefusal(built Options, settings projectfile.Settings) returns Option with ExitCode
+	if built.debugInfo then return Option.none
+	match built.sidecarFlag 'sidecar'
+		some(flag) then return Option.some(refusedWithoutSidecar(flag, projectTurnsOff: not settings.debugInfo))
+		none then return Option.none
+	end 'sidecar'
+end 'sidecarRefusal'
 
 // refusedWithoutSidecar refuses a build given an option that needs the debug-info sidecar (commandline.sidecarFlagIn) and writing
 // none: the sidecar places the points or the code addresses that the counts and the profile are of.
@@ -989,6 +1009,22 @@ function buildPaths(paths StringArray, output String, options Options) returns E
 	return try buildRoot(path, output: output, options: options)
 end 'buildPaths'
 
+// buildFolder builds the directory dir, which has no project file of its own, as its own root, with the settings that a project
+// file above gives it (programSettings).
+function buildFolder(dir String, output String, options Options) returns ExitCode throws ast.OutputRefusal
+	var settings as projectfile.Settings
+	match consumes programSettings(dir, compiles: true, options: options) 'settings'
+		read(found) then settings = found
+		refused(refusal) then return printRefusal(refusal)
+	end 'settings'
+	let built = options.builtWith(settings)
+	match consumes sidecarRefusal(built, settings: settings) 'sidecar'
+		some(code) then return code
+		none then break
+	end 'sidecar'
+	return try buildRoot(dir, output: output, options: built)
+end 'buildFolder'
+
 // buildRoot compiles the source root at path, a file or a directory, as one program, to output or else to the executable
 // named for the path.
 function buildRoot(path String, output String, options Options) returns ExitCode throws ast.OutputRefusal
@@ -1011,17 +1047,24 @@ end 'executableName'
 
 let dotByte = 46 as Byte
 
-// executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
+// executeProgram builds the program to a temporary executable, a directory with the settings that `check` of it takes
+// (programSettings) and its C declarations followed, runs it and passes on what it wrote and its exit code.
 function executeProgram(path String, arguments StringArray, options Options) returns ExitCode throws ast.OutputRefusal
 	match consumes refusedProgramPath(commandline.executeCommandName, path: path, home: options.home) 'refused'
 		some(code) then return code
 		none then break
 	end 'refused'
-	let exe = try temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
-	let temporary = TemporaryExecutable.registered(options.scratches, exe: exe, options: options)
 	var building = options.clone()
+	if project.isDirectoryPath(path) 'folder'
+		match consumes programSettings(path, compiles: true, options: options) 'settings'
+			read(settings) then building = options.builtWith(settings)
+			refused(refusal) then return printRefusal(refusal)
+		end 'settings'
+	end 'folder'
 	building.keepsRunning = true
-	var code = buildPath(path, output: exe, options: building, hold: Option.none).unstopped().code
+	let exe = try temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
+	let temporary = TemporaryExecutable.registered(options.scratches, exe: exe, options: building)
+	var code = declaredBuild(path, output: exe, options: building)
 	if code == 0 'compiled'
 		let ran = projectfile.forwarded(exe, arguments: arguments, input: options.programInput(projectfile.ProgramPlace.last))
 		// An order ends the program too, and the command says nothing of that end: after one, this waits for the order's exit.

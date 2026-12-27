@@ -1221,6 +1221,20 @@ release's version as its heading when the release is cut.
   variable or a file that it looked for.
   Fix: run the command from a task, or from another target that it does not run. A task that is to run itself takes other
   words the second time.
+- `maxon build` of a folder that holds no `.maxproj` file, and `maxon execute` of a folder, compile it with the settings of
+  the target of the project file in or above it that builds exactly that folder, as `maxon check` does: its `defines` (a
+  `--define=` wins), `version` and `debug_info`. To learn them every target of that project file is run, and one that fails
+  or a project file that does not compile refuses the command. 0.7.0 ran no target and compiled the folder with no settings.
+  Fix: to compile a folder without a project's settings, move it out of the directory of the project file, or name the one
+  file to build or execute.
+- `maxon execute` of such a folder writes what the targets print, as `maxon run` does, before the program's own output and on
+  the same standard output, and hands them the command's standard input: a script that reads the output of a piped `execute`
+  reads both.
+  Fix: have the targets print with `printError`, or name the one file to execute.
+- A target of a project file that runs a generator of its own project by `maxon execute <folder>` or `maxon build <folder>`
+  is refused: the command would run the target again to learn how the folder is built. 0.7.0 ran the generator.
+  Fix: move the step to a task of a `.maxtasks` file that no target starts, move the folder out of the directory of the
+  project file, or name the file itself (`maxon execute gen/main.maxon`) where the program is one file.
 
 #### Sampler
 

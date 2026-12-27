@@ -1,0 +1,119 @@
+// What `build` and `execute` of a directory take from the project file above it: the settings of the target that describes the
+// directory, which `check` of it takes too, its C libraries among them.
+
+let AppRoot = "src"
+
+let ToolRoot = "tool"
+
+let UndescribedRoot = "other"
+
+let TwoRootsProject = "export function app() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"Greeting=app\"])\n\treturn 0\nend 'app'\n\nexport function tool() returns ExitCode\n\tBuild.build(\"tool\", output: \"toolprogram\", defines: [\"Greeting=tool\"], debugInfo: false)\n\treturn 0\nend 'tool'\n"
+
+let UnboundToolProject = "export function app() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", defines: [\"NoSuchConstant=x\"])\n\treturn 0\nend 'app'\n"
+
+let DelegatingTask = "export function made() returns ExitCode\n\tBuild.delegate(\"src\")\n\treturn 0\nend 'made'\n"
+
+// greetingRoots is a project whose file is projectFile over three directories of the greeting program.
+function greetingRoots(projectFile String) returns harness.TreeFileArray
+	var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFile), harness.TreeFile.make("app.maxtasks", content: DelegatingTask)]
+	for root in [AppRoot, ToolRoot, UndescribedRoot] 'roots'
+		files.push(harness.TreeFile.make("{root}/{harness.StagedProgramFileName}", content: harness.greetingSource(harness.DefaultGreeting)))
+	end 'roots'
+	return files
+end 'greetingRoots'
+
+function expectPrinted(staged harness.CommandCase, words StringArray, printed String) throws TestFailure
+	let what = "`maxon {harness.joined(words, separator: " ")}`"
+	let ran = staged.run(words)
+	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{printed}\n", message: "{what} ran another program")
+end 'expectPrinted'
+
+// expectBuiltPrinting holds `maxon build` over words to an output, `program` in the tree, that prints printed.
+function expectBuiltPrinting(staged harness.CommandCase, words StringArray, printed String) throws TestFailure
+	var arguments = words.clone()
+	arguments.push("--output=program")
+	let what = "`maxon {harness.joined(arguments, separator: " ")}`"
+	let built = staged.run(arguments)
+	try Expect.isTrue(built.succeeded(), message: "{what} {built.status.description()}:\n{built.stdout}{built.stderr}")
+	let program = harness.executableIn(staged.tree, stem: "program")
+	let ran = harness.spawnIn(Executable.path(program), arguments: StringArray.create(0), staged: staged.tree, what: "the program of {what}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{printed}\n", message: "{what} built another program")
+end 'expectBuiltPrinting'
+
+test 'build and execute of a described directory take the defines of the target that describes it, and the command line wins over them'
+	let staged = harness.CommandCase.stagedIn("cli-folder-settings-defines", files: greetingRoots(TwoRootsProject))
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppRoot], printed: "app")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, ToolRoot], printed: "tool")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppRoot, "{harness.DefineFlagPrefix}{harness.GreetingConstantName}=line"], printed: "line")
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, AppRoot], printed: "app")
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, ToolRoot], printed: "tool")
+	let delegated = staged.run([harness.RunCommandName, "made"])
+	try Expect.isTrue(delegated.succeeded(), message: "`maxon run made` {delegated.status.description()}:\n{delegated.stdout}{delegated.stderr}")
+	let program = harness.executableIn(staged.tree.join(AppRoot), stem: AppRoot)
+	let ran = harness.spawnIn(Executable.path(program), arguments: StringArray.create(0), staged: staged.tree, what: "the program of a task that delegates")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "app\n", message: "the task that delegates to a described directory built another program")
+	staged.discard()
+end 'build and execute of a described directory take the defines of the target that describes it, and the command line wins over them'
+
+test 'execute of a described directory writes what the targets print before what the program prints'
+	let project = "export function app() returns ExitCode\n\tprint(\"from the target\\n\")\n\tBuild.build(\"src\", output: \"program\", defines: [\"Greeting=app\"])\n\treturn 0\nend 'app'\n"
+	let staged = harness.CommandCase.stagedIn("cli-folder-settings-target-output", files: greetingRoots(project))
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, AppRoot], printed: "from the target\napp")
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, "src/{harness.StagedProgramFileName}"], printed: harness.DefaultGreeting)
+	staged.discard()
+end 'execute of a described directory writes what the targets print before what the program prints'
+
+test 'a directory that no target describes, and a file of a described one, are built with no settings'
+	let staged = harness.CommandCase.stagedIn("cli-folder-settings-none", files: greetingRoots(TwoRootsProject))
+	for path in [UndescribedRoot, "{AppRoot}/{harness.StagedProgramFileName}"] 'paths'
+		try expectBuiltPrinting(staged, words: [harness.BuildCommandName, path.clone()], printed: harness.DefaultGreeting)
+		try expectPrinted(staged, words: [harness.ExecuteCommandName, path.clone()], printed: harness.DefaultGreeting)
+	end 'paths'
+	staged.discard()
+end 'a directory that no target describes, and a file of a described one, are built with no settings'
+
+test 'check, build and execute of a described directory refuse the same define that names no constant'
+	let staged = harness.CommandCase.stagedIn("cli-folder-settings-unbound", files: greetingRoots(UnboundToolProject))
+	for command in [harness.CheckCommandName, harness.BuildCommandName, harness.ExecuteCommandName] 'commands'
+		let ran = staged.run([command.clone(), AppRoot])
+		try Expect.isTrue(ran.status.exitCode().holds(1) and ran.stderr.contains("error E3149: "), message: "`maxon {command} {AppRoot}` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	end 'commands'
+	staged.discard()
+end 'check, build and execute of a described directory refuse the same define that names no constant'
+
+test 'build of a described directory writes no debug info where its target turns it off'
+	let staged = harness.CommandCase.stagedIn("cli-folder-settings-debug-info", files: greetingRoots(TwoRootsProject))
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, ToolRoot], printed: "tool")
+	let program = harness.executableIn(staged.tree, stem: "program")
+	try Expect.isFalse(File.exists(harness.debugInfoBeside(program)), message: "`maxon build {ToolRoot}` wrote debug info that the target turns off")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppRoot], printed: "app")
+	try Expect.isTrue(File.exists(harness.debugInfoBeside(program)), message: "`maxon build {AppRoot}` wrote no debug info")
+	staged.discard()
+end 'build of a described directory writes no debug info where its target turns it off'
+
+test 'check, build and execute of a described directory refuse a declaration that differs from its header'
+	let project = ForeignBuild.stagedIn("folder-differs", header: "int total(int a, long long b);\n", more: declaring(TotalRow))
+	for command in [harness.CheckCommandName, harness.BuildCommandName, harness.ExecuteCommandName] 'commands'
+		let what = "`maxon {command} src` of a declaration that differs"
+		_ = try project.expectRefused(project.command([command.clone(), "src"]), code: "E3937", wanted: ["'total' differs from {ForeignHeaderName}:1: parameter 2 'b'", "`Total`"], what: what)
+	end 'commands'
+	project.discard()
+end 'check, build and execute of a described directory refuse a declaration that differs from its header'
+
+test 'build and execute of a described directory write its declarations, compile and run'
+	let project = ForeignBuild.stagedIn("folder-writes")
+	var libraries = EnvMap.create()
+	libraries.upsert("LD_LIBRARY_PATH", value: project.staged.tree.path.clone())
+	let executed = project.staged.runWithEnvironment([harness.ExecuteCommandName, "src"], overrides: libraries)
+	try Expect.isTrue(executed.succeeded(), message: "`maxon execute src` {executed.status.description()}:\n{executed.stdout}{executed.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(executed.stdout), expected: "5\n", message: "`maxon execute src` ran another program")
+	let written = project.text(ForeignDeclarationsName)
+	try Expect.isTrue(written.contains(TotalRow), message: "`maxon execute src` wrote:\n{written}")
+	harness.removeFile(project.path(ForeignDeclarationsName))
+	let built = project.command([harness.BuildCommandName, "src", "--output=program"])
+	try Expect.isTrue(built.succeeded(), message: "`maxon build src` {built.status.description()}:\n{built.stdout}{built.stderr}")
+	try Expect.equal(project.text(ForeignDeclarationsName), expected: written, message: "`maxon build src` wrote other declarations")
+	try project.expectRuns("5\n", what: "`maxon build src`")
+	project.discard()
+end 'build and execute of a described directory write its declarations, compile and run'

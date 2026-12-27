@@ -8,7 +8,9 @@ sidebar:
 
 A Maxon project is a directory of `.maxon` files marked by a **`<name>.maxproj`** project file at its
 root. `maxon build` with no path builds a target the project file describes, and so does `maxon build <directory>` of the
-directory that holds it; `maxon build <directory>` of a directory with no project file compiles every source file beneath it.
+directory that holds it; `maxon build <directory>` of a directory with no project file compiles every source file beneath it,
+with the settings of the target of a project file above it that builds exactly that directory, as `maxon check` and
+`maxon execute` of it do ([The settings of a directory](/docs/cli/project-structure/#the-settings-of-a-directory)).
 
 ```text
 myproject/
@@ -178,8 +180,8 @@ the build too, unless the library needs one that is not of the system's own and 
 own. Where the header does not settle a type, the file holds a mark such as `DecidePointer`, and the program does not
 compile until you replace it with one of the choices written above it.
 [`maxon safeffi generate`](/docs/cli/#writing-foreign-declarations) describes what is written, what is left out and
-the choices. `maxon run` and `maxon test` treat the libraries of the build they compile as `maxon build` does
-([C libraries](/docs/cli/project-structure/#c-libraries)). `maxon check`, `maxon lint`, `maxon safeffi check` and the language server
+the choices. `maxon run`, `maxon test` and `maxon execute` of a directory treat the libraries of the build they compile as
+`maxon build` does ([C libraries](/docs/cli/project-structure/#c-libraries)). `maxon check`, `maxon lint`, `maxon safeffi check` and the language server
 say what the declarations of the root lack ([E3938](/docs/cli/error-codes/#e3938--foreignlacks)) or have otherwise than C, and
 write nothing
 ([Checking without writing](/docs/cli/project-structure/#checking-without-writing)).

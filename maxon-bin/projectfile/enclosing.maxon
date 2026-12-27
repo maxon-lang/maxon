@@ -198,29 +198,46 @@ end 'runKeyOf'
 
 // refusedAgain is the refusal of request where this process is part of a run of the same target or task.
 export function refusedAgain(request RunRequest) returns Option with Step
-	return match consumes refusalInside(enclosingRuns(), manifest: request.manifest, entry: request.entry, arguments: request.arguments) 'refusal'
-		some(refusal) gives Option.some(Step.refused(refusal, basis: request.basis.clone()))
-		none gives Option.none
-	end 'refusal'
+	if not isInside(enclosingRuns(), manifest: request.manifest, entry: request.entry, arguments: request.arguments) then return Option.none
+	return Option.some(Step.refused(runAgainRefusal(request.manifest, entry: request.entry), basis: request.basis.clone()))
 end 'refusedAgain'
 
 // refusedAmong is the refusal of a command that runs every one of targets where this process is part of a run of one of them. It is
-// asked before the first of them runs, since the command ends in that refusal whatever the others describe.
-export function refusedAmong(projectFile String, targets DeclaredTargets) returns Option with Refusal
+// asked before the first of them runs, since the command ends in that refusal whatever the others describe. builtFolder is the
+// directory that `build` or `execute` asks them about, none for any other command.
+export function refusedAmong(projectFile String, targets DeclaredTargets, builtFolder Option with String) returns Option with Refusal
 	let runs = enclosingRuns()
 	for target in targets 'targets'
-		let refusal = refusalInside(runs, manifest: projectFile, entry: target.name, arguments: StringArray.create(0))
-		if refusal.isSome() then return refusal
+		if not isInside(runs, manifest: projectFile, entry: target.name, arguments: StringArray.create(0)) then continue 'targets'
+		match builtFolder 'asked'
+			some(folder) then return Option.some(folderAskedRefusal(projectFile, entry: target.name, folder: folder))
+			none then return Option.some(runAgainRefusal(projectFile, entry: target.name))
+		end 'asked'
 	end 'targets'
 	return Option.none
 end 'refusedAmong'
 
-function refusalInside(runs EnclosingRuns, manifest String, entry String, arguments StringArray) returns Option with Refusal
-	if runs.isEmpty() then return Option.none
+function isInside(runs EnclosingRuns, manifest String, entry String, arguments StringArray) returns bool
+	if runs.isEmpty() then return false
 	let key = runKeyOf(manifest, entry: entry, arguments: arguments)
-	if not runs.containsWhere(function(run EnclosingRun) gives run.key == key) then return Option.none
+	return runs.containsWhere(function(run EnclosingRun) gives run.key == key)
+end 'isInside'
+
+// runAgainRefusal is the refusal of a command that would run the target or task entry of manifest inside its own run.
+function runAgainRefusal(manifest String, entry String) returns Refusal
 	let word = entryWordOf(entry)
 	let file = project.absolutePath(manifest)
-	if project.isProjectFilePath(manifest) then return Option.some(Refusal.saying("error: {file}: the target `{word}` started this command, which would run `{word}` again without end.\nRun the command outside `{word}`, as from a task of a `{project.taskFileExtension}` file, or have it name a target that does not start it.\n"))
-	return Option.some(Refusal.saying("error: {file}: the task `{word}` started this command, which would run `{word}` with the same words again without end.\nGive it other words, or have the task call the function it needs.\n"))
-end 'refusalInside'
+	if project.isProjectFilePath(manifest) then return Refusal.saying("error: {file}: the target `{word}` started this command, which would run `{word}` again without end.\nRun the command outside `{word}`, as from a task of a `{project.taskFileExtension}` file, or have it name a target that does not start it.\n")
+	return Refusal.saying("error: {file}: the task `{word}` started this command, which would run `{word}` with the same words again without end.\nGive it other words, or have the task call the function it needs.\n")
+end 'runAgainRefusal'
+
+// folderAskedRefusal is the refusal of `build` or `execute` of folder that the target entry of projectFile started. The project
+// file's own directory cannot be moved out of itself.
+function folderAskedRefusal(projectFile String, entry String, folder String) returns Refusal
+	let word = entryWordOf(entry)
+	let file = project.absolutePath(projectFile)
+	let name = ast.lastComponent(file)
+	var moved = ""
+	if not project.samePlace(folder, b: project.parentDir(file)) then moved = " move '{folder}' out of the directory of {name},"
+	return Refusal.saying("error: {file}: the target `{word}` started this command, which asks the targets of {name} how '{folder}' is built and so would run `{word}` again without end.\nMove this step to a task of a `{project.taskFileExtension}` file that no target starts,{moved} or name the file itself where the program is one file.\n")
+end 'folderAskedRefusal'
