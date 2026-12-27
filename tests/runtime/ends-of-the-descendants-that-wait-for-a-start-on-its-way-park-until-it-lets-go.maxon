@@ -1,10 +1,10 @@
 // An end of the descendants that waits for the starts on their way (startsAwaited) parks until the last of them comes off the count.
 // With a start held (testHoldStartOnWay) and two ends waiting, no thread is woken. A wait whose deadline comes first answers so and
 // leaves the two ends' waits as they were. A wait that a start's end takes off the list as its deadline comes waits for the unit that
-// is on its way, so none is left over: the test takes it off as the last start does and gives the unit late. A wait made as the
-// exit's gate makes it, asleep on a thread of its own, answers at its
-// deadline, and another once the start lets go. Both ends then go on and end the child, and no wait is left listed. The child is a
-// member (runtime/members).
+// is on its way, so none is left over: the test takes it off as the last start does, and gives the unit once the wait has met its
+// deadline and is parked for it. A wait made as the exit's gate makes it, asleep on a thread of its own, answers at its deadline, and
+// another once the start lets go. Both ends then go on and end the child, and no wait is left listed. The child is a member
+// (runtime/members).
 // model-gap: processes
 // with: runtime/members
 // with: runtime/ends
@@ -25,11 +25,20 @@
 // The deadline of a wait that is to pass while the start is held.
 let shortNanos = 50 * nanosPerMilli
 
-// The deadline of the wait that the test takes off the list, far enough for it to be listed first, and how long past it the test
-// gives the wait its unit.
+// The deadline of the wait that the test takes off the list, far enough for it to be listed first. One that comes sooner all the same, as
+// the machine stalls, has the test make another wait with twice the time.
 let takenNanos = 500 * nanosPerMilli
 
-let unitLateNanos = 1000 * nanosPerMilli
+// The record of that wait: the tracking, the deadline, its party, and whether the wait was seen parked for its unit past the deadline.
+let lateTrackingOffset = 0 as Count
+
+let lateDeadlineOffset = 8 as Count
+
+let latePartyOffset = 16 as Count
+
+let lateParkedOffset = 24 as Count
+
+let lateBytes = 32 as Count
 
 // The record that the waiting thread shares with main: the tracking, how many of its waits have answered, and what each answered,
 // set for no start on its way.
@@ -92,24 +101,81 @@ function startRunner(g Count) returns Count
 	return 0
 end 'startRunner'
 
-// takenAtDeadline has a wait listed, takes it off the list as the end of the last start would, and gives it its unit only once its
-// deadline has passed.
+// takenAtDeadline has a wait listed, takes it off the list as the end of the last start would, and gives it its unit only once it has met its
+// deadline and is parked for the unit.
 function takenAtDeadline(tracking Count)
-	let late = partyStarted(__Raw.codeAddress("startsWaited"), argument: tracking, cancelled: false)
-	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 3)
-	lock(tracking, offset: trackHostLockOffset)
-	let taken = listPop(tracking, head: trackStartsWaitersOffset, link: startsWaiterNextOffset)
-	unlock(tracking, offset: trackHostLockOffset)
-	greenSleep(unitLateNanos)
-	say("a wait taken off the list as its deadline comes waits for its unit: {partyParked(late)}\n")
-	greenSemRelease(__Raw.wrappingAdd(taken, right: startsWaiterSemOffset), handoff: false)
-	say("and answers that its deadline passed: {partyAnswered(late, step: "the wait that was taken off") == unset}\n")
+	let late = alloc(lateBytes)
+	__Raw.storeWord(late, offset: lateTrackingOffset, value: tracking)
+	__Raw.storeWord(late, offset: lateParkedOffset, value: unset)
+	let unit = __Raw.wrappingAdd(takenOffList(late), right: startsWaiterSemOffset)
+	let party = __Raw.loadWord(late, offset: latePartyOffset)
+	let look = partySpawned(__Raw.codeAddress("parkedSeen"), argument: late, cancelled: false)
+	if not partyEnds(look) then panic("the wait that was taken off the list was not seen parked past its deadline: {lateState(late)}")
+	let parked = answerTaken(look) == set
+	if not parked then say("the wait that was taken off the list answered before it had its unit: {lateState(late)}\n")
+	say("a wait taken off the list as its deadline comes waits for its unit: {parked}\n")
+	greenSemRelease(unit, handoff: false)
+	say("and answers that its deadline passed: {partyAnswered(party, step: "the wait that was taken off") == unset}\n")
+	free(late)
 end 'takenAtDeadline'
 
-// startsWaited is a party's wait for the starts on their way, set where it found none.
-function startsWaited(tracking Count) returns Count
+// takenOffList starts the wait of a record and takes it off the list before its deadline, and gives its entry.
+function takenOffList(late Count) returns Count
+	let tracking = __Raw.loadWord(late, offset: lateTrackingOffset)
+	var nanos = takenNanos as Count
+	while true 'early'
+		__Raw.storeWord(late, offset: lateDeadlineOffset, value: __Raw.wrappingAdd(monotonicNanos(), right: nanos))
+		let party = partySpawned(__Raw.codeAddress("startsWaited"), argument: late, cancelled: false)
+		__Raw.storeWord(late, offset: latePartyOffset, value: party)
+		watchUntil(__Raw.codeAddress("listedOrAnswered"), argument: late)
+		// The two ends stay listed, so a third is this wait, which was listed last.
+		lock(tracking, offset: trackHostLockOffset)
+		let taken = listPop(tracking, head: trackStartsWaitersOffset, link: startsWaiterNextOffset) if listed(tracking) == 3 else 0
+		unlock(tracking, offset: trackHostLockOffset)
+		if taken != 0 then return taken
+		_ = partyAnswered(party, step: "the wait whose deadline came before it was taken off")
+		nanos = __Raw.wrappingAdd(nanos, right: nanos)
+	end 'early'
+	panic("takenOffList's loop left without a return")
+end 'takenOffList'
+
+// listedOrAnswered is a watch's condition: the wait of a record is listed beside the two ends', or has answered.
+function listedOrAnswered(late Count) returns Count
+	return set if listed(__Raw.loadWord(late, offset: lateTrackingOffset)) == 3 or hasAnswer(__Raw.loadWord(late, offset: latePartyOffset)) else unset
+end 'listedOrAnswered'
+
+// parkedSeen is a party that watches until the wait of a record is parked past its deadline, and is set then, or has answered.
+function parkedSeen(late Count) returns Count
+	watchUntil(__Raw.codeAddress("parkedPastDeadline"), argument: late)
+	return __Raw.loadWord(late, offset: lateParkedOffset)
+end 'parkedSeen'
+
+// parkedPastDeadline is parkedSeen's condition. The wait for the unit has deadlines of its own, each past the wait's, between which it is
+// not parked: so the look that finds it parked keeps that. The deadline is read before the park: one past the wait's own is no longer of
+// its first park.
+function parkedPastDeadline(late Count) returns Count
+	let party = __Raw.loadWord(late, offset: latePartyOffset)
+	let parked = __Raw.loadAcquire(partyGreen(party), offset: greenWhenOffset) > __Raw.loadWord(late, offset: lateDeadlineOffset) and partyParked(party)
+	// The answer is read last: with none then, the green thread that was read was still the party's.
+	if hasAnswer(party) then return set
+	if parked then __Raw.storeWord(late, offset: lateParkedOffset, value: set)
+	return set if parked else unset
+end 'parkedPastDeadline'
+
+// lateState says how the wait of a record stands.
+function lateState(late Count) returns String
+	let party = __Raw.loadWord(late, offset: latePartyOffset)
+	let g = partyGreen(party)
+	let deadline = __Raw.loadWord(late, offset: lateDeadlineOffset)
+	let now = monotonicNanos()
+	let passed = "{__Raw.wrappingSub(now, right: deadline)} ns past" if now >= deadline else "{__Raw.wrappingSub(deadline, right: now)} ns before"
+	return "{passed} its deadline of {deadline}, answered {hasAnswer(party)}, status {__Raw.loadAcquire(g, offset: greenStatusOffset)}, its timer at {__Raw.loadAcquire(g, offset: greenWhenOffset)}, {listed(__Raw.loadWord(late, offset: lateTrackingOffset))} waits listed"
+end 'lateState'
+
+// startsWaited is a party's wait for the starts on their way until the deadline of its record, set where it found none.
+function startsWaited(late Count) returns Count
 	var begun = 0 as Count
-	let quiet = startsAwaited(tracking, deadline: __Raw.wrappingAdd(monotonicNanos(), right: takenNanos), workers: 0, greenThread: true, begunAddress: __Raw.addressOf(begun))
+	let quiet = startsAwaited(__Raw.loadWord(late, offset: lateTrackingOffset), deadline: __Raw.loadWord(late, offset: lateDeadlineOffset), workers: 0, greenThread: true, begunAddress: __Raw.addressOf(begun))
 	return set if quiet else unset
 end 'startsWaited'
 

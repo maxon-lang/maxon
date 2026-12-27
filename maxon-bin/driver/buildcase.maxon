@@ -26,10 +26,6 @@ let wholeLineCommand = "maxon"
 // The command of a prefix is its word between the comment mark and the colon.
 let commandCaseMarkLength = 3 as Count
 
-// A command case compiles a project file and the program it describes, each with the library, which takes longer than a test's
-// run may.
-let buildCaseDeadlineMs = 120000 as Count
-
 // BuildCase is what the directives of a command case say beside an exit code and a standard output: the command and the words
 // after it, the parts its standard output and its standard error hold, and the executables it writes.
 type BuildCase
@@ -75,6 +71,11 @@ end 'applyBuildDirective'
 // buildCaseReportSubject is what the compiler a build case runs is called in the report of the processes it left running.
 let buildCaseReportSubject = "compiler"
 
+// compilerRun is the run of the compiler at compiler with the arguments in directory, under the pins, as the run numbered serial.
+function compilerRun(compiler String, directory String, arguments StringArray, pins HashPins, serial Count) returns ExecutableRun
+	return runExecutable(compiler, runner: TargetRunner.native, directory: directory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: table.compilerRunDeadlineMs, pins: pins, serial: serial, runEnd: Option.none)
+end 'compilerRun'
+
 // runBuildCase runs the command of the case at dir, test index of the run, by compiler, the run's copy (checkout.compilerOfRun),
 // under the run's pins, and holds what it gives to what the case expects.
 function runBuildCase(scratches scratch.Registry.handle, compiler String, dir String, expect Expectation, index Count, pins HashPins) returns TestResult
@@ -92,7 +93,7 @@ function runBuildCase(scratches scratch.Registry.handle, compiler String, dir St
 	for word in expect.build.words 'words'
 		arguments.push(word.clone())
 	end 'words'
-	let result = match consumes runExecutable(compiler, runner: TargetRunner.native, directory: staged, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: buildCaseDeadlineMs, pins: pins, serial: index, runEnd: Option.none) 'run'
+	let result = match consumes compilerRun(compiler, directory: staged, arguments: arguments, pins: pins, serial: index) 'run'
 		ran(out) gives checkBuildRun(out, running: ast.StringList.create(0), staged: staged, expect: expect)
 		leftRunning(out, running) gives checkBuildRun(out, running: running, staged: staged, expect: expect)
 		cannotStart(reason) gives TestResult.failed("cannot run {compiler}: {reason}")

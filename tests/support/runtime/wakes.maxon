@@ -29,8 +29,12 @@
 	// endedByWatchdog waits for a user event that a party signals as it ends, and fails, naming the step, where the watchdog passes
 	// first.
 	export function endedByWatchdog(done Count, step String)
-		if eventWait(done, mode: eventRead, deadline: eventDeadline(watchdogNanos)) != eventReady then panic("{step}: nothing woke it inside the watchdog")
+		if not endsInTime(done) then panic("{step}: nothing woke it inside the watchdog")
 	end 'endedByWatchdog'
+
+	function endsInTime(done Count) returns bool
+		return eventWait(done, mode: eventRead, deadline: eventDeadline(watchdogNanos)) == eventReady
+	end 'endsInTime'
 
 	// partyStarted is partySpawned that gives the party's record once it has parked. It is for a party that stays parked until the test
 	// acts: one that answers by itself may have left every park of its own before the test looks, and has the test fail.
@@ -54,7 +58,7 @@
 		return set if hasAnswer(party) or parked else unset
 	end 'partyParkedOrAnswered'
 
-	function hasAnswer(party Count) returns bool
+	export function hasAnswer(party Count) returns bool
 		return __Raw.loadAcquire(party, offset: partyHasAnswerOffset) == set
 	end 'hasAnswer'
 
@@ -76,7 +80,7 @@
 
 	// partyCancel cancels the coroutine of a party while it waits (cancelWaits), and partyParked is whether it waits on.
 	export function partyCancel(party Count)
-		cancelFromHere(__Raw.loadWord(party, offset: partyGreenOffset))
+		cancelFromHere(partyGreen(party))
 	end 'partyCancel'
 
 	// cancelFromHere cancels a green thread's coroutine from the running thread (cancelWaits), which readies what it wakes on that
@@ -89,8 +93,12 @@
 	end 'cancelFromHere'
 
 	export function partyParked(party Count) returns bool
-		return waitsInPark(__Raw.loadWord(party, offset: partyGreenOffset))
+		return waitsInPark(partyGreen(party))
 	end 'partyParked'
+
+	export function partyGreen(party Count) returns Count
+		return __Raw.loadWord(party, offset: partyGreenOffset)
+	end 'partyGreen'
 
 	// partySleptThroughCancel cancels the coroutine of a parked party and says whether that left it as it was: still parked, having
 	// parked on no event entry anew, so never woken, and with few threads woken.
@@ -130,11 +138,21 @@
 
 	// partyAnswered waits, under the watchdog, for a party's answer, gives its record back and gives the answer.
 	export function partyAnswered(party Count, step String) returns Count
-		let done = __Raw.loadWord(party, offset: partyDoneOffset)
-		endedByWatchdog(done, step: step)
-		eventUserFree(done)
+		endedByWatchdog(__Raw.loadWord(party, offset: partyDoneOffset), step: step)
+		return answerTaken(party)
+	end 'partyAnswered'
+
+	// partyEnds is whether a party has its answer inside the watchdog, for a test that says itself what it finds where it has none. The
+	// answer is then there to take, once (answerTaken).
+	export function partyEnds(party Count) returns bool
+		return endsInTime(__Raw.loadWord(party, offset: partyDoneOffset))
+	end 'partyEnds'
+
+	// answerTaken is the answer of a party that has ended, whose record it gives back.
+	export function answerTaken(party Count) returns Count
+		eventUserFree(__Raw.loadWord(party, offset: partyDoneOffset))
 		let answer = __Raw.loadWord(party, offset: partyAnswerOffset)
 		free(party)
 		return answer
-	end 'partyAnswered'
+	end 'answerTaken'
 #endif
