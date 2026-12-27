@@ -5697,7 +5697,8 @@ of tests writes one record more, the last act of the exit door at an end that `m
 (`runtime/output.maxon`, `testEndWrite`; every other build calls an empty hook in its place, copied as nothing, `ir.testEndSwaps`), with the token of its
 launch, which no process that a test starts is given: a process without it died, by a panic, a fault or a signal, whatever its
 exit code. Where its last test had ended, that test is CRASHED, or keeps its own failure, with how the process ended and what
-it wrote of its end (`withProcessEnd`); a test that was running when the process died and has nothing else to show says how
+it wrote of its end (`withProcessEnd`, in `maxon-bin/driver/testjudge.maxon`, whose `judgedLaunch` judges a launch's tests
+for this run and for the one test that `maxon dap` launches); a test that was running when the process died and has nothing else to show says how
 the process ended too. The record comes after the exit claim, so a panic that begins as `main` ends either
 ends the process, and there is no record, or writes nothing. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live
 exits with the runtime's leak code, 99 (maxon's runtime has 101); a leak names no test, so as maxon's `TestExecutor` does, the
@@ -5716,7 +5717,7 @@ process holds once it ends (`runtime/Process.maxon`); after each test the dispat
 (`Configuration.endsTreeAtExit`, `launch.maxon`'s `startedRun`), and names each process it ended. The runner takes the frames that
 carry this run's token out of the output (maxon's `StderrAudit`; one with no token or another run's is a child's output that a test
 echoed): a test that left a process fails with maxon's `the test left N process(es) running: ...; wait for the end of every process it starts
-before it ends, on its handle (`Process.open(pid)`, then `waitExit`)`, one whose frames and count disagree fails with maxon's count report, what the end at the exit named goes to the
+before it ends, on its handle (the one its start gave, or `ProcessIdentity.open()`, then `waitExit`)`, one whose frames and count disagree fails with maxon's count report, what the end at the exit named goes to the
 test that began and never ended (one that took the process down, which is CRASHED with the report), and processes left at the end
 of a process whose tests all passed are traced as a leak is, by running each test alone. Every launch is given the run's hash pins too, `MAXON_HASH_SEED` (the
 one the runner's environment pins, or 16 hexadecimal digits drawn for the run) and `MAXON_HASH_TIER` (the one it names, or `aes`

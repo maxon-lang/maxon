@@ -11151,8 +11151,8 @@ reported as a failure naming the error and the line of the operation that threw 
 `TestScratch` names the two directories `maxon test` makes for each test process, empty when the process
 starts ([Scratch directories](CLI_REFERENCE.md#commands)). The runner removes both when the process ends,
 and a process that passes but leaves an entry in either fails, naming the entry. Each directory is named by
-its physical path, every symbolic link along it resolved. `maxon dap` makes the same two for the test it launches, removes
-them at its end and holds the test to nothing it leaves there.
+its physical path, every symbolic link along it resolved. `maxon dap` makes the same two for the test it launches, and holds
+the test to leaving nothing there as the runner does.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|

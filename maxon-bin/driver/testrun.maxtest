@@ -115,7 +115,7 @@ test 'a process came to its end only by the record of its own launch, whatever i
 	expectDeath("", status: TerminationStatus.exited(0), dies: true)
 	expectDeath(endRecordOf(another), status: TerminationStatus.exited(0), dies: true)
 	expectDeath(endRecordOf(launchToken), status: TerminationStatus.signalled(9), dies: true)
-	for unread in [Launch.make(LaunchEnd.outlived, stderr: "", token: launchToken.clone(), exitLeft: ast.StringList.create(0)), Launch.unstarted("no such file")] 'unread'
+	for unread in [Launch.make(LaunchEnd.outlived, stderr: "", token: launchToken.clone(), exitLeft: ExitLeft.ended(ast.StringList.create(0))), Launch.unstarted("no such file")] 'unread'
 		if unread.deathReport(walkStream(unread)).isSome() then panic("testrun: a launch that has no end of its own died")
 	end 'unread'
 end 'a process came to its end only by the record of its own launch, whatever its exit code, and by no signal'
@@ -164,7 +164,7 @@ end 'a test that fails run alone takes that result under a note that says what i
 test 'a test that cannot be started alone did not run, with the reason, and no test fails with the others'
 	var standIn = StandIn.make("an executable of tests that is not there")
 	let plan = standIn.plan(FilePath.joinedSpelling(standIn.made.path, name: "absent"))
-	let results = withProcessFaultAttribution(plan, group: standIn.group, results: passedResults(standIn.group), fault: ProcessFault.leaked(""))
+	let results = withProcessFaultAttribution(AloneRuns.planned(plan.clone()), group: standIn.group, results: passedResults(standIn.group), fault: ProcessFault.leaked(""))
 	for result in results 'results'
 		if result.outcome != UnitOutcome.didNotRun or not result.output.contains(couldNotLaunchPrefix) then panic("testrun: a test that could not be started alone is {outcomeLabel(result.outcome)}: {result.output}")
 	end 'results'
@@ -218,7 +218,7 @@ end 'the end of what a test left running panics with the text of the error that 
 test 'the JSON report of a test that failed and then timed out names the error and its line'
 	let apart = ir.testProtocolSeparator
 	let stderr = "{beganRecordOf(0)}said\n{ir.testProtocolWrapper}Boom{apart}bang{apart}a.maxtest{apart}4{ir.testProtocolWrapper}\n"
-	let launch = Launch.make(LaunchEnd.outlived, stderr: stderr, token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+	let launch = Launch.make(LaunchEnd.outlived, stderr: stderr, token: launchToken.clone(), exitLeft: ExitLeft.ended(ast.StringList.create(0)))
 	var results = UnitResults.create(0)
 	results.push(timedOutResult(twoTests(), index: 0, launch: launch))
 	var files = UnitResultFiles.create(0)
@@ -239,6 +239,17 @@ test 'a line of a test s output that reads as a begin or an end record with no t
 	if observed.lines.joined(separator: "\n") != "{began}\n{ended}" then panic("testrun: the output of the test lost a line of a record's shape")
 end 'a line of a test s output that reads as a begin or an end record with no token, or another s, is its output'
 
+// A debugger gives the code that a shell reports for an end, and not whether a signal gave it, nor what the end of the process's
+// tree at its exit ended.
+test 'a process whose ending signal is not known is judged by its records, whatever its exit code'
+	let passing = "{testRecords(0, output: "")}{endRecordOf(launchToken)}"
+	expectJudgedUnderDebugger(passing, code: 7, outcome: UnitOutcome.passed, said: "")
+	expectJudgedUnderDebugger(passing, code: backend.leakExitCode, outcome: UnitOutcome.leaked, said: "")
+	expectJudgedUnderDebugger(testRecords(0, output: ""), code: 137, outcome: UnitOutcome.crashed, said: "{diedAfterItsEndText} (the process ended with exit code 137); {diedAdvice}")
+	expectJudgedUnderDebugger("{beganRecordOf(0)}{endRecordOf(launchToken)}", code: 0, outcome: UnitOutcome.crashed, said: "")
+	expectJudgedUnderDebugger("", code: 1, outcome: UnitOutcome.didNotRun, said: nothingStartedText)
+end 'a process whose ending signal is not known is judged by its records, whatever its exit code'
+
 // launchToken is the token of every launch that the tests make.
 let launchToken = "7-2"
 
@@ -258,13 +269,25 @@ function testRecords(index Count, output String, outcome String = protocolPass, 
 end 'testRecords'
 
 function endedLaunch(stderr String, status TerminationStatus) returns Launch
-	return Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ast.StringList.create(0))
+	return Launch.make(LaunchEnd.ran(status.clone()), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ExitLeft.ended(ast.StringList.create(0)))
 end 'endedLaunch'
 
 function expectDeath(stderr String, status TerminationStatus, dies bool)
 	let launch = endedLaunch(stderr, status: status)
 	if launch.deathReport(walkStream(launch)).isSome() != dies then panic("testrun: a process that {target.endWords(status)} and wrote {stderr} died is {not dies}")
 end 'expectDeath'
+
+// expectJudgedUnderDebugger judges the one test of a process that wrote stderr and that a debugger saw end with code.
+function expectJudgedUnderDebugger(stderr String, code Count, outcome UnitOutcome, said String)
+	var group = TestGroup.make("/projects/tested/a.maxon", runner: "runA")
+	group.tests.push(DiscoveredTest.make("a ledger", line: 1, index: 0))
+	let launch = Launch.make(LaunchEnd.signalNotKnown(code), stderr: stderr.clone(), token: launchToken.clone(), exitLeft: ExitLeft.notKnown)
+	var expected = Indices.create(0)
+	expected.push(0)
+	let judged = judgedLaunch(AloneRuns.oneTest, group: group, expected: expected, launch: launch, walk: walkStream(launch))
+	let result = try judged.results.get(0) otherwise panic("testrun: the test has no result")
+	table.assertEqStr("{outcomeState(result.outcome)}: {result.said}", expected: "{outcomeState(outcome)}: {said}", label: "a process that ended with exit code {code} and wrote {stderr.replace(ir.testProtocolWrapper, with: "<marker>")}")
+end 'expectJudgedUnderDebugger'
 
 function twoTests(file String = "/projects/tested/a.maxon") returns TestGroup
 	var group = TestGroup.make(file.clone(), runner: "runA")
@@ -367,7 +390,7 @@ end 'passedResults'
 // result of the test that passed.
 function expectLoneNote(plan LaunchPlan, group TestGroup, fault ProcessFault, showed String)
 	let note = "passed beside the other tests of its process, which then {showed}; run alone to find the cause, it gave this result"
-	let files = oneFile(withProcessFaultAttribution(plan, group: group, results: passedResults(group), fault: fault))
+	let files = oneFile(withProcessFaultAttribution(AloneRuns.planned(plan.clone()), group: group, results: passedResults(group), fault: fault))
 	let report = textReport(files)
 	for part in ["  ✓ a ledger\n  ✗ a journal", "FAIL  a.maxtest > a journal\n  {note}\n  {noAssertionMessageText}\n", " 1 pass\n 1 fail\n"] 'parts'
 		if not report.contains(part) then panic("testrun: the report of a test that failed alone is\n{report}\nand not of\n{part}")

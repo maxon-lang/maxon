@@ -1,0 +1,332 @@
+// The judgement of the tests of one process, which `maxon test` and `maxon dap`'s Debug Test both take: from the records of
+// the process, how it ended, what was left at its exit and what it left in its scratch directories, each test's result and the
+// words that say why.
+
+let nothingStartedText = "the process died before this test began, and re-running the remainder made no progress"
+
+let leakedTogetherText = "these tests passed, but the process that ran them reported a memory leak, and no single test leaked when run alone; look for a test whose cleanup depends on what another test in the process did"
+
+let testsInProcessPrefix = "tests in that process: "
+
+let leftAloneText = "the test passed but its scratch directories were not left clean; remove what a test creates there before it ends:"
+
+let leftTogetherText = "these tests passed, but the process that ran them left entries in its scratch directories, and no single test left them when run alone; look for a test whose cleanup depends on what another test in the process did:"
+
+let runningTogetherText = "these tests passed, but the process that ran them left processes running after its last test ended, and no single test left them when run alone; look for a test whose processes outlive it, and wait for the end of every process a test starts before it ends, on its handle (the one its start gave, or `ProcessIdentity.open()`, then `waitExit`):"
+
+let testReportSubject = "test"
+
+let testBinaryName = "the test binary"
+
+let diedAfterItsEndText = "the test had ended when its process died"
+
+let diedInItText = "the test took its process down"
+
+let diedAdvice = "end what a test starts, and wait for its end, before the test ends"
+
+// TestVerdict is the word that `maxon dap` gives for a launched test in `maxonTestVerdict`, which the VS Code extension reads.
+enum TestVerdict
+	passed
+	failed
+	leaked
+	errored
+end 'TestVerdict'
+
+function testVerdictFor(outcome UnitOutcome) returns TestVerdict
+	return match outcome 'which'
+		passed gives TestVerdict.passed
+		failed gives TestVerdict.failed
+		leaked gives TestVerdict.leaked
+		crashed or
+		didNotRun or
+		timedOut gives TestVerdict.errored
+	end 'which'
+end 'testVerdictFor'
+
+// ExitLeft is what the end of a process's tree at its exit ended, a line each, or that nothing listed it.
+union ExitLeft
+	ended(entries ast.StringList)
+	notKnown
+end 'ExitLeft'
+
+// endedItself is whether a process that ended came to its end: main returned, or the program called Process.exit, whatever the
+// code. The record it wrote last says so, and a panic, a fault or a kill by the system leaves none; the exit code decides nothing,
+// since a test may set any. A signal is a death even past the record.
+function endedItself(status TerminationStatus, walk StreamWalk) returns bool
+	return match status 'status'
+		exited gives walk.completed
+		signalled gives false
+	end 'status'
+end 'endedItself'
+
+// deathText is the report of a death, howEnded saying how the process ended.
+function deathText(howEnded String, walk StreamWalk) returns String
+	let lead = diedInItText if walk.lastUnended() else diedAfterItsEndText
+	let ended = "{lead} (the process {howEnded}); {diedAdvice}"
+	let wrote = walk.endText()
+	let report = ended if wrote == "" else "{ended}:\n{wrote}"
+	if walk.leftAtExit.count() == 0 then return report
+	return "{report}\n{leftRunningReport(testReportSubject, entries: walk.leftAtExit)}"
+end 'deathText'
+
+// LaunchJudgement is the judgement of one launch: the results of the tests that it answers for, and the tests that its process
+// did not reach, which are to be run in another.
+type LaunchJudgement
+	var results as UnitResults
+	var unreached as Indices
+
+	static function make(consumes results UnitResults, consumes unreached Indices) returns LaunchJudgement
+		return LaunchJudgement{results: results, unreached: unreached}
+	end 'make'
+end 'LaunchJudgement'
+
+// AloneRuns is how a fault that a process of several tests showed, which names none of them, is traced to one.
+union AloneRuns
+	planned(plan LaunchPlan)
+	// oneTest is a caller whose process ran one test, which has any such fault.
+	oneTest
+end 'AloneRuns'
+
+// judgedLaunch judges the launch that ran the tests at expected of group, from its closed walk (StreamWalk.processEnded). A
+// process that reached none of them leaves none to run again: each of them did not run.
+function judgedLaunch(reruns AloneRuns, group TestGroup, expected Indices, launch Launch, walk StreamWalk) returns LaunchJudgement
+	let stray = launch.outsideTests(walk)
+	var unreached = Indices.create(0)
+	var settled = UnitResults.create(0)
+	for index in expected 'expected'
+		var seen = false
+		for o in walk.observed 'observed'
+			if o.index != index then continue 'observed'
+			seen = true
+			settled.push(resultFor(group, observation: o, stray: stray))
+			break 'observed'
+		end 'observed'
+		if not seen then unreached.push(index)
+	end 'expected'
+	settled = withProcessEnd(reruns, group: group, results: settled, launch: launch, walk: walk, reachedAll: unreached.count() == 0)
+	if unreached.count() < expected.count() then return LaunchJudgement.make(settled, unreached: unreached)
+	for index in unreached 'each'
+		var result = unitResultOf(group, index: index, outcome: UnitOutcome.didNotRun, nanos: 0, output: stray)
+		if stray == "" then result.adds(nothingStartedText)
+		settled.push(result)
+	end 'each'
+	return LaunchJudgement.make(settled, unreached: Indices.create(0))
+end 'judgedLaunch'
+
+function testOf(group TestGroup, index Count) returns DiscoveredTest
+	let at = try group.tests.findFirstWhere(function(test DiscoveredTest) gives test.index == index) otherwise panic("test: run index {index} is not one of {group.file}'s tests")
+	return (try group.tests.get(at) otherwise panic("test: the test found is past the group's")).clone()
+end 'testOf'
+
+function unitResultOf(group TestGroup, index Count, outcome UnitOutcome, nanos Count, output String) returns UnitResult
+	return UnitResult.make(index, test: testOf(group, index: index), outcome: outcome, nanos: nanos, output: output.clone())
+end 'unitResultOf'
+
+// withProcessEnd are the results of the tests that a process reached, with what the process showed at its end: a death once
+// the last of them had ended fails that one, since no other can be named and a run of each alone need not repeat it, while one in
+// a test that never ended is that test's crash already (resultFor), which is told of the death only where it has no output to
+// show for it; a process that came to its end may show faults that name no test, what it left behind only where it reached every
+// test and each passed.
+function withProcessEnd(reruns AloneRuns, group TestGroup, consumes results UnitResults, launch Launch, walk StreamWalk, reachedAll bool) returns UnitResults
+	var settled = results
+	let death = launch.deathReport(walk)
+	if death.isSome() 'died'
+		if walk.observed.count() == 0 then return settled
+		let last = walk.observed.get(walk.observed.count() - 1).index
+		if walk.lastUnended() and hasOutput(settled, index: last) then return settled
+		return withDeathOf(settled, index: last, report: death.unwrap())
+	end 'died'
+	let leak = launch.leakFault(walk)
+	if leak.isSome() then settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: leak.unwrap())
+	if launch.leftovers.count() > 0 and reachedAll and everyResultPassed(settled) 'leftEntries'
+		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: ProcessFault.leftEntries(launch.leftovers.clone()))
+	end 'leftEntries'
+	if walk.leftAtExit.count() > 0 and reachedAll and everyResultPassed(settled) 'leftAtExit'
+		settled = withProcessFaultAttribution(reruns, group: group, results: settled, fault: ProcessFault.leftProcesses(walk.leftAtExit.clone()))
+	end 'leftAtExit'
+	return settled
+end 'withProcessEnd'
+
+function hasOutput(results UnitResults, index Count) returns bool
+	for result in results 'results'
+		if result.index == index then return result.output != ""
+	end 'results'
+	panic("test: run index {index} has no result")
+end 'hasOutput'
+
+function withDeathOf(results UnitResults, index Count, report String) returns UnitResults
+	var updated = UnitResults.create(0)
+	for result in results 'results'
+		updated.push(withDeath(result, report: report) if result.index == index else result.clone())
+	end 'results'
+	return updated
+end 'withDeathOf'
+
+// withDeath is the result of a test whose process died: a crash after what the test wrote, but a failure of the test's own
+// stays the failure it is.
+function withDeath(result UnitResult, report String) returns UnitResult
+	var died = result.clone()
+	if not result.isFailure() then died.outcome = UnitOutcome.crashed
+	died.adds(report)
+	return died
+end 'withDeath'
+
+// observedResult is a result of the outcome with the error that the test's markers say it failed with, and what it wrote, or else
+// what the process wrote outside any test.
+function observedResult(group TestGroup, observation Observed, outcome UnitOutcome, stray String) returns UnitResult
+	let output = observation.lines.joined(separator: "\n") if observation.lines.count() > 0 else stray.clone()
+	var result = unitResultOf(group, index: observation.index, outcome: outcome, nanos: 0, output: output)
+	result.specs = observation.specs.clone()
+	if outcome == UnitOutcome.crashed or outcome == UnitOutcome.timedOut then result.vectorUnderWay = observation.specs.underWay.clone()
+	result.threwType = observation.threwType.clone()
+	result.threwCase = observation.threwCase.clone()
+	result.threwFile = observation.threwFile.clone()
+	result.threwLine = observation.threwLine
+	// A test writes at most one of the two records that end it: the test boundary's of a TestFailure, or the threw record of
+	// any other error.
+	if observation.threwType != "" 'threw'
+		result.failedAt = Option.some(FailureSite.make(observation.threwFile, line: observation.threwLine))
+	end 'threw' else 'failure'
+		result.failedAt = observation.failedAt.clone()
+	end 'failure'
+	return result
+end 'observedResult'
+
+// resultFor is one test's verdict from its markers, maxon's: a test that ended reports what it said, unless it left processes
+// running, which fails it, or its frames and the count the executable wrote disagree, which fails it too, as does a passing
+// one whose saved specs have a fault (SpecLog.faults); a test that began and never ended took the process down with it, and
+// its output is what it wrote, or else what the process wrote outside any test.
+function resultFor(group TestGroup, observation Observed, stray String) returns UnitResult
+	if not observation.ended 'crashed'
+		var crashed = observedResult(group, observation: observation, outcome: UnitOutcome.crashed, stray: stray)
+		if observation.left.count() > 0 then crashed.adds(leftRunningReport(testReportSubject, entries: observation.left))
+		return crashed
+	end 'crashed'
+	var result = observedResult(group, observation: observation, outcome: UnitOutcome.passed if observation.passed else UnitOutcome.failed, stray: "")
+	result.nanos = observation.nanos
+	if observation.countedLeft != observation.left.count() 'disagrees'
+		result.outcome = UnitOutcome.failed
+		result.states("{testBinaryName} counted {observation.countedLeft} process(es) left running by this {testReportSubject}, and its error output names {observation.left.count()}")
+		return result
+	end 'disagrees'
+	if observation.left.count() > 0 'leftProcesses'
+		result.outcome = UnitOutcome.failed
+		result.adds(leftRunningReport(testReportSubject, entries: observation.left))
+		return result
+	end 'leftProcesses'
+	if result.outcome == UnitOutcome.passed 'passed'
+		for fault in observation.specs.faults() 'faults'
+			result.outcome = UnitOutcome.failed
+			result.adds(fault)
+		end 'faults'
+	end 'passed'
+	return result
+end 'resultFor'
+
+function everyResultPassed(results UnitResults) returns bool
+	for result in results 'results'
+		if result.isFailure() then return false
+	end 'results'
+	return true
+end 'everyResultPassed'
+
+// ProcessFault is what a process showed at its end that names no test, maxon's: a memory leak, with what the process wrote outside
+// any test, which says why it leaked, or processes it left running once its last test had ended.
+union ProcessFault
+	leaked(report String)
+	leftEntries(leftovers ast.StringList)
+	leftProcesses(running ast.StringList)
+end 'ProcessFault'
+
+// withProcessFaultAttribution traces a fault that the process showed to its test, maxon's: a test that failed keeps its
+// verdict, the only test of the process has the fault, and with more each test that passed is run again alone, the only way to
+// turn a fault of the process into one of a test. A test that does not pass there, whatever stops it, takes the result of that
+// run, so that its failure is said. Where each of several tests passed both times they fail together: the fault is real, so
+// passing them all would hide it.
+function withProcessFaultAttribution(reruns AloneRuns, group TestGroup, results UnitResults, fault ProcessFault) returns UnitResults
+	let onlyCandidate = results.count() == 1
+	var updated = UnitResults.create(0)
+	for result in results 'results'
+		if result.outcome != UnitOutcome.passed 'keepsItsVerdict'
+			updated.push(result.clone())
+			continue 'results'
+		end 'keepsItsVerdict'
+		if onlyCandidate 'theOnlyTest'
+			updated.push(withFault(result, fault: fault))
+			continue 'results'
+		end 'theOnlyTest'
+		var alone as UnitResult
+		match reruns 'how'
+			planned(plan) then alone = resultRunAlone(plan, group: group, index: result.index)
+			oneTest then panic("test: a process of one test gave {results.count()} results")
+		end 'how'
+		if not alone.isFailure() 'passedAlone'
+			updated.push(result.clone())
+			continue 'results'
+		end 'passedAlone'
+		alone.note = Option.some(runAloneNote(fault))
+		updated.push(alone)
+	end 'results'
+	if results.count() <= 1 or not everyResultPassed(updated) then return updated
+	var names = ast.StringList.create(0)
+	for result in results 'names'
+		names.push(result.name.clone())
+	end 'names'
+	let report = togetherReport(fault, tests: "{testsInProcessPrefix}{names.joined(separator: ", ")}")
+	var failed = UnitResults.create(0)
+	for result in updated 'together'
+		var together = result.clone()
+		together.outcome = togetherOutcome(fault)
+		together.states(report)
+		failed.push(together)
+	end 'together'
+	return failed
+end 'withProcessFaultAttribution'
+
+// runAloneNote is the line of a result that a run of the test alone gave, after the process of its tests showed the fault.
+function runAloneNote(fault ProcessFault) returns String
+	let showed = match fault 'which'
+		leaked gives "reported a memory leak"
+		leftEntries gives "left entries in its scratch directories"
+		leftProcesses gives "left processes running"
+	end 'which'
+	return "passed beside the other tests of its process, which then {showed}; run alone to find the cause, it gave this result"
+end 'runAloneNote'
+
+function togetherOutcome(fault ProcessFault) returns UnitOutcome
+	return match fault 'which'
+		leaked gives UnitOutcome.leaked
+		leftEntries or
+		leftProcesses gives UnitOutcome.failed
+	end 'which'
+end 'togetherOutcome'
+
+// togetherReport is what every test of a process that showed a fault none of them shows alone reports, maxon's: the headline,
+// the tests of the process, and what was left, a line each.
+function togetherReport(fault ProcessFault, tests String) returns String
+	return match fault 'which'
+		leaked(report) gives joinedBy("{leakedTogetherText}\n{tests}", separator: "\n", second: report)
+		leftEntries(leftovers) gives scratchLeftoverReport("{leftTogetherText}\n{tests}", leftovers: leftovers)
+		leftProcesses(running) gives "{runningTogetherText}\n{tests}\n{running.joined(separator: "\n")}"
+	end 'which'
+end 'togetherReport'
+
+function withFault(result UnitResult, fault ProcessFault) returns UnitResult
+	var faulted = result.clone()
+	faulted.outcome = togetherOutcome(fault)
+	match fault 'which'
+		// The report of a leak is the program's own words, so none of it is said.
+		leaked(report) then faulted.output = report.clone()
+		leftEntries(leftovers) then faulted.states(scratchLeftoverReport(leftAloneText, leftovers: leftovers))
+		leftProcesses(running) then faulted.states(leftRunningReport(testReportSubject, entries: running))
+	end 'which'
+	return faulted
+end 'withFault'
+
+function scratchLeftoverReport(headline String, leftovers ast.StringList) returns String
+	var report = headline.clone()
+	for entry in leftovers 'entries'
+		report = "{report}\n{entry}"
+	end 'entries'
+	return report
+end 'scratchLeftoverReport'

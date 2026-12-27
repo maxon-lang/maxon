@@ -41,13 +41,6 @@ type DapLaunch
 	var traced as bool
 	var budgetMs as Count
 
-	function isTest() returns bool
-		return match target 'target'
-			program gives false
-			test gives true
-		end 'target'
-	end 'isTest'
-
 	// of reads a launch request's arguments, or why they cannot be launched, naming the argument.
 	static function of(request DapRequest) returns DapLaunchRead
 		let hasProgram = request.has(DapLaunchArgument.program.name)
@@ -126,15 +119,33 @@ union DapLaunchRead
 	refused(reason String)
 end 'DapLaunchRead'
 
-// LaunchedTest is what a launch of a test holds beside the program: the scratch of its run of tests, which goes at the session's
-// end, and the token its records carry.
+// LaunchedTest is what a launch of a test holds beside the program: the test, alone in the group of its file, the scratch of
+// its run of tests, which goes at the session's end, the two directories of its one launch, and the token its records carry.
 type LaunchedTest
+	var tested as TestGroup
 	var run as RunScratch
+	var outside as String
+	var inside as String
 	var token as String
 
-	static function make(consumes run RunScratch, consumes token String) returns LaunchedTest
-		return LaunchedTest{run: run, token: token}
+	static function make(consumes tested TestGroup, consumes run RunScratch, consumes outside String, consumes inside String, consumes token String) returns LaunchedTest
+		return LaunchedTest{tested: tested, run: run, outside: outside, inside: inside, token: token}
 	end 'make'
+
+	// judged is the result of the test, whose process the debugger drove to an end with the exit code, by the judgement of
+	// `maxon test` (judgedLaunch): walk is what the process wrote, and what the debugger does not say of its end is given as not
+	// known. The process's tree has ended, so the launch's scratch directories are judged and removed.
+	function judged(mutates walk StreamWalk, code Count) returns UnitResult
+		var launch = Launch.make(LaunchEnd.signalNotKnown(code), stderr: "", token: token.clone(), exitLeft: ExitLeft.notKnown)
+		discardPair(run.scratches, outside: outside, inside: inside, left: launch.leftovers)
+		walk.processEnded(launch.exitLeft)
+		var expected = Indices.create(0)
+		for test in tested.tests 'tests'
+			expected.push(test.index)
+		end 'tests'
+		let judgement = judgedLaunch(AloneRuns.oneTest, group: tested, expected: expected, launch: launch, walk: walk)
+		return (try judgement.results.get(0) otherwise panic("dap: the launched test has no result")).clone()
+	end 'judged'
 end 'LaunchedTest'
 
 // LaunchedAsTest is the test of a launch of a test, none for a launch of a program.
@@ -197,9 +208,9 @@ function startTestLaunch(spelled String, select String, launch DapLaunch, host d
 	let executable = debuggee.executable.clone()
 	var program = launch.program.clone()
 	program.executable = executable.clone()
-	if not program.workingDirectory.isSome() then program.workingDirectory = Option.some(debuggee.directory.clone())
+	if not program.workingDirectory.isSome() then program.workingDirectory = Option.some(debuggee.tested.directory.clone())
 	return match consumes loadSidecar(executable) 'loaded'
-		loaded(reader, _) gives testLaunchReady(program, select: select, buildDirectory: debuggee.buildDirectory, host: host, reader: reader, scratches: scratch.registry)
+		loaded(reader, _) gives testLaunchReady(program, select: select, debuggee: debuggee, host: host, reader: reader, scratches: scratch.registry)
 		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
 	end 'loaded'
 end 'startTestLaunch'
@@ -207,8 +218,8 @@ end 'startTestLaunch'
 // testLaunchReady gives the launch of a test what `maxon test` gives a process of tests: the scratch of a run in the build
 // directory, with the run's copy of the compiler and the directories of one launch, and the arguments and variables that name
 // them. A variable that the launch's `env` names keeps its value.
-function testLaunchReady(consumes program debugger.ProgramLaunch, select String, buildDirectory String, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns StartedLaunch
-	let run = RunScratch.prepare(scratches, buildDirectory: buildDirectory)
+function testLaunchReady(consumes program debugger.ProgramLaunch, select String, debuggee TestDebuggee, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns StartedLaunch
+	let run = RunScratch.prepare(scratches, buildDirectory: debuggee.buildDirectory)
 	if run.problem != "" then return StartedLaunch.refused(run.problem.clone())
 	var compiler as String
 	let uncopied = run.copyCompiler(compiler)
@@ -234,7 +245,7 @@ function testLaunchReady(consumes program debugger.ProgramLaunch, select String,
 		arguments.push(a.clone())
 	end 'rest'
 	tested.arguments = arguments
-	return StartedLaunch.ready(tested, host: host, reader: reader, test: Option.some(LaunchedTest.make(run, token: token)))
+	return StartedLaunch.ready(tested, host: host, reader: reader, test: Option.some(LaunchedTest.make(debuggee.tested.clone(), run: run, outside: outside, inside: inside, token: token)))
 end 'testLaunchReady'
 
 // debuggeeBuildDeadlineMs bounds a build of a debuggee by a child of this compiler, which compiles the debuggee's whole program.
@@ -253,15 +264,15 @@ let debuggeeBuildDeadlineMs = 600000 as WaitDeadlineMs
 	end 'runBuild'
 #endif
 
-// TestDebuggee is the executable a build of tests wrote, the directory its selected test starts in and the build directory of its
-// tests.
+// TestDebuggee is the executable a build of tests wrote, the selected test, alone in the group of its file, and the build
+// directory of its tests.
 type TestDebuggee
 	var executable as String
-	var directory as String
+	var tested as TestGroup
 	var buildDirectory as String
 
-	static function make(executable String, directory String, buildDirectory String) returns TestDebuggee
-		return TestDebuggee{executable: executable.clone(), directory: directory.clone(), buildDirectory: buildDirectory.clone()}
+	static function make(executable String, consumes tested TestGroup, buildDirectory String) returns TestDebuggee
+		return TestDebuggee{executable: executable.clone(), tested: tested, buildDirectory: buildDirectory.clone()}
 	end 'make'
 end 'TestDebuggee'
 
@@ -291,9 +302,8 @@ function builtTestDebuggee(subject String, select String, scratch DapScratch, tr
 		return TestDebuggeeBuilt.failed(detail)
 	end 'failed'
 	let doc = try Json.parse(result.stdout) otherwise return TestDebuggeeBuilt.failed("`maxon test --list --build --json` wrote malformed JSON")
-	let listed = testDirectory(doc, select: select)
+	let listed = listedTest(doc, select: select)
 	if not listed.isSome() then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` listed no test that `--{testSelectOption}={select}` selects")
-	let directory = listed.unwrap()
 	let binary = try doc.getString(doc.root, key: "binary") otherwise ""
 	if binary == "" then return TestDebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
 	// `--build` leaves its binary in the build directory of the tests (listTests).
@@ -304,12 +314,12 @@ function builtTestDebuggee(subject String, select String, scratch DapScratch, tr
 	if copyBinary.isSome() then return TestDebuggeeBuilt.failed(copyBinary.unwrap())
 	let copySidecar = copyFileTo(mxdbg.sidecarPathOf(binary), destination: mxdbg.sidecarPathOf(staged), mode: FilePermission.normal)
 	if copySidecar.isSome() then return TestDebuggeeBuilt.failed(copySidecar.unwrap())
-	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, directory: directory, buildDirectory: buildDirectory.path))
+	return TestDebuggeeBuilt.built(TestDebuggee.make(staged, tested: listed.unwrap(), buildDirectory: buildDirectory.path))
 end 'builtTestDebuggee'
 
-// testDirectory is the directory of the file of the listed test that select selects, its file named as the listing names it:
+// listedTest is the listed test that select selects, alone in the group of its file, which is named as the listing names it:
 // relative to the working directory this adapter and its child share, or absolute.
-function testDirectory(doc JsonDoc, select String) returns Option with String
+function listedTest(doc JsonDoc, select String) returns Option with TestGroup
 	let tests = try doc.getChild(doc.root, key: "tests") otherwise return Option.none
 	let count = try doc.arrayLength(tests) otherwise return Option.none
 	for i in 0 upto count 'tests'
@@ -317,11 +327,18 @@ function testDirectory(doc JsonDoc, select String) returns Option with String
 		let token = try doc.getString(test, key: testSelectField) otherwise continue 'tests'
 		if token != select then continue 'tests'
 		let file = try FilePath.from(try doc.getString(test, key: "file") otherwise return Option.none) otherwise return Option.none
-		let directory = try file.resolve(table.workingDirectory()).parent() otherwise return Option.none
-		return Option.some(directory.path.clone())
+		let name = try doc.getString(test, key: "name") otherwise return Option.none
+		let line = try (try doc.getInt(test, key: "line") otherwise return Option.none) as Count otherwise return Option.none
+		let index = match consumes protocolNumber(token.replace(testSelectBracket, with: "")) 'index'
+			some(number) gives number
+			none gives panic("dap: the listing selects a test by {token}, which numbers none")
+		end 'index'
+		var group = TestGroup.make(file.resolve(table.workingDirectory()).path.clone(), runner: "")
+		group.tests.push(DiscoveredTest.make(name.clone(), line: line, index: index))
+		return Option.some(group)
 	end 'tests'
 	return Option.none
-end 'testDirectory'
+end 'listedTest'
 
 function copyFileTo(source String, destination String, mode FilePermission) returns Option with String
 	let from = try FilePath.from(source) otherwise return Option.some("'{source}' is not a path")

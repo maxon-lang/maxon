@@ -11,10 +11,11 @@ type ScratchSession implements DapSession
 	let arguments as String
 	export var launch as JsonDoc
 	export var verdict as String
+	export var said as String
 	export var output as String
 
 	static function create(arguments String) returns ScratchSession
-		return Self{arguments: arguments.clone(), launch: JsonDoc.create(), verdict: "", output: ""}
+		return Self{arguments: arguments.clone(), launch: JsonDoc.create(), verdict: "", said: "", output: ""}
 	end 'create'
 
 	function drive(mutates self, mutates client DapClient) throws DapClientError
@@ -24,6 +25,7 @@ type ScratchSession implements DapSession
 		_ = try client.awaitEvent(InitializedEvent)
 		_ = try client.request(ConfigurationDoneCommand)
 		self.verdict = dapBodyString(try client.awaitEvent(TestVerdictEvent), key: "verdict")
+		self.said = dapOutputOf(try client.heldOutput(), category: ConsoleCategory)
 		self.output = dapOutputOf(try client.collectOutputUntil(ExitedEvent), category: StdoutCategory)
 		_ = try client.awaitEvent(TerminatedEvent)
 		_ = try client.request(DisconnectCommand)
@@ -51,7 +53,9 @@ test 'a test launched by test target is given its scratch directories and the co
 	var session = ScratchSession.create(dapTestLaunchArguments(staged, select: ScratchSelect))
 	try dapRunSession(session, completing: "complete", environment: Environment.inheritUpdating([TestScratch.outsideCheckoutVariable: StaleValue, TestScratch.insideProjectVariable: StaleValue, TestCompiler.variable: StaleValue]))
 	try Expect.isTrue(dapSuccess(session.launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(session.launch)}")
-	try Expect.equal(session.verdict, expected: "passed", message: "the launched test uses `TestScratch` and `TestCompiler` as under `maxon test`; it wrote: {session.output}")
+	// The runner names what a test left only where the test itself passed, so these lines say that its own assertions held.
+	try Expect.equal(session.verdict, expected: "failed", message: "what the test leaves in its scratch directories fails it, as under `maxon test`; it wrote: {session.output}")
+	try Expect.contains(session.said, needle: "  left MAXON_TEST_SCRATCH/left.txt\n  left MAXON_TEST_PROJECT_SCRATCH/left.txt\n", message: "the launched test uses `TestScratch` and `TestCompiler` as under `maxon test`")
 	let project = FilePath.toSlash(staged.path)
 	let outside = try printedAs(session.output, name: "outside")
 	let inside = try printedAs(session.output, name: "inside")

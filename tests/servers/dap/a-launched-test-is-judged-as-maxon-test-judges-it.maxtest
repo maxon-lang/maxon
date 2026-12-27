@@ -1,0 +1,92 @@
+let JudgedCaseLabel = "a-launched-test-is-judged-as-maxon-test-judges-it"
+
+let JudgedFixtureName = "testjudged"
+
+let SelectLeavesProcess = "|0|"
+
+let SelectLeavesFile = "|1|"
+
+let SelectEndsEarly = "|2|"
+
+let SelectSetsExitCode = "|3|"
+
+let SetExitCode = 7 as DapNumber
+
+type JudgedSession implements DapSession
+	let arguments as String
+	export var launch as JsonDoc
+	// said is what the adapter says of the test before its verdict.
+	export var said as String
+	export var verdict as String
+	export var exitCode as DapNumber
+
+	static function create(arguments String) returns JudgedSession
+		return Self{arguments: arguments.clone(), launch: JsonDoc.create(), said: "", verdict: "", exitCode: -1}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.launch = try client.request(LaunchCommand, argumentsJson: self.arguments)
+		if not dapSuccess(self.launch) then return
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		let verdictEvent = try client.awaitEvent(TestVerdictEvent)
+		self.said = dapOutputOf(try client.heldOutput(), category: ConsoleCategory)
+		self.verdict = dapBodyString(verdictEvent, key: "verdict")
+		self.exitCode = dapBodyNumber(try client.awaitEvent(ExitedEvent), key: "exitCode")
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'JudgedSession'
+
+function judgedTest(caseName String, select String) returns JudgedSession throws TestFailure
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: "{JudgedCaseLabel}-{caseName}", fixture: JudgedFixtureName)
+	var session = JudgedSession.create(dapTestLaunchArguments(staged, select: select))
+	try dapRunSession(session, completing: "complete")
+	harness.discardStagedDir(staged)
+	try Expect.isTrue(dapSuccess(session.launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(session.launch)}")
+	return session
+end 'judgedTest'
+
+// expectFailureSaid holds what the adapter says to the block that `maxon test` prints for the test, from the label to the
+// lines below its heading.
+function expectFailureSaid(session JudgedSession, label String, name String, lines String) throws TestFailure
+	try Expect.isTrue(session.said.startsWith("{label}  "), message: "the adapter says no `{label}` of the test; it said: {session.said}")
+	try Expect.contains(session.said, needle: "judged.maxtest > {name}\n{lines}", message: "what `maxon test` prints for the test")
+end 'expectFailureSaid'
+
+test 'a launched test that leaves a process running is failed, as maxon test fails it'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("process", select: SelectLeavesProcess)
+	try Expect.equal(session.verdict, expected: "failed", message: "a process left running fails the test; the adapter said: {session.said}")
+	try expectFailureSaid(session, label: "FAIL", name: "leaves a process running", lines: "  the test left 1 process running: ")
+	try Expect.contains(session.said, needle: "; wait for the end of every process it starts before it ends, on its handle (the one its start gave, or `ProcessIdentity.open()`, then `waitExit`)\n", message: "what `maxon test` says to do")
+end 'a launched test that leaves a process running is failed, as maxon test fails it'
+
+test 'a launched test that leaves a file in its scratch directory is failed, as maxon test fails it'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("file", select: SelectLeavesFile)
+	try Expect.equal(session.verdict, expected: "failed", message: "an entry left in a scratch directory fails the test; the adapter said: {session.said}")
+	try expectFailureSaid(session, label: "FAIL", name: "leaves a file in its scratch directory", lines: "  the test passed but its scratch directories were not left clean; remove what a test creates there before it ends:\n  left MAXON_TEST_SCRATCH/stray.txt\n")
+end 'a launched test that leaves a file in its scratch directory is failed, as maxon test fails it'
+
+test 'a launched test that ends its process early with exit code 0 is errored, as maxon test crashes it'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("early", select: SelectEndsEarly)
+	try Expect.equal(session.verdict, expected: "errored", message: "a test that never ended did not pass; the adapter said: {session.said}")
+	try Expect.equal(session.exitCode, expected: 0, message: "the process's own exit code is what `exited` gives")
+	try expectFailureSaid(session, label: "CRASHED", name: "ends its process early", lines: "")
+end 'a launched test that ends its process early with exit code 0 is errored, as maxon test crashes it'
+
+test 'a launched test that passes and sets an exit code is passed'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("exit-code", select: SelectSetsExitCode)
+	try Expect.equal(session.verdict, expected: "passed", message: "the test's records say that it passed; the adapter said: {session.said}")
+	try Expect.equal(session.exitCode, expected: SetExitCode, message: "the process's own exit code is what `exited` gives")
+end 'a launched test that passes and sets an exit code is passed'
+
+test 'the adapter says that the deadline of a launched test is not judged'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("deadline", select: SelectSetsExitCode)
+	try Expect.contains(session.said, needle: "the deadline of `maxon test` is not judged under a debugger, where a stop has no bound\n", message: "what is not judged is said")
+end 'the adapter says that the deadline of a launched test is not judged'
