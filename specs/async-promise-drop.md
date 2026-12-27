@@ -552,16 +552,16 @@ typealias Integer = int(i64.min to i64.max)
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 A dropped promise abandons the child's wait, and the child must still be reaped when it exits. Three coroutines each
-park on a child that exits only once a flag file exists, and are dropped while it runs; the program then creates the
-flag and asks `ps` for the children it still has, a zombie among them, until there are none. The wait has no bound: a
+park on a child that exits only once a flag file exists, and are dropped while it runs; the program then takes the ids of
+its children from `ps`, creates the flag and asks `ps` until no process of those ids is its child. The wait has no bound: a
 child that is never reaped stays a zombie, and the runner reports the case TIMED OUT. No sleep has to outlast the
 exits.
 
-⚠ **THE COUNT IS OF CHILDREN, NOT ONLY OF ZOMBIES, BECAUSE A CHILD THAT HAS NOT EXITED YET IS NOT A ZOMBIE
-YET.** A count of zombies alone reads `0` just after the flag is created, when no child has left, and says nothing
-about the reaping. Counting every child that is a zombie or still runs the loop reads `0` only once all three have
-exited and been reaped. The pattern `[w]hile` matches the children's command line and not the checker's own, whose
-command line spells it with brackets.
+⚠ **THE CHILDREN ARE KNOWN BY THEIR IDS, NOT BY THEIR STATE OR THEIR COMMAND LINE.** A count of zombies alone reads `0` just
+after the flag is created, when no child has left, and says nothing about the reaping. macOS's `ps -A` reads the command
+lines some 40 milliseconds after it has listed the processes, and gives one that has ended meanwhile the state it had, no
+zombie's, and its name in place of its command line. The ids are taken once, since each `ps` is a run of the program's too,
+with children of its own that outlive it for a moment.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -587,14 +587,25 @@ function fast() returns Integer
 	return 42
 end 'fast'
 
-function psCount(condition String) returns String
+function shellSaid(script String) returns String
 	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
-	var argv = StringArray.create(0)
-	argv.push("-c")
-	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try MxSubprocess.run(shell, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("ps could not run")
-	return result.stdout
-end 'psCount'
+	let result = try MxSubprocess.run(shell, arguments: ["-c", script.clone()], deadline: childRunDeadlineMs) otherwise panic("ps could not run")
+	return result.stdout.trim().clone()
+end 'shellSaid'
+
+// childIds is the ids of the children that the program has, as `ps -p` takes them.
+function childIds() returns String
+	let ids = shellSaid("ps -A -o ppid=,pid= | awk -v me={Process.id()} '$1 == me \{ ids = ids comma $2; comma = \",\" \} END \{ print ids \}'")
+	if ids.isEmpty() then panic("ps names no child of the program, which its own run is")
+	return ids
+end 'childIds'
+
+// awaitReaped waits until no process of the ids is a child of the program, a zombie included.
+function awaitReaped(ids String)
+	while shellSaid("ps -o ppid= -p {ids} | awk -v me={Process.id()} '$1 == me \{ n++ \} END \{ print n + 0 \}'") != "0" 'untilReaped'
+		sleep(20)
+	end 'untilReaped'
+end 'awaitReaped'
 
 function main() returns ExitCode
 	var early = 0 as Integer
@@ -608,13 +619,12 @@ function main() returns ExitCode
 		end 'finishedEarly'
 		s.cancel()
 	end 'drops'
+	let children = childIds()
 	try File.writeText(flagPath(), content: "go") otherwise panic("the flag file cannot be written")
-	while psCount("$2 ~ /^Z/ || /[w]hile/") != "0\n" 'untilReaped'
-		sleep(20)
-	end 'untilReaped'
+	awaitReaped(children)
 	clearFlag()
 	print("early={early}\n")
-	print("zombies={psCount("$2 ~ /^Z/")}")
+	print("reaped\n")
 	return 0
 end 'main'
 
@@ -622,7 +632,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
 early=0
-zombies=0
+reaped
 ```
 ```exitcode
 0
@@ -632,12 +642,11 @@ zombies=0
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows -->
 Sixty children each live about ten milliseconds, and each is cancelled after a different delay, so the cancellations land
-before, during and after the exits. Whichever side of the exit a cancel falls on, the child is reaped, so the program asks
-`ps` for the children it still has, a zombie among them, until there are none. The wait has no bound: a child that is never
-reaped stays a zombie, and the runner reports the case TIMED OUT. No sleep has to outlast the exits, and the per-lap delay
-is the experiment's variable and not a margin, since the claim holds on whichever side of an exit a cancel lands. The
-pattern `[s]leep` matches the children's command line and not the checker's own, whose command line spells it with
-brackets.
+before, during and after the exits. Whichever side of the exit a cancel falls on, the child is reaped, so after the last
+cancel the program takes the ids of the children it still has, a zombie among them, and asks `ps` until no process of those
+ids is its child, as the case above does. The wait has no bound: a child that is never reaped stays a zombie, and the runner
+reports the case TIMED OUT. No sleep has to outlast the exits, and the per-lap delay is the experiment's variable and not a
+margin, since the claim holds on whichever side of an exit a cancel lands.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -646,14 +655,25 @@ function shortProc() returns Integer
 	return try __Builtins.runProcess("sleep 0.01") otherwise 99
 end 'shortProc'
 
-function psCount(condition String) returns String
+function shellSaid(script String) returns String
 	let shell = Executable.path(try FilePath.from("/bin/sh") otherwise panic("/bin/sh is a valid path"))
-	var argv = StringArray.create(0)
-	argv.push("-c")
-	argv.push("ps -A -o ppid=,stat=,args= | awk -v me=$PPID '$1 == me && ({condition}) \{ n++ \} END \{ print n + 0 \}'")
-	let result = try MxSubprocess.run(shell, arguments: argv, deadline: childRunDeadlineMs) otherwise panic("ps could not run")
-	return result.stdout
-end 'psCount'
+	let result = try MxSubprocess.run(shell, arguments: ["-c", script.clone()], deadline: childRunDeadlineMs) otherwise panic("ps could not run")
+	return result.stdout.trim().clone()
+end 'shellSaid'
+
+// childIds is the ids of the children that the program has, as `ps -p` takes them.
+function childIds() returns String
+	let ids = shellSaid("ps -A -o ppid=,pid= | awk -v me={Process.id()} '$1 == me \{ ids = ids comma $2; comma = \",\" \} END \{ print ids \}'")
+	if ids.isEmpty() then panic("ps names no child of the program, which its own run is")
+	return ids
+end 'childIds'
+
+// awaitReaped waits until no process of the ids is a child of the program, a zombie included.
+function awaitReaped(ids String)
+	while shellSaid("ps -o ppid= -p {ids} | awk -v me={Process.id()} '$1 == me \{ n++ \} END \{ print n + 0 \}'") != "0" 'untilReaped'
+		sleep(20)
+	end 'untilReaped'
+end 'awaitReaped'
 
 function main() returns ExitCode
 	for lap in 0 upto 60 'cancels'
@@ -661,17 +681,15 @@ function main() returns ExitCode
 		sleep(lap mod 13)
 		p.cancel()
 	end 'cancels'
-	while psCount("$2 ~ /^Z/ || /[s]leep 0.01/") != "0\n" 'untilReaped'
-		sleep(20)
-	end 'untilReaped'
-	print("zombies={psCount("$2 ~ /^Z/")}")
+	awaitReaped(childIds())
+	print("reaped\n")
 	return 0
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 ```
 ```stdout
-zombies=0
+reaped
 ```
 ```exitcode
 0
