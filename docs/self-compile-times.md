@@ -1966,6 +1966,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 12:52:44 | 79ce6efc | A run queue's tail is published with a full fence, as Go's is, so that no wake is lost on x64 | 515939 | 9288 | 9223 | 9146 | 25689728 | 1948.5 | 2051.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5177 | 119661 | 0.8 | 3.8 | 0.1 | 29350 | — | 258735677946 (index 97.203906, 38b6ead3) |
 | 2026-12-27 13:00:04 | 9534f488 | A world that a test stops holds the monitor too, which is on no list of threads | 515939 | 9245 | 9149 | 9084 | 25689728 | 1953.0 | 2054.2 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5129 | 119661 | 3.9 | 1.3 | 0.6 | 29448 | — | 258431932881 (index 97.034309, 79ce6efc) |
 | 2026-12-27 13:07:22 | 3a0b4091 | The case of macOS's sleep marks awaits its last green thread where main's thread took it | 515939 | 9285 | 9253 | 9078 | 25689728 | 1948.3 | 2051.3 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5113 | 119661 | 1.9 | 0.4 | 0.2 | 29147 | — | 258556606123 (index 97.033474, 9534f488) |
+| 2026-12-27 13:15:41 | e66a4a6c | The harness of a hold asked while a thread gives a stack is left out of the move mode and searched by the scheduler lane | 515941 | 9302 | 9223 | 8862 | 25689792 | 1946.7 | 2050.6 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5147 | 119661 | 0.6 | 1.5 | 1.5 | 29153 | — | 258574051293 (index 97.012195, 3a0b4091) |
 
 ## Accepted rises
 
@@ -3091,6 +3092,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 12:52:44 | 79ce6efc | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15171 | 1133.0 | 1.998 | 2.12 | 1.78 | — | 31524435 | 2.000 |
 | 2026-12-27 13:00:04 | 9534f488 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15656 | 1135.1 | 1.998 | 1.92 | 1.77 | — | 31524435 | 2.000 |
 | 2026-12-27 13:07:22 | 3a0b4091 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15359 | 1138.5 | 1.998 | 2.12 | 1.82 | — | 31524435 | 2.000 |
+| 2026-12-27 13:15:41 | e66a4a6c | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 16218 | 1130.9 | 1.998 | 2.25 | 1.82 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
