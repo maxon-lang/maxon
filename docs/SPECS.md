@@ -460,10 +460,10 @@ the process is ended. A process's name is certain once its exec has finished, so
 (`sh -c "sleep 3600 &"`) may be named for the shell. The harness ends the program's process tree the moment it sees the
 program exit, however it ended (`Configuration.endsTreeAtExit`), and names each process it ended; through WSL the
 program's launcher ends its Linux tree once it has ended and names each on a stderr line of its own, written in one
-write as `@@maxon-spec@@!<pid> <name>`, a tab and the token. The token is `<harness pid>-<serial>`. On macOS the
-harness also sets `MAXON_TRACK_DESCENDANTS=A<token>` for every execution: the program's runtime arms itself from it
+write as `@@maxon-spec@@!<pid> <name>`, a tab and the token that `Wsl.maxonRun` drew for the run (`WslRun.token`). On macOS the
+harness also sets `MAXON_TRACK_DESCENDANTS=A<token>` for every execution, with a token `<harness pid>-<serial>`: the program's runtime arms itself from it
 and, when the program ends, ends each process of the groups it holds still running and names it in such a frame. The
-harness takes out of the stderr the case is compared against the frames that carry its own token; every other line, a
+harness takes out of the stderr the case is compared against the frames that carry the execution's token; every other line, a
 child's echoed frame included, is output the case is compared on. A process the case waited for has
 ended by then; a case that
 starts a detached child opens it (`Process.open`) and waits for its end (`waitExit`); a case that holds no pid ends its

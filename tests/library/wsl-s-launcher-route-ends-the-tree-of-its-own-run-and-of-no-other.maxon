@@ -1,0 +1,93 @@
+// Two runs that `Wsl.maxonRun` makes of one program with the same arguments are each reached by their own launcher route and by no
+// other: the end asked of one run's route ends that run's program and leaves the other's running, and each run's token is its own. The
+// case runs on Linux the lines that `Wsl.maxonRun` gives `wsl.exe`, with its own path, a launcher's, in place of the Windows one and
+// the verb as the shell's `$0`; both programs are held at a rendezvous while the routes are asked. The later run's route is asked
+// first: a route that could not tell the launchers apart would reach the one that /proc lists first, the earlier run's.
+// with: bounds
+// with: rendezvous
+// deadline-ms: 60000
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+//> the two runs' tokens differ: true
+//> the second run's route: exit 0, its program has ended true, the first run's program has ended false
+//> the first run's route: exit 0, its program has ended true
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let placeholderPath = "C:\\maxon-placeholder"
+
+let placeholderWord = "'/mnt/c/maxon-placeholder'"
+
+let heldMode = "held"
+
+let endVerb = "end"
+
+function launch(port String) returns WslRun
+	return try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: [heldMode.clone(), port.clone()], ends: WslLauncherEnds.atHangup) otherwise panic("the placeholder has a drive")
+end 'launch'
+
+function shell() returns Executable
+	return Executable.path(try FilePath.from("/bin/sh") otherwise panic("no shell path"))
+end 'shell'
+
+// shellArguments is what /bin/sh is given to run the line of wsl.exe's arguments, with this program's path in the placeholder's place.
+function shellArguments(wslArguments StringArray, path String) returns StringArray
+	let line = try wslArguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
+	return ["-c", line.replace(placeholderWord, with: "'{path}'")]
+end 'shellArguments'
+
+function started(run WslRun, path String) returns StreamingSubprocess
+	return try StreamingSubprocess.spawn(shell(), arguments: shellArguments(run.arguments, path: path)) otherwise panic("the launcher did not start")
+end 'started'
+
+function endAsked(run WslRun, path String) returns ExitCode
+	var asking = shellArguments(run.route.arguments, path: path)
+	asking.push(endVerb.clone())
+	var config = Configuration.create(shell(), deadline: childRunDeadlineMs)
+	config.arguments = asking.clone()
+	let out = try config.run() otherwise panic("the asker did not run")
+	return try out.status.exitCode().unwrap() as ExitCode otherwise panic("the status is past an exit code")
+end 'endAsked'
+
+function identityOf(member HeldMember) returns ProcessIdentity
+	let process = member.process()
+	let identity = process.identity()
+	process.close()
+	return identity
+end 'identityOf'
+
+function hasEnded(program ProcessIdentity) returns bool
+	return try program.hasEnded() otherwise panic("the end of process {program} could not be asked")
+end 'hasEnded'
+
+function main() returns ExitCode
+	Wsl.serveLaunch()
+	let args = CommandLine.args()
+	if args.count() > 1 'held'
+		heldByTest(try args.get(2) otherwise "", line: "is held")
+		return 0
+	end 'held'
+	let path = try Process.executablePath() otherwise return 2
+	var rendezvous = Rendezvous.open()
+	let first = launch(rendezvous.port())
+	var firstLauncher = started(first, path: path.path)
+	let firstMember = rendezvous.met("the first run's program")
+	let second = launch(rendezvous.port())
+	var secondLauncher = started(second, path: path.path)
+	let secondMember = rendezvous.met("the second run's program")
+	let firstProgram = identityOf(firstMember)
+	let secondProgram = identityOf(secondMember)
+	print("the two runs' tokens differ: {first.token != second.token}\n")
+	let secondExit = endAsked(second, path: path.path)
+	print("the second run's route: exit {secondExit}, its program has ended {hasEnded(secondProgram)}, the first run's program has ended {hasEnded(firstProgram)}\n")
+	let firstExit = endAsked(first, path: path.path)
+	print("the first run's route: exit {firstExit}, its program has ended {hasEnded(firstProgram)}\n")
+	firstMember.letGo()
+	secondMember.letGo()
+	try firstLauncher.wait() otherwise ignore
+	try secondLauncher.wait() otherwise ignore
+	firstLauncher.release()
+	secondLauncher.release()
+	rendezvous.close()
+	return 0
+end 'main'

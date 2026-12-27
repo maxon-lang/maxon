@@ -172,7 +172,7 @@ function assignmentSplit(assignment String) returns Count
 	end 'split'
 end 'assignmentSplit'
 
-// trackingTokenOwner starts every token of this run's programs: a frame whose token starts with it is this run's.
+// trackingTokenOwner starts every tracking token of this run's programs: a frame whose token starts with it is this run's.
 function trackingTokenOwner() returns String
 	return "{Process.idForName(Process.id())}-"
 end 'trackingTokenOwner'
@@ -418,14 +418,14 @@ end 'StartedRun'
 // programOverrides of the pins, the token and the assignments, for no longer than deadlineMs. The deadline asks the program for
 // the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with it. The program's whole tree is
 // ended once it exits: natively the moment the run sees it exit (endsTreeAtExit), and through WSL by its launcher, which names
-// each process it ended in a frame with the token (Wsl.maxonRun). Through WSL the launcher holds the deadline too, and frames it
-// with the token; the run's route carries the end of a RunEnd, and of the transport's backstop, to the Linux program and its
-// tree, which the Windows run's own process, wsl.exe, reaches neither of.
+// each process it ended in a frame with the WSL run's token (Wsl.maxonRun). Through WSL the launcher holds the deadline too, and
+// frames it with that token; the run's route carries the end of a RunEnd, and of the transport's backstop, to the Linux program
+// and its tree, which the Windows run's own process, wsl.exe, reaches neither of.
 function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
 	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
 	let arms = childGateArmed(runner)
 	let given = programAssignments(pins, token: token, assignments: assignments, runner: runner, arms: arms)
-	let start = RunStart.make(exePath, module: exe, launch: runnerLaunch(runner, exe: exe, arguments: arguments, forwarded: given, token: token, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: arms)), deadlineMs: deadlineMs, runner: runner, token: token, runEnd: runEnd)
+	let start = RunStart.make(exePath, module: exe, launch: runnerLaunch(runner, exe: exe, arguments: arguments, forwarded: given, deadlineMs: deadlineMs), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner, arms: arms)), deadlineMs: deadlineMs, runner: runner, runEnd: runEnd)
 	return match input 'input'
 		text(bytes) gives collectedRun(start, text: bytes)
 		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine)
@@ -461,17 +461,16 @@ type RunStart
 	var environment as Environment
 	var deadlineMs as Count
 	var runner as TargetRunner
-	var token as String
 	var runEnd as Option with RunEnd.handle
 
 	// make starts the executable at exe, which module spells, through runner: the executable itself, or the runner that runs it.
-	static function make(exe FilePath, module String, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String, runEnd Option with RunEnd.handle) returns RunStart
+	static function make(exe FilePath, module String, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, runEnd Option with RunEnd.handle) returns RunStart
 		let executable = match runner 'runner'
 			native gives Executable.path(exe.clone())
 			wsl gives Wsl.executable()
 			wasmtime(path) gives Executable.path(try FilePath.from(path) otherwise panic("test: the vendored wasmtime {path} is not a path"))
 		end 'runner'
-		return RunStart{executable: executable, module: module.clone(), launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone(), runEnd: runEnd.clone()}
+		return RunStart{executable: executable, module: module.clone(), launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), runEnd: runEnd.clone()}
 	end 'make'
 end 'RunStart'
 
@@ -571,13 +570,8 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 	var left = ast.StringList.create(0)
 	var kept = stderr.clone()
 	var ended = status.clone()
-	let throughWsl = match start.runner 'runner'
-		native or
-		wasmtime gives false
-		wsl gives true
-	end 'runner'
-	if throughWsl 'launched'
-		let launched = Wsl.leftRunning(stderr, token: start.token)
+	if start.launch.wslToken.isSome() 'launched'
+		let launched = Wsl.leftRunning(stderr, token: start.launch.wslToken.clone().unwrap())
 		match wslRefusedStart(launched, status: status) 'refused'
 			some(reason) then return StartedRun.unstarted(reason.clone())
 			none then break

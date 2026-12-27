@@ -1844,8 +1844,6 @@ let sleeperLifeMs = 30000
 
 let endBoundMs = 5000
 
-let endToken = "launch-4242"
-
 let placeholderPath = "C:\\maxon-placeholder"
 
 let placeholderWord = "'/mnt/c/maxon-placeholder'"
@@ -1882,10 +1880,13 @@ function startLeftovers(me Executable, lingers bool) returns ExitCode
 	return 0
 end 'startLeftovers'
 
+function launched(mode String, endsTree bool) returns WslRun
+	return try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: argumentsFor(mode), ends: WslLauncherEnds.atExit if endsTree else WslLauncherEnds.atHangup) otherwise panic("the placeholder has a drive")
+end 'launched'
+
 // launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program (Wsl.maxonRun), with the
 // program's own path in place of the placeholder's.
-function launchArguments(path String, mode String, endsTree bool) returns StringArray
-	let run = try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: argumentsFor(mode), token: endToken, ends: WslLauncherEnds.atExit if endsTree else WslLauncherEnds.atHangup) otherwise panic("the placeholder has a drive")
+function launchArguments(run WslRun, path String) returns StringArray
 	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
 	var argv = StringArray.create(0)
 	argv.push("-c")
@@ -1932,17 +1933,18 @@ end 'textOf'
 
 function ending(shell Executable, path String) returns String
 	var config = Configuration.create(shell.clone(), deadline: childRunDeadlineMs)
-	config.arguments = launchArguments(path, mode: programMode, endsTree: true)
+	let run = launched(programMode, endsTree: true)
+	config.arguments = launchArguments(run, path: path)
 	let ran = try config.run() otherwise panic("the launcher's run threw")
 	let identities = ran.stdout.trim().split(" ")
 	let grandchild = identityAt(identities, index: 0)
 	let sleeper = identityAt(identities, index: 1)
-	let found = Wsl.leftRunning(ran.stderr, token: endToken)
+	let found = Wsl.leftRunning(ran.stderr, token: run.token)
 	return "ending: success {ran.succeeded()}, left {found.left.count()}, the grandchild among them {holds(found.left, pid: grandchild.pid)}, the sleeper among them {holds(found.left, pid: sleeper.pid)}, the rest of the stderr is the program's {found.stderr == saidLine}, ended {endedOrLeft(grandchild)} {endedOrLeft(sleeper)}"
 end 'ending'
 
 function hangup(shell Executable, path String) returns String throws MxSubprocessError
-	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, endsTree: false))
+	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(launched(lingeringMode, endsTree: false), path: path))
 	var reader = try launcher.takeStdout()
 	let identities = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
 	let grandchild = identityAt(identities, index: 0)

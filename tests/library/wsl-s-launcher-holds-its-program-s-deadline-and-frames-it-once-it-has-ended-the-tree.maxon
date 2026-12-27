@@ -20,8 +20,6 @@ let sleepMs = 60000
 
 let endBoundMs = 5000 as WaitDeadlineMs
 
-let endToken = "deadline-4242"
-
 let placeholderPath = "C:\\maxon-placeholder"
 
 let placeholderWord = "'/mnt/c/maxon-placeholder'"
@@ -34,14 +32,15 @@ let deadlineFrame = "@@maxon-spec@@!deadline\t"
 
 let dumpLine = "maxon: SIGQUIT: runtime state"
 
-// What the launcher's run wrote and how long it took.
+// What the launcher's run wrote, how long it took and the token of its frames.
 type Launched
 	export let stdout as String
 	export let stderr as String
 	export let elapsedMs as DurationMs
+	export let token as String
 
-	static function of(stdout String, stderr String, elapsedMs DurationMs) returns Self
-		return Self{stdout: stdout.clone(), stderr: stderr.clone(), elapsedMs: elapsedMs}
+	static function of(stdout String, stderr String, elapsedMs DurationMs, token String) returns Self
+		return Self{stdout: stdout.clone(), stderr: stderr.clone(), elapsedMs: elapsedMs, token: token.clone()}
 	end 'of'
 end 'Launched'
 
@@ -59,11 +58,15 @@ function program(me Executable, port String) returns ExitCode
 	return 0
 end 'program'
 
+// deadlinedRun is this program's run through WSL with a deadline, its path the placeholder's.
+function deadlinedRun(port String, deadlineMs WaitDeadlineMs) returns WslRun
+	// The program ends once it has written its dump, so the grace is only a bound against a hang.
+	return try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: [programMode.clone(), port.clone()], ends: WslLauncherEnds.atExitOrDeadline(deadlineMs, dumpGrace: WaitDeadline.within(HangBoundMs))) otherwise panic("the placeholder has a drive")
+end 'deadlinedRun'
+
 // launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program, with its own path in place of the
 // placeholder's.
-function launchArguments(path String, port String, deadlineMs WaitDeadlineMs) returns StringArray
-	// The program ends once it has written its dump, so the grace is only a bound against a hang.
-	let run = try Wsl.maxonRun(placeholderPath, launcher: placeholderPath, arguments: [programMode.clone(), port.clone()], token: endToken, ends: WslLauncherEnds.atExitOrDeadline(deadlineMs, dumpGrace: WaitDeadline.within(HangBoundMs))) otherwise panic("the placeholder has a drive")
+function launchArguments(run WslRun, path String) returns StringArray
 	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
 	return ["-c", line.replace(placeholderWord, with: "'{path}'")]
 end 'launchArguments'
@@ -81,14 +84,15 @@ end 'endedOrLeft'
 
 function launchedRun(path String, port String, deadlineMs WaitDeadlineMs) returns DeadlineAnswer with Launched
 	var config = Configuration.create(Executable.path(pathOf("/bin/sh")), deadline: childRunDeadlineMs)
-	config.arguments = launchArguments(path, port: port, deadlineMs: deadlineMs)
+	let run = deadlinedRun(port, deadlineMs: deadlineMs)
+	config.arguments = launchArguments(run, path: path)
 	let started = Clock.nowMs()
 	let ran = try config.run() otherwise (e) 'failed'
 		return DeadlineAnswer.noDeadline("the launcher's run threw: {e.displayReason()}")
 	end 'failed'
 	let elapsedMs = Clock.elapsedMs(started)
-	if not Wsl.leftRunning(ran.stderr, token: endToken).timedOut then return DeadlineAnswer.noDeadline("the launcher framed no deadline: {shown(ran.stderr)}")
-	return DeadlineAnswer.wanted(Launched.of(ran.stdout, stderr: ran.stderr, elapsedMs: elapsedMs))
+	if not Wsl.leftRunning(ran.stderr, token: run.token).timedOut then return DeadlineAnswer.noDeadline("the launcher framed no deadline: {shown(ran.stderr)}")
+	return DeadlineAnswer.wanted(Launched.of(ran.stdout, stderr: ran.stderr, elapsedMs: elapsedMs, token: run.token))
 end 'launchedRun'
 
 function begun(path String, deadlineMs WaitDeadlineMs) returns Begun with (Launched, MemberMeeting)
@@ -114,8 +118,8 @@ function main() returns ExitCode
 	let (ran, member, _) = LaunchedRuns.judged(function(deadlineMs) gives begun(runPath, deadlineMs: deadlineMs))
 	member.letGo()
 	let sleeper = try ProcessIdentity.fromString(ran.stdout.trim()) otherwise panic("the program printed no identity: {ran.stdout}")
-	let found = Wsl.leftRunning(ran.stderr, token: endToken)
-	let framed = ran.stderr.contains("{deadlineFrame}{endToken}\n")
+	let found = Wsl.leftRunning(ran.stderr, token: ran.token)
+	let framed = ran.stderr.contains("{deadlineFrame}{ran.token}\n")
 	print("timed out {found.timedOut}, framed with the token {framed}, frame taken out {not found.stderr.contains(deadlineFrame)}, dumped {found.stderr.contains(dumpLine)}, sleeper ended {endedOrLeft(sleeper)}, before the sleep ends {ran.elapsedMs < sleepMs}\n")
 	return 0
 end 'main'

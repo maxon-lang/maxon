@@ -1,6 +1,6 @@
 // Wsl's command lines: each argument is one single-quoted word of the shell, whatever bytes it holds; a Maxon program is started
-// through a launcher, a path of its own, whose token follows its marker in each of its forms, the deadline form's with the deadline
-// and the dump grace after it, after an EXIT trap that frames the shell's refusal of that exec with the token, and a program of the
+// through a launcher, a path of its own, whose run's token, drawn by the call and printed here as `<token>`, follows its marker in each
+// of its forms, the deadline form's with the deadline and the dump grace after it, after an EXIT trap that frames the shell's refusal of that exec with the token, and a program of the
 // distribution's own is not; the launch comes with the route that asks the launcher for
 // its dump and ends its tree, the same line with the asker's marker and the verb as the shell's `$0`, and with the deadline of
 // wsl.exe's run, a backstop past the launcher's deadline and grace where it holds one; a Windows path is read the same on every host.
@@ -8,11 +8,11 @@
 // deadline's and the signal's among them, and leaves every other byte.
 //> --exec /bin/sh -c exec 'p' '' 'a b' 'it'\''s' ''\''' '$HOME `id` $(id)' 'a\b\' 'two
 //> lines "q"'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-end')" 'tok'\''1' '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 250 '/mnt/c/Dev/out dir/prog' 'x'
-//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''tok'\''\'\'''\''1'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" 'tok'\''1' 1500 0 '/mnt/c/Dev/out dir/prog' 'x'
-//> wsl.exe --exec /bin/sh -c exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-ask')" 'tok'\''1' "$0"
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''<token>'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch')" '<token>' '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''<token>'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-end')" '<token>' '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''<token>'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" '<token>' 1500 250 '/mnt/c/Dev/out dir/prog' 'x'
+//> --exec /bin/sh -c trap 'printf '\''@@maxon-spec@@!start-failed status %s\t%s\n'\'' "$?" '\''<token>'\'' >&2' EXIT; exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-deadline')" '<token>' 1500 0 '/mnt/c/Dev/out dir/prog' 'x'
+//> wsl.exe --exec /bin/sh -c exec '/mnt/d/tools/wsl launcher' "$(printf '\001maxon-launch-ask')" '<token>' "$0"
 //> backstops: none none 61750 61500
 //> --exec /bin/sh -c exec 'cat' '/tmp/a b'
 //> [out\nmid-line @@maxon-spec@@!9 other\tnot-tok\nlast], timed out false
@@ -46,6 +46,11 @@ function show(arguments StringArray)
 	print("{arguments.joined(separator: " ")}\n")
 end 'show'
 
+// named is the line of a run's arguments with its token, which every call draws anew, as `<token>`.
+function named(arguments StringArray, run WslRun) returns String
+	return arguments.joined(separator: " ").replace(run.token, with: "<token>")
+end 'named'
+
 function showPath(windowsPath String)
 	let shown = try Wsl.path(windowsPath) otherwise "no drive: {windowsPath}"
 	print("{shown.trim()}\n")
@@ -54,11 +59,11 @@ end 'showPath'
 function launched(ends WslLauncherEnds) returns WslRun
 	var one = StringArray.create(0)
 	one.push("x")
-	return try Wsl.maxonRun("C:\\Dev\\out dir/prog", launcher: "D:\\tools\\wsl launcher", arguments: one, token: "tok'1", ends: ends) otherwise panic("a path with a drive was refused")
+	return try Wsl.maxonRun("C:\\Dev\\out dir/prog", launcher: "D:\\tools\\wsl launcher", arguments: one, ends: ends) otherwise panic("a path with a drive was refused")
 end 'launched'
 
 function showRefused(program String, launcher String)
-	_ = try Wsl.maxonRun(program, launcher: launcher, arguments: StringArray.create(0), token: "tok", ends: WslLauncherEnds.atHangup) otherwise 'refused'
+	_ = try Wsl.maxonRun(program, launcher: launcher, arguments: StringArray.create(0), ends: WslLauncherEnds.atHangup) otherwise 'refused'
 		print("refused: program with a drive {program.startsWith("C:")}, launcher with a drive {launcher.startsWith("C:")}\n")
 		return
 	end 'refused'
@@ -79,18 +84,19 @@ end 'escaped'
 function main() returns ExitCode
 	show(Wsl.distributionProgram("p", arguments: quotingCases()))
 	let plain = launched(WslLauncherEnds.atHangup)
-	show(plain.arguments)
+	print("{named(plain.arguments, run: plain)}\n")
 	var file = StringArray.create(0)
 	file.push("/tmp/a b")
 	let ending = launched(WslLauncherEnds.atExit)
-	show(ending.arguments)
+	print("{named(ending.arguments, run: ending)}\n")
 	let deadlined = launched(WslLauncherEnds.atExitOrDeadline(1500, dumpGrace: WaitDeadline.within(250)))
-	show(deadlined.arguments)
+	print("{named(deadlined.arguments, run: deadlined)}\n")
 	let undumped = launched(WslLauncherEnds.atExitOrDeadline(1500, dumpGrace: WaitDeadline.none))
-	show(undumped.arguments)
-	print("{plain.route.executable.displayName()} {plain.route.arguments.joined(separator: " ")}\n")
-	for other in [ending.route.clone(), deadlined.route.clone(), undumped.route.clone()] 'routes'
-		if plain.route.arguments.joined(separator: " ") != other.arguments.joined(separator: " ") then panic("the route depends on the launcher's form")
+	print("{named(undumped.arguments, run: undumped)}\n")
+	let asking = named(plain.route.arguments, run: plain)
+	print("{plain.route.executable.displayName()} {asking}\n")
+	for other in [named(ending.route.arguments, run: ending), named(deadlined.route.arguments, run: deadlined), named(undumped.route.arguments, run: undumped)] 'routes'
+		if asking != other then panic("the route depends on the launcher's form")
 	end 'routes'
 	print("backstops: {backstop(plain)} {backstop(ending)} {backstop(deadlined)} {backstop(undumped)}\n")
 	show(Wsl.distributionProgram("cat", arguments: file))

@@ -686,9 +686,11 @@ release's version as its heading when the release is cut.
   Fix: handle the error of the write, such as the one `File.writeText` throws.
 - On Windows, `Wsl.maxonRun` takes the launcher's path, `launcher:`, and the launcher is a program of its own: a program
   built for x64 Linux whose code calls `Wsl.serveLaunch()`. A Maxon program that does not call it and is started as a
-  launcher exits 127 with a message that names the reserved argument.
+  launcher exits 127 with a message that names the reserved argument. On every system `maxonRun` takes no `token:`: each call draws a token
+  of its own and hands it back as `WslRun.token`, and `WslRun.create` takes one.
   Fix: build `function main() returns ExitCode`, `Wsl.serveLaunch()`, `return 127` with `maxon build --target=x64-linux`
-  and pass its path as `launcher:`, or call `Wsl.serveLaunch()` in the program's `main` and pass its own path there.
+  and pass its path as `launcher:`, or call `Wsl.serveLaunch()` in the program's `main` and pass its own path there. Drop the
+  `token:` argument, pass `run.token` to `Wsl.leftRunning`, and give `WslRun.create` the run's token.
 - On Linux and macOS, a first argument that begins with the byte 0x01 then `maxon-` is reserved: a program started with one
   that it does not serve exits 127 before `main`, with a message that names it.
   Fix: pass such a value as a later argument.

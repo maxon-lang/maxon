@@ -157,15 +157,16 @@ function runnerName(runner TargetRunner) returns String
 end 'runnerName'
 
 // RunnerLaunch is what a run of an executable through a runner starts: its arguments, the launcher route that reaches its
-// program for the end of the run, which a run through WSL has and a native one has none of, and the deadline of the run of the
-// process the runner starts.
+// program for the end of the run and the token that the frames of its launcher carry, both of which a run through WSL has and no
+// other, and the deadline of the run of the process the runner starts.
 type RunnerLaunch
 	var arguments as StringArray
 	var route as Option with LauncherRoute
+	var wslToken as Option with String
 	var deadlineMs as Count
 
-	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute, deadlineMs Count) returns RunnerLaunch
-		return RunnerLaunch{arguments: arguments, route: route, deadlineMs: deadlineMs}
+	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute, consumes wslToken Option with String, deadlineMs Count) returns RunnerLaunch
+		return RunnerLaunch{arguments: arguments, route: route, wslToken: wslToken, deadlineMs: deadlineMs}
 	end 'make'
 end 'RunnerLaunch'
 
@@ -205,32 +206,42 @@ end 'withoutModulePath'
 // runnerLaunch is what a run of the executable at exe with its own arguments, for no longer than deadlineMs, starts: the one place
 // a run's whole argument vector, its route and its deadline are built, so that no caller appends to the one or goes without the
 // others. Through WSL the launcher holds the program's deadline, counted from its start inside Linux, ends what the program left
-// running once it has ended, and names each, and the deadline, in a frame with token, which names the launcher to the route; the
-// deadline of wsl.exe's run is a backstop past it for WSL's own start and end of its session (WslRun.transportDeadline). Through
+// running once it has ended, and names each, and the deadline, in a frame with the run's token; the deadline of wsl.exe's run is a
+// backstop past it for WSL's own start and end of its session (WslRun.transportDeadline). Through
 // wasmtime the component gets each of forwarded (NAME=VALUE), the variables the run gives its program, as an --env of its own, since
 // nothing else of the run's environment reaches it, and the module's path comes after every flag, since what follows it is the
 // component's own arguments.
-function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, forwarded StringArray, token String, deadlineMs Count) returns RunnerLaunch
+function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, forwarded StringArray, deadlineMs Count) returns RunnerLaunch
 	var launcher as String
 	match runner 'runner'
-		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, deadlineMs: deadlineMs)
-		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), route: Option.none, deadlineMs: deadlineMs)
+		native then return RunnerLaunch.make(arguments.clone(), route: Option.none, wslToken: Option.none, deadlineMs: deadlineMs)
+		wasmtime then return RunnerLaunch.make(wasmtimeArguments(exe, arguments: arguments, forwarded: forwarded), route: Option.none, wslToken: Option.none, deadlineMs: deadlineMs)
 		wsl(path) then launcher = path.clone()
 	end 'runner'
-	let run = wslRun(exe, launcher: launcher, arguments: arguments, token: token, deadlineMs: deadlineMs)
+	let (run, token) = wslRun(exe, launcher: launcher, arguments: arguments, deadlineMs: deadlineMs)
 	// A backstop past the end of the clock is none, which the program's deadline, as far past, stands for.
 	let transportMs = match run.transportDeadline 'transport'
 		none gives deadlineMs
 		within(ms) gives ms as Count
 	end 'transport'
-	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), deadlineMs: transportMs)
+	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()), wslToken: Option.some(token.clone()), deadlineMs: transportMs)
 end 'runnerLaunch'
 
 // wslRun is what wsl.exe is started for to run the program at exe with its arguments under the launcher at launcher, which holds
-// it to deadlineMs and ends what it leaves running.
-function wslRun(exe String, launcher String, arguments StringArray, token String, deadlineMs Count) returns WslRun
+// it to deadlineMs and ends what it leaves running, with the token of that run.
+function wslRun(exe String, launcher String, arguments StringArray, deadlineMs Count) returns (WslRun, String)
 	let ends = WslLauncherEnds.atExitOrDeadline(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"), dumpGrace: WaitDeadline.within(dumpGraceMs as WaitDeadlineMs))
-	return try Wsl.maxonRun(exe, launcher: launcher, arguments: arguments, token: token, ends: ends) otherwise panic("test: the executable {exe} or its launcher {launcher} has no drive, which WSL would find it on")
+	let noDrive = "test: the executable {exe} or its launcher {launcher} has no drive, which WSL would find it on"
+	#if bootstrap(true)
+		let tokenBytes = 16 as RandomByteCount
+		let token = Hex.encode(try Random.bytes(tokenBytes) otherwise panic("test: the system gave no random bytes for a run's token"))
+		let run = try Wsl.maxonRun(exe, launcher: launcher, arguments: arguments, token: token, ends: ends) otherwise panic("{noDrive}")
+		return (run, token)
+	#else
+		let run = try Wsl.maxonRun(exe, launcher: launcher, arguments: arguments, ends: ends) otherwise panic("{noDrive}")
+		let token = run.token.clone()
+		return (run, token)
+	#endif
 end 'wslRun'
 
 // wasmtimeArguments are the arguments of the wasmtime that runs the component at module with its own arguments.

@@ -2,20 +2,21 @@
 // executable through it, as a Maxon program under the run's launcher, in the launcher's deadline form with the run's token, deadline
 // and dump grace, after the trap that frames the shell's refusal; wsl.exe's own run has the transport's backstop past them.
 test 'wsl runs the program under the run\'s launcher in one shell command line'
-	let launch = runnerLaunch(TargetRunner.wsl("C:\\Dev\\run dir\\launcher"), exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), token: "42-7", deadlineMs: 10000)
+	let launch = runnerLaunch(TargetRunner.wsl("C:\\Dev\\run dir\\launcher"), exe: "C:\\Dev\\out dir\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), deadlineMs: 10000)
+	let token = launch.wslToken.clone().unwrap()
 	let got = launch.arguments.clone()
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
 	wanted.push("-c")
-	wanted.push("trap 'printf '\\''@@maxon-spec@@!start-failed status %s\\t%s\\n'\\'' \"$?\" '\\''42-7'\\'' >&2' EXIT; exec '/mnt/c/Dev/run dir/launcher' \"$(printf '\\001maxon-launch-deadline')\" '42-7' 10000 60000 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
+	wanted.push("trap 'printf '\\''@@maxon-spec@@!start-failed status %s\\t%s\\n'\\'' \"$?\" '\\''{token}'\\'' >&2' EXIT; exec '/mnt/c/Dev/run dir/launcher' \"$(printf '\\001maxon-launch-deadline')\" '{token}' 10000 60000 '/mnt/c/Dev/out dir/prog.exe' '' 'a b' 'it'\\''s' '$x' '\\'")
 	if got.count() != wanted.count() then panic("runners: wsl is started with {got.count()} arguments when it should be {wanted.count()}")
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
 	end 'arguments'
 	let route = launch.route.clone().unwrap()
 	let asking = route.arguments.joined(separator: " ")
-	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/run dir/launcher' \"$(printf '\\001maxon-launch-ask')\" '42-7' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
+	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/run dir/launcher' \"$(printf '\\001maxon-launch-ask')\" '{token}' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
 	if launch.deadlineMs != 130000 then panic("runners: wsl.exe's run has a deadline of {launch.deadlineMs} ms when it should be the backstop of 130000 ms")
 end 'wsl runs the program under the run\'s launcher in one shell command line'
 
@@ -97,7 +98,7 @@ test 'wasmtime starts the component after its flags, with the variables of the r
 	forwarded.push("MAXON_HASH_SEED=7")
 	forwarded.push("EMPTY=")
 	forwarded.push("SPACED=a b=c")
-	let launch = runnerLaunch(TargetRunner.wasmtime("/v/wasmtime"), exe: "/out dir/prog.wasm", arguments: quotedWords(), forwarded: forwarded, token: "42-7", deadlineMs: 10000)
+	let launch = runnerLaunch(TargetRunner.wasmtime("/v/wasmtime"), exe: "/out dir/prog.wasm", arguments: quotedWords(), forwarded: forwarded, deadlineMs: 10000)
 	var wanted = StringArray.create(0)
 	for word in ["run", "-S", "cli-exit-with-code=y", "--env", "MAXON_HASH_SEED=7", "--env", "EMPTY=", "--env", "SPACED=a b=c", "/out dir/prog.wasm"] 'flags'
 		wanted.push(word.clone())
@@ -230,7 +231,7 @@ function quotedWords() returns StringArray
 end 'quotedWords'
 
 test 'a native run starts the executable with its own arguments alone'
-	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), token: "42-7", deadlineMs: 10000)
+	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: quotedWords(), forwarded: StringArray.create(0), deadlineMs: 10000)
 	if launch.arguments.joined(separator: "|") != quotedWords().joined(separator: "|") then panic("runners: a native run's arguments are not the program's")
 	if launch.route.isSome() then panic("runners: a native run has a launcher route")
 	if launch.deadlineMs != 10000 then panic("runners: a native run has a deadline of {launch.deadlineMs} ms when it should be its own")
@@ -1138,13 +1139,17 @@ end 'endedKind'
 
 function wslStart(runEnd Option with RunEnd.handle) returns RunStart
 	let runner = TargetRunner.wsl("C:\\Dev\\launcher")
-	let launch = runnerLaunch(runner, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), token: wslToken, deadlineMs: outlivedDeadlineMs)
+	let launch = runnerLaunch(runner, exe: "C:\\Dev\\prog.exe", arguments: StringArray.create(0), forwarded: StringArray.create(0), deadlineMs: outlivedDeadlineMs)
 	let exe = try FilePath.from("C:\\Dev\\prog.exe") otherwise panic("runners: no path")
-	return RunStart.make(exe, module: "C:\\Dev\\prog.exe", launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: runner, token: wslToken, runEnd: runEnd)
+	return RunStart.make(exe, module: "C:\\Dev\\prog.exe", launch: launch, directory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: outlivedDeadlineMs, runner: runner, runEnd: runEnd)
 end 'wslStart'
 
-function requireWslEnd(code ExitInt, frame String, signal bool)
-	let run = exitedRun(wslStart(Option.none), status: TerminationStatus.exited(code), stdout: "", stderr: "message{frame}", treeEnd: ExitTreeEnd.notAsked, held: ast.StringList.create(0))
+// requireWslEnd holds the end of a run whose wsl.exe exited with code: signalled, where its launcher framed SIGPIPE, and exited where
+// it framed nothing.
+function requireWslEnd(code ExitInt, signal bool)
+	let start = wslStart(Option.none)
+	let frame = "@@maxon-spec@@!signal 13\t{start.launch.wslToken.clone().unwrap()}\n" if signal else ""
+	let run = exitedRun(start, status: TerminationStatus.exited(code), stdout: "", stderr: "message{frame}", treeEnd: ExitTreeEnd.notAsked, held: ast.StringList.create(0))
 	let (status, kept) = match consumes run 'run'
 		exited(ending, _, text, _) gives (ending, text)
 		unstarted(reason) gives panic("runners: WSL refused the run: {reason}")
@@ -1155,11 +1160,10 @@ function requireWslEnd(code ExitInt, frame String, signal bool)
 end 'requireWslEnd'
 
 test 'WSL distinguishes SIGPIPE from a program that exits with its number or its shell status'
-	let frame = "@@maxon-spec@@!signal 13\t{wslToken}\n"
-	requireWslEnd(13, frame: frame, signal: true)
-	requireWslEnd(141, frame: frame, signal: true)
-	requireWslEnd(13, frame: "", signal: false)
-	requireWslEnd(141, frame: "", signal: false)
+	requireWslEnd(13, signal: true)
+	requireWslEnd(141, signal: true)
+	requireWslEnd(13, signal: false)
+	requireWslEnd(141, signal: false)
 end 'WSL distinguishes SIGPIPE from a program that exits with its number or its shell status'
 
 // Through WSL the Windows run's own deadline is the transport's backstop: a run it ends is a wsl.exe that did not end, never the

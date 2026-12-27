@@ -33,10 +33,9 @@ public type Wsl
 	/// program's Linux tree (`WslRun`). The launcher is a program built for x64 Linux that calls `Wsl.serveLaunch()`: one that does
 	/// nothing else serves any program, and a program that calls it can be given as both paths. It starts first, starts the program
 	/// and ends as it ends: WSL's `Relay`, which can lose what a process wrote last when it reaps it among the orphans it adopted,
-	/// then has the launcher alone as its child, and every orphan of the program's tree is the launcher's. `token` names the launch:
-	/// the route's asker, the launcher too, finds the launcher by it, so two runs of the distribution at the same time must have
-	/// different tokens, or the route of one may end the tree of the other: `Process.id()`, with a count where one program has several
-	/// runs at a time, tells them apart. `ends` says
+	/// then has the launcher alone as its child, and every orphan of the program's tree is the launcher's. Each call draws a token of its
+	/// own from the system's random source, `WslRun.token`, by which the route's asker finds this run's launcher and no other's, and
+	/// which `Wsl.leftRunning` takes to read the run's frames. A `WslRun` is for one run: call `maxonRun` again for another. `ends` says
 	/// what else the launcher ends (`WslLauncherEnds`): what the program left running once it has ended, with a frame of each at the
 	/// end of the program's standard error, which `Wsl.leftRunning` takes out, and with `atExitOrDeadline` the run's whole tree at
 	/// its deadline. The route, which a `Configuration` takes as its
@@ -45,11 +44,13 @@ public type Wsl
 	/// ended and the route's command waits for that end, where the Windows run's own process, `wsl.exe`, reaches neither; a launcher it
 	/// does not find, whose program has exited or has not started, makes the end complete and asks no dump. WSL's hangup
 	/// to the launcher, once `wsl.exe` has ended, ends the tree only as a backstop for a run that dies. A start that the shell or the
-	/// launcher refuses is framed with `token` whatever `ends` says (`WslStartFailure`), which `Wsl.leftRunning` reads. Throws
+	/// launcher refuses is framed with the token whatever `ends` says (`WslStartFailure`), which `Wsl.leftRunning` reads. Throws
 	/// `WslError.noDrive` where either path has no drive.
-	public static function maxonRun(program String, launcher String, arguments StringArray, token String, ends WslLauncherEnds) returns WslRun throws WslError
+	public static function maxonRun(program String, launcher String, arguments StringArray, ends WslLauncherEnds) returns WslRun throws WslError
 		let path = wslPosixQuoted(try Wsl.path(program))
 		let launcherPath = wslPosixQuoted(try Wsl.path(launcher))
+		var source = random.Random.create()
+		let token = hex.Hex.encode(source.bytes(wslTokenBytes))
 		let quotedToken = wslPosixQuoted(token)
 		var words = StringArray.create(0)
 		words.push(launcherPath.clone())
@@ -68,7 +69,7 @@ public type Wsl
 		asking.push(wslAskerMarker)
 		asking.push(quotedToken.clone())
 		asking.push(wslVerbParameter)
-		return WslRun.create(wslShellArguments(wslFramedExecCommand(words, quotedToken: quotedToken)), route: LauncherRoute.create(Wsl.executable(), arguments: wslShellArguments(wslExecCommand(asking))), transportDeadline: wslTransportDeadline(ends))
+		return WslRun.create(wslShellArguments(wslFramedExecCommand(words, quotedToken: quotedToken)), route: LauncherRoute.create(Wsl.executable(), arguments: wslShellArguments(wslExecCommand(asking))), transportDeadline: wslTransportDeadline(ends), token: token)
 	end 'maxonRun'
 
 	/// Makes this program one that `maxonRun` can be given as its launcher. A process that `maxonRun`'s line or route started as a
@@ -213,8 +214,8 @@ end 'WslStartFailure'
 
 /// A Maxon program's run through WSL (`Wsl.maxonRun`): the `arguments` of `wsl.exe` that start it, the `route` that a run
 /// takes with them, which reaches the program's Linux tree for the Windows run's deadline and `endTree`, and `transportDeadline`, the
-/// deadline to give the Windows run. `Wsl.maxonRun` makes all three, so no launch line is built without the route and the deadline
-/// that match it.
+/// deadline to give the Windows run, and `token`, which names the run. `Wsl.maxonRun` makes all four, so no launch line is built
+/// without the route, the deadline and the token that match it. A `WslRun` is for one run: call `maxonRun` again for another.
 public type WslRun
 	public let arguments as StringArray
 	public let route as LauncherRoute
@@ -223,9 +224,11 @@ public type WslRun
 	/// program's start inside Linux, then 60 s for WSL's own start and end of its session, which the launcher cannot count, as
 	/// Go's `go test` kills a test binary a minute past the `-timeout` that the binary holds itself.
 	public let transportDeadline as WaitDeadline
+	/// What every frame of this run carries, which `Wsl.leftRunning` takes.
+	public let token as String
 
-	public static function create(consumes arguments StringArray, consumes route LauncherRoute, consumes transportDeadline WaitDeadline) returns Self
-		return Self{arguments: arguments, route: route, transportDeadline: transportDeadline}
+	public static function create(consumes arguments StringArray, consumes route LauncherRoute, consumes transportDeadline WaitDeadline, consumes token String) returns Self
+		return Self{arguments: arguments, route: route, transportDeadline: transportDeadline, token: token}
 	end 'create'
 end 'WslRun'
 
@@ -276,6 +279,9 @@ let wslUtf16MarkLow = 0xFF as Byte
 let wslUtf16MarkHigh = 0xFE as Byte
 
 let wslZeroByte = 0 as Byte
+
+// The random bytes of a run's token, which no two runs draw alike.
+let wslTokenBytes = 16 as random.RandomByteCount
 
 // The probe of Wsl.readiness: a program every distribution has, which exits 0 and writes nothing.
 let wslProbeProgram = "/bin/true"
