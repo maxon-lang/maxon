@@ -9883,8 +9883,8 @@ green thread's stack holds no more of one than the call of the door: the fatal d
 (`capturedStack`), as Go takes a sample and prints a panic on g0. No function of the runtime takes the address of its own frame
 record (`runtimestacks.maxtest`, which also lists the functions that read a stack pointer, a frame pointer or a bound from a
 record). On Windows a fault's vectored handler runs on the stack that failed, below what the system's dispatch took of it, so
-`rt.fault` and `rt.lastFault` leave for the worker's stack too before they claim the exit (`rt.faultExit` and
-`rt.lastFaultExit`, run by `rt.onWorkerStack`), and use little of the failing stack; the door's record, whose frame pointer is the
+`rt.fault` and `rt.lastFault` leave for the worker's stack too before they claim the exit (in `rt.faultExit`, the one
+routine both go on in, run by `rt.onWorkerStack`), and use little of the failing stack; the door's record, whose frame pointer is the
 faulting code's, leaves the listing on the green thread's stack to go on from the fault's registers.
 Code on the worker's stack may not park, and takes no stop: `switchToScheduler` refuses it by a fatal error, as Go's `mcall` does
 on g0, an ask waits for the return, and a call that may block keeps its processor (`offGreenStack`, `runtime/green.maxon`). The
@@ -10558,8 +10558,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   in the event queue already waits for it, the earliest timer, and the first thread to take an idle processor wakes it, which
   starts its sleeps short again; an idle program wakes it about once a second. On a Windows without the high-resolution
   timer it gives the process's 1 ms timer tick back around such a sleep of 60 ms or more with no timer due sooner than that (Go's
-  `osRelax`). It asks a green thread that has run 10 ms on
-  one schedule tick to stop, and stops its thread from outside, on Windows by
+  `osRelax`). It asks a green thread that it has seen for 10 ms on
+  one schedule tick to stop, so with room on the machine a slice is 10 to 20 ms: one round sees it first and a later one asks (Go's retake). It stops its thread from outside, on Windows by
   `SuspendThread`, `GetThreadContext` and `SetThreadContext`, on Linux and macOS by SIGURG, which every thread that runs
   green threads unblocks for itself as it starts (Go's `minitSignalMask`), when the thread is on the green thread's stack
   and not in a blocking call: it stops it in the program's code, and elsewhere changes a return ("A stop at a return");

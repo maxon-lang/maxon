@@ -109,29 +109,41 @@ test 'the handler of a dump has a record and an area on its own stack on a threa
 	runStubProgram(dumpProgram, arm64: arm64DumpProgram, name: "maxon_contextless_dump")
 end 'the handler of a dump has a record and an area on its own stack on a thread that has no context, and gives the word that it found back'
 
-// calledIn are the symbols that the code of a section of a unit calls, by a symbol that the section starts at.
-function calledIn(u CodeUnit, symbol String) returns ast.StringList
-	var called = ast.StringList.create(0)
+// referencedIn are the symbols that the code of a section of a unit refers to in one way, by a symbol that the section starts at.
+function referencedIn(u CodeUnit, symbol String, how CodeReference) returns ast.StringList
+	var referenced = ast.StringList.create(0)
 	for s in 0 upto table.predecessor(u.sections.count()) 'sections'
 		let section = table.itemAt(u.sections, at: s).clone()
 		let start = section.code
 		if not u.codeSymbols.containsWhere(function(d SymbolDef) gives d.symbol == symbol and d.offset == start) then continue 'sections'
 		for j in section.symbolFixups upto table.itemAt(u.sections, at: table.successor(s)).symbolFixups 'fixups'
 			let fixup = u.asm.symbolFixupAt(j)
-			if referenceOf(u, fixup: fixup) == CodeReference.call then called.push(fixup.symbol.clone())
+			if referenceOf(u, fixup: fixup) == how then referenced.push(fixup.symbol.clone())
 		end 'fixups'
 	end 'sections'
-	return called
-end 'calledIn'
+	return referenced
+end 'referencedIn'
 
 // Compiled code there might have the green thread's stack moved, with the exception's records on it that the system gave the handler.
 test 'a vectored handler of Windows calls nothing but the door that leaves the stack it was entered on'
 	let u = startUnitOf(ast.Target.windowsX64(), coverage: Option.none, heapProfile: Option.none)
 	for handler in [faultSymbol, lastFaultSymbol] 'handlers'
-		let called = calledIn(u, symbol: handler)
+		let called = referencedIn(u, symbol: handler, how: CodeReference.call)
 		if called.count() != 1 or called.get(0) != ir.rtSymbol(ir.Rt.rtOnWorkerStack) then panic("{handler} calls {called.joined(separator: ", ")}")
 	end 'handlers'
 end 'a vectored handler of Windows calls nothing but the door that leaves the stack it was entered on'
+
+// Every x64 Windows program holds both handlers, so a routine of its own for each is the whole way through the fatal door twice.
+test 'the two vectored handlers of Windows go on in one routine'
+	let u = startUnitOf(ast.Target.windowsX64(), coverage: Option.none, heapProfile: Option.none)
+	var routines = ast.StringList.create(0)
+	for handler in [faultSymbol, lastFaultSymbol] 'handlers'
+		for symbol in referencedIn(u, symbol: handler, how: CodeReference.address) 'addressed'
+			if codeDefined(u, symbol: symbol) and not routines.contains(symbol) then routines.push(symbol.clone())
+		end 'addressed'
+	end 'handlers'
+	if routines.count() != 1 then panic("the handlers go on in {routines.joined(separator: ", ")}")
+end 'the two vectored handlers of Windows go on in one routine'
 
 // startedWithAreas is whether the code of rt.threadStart on Linux reads the thread's context where the runtime's startThread has stored it, and
 // gives both records of the context the tops of their areas before the system call that makes the thread, by the store of each.

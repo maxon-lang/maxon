@@ -635,8 +635,8 @@ end 'emitThrownArms'
 // The handler's frame: WriteFile's fifth argument, the one a call passes from the stack pointer up (rt.hostCall), in the shadow space
 // of the call that ends the process; and above that space, the length of the faulting module's name, the count WriteFile writes back,
 // the fault line's tail from faultDigitsSlot (FaultTail), the faulting address, the code's start, the fault's registers, the panic line's opening and
-// the thread's context, which the calls into the runtime do not keep in a register. faultFrameSize keeps rsp 16-byte aligned at
-// each call, since the handler is entered 8 bytes off.
+// the thread's context, which the calls into the runtime do not keep in a register. The size of the whole frame keeps rsp 16-byte
+// aligned at each call, since the handler is entered 8 bytes off.
 let faultFifthArgSlot = 0
 
 let faultNameLengthSlot = 32
@@ -661,7 +661,7 @@ export let faultContextSlot = 128
 // not keep in a register, then a room at faultRoomSlot, for the MEMORY_BASIC_INFORMATION of the program's code that rt.fault asks
 // VirtualQuery for, or the line rt.lastFault or the last-chance path writes (RoomLine), then, on Windows, the faulting module's
 // name, which K32GetMappedFileNameW writes at faultNameSlot. A signal handler's frame ends at faultNameSlot. Both sizes keep rsp
-// 16-byte aligned at each call, as faultFrameSize does.
+// 16-byte aligned at each call.
 export let faultCodeSlot = 136
 
 export let faultRoomSlot = 144
@@ -827,10 +827,13 @@ let handlerOpeningSlot = 8
 
 let handlerFrameSize = 24
 
-// faultExitSymbol and lastFaultExitSymbol are the routines that go on for the two handlers on the worker's stack.
-let faultExitSymbol = "rt.faultExit"
+// noPanicOpening is what rt.lastFault leaves where rt.fault leaves the panic line's opening, an address, which is never 0. For it the
+// line of an exception that no handler took is made in the handler's room, with the where line after it (emitFaultExit). The word
+// stays in the frames of the thread that faulted, so that threads which fault at once each read their own.
+let noPanicOpening = 0
 
-let lastFaultExitSymbol = "rt.lastFaultExit"
+// faultExitSymbol is the routine that goes on for both handlers on the worker's stack.
+let faultExitSymbol = "rt.faultExit"
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
 // For a fault it converts it leaves for the worker's stack (emitLeaveForWorker), where it writes `panic: <what> at
@@ -838,7 +841,7 @@ let lastFaultExitSymbol = "rt.lastFaultExit"
 // maxon's does, unless the dispatch has written past the stack (emitDispatchFitted); up to the end of the line it calls nothing but the exit claim and kernel32 and allocates nothing, so the line is
 // written when the heap or the stack is what failed. Every other exception goes on to the system, and so does a fault of the
 // faulting code outside the program's code (target.WindowsFault). It then writes rt.lastFault (emitLastFaultHandler) and the
-// routines that both leave for.
+// routine that both leave for.
 function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let leave = u.asm.newLabel()
@@ -855,13 +858,12 @@ function emitFaultHandler(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: continueSearch)
 	u.asm.ret()
 	u.asm.bind(report)
-	emitLeaveForWorker(u, exit: faultExitSymbol)
+	emitLeaveForWorker(u)
 	u.setSectionStack(wordBytes + handlerFrameSize)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(lastFaultSymbol)
 	emitLastFaultHandler(u)
-	emitWindowsFaultExit(u, symbol: faultExitSymbol, lastChance: false)
-	emitWindowsFaultExit(u, symbol: lastFaultExitSymbol, lastChance: true)
+	emitWindowsFaultExit(u)
 	emitDispatchPassed(u)
 end 'emitFaultHandler'
 
@@ -905,37 +907,33 @@ function emitDispatchPassed(mutates u CodeUnit)
 	u.setSectionStack(wordBytes)
 end 'emitDispatchPassed'
 
-// emitLeaveForWorker keeps in a handler's frame the EXCEPTION_POINTERS in rcx and the word in rax, the panic line's opening where
-// the routine takes one, and goes on in the routine exit through rt.onWorkerStack, which never comes back to the handler. rbp is
-// made the faulting code's, so that the door's system record holds a frame of the stack it leaves.
-function emitLeaveForWorker(mutates u CodeUnit, exit String)
+// emitLeaveForWorker keeps in a handler's frame the EXCEPTION_POINTERS in rcx and the word in rax, the panic line's opening or
+// noPanicOpening, and goes on in rt.faultExit through rt.onWorkerStack, which never comes back to the handler. rbp is made the
+// faulting code's, so that the door's system record holds a frame of the stack it leaves.
+function emitLeaveForWorker(mutates u CodeUnit)
 	u.asm.store(rsp, disp: handlerPointersSlot, src: rcx)
 	u.asm.store(rsp, disp: handlerOpeningSlot, src: rax)
 	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
 	u.asm.load(rbp, base: r11, disp: imm32Of(windowsContextRbpOffset))
-	u.asm.leaSymbol(argWord(), symbol: exit)
+	u.asm.leaSymbol(argWord(), symbol: faultExitSymbol)
 	u.asm.mov(x64InternalArg(1), src: rsp)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtOnWorkerStack))
 end 'emitLeaveForWorker'
 
 // emitWindowsFaultExit writes the routine that rt.onWorkerStack runs for a vectored handler, given the handler's frame: a frame
-// record, then the handler's frame of the fault (emitWindowsHandlerStart) and the way through the fatal door (emitFaultExit).
-// lastChance is rt.lastFault's, whose line is made here, with the where line after it.
-function emitWindowsFaultExit(mutates u CodeUnit, symbol String, lastChance bool)
+// record, then the handler's frame of the fault (emitWindowsHandlerStart) and the way through the fatal door (emitFaultExit). Both
+// handlers end in it, as Go's exceptionhandler and lastcontinuehandler end in winthrow.
+function emitWindowsFaultExit(mutates u CodeUnit)
 	u.beginSection(SectionKind.intrinsic)
-	u.defineCode(symbol)
+	u.defineCode(faultExitSymbol)
 	x64PushFrameRecord(u)
 	// With the frame record, the word that aligns rsp as at a handler's entry, which the handler's frame is made for.
 	u.asm.subImm(rsp, imm: wordBytes)
 	u.asm.load(r10, base: argWord(), disp: handlerOpeningSlot)
 	u.asm.load(rcx, base: argWord(), disp: handlerPointersSlot)
 	emitWindowsHandlerStart(u)
-	if lastChance 'made'
-		emitRoomLine(u, system: ast.TargetSystem.windows, closing: unconvertedClosing())
-	end 'made' else 'given'
-		u.asm.mov(rax, src: r10)
-	end 'given'
-	emitFaultExit(u, system: ast.TargetSystem.windows, whereLine: lastChance)
+	u.asm.mov(rax, src: r10)
+	emitFaultExit(u, system: ast.TargetSystem.windows)
 	u.setSectionStack((x64FrameRecordPushes + 2) * wordBytes + windowsFaultFrameSize)
 end 'emitWindowsFaultExit'
 
@@ -977,7 +975,8 @@ end 'emitInProgramCode'
 // top-level filter too (emitFaultHandlerSetup). The routine it leaves for writes the lines (emitWindowsFaultExit).
 function emitLastFaultHandler(mutates u CodeUnit)
 	u.asm.subImm(rsp, imm: handlerFrameSize)
-	emitLeaveForWorker(u, exit: lastFaultExitSymbol)
+	u.asm.movImm(rax, imm: noPanicOpening)
+	emitLeaveForWorker(u)
 	u.setSectionStack(wordBytes + handlerFrameSize)
 end 'emitLastFaultHandler'
 
@@ -1062,17 +1061,20 @@ function emitEndAtOnce(mutates u CodeUnit, system ast.TargetSystem)
 	emitExit(u, system: system)
 end 'emitEndAtOnce'
 
-// emitWhereLine writes `module=<file of the faulting address> thread=<kind>` and a newline after an unconverted exception's
-// line: the module's name is what K32GetMappedFileNameW gives, or - for an address no file maps. It takes no lock of the loader and
-// no memory, where its A form takes a buffer from the process's heap, which may be what failed; so the units are narrowed here
-// (emitNarrowName). The kind is foreign for a thread with no context of the runtime's, green for one that runs a green
-// thread (Go's m.curg), and system for one that runs its scheduler, the monitor or the entry.
+// emitWhereLine writes `module=<file of the faulting address> thread=<kind>` and a newline after the line of an exception that no
+// handler took (noPanicOpening), and nothing after a fault's. The module's name is what K32GetMappedFileNameW gives, or - for an
+// address no file maps. It takes no lock of the loader and no memory, where its A form takes a buffer from the process's heap,
+// which may be what failed; so the units are narrowed here (emitNarrowName). The kind is foreign for a thread with no context of
+// the runtime's, green for one that runs a green thread (Go's m.curg), and system for one that runs its scheduler, the monitor or
+// the entry.
 function emitWhereLine(mutates u CodeUnit)
 	let unnamed = u.asm.newLabel()
 	let named = u.asm.newLabel()
 	let green = u.asm.newLabel()
 	let foreign = u.asm.newLabel()
 	let written = u.asm.newLabel()
+	u.asm.load(r10, base: rsp, disp: faultOpeningSlot)
+	u.asm.jumpIfNotZero(r10, label: written)
 	emitDataWrite(u, text: "module=")
 	u.asm.movImm(rcx, imm: currentProcess)
 	u.asm.load(rdx, base: rsp, disp: faultAddressSlot)
@@ -1147,16 +1149,17 @@ end 'emitCopyText'
 
 // emitFaultExit is the fault's way through the runtime's fatal door, as Go's sighandler goes through startpanic_m: the exit claim
 // first (rt.exitClaim), so that no other failure's line and no exit of main's comes between, then the panic line whose opening rax
-// holds and the faulting address, then the listing of the green threads from the fault's registers and the end (rt.fatalEnd). That
+// holds (on Windows emitUnconvertedLine's, where rax holds noPanicOpening) and the faulting address, then the listing of the green
+// threads from the fault's registers and the end (rt.fatalEnd). That
 // code runs with the stack record of the thread's handlers in use, whichever was where the fault came: on Linux and macOS on the thread's
 // signal stack, and on Windows on the thread's own, since a handler there has left a green thread's before (emitLeaveForWorker), under
 // whose fault lies the CONTEXT that the listing reads. The thread's own stack may be the one that failed, spent past the limit that its
 // own record holds. A
 // thread with no context yet has no runtime to run the door's code, nor a monitor to wait out: it writes the line and ends the
 // process at once with the door's code, and so does one that faults once the program's ending has begun (g.fatalBegun, which
-// endFatally sets before it lists and names a call), since the ending may be what failed. The door's gate comes first (emitFatalDoorGate), and whereLine writes the where line after
-// the line (emitWhereLine).
-function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bool)
+// endFatally sets before it lists and names a call), since the ending may be what failed. The door's gate comes first
+// (emitFatalDoorGate), and on Windows the where line follows the line of an exception that no handler took (emitWhereLine).
+function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem)
 	let unclaimed = u.asm.newLabel()
 	let alone = u.asm.newLabel()
 	u.asm.store(rsp, disp: faultOpeningSlot, src: rax)
@@ -1168,8 +1171,9 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bo
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 	u.asm.bind(unclaimed)
 	u.asm.load(rax, base: rsp, disp: faultOpeningSlot)
+	if system == ast.TargetSystem.windows then emitUnconvertedLine(u)
 	emitFaultReport(u, system: system)
-	if whereLine then emitWhereLine(u)
+	if system == ast.TargetSystem.windows then emitWhereLine(u)
 	u.asm.load(r11, base: rsp, disp: faultContextSlot)
 	u.asm.jumpIfZero(r11, label: alone)
 	u.asm.loadSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
@@ -1179,6 +1183,15 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bo
 	u.asm.bind(alone)
 	emitEndAtOnce(u, system: system)
 end 'emitFaultExit'
+
+// emitUnconvertedLine has rax, where it holds noPanicOpening, hold instead the line of an exception that no handler took, made in
+// the handler's room (emitRoomLine).
+function emitUnconvertedLine(mutates u CodeUnit)
+	let given = u.asm.newLabel()
+	u.asm.jumpIfNotZero(rax, label: given)
+	emitRoomLine(u, system: ast.TargetSystem.windows, closing: unconvertedClosing())
+	u.asm.bind(given)
+end 'emitUnconvertedLine'
 
 // emitFaultReport writes the panic line whose opening rax holds, counted, and the fault line's tail after it to standard
 // error.
