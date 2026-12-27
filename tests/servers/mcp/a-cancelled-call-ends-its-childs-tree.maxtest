@@ -7,10 +7,10 @@ let PingId = 3
 type CancelOutcome
 	var answer as JsonDoc
 	var identity as ProcessIdentity
-	var ended as bool
+	var ended as harness.AwaitedEnd
 	var code as ExitInt
 
-	static function make(consumes answer JsonDoc, identity ProcessIdentity, ended bool, code ExitInt) returns CancelOutcome
+	static function make(consumes answer JsonDoc, identity ProcessIdentity, consumes ended harness.AwaitedEnd, code ExitInt) returns CancelOutcome
 		return Self{answer: answer, identity: identity.clone(), ended: ended, code: code}
 	end 'make'
 end 'CancelOutcome'
@@ -20,7 +20,7 @@ function runCancelCase(mutates session McpSession, caseDir FilePath) returns Can
 	try session.trySend(cancelledNotification(CancelledCallId))
 	try session.trySend(methodRequest(PingId, method: PingMethod))
 	let answer = try session.tryResponse()
-	let ended = treeEnded(identity)
+	let ended = harness.endOf(identity)
 	let code = try session.managed.closeAndWait()
 	return CancelOutcome.make(answer, identity: identity, ended: ended, code: code)
 end 'runCancelCase'
@@ -32,9 +32,9 @@ test 'a cancelled call ends its child tree and is not answered'
 	let outcome = try runCancelCase(session, caseDir: caseDir) otherwise (e) 'failed'
 		throw abortManagedTest(session.managed, reason: "cancelled call test failed: {e.message()}", cleanupDirs: [caseDir])
 	end 'failed'
-	session.managed.finish(not outcome.ended or outcome.code != 0)
+	session.managed.finish(not outcome.ended.isEnded() or outcome.code != 0)
 	harness.discardStagedDir(caseDir)
 	try Expect.equal(responseId(outcome.answer), expected: PingId, message: "the first answer after the cancel must be the ping's: a cancelled call is not answered")
-	try Expect.isTrue(outcome.ended, message: "the program {outcome.identity} a cancelled call ran is still alive")
+	try Expect.isTrue(outcome.ended.isEnded(), message: "the program {outcome.identity} a cancelled call ran is still alive: {outcome.ended}")
 	try Expect.equal(outcome.code, expected: 0, message: EndOfInputExitMessage)
 end 'a cancelled call ends its child tree and is not answered'

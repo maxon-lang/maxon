@@ -12,7 +12,7 @@
 		return (childIdentity, scratchBefore, code)
 	end 'waitAndTerminate'
 
-	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, bool, bool) throws McpClientError
+	function runTerminateCheck(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous, temp FilePath) returns (bool, ExitInt, HttpRawOutcome, harness.AwaitedEnd, bool) throws McpClientError
 		let serverPid = try server.managed.tryProcessId()
 		let scratchDir = temp.join(entryNameOf(ServerScratchPrefix, pid: serverPid))
 		let body = modernToolCall(HttpTerminateCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
@@ -22,7 +22,7 @@
 			throw e
 		end 'err'
 		let postOutcome = try (await runningPost).unwrap()
-		let childEnded = treeEnded(childIdentity)
+		let childEnded = harness.endOf(childIdentity)
 		let scratchAfter = File.exists(scratchDir)
 		return (scratchBefore, code, postOutcome, childEnded, scratchAfter)
 	end 'runTerminateCheck'
@@ -42,12 +42,12 @@
 			throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 		end 'failed'
 		meeting.close()
-		server.managed.finish(not childEnded or code != 0)
+		server.managed.finish(not childEnded.isEnded() or code != 0)
 		discardStagedDirs(dirs)
 		try Expect.isTrue(scratchBefore, message: "the HTTP server must have made its scratch directory")
 		try Expect.equal(code, expected: 0, message: "the HTTP server must exit 0 on terminate; got {code}")
 		try Expect.isTrue(isClosedWithoutResponse(postOutcome), message: "terminate must close held POSTs unanswered")
-		try Expect.isTrue(childEnded, message: "child survived HTTP server terminate")
+		try Expect.isTrue(childEnded.isEnded(), message: "child survived HTTP server terminate: {childEnded}")
 		try Expect.isFalse(scratchAfter, message: "terminate left scratch directory behind")
 	end 'expectTerminateEnds'
 #endif

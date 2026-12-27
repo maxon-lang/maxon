@@ -26,7 +26,7 @@ end 'startSleeperOverHttp'
 
 // runKeptAndIdled opens one session whose `continue` stays in flight beside one that stands stopped, then lets the time of the
 // idle bound pass and waits for the stopped one's program to end.
-function runKeptAndIdled(mutates server HttpMcpServer, executables (FilePath, FilePath), gates FilePath, mutates meeting harness.Rendezvous) returns (KeptSessions, bool, bool, JsonDoc, HttpAsyncOutcome) throws McpClientError
+function runKeptAndIdled(mutates server HttpMcpServer, executables (FilePath, FilePath), gates FilePath, mutates meeting harness.Rendezvous) returns (KeptSessions, harness.AwaitedEnd, bool, JsonDoc, HttpAsyncOutcome) throws McpClientError
 	let (heldExecutable, idledExecutable) = executables
 	let heldHandle = try startSleeperOverHttp(server.address, executable: heldExecutable, meeting: meeting)
 	let continueBody = modernToolCall(KeptContinueId, tool: DebugContinueTool, argumentsJson: sessionArguments(heldHandle))
@@ -44,7 +44,7 @@ function runKeptAndIdled(mutates server HttpMcpServer, executables (FilePath, Fi
 		throw e
 	end 'unstopped'
 	harness.removeFile(gates.join(KeptIdleGate))
-	let idledGone = treeEnded(idled)
+	let idledGone = harness.endOf(idled)
 	let sleeper = try tryOpenedSleeper(held) otherwise (e) 'gone'
 		continued.cancel()
 		throw e
@@ -76,10 +76,10 @@ test 'a debug session with a call in flight is kept when the idle bound passes, 
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
 	meeting.close()
-	let heldEnded = treeEnded(sessions.held)
+	let heldEnded = harness.endOf(sessions.held)
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
-	try Expect.isTrue(idledGone, message: "the program {sessions.idled} of the idle session is still alive")
+	try Expect.isTrue(idledGone.isEnded(), message: "the program {sessions.idled} of the idle session is still alive: {idledGone}")
 	try Expect.isTrue(heldRunning, message: "the program {sessions.held} of the session with a call in flight was ended with the idle one")
 	try Expect.isFalse(toolCallIsError(stopped), message: "the kept session {sessions.heldHandle} is still there to stop: {toolCallText(stopped)}")
 	let answered = match consumes try (try outcome.unwrap() otherwise throw failTest("the held POST failed")) 'post'
@@ -87,5 +87,5 @@ test 'a debug session with a call in flight is kept when the idle bound passes, 
 		closedWithoutResponse throws failTest("the held `{DebugContinueTool}` POST was closed unanswered")
 	end 'post'
 	try Expect.equal(answered.statusCode, expected: HttpOkStatus, message: answered.body)
-	try Expect.isTrue(heldEnded, message: "the program {sessions.held} outlived its `{DebugStopTool}`")
+	try Expect.isTrue(heldEnded.isEnded(), message: "the program {sessions.held} outlived its `{DebugStopTool}`: {heldEnded}")
 end 'a debug session with a call in flight is kept when the idle bound passes, and an idle one beside it is ended'

@@ -4,10 +4,6 @@ let CloneNamedDeadlineMs = 30000 as DurationMs
 
 let CloneNamedSliceMs = 50 as DebuggeeWaitMs
 
-let TracerPidFieldName = "TracerPid:"
-
-let NoTracer = "0"
-
 #if os(Linux)
 	typealias StoppedThreads = Array with DebuggeeThreadId
 
@@ -56,19 +52,10 @@ let NoTracer = "0"
 			end 'noMessage'
 			self.parent = parentThread
 			self.born = true
-			self.tracerAtBirth = tracerOf(process, thread: self.child)
-			self.tracerOfParent = tracerOf(process, thread: parentThread)
+			self.tracerAtBirth = harness.tracerIdOf("{process}/task/{self.child}")
+			self.tracerOfParent = harness.tracerIdOf("{process}/task/{parentThread}")
 		end 'noteBirth'
 	end 'CloneWatch'
-
-	function tracerOf(process DebuggeeProcessId, thread DebuggeeThreadId) returns String
-		let path = try FilePath.from("/proc/{process}/task/{thread}/status") otherwise panic("the status path of thread {thread} is not spellable")
-		let text = try File.readText(path) otherwise return "(thread {thread} has no status file)"
-		for line in text.split("\n") 'eachField'
-			if line.startsWith(TracerPidFieldName) then return line.replace(TracerPidFieldName, with: "").trim().clone()
-		end 'eachField'
-		return "(thread {thread} status has no {TracerPidFieldName} field)"
-	end 'tracerOf'
 #endif
 
 test 'a clone event names the thread it started, and the kernel already traces that thread'
@@ -84,7 +71,7 @@ test 'a clone event names the thread it started, and the kernel already traces t
 		try expectTreeEnded(treeEnd)
 		try Expect.isTrue(watch.born, message: "the traced program starts a thread of its own, and the kernel reports that as a clone event on its parent; none arrived within {CloneNamedDeadlineMs} ms.")
 		try Expect.notEqual(watch.child, expected: watch.parent, message: "THE CLONE EVENT'S MESSAGE IS THE NEW THREAD'S ID, NOT THE PARENT'S.")
-		try Expect.notEqual(watch.tracerOfParent, expected: NoTracer, message: "the program was not being traced, so the comparison below says nothing.")
+		try Expect.notEqual(watch.tracerOfParent, expected: harness.NoTracerId, message: "the program was not being traced, so the comparison below says nothing.")
 		try Expect.equal(watch.tracerAtBirth, expected: watch.tracerOfParent, message: "THE KERNEL TRACES A THREAD FROM ITS BIRTH, before its own first stop is reported, so the id the clone event names is a thread this tracer already holds and must release.")
 		try Expect.isTrue(watch.complete(), message: "the thread the clone event named ({watch.child}) never reported a stop of its own, so the id was not a thread of the program.")
 	#endif

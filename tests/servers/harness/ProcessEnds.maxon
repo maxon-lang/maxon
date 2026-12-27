@@ -1,0 +1,150 @@
+let EndOfTreeWaitMs = 10000 as WaitDeadlineMs
+
+// AwaitedEnd is how a wait for the end of a process came out, with what was seen: of a process that was still there, what the system
+// said of it.
+public type AwaitedEnd implements Stringable
+	let ended as bool
+	let seen as String
+
+	static function of(ended bool, consumes seen String) returns AwaitedEnd
+		return Self{ended: ended, seen: seen}
+	end 'of'
+
+	// untold is the end of a process that told no identity to wait for.
+	public static function untold() returns AwaitedEnd
+		return Self.of(false, seen: "it told no identity to wait for")
+	end 'untold'
+
+	public function isEnded() returns bool
+		return self.ended
+	end 'isEnded'
+
+	public function toString() returns String
+		return self.seen.clone()
+	end 'toString'
+end 'AwaitedEnd'
+
+// endOf waits a little for the end of the process of identity, which is on its way.
+public function endOf(identity ProcessIdentity, withinMs WaitDeadlineMs = EndOfTreeWaitMs) returns AwaitedEnd
+	let begun = Clock.nowMs()
+	let found = try identity.waitExit(WaitDeadline.within(withinMs)) otherwise (e) 'unwaited'
+		panic("the process {identity} could not be waited for: {e}")
+	end 'unwaited'
+	return match found 'found'
+		ended(_) gives AwaitedEnd.of(true, seen: "it ended")
+		stillRunning gives AwaitedEnd.of(false, seen: "{Clock.elapsedMs(begun)} ms after the wait for its end began it was {standingOf(identity)}")
+	end 'found'
+end 'endOf'
+
+// standingOf is what the system says of a process that a wait left, with those that could hold it: its parent, which reaps it, and its
+// tracer, without which it does not go on.
+function standingOf(identity ProcessIdentity) returns String
+	let pid = identity.pid
+	let ended = try identity.hasEnded() otherwise (e) 'unasked'
+		return "{processSaid(pid)}, which could not be asked whether it has ended ({e})"
+	end 'unasked'
+	let now = "ended since" if ended else "not ended"
+	return "{processSaid(pid)}, {now}{threadsSaid(pid)}; its parent is {parentSaid(pid)}; its tracer is {tracerSaid(pid)}"
+end 'standingOf'
+
+// processSaid is a process as the system lists it: its name, its id and its state.
+public function processSaid(pid Pid) returns String
+	let entry = try Process.entry(pid) otherwise (e) 'unlisted'
+		return "{pid}, which the system does not list ({e})"
+	end 'unlisted'
+	return "{entry.name()} {pid}: {stateSaid(pid)}"
+end 'processSaid'
+
+function parentSaid(pid Pid) returns String
+	let entry = try Process.entry(pid) otherwise (e) 'unlisted'
+		return "not told, since the system does not list it ({e})"
+	end 'unlisted'
+	return match entry.parent 'parent'
+		some(parent) gives processSaid(parent)
+		none gives "none"
+	end 'parent'
+end 'parentSaid'
+
+#if os(Linux)
+	let StateFieldName = "State:"
+
+	let TracerFieldName = "TracerPid:"
+
+	public let NoTracerId = "0"
+
+	// statusField is a field of a status file of /proc, whose process or thread `of` spells, or why there is none.
+	function statusField(of String, name String) returns String
+		let path = try FilePath.from("/proc/{of}/status") otherwise panic("the status path of {of} is not spellable")
+		let text = try File.readText(path) otherwise return "({of} has no status file)"
+		for line in text.split("\n") 'eachField'
+			if line.startsWith(name) then return line.replace(name, with: "").trim().clone()
+		end 'eachField'
+		return "(the status of {of} has no {name} field)"
+	end 'statusField'
+
+	// tracerIdOf is the id of the tracer of a process, or of a thread as `<process>/task/<thread>`: NoTracerId where nothing traces it.
+	public function tracerIdOf(of String) returns String
+		return statusField(of, name: TracerFieldName)
+	end 'tracerIdOf'
+
+	function stateSaid(pid Pid) returns String
+		return statusField("{pid}", name: StateFieldName)
+	end 'stateSaid'
+
+	// threadsSaid is the state of each thread: the process's own is only that of its first.
+	function threadsSaid(pid Pid) returns String
+		let tasks = try FilePath.from("/proc/{pid}/task") otherwise panic("the threads of {pid} have no path")
+		let threads = try Directory.list(tasks) otherwise (e) 'unlisted'
+			return ", its threads not listed ({e})"
+		end 'unlisted'
+		var said = ""
+		for thread in threads 'threads'
+			said = "{said}, thread {thread.filename()} {statusField("{pid}/task/{thread.filename()}", name: StateFieldName)}"
+		end 'threads'
+		return said
+	end 'threadsSaid'
+
+	function tracerSaid(pid Pid) returns String
+		let said = tracerIdOf("{pid}")
+		if said == NoTracerId then return "none"
+		let tracer = try Pid.fromString(said) otherwise return said
+		return processSaid(tracer)
+	end 'tracerSaid'
+#endif
+
+#if os(macOS)
+	let ProcessStatusTool = "/bin/ps"
+
+	// TracedStateLetter is what ps adds to the state of a process that another traces.
+	let TracedStateLetter = "X"
+
+	function stateSaid(pid Pid) returns String
+		let tool = try FilePath.from(ProcessStatusTool) otherwise panic("{ProcessStatusTool} is no path")
+		let ran = spawnIn(Executable.path(tool), arguments: ["-o", "stat=", "-p", "{pid}"], staged: testScratchDir(), what: ProcessStatusTool)
+		let state = ran.stdout.trim()
+		if state.isEmpty() then return "no state in ps"
+		return "state {state} in ps"
+	end 'stateSaid'
+
+	function threadsSaid(pid Pid) returns String
+		return ""
+	end 'threadsSaid'
+
+	function tracerSaid(pid Pid) returns String
+		return "one that macOS does not name" if stateSaid(pid).contains(TracedStateLetter) else "none that ps tells of"
+	end 'tracerSaid'
+#endif
+
+#if os(Windows)
+	function stateSaid(pid Pid) returns String
+		return "listed"
+	end 'stateSaid'
+
+	function threadsSaid(pid Pid) returns String
+		return ""
+	end 'threadsSaid'
+
+	function tracerSaid(pid Pid) returns String
+		return "not told by Windows"
+	end 'tracerSaid'
+#endif

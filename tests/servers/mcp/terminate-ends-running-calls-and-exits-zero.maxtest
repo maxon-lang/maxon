@@ -10,9 +10,9 @@
 		var scratchBefore as bool
 		var identity as ProcessIdentity
 		var code as ExitInt
-		var ended as bool
+		var ended as harness.AwaitedEnd
 
-		static function make(consumes scratchDir FilePath, scratchBefore bool, identity ProcessIdentity, code ExitInt, ended bool) returns TerminateOutcome
+		static function make(consumes scratchDir FilePath, scratchBefore bool, identity ProcessIdentity, code ExitInt, consumes ended harness.AwaitedEnd) returns TerminateOutcome
 			return Self{scratchDir: scratchDir, scratchBefore: scratchBefore, identity: identity.clone(), code: code, ended: ended}
 		end 'make'
 	end 'TerminateOutcome'
@@ -22,7 +22,7 @@
 		let identity = try startSleeperCall(session, caseDir: caseDir, callId: TerminateCallId)
 		let scratchBefore = File.exists(scratchDir)
 		let code = try session.managed.tryTerminateAndWait()
-		let ended = treeEnded(identity)
+		let ended = harness.endOf(identity)
 		return TerminateOutcome.make(scratchDir, scratchBefore: scratchBefore, identity: identity.clone(), code: code, ended: ended)
 	end 'runTerminateCase'
 #endif
@@ -36,12 +36,12 @@ test 'terminate ends running calls, removes scratch and exits 0 while stdin stay
 		let outcome = try runTerminateCase(session, caseDir: caseDir, temp: temp) otherwise (e) 'failed'
 			throw abortManagedTest(session.managed, reason: "terminate test failed: {e.message()}", cleanupDirs: [caseDir, temp])
 		end 'failed'
-		session.managed.finish(not outcome.ended or outcome.code != 0)
+		session.managed.finish(not outcome.ended.isEnded() or outcome.code != 0)
 		let scratchAfter = File.exists(outcome.scratchDir)
 		discardStagedDirs([caseDir, temp])
 		try Expect.isTrue(outcome.scratchBefore, message: "the server must have made its scratch directory {outcome.scratchDir.path}")
 		try Expect.equal(outcome.code, expected: 0, message: "the server must exit 0 on terminate, got {outcome.code}")
-		try Expect.isTrue(outcome.ended, message: "the program {outcome.identity} a running call started survived terminate")
+		try Expect.isTrue(outcome.ended.isEnded(), message: "the program {outcome.identity} a running call started survived terminate: {outcome.ended}")
 		try Expect.isFalse(scratchAfter, message: "terminate left the server's scratch directory {outcome.scratchDir.path} behind")
 	#endif
 end 'terminate ends running calls, removes scratch and exits 0 while stdin stays open'

@@ -25,13 +25,23 @@ function expectIdled(mutates server HttpMcpServer, handle String, executable Fil
 	end 'failed'
 	met.close()
 	harness.removeFile(gates.join(IdleDebugGate))
-	let gone = treeEnded(identity)
+	let gone = harness.endOf(identity)
+	let standing = server.managed.standing()
+	let answered = answeredAfterIdling(server.address, handle: handle)
 	let deletable = harness.imageIsDeletable(executable)
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
-	try Expect.isTrue(gone, message: "no request arrived after the session went idle, so only a sweep on time ends it; its program {identity} is still alive")
+	try Expect.isTrue(gone.isEnded(), message: "no request arrived after the session went idle, so only a sweep on time ends it; its program {identity} is still alive: {gone}. The server, {standing}, then answered a call to the session: {answered}")
 	try Expect.isTrue(deletable, message: "the ended session's program image {executable.path} is still held")
 end 'expectIdled'
+
+// answeredAfterIdling is what the server answers a call to the session, or why it answers none.
+function answeredAfterIdling(address HttpMcpAddress, handle String) returns String
+	let after = try modernHttpCall(address, id: 5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle)) otherwise (e) 'unanswered'
+		return "nothing ({e.message()})"
+	end 'unanswered'
+	return toolCallText(after)
+end 'answeredAfterIdling'
 
 test 'closing stdin with --exit-on-stdin-eof ends the http server with exit 0'
 	var server = try startHttpServer()

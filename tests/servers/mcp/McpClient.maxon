@@ -2,6 +2,8 @@ let ResponseLineByteCap = 16777216
 
 let ServerExitDeadlineMs = 10000
 
+let ReportedAnswerBoundMs = 10000
+
 let ArgumentMemberSeparator = ","
 
 public let RpcInvalidParamsCode = -32602
@@ -136,6 +138,14 @@ public type ManagedServer
 		end 'readFailed'
 		return String.from(bytes)
 	end 'readRemainingStdout'
+
+	// standing is what the system says of the server's process.
+	public function standing() returns String
+		let pid = try self.process.processId() otherwise (e) 'noPid'
+			return "of no known process id ({e.displayReason()})"
+		end 'noPid'
+		return harness.processSaid(pid)
+	end 'standing'
 
 	#if not os(Windows)
 		public function tryProcessId() returns Pid throws McpClientError
@@ -288,21 +298,45 @@ function answeredSession(consumes session McpSession, requests StringArray) retu
 	return (asked, answers)
 end 'answeredSession'
 
+// ReportedAnswer is a session and what its server answered over it.
+typealias ReportedAnswer = (McpSession, JsonDoc)
+
+// callReporting is a call over a session whose server may serve no more, and the session: a server that ends before it answers, or does
+// not answer in time, fails the test with found, which says what was seen before the call.
+public function callReporting(consumes session McpSession, request String, found String) returns (McpSession, JsonDoc)
+	let line = request.clone()
+	let seen = found.clone()
+	var asked = harness.BoundedWork.of(async reportedAnswer(session, request: line, found: seen))
+	if not asked.endedWithin(ReportedAnswerBoundMs) then panic("the server did not answer {request} within {ReportedAnswerBoundMs} ms. {found}")
+	return asked.value()
+end 'callReporting'
+
+function reportedAnswer(consumes session McpSession, consumes request String, consumes found String) returns harness.Timed with ReportedAnswer
+	var asked = session
+	try asked.trySend(request) otherwise (e) 'unsent'
+		panic("{e.message()}. {found}")
+	end 'unsent'
+	let answer = try asked.tryResponse() otherwise (e) 'unanswered'
+		panic("{e.message()}. {found}")
+	end 'unanswered'
+	return harness.Timed.came((asked, answer))
+end 'reportedAnswer'
+
 // calledAtDeadline makes the calls of an attempt over session while waiting for the program that step names to tell its identity
-// at meeting. The answer to the call deadlineId must be its deadline's. It is the session, its answers, what came, and whether the
-// tree of the program that told its identity was gone, asked while the meeting still held what it held. Where the attempt cannot
+// at meeting. The answer to the call deadlineId must be its deadline's. It is the session, its answers, what came, and the end
+// of the program that told its identity, looked for while the meeting still held what it held. Where the attempt cannot
 // be judged, that tree must be gone all the same.
-public function calledAtDeadline(consumes session McpSession, requests StringArray, deadlineId RequestId, attempt harness.Attempt, consumes meeting harness.Rendezvous, step String) returns (McpSession, McpResponses, harness.Came, bool)
+public function calledAtDeadline(consumes session McpSession, requests StringArray, deadlineId RequestId, attempt harness.Attempt, consumes meeting harness.Rendezvous, step String) returns (McpSession, McpResponses, harness.Came, harness.AwaitedEnd)
 	var met = meeting
 	let running = async answeredSession(session, requests: requests.clone())
 	let (answered, answeredMs, came) = harness.comeAndAnswered(running, attempt: attempt, meeting: met, step: step)
 	let (served, answers) = answered
 	requireDeadlineAnswer(answerTo(answers, id: deadlineId), attempt: attempt, answeredMs: answeredMs)
 	let gone = match came.told() 'told'
-		some(said) gives treeEnded(identityCame(said), withinMs: attempt.waitMs())
-		none gives false
+		some(said) gives harness.endOf(identityCame(said), withinMs: attempt.waitMs())
+		none gives harness.AwaitedEnd.untold()
 	end 'told'
-	if not came.isInTime() and came.told().isSome() and not gone then panic("the program {came.told().unwrap()} of an attempt that is not judged is still alive after its deadline")
+	if not came.isInTime() and came.told().isSome() and not gone.isEnded() then panic("the program {came.told().unwrap()} of an attempt that is not judged is still alive after its deadline: {gone}")
 	met.close()
 	return (served, answers, came, gone)
 end 'calledAtDeadline'
@@ -335,11 +369,11 @@ public type EndedCall
 	export let next as JsonDoc
 	export let code as ExitInt
 	export let program as ProcessIdentity
-	export let gone as bool
+	export let gone as harness.AwaitedEnd
 	export let filesLeft as Option with Count
 	export let deadlineMs as WaitDeadlineMs
 
-	static function of(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, gone bool, filesLeft Option with Count, deadlineMs WaitDeadlineMs) returns EndedCall
+	static function of(late JsonDoc, next JsonDoc, code ExitInt, program ProcessIdentity, consumes gone harness.AwaitedEnd, filesLeft Option with Count, deadlineMs WaitDeadlineMs) returns EndedCall
 		return Self{late: late.clone(), next: next.clone(), code: code, program: program.clone(), gone: gone, filesLeft: filesLeft.clone(), deadlineMs: deadlineMs}
 	end 'of'
 end 'EndedCall'
@@ -380,7 +414,7 @@ end 'endedAtDeadline'
 
 // expectEndedAtDeadline holds a call that its deadline ended to what it leaves: no tree, a server that serves, and its exit.
 public function expectEndedAtDeadline(call EndedCall) throws TestFailure
-	try Expect.isTrue(call.gone, message: "the program {call.program} is still alive after its deadline ended the call's tree")
+	try Expect.isTrue(call.gone.isEnded(), message: "the program {call.program} is still alive after its deadline ended the call's tree: {call.gone}")
 	try Expect.isFalse(toolCallIsError(call.next), message: "the call after a call ended at its deadline was not answered as a success: {toolCallText(call.next)}")
 	try Expect.equal(call.code, expected: 0, message: EndOfInputExitMessage)
 end 'expectEndedAtDeadline'
