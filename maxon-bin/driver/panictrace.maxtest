@@ -439,8 +439,14 @@ end 'leavingMain'
 		let sendsPreemption = "\t_ = __Raw.callImport2(\"pthread_kill\", arg1: thread, arg2: preemptionSignal)\n"
 	#endif
 
+	// faultsBroken is a test of the runtime whose thread faults in code outside the program's, called by a function on the worker's stack, once
+	// a signal's handler has done broken to its registers.
+	function faultsBroken(broken String) returns String
+		return "{leavingMain("7")}function between(n Count) returns Count\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"breaks\"))\n\treturn __Raw.wrappingAdd(__Raw.callHost1(__Raw.codeAddress(\"signalled\"), arg1: n), right: 1)\nend 'between'\n\nfunction signalled(_ Count) returns Count\n\tlet thread = __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset)\n{sendsPreemption}\treturn 0\nend 'signalled'\n\nfunction breaks(signalContext Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"preemptSignal\"))\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0, value: 16)\n{broken}\treturn 0\nend 'breaks'\n"
+	end 'faultsBroken'
+
 	function systemFaults() returns String
-		return "{leavingMain("7")}function between(n Count) returns Count\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"breaks\"))\n\treturn __Raw.wrappingAdd(__Raw.callHost1(__Raw.codeAddress(\"signalled\"), arg1: n), right: 1)\nend 'between'\n\nfunction signalled(_ Count) returns Count\n\tlet thread = __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset)\n{sendsPreemption}\treturn 0\nend 'signalled'\n\nfunction breaks(signalContext Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"preemptSignal\"))\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0, value: 16)\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.fp), offset: 0, value: 8)\n\treturn 0\nend 'breaks'\n"
+		return faultsBroken("\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.fp), offset: 0, value: 8)\n")
 	end 'systemFaults'
 #endif
 
@@ -508,3 +514,29 @@ test 'the list of a thread that nothing broke says that no caller is missing'
 	let thread = runtimeTraced("unbroken-thread", source: failsOnThreadSource)
 	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::failsAtOnce at ", "\ngreen thread 0x"], left: missingCaller, what: "unbroken-thread")
 end 'the list of a thread that nothing broke says that no caller is missing'
+
+// descendsForGood is a function that calls itself until the stack is spent.
+let descendsForGood = "function descends(n Count) returns Count\n\tvar here = n\n\treturn __Raw.wrappingAdd(descends(__Raw.loadWord(__Raw.addressOf(here), offset: 0)), right: here)\nend 'descends'\n\n"
+
+// spendsOffThread is a test of the runtime that has a thread off the scheduler's make a call, which spends the thread's stack.
+let spendsOffThread = "function main() returns ExitCode\n\tlet call = offcallNew(__Raw.codeAddress(\"spends\"), drop: __Raw.codeAddress(\"dropped\"), names: __Raw.codeAddress(\"told\"), bytes: 8)\n\treturn 0 if offthreadCall(call, deadline: eventNoDeadline) == eventReady else 1\nend 'main'\n\nfunction spends(call Count) returns Count\n\treturn __Raw.wrappingAdd(descends(call), right: 1)\nend 'spends'\n\nfunction dropped(_ Count) returns Count\n\treturn 0\nend 'dropped'\n\nfunction told(line Count, at Count) returns Count\n\treturn dumpText(line, at: at, text: \"the call of a test\")\nend 'told'\n\n"
+
+test 'an overflow of a thread\'s own stack lists the innermost calls and the outermost, whichever thread it is of'
+	let offThread = runtimeTraced("offthread-overflow", source: "{spendsOffThread}{descendsForGood}")
+	requireInOrderWithout(offThread.named, parts: ["panic: stack overflow at rip=0x", "\nruntime stack: ", "::descends at ", " left out", "::descends at ", "::spends at ", "::offthreadMain at "], left: missingCaller, what: "offthread-overflow")
+	let worker = runtimeTraced("thread-overflow", source: "{failsOnThreadSource.replace("\truntimeFatal(\"raised on a thread\")", with: "\t_ = __Raw.wrappingAdd(descends(context), right: 1)")}{descendsForGood}")
+	requireInOrderWithout(worker.named, parts: ["panic: stack overflow at rip=0x", "\nruntime stack: ", "::descends at ", " left out", "::descends at ", "::failsAtOnce at "], left: missingCaller, what: "thread-overflow")
+	let left = runtimeTraced("left-overflow", source: "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(descends(n), right: 1)\nend 'between'\n\n{descendsForGood}")
+	requireInOrderWithout(left.named, parts: ["panic: stack overflow at rip=0x", " running, id 1: ", "::descends at ", " left out", "::descends at ", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: missingCaller, what: "left-overflow")
+end 'an overflow of a thread\'s own stack lists the innermost calls and the outermost, whichever thread it is of'
+
+#if not os(Windows)
+	// pastEveryStack has the stack pointer of the system's code below the guard of the thread's own stack and below its signal stack, as a frame
+	// of many pages that the code took and has not touched.
+	let pastEveryStack = "\tlet context = __Raw.threadContext()\n\tlet guard = __Raw.loadWord(context, offset: contextStackGuardOffset)\n\tlet signals = __Raw.loadWord(context, offset: contextSignalStackOffset)\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.sp), offset: 0, value: __Raw.wrappingSub(signals if signals < guard else guard, right: 2 * stackGuardBytes))\n"
+
+	test 'a fault in the system\'s code whose untouched frame ends past the guard lists the callers'
+		let run = runtimeTraced("past-guard", source: faultsBroken(pastEveryStack))
+		requireInOrderWithout(run.named, parts: ["outside 0x", "rt.hostCall", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: missingCaller, what: "past-guard")
+	end 'a fault in the system\'s code whose untouched frame ends past the guard lists the callers'
+#endif

@@ -1,0 +1,59 @@
+// Code of the system's that takes a frame of many pages and touches none on the way down has its stack pointer past the low end of the
+// thread's own stack at an overflow. A walk of its callers reads that stack still, from the guard up. A stack pointer down there is of
+// another stack where the thread is on its green thread's, or in a signal's handler.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a thread with no green thread: yes
+//> a handler on a signal stack below: yes
+//> a handler past the end of that stack: yes
+//> on the green thread's stack: yes
+//> off the green thread's stack: yes
+
+let testStackBytes = stackGuardBytes + 16384 as Count
+
+// testPast is an address below every stack.
+let testPast = 16 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	testReport("a thread with no green thread", ok: testHeld(testPast, signals: 0))
+	let signals = 1048576 as Count
+	testReport("a handler on a signal stack below", ok: not testHeld(__Raw.wrappingAdd(signals, right: 256), signals: signals))
+	testReport("a handler past the end of that stack", ok: not testHeld(__Raw.wrappingSub(signals, right: 256), signals: signals))
+	testReport("on the green thread's stack", ok: testStands(0) == 0)
+	testReport("off the green thread's stack", ok: __Raw.onWorkerStack(__Raw.codeAddress("testStands"), arg1: 0) == 1)
+	return 0
+end 'main'
+
+function testReport(what String, ok bool)
+	print("{what}: {"yes" if ok else "no"}\n")
+end 'testReport'
+
+// testHeld is whether a thread that names no green thread, with a signal stack at signals, is on its own stack at live.
+function testHeld(live Count, signals Count) returns bool
+	let context = keep(contextBytes)
+	let guard = keep(testStackBytes)
+	let top = __Raw.wrappingAdd(guard, right: testStackBytes)
+	__Raw.storeWord(context, offset: contextStackGuardOffset, value: guard)
+	__Raw.storeWord(context, offset: contextStackRootOffset, value: top)
+	__Raw.storeWord(context, offset: contextSignalStackOffset, value: signals)
+	var low as Count
+	var high as Count
+	let held = threadStack(context, live: live, low: low, high: high)
+	if low != __Raw.wrappingAdd(guard, right: stackGuardBytes) then panic("a walk reads from {low}, and the stack's guard is at {guard}")
+	if high != (top if held else noStackTop) then panic("a walk reads up to {high}, and the stack's top is {top}")
+	return held
+end 'testHeld'
+
+// testStands is 1 where the running thread at testPast is on its own stack for its green thread, and 0 where it is on neither.
+function testStands(_ Count) returns Count
+	let context = __Raw.threadContext()
+	var low as Count
+	var high as Count
+	let stands = runningStack(testPast, low: low, high: high)
+	return match stands 'stands'
+		green gives 1 if high == threadBound(context, g: greenCurrent()) else 2
+		thread gives 3
+		neither gives 0 if high == noStackTop else 4
+	end 'stands'
+end 'testStands'

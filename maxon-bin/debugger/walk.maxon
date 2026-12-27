@@ -114,6 +114,14 @@ type SystemRecord
 		return Option.some(record)
 	end 'read'
 
+	// workerFrame is where the frame record lies that a door which leaves a green thread's stack runs with on the worker's, by the word that the
+	// last switch to a green thread kept, none where that word is no stack pointer.
+	function workerFrame(memory M, context Count) uses M returns Option with Count where M implements ProgramMemory
+		let kept = memory.knownWord(plus(context, by: workerSp))
+		if kept < frameBelow then return Option.none
+		return Option.some(minus(kept, by: frameBelow))
+	end 'workerFrame'
+
 	// calledAt is the frame record of the door that the record of a context is of, on the stack that the door was called on: right under the
 	// record's stack pointer. It is whole from before the door writes that word until after it clears it, on either stack while the green
 	// thread's moves. It is none where the word is 0, for a thread in no door.
@@ -473,12 +481,29 @@ type FrameWalk
 
 	// placeOf is where a stack pointer of the thread of a base stands, by the records of its stacks as they are at this stop.
 	function placeOf(memory M, base Option with Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
-		let ends = match stacks 'records'
-			some(r) gives r.endsHolding(memory, context: self.contextOf(memory, base: base), thread: thread, sp: sp)
-			none gives StackEnds.unrecorded()
-		end 'records'
-		return StackPlace.of(ends, sp: sp)
+		return self.placeIn(memory, context: self.contextOf(memory, base: base), thread: thread, sp: sp)
 	end 'placeOf'
+
+	// placeIn is placeOf by the context of the thread. A stack pointer that no stack of the thread's holds, below the low end of its own, is of
+	// that one where the thread is on it, as the runtime's listings have it (pastLowEnd, runtime/trace.maxon): code of the system's that takes
+	// a frame of many pages and touches none on the way down has it there at an overflow.
+	function placeIn(memory M, context Count, thread Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
+		if not stacks.isSome() then return StackPlace.of(StackEnds.unrecorded(), sp: sp)
+		let records = stacks.clone().unwrap()
+		let held = records.endsHolding(memory, context: context, thread: thread, sp: sp)
+		if context == 0 or kindOfStack(held.name) != StackKind.unrecorded then return StackPlace.of(held, sp: sp)
+		let own = records.ownEnds(memory, context: context, thread: thread)
+		let isOwn = sp < own.low and (not records.namesGreen(memory, context: context) or self.hasLeftGreen(memory, context: context))
+		return StackPlace.of(own if isOwn else held, sp: sp)
+	end 'placeIn'
+
+	// hasLeftGreen is whether a door that the thread of a context is in the call of has left a green thread's stack.
+	function hasLeftGreen(memory M, context Count) uses M returns bool where M implements ProgramMemory
+		if not record.isSome() or not stacks.isSome() then return false
+		let called = record.clone().unwrap().calledAt(memory, context: context)
+		if not called.isSome() then return false
+		return kindOfStack(stacks.clone().unwrap().endsHolding(memory, context: context, thread: 0, sp: called.unwrap()).name) == StackKind.green
+	end 'hasLeftGreen'
 
 	// outermostPlace is where the outermost frame of a walk stands, none for a walk of no frame.
 	function outermostPlace(memory M, base Option with Count, thread Count, physical PhysicalFrames) uses M returns Option with StackPlace where M implements ProgramMemory
@@ -567,6 +592,7 @@ type FrameWalk
 	function doorOver(memory M, context Count, sp Count) uses M returns DoorOver where M implements ProgramMemory
 		if context == 0 or not record.isSome() then return DoorOver.recorded
 		let place = record.clone().unwrap()
+		let bound = self.ownBound(memory, context: context, place: place)
 		var read = memory.readWord(plus(context, by: place.nested))
 		var inner = Option.none as Option with StackPlace
 		for _ in 0 upto mostNestedDoors 'doors'
@@ -574,7 +600,7 @@ type FrameWalk
 			let at = read.clone().unwrap()
 			if at == 0 then return DoorOver.recorded
 			let stands = self.stackPlaceIn(memory, context: context, sp: at)
-			if not leadsOut(inner, to: stands) then return DoorOver.torn
+			if not leadsOut(inner, to: stands) or (kindOfStack(stands.stack) == StackKind.own and plus(at, by: frameRecordBytes) > bound) then return DoorOver.torn
 			match doorStands(stands, code: self.stackPlaceIn(memory, context: context, sp: sp)) 'stands'
 				around then return DoorOver.nested(at)
 				apart then return DoorOver.torn
@@ -586,12 +612,22 @@ type FrameWalk
 		return DoorOver.torn
 	end 'doorOver'
 
+	// ownBound is what the frame records on the own stack of a context's thread lie below, as the runtime's listings have it (threadBound,
+	// runtime/trace.maxon): the record of the door that left the green thread's stack, where one did, and else the stack's root.
+	function ownBound(memory M, context Count, place SystemRecord) uses M returns Count where M implements ProgramMemory
+		if not stacks.isSome() then return 0
+		let root = stacks.clone().unwrap().ownEnds(memory, context: context, thread: 0).high
+		if not self.hasLeftGreen(memory, context: context) then return root
+		let made = place.workerFrame(memory, context: context)
+		return match made 'made'
+			some(at) gives at if at < root else root
+			none gives root
+		end 'made'
+	end 'ownBound'
+
 	// stackPlaceIn is placeOf by the context, whose thread needs no name.
 	function stackPlaceIn(memory M, context Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
-		return match stacks 'records'
-			some(r) gives StackPlace.of(r.endsHolding(memory, context: context, thread: 0, sp: sp), sp: sp)
-			none gives StackPlace.of(StackEnds.unrecorded(), sp: sp)
-		end 'records'
+		return self.placeIn(memory, context: context, thread: 0, sp: sp)
 	end 'stackPlaceIn'
 
 	// onOneStack is the seed with the registers of the one stack it stands on. rt.stackSwitch loads the stack pointer of the stack
@@ -822,7 +858,7 @@ type FrameWalk
 		let read = place.calledAt(memory, context: context)
 		if not read.isSome() then return DoorLeft.itsFrame
 		let calledAt = read.unwrap()
-		if frame.fp != calledAt and not self.isWorkerFrame(memory, context: context, place: place, frameAt: frame.fp, calledAt: calledAt) then return DoorLeft.itsFrame
+		if frame.fp != calledAt and not self.isWorkerFrame(memory, context: context, place: place, frameAt: frame.fp) then return DoorLeft.itsFrame
 		return match self.doorOver(memory, context: context, sp: frame.fp) 'door'
 			recorded gives match consumes calledFrom(memory, frameAt: calledAt) 'caller'
 				some(caller) gives DoorLeft.through(caller)
@@ -833,13 +869,12 @@ type FrameWalk
 		end 'door'
 	end 'leftThrough'
 
-	// isWorkerFrame is whether the frame record at frameAt is the one that the door which was called at calledAt runs with on the worker's
+	// isWorkerFrame is whether the frame record at frameAt is the one that the door of the system record runs with on the worker's
 	// stack. The stack pointer that a switch kept of that stack tells it for a door that left a green thread's alone: once the thread is back
 	// on its own, the word is of a switch long past, and any frame there may lie where it says.
-	function isWorkerFrame(memory M, context Count, place SystemRecord, frameAt Count, calledAt Count) uses M returns bool where M implements ProgramMemory
-		let kept = memory.knownWord(plus(context, by: place.workerSp))
-		if kept < place.frameBelow or minus(kept, by: place.frameBelow) != frameAt then return false
-		return kindOfStack(self.stackPlaceIn(memory, context: context, sp: calledAt).stack) == StackKind.green
+	function isWorkerFrame(memory M, context Count, place SystemRecord, frameAt Count) uses M returns bool where M implements ProgramMemory
+		let made = place.workerFrame(memory, context: context)
+		return made.isSome() and made.unwrap() == frameAt and self.hasLeftGreen(memory, context: context)
 	end 'isWorkerFrame'
 
 	function leavesStack(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns bool where M implements ProgramMemory, C implements CodeSource

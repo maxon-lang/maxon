@@ -4885,7 +4885,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     nested doors ("The worker's stack") that the code can be in the call of, by the stack that each lies on and how far below its high end; and
     where it is in none of them, the door of the thread's system record. A door that a signal's handler used later, or one
     further down the code's own stack, is passed over. A list that cannot be one (a word that cannot be read, a frame on no stack of the thread, one
-    that does not lie further out than the one before it) ends the walk there, with no guess.
+    that does not lie further out than the one before it, one on the thread's own stack that does not lie below the frame of the door that left the
+    green thread's, `ownBound`) ends the walk there, with no guess.
     A frame of a door is walked by its own frame record, as any function, but for the door of the system record, which may have left its
     stack (`leftThrough`): its frame record on the worker's stack is the one that the door put where the thread's switch had left that stack
     (`workerFrameBelowX64`, `workerFrameBelowArm64`), if the record says that the door was called on the green thread's (`isWorkerFrame`), and the
@@ -4964,7 +4965,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     green thread's own word, and then the one in its stack's record, which is of the new stack first as a stack moves; a thread's signal stack on Linux and macOS
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
-    from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
+    from are so told each by its own end. A stack pointer below the low end of the thread's own stack that is on no other of its stacks is of that
+    one where the thread is on it (`placeIn`), as in the runtime's lists ("Stack traces", "What a walk trusts"). A stack of no record never moves and is measured from the end of memory. The CPU
     profile tells one stack from another by the same place of its outermost frame, so a green thread is one row of its
     stacks wherever its stack lies, and a later green thread on the same memory another.
   - **Frames** are unwound by the frame pointer: the top frame by the code of its function (`push rbp; mov rbp, rsp`, or
@@ -11017,7 +11019,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   program without the scheduler links none of the scheduler through it.
 - **What a walk trusts.** A frame record is aligned, inside the stack and above the last one, or the list ends there. The lowest
   address read is the frame record that the list starts from; for a fault on a thread's own stack it is the higher of the faulting
-  stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard. On Windows that floor is the
+  stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard, or further down where code of the
+  system's took a frame of many pages and touched none on the way. One below the guard is of the thread's own stack where the thread is on
+  that stack, by its context's words, and the address is not of its signal stack (`runningStack`, `pastLowEnd`). The guard is where the maker of the stack put
+  it: for a macOS worker's, pthread is asked for the bounds of the stack, which it makes larger than it is told to. On Windows that floor is the
   listing's own frame record: the stack is committed down to there, since the handler stays on it. A green thread's stack has no
   guard and is committed whole, so all of it may be read (`failingStart`).
 - **A stop inside the stack switch.** `rt.stackSwitch` loads the stack pointer of the stack it goes on before that stack's frame

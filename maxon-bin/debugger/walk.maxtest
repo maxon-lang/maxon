@@ -1302,6 +1302,36 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		end 'triples'
 	end 'a thread in the system whose list of doors is torn has no walk'
 
+	// What the door of the system record runs lies below that door's frame on the thread's own stack, so a door listed at the frame or above it is
+	// none, whatever its words lead to.
+	test 'a list with a door between the frame of the call that left the green thread and the bound of the stack is torn'
+		for triple in systemHoldTriples 'triples'
+			for at in [walkWorkerDoorFp, plus(walkWorkerDoorFp, by: 0x40)] as project.CountList 'places'
+				var hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
+				let inner = table.itemAt(hold.doors, at: 0)
+				placeDoorList(hold.workerWords, arch: hold.arch, doors: [inner, at], base: walkWorkerStackBase)
+				placeDoorOfFault(hold.workerWords, door: at, caller: table.itemAt(hold.doors, at: 1), base: walkWorkerStackBase)
+				expectWalked("{triple} with a door at {hexWord(at)}", names: hold.names("{triple} door at {hexWord(at)}", sp: plus(inner, by: 0x20)), wanted: "")
+			end 'places'
+		end 'triples'
+	end 'a list with a door between the frame of the call that left the green thread and the bound of the stack is torn'
+
+	// The system's code may take a frame of many pages and touch none on the way down, as at an overflow of the stack.
+	test 'a thread in the system with its stack pointer past the low end of its own stack is walked from the innermost door'
+		for triple in ["x64-linux", "arm64-macos", "arm64-linux"] 'triples'
+			let hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
+			let past = minus(walkWorkerStackBase, by: 0x100)
+			expectWalked("{triple} past the guard", names: hold.names("{triple} past the guard", sp: past), wanted: "runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
+			if kindOfStack(hold.placeOf(past).stack) != StackKind.own then panic("{triple}: a stack pointer past the guard is on {hold.placeOf(past).key()}")
+			var handler = SystemHold.of(triple, door: ir.Rt.rtHostCall)
+			placeWalkWord(handler.greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: minus(past, by: 0x100))
+			if kindOfStack(handler.placeOf(past).stack) != StackKind.signal then panic("{triple}: a stack pointer on the signal stack is on {handler.placeOf(past).key()}")
+			var green = SystemHold.of(triple, door: ir.Rt.rtHostCall)
+			placeWalkWord(green.greenWords, address: plus(walkContext, by: plus(contractRecord().at, by: contractRecord().sp)), value: 0)
+			if kindOfStack(green.placeOf(past).stack) != StackKind.unrecorded then panic("{triple}: a stack pointer of a thread that left no stack is on {green.placeOf(past).key()}")
+		end 'triples'
+	end 'a thread in the system with its stack pointer past the low end of its own stack is walked from the innermost door'
+
 	// A handler that stands in the system's code by a door of its own, over the system's code that a door on the thread's own stack called.
 	test 'a signal handler in the system over a thread in the system is walked from the door of each'
 		for triple in ["x64-linux", "arm64-linux"] 'triples'

@@ -143,18 +143,20 @@ function emitArm64CalledByC(mutates u CodeUnit, symbol String)
 	u.asm.arm64Ret()
 end 'emitArm64CalledByC'
 
-// emitArm64MacosWorkerGuard keeps the address of the guard of a worker's stack in its context, in stubReserve, for the
-// fault handler (contextStackGuardOffset), to within a page: pthread made the stack, stackReserveBytes of it
-// (startThread) above a guard of a page, and rt.threadStart runs within a page of its top, so the stack pointer rounded up
-// to a page, less the stack's bytes and a page, is at the guard or the page above it (vmmap of a worker on macOS 26 shows
-// the page above: pthread's top is a page past the size). The handler holds the stack pointer to stackFaultReach of it,
-// which a page does not change.
+// emitArm64MacosWorkerGuard keeps the address of the guard of a worker's stack in its context, in stubReserve (contextStackGuardOffset). pthread
+// made the stack, with more bytes than it was asked for (startThread), so its own bounds are asked, as Go's x_cgo_getstackbound does: the
+// guard is the page below them.
 function emitArm64MacosWorkerGuard(mutates u CodeUnit)
-	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
-	u.asm.arm64MovImm(stubSecond, value: macosPageBytes - 1)
-	u.asm.arm64Add(stubTemp, left: stubTemp, right: stubSecond)
-	encodeArm64AndRegMask(u.asm.code, dest: stubTemp, src: stubTemp, imm: 0 - macosPageBytes)
-	u.asm.arm64MovImm(stubSecond, value: stackReserveBytes + macosPageBytes)
+	let host = ast.TargetSystem.macos
+	if arm64HostResult(host) != arm64HostArg(host, index: 0) then panic("backend: a function of C's gives its result in another register than the first argument's")
+	u.asm.arm64CallImport(ast.HostImport.pthreadSelf)
+	u.asm.arm64CallImport(ast.HostImport.pthreadGetStackaddrNp)
+	u.asm.arm64Store(stubReserve, disp: contextStackGuardOffset, src: arm64HostResult(host))
+	u.asm.arm64CallImport(ast.HostImport.pthreadSelf)
+	u.asm.arm64CallImport(ast.HostImport.pthreadGetStacksizeNp)
+	u.asm.arm64Load(stubTemp, base: stubReserve, disp: arm64Disp(contextStackGuardOffset))
+	u.asm.arm64Sub(stubTemp, left: stubTemp, right: arm64HostResult(host))
+	u.asm.arm64MovImm(stubSecond, value: macosPageBytes)
 	u.asm.arm64Sub(stubTemp, left: stubTemp, right: stubSecond)
 	u.asm.arm64Store(stubReserve, disp: contextStackGuardOffset, src: stubTemp)
 end 'emitArm64MacosWorkerGuard'
