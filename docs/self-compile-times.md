@@ -2045,6 +2045,7 @@ its row by hand.
 |---|---|---|---|---|
 | 2026-12-22 05:20:28 | 13396480 | eric-pc x64-windows | Lint | the check of the fifth target, wasm32-wasi, whose lasting cost begins at 19e0d417, which has no row of this host |
 | 2026-12-27 10:24:32 | ac6e1feb | eric-pc x64-windows | Instructions | the gains since a04791fd stand, and the rises after this row are to be seen |
+| 2026-12-27 20:53:52 | 3e87cd83 | eric-pc x64-windows | Lint | the level with the text of the scratch check gone, so that a further rise is seen from here |
 
 ## Controls
 
