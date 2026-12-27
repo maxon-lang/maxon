@@ -955,16 +955,43 @@ function formWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let at = unfixedJoin(p, ms: ms, param: param, specs: specs, given: given, targetReads: c.reads)
 		if at != ast.noType then table.setItemAt(others, at: pi as Count, value: bareRange(p, ms: ms, t: at))
 	end 'params'
-	for i in 0 upto parts.count() 'waiting'
-		let part = table.itemAt(parts, at: i).clone()
-		if not waitsAsWritten(part) then continue 'waiting'
-		let want = waitingWant(p, ms: ms, part: part, specs: specs, params: params, args: others)
-		if want == ast.noType or not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [want]) then continue 'waiting'
-		let wide = wholeWords(p, ms: ms, t: want)
-		parts.get(i).asWords = toldReadAs(c, p: p, ms: ms, call: call, e: part.node, want: wide)
+	// What each waiting value is read for, where that has a range that no alias names, and noType for any other.
+	var wants = ast.TypeIDList.create(0)
+	for part in parts 'wants'
+		var want = waitingWant(p, ms: ms, part: part, specs: specs, params: params, args: others) if waitsAsWritten(part) else ast.noType
+		if want != ast.noType and not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [want]) then want = ast.noType
+		wants.push(want)
+	end 'wants'
+	for (i, want) in wants.enumerated() 'numbers'
+		if want == ast.noType then continue 'numbers'
+		let part = table.itemAt(parts, at: i as Count).clone()
 		takeForm(given, slot: part.slot, form: waitingNumbers(c, p: p, ms: ms, e: part.node, want: want))
-	end 'waiting'
+	end 'numbers'
+	silenceUnjoined(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
+	for i in 0 upto parts.count() 'words'
+		let want = table.itemAt(wants, at: i)
+		if want == ast.noType then continue 'words'
+		let part = table.itemAt(parts, at: i).clone()
+		let wide = wholeWords(p, ms: ms, t: want, beside: formAt(given, slot: part.slot))
+		parts.get(i).asWords = toldReadAs(c, p: p, ms: ms, part: part, call: call, want: wide)
+	end 'words'
 end 'formWaiting'
+
+// silenceUnjoined leaves every part of what the waiting values of given hold open where a type parameter has no join with it:
+// what such a value holds joins or says nothing, and a value that does not go is refused where it is read.
+function silenceUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, mutates given GivenArguments, args ast.TypeIDList)
+	for (pi, param) in params.enumerated() 'joined'
+		var join = GivenJoin.new(ofValues: true)
+		let outer = goingsOf(p, ms: ms, param: param, specs: specs, given: given)
+		_ = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: table.itemAt(args, at: pi as Count), outer: outer, join: join, targetReads: c.reads)
+		if not join.isRefused() and not join.refusal().isSome() then continue 'joined'
+		for g in 0 upto given.count() 'formed'
+			if not table.itemAt(given, at: g).isFormed then continue 'formed'
+			given.get(g).own = ast.noType
+			given.get(g).form = p.builtins.erasedTy
+		end 'formed'
+	end 'joined'
+end 'silenceUnjoined'
 
 // takeForm gives the one of given at slot the open form of what its value, which waits, gives the join.
 function takeForm(mutates given GivenArguments, slot Count, form ast.TypeID)
@@ -979,10 +1006,11 @@ function takeForm(mutates given GivenArguments, slot Count, form ast.TypeID)
 end 'takeForm'
 
 // waitingNumbers is the open form of the integers that the value e, which waits for its place, holds where want, what that
-// place is to take, has a range that no alias names. Its literals are walked part by part, and everything else is read by
-// itself, as an element of a literal is. Every other part is left open: a value that waits chooses no type.
+// place is to take, has a range that no alias names, a whole word among them. Its literals are walked part by part, and
+// everything else is read by itself, as an element of a literal is. Every other part is left open: a value that waits chooses
+// no type.
 function waitingNumbers(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID) returns ast.TypeID
-	if not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [want]) then return p.builtins.erasedTy
+	if not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [want], words: true) then return p.builtins.erasedTy
 	let value = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(value)
 	if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr then return columnNumbers(c, p: p, ms: ms, values: ast.leafValues(ms.tree(), e: value), want: want)
@@ -1004,7 +1032,7 @@ function waitingNumbers(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		let constructed = constructedNumbers(c, p: p, ms: ms, call: value, want: want)
 		if constructed.isSome() then return constructed.unwrap()
 		let form = readByItself(c, p: p, ms: ms, e: value, beside: want)
-		return numbersOf(p, ms: ms, form: form, want: want, targetReads: c.reads)
+		return numbersOf(p, ms: ms, form: form, want: want)
 	end 'leaf'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: want), args: parts)
 end 'waitingNumbers'
@@ -1092,13 +1120,11 @@ function readByItself(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'readByItself'
 
 // numbersOf is form, what a value by itself gives the place that takes want, with every part left open but the integers that
-// it holds where want has a range that no alias names, each one that the whole word of that range takes. form is noType
-// where the value has no type by itself, which leaves want's shape.
-function numbersOf(p ast.Project, mutates ms ast.ModuleState, form ast.TypeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+// it holds where want has a range that no alias names. form is noType where the value has no type by itself, which leaves
+// want's shape.
+function numbersOf(p ast.Project, mutates ms ast.ModuleState, form ast.TypeID, want ast.TypeID) returns ast.TypeID
 	if typeIsAnonInt(ms.types, reads: p.types, t: want) 'number'
-		if form == ast.noType then return p.builtins.erasedTy
-		let word = wholeWords(p, ms: ms, t: want)
-		if not ast.isIntType(ms.types, reads: p.types, t: form) or not intRangeCovers(ms.types, reads: p.types, dst: word, src: form, targetReads: targetReads) then return p.builtins.erasedTy
+		if form == ast.noType or not ast.isIntType(ms.types, reads: p.types, t: form) then return p.builtins.erasedTy
 		return form
 	end 'number'
 	let count = ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count()
@@ -1106,19 +1132,21 @@ function numbersOf(p ast.Project, mutates ms ast.ModuleState, form ast.TypeID, w
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto count 'args'
 		let part = ast.noType if form == ast.noType else ast.typeArgAt(ms.types, reads: p.types, t: form, index: i)
-		args.push(numbersOf(p, ms: ms, form: part, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: i), targetReads: targetReads))
+		args.push(numbersOf(p, ms: ms, form: part, want: ast.typeArgAt(ms.types, reads: p.types, t: want, index: i)))
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: want), args: args)
 end 'numbersOf'
 
-// wholeWords is t with the whole word at each range of integers that no alias names.
-function wholeWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
-	if typeIsAnonInt(ms.types, reads: p.types, t: t) then return wordSpanning(p, ms: ms, l: t, r: t)
+// wholeWords is t with the whole word at each range of integers that no alias names, the one that holds what beside has
+// there too where that is an integer.
+function wholeWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, beside ast.TypeID = ast.noType) returns ast.TypeID
+	if typeIsAnonInt(ms.types, reads: p.types, t: t) then return wordSpanning(p, ms: ms, l: t, r: beside if ast.isIntType(ms.types, reads: p.types, t: beside) else t)
 	let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
 	if count == 0 or isFunction(p, ms: ms, t: t) then return t
+	let shaped = beside != ast.noType and isOneShape(p, ms: ms, a: beside, b: t)
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto count 'args'
-		args.push(wholeWords(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)))
+		args.push(wholeWords(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), beside: ast.typeArgAt(ms.types, reads: p.types, t: beside, index: i) if shaped else ast.noType))
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: t), args: args)
 end 'wholeWords'
@@ -1233,22 +1261,13 @@ function waitingWant(p ast.Project, mutates ms ast.ModuleState, part JoinedPart,
 	return atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: part.slot)), params: params, args: args)
 end 'waitingWant'
 
-// toldReadAs is what is told of the argument e of call read as want, a reading that is forgotten.
-function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, want ast.TypeID) returns diag.ErrorList
-	let from = leftNow(c)
-	var told = diag.ErrorList.create(0)
-	_ = checkArgExpecting(c, p: p, ms: ms, call: call, e: e, want: want, errs: told)
-	forgetReading(c, p: p, ms: ms, reading: Reading.since(e, from: from, c: c))
-	return told
-end 'toldReadAs'
-
 // waitingIsRefused is whether a value among parts, arguments of call, that waits for its parameter is no value of what args
 // make of that, or of nothing where they leave it open. Each reading is forgotten.
 function waitingIsRefused(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, params ast.TypeIDList, specs ast.ParamSpecList, parts JoinedParts, args ast.TypeIDList) returns bool
 	for part in parts 'waiting'
 		if not waitsAsWritten(part) then continue 'waiting'
 		let want = waitingWant(p, ms: ms, part: part, specs: specs, params: params, args: args)
-		if not toldReadAs(c, p: p, ms: ms, call: call, e: part.node, want: want).isEmpty() then return true
+		if not toldReadAs(c, p: p, ms: ms, part: part, call: call, want: want).isEmpty() then return true
 	end 'waiting'
 	return false
 end 'waitingIsRefused'
@@ -1513,13 +1532,14 @@ function defaultOf(p ast.Project, mutates ms ast.ModuleState, filled ast.TypeIDL
 	return at if spanned.isRefused() else spannedBeside(p, ms: ms, at: at, span: span, parts: filled)
 end 'defaultOf'
 
-// holdsNarrowRange is whether one of types is or names a range of integers that no alias names and that is no whole word.
-function holdsNarrowRange(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns bool
+// holdsNarrowRange is whether one of types is or names a range of integers that no alias names and that is no whole word, or
+// that is one too where words.
+function holdsNarrowRange(p ast.Project, ms ast.ModuleState, types ast.TypeIDList, words bool = false) returns bool
 	for t in types 'types'
 		var parts = ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart)
 		parts.push(t)
 		for part in parts 'parts'
-			if typeIsAnonInt(ms.types, reads: p.types, t: part) and not isWholeWord(p, t: part) then return true
+			if typeIsAnonInt(ms.types, reads: p.types, t: part) and (words or not isWholeWord(p, t: part)) then return true
 		end 'parts'
 	end 'types'
 	return false

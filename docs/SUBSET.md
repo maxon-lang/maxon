@@ -2867,7 +2867,9 @@ read again for an interface result gives its value in one, and what does not go 
 integer). Elements that no one type holds are refused at the later written of two of them, the same two in every order: "the elements of
 this literal are 'A' and 'B', and no one type holds both" (`E3005`; "or cast one" for numbers of two aliases; "no common integer type" for
 a negative number and one above `i64.max`; two instances of a generic service's messages name both), unless an element is wrong by itself,
-which is reported instead. A generic service's message that no
+which is reported instead. The others are joined before an element that waits is refused: where they do not join by their own types, that is
+what is told. An integer that an element that waits holds, and that the signed word of the others does not, joins theirs:
+`[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds `big()`'s type beside `wide`'s. A generic service's message that no
 instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot

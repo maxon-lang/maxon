@@ -207,9 +207,88 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if place.hint != ast.noType and holdsMessages(p, ms: ms, t: place.hint) and ast.mentionsType(ms.types, reads: p.types, t: at, target: p.builtins.erasedTy) 'hinted'
 		at = hintBeside(p, ms: ms, joined: at, outer: place.hint, targetReads: c.reads)
 	end 'hinted'
+	if waits 'waiting'
+		// The arms of a branch are judged by their known types alone.
+		at = match place.site 'joins'
+			elements(_) gives joinedBesideWaiting(c, p: p, ms: ms, values: values, nodes: nodes, place: place, at: at, errs: errs)
+			branches(_, _) gives at
+		end 'joins'
+		if at == ast.noType then return at
+	end 'waiting'
 	wantJoined(values.parts, at: at)
 	return at
 end 'joinedType'
+
+// joinedBesideWaiting is at, what the typed elements of a literal joined at, judged again for those that wait. An integer that
+// one of those holds, and that the signed word at its place does not, joins the others (waitingNumbers), and at is that join.
+// Where one is no value of at and the typed elements do not join by their own types, they are what is refused, as the
+// arguments of a call are (refusesBeforeWaiting), and it is noType.
+function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values JoinedValues, nodes ast.NodeIDList, place JoinPlace, at ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let meeting = meetingOf(p, ms: ms, values: values, place: place)
+	var met = metValues(c, p: p, ms: ms, values: values, meeting: meeting)
+	let widened = widenedByWaiting(c, p: p, ms: ms, parts: values.parts, met: met, at: at)
+	if widened != at then return widened
+	// A string, a character or a bool, whose form is open, stands here by its own type, as an argument of a call does.
+	var forms = ast.TypeIDList.create(0)
+	for value in met 'forms'
+		forms.push(value.own if value.form == p.builtins.erasedTy else value.form)
+	end 'forms'
+	var join = GivenJoin.new(ofValues: true)
+	let outer = goingsAmong(c, p: p, ms: ms, values: met)
+	_ = joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: outer, join: join, targetReads: c.reads)
+	if not join.isRefused() and not join.unjoined.isSome() then return at
+	for part in values.parts 'waiting'
+		if not part.waits.isSome() or toldReadAs(c, p: p, ms: ms, part: part, call: 0 as ast.NodeID, want: at).isEmpty() then continue 'waiting'
+		if not refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
+		return ast.noType
+	end 'waiting'
+	return at
+end 'joinedBesideWaiting'
+
+// widenedByWaiting is the join of met, the typed values of a place, and of the integers that the values of parts that wait hold,
+// where one of those is one that the signed word of at at its place does not hold, and otherwise at, as where they do not join.
+function widenedByWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, met MetValues, at ast.TypeID) returns ast.TypeID
+	if not ast.mentionsType(ms.types, reads: p.types, t: at, target: p.builtins.anon64Ty) then return at
+	var all = met.clone()
+	var outgrown = false
+	for part in parts 'waiting'
+		if not part.waits.isSome() then continue 'waiting'
+		let held = waitingNumbers(c, p: p, ms: ms, e: part.node, want: at)
+		outgrown = outgrown or outgrows(p, ms: ms, held: held, at: at, targetReads: c.reads)
+		// The value nests each number, so it has the whole word there by itself, as a typed one does.
+		let own = wholeWords(p, ms: ms, t: held)
+		all.push(MetValue.make(part.node, own: own, form: held, given: own))
+	end 'waiting'
+	if not outgrown then return at
+	var join = GivenJoin.new(ofValues: true)
+	let wider = joinedForms(c, p: p, ms: ms, values: all, join: join)
+	return at if join.isRefused() or join.unjoined.isSome() else bareRange(p, ms: ms, t: wider)
+end 'widenedByWaiting'
+
+// outgrows is whether held, the integers that a waiting value holds (waitingNumbers), has one that the signed word of at at its
+// place does not hold.
+function outgrows(p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, at ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	if held == p.builtins.erasedTy then return false
+	if at == p.builtins.anon64Ty then return ast.isIntType(ms.types, reads: p.types, t: held) and not intRangeCovers(ms.types, reads: p.types, dst: at, src: held, targetReads: targetReads)
+	if not isOneShape(p, ms: ms, a: held, b: at) then return false
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: at).typeArgs.count() 'args'
+		if outgrows(p, ms: ms, held: ast.typeArgAt(ms.types, reads: p.types, t: held, index: i), at: ast.typeArgAt(ms.types, reads: p.types, t: at, index: i), targetReads: targetReads) then return true
+	end 'args'
+	return false
+end 'outgrows'
+
+// toldReadAs is what is told of the value of part, which waits, read as want, as an argument of call where that is one. The
+// reading is forgotten.
+function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, call ast.NodeID, want ast.TypeID) returns diag.ErrorList
+	var read = part.clone()
+	read.want = want
+	if call != 0 then read.stands = JoinStand.argument(call)
+	let from = leftNow(c)
+	var told = diag.ErrorList.create(0)
+	_ = readStanding(c, p: p, ms: ms, part: read, errs: told)
+	forgetReading(c, p: p, ms: ms, reading: Reading.since(part.node, from: from, c: c))
+	return told
+end 'toldReadAs'
 
 // wantJoined makes at what each of parts wants, which their place joined them at.
 function wantJoined(mutates parts JoinedParts, at ast.TypeID)
