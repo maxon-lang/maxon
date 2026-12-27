@@ -25,7 +25,7 @@ the `runtime/` and `stdlib/` of the commit it was frozen from beside it. A seed 
 compiler the record `<tag> <target>` (`<compiler>.tag`). It is **installed whole** where that record names the tag and target and the
 compiler, `runtime/` and `stdlib/` are there.
 
-```
+```text
 tools/scripts/fetch-seed.sh [TAG] [TARGET] [--if-stale] [--output=PATH]
 tools\scripts\fetch-seed.ps1 [TAG] [-IfStale] [-Output PATH]
 ```
@@ -6823,8 +6823,10 @@ its length and its bytes.
   where. macOS's unwinder goes from a signal's frame by the frame pointer and the return register that the signal found, and reads no row for the
   instruction that was stopped. The entry has a personality, which ends the worker as the handler of Windows does: `_Unwind_RaiseException` asks it as it looks for a handler, and `pthread_exit` and
   `pthread_cancel` of glibc as they leave the frames. Without the rows glibc takes the entry for the deepest frame, leaves every frame above it and ends the
-  worker by `exit(0)`. musl's `pthread_exit` leaves no frame and does end it so. The code that starts the worker has no row, since C's start calls it with a
-  frame pointer of 0, and an unwinder that finds no row is at the deepest frame. macOS's `pthread_exit` and `pthread_cancel` leave no frame either, and there
+  worker by `exit(0)`. musl's `pthread_exit` leaves no frame and does end it so. The code that starts the worker (`foreignRoleSymbols`: the entry's branch and,
+  on Linux, the main that C's start calls and the signal handler that only returns) has no row, since it makes no frame record and C has a value of its own in
+  the frame pointer there: an address in a C library built with frame pointers, any number in another. An unwinder that finds no row is at the deepest frame,
+  so a walk by C, as `backtrace` makes one, ends there. macOS's `pthread_exit` and `pthread_cancel` leave no frame either, and there
   the watch over the serving thread ends the worker. An exception past a function of the program's ends it by `rt.foreign.jumped`, which was seen on
   macOS 27.3; a system that does not read `__eh_frame` reports a crash.
 - **A jump that unwinds nothing** gives no sign then: a later callback tells it where its record lies over that of an entry which was left, or else C's return to

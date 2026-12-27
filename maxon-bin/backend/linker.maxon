@@ -1104,10 +1104,15 @@ function framesAround(links LinkUnitList, symbols SymbolIds, defined LinkTargetL
 	// The changes of the entry's frame are where the writer of the section made them, which writes it the same each time.
 	var written = CodeUnit.new()
 	let steps = emitForeignSlots(written, platform: platform)
-	return match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: foreignRoleSymbol) 'start'
-		some(t) gives FrameTable.of(platform.arch, codeBytes: codeBytes, slots: slots, start: codeOffset(links, t: t), startBytes: (try links.get(t.unit) otherwise panic("links: index out of range")).keptLength(t.part), entrySteps: steps)
-		none gives panic("link: C calls code of an image that has no worker of a foreign library")
-	end 'start'
+	var starts = CodeSpans.create(0)
+	for symbol in foreignRoleSymbols(platform.system) 'starts'
+		match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: symbol) 'start'
+			some(t) then starts.push(CodeSpan.make(codeOffset(links, t: t), bytes: (try links.get(t.unit) otherwise panic("links: index out of range")).keptLength(t.part)))
+			none then panic("link: C calls code of an image that lacks the {symbol}")
+		end 'start'
+	end 'starts'
+	starts.sortBy(function(a CodeSpan, b CodeSpan) gives table.countOrder(a.start, b: b.start))
+	return FrameTable.of(platform.arch, codeBytes: codeBytes, slots: slots, starts: starts, entrySteps: steps)
 end 'framesAround'
 
 // liveCodeTarget is where the code a symbol names is defined, when it is defined in a section the link keeps.

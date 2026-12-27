@@ -302,3 +302,59 @@ test 'two instances of a generic foreign type share one copy of each C function 
 		if copies != 1 then panic("foreign images: the map of two instances holds {copies} symbols that end '{named}'")
 	end 'named'
 end 'two instances of a generic foreign type share one copy of each C function and one stub for each signature'
+
+// The header of the frames that PT_GNU_EH_FRAME names: 12 bytes, whose last 4 count the rows, and a row of where the code of a range starts, from the
+// header, and where the entry of the range lies. The entry has the code's bytes at 12.
+let framesHeaderBytes = 12 as Count
+
+let framesRowBytes = 8 as Count
+
+let framesFieldBytes = 4 as Count
+
+// signedFrom is the address that a field of 4 signed bytes says, as a distance from another. The addresses of an image lie within 4 GiB.
+function signedFrom(image LinkedImage, at Count, address Count) returns Count
+	return target.sum(address, b: target.readLittle(image.bytes, at: at, width: framesFieldBytes)) and 0xFFFFFFFF
+end 'signedFrom'
+
+// hasFrame is whether an image for Linux tells an unwinder of the frame of the code at an address, which it finds as a C library does.
+function hasFrame(image LinkedImage, address Count) returns bool
+	let headers = try target.elfProgramHeaders(image.bytes) otherwise panic("foreign images: the headers of the image run past its end")
+	for header in headers 'headers'
+		if header.kind != target.elfProgramGnuFrames then continue 'headers'
+		let count = target.readLittle(image.bytes, at: target.sum(header.fileOffset, b: framesHeaderBytes - framesFieldBytes), width: framesFieldBytes)
+		for index in 0 upto count 'rows'
+			let row = target.sum(header.fileOffset, b: target.sum(framesHeaderBytes, b: target.product(index, b: framesRowBytes)))
+			let start = signedFrom(image, at: row, address: header.address)
+			let entry = signedFrom(image, at: target.sum(row, b: framesFieldBytes), address: header.fileOffset)
+			let bytes = target.readLittle(image.bytes, at: target.sum(entry, b: framesHeaderBytes), width: framesFieldBytes)
+			if address >= start and address < target.sum(start, b: bytes) then return true
+		end 'rows'
+		return false
+	end 'headers'
+	panic("foreign images: the image names no frames")
+end 'hasFrame'
+
+// mappedAddress is where the image has the code of a symbol, whose line in the map is its place, its size and its name.
+function mappedAddress(image LinkedImage, symbol String) returns Count
+	for line in image.map.lines() 'symbols'
+		if not line.endsWith(" {symbol}") then continue 'symbols'
+		let loads = try target.elfLoads(image.bytes) otherwise panic("foreign images: the headers of the image run past its end")
+		return target.sum((try loads.get(0) otherwise panic("foreign images: an image with no segment")).address, b: parseHexCount(try line.split(" ").get(0) otherwise panic("foreign images: a line of the map with no address")))
+	end 'symbols'
+	panic("foreign images: the map lacks {symbol}")
+end 'mappedAddress'
+
+// C has a value of its own in the frame pointer as it calls the worker's main, which makes no frame record. Told of one, an unwinder reads by that value.
+test 'an image for Linux tells an unwinder of the frames of the runtime and of the program, and of none in the code that starts a worker or takes its signals'
+	for processor in [ast.TargetArch.x64, ast.TargetArch.arm64] 'processors'
+		let platform = ast.Target.make(processor, system: ast.TargetSystem.linux)
+		let linked = linkedImagesOf(["lending"], sources: [lendingImageSource], platform: platform)
+		let image = try linked.get(0) otherwise panic("foreign images: no lending image")
+		for symbol in ["runtime::serveForeign", "export::main"] 'framed'
+			if not hasFrame(image, address: mappedAddress(image, symbol: symbol)) then panic("foreign images: the image for {platform.name()} has no frame of {symbol}")
+		end 'framed'
+		for symbol in ["foreign worker's entry", "foreign worker's main", "foreign worker's signal handler"] 'frameless'
+			if hasFrame(image, address: mappedAddress(image, symbol: symbol)) then panic("foreign images: the image for {platform.name()} tells of a frame record in the {symbol}, which has none")
+		end 'frameless'
+	end 'processors'
+end 'an image for Linux tells an unwinder of the frames of the runtime and of the program, and of none in the code that starts a worker or takes its signals'

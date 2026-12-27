@@ -6,9 +6,9 @@
 // comes to the entry's frame, whose personality ends the worker.
 //
 // A row of a function is right once its prologue has run, as it has where a function calls C. The entry of the slots has a row for each of its
-// instructions, since a signal's handler may unwind from any of them, and the frames that lie past them are C's. The code that starts the worker has none
-// at all: C's start calls the worker's main with a frame pointer of 0, so a row there would have the unwinder read address 8. An unwinder that
-// finds no row is at the deepest frame.
+// instructions, since a signal's handler may unwind from any of them, and the frames that lie past them are C's. The code that starts the worker
+// (foreignRoleSymbols) has none at all: it makes no frame record, and C's start calls it with whatever it has in the frame pointer itself, so a row there
+// would have the unwinder read from an address that is none. An unwinder that finds no row is at the deepest frame.
 
 // CodeFrameKind is how the frame of a range of the code lies.
 enum CodeFrameKind
@@ -33,6 +33,18 @@ end 'CodeFrames'
 
 typealias CodeFramesList = Array with CodeFrames
 
+// CodeSpan is a run of the code, from an offset on.
+type CodeSpan
+	var start as Count
+	var bytes as Count
+
+	static function make(start Count, bytes Count) returns CodeSpan
+		return CodeSpan{start: start, bytes: bytes}
+	end 'make'
+end 'CodeSpan'
+
+typealias CodeSpans = Array with CodeSpan
+
 // EhFrame is .eh_frame and the address of the entry of each range of its table, in the order of the ranges.
 type EhFrame
 	var bytes as ByteArray
@@ -55,25 +67,15 @@ type FrameTable
 	var entrySteps as SlotFrameSteps
 
 	// of is the table of code of so many bytes that has the section of the slots at slots, whose entry changes its frame by entrySteps, and the code
-	// that starts the worker, of startBytes, at start.
-	static function of(arch ast.TargetArch, codeBytes Count, slots Count, start Count, startBytes Count, consumes entrySteps SlotFrameSteps) returns FrameTable
+	// that starts the worker at starts, in the order of the code.
+	static function of(arch ast.TargetArch, codeBytes Count, slots Count, starts CodeSpans, consumes entrySteps SlotFrameSteps) returns FrameTable
 		let entry = target.sum(slots, b: foreignSlotEntryOffset)
 		let personality = target.sum(slots, b: slotPersonalityOffset)
 		var ranges = CodeFramesList.create(0)
-		var from = 0 as Count
-		if start < slots 'startFirst'
-			addRecorded(ranges, from: from, until: start)
-			from = target.sum(start, b: startBytes)
-		end 'startFirst'
-		addRecorded(ranges, from: from, until: slots)
+		addRecorded(ranges, starts: starts, from: 0, until: slots)
 		ranges.push(CodeFrames.make(CodeFrameKind.slotStub, start: slots, bytes: foreignSlotEntryOffset))
 		ranges.push(CodeFrames.make(CodeFrameKind.slotEntry, start: entry, bytes: slotPersonalityOffset - foreignSlotEntryOffset))
-		from = personality
-		if start > slots 'startLast'
-			addRecorded(ranges, from: from, until: start)
-			from = target.sum(start, b: startBytes)
-		end 'startLast'
-		addRecorded(ranges, from: from, until: codeBytes)
+		addRecorded(ranges, starts: starts, from: personality, until: codeBytes)
 		return FrameTable{arch: arch, ranges: ranges, personality: personality, entrySteps: entrySteps}
 	end 'of'
 
@@ -147,11 +149,21 @@ type FrameTable
 	end 'sharedEntry'
 end 'FrameTable'
 
-// addRecorded adds the range of generated code from an offset up to another, where there is any.
-function addRecorded(mutates ranges CodeFramesList, from Count, until Count)
+// addRecorded adds the ranges of generated code from an offset up to another, around the starts between them.
+function addRecorded(mutates ranges CodeFramesList, starts CodeSpans, from Count, until Count)
+	var at = from
+	for start in starts 'starts'
+		if start.start < from or start.start >= until then continue 'starts'
+		addRecordedRun(ranges, from: at, until: start.start)
+		at = target.sum(start.start, b: start.bytes)
+	end 'starts'
+	addRecordedRun(ranges, from: at, until: until)
+end 'addRecorded'
+
+function addRecordedRun(mutates ranges CodeFramesList, from Count, until Count)
 	let bytes = try until - from otherwise panic("backend: the parts of the code that frames tell apart overlap")
 	if bytes != 0 then ranges.push(CodeFrames.make(CodeFrameKind.recorded, start: from, bytes: bytes))
-end 'addRecorded'
+end 'addRecordedRun'
 
 // The header: its version, and how its numbers are written: .eh_frame's place as 4 signed bytes from where they lie, the count of the rows as 4
 // bytes, and a row, of two places, as 4 signed bytes each from the start of the header.

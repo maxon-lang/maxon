@@ -1,0 +1,81 @@
+// C walks its own stack for a trace, as a library does that logs one, and by the same way for an exception that nobody takes and for the end of a
+// thread. In a program that has callbacks the walk goes over the frames of the program and the runtime, and comes to the code that starts the worker.
+// That code has no frame record, and what the frame pointer held as C called it is C's own affair: an address in one C library, any number in another.
+// So the walk ends there. One that went on by that word would crash, or find C's start by chance, which would be a third image in the walks below.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignLibrary
+//> outside of a function that C called: program
+//> inside of one: program C program
+
+typealias Places = Array with CUint64
+
+typealias Values = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Walks, Cell, Cell) returns CInt
+
+// Image is what dladdr says of an address: the file of its image and where that begins, and the name and the place of the symbol before it.
+type Image
+	export let file as ForeignPointer
+	export let base as CUint64
+	export let symbol as ForeignPointer
+	export let place as CUint64
+
+	static function none() returns Self
+		return Self{file: ForeignPointer.none, base: 0, symbol: ForeignPointer.none, place: 0}
+	end 'none'
+end 'Image'
+
+foreign type Walks has library ["libc.so.6", "libdl.so.2"]
+	export var images as String
+	foreign function backtrace(mutates places Places, room CInt) returns CInt
+	foreign function dladdr(address CUint64, mutates image Image) returns CInt
+	foreign function qsort(mutates values Values, count CSize, width CSize, compare Compare)
+end 'Walks'
+
+function baseOf(mutates c Walks, address CUint64) returns CUint64
+	var image = Image.none()
+	if (try c.dladdr(address, image: image) otherwise panic("dladdr")) == 0 then panic("{address:x} is in no image")
+	return image.base
+end 'baseOf'
+
+// walk notes the images of the places of a walk from here to its end, each run of places in one image once. The first place is the program's, which
+// called backtrace.
+function walk(mutates c Walks)
+	var places = Places.create(64)
+	let count = try c.backtrace(places, room: 64) otherwise (e) 'failed'
+		c.images = "{e}"
+		return
+	end 'failed'
+	let program = baseOf(c, address: try places.get(0) otherwise panic("a walk past its room"))
+	var images = "program"
+	var last = program
+	for index in 1 upto 64 'places'
+		if (index as CInt) >= count then break 'places'
+		let base = baseOf(c, address: try places.get(index) otherwise panic("a walk past its room"))
+		if base != last then images = "{images} {"program" if base == program else "C"}"
+		last = base
+	end 'places'
+	c.images = images
+end 'walk'
+
+function walksToo(mutates c Walks, _ Cell, _ Cell) returns CInt
+	walk(c)
+	return 0
+end 'walksToo'
+
+function main() returns ExitCode
+	var c = try Walks.open("") otherwise panic("open")
+	walk(c)
+	print("outside of a function that C called: {c.images}\n")
+	c.close()
+	c = try Walks.open("") otherwise panic("open")
+	var values = [1, 2] as Values
+	try c.qsort(values, count: 2, width: 4, compare: walksToo) otherwise panic("qsort")
+	print("inside of one: {c.images}\n")
+	c.close()
+	return 0
+end 'main'
