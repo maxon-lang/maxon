@@ -1987,6 +1987,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 15:02:28 | 1349206e | An array is refused at its join before a waiting element is, and a waiting integer past the signed word joins | 516981 | 9324 | 9183 | 9020 | 25762496 | 1954.2 | 2054.5 | eric-pc x64-windows | Lint +32.2% since 04ea43cf | 5162 | 119953 | 3.1 | 3.0 | 1.3 | 29334 | — | 259272032746 (index 97.661536, 4ab71295) |
 | 2026-12-27 15:08:14 | a4fbb11d | fuzz --scheduler names a failing seed on standard error as soon as its run ends, so a night that is cut loses none | 516992 | 9271 | 8948 | 9123 | 25763520 | 1954.6 | 2058.2 | eric-pc x64-windows | Lint +31.7% since 04ea43cf | 5113 | 119953 | 5.2 | 2.1 | 0.8 | 29219 | — | 259376320616 (index 97.782528, 1349206e) |
 | 2026-12-27 15:09:27 | 23d936e2 | A walk for files leaves out a pipe, a socket and a device, so a build beside one ends | 517064 | 9364 | 9300 | 9308 | 25764096 | 1959.0 | 2061.1 | eric-pc x64-windows | Lint +32.6% since 04ea43cf | 5194 | 119953 | 3.1 | 1.4 | 0.4 | 29428 | — | 259580493771 (index 97.891503, a4fbb11d) |
+| 2026-12-27 15:16:34 | beac217c | A program writes a pointer constant of C's, and `==` tells that C gave one back | 517389 | 9329 | 9108 | 8893 | 25780416 | 1956.1 | 2061.8 | eric-pc x64-windows | Lint +35.3% since 04ea43cf | 5222 | 119953 | 0.9 | 1.6 | 0.9 | 30040 | — | 259821489923 (index 97.855781, 23d936e2) |
 
 ## Accepted rises
 
@@ -3133,6 +3134,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 15:02:28 | 1349206e | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15671 | 1135.9 | 1.998 | 1.98 | 1.79 | — | 31539541 | 2.000 |
 | 2026-12-27 15:08:14 | a4fbb11d | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15421 | 1127.3 | 1.998 | 1.89 | 1.74 | — | 31539541 | 2.000 |
 | 2026-12-27 15:09:27 | 23d936e2 | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 16171 | 1137.1 | 1.998 | 2.22 | 1.88 | — | 31539541 | 2.000 |
+| 2026-12-27 15:16:34 | beac217c | eric-pc x64-windows | 6 | 49398488 | 11036.2 | 14968 | 1139.6 | 1.998 | 2.00 | 1.76 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
