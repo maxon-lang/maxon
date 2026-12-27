@@ -18,15 +18,29 @@ export function passingCode() returns ByteArray
 	return [0x48, 0x89, 0xC8, 0x48, 0x89, 0xD1, 0x4C, 0x89, 0xC2, 0x4D, 0x89, 0xC8, 0x0F, 0x28, 0xC1, 0x0F, 0x28, 0xCA, 0x0F, 0x28, 0xD3, 0xFF, 0xE0]
 end 'passingCode'
 
-// passingFromALargeFrameCode is passingCode for integers alone, from a frame of 32 KB. Windows gives a stack its pages as the page above is touched, and
-// tells of the end of a stack on the stack itself, so the frame is taken page by page.
-export function passingFromALargeFrameCode() returns ByteArray
-	// mov rax, rcx; mov ecx, 8; each: sub rsp, 0x1000; mov byte ptr [rsp], 0; dec ecx; jnz each
-	var code = [0x48, 0x89, 0xC8, 0xB9, 0x08, 0x00, 0x00, 0x00, 0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00, 0xC6, 0x04, 0x24, 0x00, 0xFF, 0xC9, 0x75, 0xF1] as ByteArray
-	// sub rsp, 0x28; mov rcx, rdx; mov rdx, r8; mov r8, r9; call rax; add rsp, 0x8028; ret
-	code.append([0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xD1, 0x4C, 0x89, 0xC2, 0x4D, 0x89, 0xC8, 0xFF, 0xD0, 0x48, 0x81, 0xC4, 0x28, 0x80, 0x00, 0x00, 0xC3])
+// A frame of C's, in pages of 4 KB.
+export typealias FramePages = int(1 to 256)
+
+// passingFromALargeFrameCode is passingCode for integers alone, from a frame of a number of pages. Windows gives a stack its pages as the page
+// above is touched, and tells of the end of a stack on the stack itself, so the frame is taken page by page.
+export function passingFromALargeFrameCode(pages FramePages) returns ByteArray
+	// mov rax, rcx; mov ecx, pages; each: sub rsp, 0x1000; mov byte ptr [rsp], 0; dec ecx; jnz each
+	var code = [0x48, 0x89, 0xC8, 0xB9] as ByteArray
+	code.append(fourBytes(pages as FourByteNumber))
+	code.append([0x48, 0x81, 0xEC, 0x00, 0x10, 0x00, 0x00, 0xC6, 0x04, 0x24, 0x00, 0xFF, 0xC9, 0x75, 0xF1])
+	// sub rsp, 0x28; mov rcx, rdx; mov rdx, r8; mov r8, r9; call rax; add rsp, pages * 0x1000 + 0x28; ret
+	code.append([0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xD1, 0x4C, 0x89, 0xC2, 0x4D, 0x89, 0xC8, 0xFF, 0xD0, 0x48, 0x81, 0xC4])
+	code.append(fourBytes((pages as FourByteNumber) * 0x1000 + 0x28))
+	code.push(0xC3)
 	return code
 end 'passingFromALargeFrameCode'
+
+typealias FourByteNumber = int(0 to 0xFFFFFFFF)
+
+// fourBytes is a number as an instruction holds it, its low byte first.
+function fourBytes(value FourByteNumber) returns ByteArray
+	return [(value and 0xFF) as Byte, ((value shr 8) and 0xFF) as Byte, ((value shr 16) and 0xFF) as Byte, ((value shr 24) and 0xFF) as Byte]
+end 'fourBytes'
 
 // callingSecondCode is the code of calls(a, slot, b), a function of its own DLL, which calls the slot with (a, b) and gives what that gives.
 export function callingSecondCode() returns ByteArray
