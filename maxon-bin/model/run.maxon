@@ -1,11 +1,10 @@
 // run runs a program for x64 Linux on the machine model: its image as the link made it in process and its functions as the
-// build lowered them, with input as its standard input, args and env as its arguments and environment, seed for the random
-// bytes the kernel gives it and every draw of a search, and schedule deciding which thread runs. It ends as a livelock once it
+// build lowered them, with their index, input as its standard input, args and env as its arguments and environment, seed for the
+// random bytes the kernel gives it and every draw of a search, and schedule deciding which thread runs. It ends as a livelock once it
 // has taken steps steps (stepBound is the usual), and races says whether it ends at a race of the raw memory. A searched run stands for as
 // many instants as holding says, for its reader (holds.maxon). It ends as the process does, or where the program meets what the model does
 // not run: one with a function whose code is too short to hold where a thread stopped in it ends before its first step.
-export function run(p ast.Project, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, schedule Schedule, steps Count, races RaceMode, consumes holding Holding = Holding.nothing) returns ModelOutcome
-	let program = ProgramIndex.of(p, lowered: lowered, linked: linked)
+export function run(consumes program frozen with ProgramIndex, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, schedule Schedule, steps Count, races RaceMode, consumes holding Holding = Holding.nothing) returns ModelOutcome
 	let short = program.irCodeWithin(interruptOffset)
 	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
 	var memory = Memory.new()
@@ -16,18 +15,18 @@ export function run(p ast.Project, consumes linked backend.Linked, lowered opt.L
 	m.thread.regs.setSp(sp)
 	m.memory.races.ask(races)
 	m.holding = schedule.holds(holding, seed: seed)
-	execute(m, p: p, lowered: lowered)
-	return reported(m, p: p, lowered: lowered)
+	execute(m, lowered: lowered)
+	return reported(m, lowered: lowered)
 end 'run'
 
 function startGap(consumes what String) returns ModelOutcome
 	return ModelOutcome.make(ModelEnd.gap(GapKind.unmodelled, what: what, symbol: ir.rtSymbol(ir.Rt.rtEntry)), out: ByteArray.create(0), err: ByteArray.create(0), switchPoints: 0, steps: 0)
 end 'startGap'
 
-function execute(mutates m Machine, p ast.Project, lowered opt.LoweredLists)
+function execute(mutates m Machine, lowered opt.LoweredLists)
 	while not m.ended() 'run'
 		executeOn(m, lowered: lowered)
-		if m.memory.races.untold() then raceMet(m, p: p, lowered: lowered)
+		if m.memory.races.untold() then raceMet(m, lowered: lowered)
 	end 'run'
 end 'execute'
 

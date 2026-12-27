@@ -120,7 +120,7 @@ let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
-	var program as ProgramIndex
+	var program as frozen with ProgramIndex
 	var linked as backend.Linked
 	var thread as ModelThread
 	var threads as ThreadSlots
@@ -153,7 +153,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var leaving as ir.RegList
 
 	// make is the process at its start: its main thread at the entry stub, with the process's id.
-	static function make(consumes memory Memory, consumes kernel Kernel, consumes program ProgramIndex, consumes linked backend.Linked, consumes scheduler Scheduler, pc Count, limit Count) returns Machine
+	static function make(consumes memory Memory, consumes kernel Kernel, consumes program frozen with ProgramIndex, consumes linked backend.Linked, consumes scheduler Scheduler, pc Count, limit Count) returns Machine
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
@@ -489,6 +489,15 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'address'
 		return 0
 	end 'resolve'
+
+	// calleeAddress is resolve of a function that the IR names by its handle. It takes no copy of the name, which would count on a text
+	// that the runs on every processor share.
+	function calleeAddress(mutates self, callee ast.FuncID) returns Count
+		return match consumes linked.resolve(program.calleeSymbol(callee)) 'address'
+			some(address) gives address
+			none gives self.resolve(program.calleeSymbol(callee).clone())
+		end 'address'
+	end 'calleeAddress'
 
 	function storeAtSymbol(mutates self, symbol String, value Count)
 		let address = self.resolve(symbol)
@@ -1365,7 +1374,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitCallHost'
 
 	function visitCodeAddress(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = self.resolve(program.calleeSymbol(ir.codeAddressCallee(f, x: x)).clone())
+		let address = self.calleeAddress(ir.codeAddressCallee(f, x: x))
 		self.setWord(x.dst, value: address)
 	end 'visitCodeAddress'
 
@@ -1729,7 +1738,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitAlloc'
 
 	function visitCall(mutates self, f ir.IrFunction, x ir.Instr)
-		let target = self.resolve(program.calleeSymbol(ir.callCallee(f, x: x)).clone())
+		let target = self.calleeAddress(ir.callCallee(f, x: x))
 		var args = CallWords.new()
 		self.addOperands(args, f: f, start: ir.callArgsStart(x), count: ir.callArgsCount(x), floats: ir.callFloats(f, x: x), first: 0)
 		let err = errorRegOf(ir.callErrReg(x))

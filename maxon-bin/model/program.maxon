@@ -1,6 +1,7 @@
 // What the executor finds the program's code by: each function whose IR was lowered, by its link name and its place among
 // the lowered lists, each live part of the image, by its addresses, as what it came from (backend.SectionSource), and the
-// names the backend gives what the IR names by a handle, made once from the project as the selector's prepare makes them.
+// names the backend gives what the IR names by a handle, made from the project as the selector's prepare makes them. It is made once
+// for a program, whose runs share it and have no project.
 
 typealias FunctionPath = Array with Count
 
@@ -156,8 +157,9 @@ typealias Routines = Array with Routine
 // ProgramIndex is the program's code as the executor reaches it: the lowered functions, each by the path of its place (its
 // module, its place among the module's functions, and the bodies down to it), its link name, whether it is the body of a
 // closure, which takes its closure last, and whether it throws; the live parts of the image in the order of their
-// addresses; and the link names of the functions the IR calls by a handle, and which types it drops as a String's two words.
-type ProgramIndex
+// addresses; the link names of the functions that the IR names by a handle, in a call or at an inline site; which types it drops as a
+// String's two words; and where the statements of its functions are in the source.
+export type ProgramIndex
 	var paths as FunctionPaths
 	var symbols as ast.StringList
 	var closures as Flags
@@ -170,9 +172,10 @@ type ProgramIndex
 	var callees as Symbols
 	var stringDrops as table.IntMap with bool
 	var sanitized as bool
+	var places as ir.SourcePlaces
 
-	static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
-		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes}
+	export static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
 		let ms = ast.ModuleState.ofProject()
 		for m in 0 upto lowered.count() 'modules'
 			let functions = lowered.get(m)
@@ -208,17 +211,25 @@ type ProgramIndex
 		end 'bodies'
 	end 'addTree'
 
-	// nameHandles names the functions f calls, and notes whether each type it drops is held as a String's two words.
+	// nameHandles names the functions f calls and those whose copies it holds, and notes whether each type it drops is held as a String's
+	// two words.
 	function nameHandles(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 		for callee in f.callees 'callees'
-			if not callees.has(callee as Count) then callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
+			self.nameCallee(p, callee: callee)
 		end 'callees'
+		for site in ir.sitesOf(f) 'copies'
+			self.nameCallee(p, callee: site.callee)
+		end 'copies'
 		for x in f.instrs 'instrs'
 			if x.op != ir.Opcode.opDrop and x.op != ir.Opcode.opDropSlot and x.op != ir.Opcode.opDropAt then continue 'instrs'
 			let ty = backend.droppedTy(f, x: x)
 			if not stringDrops.has(ty as Count) then stringDrops.insert(ty as Count, value: ast.heldAsString(ms.types, reads: p.types, t: ty))
 		end 'instrs'
 	end 'nameHandles'
+
+	function nameCallee(mutates self, p ast.Project, callee ast.FuncID)
+		if not callees.has(callee as Count) then callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
+	end 'nameCallee'
 
 	function kindOf(mutates self, source backend.SectionSource) returns CodeKind
 		return match source 'source'

@@ -264,11 +264,32 @@ typealias LineStarts = Array with Count
 typealias LineIndices = Array with Count
 
 export function locateModuleOffset(m Module, offset diag.U32) returns ErrorLocation
-	if m.id == diag.stdlibID or m.files.count() == 0 'synth'
+	return locateOffsetOf(m.id, files: m.files, lines: m.tree.lineTable, offset: offset)
+end 'locateModuleOffset'
+
+function locateOffsetOf(module diag.ModuleID, files FileSpanList, lines LineTable, offset diag.U32) returns ErrorLocation
+	if module == diag.stdlibID or files.count() == 0 'synth'
 		return ErrorLocation.make("<stdlib>", line: 0 as Count, col: 0 as Count)
 	end 'synth'
-	return locateTextOffset(m.tree.lineTable, files: m.files, offset: offset)
-end 'locateModuleOffset'
+	return locateTextOffset(lines, files: files, offset: offset)
+end 'locateOffsetOf'
+
+// TextPlaces is what says where a place of a module's text is, for a reader that has no module.
+export type TextPlaces
+	var module as diag.ModuleID
+	var files as frozen with FileSpanList
+	var lines as LineTable
+	var anchors as frozen with AnchorTable
+
+	export static function of(m Module) returns TextPlaces
+		return TextPlaces{module: m.id, files: share(m.files), lines: m.tree.lineTable.clone(), anchors: share(m.anchors)}
+	end 'of'
+
+	// columnLocation is that of the module, at the place that is delta from where the text of the anchor at anchor starts.
+	export function columnLocation(anchor Count, delta diag.U32) returns String
+		return locationColumn(locateOffsetOf(module, files: files, lines: lines, offset: anchors.offsetAt(anchor, delta: delta)))
+	end 'columnLocation'
+end 'TextPlaces'
 
 // PlacesNamed are the modules whose places the texts of a module's diagnostics name (placeText). An edit of one of them moves the
 // place although nothing that it declares changed, so what a check keeps of the module's diagnostics stands only while its source
@@ -307,9 +328,12 @@ end 'panicLocation'
 
 // columnLocation is panicLocation and the column, where a report of --sanitize names the statement of its access.
 export function columnLocation(m Module, offset diag.U32) returns String
-	let loc = locateModuleOffset(m, offset: offset)
-	return "{fileLine(loc)}:{loc.col}"
+	return locationColumn(locateModuleOffset(m, offset: offset))
 end 'columnLocation'
+
+function locationColumn(loc ErrorLocation) returns String
+	return "{fileLine(loc)}:{loc.col}"
+end 'locationColumn'
 
 function fileLine(loc ErrorLocation) returns String
 	return "{lastComponent(loc.file)}:{loc.line}"

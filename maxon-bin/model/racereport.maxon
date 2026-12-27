@@ -37,7 +37,7 @@ export typealias RaceReports = Array with RaceReport
 
 // raceMet names the word of each race found since the last call, while the process's memory is as the race left it, and ends the run
 // for the first where the run does not go on. A race stands before whatever else the step that met it ended the run for.
-function raceMet(mutates m Machine, p ast.Project, lowered opt.LoweredLists)
+function raceMet(mutates m Machine, lowered opt.LoweredLists)
 	while m.memory.races.untold() 'races'
 		let at = m.memory.races.told
 		let word = m.wordName(table.itemAt(m.memory.races.found, at: at).address)
@@ -45,31 +45,31 @@ function raceMet(mutates m Machine, p ast.Project, lowered opt.LoweredLists)
 		m.memory.races.told = table.successor(at)
 	end 'races'
 	if m.memory.races.listing then return
-	let what = raceReportAt(m, p: p, lowered: lowered, at: 0).text()
+	let what = raceReportAt(m, lowered: lowered, at: 0).text()
 	m.ending = Ending.none
 	m.found(interp.Oracle.rawRace, what: what)
 end 'raceMet'
 
-function raceReports(m Machine, p ast.Project, lowered opt.LoweredLists) returns RaceReports
+function raceReports(m Machine, lowered opt.LoweredLists) returns RaceReports
 	var reports = RaceReports.create(0)
 	for at in 0 upto m.raceWords.count() 'races'
-		reports.push(raceReportAt(m, p: p, lowered: lowered, at: at))
+		reports.push(raceReportAt(m, lowered: lowered, at: at))
 	end 'races'
 	return reports
 end 'raceReports'
 
-function raceReportAt(m Machine, p ast.Project, lowered opt.LoweredLists, at Count) returns RaceReport
+function raceReportAt(m Machine, lowered opt.LoweredLists, at Count) returns RaceReport
 	let race = table.itemAt(m.memory.races.found, at: at)
 	let word = table.itemAt(m.raceWords, at: at).clone()
-	let first = accessText(m, p: p, lowered: lowered, site: race.first)
-	let second = accessText(m, p: p, lowered: lowered, site: race.second)
+	let first = accessText(m, lowered: lowered, site: race.first)
+	let second = accessText(m, lowered: lowered, site: race.second)
 	return RaceReport.of(race, word: word, first: first, second: second)
 end 'raceReportAt'
 
 // accessText is an access as a report names it: "a plain write of 8 bytes in rt.runqPut (sched.maxon:1500:3)".
-function accessText(m Machine, p ast.Project, lowered opt.LoweredLists, site Count) returns String
+function accessText(m Machine, lowered opt.LoweredLists, site Count) returns String
 	let did = "write" if siteWrites(site) else "read"
-	return "{siteClass(site).described()} {did} of {widthText(site)} in {sitePlace(m, p: p, lowered: lowered, site: site)}{doorText(siteDoor(site))}"
+	return "{siteClass(site).described()} {did} of {widthText(site)} in {sitePlace(m, lowered: lowered, site: site)}{doorText(siteDoor(site))}"
 end 'accessText'
 
 function widthText(site Count) returns String
@@ -87,9 +87,9 @@ end 'doorText'
 
 // sitePlace is the function that holds the code of a site, with its place in the source where it is code of the IR that has one. Code
 // that inlining copied has the callee's place first, and then that of each call that it was copied for.
-function sitePlace(m Machine, p ast.Project, lowered opt.LoweredLists, site Count) returns String
+function sitePlace(m Machine, lowered opt.LoweredLists, site Count) returns String
 	return match m.program.part(sitePart(site)).kind 'kind'
-		irCode(code, _) gives irPlace(m, p: p, lowered: lowered, code: code, step: siteStep(site))
+		irCode(code, _) gives irPlace(m, lowered: lowered, code: code, step: siteStep(site))
 		routineCode(routine) gives m.program.routineAt(routine).symbol.clone()
 		intrinsicCode(symbol) gives symbol.clone()
 		unloweredCode(symbol) gives symbol.clone()
@@ -97,7 +97,7 @@ function sitePlace(m Machine, p ast.Project, lowered opt.LoweredLists, site Coun
 	end 'kind'
 end 'sitePlace'
 
-function irPlace(m Machine, p ast.Project, lowered opt.LoweredLists, code Count, step Count) returns String
+function irPlace(m Machine, lowered opt.LoweredLists, code Count, step Count) returns String
 	let f = functionAlong(lowered, path: m.program.pathOf(code))
 	let symbol = m.program.symbolOf(code)
 	let sites = ir.sitesOf(f)
@@ -107,10 +107,10 @@ function irPlace(m Machine, p ast.Project, lowered opt.LoweredLists, code Count,
 		let at = ir.spanSite(f.origins, s: span)
 		if at == ir.ownBody then break 'copies'
 		let site = table.itemAt(sites, at: table.predecessor(at))
-		text = "{text}{ir.namedPlace(p, f: f, name: ast.funcLinkName(p, fid: site.callee), span: span)}, inlined in "
+		text = "{text}{m.program.places.named(f, name: m.program.calleeSymbol(site.callee), span: span)}, inlined in "
 		span = site.call
 	end 'copies'
-	return "{text}{ir.namedPlace(p, f: f, name: symbol, span: span)}"
+	return "{text}{m.program.places.named(f, name: symbol, span: span)}"
 end 'irPlace'
 
 // The steps of a function of the IR in a site: the instructions by their places, and the terminators by their blocks, two of which may

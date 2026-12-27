@@ -1,20 +1,32 @@
 // The debugger and the profiler as the reader that holds the threads of a run on the machine model (model.Holder). What it says is what the
 // walks that ship say: it hands them the model's memory and registers in place of a stopped process's, and what they say back to the model.
 
-// PlannedHolds are the holds of the runs of a harness that says `holds`: how many each run draws, and the debug info, the image's base and
-// the image's code that its reader goes by, as a debugger takes them of the files of a program.
-type PlannedHolds
-	var count as Count
+// HeldImage is what a reader goes by that holds the threads of a program, as a debugger takes it of the program's files: the debug info,
+// with the image's base, and the image's code.
+type HeldImage
 	var sidecar as mxdbg.MxdbgReader
 	var text as ByteArray
 
-	static function of(program ModelProgram, count HoldsPerRun) returns PlannedHolds
-		let sidecar = match consumes mxdbg.MxdbgReader.parse(backend.linkedSidecar(program.p, linked: program.image.linked)) 'parsed'
+	static function of(p ast.Project, linked backend.Linked) returns HeldImage
+		let sidecar = match consumes mxdbg.MxdbgReader.parse(backend.linkedSidecar(p, linked: linked)) 'parsed'
 			read(reader) gives reader
 			refused(reason) gives panic("driver: the debug info of a harness cannot be read: {reason}")
 		end 'parsed'
-		let text = linkedCode(program.image.linked, sidecar: sidecar)
-		return PlannedHolds{count: count as Count, sidecar: sidecar, text: text}
+		let text = linkedCode(linked, sidecar: sidecar)
+		return HeldImage{sidecar: sidecar, text: text}
+	end 'of'
+end 'HeldImage'
+
+// PlannedHolds are the holds of the runs of a harness that says `holds`: how many each run draws, and what its reader goes by.
+type PlannedHolds
+	var count as Count
+	var image as frozen with HeldImage
+
+	static function of(program ModelProgram, count HoldsPerRun) returns PlannedHolds
+		return match program.held 'held'
+			some(image) gives PlannedHolds{count: count as Count, image: share(image)}
+			none gives panic("driver: holds of a program that was not compiled to be held")
+		end 'held'
 	end 'of'
 
 	// holding is what the machine takes the holds of one run from.
@@ -67,8 +79,8 @@ end 'heldHere'
 		var profiled as debugger.SteppedCapture with ModelBytes
 
 		static function of(holds PlannedHolds) returns ShippedReaders
-			let base = holds.sidecar.imageBase()
-			return ShippedReaders{stopped: debugger.StoppedProgram.of(holds.sidecar.clone(), imageBase: base), profiled: debugger.SteppedCapture.of(holds.sidecar.clone(), imageBase: base, text: holds.text.clone())}
+			let base = holds.image.sidecar.imageBase()
+			return ShippedReaders{stopped: debugger.StoppedProgram.of(holds.image.sidecar.clone(), imageBase: base), profiled: debugger.SteppedCapture.of(holds.image.sidecar.clone(), imageBase: base, text: holds.image.text.clone())}
 		end 'of'
 
 		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess

@@ -31,13 +31,13 @@ function modelProgramOf(name String) returns ModelProgram
 	return modelProgramAt(runtimeTestFile(name))
 end 'modelProgramOf'
 
-// modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile.
-function modelProgramAt(file String) returns ModelProgram
+// modelProgramAt is the test of the runtime at file compiled for the machine model, which must compile, to be held where isHeld says so.
+function modelProgramAt(file String, isHeld bool = false) returns ModelProgram
 	let home = project.findHome()
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
 	let expect = readExpectation(file, errs: errs)
-	let compiled = compileForModel(file, expect: expect, given: process.options(home, cache: TestCache.cold), errs: errs)
+	let compiled = compileForModel(file, expect: expect, given: process.options(home, cache: TestCache.cold), isHeld: isHeld, errs: errs)
 	process.ended()
 	if errs.count() > 0 then panic("model image: {file} does not compile: {joinErrors(errs)}")
 	return match consumes compiled 'compiled'
@@ -341,10 +341,10 @@ let unmappedLoadSource = "let unmappedAddress = 65536 as Count\n\nfunction main(
 // it exits with 3 where the page its context names is not.
 let guardStoreSource = "let guardWordOffset = 8 as Count\n\nlet notTheGuard = 3 as ExitCode\n\nfunction main() returns ExitCode\n\tvar held = 0 as Count\n\tlet guard = __Raw.loadWord(__Raw.threadContext(), offset: contextStackGuardOffset)\n\tlet above = __Raw.wrappingSub(__Raw.addressOf(held), right: guard)\n\tif guard == 0 or above <= linuxPageBytes or above >= stackReserveBytes then return notTheGuard\n\t__Raw.storeWord(guard, offset: guardWordOffset, value: 1)\n\treturn 0\nend 'main'\n"
 
-// modelProgramOfSource is source, a test of the runtime called name, compiled for the machine model, which must compile.
-function modelProgramOfSource(name String, source String) returns ModelProgram
+// modelProgramOfSource is source, a test of the runtime called name, compiled for the machine model as modelProgramAt compiles it.
+function modelProgramOfSource(name String, source String, isHeld bool = false) returns ModelProgram
 	var made = TestDirectory.make("model-faults", of: name)
-	let program = modelProgramAt(writtenSource(made, name: name, source: source))
+	let program = modelProgramAt(writtenSource(made, name: name, source: source), isHeld: isHeld)
 	made.ended()
 	return program
 end 'modelProgramOfSource'
@@ -583,7 +583,7 @@ test 'a program that the link refuses is an error of its compile for the machine
 	let file = writtenSource(made, name: "unlinked", source: unlinkedSource)
 	let process = TestProcess.start()
 	var errs = diag.ErrorList.create(0)
-	let compiled = compileForModel(file, expect: Expectation.new(), given: process.options(project.findHome(), cache: TestCache.cold), errs: errs)
+	let compiled = compileForModel(file, expect: Expectation.new(), given: process.options(project.findHome(), cache: TestCache.cold), isHeld: false, errs: errs)
 	process.ended()
 	made.ended()
 	if compiled.isSome() then panic("model image: a program that the link refuses has an image")

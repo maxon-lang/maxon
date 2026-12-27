@@ -801,13 +801,19 @@ type ModelImage
 	end 'make'
 end 'ModelImage'
 
-// ModelProgram is a program compiled for the machine model: its project, which names what the IR of its image calls, and its image.
+// ModelProgram is a program compiled for the machine model: its image, the index that its runs share, and what a reader that holds its
+// threads goes by, for a program that is compiled to be held. It keeps no project, whose trees and tables a lane would else hold for
+// each of its harnesses.
 type ModelProgram
-	var p as ast.Project
 	var image as ModelImage
+	var index as frozen with model.ProgramIndex
+	var held as Option with frozen with HeldImage
 
-	static function make(consumes p ast.Project, consumes image ModelImage) returns ModelProgram
-		return ModelProgram{p: p, image: image}
+	static function make(p ast.Project, consumes image ModelImage, isHeld bool) returns ModelProgram
+		let index = freeze(model.ProgramIndex.of(p, lowered: image.lowered, linked: image.linked))
+		var held = Option.none as Option with frozen with HeldImage
+		if isHeld then held = Option.some(freeze(HeldImage.of(p, linked: image.linked)))
+		return ModelProgram{image: image, index: index, held: held}
 	end 'make'
 
 	// run runs the program on the machine model with args as its arguments, the first the name of its executable, env as its
@@ -815,18 +821,19 @@ type ModelProgram
 	// schedule deciding which of its threads runs; races is what the run does with a race of its raw memory, and holding what holds its
 	// threads where the schedule is a search.
 	function run(args ast.StringList, env ast.StringList, consumes input ByteArray, seed ir.Word, schedule model.Schedule, steps Count, races model.RaceMode, consumes holding model.Holding = model.Holding.nothing) returns model.ModelOutcome
-		return model.run(p, linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, seed: seed, schedule: schedule, steps: steps, races: races, holding: holding)
+		return model.run(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, seed: seed, schedule: schedule, steps: steps, races: races, holding: holding)
 	end 'run'
 
 	// calibrated is the count of switch points that a search of the program's run with these arguments draws over.
 	function calibrated(args ast.StringList, env ast.StringList, consumes input ByteArray, steps Count) returns Count
-		return model.calibratedSwitchPoints(p, linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps)
+		return model.calibratedSwitchPoints(share(index), linked: image.linked.clone(), lowered: image.lowered, input: input, args: args, env: env, steps: steps)
 	end 'calibrated'
 end 'ModelProgram'
 
 // compileForModel is the test of the runtime at file compiled for the machine model, as the corpus compiles a test of the runtime
-// for the target it runs, and none where it does not compile, with its errors, sorted, in errs. expect is the test's directives.
-function compileForModel(file String, expect Expectation, given Options, mutates errs diag.ErrorList) returns Option with ModelProgram
+// for the target it runs, and none where it does not compile, with its errors, sorted, in errs. expect is the test's directives, and
+// isHeld whether a reader holds runs of it (ModelProgram.held).
+function compileForModel(file String, expect Expectation, given Options, isHeld bool, mutates errs diag.ErrorList) returns Option with ModelProgram
 	var options = testOptions(given)
 	options.target = targetOrPanic(commandline.modelTargetName)
 	// A report of a race names the places of its accesses by the spans that only a build with debug info keeps.
@@ -836,18 +843,18 @@ function compileForModel(file String, expect Expectation, given Options, mutates
 	// reach it. The one it takes is the harness's: under `moves` every function keeps its entry check, so that a stack moves at any.
 	options.runtimeSwitches = ast.RuntimeSwitches.none()
 	options.runtimeSwitches.keepsEntryChecks = modelStackMoves(expect).isSome()
-	let program = modelProgramOfRuntimeTest(file, options: options, errs: errs)
+	let program = modelProgramOfRuntimeTest(file, options: options, isHeld: isHeld, errs: errs)
 	diag.sortErrors(errs)
 	return program
 end 'compileForModel'
 
 // modelProgramOfRuntimeTest is the test of the runtime at file compiled as compileRuntimeTest compiles it and linked in memory for
 // the machine model, which runs x64-linux code alone, and none where it does not compile, with its errors in errs.
-function modelProgramOfRuntimeTest(file String, options Options, mutates errs diag.ErrorList) returns Option with ModelProgram
+function modelProgramOfRuntimeTest(file String, options Options, isHeld bool, mutates errs diag.ErrorList) returns Option with ModelProgram
 	if options.target.arch != ast.TargetArch.x64 or options.target.system != ast.TargetSystem.linux then panic("driver: an image for the model of a compile for {options.target.name()}, which it does not run")
 	var p = projectFor(options)
 	return match consumes imageOfRuntimeTest(p, file: file, options: options, errs: errs) 'image'
-		some(image) gives Option.some(ModelProgram.make(p, image: image))
+		some(image) gives Option.some(ModelProgram.make(p, image: image, isHeld: isHeld))
 		none gives Option.none
 	end 'image'
 end 'modelProgramOfRuntimeTest'
