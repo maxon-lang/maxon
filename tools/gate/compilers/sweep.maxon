@@ -1,8 +1,9 @@
 // The gate removes from a checkout's `.bootstrap/`, at the start of a command, what no command reads: the stagings of releases
-// other than the pinned ones for the host, what a fetch set aside, what a fetch left unfinished a day ago or more, and the seed's
-// old place, `.bootstrap/maxon` with its record and the lock directories of a fetch. A launcher builds the gate from a staging
-// under the build lock, so while that lock is held nothing is removed. What a program keeps the system from removing is left
-// for a later command.
+// other than the pinned ones for the host, what a fetch set aside, once the pinned one is whole, what a fetch left unfinished and
+// the starters of a gate that a launcher left, a day old or more, and the seed's old place, `.bootstrap/maxon` with its record and
+// the lock directories of a fetch. Of an entry that is a link the link alone goes. `gate prepare` builds the gate from a staging
+// under the build lock, so while that lock is held nothing is removed. What a program keeps the system from removing is left for a
+// later command.
 
 // partialMarker is in the name of everything an install puts beside its staging, or beside a record, before it is in place,
 // and replacedMarker in that of a staging it set aside, which no install writes to.
@@ -14,15 +15,18 @@ let replacedMarker = ".replaced."
 
 let lockDirectorySuffix = ".lock"
 
+// The name of the directory a launcher builds a starter of the gate in, before its own suffix (tools/gate.sh, tools/gate.ps1).
+let starterPrefix = "gate-starter."
+
 // The name of the seed's old place, before its suffix.
 let oldSeedStem = "maxon"
 
 let partialKeptSeconds = 86400
 
-// buildLockPath is the file under .bootstrap/ whose lock a launcher holds while it builds the gate, as tools/gate.sh and
-// tools/gate.ps1 name it.
-function buildLockPath(bootstrap String) returns String
-	return FilePath.joinedSpelling(bootstrap, name: "gate{hosts.executableSuffix()}.lock")
+// buildLockPath is the file under .bootstrap/ whose lock `gate prepare` holds while it builds the gate. A checkout that both
+// Windows and WSL run holds one of each, by the suffix of its executables.
+export function buildLockPath(bootstrap String, suffix String = hosts.executableSuffix()) returns String
+	return FilePath.joinedSpelling(bootstrap, name: "gate{suffix}.lock")
 end 'buildLockPath'
 
 // sweepSeeds sweeps the .bootstrap/ of the checkout at root. It never fails a command: what it cannot do, it says.
@@ -54,23 +58,23 @@ function sweptUnder(root String, consumes lock FileLock) throws sys.Failure
 	releaseBuildLock(lock)
 end 'sweptUnder'
 
-function releaseBuildLock(consumes lock FileLock)
+export function releaseBuildLock(consumes lock FileLock)
 	try lock.release() otherwise (e) 'kept'
 		print("bootstrap: the build lock was given up with an error ({e.name})\n")
 	end 'kept'
 end 'releaseBuildLock'
 
 function sweptDirectories(root String) throws sys.Failure
-	try sweptDirectory(root, directory: hosts.bootstrapDirectory, pinned: try pinnedSeedRelease(root))
-	try sweptDirectory(root, directory: hosts.releaseDirectory, pinned: try releaseTag(try releasePin(root)))
+	try sweptDirectory(root, directory: hosts.bootstrapDirectory, pinned: try pinnedSeedRelease(root), source: seedPinFile)
+	try sweptDirectory(root, directory: hosts.releaseDirectory, pinned: try releaseTag(try releasePin(root)), source: releasePinFile)
 end 'sweptDirectories'
 
 // sweptDirectory removes from the directory of seeds, from the repository's root, what no command reads, the staging of the
-// pinned release kept.
-function sweptDirectory(root String, directory String, pinned String) throws sys.Failure
+// release kept that the file source pins. A directory that is a link is of another checkout, which sweeps it by its own pins.
+function sweptDirectory(root String, directory String, pinned String, source String) throws sys.Failure
 	let held = sys.inRoot(root, path: directory)
-	if not Directory.isDirectory(try sys.pathOf(held)) then return
-	let kept = try sys.baseName(try sys.directoryOf(try hosts.stagedCompilerIn(directory, target: hosts.target(), release: pinned)))
+	if not Directory.isDirectory(try sys.pathOf(held)) or (try sys.isLink(held)) then return
+	let kept = try SeedStaging.ofRelease(root, directory: directory, target: hosts.target(), tag: pinned, source: source)
 	for name in try sys.sortedNames(held) 'names'
 		let path = FilePath.joinedSpelling(held, name: name)
 		match try leftover(path, name: name, kept: kept) 'found'
@@ -81,30 +85,41 @@ function sweptDirectory(root String, directory String, pinned String) throws sys
 end 'sweptDirectory'
 
 // leftover is why the entry at path is one that no command reads, none for one that stays.
-function leftover(path String, name String, kept String) returns Option with String throws sys.Failure
-	if name.contains(replacedMarker) then return Option.some("a seed that a fetch set aside") if name.contains("-{hosts.target()}{replacedMarker}") else Option.none
-	if name.contains(partialMarker) or name.endsWith(unfinishedRecordSuffix) then return try unfinished(path)
+function leftover(path String, name String, kept SeedStaging) returns Option with String throws sys.Failure
+	let pinned = try sys.baseName(try sys.directoryOf(kept.compiler))
+	if name.contains(replacedMarker) 'aside'
+		if not name.contains("-{hosts.target()}{replacedMarker}") then return Option.none
+		// A fetch that goes on may put it back, and one that was killed may have left no other.
+		if name.startsWith("{pinned}{replacedMarker}") and not (try kept.isInstalled()) then return Option.none
+		return Option.some("a seed that a fetch set aside")
+	end 'aside'
+	if name.contains(partialMarker) or name.endsWith(unfinishedRecordSuffix) then return try abandoned(path, why: "an unfinished fetch")
+	if name.startsWith(starterPrefix) then return try abandoned(path, why: "a starter of the gate that a launcher left")
 	if name.endsWith(lockDirectorySuffix) and Directory.isDirectory(try sys.pathOf(path)) then return Option.some("a lock of a fetch")
-	if name.startsWith(hosts.libraryStagingPrefix) and name.endsWith("-{hosts.target()}") and name != kept then return Option.some("the seed of a release that is not pinned")
+	if name.startsWith(hosts.libraryStagingPrefix) and name.endsWith("-{hosts.target()}") and name != pinned then return Option.some("the seed of a release that is not pinned")
 	let oldSeed = "{oldSeedStem}{hosts.executableSuffix()}"
 	if name == oldSeed or name == "{oldSeed}{hosts.seedRecordSuffix}" then return Option.some("the seed's old place")
 	return Option.none
 end 'leftover'
 
-// unfinished is why the partial entry at path goes, none while it may be a running fetch's.
-function unfinished(path String) returns Option with String throws sys.Failure
+// abandoned is why the entry at path goes, none while it may be that of a run that goes on, which makes no link.
+function abandoned(path String, why String) returns Option with String throws sys.Failure
+	if (try sys.isLink(path)) then return Option.some(why.clone())
 	let at = try sys.pathOf(path)
 	let info = try File.info(at) otherwise throw sys.fail("cannot read {path}")
 	let age = try WallClock.nowUnixSeconds() - info.modifiedTime.unixSeconds() otherwise return Option.none
-	return Option.some("an unfinished fetch") if age > partialKeptSeconds else Option.none
-end 'unfinished'
+	return Option.some(why.clone()) if age > partialKeptSeconds else Option.none
+end 'abandoned'
 
 // removedSeed removes the directory of a seed, or another entry, its compiler first, so that one whose compiler the system will
 // not delete, as Windows will not delete a running program, stays whole; it answers whether nothing is left. Windows holds the
-// image of a program that has just ended for a moment more, which each removal waits out.
+// image of a program that has just ended for a moment more, which each removal waits out. Of a link the link alone goes: the
+// compiler below it is another checkout's.
 function removedSeed(path String) returns bool throws sys.Failure
-	let compiler = try sys.pathOf(FilePath.joinedSpelling(path, name: "{compilerName}{hosts.executableSuffix()}"))
-	if not Directory.removeTree(compiler, waitForBusy: Directory.afterRunWait).isEmpty() then return false
+	if not (try sys.isLink(path)) 'directory'
+		let compiler = try sys.pathOf(FilePath.joinedSpelling(path, name: "{compilerName}{hosts.executableSuffix()}"))
+		if not Directory.removeTree(compiler, waitForBusy: Directory.afterRunWait).isEmpty() then return false
+	end 'directory'
 	return Directory.removeTree(try sys.pathOf(path), waitForBusy: Directory.afterRunWait).isEmpty()
 end 'removedSeed'
 

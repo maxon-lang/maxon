@@ -1,5 +1,7 @@
-// The launchers, tools/gate.ps1 and tools/gate.sh, hand the gate the words they were typed as. A launcher started under a running gate
-// runs that gate as it is and builds none, so the cases here, which the gate's own step runs, never write over the gate they run in.
+// The launchers, tools/gate.ps1 and tools/gate.sh, have bin/gate prepare itself and hand it the words they were typed as. A gate that
+// is prepared under a running gate builds nothing, so the cases here, which the gate's own step runs, never write over the gate they
+// run in. A case that stages a tree of its own stands a small program in for its seed (standInSource), which builds nothing and copies
+// a gate in.
 
 // repositoryRoot is the root of the repository from the directory of these tests, which run in it.
 let repositoryRoot = "../.."
@@ -88,16 +90,20 @@ end 'wordCommands'
 // lockedDeadlineMs ends a run of gate locked that waits for a lock, which would otherwise wait for good.
 let lockedDeadlineMs = 600000 as WaitDeadlineMs
 
-// lockedLaunched runs gate locked through the launcher, with the script run by the host's shell as its program.
-function lockedLaunched(command StringArray, script String) returns sys.Ran
-	var all = launchArguments(command, args: ["locked", "--"])
+// lockedWords are the words of gate locked whose program is the script in the host's shell.
+function lockedWords(script String) returns StringArray
 	#if os(Windows)
-		all.append(["powershell", "-NoProfile", "-Command", script.clone()])
+		return ["locked", "--", "powershell", "-NoProfile", "-Command", script.clone()]
 	#else
-		all.append(["sh", "-c", script.clone()])
+		return ["locked", "--", "sh", "-c", script.clone()]
 	#endif
+end 'lockedWords'
+
+// lockedLaunched runs gate locked through the launcher, with the script run by the host's shell as its program.
+function lockedLaunched(command StringArray, script String, input String = "", env EnvMap = sys.noEnvironment()) returns sys.Ran
+	let all = launchArguments(command, args: lockedWords(script))
 	let program = try command.get(0) otherwise panic("a command of no program")
-	return try sys.ranWithin(repositoryRoot, env: sys.noEnvironment(), name: program, args: all, deadline: lockedDeadlineMs) otherwise (error) 'unstarted'
+	return try sys.ranWithin(repositoryRoot, env: env, name: program, args: all, deadline: lockedDeadlineMs, input: input) otherwise (error) 'unstarted'
 		panic("{error.text()}")
 	end 'unstarted'
 end 'lockedLaunched'
@@ -167,22 +173,32 @@ test 'gate locked does not wait for the machine lock that its caller holds'
 	try Process.setEnvironmentVariable(sys.heavyOwnerVariable, value: named) otherwise panic("the holder was not named")
 end 'gate locked does not wait for the machine lock that its caller holds'
 
-// lockedIn starts gate locked of the shell's script with its lock in the directory, under no holder, with a pipe for each stream.
+// startLauncher starts the command in the directory with args after its words, with a pipe for each stream.
+function startLauncher(dir String, command StringArray, args StringArray, env EnvMap = sys.noEnvironment()) returns StreamingSubprocess
+	let program = try command.get(0) otherwise panic("a command of no program")
+	let all = launchArguments(command, args: args)
+	let root = try FilePath.from(try sys.absolute(dir, path: ".") otherwise panic("no directory {dir}")) otherwise panic("{dir} is not a path")
+	return try StreamingSubprocess.spawnWithEnvironment(Executable.name(program.clone()), arguments: all, workingDirectory: WorkingDirectory.at(root), environment: Environment.inheritUpdating(env.clone())) otherwise (error) 'unstarted'
+		panic("{program}: {error.displayReason()}")
+	end 'unstarted'
+end 'startLauncher'
+
+// underNoHolder is the environment of a command that takes no machine lock of its own, whoever holds it: this test names itself as
+// the holder.
+function underThisHolder() returns EnvMap
+	var env = EnvMap.create()
+	env.upsert(sys.heavyOwnerVariable.clone(), value: "{Process.id()}")
+	return env
+end 'underThisHolder'
+
+// lockedIn starts gate locked of the shell's script with its lock in the directory, under no holder.
 function lockedIn(dir String, script String) returns StreamingSubprocess
 	var env = EnvMap.create()
 	for name in ["TMPDIR", "TMP", "TEMP"] 'temporary'
 		env.upsert(name.clone(), value: dir.clone())
 	end 'temporary'
 	env.upsert(sys.heavyOwnerVariable.clone(), value: "")
-	#if os(Windows)
-		let words = ["locked", "--", "powershell", "-NoProfile", "-Command", script.clone()]
-	#else
-		let words = ["locked", "--", "sh", "-c", script.clone()]
-	#endif
-	let root = try FilePath.from(try sys.absolute(repositoryRoot, path: ".") otherwise panic("no root")) otherwise panic("the root is not a path")
-	return try StreamingSubprocess.spawnWithEnvironment(Executable.name(builtGate()), arguments: words, workingDirectory: WorkingDirectory.at(root), environment: Environment.inheritUpdating(env)) otherwise (error) 'unstarted'
-		panic("{builtGate()} locked: {error.displayReason()}")
-	end 'unstarted'
+	return startLauncher(repositoryRoot, command: [builtGate()], args: lockedWords(script), env: env)
 end 'lockedIn'
 
 function firstLineOf(mutates output ChildOutputReader) returns String
@@ -305,12 +321,14 @@ function seededTree(tree String, staged String) throws sys.Failure
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: staged), to: FilePath.joinedSpelling(tree, name: staged))
 end 'seededTree'
 
-function stagedLauncher(sets staged String, gateSource String = printingGate()) returns String
+// stagedLauncher is a tree with the launchers, the host's seed staged as the repository's is, and junk in its own runtime/ and
+// stdlib/, whose gate is the stand-in's source.
+function stagedLauncher(sets staged String) returns String
 	let table = hosts.fixtureTargets()
 	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
 	staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has no seed")
 	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
-	try launchTree(tree, staged: staged, gateSource: gateSource) otherwise (error) 'unmade'
+	try launchTree(tree, staged: staged) otherwise (error) 'unmade'
 		sys.removeTree(tree)
 		panic("{error.text()}")
 	end 'unmade'
@@ -372,11 +390,10 @@ test 'a launcher builds the gate against the library of the seed release and ref
 	let tree = stagedLauncher(staged)
 	var gateWords = StringArray.create(0)
 	gateWords.push("run")
-	let commands = launchCommands()
-	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	let command = hostLauncher()
 	let built = launched(tree, command: command, args: gateWords)
 	// Standard output is the gate's alone, whatever the launcher said of the build that came before it.
-	if not built.succeeded or built.standardOutput.trim() != stagedGateOutput 'unbuilt'
+	if not built.succeeded or built.standardOutput.trim() != "run" 'unbuilt'
 		sys.removeTree(tree)
 		panic("{command.joined(separator: " ")} in a tree whose runtime/ and stdlib/ are junk: {built.ending}\n{built.output}")
 	end 'unbuilt'
@@ -385,13 +402,546 @@ test 'a launcher builds the gate against the library of the seed release and ref
 		panic("{error.text()}")
 	end 'unpacked'
 	try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{bareSeedTag}\n") otherwise panic("no pin")
+	// The stand-in takes itself for prepared whatever is pinned, so the launcher has no gate and goes to the seed.
+	sys.remove(gateIn(tree))
 	let refused = launched(tree, command: command, args: gateWords, env: mirrorBase(tree))
 	sys.removeTree(tree)
 	if refused.succeeded or not refused.output.contains(renewalAnswer) then panic("{command.joined(separator: " ")} with a release that carries no library: {refused.ending}\n{refused.output}")
 end 'a launcher builds the gate against the library of the seed release and refuses a release without one'
 
-// The gate of a staged tree that says it waits, and ends once it is told to, as a gate running across a rebase does.
-let waitingGate = "function main() returns ExitCode\n\tprint(\"waiting\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise return 1 as ExitCode\n\tprint(\"the old gate ran on\\n\")\n\treturn 0 as ExitCode\nend 'main'\n"
+// hostLauncher is the first of the host's ways of starting the gate.
+function hostLauncher() returns StringArray
+	return try launchCommands().get(0).clone() otherwise panic("no launcher for {hosts.target()}")
+end 'hostLauncher'
+
+// The pin of a stand-in seed, which no release has: a tree that stages it holds it installed whole, so nothing is fetched.
+let standInPin = "seed-2026-01-01-cccccccccccc"
+
+// standInSource is the program that the cases stage as the seed and, copied, as a gate. As the seed it keeps a record of each
+// build below standin/builds, holds a build of the gate where STANDIN_HOLD names a port of the test's to say so on, copies the
+// tree's standin/product to the output and, where STANDIN_REPLACE names a file, replaces that file as it is asked for its
+// spelling of the output. As a gate it prints the words it is given; `prepare --anew` copies it to bin/gate, and a file beside
+// it makes it a gate that crashes (gate.crash) or one that knows no `prepare` (gate.old).
+let standInSource = "function main() returns ExitCode\n\tlet args = CommandLine.args()\n\tlet own = try Process.executablePath() otherwise panic(\"stand-in: no path\")\n\tlet directory = try own.parent() otherwise panic(\"stand-in: no directory\")\n\tlet command = try args.get(1) otherwise \"\"\n\tif command == \"build\" 'seed'\n\t\treturn try seeded(args, directory: directory) otherwise 1\n\tend 'seed'\n\tif File.exists(directory.join(\"gate.crash\")) then panic(\"stand-in: the gate crashes\")\n\tif command == \"prepare\" 'prepare'\n\t\tif File.exists(directory.join(\"gate.old\")) 'old'\n\t\t\tprintError(\"gate: no command prepare\\n\")\n\t\t\treturn 2\n\t\tend 'old'\n\t\tif args.count() > 2 'anew'\n\t\t\tlet place = try FilePath.from(\"bin\") otherwise panic(\"stand-in: no bin\")\n\t\t\ttry Directory.createAll(place) otherwise panic(\"stand-in: no bin\")\n\t\t\ttry copyWhole(own, to: place.join(own.filename()), mode: FilePermission.executable, sweep: BesideSweep.byWriter) otherwise panic(\"stand-in: not copied\")\n\t\tend 'anew'\n\t\treturn 0\n\tend 'prepare'\n\tif command == \"wait\" 'wait'\n\t\tprint(\"waiting\\n\")\n\t\tvar input = Console.stdin()\n\t\t_ = try input.readLine() otherwise return 1\n\t\tprint(\"the old gate ran on\\n\")\n\t\treturn 0\n\tend 'wait'\n\tfor (i, word) in args.enumerated() 'words'\n\t\tif i > 0 then print(\"\{word\}\\n\")\n\tend 'words'\n\treturn 0\nend 'main'\n\nfunction seeded(args StringArray, directory FilePath) returns ExitCode throws FileWriteError\n\tvar output = \"\"\n\tfor arg in args 'args'\n\t\tif arg.startsWith(\"--output=\") then output = try arg.cutPrefix(\"--output=\").clone() otherwise panic(\"stand-in: no output\")\n\tend 'args'\n\tlet replaced = try Process.environmentVariable(\"STANDIN_REPLACE\") otherwise \"\"\n\tif output == \"\" 'probe'\n\t\tif replaced != \"\" 'replace'\n\t\t\tlet at = try FilePath.from(replaced) otherwise panic(\"stand-in: no file to replace\")\n\t\t\ttry copyWhole(at, to: at, mode: FilePermission.executable, sweep: BesideSweep.byWriter) otherwise panic(\"stand-in: not replaced\")\n\t\tend 'replace'\n\t\tprint(\"invalid option value: --output=\\n\")\n\t\treturn 1\n\tend 'probe'\n\t// The seed is <tree>/.bootstrap/lib-<tag>-<target>/maxon.\n\tlet bootstrap = try directory.parent() otherwise panic(\"stand-in: no .bootstrap\")\n\tlet tree = try bootstrap.parent() otherwise panic(\"stand-in: no tree\")\n\tlet records = tree.join(\"standin\").join(\"builds\")\n\ttry Directory.createAll(records) otherwise panic(\"stand-in: no records\")\n\tlet gates = try Process.environmentVariable(\"MAXON_RUNNING_GATE\") otherwise \"\"\n\ttry File.writeText(records.join(\"\{Clock.nowNanos():020\}\"), content: \"\{output\}\\n\{gates\}\")\n\tlet hold = try Process.environmentVariable(\"STANDIN_HOLD\") otherwise \"\"\n\tif hold != \"\" and output.contains(\"gate-next\") 'held'\n\t\tlet port = try Count.fromString(hold) otherwise panic(\"stand-in: no port\")\n\t\tvar test = try TcpClient.connect(\"127.0.0.1\", port: try port as NetworkPort otherwise panic(\"stand-in: no port\")) otherwise panic(\"stand-in: no test to tell\")\n\t\t_ = try test.send(\"building\\n\") otherwise panic(\"stand-in: the test hears nothing\")\n\t\t_ = try test.readSome(64) otherwise panic(\"stand-in: the test says nothing\")\n\t\ttry test.close() otherwise ignore\n\tend 'held'\n\tlet made = try FilePath.from(output) otherwise panic(\"stand-in: no output path\")\n\tlet place = try made.parent() otherwise panic(\"stand-in: no output directory\")\n\ttry Directory.createAll(place) otherwise panic(\"stand-in: no output directory\")\n\ttry copyWhole(tree.join(\"standin\").join(\"product\"), to: made, mode: FilePermission.executable, sweep: BesideSweep.byWriter) otherwise panic(\"stand-in: not built\")\n\treturn 0\nend 'seeded'\n"
+
+// Product is what the stand-in seed of a tree builds.
+enum Product
+	// The gate built from the repository's own sources, whose `prepare` the case is about.
+	realGate
+	// The stand-in itself.
+	standIn
+end 'Product'
+
+// realSeed is the repository's staged seed, which compiles the stand-in of a case.
+function realSeed() returns String
+	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
+	let library = try hosts.fixtureTargets().librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has no seed")
+	return try sys.absolute(repositoryRoot, path: library) otherwise panic("no path")
+end 'realSeed'
+
+// standInTree is a tree with the launchers and the scripts, which pins standInPin and stages the stand-in as its seed.
+function standInTree(product Product) returns String
+	let tree = try sys.temporaryDirectory("maxon-standin-") otherwise panic("no directory")
+	try stagedStandIn(tree, product: product) otherwise (error) 'unmade'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unmade'
+	return tree
+end 'standInTree'
+
+function stagedStandIn(tree String, product Product) throws sys.Failure
+	try copyScripts(tree, files: ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh", "tools/gate/seed-build-flags"])
+	try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{standInPin}\n")
+	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: "maxon-bin"))
+	try sys.writeText(FilePath.joinedSpelling(tree, name: "tools/gate/main.maxon"), text: "the gate's source\n")
+	let staging = try sys.directoryOf(standInSeedIn(tree))
+	for library in compilers.libraryTrees() 'libraries'
+		try sys.makeDirectories(FilePath.joinedSpelling(staging, name: library))
+		try sys.writeText(FilePath.joinedSpelling(staging, name: "{library}/files.txt"), text: "")
+	end 'libraries'
+	try sys.writeText("{standInSeedIn(tree)}{hosts.seedRecordSuffix}", text: "{standInPin} {hosts.target()}\n")
+	let source = FilePath.joinedSpelling(tree, name: "standin/source")
+	try sys.makeDirectories(source)
+	try sys.writeText(FilePath.joinedSpelling(source, name: "main.maxon"), text: standInSource)
+	var args = ["build", "standin/source"]
+	args.append((try sys.readText(sys.inRoot(repositoryRoot, path: "tools/gate/seed-build-flags"))).splitOn())
+	args.push("--output={standInSeedIn(tree)}")
+	let built = try sys.ran(tree, env: compilers.cacheOffEnvironment(), name: realSeed(), args: args)
+	if not built.succeeded then throw sys.fail("the stand-in did not build: {built.output}")
+	let made = match product 'product'
+		realGate gives builtGate()
+		standIn gives standInSeedIn(tree)
+	end 'product'
+	try sys.copyFile(made, to: FilePath.joinedSpelling(tree, name: "standin/product"))
+end 'stagedStandIn'
+
+// standInSeedIn is the seed of the tree that pins standInPin.
+function standInSeedIn(tree String) returns String
+	let library = try hosts.fixtureTargets().librarySeedPath(hosts.target(), release: standInPin) otherwise panic("{hosts.target()} has no seed")
+	return FilePath.joinedSpelling(tree, name: library)
+end 'standInSeedIn'
+
+// gateIn is bin/gate of the tree.
+function gateIn(tree String) returns String
+	return FilePath.joinedSpelling(tree, name: compilers.named("gate"))
+end 'gateIn'
+
+// recordsIn are the records of the stand-in seed's builds in the tree, the first first.
+function recordsIn(tree String) returns StringArray
+	let records = FilePath.joinedSpelling(tree, name: "standin/builds")
+	if not Directory.isDirectory(try sys.pathOf(records) otherwise panic("no path")) then return StringArray.create(0)
+	var texts = StringArray.create(0)
+	for name in try sys.sortedNames(records) otherwise panic("cannot list {records}") 'records'
+		texts.push(try sys.readText(FilePath.joinedSpelling(records, name: name)) otherwise panic("cannot read {name}"))
+	end 'records'
+	return texts
+end 'recordsIn'
+
+// preparedIn is how many times `gate prepare` built the gate of the tree, which the builds of starters are not.
+function preparedIn(tree String) returns Count
+	var prepared = 0 as Count
+	for record in recordsIn(tree) 'records'
+		if record.contains(programs.preparedGateName) then prepared = try prepared + 1 otherwise panic("more builds than a count holds")
+	end 'records'
+	return prepared
+end 'preparedIn'
+
+// gateUsage is what `gate --help` prints.
+function gateUsage() returns String
+	return launched(".", command: [builtGate()], args: ["--help"]).standardOutput.clone()
+end 'gateUsage'
+
+// startsItsGate starts the launcher of the tree with --help and fails unless it succeeds, its standard output the gate's alone.
+function startsItsGate(tree String, env EnvMap = sys.noEnvironment(), command StringArray = hostLauncher()) returns sys.Ran
+	let out = launched(tree, command: command, args: ["--help"], env: env)
+	let usage = gateUsage()
+	if not out.succeeded or out.standardOutput != usage then panic("{command.joined(separator: " ")} --help in {tree}: {out.ending}\n{out.output}")
+	return out
+end 'startsItsGate'
+
+// inputsOfGate are the files that the gate of a stand-in tree is built from, but the seed's library's.
+function inputsOfGate(tree String) returns StringArray
+	var inputs = StringArray.create(0)
+	for root in [FilePath.joinedSpelling(tree, name: "tools/gate"), try sys.directoryOf(standInSeedIn(tree)) otherwise panic("no staging")] 'roots'
+		inputs.append(try sys.filesBelow(root) otherwise panic("cannot list {root}"))
+	end 'roots'
+	return inputs
+end 'inputsOfGate'
+
+// startsHavingBuilt starts the gate of the tree and fails unless `gate prepare` has built it that many times by then.
+function startsHavingBuilt(tree String, builds Count)
+	_ = startsItsGate(tree)
+	let built = preparedIn(tree)
+	if built != builds then panic("gate prepare has built bin/gate {built} times, not {builds}")
+end 'startsHavingBuilt'
+
+function writeSource(tree String, name String, text String)
+	try sys.writeText(FilePath.joinedSpelling(tree, name: "tools/gate/{name}"), text: text) otherwise panic("cannot write {name}")
+end 'writeSource'
+
+test 'a launcher builds the gate again after every change of its sources, an older time included, and only then'
+	let tree = standInTree(Product.realGate)
+	// Every input is old enough for its listing to be kept.
+	for input in inputsOfGate(tree) 'inputs'
+		try sys.dateBack(input, secondsAgo: 3600) otherwise panic("not dated")
+	end 'inputs'
+	startsHavingBuilt(tree, builds: 1)
+	let warm = startsItsGate(tree)
+	Expect.equal(warm.output, expected: warm.standardOutput, message: "a prepared gate says nothing")
+	Expect.equal(preparedIn(tree), expected: 1)
+	// The same bytes written again are no change.
+	writeSource(tree, name: "main.maxon", text: "the gate's source\n")
+	startsHavingBuilt(tree, builds: 1)
+	writeSource(tree, name: "main.maxon", text: "another  source\n..")
+	startsHavingBuilt(tree, builds: 2)
+	// The same name and size with an older time, as an unpacked or copied file has.
+	writeSource(tree, name: "main.maxon", text: "another  source\n::")
+	try sys.dateBack(FilePath.joinedSpelling(tree, name: "tools/gate/main.maxon"), secondsAgo: 7200) otherwise panic("not dated")
+	startsHavingBuilt(tree, builds: 3)
+	writeSource(tree, name: "added.maxon", text: "a new source\n")
+	startsHavingBuilt(tree, builds: 4)
+	sys.remove(FilePath.joinedSpelling(tree, name: "tools/gate/added.maxon"))
+	startsHavingBuilt(tree, builds: 5)
+	let left = try sys.sortedNames(FilePath.joinedSpelling(tree, name: ".bootstrap")) otherwise panic("no .bootstrap")
+	for name in left 'left'
+		Expect.isFalse(name.startsWith("gate-starter."), message: "a starter stays: {name}")
+	end 'left'
+	sys.removeTree(tree)
+end 'a launcher builds the gate again after every change of its sources, an older time included, and only then'
+
+// replaceWithCrashingGate puts the stand-in, marked to crash, in place of bin/gate, its stamp as it was.
+function replaceWithCrashingGate(tree String)
+	try sys.copyFile(standInSeedIn(tree), to: gateIn(tree)) otherwise panic("cannot replace the gate")
+	try sys.writeText(FilePath.joinedSpelling(tree, name: "bin/gate.crash"), text: "") otherwise panic("no marker")
+end 'replaceWithCrashingGate'
+
+test 'a launcher replaces a gate that crashes under a stamp that holds, and runs the command'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	replaceWithCrashingGate(tree)
+	_ = startsItsGate(tree)
+	Expect.equal(preparedIn(tree), expected: 2)
+	sys.removeTree(tree)
+end 'a launcher replaces a gate that crashes under a stamp that holds, and runs the command'
+
+#if not os(Windows)
+	// Emacs keeps a link that names no file beside a source with unsaved changes.
+	test 'a launcher starts beside the lock link of an editor, and builds nothing for it'
+		let tree = standInTree(Product.realGate)
+		_ = startsItsGate(tree)
+		let lock = try FilePath.from(FilePath.joinedSpelling(tree, name: "tools/gate/.#main.maxon")) otherwise panic("no path")
+		try Link.create(lock, target: "user@host.1234:1") otherwise panic("{lock.path} cannot be made")
+		startsHavingBuilt(tree, builds: 1)
+		sys.removeTree(tree)
+	end 'a launcher starts beside the lock link of an editor, and builds nothing for it'
+#endif
+
+test 'a launcher builds nothing for the swap file of an editor'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	for text in ["swapped", "swapped again"] 'saves'
+		writeSource(tree, name: ".main.maxon.swp", text: text)
+		startsHavingBuilt(tree, builds: 1)
+	end 'saves'
+	sys.removeTree(tree)
+end 'a launcher builds nothing for the swap file of an editor'
+
+// Windows makes a junction with no privilege, and a symbolic link with one.
+test 'a launcher builds the gate again when a linked source changes where it points'
+	let tree = standInTree(Product.realGate)
+	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: "tools/shared")) otherwise panic("no directory")
+	writeSource(tree, name: "../shared/shared.maxon", text: "a shared source\n")
+	let shared = try FilePath.from(FilePath.joinedSpelling(tree, name: "tools/shared")) otherwise panic("no path")
+	let link = try FilePath.from(FilePath.joinedSpelling(tree, name: "tools/gate/linked")) otherwise panic("no path")
+	#if os(Windows)
+		try Link.createJunction(link, target: shared) otherwise panic("{link.path} cannot be made")
+	#else
+		try Link.create(link, target: shared.path) otherwise panic("{link.path} cannot be made")
+	#endif
+	_ = startsItsGate(tree)
+	startsHavingBuilt(tree, builds: 1)
+	writeSource(tree, name: "../shared/shared.maxon", text: "a shared source, changed\n")
+	startsHavingBuilt(tree, builds: 2)
+	sys.removeTree(tree)
+end 'a launcher builds the gate again when a linked source changes where it points'
+
+// startedAtOnce starts four launchers of the tree, each with no gate it can run, holds the first one's build of bin/gate until the
+// other three wait for it, and lets all four end.
+function startedAtOnce(tree String)
+	var hold = Hold.make()
+	let command = hostLauncher()
+	var builder = startLauncher(tree, command: command, args: ["--help"], env: hold.env())
+	var held = hold.building()
+	var first = startLauncher(tree, command: command, args: ["--help"])
+	var second = startLauncher(tree, command: command, args: ["--help"])
+	var third = startLauncher(tree, command: command, args: ["--help"])
+	// What a launcher's bin/gate says as it fails comes first.
+	_ = saidBeforeItsWait(first)
+	_ = saidBeforeItsWait(second)
+	_ = saidBeforeItsWait(third)
+	goOn(held)
+	try held.close() otherwise ignore
+	ranToItsGate(builder)
+	ranToItsGate(first)
+	ranToItsGate(second)
+	ranToItsGate(third)
+	try hold.listener.close() otherwise ignore
+end 'startedAtOnce'
+
+test 'launchers that start at once with no bin/gate build it once'
+	let tree = standInTree(Product.realGate)
+	startedAtOnce(tree)
+	Expect.equal(preparedIn(tree), expected: 1)
+	// Each built its own starter.
+	Expect.equal(recordsIn(tree).count(), expected: 5)
+	sys.removeTree(tree)
+end 'launchers that start at once with no bin/gate build it once'
+
+test 'launchers that find a gate crashing under a stamp that holds replace it once'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	replaceWithCrashingGate(tree)
+	startedAtOnce(tree)
+	Expect.equal(preparedIn(tree), expected: 2)
+	sys.removeTree(tree)
+end 'launchers that find a gate crashing under a stamp that holds replace it once'
+
+test 'a launcher whose seed cannot build the gate says so, with the seed and all the build wrote'
+	let tree = standInTree(Product.realGate)
+	sys.remove(FilePath.joinedSpelling(tree, name: "standin/product"))
+	let out = launched(tree, command: hostLauncher(), args: ["--help"])
+	sys.removeTree(tree)
+	if out.succeeded or out.standardOutput != "" then panic("a launcher with no gate started something: {out.ending}\n{out.output}")
+	Expect.contains(out.output, needle: "stand-in: not built")
+	Expect.contains(out.output, needle: "build tools/gate failed (exit ")
+	Expect.contains(out.output, needle: ", seed {standInPin} {hosts.target()})")
+end 'a launcher whose seed cannot build the gate says so, with the seed and all the build wrote'
+
+// A CDPATH that holds a tools/ of its own would take a launcher that changes to a relative directory there, and print where.
+test 'a launcher goes to its own tree whatever CDPATH says'
+	let tree = standInTree(Product.standIn)
+	let elsewhere = try sys.temporaryDirectory("maxon-cdpath-") otherwise panic("no directory")
+	try sys.makeDirectories(FilePath.joinedSpelling(elsewhere, name: "tools")) otherwise panic("no tools")
+	var env = EnvMap.create()
+	env.upsert("CDPATH", value: elsewhere.clone())
+	let out = launched(tree, command: hostLauncher(), args: ["run"], env: env)
+	if not out.succeeded or out.standardOutput.trim() != "run" then panic("with CDPATH {elsewhere}: {out.ending}\n{out.output}")
+	sys.removeTree(elsewhere)
+	sys.removeTree(tree)
+end 'a launcher goes to its own tree whatever CDPATH says'
+
+test 'a launcher under a running gate runs it as it is, however its path is spelled'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	writeSource(tree, name: "main.maxon", text: "a changed source\n")
+	var spellings = StringArray.create(0)
+	spellings.push(gateIn(tree))
+	#if not os(Windows)
+		let link = "{tree}-link"
+		let linked = launched(".", command: ["ln"], args: ["-s", tree.clone(), link.clone()])
+		if not linked.succeeded then panic("ln: {linked.output}")
+		spellings.push(gateIn(link))
+	#endif
+	for spelling in spellings 'spellings'
+		var env = EnvMap.create()
+		env.upsert("MAXON_RUNNING_GATE", value: spelling.clone())
+		_ = startsItsGate(tree, env: env)
+		Expect.equal(preparedIn(tree), expected: 1, message: spelling)
+	end 'spellings'
+	#if not os(Windows)
+		sys.remove(link)
+	#endif
+	sys.removeTree(tree)
+end 'a launcher under a running gate runs it as it is, however its path is spelled'
+
+test 'a gate whose file was replaced names its first path to what it starts'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: "tools/x")) otherwise panic("no program")
+	writeSource(tree, name: "../x/main.maxon", text: "a program\n")
+	var env = underThisHolder()
+	env.upsert("STANDIN_REPLACE", value: gateIn(tree))
+	let out = launched(tree, command: [gateIn(tree)], args: ["program", "tools/x", standInSeedIn(tree)], env: env)
+	if not out.succeeded then panic("gate program: {out.ending}\n{out.output}")
+	let records = recordsIn(tree)
+	let record = try records.last() otherwise panic("nothing was built")
+	let lines = record.lines()
+	let gates = try lines.get(1) otherwise panic("no list in {record}")
+	let listed = gates.split(sys.pathListSeparator)
+	let own = try listed.last() otherwise panic("an empty list in {record}")
+	Expect.equal(physical(own), expected: physical(gateIn(tree)))
+	sys.removeTree(tree)
+end 'a gate whose file was replaced names its first path to what it starts'
+
+// physical is the path with every link followed, as a temporary directory of macOS is one, or as written where it names nothing.
+function physical(path String) returns String
+	let at = try FilePath.from(path) otherwise panic("{path} is no path")
+	let resolved = try at.resolvedPhysically() otherwise return path.clone()
+	return resolved.path.clone()
+end 'physical'
+
+// Hold is where the stand-in seed of a tree says that it builds the gate, and waits to be told to go on.
+type Hold
+	var listener as TcpListener
+
+	static function make() returns Hold
+		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("no listener on the loopback")
+		try listener.setAcceptDeadline(holdDeadlineMs) otherwise panic("no deadline")
+		return Hold{listener: listener}
+	end 'make'
+
+	function env() returns EnvMap
+		var env = EnvMap.create()
+		env.upsert("STANDIN_HOLD", value: "{listener.port()}")
+		return env
+	end 'env'
+
+	// building waits for a build to begin, and gives the connection that lets it go on.
+	function building(mutates self) returns TcpClient
+		var build = try listener.accept() otherwise panic("no build began")
+		try build.setReadDeadline(holdDeadlineMs) otherwise panic("no deadline")
+		let said = try build.readSome(64) otherwise panic("the build says nothing")
+		if not String.from(said).startsWith("building") then panic("the build said \"{String.from(said)}\"")
+		return build
+	end 'building'
+end 'Hold'
+
+let holdDeadlineMs = 60000
+
+function goOn(mutates build TcpClient)
+	_ = try build.send("go\n") otherwise panic("the build cannot be told to go on")
+end 'goOn'
+
+// saidBeforeItsWait reads what the launcher says until it begins to wait for another's build, and gives the lines before that one.
+function saidBeforeItsWait(mutates launcher StreamingSubprocess) returns StringArray
+	var said = try launcher.takeStderr() otherwise panic("no standard error of the launcher")
+	var before = StringArray.create(0)
+	while true 'lines'
+		let line = firstLineOf(said)
+		if line == "waiting for another build of the gate in this checkout" then return before
+		before.push(line.clone())
+	end 'lines'
+	panic("saidBeforeItsWait: the lines end only by returning or panicking")
+end 'saidBeforeItsWait'
+
+// waitsForTheBuild fails unless the first the launcher says is that it waits for another's build.
+function waitsForTheBuild(mutates launcher StreamingSubprocess)
+	let before = saidBeforeItsWait(launcher)
+	if before.count() != 0 then panic("the launcher said \"{before.joined(separator: "\n")}\" before it waited")
+end 'waitsForTheBuild'
+
+// ranToItsGate waits for the launcher and fails unless it succeeded, its gate having printed its usage.
+function ranToItsGate(mutates launcher StreamingSubprocess)
+	var output = try launcher.takeStdout() otherwise panic("no output of the launcher")
+	let first = firstLineOf(output)
+	let code = exitOfLocked(launcher)
+	if code != 0 or first != try gateUsage().lines().get(0) otherwise panic("no usage") then panic("the launcher ended {code}, saying \"{first}\"")
+end 'ranToItsGate'
+
+test 'a stale gate is built once across concurrent launchers even after a builder dies'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	writeSource(tree, name: "main.maxon", text: "a changed source\n")
+	var hold = Hold.make()
+	let command = hostLauncher()
+	var killed = startLauncher(tree, command: command, args: ["--help"], env: hold.env())
+	var abandoned = hold.building()
+	_ = killed.endTree()
+	killed.release()
+	try abandoned.close() otherwise ignore
+	var builder = startLauncher(tree, command: command, args: ["--help"], env: hold.env())
+	var held = hold.building()
+	var waiter = startLauncher(tree, command: command, args: ["--help"], env: hold.env())
+	var other = startLauncher(tree, command: command, args: ["--help"], env: hold.env())
+	waitsForTheBuild(waiter)
+	waitsForTheBuild(other)
+	goOn(held)
+	try held.close() otherwise ignore
+	ranToItsGate(builder)
+	ranToItsGate(waiter)
+	ranToItsGate(other)
+	// The first install, the build that was killed, and the one that the three share.
+	Expect.equal(preparedIn(tree), expected: 3)
+	// A current gate starts whoever holds the build lock, its inputs too young for a listing or not.
+	let lockPath = try FilePath.from(compilers.buildLockPath(FilePath.joinedSpelling(tree, name: hosts.bootstrapDirectory))) otherwise panic("no path")
+	let lock = try FileLock.acquire(lockPath, kind: FileLockKind.exclusive) otherwise panic("cannot take {lockPath.path}")
+	let current = try sys.ranWithin(tree, env: sys.noEnvironment(), name: "{try command.get(0) otherwise panic("no program")}", args: launchArguments(command, args: ["--help"]), deadline: holdDeadlineMs) otherwise (error) 'held'
+		panic("{error.text()}")
+	end 'held'
+	try lock.release() otherwise panic("the build lock was not given up")
+	Expect.equal(current.output, expected: gateUsage(), message: "a current gate says nothing and waits for no one")
+	try hold.listener.close() otherwise ignore
+	sys.removeTree(tree)
+end 'a stale gate is built once across concurrent launchers even after a builder dies'
+
+test 'a source that changes while the gate is built leaves no stamp that holds'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	writeSource(tree, name: "main.maxon", text: "a changed source\n")
+	var hold = Hold.make()
+	var builder = startLauncher(tree, command: hostLauncher(), args: ["--help"], env: hold.env())
+	var held = hold.building()
+	writeSource(tree, name: "main.maxon", text: "a source changed meanwhile\n")
+	goOn(held)
+	try held.close() otherwise ignore
+	ranToItsGate(builder)
+	Expect.equal(preparedIn(tree), expected: 2)
+	_ = startsItsGate(tree)
+	Expect.equal(preparedIn(tree), expected: 3)
+	try hold.listener.close() otherwise ignore
+	sys.removeTree(tree)
+end 'a source that changes while the gate is built leaves no stamp that holds'
+
+// startedWaiting starts gate locked through the launcher of the tree, whose program says that it waits and ends at a line of
+// input.
+function startedWaiting(tree String) returns StreamingSubprocess
+	#if os(Windows)
+		let script = "Write-Output waiting; $null = [Console]::In.ReadLine()"
+	#else
+		let script = "echo waiting; read line"
+	#endif
+	var launcher = startLauncher(tree, command: hostLauncher(), args: lockedWords(script), env: underThisHolder())
+	var output = try launcher.takeStdout() otherwise panic("no output of the launcher")
+	let said = firstLineOf(output)
+	if said != "waiting" then panic("the program of gate locked said \"{said}\"")
+	return launcher
+end 'startedWaiting'
+
+// On Windows a running executable cannot be written over, and can be renamed aside.
+test 'a second launcher rebuilds while bin/gate runs'
+	let tree = standInTree(Product.realGate)
+	_ = startsItsGate(tree)
+	var running = startedWaiting(tree)
+	writeSource(tree, name: "main.maxon", text: "a changed source\n")
+	_ = startsItsGate(tree)
+	Expect.equal(preparedIn(tree), expected: 2)
+	try running.writeStdinLine("go") otherwise panic("the running gate cannot be told to end")
+	Expect.equal(exitOfLocked(running), expected: 0)
+	sys.removeTree(tree)
+end 'a second launcher rebuilds while bin/gate runs'
+
+// The state that a checkout has when it moves to this commit: a bin/gate that knows no `prepare`, `bin/gate.fingerprint` beside it,
+// the build lock, the leftovers of older scripts, and that gate still running.
+test 'a launcher in a checkout that older launchers left takes it over while its old gate runs'
+	let tree = standInTree(Product.realGate)
+	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: "bin")) otherwise panic("no bin")
+	try sys.copyFile(standInSeedIn(tree), to: gateIn(tree)) otherwise panic("no old gate")
+	try sys.writeText(FilePath.joinedSpelling(tree, name: "bin/gate.old"), text: "") otherwise panic("no marker")
+	let fingerprint = "{gateIn(tree)}.fingerprint"
+	try sys.writeText(fingerprint, text: "1 2\nabc\n") otherwise panic("no fingerprint")
+	try sys.writeText(FilePath.joinedSpelling(tree, name: ".bootstrap/gate{hosts.executableSuffix()}.lock"), text: "") otherwise panic("no lock")
+	leaveOldSlot(tree, staged: try hosts.fixtureTargets().librarySeedPath(hosts.target(), release: standInPin) otherwise panic("{hosts.target()} has no seed"))
+	var old = startLauncher(tree, command: [gateIn(tree)], args: ["wait"])
+	var oldOutput = try old.takeStdout() otherwise panic("no output of the old gate")
+	Expect.equal(firstLineOf(oldOutput), expected: "waiting")
+	var env = EnvMap.create()
+	env.upsert("MAXON_DOWNLOAD_BASE", value: "file:///nowhere")
+	_ = startsItsGate(tree, env: env)
+	Expect.isFalse(File.exists(try sys.pathOf(fingerprint) otherwise panic("no path")), message: "a launcher that reads the fingerprint would run the new gate as its own")
+	try old.writeStdinLine("go") otherwise panic("the old gate cannot be told to end")
+	Expect.equal(firstLineOf(oldOutput), expected: "the old gate ran on")
+	Expect.equal(exitOfLocked(old), expected: 0)
+	sys.removeTree(tree)
+end 'a launcher in a checkout that older launchers left takes it over while its old gate runs'
+
+test 'words with spaces, colons, commas and an empty word reach the gate through every launcher'
+	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
+	let compiler = try hosts.fixtureTargets().librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has no seed")
+	let words = ["a word with spaces", "c:d", "--x=a,b", "-y: z", "", "the last"]
+	var args = ["selfargs", compiler.clone(), "maxon-bin"]
+	args.append(words.clone())
+	for command in wordCommands() 'commands'
+		let out = launched(repositoryRoot, command: command, args: args)
+		if not out.succeeded or not out.standardOutput.contains("\n{words.joined(separator: "\n")}\n") then panic("{command.joined(separator: " ")} gave the gate other words than {words.joined(separator: "|")}: {out.ending}\n{out.output}")
+	end 'commands'
+end 'words with spaces, colons, commas and an empty word reach the gate through every launcher'
+
+test 'piped input and the exit code of its program pass through every launcher'
+	#if os(Windows)
+		// Single quotes: Windows PowerShell hands a native program a word's double quotes unescaped.
+		let script = "Write-Output ('got:' + [Console]::In.ReadLine()); exit 7"
+	#else
+		let script = "read line; echo \"got:$line\"; exit 7"
+	#endif
+	for command in wordCommands() 'commands'
+		let out = lockedLaunched(command, script: script, input: "piped\n", env: underThisHolder())
+		if not out.exitedWith(7) or out.standardOutput.trim() != "got:piped" then panic("{command.joined(separator: " ")}: {out.ending}\n{out.output}")
+	end 'commands'
+end 'piped input and the exit code of its program pass through every launcher'
+
+#if not os(Windows)
+	// The launcher execs the gate, so the process that a signal is sent to is the gate.
+	test 'a signal to the launcher reaches the gate'
+		var launcher = startedWaiting(repositoryRoot)
+		let pid = try launcher.processId() otherwise panic("no id")
+		let program = launched(".", command: ["ps"], args: ["-o", "comm=", "-p", "{pid}"])
+		// macOS names the program by the path it was started by.
+		let name = try FilePath.from(program.standardOutput.trim()) otherwise panic("ps names no program: {program.output}")
+		Expect.equal(name.filename(), expected: "gate", message: "the gate is not the launcher's own process")
+		try launcher.signal(Signal.terminate) otherwise panic("the launcher cannot be signalled")
+		Expect.equal(exitOfLocked(launcher), expected: 143)
+	end 'a signal to the launcher reaches the gate'
+#endif
 
 // The `.bootstrap/` that scripts which also put the seed at `.bootstrap/maxon` leave beside its staging, with what a fetch of
 // theirs that was killed leaves.
@@ -407,28 +957,6 @@ function leaveOldSlot(tree String, staged String)
 	end 'locks'
 	try sys.writeText("{seed}.partial.Ab12Cd", text: "half a copy\n") otherwise panic("no half copy")
 end 'leaveOldSlot'
-
-test 'a launcher in a checkout that old scripts left takes it over while an old gate runs'
-	var staged as String
-	let tree = stagedLauncher(staged, gateSource: waitingGate)
-	let commands = launchCommands()
-	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
-	var old = startLauncher(tree, command: command)
-	var oldOutput = try old.takeStdout() otherwise panic("no output of the old gate")
-	Expect.equal(firstLineOf(oldOutput), expected: "waiting")
-	leaveOldSlot(tree, staged: staged)
-	try sys.writeText(FilePath.joinedSpelling(tree, name: "tools/gate/main.maxon"), text: printingGate()) otherwise panic("the gate was not changed")
-	var env = mirrorBase(tree)
-	env.upsert("MAXON_DOWNLOAD_BASE", value: "file:///nowhere")
-	let taken = launched(tree, command: command, args: ["run"], env: env)
-	try old.writeStdinLine("go") otherwise panic("the old gate cannot be told to end")
-	let oldSaid = firstLineOf(oldOutput)
-	let oldCode = exitOfLocked(old)
-	sys.removeTree(tree)
-	if not taken.succeeded or taken.standardOutput.trim() != stagedGateOutput then panic("the first command after the change did not run the new gate: {taken.ending}\n{taken.output}")
-	Expect.equal(oldSaid, expected: "the old gate ran on")
-	Expect.equal(oldCode, expected: 0)
-end 'a launcher in a checkout that old scripts left takes it over while an old gate runs'
 
 test 'a command of the gate sweeps .bootstrap/ of the seed of a release that is not pinned'
 	let tree = try sys.temporaryDirectory("maxon-gatesweep-") otherwise panic("no directory")
@@ -451,22 +979,12 @@ end 'a command of the gate sweeps .bootstrap/ of the seed of a release that is n
 // built against that tree's library, rather than the one of the seed's release, fails to compile.
 let junkSource = "this is not Maxon\n"
 
-// stagedGateOutput is what the gate of that tree prints.
-let stagedGateOutput = "the gate of the staged tree ran"
-
 // renewalAnswer is what a launcher says when the pinned seed's release carries no library.
 let renewalAnswer = "renew the seed"
 
-// The gate of a staged tree that prints stagedGateOutput, and one that prints each word that it is given.
-function printingGate() returns String
-	return "function main() returns ExitCode\n\tprint(\"{stagedGateOutput}\\n\")\n\treturn 0 as ExitCode\nend 'main'\n"
-end 'printingGate'
-
-let wordPrintingGate = "function main() returns ExitCode\n\tfor (i, word) in CommandLine.args().enumerated() 'words'\n\t\tif i > 0 then print(\"\{word\}\\n\")\n\tend 'words'\n\treturn 0 as ExitCode\nend 'main'\n"
-
 // launchTree is a tree with the launchers, tools/scripts/, the host's seed staged as the repository's is, junk in its own
-// runtime/ and stdlib/, and a gate of the source.
-function launchTree(tree String, staged String, gateSource String) throws sys.Failure
+// runtime/ and stdlib/, and the stand-in as its gate.
+function launchTree(tree String, staged String) throws sys.Failure
 	try seededTree(tree, staged: staged)
 	for dir in ["runtime", "stdlib"] 'junk'
 		let at = FilePath.joinedSpelling(tree, name: dir)
@@ -475,7 +993,7 @@ function launchTree(tree String, staged String, gateSource String) throws sys.Fa
 	end 'junk'
 	let gate = FilePath.joinedSpelling(tree, name: "tools/gate")
 	try sys.makeDirectories(gate)
-	try sys.writeText(FilePath.joinedSpelling(gate, name: "main.maxon"), text: gateSource)
+	try sys.writeText(FilePath.joinedSpelling(gate, name: "main.maxon"), text: standInSource)
 	let flags = "tools/gate/seed-build-flags"
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: flags), to: FilePath.joinedSpelling(tree, name: flags))
 end 'launchTree'
@@ -489,70 +1007,6 @@ function copyScripts(tree String, files StringArray) throws sys.Failure
 		try sys.copyFile(sys.inRoot(repositoryRoot, path: file), to: target)
 	end 'files'
 end 'copyScripts'
-
-let staleLauncher = "launcher-stale"
-
-let buildingGate = "launcher-building"
-
-let abandonedBuild = 93 as ExitInt
-
-// Only the staged launcher pauses. EOF ends the builder without running its cleanup.
-function pauseStagedBuild(tree String) throws sys.Failure
-	#if os(Windows)
-		let path = FilePath.joinedSpelling(tree, name: "tools/gate.ps1")
-		let enter = "$buildLock = Enter-GateBuildLock"
-		let build = "$build = Invoke-Native"
-		let announce = "[Console]::WriteLine('{staleLauncher}'); "
-		let pause = "[Console]::WriteLine('{buildingGate}'); if ($null -eq [Console]::ReadLine()) \{ [Environment]::Exit({abandonedBuild}) \}; "
-	#else
-		let path = FilePath.joinedSpelling(tree, name: "tools/gate.sh")
-		let enter = "mkdir -p .bootstrap"
-		let build = "build_status=0"
-		let announce = "echo {staleLauncher}; "
-		let pause = "echo {buildingGate}; read -r line || exec sh -c 'exit {abandonedBuild}'; "
-	#endif
-	let source = try sys.readText(path)
-	if not source.contains(enter) or not source.contains(build) then panic("cannot stage the gate build in {path}")
-	try sys.writeText(path, text: source.replace(enter, with: "{announce}{enter}").replace(build, with: "{pause}{build}"))
-end 'pauseStagedBuild'
-
-function startLauncher(tree String, command StringArray) returns StreamingSubprocess
-	let program = try command.get(0) otherwise panic("a command of no program")
-	let args = launchArguments(command, args: ["--help"])
-	let root = try FilePath.from(tree) otherwise panic("the staged tree is not a path")
-	return try StreamingSubprocess.spawnWithCwd(Executable.name(program.clone()), arguments: args, workingDirectory: WorkingDirectory.at(root)) otherwise (error) 'failed'
-		panic("{program}: {error.displayReason()}")
-	end 'failed'
-end 'startLauncher'
-
-test 'a stale gate is built once across concurrent launchers even after a builder dies'
-	var staged as String
-	let tree = stagedLauncher(staged)
-	try pauseStagedBuild(tree) otherwise (error) 'unmade'
-		sys.removeTree(tree)
-		panic("{error.text()}")
-	end 'unmade'
-	let commands = launchCommands()
-	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
-	let abandoned = launched(tree, command: command, args: ["--help"])
-	if not abandoned.exitedWith(abandonedBuild) then panic("the builder did not stop before publishing: {abandoned.output}")
-	var builder = startLauncher(tree, command: command)
-	var building = try builder.takeStdout() otherwise panic("no output of the builder")
-	if firstLineOf(building) != staleLauncher or firstLineOf(building) != buildingGate then panic("the next launcher did not reach the build")
-	var waiter = startLauncher(tree, command: command)
-	var waiting = try waiter.takeStdout() otherwise panic("no output of the waiter")
-	if firstLineOf(waiting) != staleLauncher then panic("the waiter did not see a stale gate")
-	waiter.closeStdin()
-	try builder.writeStdinLine("build") otherwise panic("the builder could not be released")
-	let built = exitOfLocked(builder)
-	let reused = firstLineOf(waiting)
-	let waited = exitOfLocked(waiter)
-	let current = launched(tree, command: command, args: ["--help"])
-	sys.removeTree(tree)
-	if built != 0 or waited != 0 then panic("the builder ended {built} and the waiter {waited}")
-	if reused != stagedGateOutput then panic("the second launcher did not reuse the first build: {reused}")
-	if not current.succeeded or current.standardOutput.trim() != stagedGateOutput then panic("the current gate should run without taking the build lock: {current.output}")
-end 'a stale gate is built once across concurrent launchers even after a builder dies'
 
 test 'gate site gives the site sync its flags, a directory of the built site from where the gate was started'
 	let launch = try sys.absolute(repositoryRoot, path: "website") otherwise panic("no directory to launch from")
@@ -579,8 +1033,7 @@ test 'gate site gives the site sync its flags, a directory of the built site fro
 end 'gate site gives the site sync its flags, a directory of the built site from where the gate was started'
 
 test 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with their arguments'
-	var staged as String
-	let tree = stagedLauncher(staged, gateSource: wordPrintingGate)
+	let tree = standInTree(Product.standIn)
 	var words = StringArray.create(0)
 	words.append(["--date=2026-03-09", "--dry-run"])
 	for command in launchCommands("seed") 'commands'
@@ -595,29 +1048,25 @@ test 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with
 end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with their arguments'
 
 #if not os(Windows)
-	// standInSeed is a seed that compiles nothing: started as the compiler it copies itself to bin/gate, and started as that
-	// gate it says what it was given.
-	let standInSeed = "#!/bin/sh\nset -eu\nif [ \"$\{0##*/\}\" = gate ]; then echo \"dispatched $*\"; exit 0; fi\necho \"builder $0 cache=$MAXON_RUN_CACHE_ROOT $*\"\ncp \"$0\" bin/gate\n"
+	// otherCpuSeed is a seed that compiles nothing: started as the compiler it copies itself to the output, and started as a gate
+	// it says what it was given, `prepare --anew` copying it to bin/gate.
+	let otherCpuSeed = "#!/bin/sh\nset -eu\nif [ \"$\{0##*/\}\" = gate ]; then\n\tif [ \"$1\" = prepare ]; then if [ \"$\{2:-\}\" = --anew ]; then mkdir -p bin; cp \"$0\" bin/gate; fi; exit 0; fi\n\techo \"dispatched $*\"; exit 0\nfi\necho \"builder $0 cache=$MAXON_RUN_CACHE_ROOT $*\"\nfor word; do case \"$word\" in --output=*) cp \"$0\" \"$\{word#--output=\}\" ;; esac; done\n"
 
-	// Stand-ins that make gate.sh take the host for Linux of the CPU that TEST_CPU names: `uname`, and Linux's `flock`, which Git
-	// Bash and macOS lack and which no other launcher of such a tree needs.
+	// A `uname` that makes the fetch take the host for Linux of the CPU that TEST_CPU names.
 	let fakeUname = "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo \"$TEST_CPU\" ;; *) exit 1 ;; esac\n"
-
-	let fakeFlock = "#!/bin/sh\nexit 0\n"
 
 	let otherCpuSeedTag = "seed-2026-01-01-aaaaaaaaaaaa"
 
 	// The target whose release the mirror holds, which both spellings of its CPU name.
 	let otherCpuTarget = "arm64-linux"
 
-	// otherCpuTree is a tree with gate.sh, the fetch and the stand-ins, which pins otherCpuSeedTag, and the mirror of its release.
+	// otherCpuTree is a tree with gate.sh, the fetch and the fake `uname`, which pins otherCpuSeedTag, and the mirror of its release.
 	function otherCpuTree() returns String
 		let tree = try sys.temporaryDirectory("maxon-othercpu-") otherwise panic("no directory")
 		try copyScripts(tree, files: ["tools/gate.sh", "tools/gate/seed-build-flags"]) otherwise panic("cannot copy the launcher")
 		try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{otherCpuSeedTag}\n") otherwise panic("no pin")
 		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/uname"), text: fakeUname)
-		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/flock"), text: fakeFlock)
-		try packRelease(tree, tag: otherCpuSeedTag, target: otherCpuTarget, compiler: standInSeed, libraries: true) otherwise (error) 'unmade'
+		try packRelease(tree, tag: otherCpuSeedTag, target: otherCpuTarget, compiler: otherCpuSeed, libraries: true) otherwise (error) 'unmade'
 			panic("{error.text()}")
 		end 'unmade'
 		return tree
@@ -651,7 +1100,7 @@ end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with 
 			// The fetch and the build speak on standard error.
 			Expect.contains(out.output, needle: "fetch-seed.sh: ", message: cpu)
 			Expect.contains(out.output, needle: "lib-{otherCpuSeedTag}-{otherCpuTarget}/maxon cache=off", message: cpu)
-			Expect.contains(out.output, needle: "build tools/gate {flags.trim()} --output=bin/gate", message: cpu)
+			Expect.contains(out.output, needle: "build tools/gate {flags.trim()} --output=.bootstrap/gate-starter.", message: cpu)
 			let wanted = "{otherCpuSeedTag} {otherCpuTarget}"
 			Expect.equal(recordIn(tree, path: ".bootstrap/lib-{otherCpuSeedTag}-{otherCpuTarget}/maxon{hosts.seedRecordSuffix}"), expected: wanted, message: cpu)
 			sys.removeTree(tree)

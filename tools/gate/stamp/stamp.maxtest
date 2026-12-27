@@ -34,3 +34,149 @@ end 'a digest is of each file with its name and length in the order of the names
 test 'a stamp is named by the first twelve hex digits of its digest'
 	if stampID("") != "e3b0c44298fc" then panic("stampID of nothing is {stampID("")}")
 end 'a stamp is named by the first twelve hex digits of its digest'
+
+function written(root String, name String)
+	let path = FilePath.joinedSpelling(root, name: name)
+	try sys.makeDirectories(try sys.directoryOf(path)) otherwise panic("no directory")
+	try sys.writeText(path, text: name) otherwise panic("unwritten")
+end 'written'
+
+#if not os(Windows)
+	function linked(root String, name String, target String)
+		let at = try FilePath.from(FilePath.joinedSpelling(root, name: name)) otherwise panic("no path")
+		try Link.create(at, target: target) otherwise panic("{at.path} cannot be made")
+	end 'linked'
+#endif
+
+function contentOf(paths StringArray) returns String
+	return try pathsDigest(repositoryRoot, paths: paths, omit: Omitted.none()) otherwise (error) 'undigested'
+		panic("{error.text()}")
+	end 'undigested'
+end 'contentOf'
+
+function listedOf(paths StringArray) returns Listing
+	return try pathsListing(repositoryRoot, paths: paths, omit: Omitted.none()) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+end 'listedOf'
+
+// namesOf are the files below root that the digest of it is of, as names from root.
+function namesOf(root String, omit Omitted) returns String
+	let files = try filesOf(repositoryRoot, paths: [root.clone()], omit: omit) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+	var names = StringArray.create(0)
+	for file in files 'files'
+		let below = try sys.absolute(repositoryRoot, path: root) otherwise panic("no path")
+		names.push(try FilePath.toSlash(file).cutPrefix("{FilePath.toSlash(below)}/").clone() otherwise panic("{file} is outside {root}"))
+	end 'files'
+	return names.joined(separator: " ")
+end 'namesOf'
+
+// What a build reads of a directory is what project.entryRead and project.entryRole make of its entries.
+test 'a digest below a directory is of every file that a build reads, a dot name or a link among them, and of no other dot file'
+	let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+	for name in ["a.maxon", "notes.txt", "sub/.hidden.maxon", "sub/.maxonignore", ".t.maxtest", ".p.maxproj", ".main.maxon.swp", ".DS_Store", ".maxon"] 'files'
+		written(root, name: name)
+	end 'files'
+	var want = ".p.maxproj .t.maxtest a.maxon notes.txt sub/.hidden.maxon sub/.maxonignore"
+	#if not os(Windows)
+		linked(root, name: "alias.maxon", target: "a.maxon")
+		linked(root, name: ".alias.maxon", target: "a.maxon")
+		linked(root, name: ".#a.maxon", target: "user@host.1234:1")
+		linked(root, name: "gone.maxon", target: "nowhere.maxon")
+		want = ".p.maxproj .t.maxtest a.maxon alias.maxon notes.txt sub/.hidden.maxon sub/.maxonignore"
+	#endif
+	let got = namesOf(root, omit: Omitted.none())
+	sys.removeTree(root)
+	Expect.equal(got, expected: want)
+end 'a digest below a directory is of every file that a build reads, a dot name or a link among them, and of no other dot file'
+
+#if not os(Windows)
+	// refusalOf is what a digest of the paths says as it fails.
+	function refusalOf(paths StringArray) returns String
+		let digest = try pathsDigest(repositoryRoot, paths: paths, omit: Omitted.none()) otherwise (error) 'refused'
+			return error.text()
+		end 'refused'
+		panic("the digest {digest} was taken")
+	end 'refusalOf'
+
+	test 'a link that cannot be followed fails a digest naming it, but one under a dot name'
+		let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+		written(root, name: "a.maxon")
+		linked(root, name: ".#loop.maxon", target: ".#loop.maxon")
+		let beside = namesOf(root, omit: Omitted.none())
+		linked(root, name: "loop.maxon", target: "loop.maxon")
+		let refusal = refusalOf([root.clone()])
+		sys.removeTree(root)
+		Expect.equal(beside, expected: "a.maxon")
+		Expect.contains(refusal, needle: "cannot read ")
+		Expect.contains(refusal, needle: "loop.maxon")
+	end 'a link that cannot be followed fails a digest naming it, but one under a dot name'
+
+	// A read of a pipe waits for a writer, so a digest that opened one would not end.
+	test 'a digest is of no pipe'
+		let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+		written(root, name: "a.maxon")
+		let made = try sys.ran(root, env: sys.noEnvironment(), name: "mkfifo", args: ["pipe.maxon"]) otherwise panic("no mkfifo")
+		if not made.succeeded then panic("mkfifo: {made.output}")
+		let got = namesOf(root, omit: Omitted.none())
+		sys.removeTree(root)
+		Expect.equal(got, expected: "a.maxon")
+	end 'a digest is of no pipe'
+#endif
+
+// An editor that saves by renaming can take a file away between the walk of a directory and the read of it.
+test 'a file that goes between the walk and the read of it is a change, not a failure'
+	let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+	written(root, name: "a.maxon")
+	written(root, name: "b.maxon")
+	let files = try filesOf(repositoryRoot, paths: [root.clone()], omit: Omitted.none()) otherwise panic("unlisted")
+	let whole = contentOf([root.clone()])
+	sys.remove(FilePath.joinedSpelling(root, name: "b.maxon"))
+	let without = contentOf([root.clone()])
+	let listedWithout = listedOf([root.clone()])
+	let content = try filesDigest(files) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	let listed = try listingOf(files) otherwise (error) 'unlisted'
+		panic("{error.text()}")
+	end 'unlisted'
+	sys.removeTree(root)
+	// It equals no digest of the tree, with the file or without it, so what is judged by it is looked at again.
+	Expect.isTrue(content != whole and content != without, message: "the content")
+	Expect.isTrue(listed.digest != listedWithout.digest, message: "the listing")
+	Expect.isFalse(listed.settled, message: "a listing that is not to be kept")
+end 'a file that goes between the walk and the read of it is a change, not a failure'
+
+test 'a digest of what a run follows is of every file, a dot name among them'
+	let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+	for name in ["a.maxon", ".env", "sub/.data"] 'files'
+		written(root, name: name)
+	end 'files'
+	#if not os(Windows)
+		linked(root, name: ".#a.maxon", target: "user@host.1234:1")
+	#endif
+	let got = namesOf(root, omit: Omitted.ofARun(StringArray.create(0)))
+	sys.removeTree(root)
+	Expect.equal(got, expected: ".env a.maxon sub/.data")
+end 'a digest of what a run follows is of every file, a dot name among them'
+
+#if not os(Windows)
+	test 'a digest follows a linked source to what its target holds'
+		let root = try sys.temporaryDirectory("maxon-stamp-") otherwise panic("no directory")
+		written(root, name: "shared/a.maxon")
+		try sys.makeDirectories(FilePath.joinedSpelling(root, name: "sources")) otherwise panic("no directory")
+		linked(root, name: "sources/a.maxon", target: "../shared/a.maxon")
+		let sources = [FilePath.joinedSpelling(root, name: "sources")]
+		let content = contentOf(sources)
+		let listed = listedOf(sources)
+		let changed = FilePath.joinedSpelling(root, name: "shared/a.maxon")
+		try sys.writeText(changed, text: "other bytes") otherwise panic("unwritten")
+		let contentAfter = contentOf(sources)
+		let listedAfter = listedOf(sources)
+		sys.removeTree(root)
+		Expect.isTrue(content != contentAfter, message: "the content")
+		Expect.isTrue(listed.digest != listedAfter.digest, message: "the listing")
+	end 'a digest follows a linked source to what its target holds'
+#endif

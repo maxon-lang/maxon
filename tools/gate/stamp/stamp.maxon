@@ -2,18 +2,25 @@
 // the conversion wrote) is of the inputs it has now. A stamp is the digest of every byte an output follows, and a kept result
 // is used only when its stamp is equal to the current one; anything else, or no stamp, redoes the work.
 
-// Omitted are the files a digest leaves out: by their full names, and by the end of their names.
+// Omitted are the files a digest leaves out: below a directory, those that are none of its inputs, and among the rest those named
+// by their full names and by the end of their names. none and make are of the inputs of a build.
 export type Omitted
+	export var inputs as sys.Inputs
 	export var files as StringArray
 	export var suffixes as StringArray
 
 	export static function none() returns Omitted
-		return Omitted{files: StringArray.create(0), suffixes: StringArray.create(0)}
+		return Omitted{inputs: sys.Inputs.ofABuild, files: StringArray.create(0), suffixes: StringArray.create(0)}
 	end 'none'
 
 	export static function make(consumes files StringArray, consumes suffixes StringArray) returns Omitted
-		return Omitted{files: files, suffixes: suffixes}
+		return Omitted{inputs: sys.Inputs.ofABuild, files: files, suffixes: suffixes}
 	end 'make'
+
+	// ofARun is of what the verdict of a run follows: a program that runs can read any file.
+	export static function ofARun(consumes files StringArray) returns Omitted
+		return Omitted{inputs: sys.Inputs.everyFile, files: files, suffixes: StringArray.create(0)}
+	end 'ofARun'
 
 	// omits is whether the file of the full name is left out.
 	function omits(file String) returns bool
@@ -25,16 +32,15 @@ export type Omitted
 	end 'omits'
 end 'Omitted'
 
-// pathsDigest is the SHA-256 of the files at paths, each absolute or from the repository's root (a directory stands for every file
-// below it), in the order of their full names, each with its name and length so that a moved or split file changes it, in capital
-// hex digits. The files omit names are left out.
-export function pathsDigest(root String, paths StringArray, omit Omitted) returns String throws sys.Failure
+// filesOf are the files at paths, each absolute or from the repository's root (a directory stands for every file below it), in the
+// order of their full names, but those that omit names.
+function filesOf(root String, paths StringArray, omit Omitted) returns StringArray throws sys.Failure
 	var files = StringArray.create(0)
 	for path in paths 'paths'
 		let full = try sys.absolute(root, path: path)
 		let at = try sys.pathOf(full)
 		if Directory.isDirectory(at) 'directory'
-			for file in try sys.filesBelow(full) 'below'
+			for file in try sys.filesBelow(full, inputs: omit.inputs) 'below'
 				if not omit.omits(file) then files.push(file.clone())
 			end 'below'
 		end 'directory' else if File.exists(at) 'file'
@@ -44,14 +50,78 @@ export function pathsDigest(root String, paths StringArray, omit Omitted) return
 		end 'missing'
 	end 'paths'
 	files.sort()
+	return files
+end 'filesOf'
+
+// pathsDigest is the SHA-256 of the files of filesOf, each with its name and length so that a moved or split file changes it, in
+// capital hex digits.
+export function pathsDigest(root String, paths StringArray, omit Omitted) returns String throws sys.Failure
+	return try filesDigest(try filesOf(root, paths: paths, omit: omit))
+end 'pathsDigest'
+
+// filesDigest is pathsDigest of these files.
+export function filesDigest(files StringArray) returns String throws sys.Failure
 	var digest = Digest.create(HashAlgorithm.sha256)
 	for file in files 'files'
-		let data = try sys.readBytes(file)
+		let at = try sys.pathOf(file)
+		let data = try File.readBinary(at) otherwise (e) 'unread'
+			try sys.requireGone(file, cause: e)
+			digest.update(goneEntry(file))
+			continue 'files'
+		end 'unread'
 		digest.update("{file}\0{data.count()}\0".toByteArray())
 		digest.update(data)
 	end 'files'
 	return Hex.encode(digest.finalize()).toUpper()
-end 'pathsDigest'
+end 'filesDigest'
+
+// goneEntry stands in a digest for a file that went after the walk met it. No tree's digest holds it, so that what is judged by
+// the digest is looked at again.
+function goneEntry(file String) returns ByteArray
+	return "{file}\0gone\0".toByteArray()
+end 'goneEntry'
+
+// How long ago the newest of files must have been written for their listing to be kept: two writes within one tick of the file
+// system's clock leave one listing.
+let settledAfterNanos = 2000000000
+
+// Listing is what a look at files without reading them says: the files, the digest of their names, sizes and modification times,
+// which any write to one moves, and whether it is settled enough to be kept in place of their content. The content that such a
+// listing is kept beside is read of its files, so that the two speak of the same ones.
+export type Listing
+	export var files as StringArray
+	export var digest as String
+	export var settled as bool
+
+	static function make(consumes files StringArray, consumes digest String, settled bool) returns Listing
+		return Listing{files: files, digest: digest, settled: settled}
+	end 'make'
+end 'Listing'
+
+// pathsListing is the Listing of the files of filesOf.
+export function pathsListing(root String, paths StringArray, omit Omitted) returns Listing throws sys.Failure
+	return try listingOf(try filesOf(root, paths: paths, omit: omit))
+end 'pathsListing'
+
+// listingOf is pathsListing of these files.
+function listingOf(files StringArray) returns Listing throws sys.Failure
+	let newestKept = try WallClock.nowUnixNanos() - settledAfterNanos otherwise panic("stamp: the clock reads before any time a file system keeps")
+	var digest = Digest.create(HashAlgorithm.sha256)
+	var settled = true
+	for file in files 'files'
+		let at = try sys.pathOf(file)
+		let info = try File.info(at) otherwise (e) 'unread'
+			try sys.requireGone(file, cause: e)
+			digest.update(goneEntry(file))
+			settled = false
+			continue 'files'
+		end 'unread'
+		let written = try info.modifiedTime.unixNanos() otherwise throw sys.fail("stamp: {file} has a modification time that no count of nanoseconds holds")
+		if written > newestKept then settled = false
+		digest.update("{file}\0{info.size}\0{written}\0".toByteArray())
+	end 'files'
+	return Listing.make(files.clone(), digest: Hex.encode(digest.finalize()), settled: settled)
+end 'listingOf'
 
 // fileDigest is the SHA-256 of one file, as pathsDigest gives it.
 export function fileDigest(root String, path String) returns String throws sys.Failure

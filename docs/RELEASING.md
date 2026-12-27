@@ -16,9 +16,10 @@ for its own target. `tools/scripts/fetch-seed.sh` downloads it from the release'
 `SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
 facts that have bitten") and renames the compiler, its `<tag> <target>` record and the `runtime/` and `stdlib/` the archive carries
 into place as one directory, `.bootstrap/lib-<tag>-<target>/` (docs/COMPILER.md, "Use"). Each seed archive holds, for one target, the compiler and, beside it,
-the `runtime/` and `stdlib/` of the commit `release freeze-seed` froze, laid out as a release archive is. `tools/gate.sh` calls
-`tools/scripts/fetch-seed.sh --if-stale` unconditionally, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
-`tools/scripts/fetch-seed.ps1 -IfStale`, so a seed not installed whole is fetched. CI and `release.yml` start there. No compiler binary
+the `runtime/` and `stdlib/` of the commit `release freeze-seed` froze, laid out as a release archive is. Where `bin/gate`
+cannot prepare itself, as where there is none or the seed is not installed whole, `tools/gate.sh` calls
+`tools/scripts/fetch-seed.sh --if-stale`, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
+`tools/scripts/fetch-seed.ps1 -IfStale`, which fetch a seed that is not installed whole. CI and `release.yml` start there. No compiler binary
 is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has

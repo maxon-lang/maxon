@@ -132,7 +132,7 @@ let keptBytes = 16 * 1024 * 1024
 function configured(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs) returns Configuration throws Failure
 	var config = Configuration.create(Executable.name(name.clone()), deadline: deadline)
 	config.arguments = args.clone()
-	config.environment = try childEnvironment(env)
+	config.environment = Environment.inheritUpdating(env.clone())
 	config.workingDirectory = try childDirectory(dir)
 	return config
 end 'configured'
@@ -222,19 +222,12 @@ end 'lastLinesWritten'
 // spawned starts the program as ran does, with a pipe for each of its standard streams, for a step that talks to it while it
 // runs; the step releases it.
 export function spawned(dir String, env EnvMap, name String, args StringArray) returns StreamingSubprocess throws Failure
-	let environment = try childEnvironment(env)
+	let environment = Environment.inheritUpdating(env.clone())
 	let directory = try childDirectory(dir)
 	return try StreamingSubprocess.spawnWithEnvironment(Executable.name(name.clone()), arguments: args.clone(), workingDirectory: directory, environment: environment) otherwise (e) 'unstarted'
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
 	end 'unstarted'
 end 'spawned'
-
-// childEnvironment is the environment of a program the gate starts: the gate's own updated by env.
-function childEnvironment(env EnvMap) returns Environment throws Failure
-	var updated = env.clone()
-	try underTheseGates(updated)
-	return Environment.inheritUpdating(updated)
-end 'childEnvironment'
 
 // childDirectory is the working directory of a program the gate starts in dir. It is always named: a program that inherited the gate's
 // would run in whichever directory the gate was started in, which is not the repository's root when a test runs the code.
@@ -243,8 +236,8 @@ function childDirectory(dir String) returns WorkingDirectory throws Failure
 end 'childDirectory'
 
 // runningGatesVariable lists the executables that run the gate above a program it starts, each by its full path, apart as PATH's
-// directories are: tools/gate.ps1 and tools/gate.sh build no gate it names, since that build would write over an executable that
-// runs. The gate itself names them, so a gate however started (by a launcher, by hand, by a landing that rebased the launchers under
+// directories are: `gate prepare` builds nothing for a gate it names, since that build would write over an executable that runs.
+// The gate itself names them, so a gate however started (by a launcher, by hand, by a landing that rebased the launchers under
 // it) is never built over.
 let runningGatesVariable = "MAXON_RUNNING_GATE"
 
@@ -255,12 +248,25 @@ let runningGatesVariable = "MAXON_RUNNING_GATE"
 	export let pathListSeparator = ":"
 #endif
 
-// underTheseGates names, to a program the gate starts, the gates above this process and this process's own executable after them.
-function underTheseGates(mutates env EnvMap) throws Failure
-	let own = (try Process.executablePath() otherwise throw fail("gate: the system does not name this process's executable, which the programs it starts are told so that no launcher builds over it")).path.clone()
+// joinRunningGates names this process's executable, after those of the gates above it, to every program it starts, and is whether
+// one above already named it. It is asked once, at the start: the system names a file that was replaced since another way.
+export function joinRunningGates() returns bool throws Failure
+	let own = (try Process.executablePath() otherwise throw fail("gate: the system does not name this process's executable, which the programs it starts are told so that no gate is built over")).path.clone()
 	let above = try Process.environmentVariable(runningGatesVariable) otherwise ""
-	env.upsert(runningGatesVariable.clone(), value: own if above == "" else "{above}{pathListSeparator}{own}")
-end 'underTheseGates'
+	try Process.setEnvironmentVariable(runningGatesVariable, value: own.clone() if above == "" else "{above}{pathListSeparator}{own}") otherwise throw fail("gate: the system did not set {runningGatesVariable}")
+	let physical = physicalSpelling(own)
+	for gate in above.split(pathListSeparator) 'gates'
+		if gate != "" and physicalSpelling(gate) == physical then return true
+	end 'gates'
+	return false
+end 'joinRunningGates'
+
+// physicalSpelling is the path with every link and junction followed, or as written where it names nothing that can be looked at.
+function physicalSpelling(path String) returns String
+	let at = try FilePath.from(path) otherwise return path.clone()
+	let physical = try at.resolvedPhysically() otherwise return path.clone()
+	return physical.path.clone()
+end 'physicalSpelling'
 
 // bytesOf is a figure of memory in bytes, 0 where the system does not give it.
 export function bytesOf(reading Reading with ByteCount) returns Count
@@ -424,8 +430,13 @@ export function writeText(path String, text String) throws Failure
 	try File.writeText(filePath, content: text) otherwise throw fail("cannot write {path}")
 end 'writeText'
 
-// writeNewestLines writes to path the newest of lines, which are its last, at most kept of them. The file is replaced whole: a
-// record that worktrees share is read by processes that do not hold its writer's lock.
+// writeWhole writes the file by replacing it whole, for one that is read by processes that do not hold its writer's lock.
+export function writeWhole(path String, text String) throws Failure
+	let filePath = try pathOf(path)
+	try replaceWhole(filePath, bytes: text.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise throw fail("cannot write {path}")
+end 'writeWhole'
+
+// writeNewestLines writes to path the newest of lines, which are its last, at most kept of them, whole: worktrees share such a record.
 export function writeNewestLines(path String, lines StringArray, kept Count) throws Failure
 	let dropped = try lines.count() - kept otherwise 0
 	var text = ""
@@ -433,8 +444,7 @@ export function writeNewestLines(path String, lines StringArray, kept Count) thr
 		if i >= dropped then text = "{text}{line}\n"
 	end 'newest'
 	try makeDirectories(try directoryOf(path))
-	let filePath = try pathOf(path)
-	try replaceWhole(filePath, bytes: text.toByteArray(), mode: FilePermission.normal, sweep: BesideSweep.byWriter) otherwise throw fail("cannot write {path}")
+	try writeWhole(path, text: text)
 end 'writeNewestLines'
 
 // copyFile copies from over to whole, executable (copyWhole): a compiler that runs from to meanwhile, which Windows will not let a
@@ -516,30 +526,116 @@ export function sortedNames(dir String) returns StringArray throws Failure
 	return names
 end 'sortedNames'
 
+// Inputs is which files a walk below a directory gives. Neither gives what is no regular file, links followed: a link that names
+// nothing, a pipe, a socket.
+export enum Inputs
+	// every file that a program can read as it runs
+	everyFile
+	// what a build reads (project.entryRead, project.entryRole): no link under a name that a walk leaves out, and of the dot
+	// names the files of source, of tests, of a project and the ignore marker alone
+	ofABuild
+end 'Inputs'
+
 // filesBelow are the paths of the files below the directory, each directory's entries taken by name, but none below a directory
 // that a source walk leaves out (isLeftOutDirectoryName), such as `.maxon/`, where `maxon test` stages a copy of the sources it tests.
-export function filesBelow(dir String) returns StringArray throws Failure
-	return try filesBelowRoot("", dir: dir)
+export function filesBelow(dir String, inputs Inputs = Inputs.everyFile) returns StringArray throws Failure
+	return try filesBelowRoot("", dir: dir, inputs: inputs)
 end 'filesBelow'
 
 // filesBelowRoot are the files below the repository-relative directory of the repository at root, each as a path from root, which an
 // empty root leaves as dir spells it.
-export function filesBelowRoot(root String, dir String) returns StringArray throws Failure
+export function filesBelowRoot(root String, dir String, inputs Inputs = Inputs.everyFile) returns StringArray throws Failure
 	var files = StringArray.create(0)
-	try addFilesBelow(root, dir: dir, files: files)
+	try addFilesBelow(root, dir: dir, inputs: inputs, files: files)
 	return files
 end 'filesBelowRoot'
 
-function addFilesBelow(root String, dir String, mutates files StringArray) throws Failure
+function addFilesBelow(root String, dir String, inputs Inputs, mutates files StringArray) throws Failure
 	for name in try sortedNames(inRoot(root, path: dir)) 'names'
 		let path = FilePath.joinedSpelling(dir, name: name)
-		if Directory.isDirectory(try pathOf(inRoot(root, path: path))) 'directory'
-			if not isLeftOutDirectoryName(name) then try addFilesBelow(root, dir: path, files: files)
-		end 'directory' else 'file'
-			files.push(path)
-		end 'file'
+		match try metAt(inRoot(root, path: path), name: name, inputs: inputs) 'met'
+			directory then try addFilesBelow(root, dir: path, inputs: inputs, files: files)
+			file then files.push(path)
+			leftOut then continue 'names'
+		end 'met'
 	end 'names'
 end 'addFilesBelow'
+
+// isLink is whether the entry at path is itself a link or a junction, whether what it names is there or not: what is below it is
+// of another place.
+export function isLink(path String) returns bool throws Failure
+	let at = try pathOf(path)
+	let mode = try File.linkMode(at) otherwise return false
+	return mayNameAnotherPlace(mode.kind)
+end 'isLink'
+
+// Met is what a walk makes of one entry of a directory.
+enum Met
+	directory
+	file
+	leftOut
+end 'Met'
+
+// metAt is what a walk for the inputs makes of the entry at path, called name. One that has gone by the time it is read is left
+// out.
+function metAt(path String, name String, inputs Inputs) returns Met throws Failure
+	let at = try pathOf(path)
+	let own = try File.linkMode(at) otherwise (e) 'unread'
+		try requireGone(path, cause: e)
+		return Met.leftOut
+	end 'unread'
+	var kind = own.kind
+	if mayNameAnotherPlace(kind) 'link'
+		if inputs == Inputs.ofABuild and isLeftOutDirectoryName(name) then return Met.leftOut
+		let named = try File.mode(at) otherwise (e) 'unfollowed'
+			try requireGone(path, cause: e)
+			return Met.leftOut
+		end 'unfollowed'
+		kind = named.kind
+	end 'link'
+	match kind 'kind'
+		directory then return Met.leftOut if isLeftOutDirectoryName(name) else Met.directory
+		regular or
+		irregular then return Met.leftOut if inputs == Inputs.ofABuild and isDotNameUnreadByABuild(name) else Met.file
+		namedPipe or
+		socket or
+		device or
+		characterDevice then return Met.leftOut
+		#if not bootstrap(true)
+			junction or
+		#endif
+		symbolicLink then throw fail("cannot follow the link {path}")
+	end 'kind'
+end 'metAt'
+
+// mayNameAnotherPlace is project.mayNameAnotherPlace: an entry that a build follows. Windows reports a volume mounted in a
+// folder as irregular.
+function mayNameAnotherPlace(kind FileKind) returns bool
+	return match kind 'kind'
+		symbolicLink or
+		#if not bootstrap(true)
+			junction or
+		#endif
+		irregular gives true
+		regular or
+		directory or
+		namedPipe or
+		socket or
+		device or
+		characterDevice gives false
+	end 'kind'
+end 'mayNameAnotherPlace'
+
+// requireGone fails unless the cause is that no file is there, which a walk, and a read of what it gave, take for a change of the
+// tree: an editor that saves by renaming takes a file away for a moment.
+export function requireGone(path String, cause FileAccessError) throws Failure
+	match cause 'cause'
+		notFound then return
+		accessDenied or
+		busy or
+		failed then throw fail("cannot read {path}")
+	end 'cause'
+end 'requireGone'
 
 // removeTree removes the directory and everything below it, as far as it can, and waits for a file that a program has just
 // run from.
@@ -701,6 +797,18 @@ export function writeBytes(path String, data ByteArray) throws Failure
 	try File.writeBinary(filePath, content: data) otherwise throw fail("cannot write {path}")
 end 'writeBytes'
 
+// SecondsAgo is how long before now a time is.
+export typealias SecondsAgo = int(0 to u32.max)
+
+// dateBack gives the file or directory at path the times of secondsAgo before now, for a test of what follows a file's age: a
+// test of a module can name only that module's own files of tests, so the helper they share is here.
+export function dateBack(path String, secondsAgo SecondsAgo) throws Failure
+	let past = try WallClock.nowUnixSeconds() - (secondsAgo as UnixSeconds) otherwise throw fail("the clock reads before 1970")
+	let at = Timestamp.fromUnixSeconds(past)
+	let filePath = try pathOf(path)
+	try File.setTimes(filePath, accessedTime: at, modifiedTime: at) otherwise throw fail("cannot date {path}")
+end 'dateBack'
+
 // baseName is the last name of a path.
 export function baseName(path String) returns String throws Failure
 	return (try pathOf(path)).filename()
@@ -710,6 +818,21 @@ end 'baseName'
 export function isLeftOutDirectoryName(name String) returns bool
 	return name.startsWith(".") or name == "bin" or name == "obj"
 end 'isLeftOutDirectoryName'
+
+let sourceExtension = ".maxon"
+
+let testsExtension = ".maxtest"
+
+let projectExtension = ".maxproj"
+
+let ignoreMarkerName = ".maxonignore"
+
+// isDotNameUnreadByABuild is whether the name starts with a dot and a build reads no file of it (project.entryRole).
+function isDotNameUnreadByABuild(name String) returns bool
+	if not name.startsWith(".") then return false
+	let source = name.endsWith(sourceExtension) and name != sourceExtension
+	return not (source or name.endsWith(testsExtension) or name.endsWith(projectExtension) or name == ignoreMarkerName)
+end 'isDotNameUnreadByABuild'
 
 // generatedMarker is what the name of a file a generator writes has, whatever its extension, but for unmarkedGeneratedFiles.
 let generatedMarker = "_gen."

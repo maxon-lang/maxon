@@ -9,9 +9,12 @@
 # does not change what builds this tree. The pin is read from the checkout, so a commit and the seed that builds it travel
 # together.
 #
-# ⭐ A SEED IS ONE DIRECTORY, put in place by one rename (lib/seed.sh), so no fetch takes a lock: of two at once one wins
-# and the other drops its own. A staging it replaces is set aside first, as `<staging>.replaced.<random>`, which the gate
-# removes where this does not.
+# ⭐ A SEED IS ONE DIRECTORY, put in place by one rename (lib/seed.sh), so no fetch takes a lock. What has the staging's name
+# is set aside first, in `<staging>.replaced.<random>.<n>/`, and looked at again there, since another fetch may have put a
+# whole seed in its place meanwhile: that one goes back, but for a repair, and nothing set aside is removed before a whole
+# seed is in place. Between the two renames the staging has no name, which no order of renames avoids: whoever finds it so
+# looks again for a moment before it refuses. A fetch that HUP, INT or TERM ends puts back what it set aside where nothing
+# has the place; what one that is killed leaves, the gate removes. fetch-seed.ps1 takes the same steps.
 #
 # ⛔ THE ARCHIVE IS CHECKED AGAINST THE `SHA256SUMS` BESIDE IT BEFORE IT IS UNPACKED, and a release without one is refused:
 # a pinned seed means exactly the bytes that were frozen.
@@ -84,7 +87,8 @@ case "$output" in
 	*)     output="$caller/$output" ;;
 esac
 
-cd "$scripts/../.."
+# A CDPATH would have `cd` search it for a relative path, and print what it found.
+CDPATH= cd -- "$scripts/../.."
 . tools/scripts/lib/seed.sh
 
 target="$(maxon_host_target)"
@@ -99,19 +103,91 @@ if [ "$if_stale" = 1 ] && seed_installed_whole "$library" "$tag" "$target"; then
 	exit 0
 fi
 
+# Whether anything has the name $1, a link to nothing too.
+present() {
+	[ -e "$1" ] || [ -L "$1" ]
+}
+
+# `mv` moves into a directory that is there. A directory that has the compiler's name cannot go into one that holds a
+# compiler, so its rename onto a whole seed is refused: a seed on its way to the staging's name, and one set aside, have it.
+seat="maxon"
+
+# How often, and at what pause in seconds, the staging is looked at again before a fetch refuses.
+looks=50
+look_pause=0.1
+
 # Without --if-stale the staging that is there is replaced; one that another fetch puts there meanwhile is kept.
-replace=0
-[ "$if_stale" = 1 ] || [ ! -e "$library" ] || replace=1
+repair=0
+[ "$if_stale" = 1 ] || ! present "$library" || repair=1
+
+# Where this fetch stages, the directory it last set something aside in, and what goes back where nothing has the place, each
+# empty where there is none.
+partial=""
+aside=""
+set_asides=0
+back=""
+settled=0
+
+# Renames what has the staging's name into a directory of its own.
+set_aside() {
+	set_asides=$((set_asides + 1))
+	aside="$asides.$set_asides"
+	{ mkdir "$aside" && mv -f "$library" "$aside/$seat"; } 2> "$refusal" || return 1
+	choose_back
+}
+
+# The last whole seed set aside goes back, and the first thing set aside where none is whole.
+choose_back() {
+	[ -n "$aside" ] || return 0
+
+	if seed_installed_whole "$aside/$seat" "$tag" "$target" || { [ -z "$back" ] && present "$aside/$seat"; }; then
+		back="$aside/$seat"
+	fi
+}
+
+# Renames $1 to the staging's name where nothing has it.
+take_place() {
+	! present "$library" || return 1
+	mv -f "$1" "$library" 2> "$refusal" || return 1
+	[ -d "$library/$seat" ] || return 0
+	# It went into a staging with no compiler, which another fetch put back meanwhile.
+	mv -f "$library/$seat" "$1" 2> "$refusal" || true
+	return 1
+}
+
+# Puts back what a fetch that did not come to its end set aside, and removes what is aside once a whole seed has the place.
+finish() {
+	trap '' HUP INT TERM
+
+	if [ "$settled" = 0 ]; then
+		choose_back
+		[ -z "$back" ] || take_place "$back" || true
+	fi
+
+	if [ "$settled" = 1 ] || seed_installed_whole "$library" "$tag" "$target"; then
+		remove="rm -rf"
+	else
+		remove="rmdir"
+	fi
+
+	while [ "$set_asides" -gt 0 ]; do
+		$remove "$asides.$set_asides" 2>/dev/null || true
+		set_asides=$((set_asides - 1))
+	done
+
+	[ -z "$partial" ] || rm -rf "$partial"
+}
 
 . tools/scripts/lib/archive.sh
 
 mkdir -p "${library%/*}"
-partial="$(mktemp -d "$library.partial.XXXXXX")"
-aside=""
-trap 'rm -rf "$partial" ${aside:+"$aside"}' EXIT
+trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+partial="$(mktemp -d "$library.partial.XXXXXX")"
+asides="$library.replaced.${partial##*.}"
+refusal="$partial/refusal"
 
 work="$partial/fetch"
 mkdir "$work"
@@ -158,31 +234,46 @@ if [ -n "$missing" ]; then
 	exit 1
 fi
 
-mv "$release/maxon" "$release/runtime" "$release/stdlib" "$partial/"
-chmod +x "$partial/maxon"
-printf '%s %s\n' "$tag" "$target" > "$partial/maxon$SeedRecordSuffix"
+mkdir "$partial/$seat"
+mv "$release/maxon" "$release/runtime" "$release/stdlib" "$partial/$seat/"
+chmod +x "$partial/$seat/maxon"
+printf '%s %s\n' "$tag" "$target" > "$partial/$seat/maxon$SeedRecordSuffix"
 rm -rf "$work"
 
-if [ "$replace" = 1 ] || ! seed_installed_whole "$library" "$tag" "$target"; then
-	if [ -e "$library" ]; then
-		# A name of its own, which no directory has: `mv` would move into one that is there. Another fetch may set the
-		# staging aside first.
-		aside="$(mktemp -d "$library.replaced.XXXXXX")"
-		rmdir "$aside"
-		mv "$library" "$aside" || [ ! -e "$library" ] || { echo "fetch-seed.sh: cannot replace $library" >&2; exit 1; }
+# A repair ends once its own seed was in place, and any other fetch once a whole one is.
+while [ "$repair" = 1 ] || ! seed_installed_whole "$library" "$tag" "$target"; do
+	! present "$library" || set_aside || true
+	seed="$partial/$seat"
+
+	# The whole seed that another fetch put there since this one looked.
+	if [ "$repair" = 0 ] && [ -n "$back" ] && seed_installed_whole "$back" "$tag" "$target"; then
+		seed="$back"
 	fi
 
-	if ! mv "$partial" "$library"; then
-		# A gate's sweep may have taken what was set aside; a second fetch installs the seed then.
-		[ -z "$aside" ] || [ ! -e "$aside" ] || mv "$aside" "$library"
-		echo "fetch-seed.sh: cannot put the seed at $library" >&2
+	if take_place "$seed"; then
+		repair=0
+		aside=""
+		back=""
+		continue
+	fi
+
+	# The place is not left empty while this waits.
+	if [ -n "$back" ] && take_place "$back"; then
+		aside=""
+		back=""
+	fi
+
+	if [ "$looks" = 0 ]; then
+		reason="$(cat "$refusal")"
+		[ -d "$partial/$seat" ] || reason="the seed that this fetch put there is gone"
+		echo "fetch-seed.sh: cannot replace $library: $reason" >&2
 		exit 1
 	fi
 
-	# `mv` moves into a directory that is there, which another fetch put there first.
-	rm -rf "$library/${partial##*/}"
-fi
+	looks=$((looks - 1))
+	sleep "$look_pause"
+done
 
-seed_installed_whole "$library" "$tag" "$target" || { echo "fetch-seed.sh: $library is not whole after the fetch" >&2; exit 1; }
+settled=1
 echo "fetch-seed.sh: installed $tag ($target) in $library" >&2
 printf '%s\n' "$compiler"

@@ -1,9 +1,6 @@
 # WHERE THIS HOST'S MAXON BINARIES ARE, AND WHAT EACH TARGET CALLS ITS BINARY AND ITS ARCHIVE —
 # read ONCE, from `tools/scripts/targets/targets.tsv`, for every script that drives or ships one.
 #
-# POSIX sh, because `tools/gate.sh` is `#!/bin/sh` and sources it: no `local` (a
-# function that needs its own variables runs in a `( )` subshell), no `[[`, no arrays.
-#
 # ⛔ THE FACT THIS FILE HOLDS IS "AN EXECUTABLE IS CALLED `foo.exe` ON WINDOWS AND `foo` EVERYWHERE
 #    ELSE", written ONCE so no script derives it again. A script that spells `.exe` itself works on
 #    one host and silently finds nothing on the other — reporting "no compiler" about a tree holding

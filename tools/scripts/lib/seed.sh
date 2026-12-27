@@ -30,16 +30,15 @@ seed_pinned_tag() {
 	printf '%s' "$tag"
 }
 
-# Whether the record at $1 is the one line $2 and nothing after it.
+# Whether the record at $1 is the one line $2 and nothing after it. Another fetch may rename it away at any time, so one that
+# cannot be opened is none.
 seed_record_is() {
-	local line extra
-
-	[ -f "$1" ] || return 1
+	local line="" extra=""
 
 	{
 		IFS= read -r line || [ -n "$line" ] || return 1
 		! IFS= read -r extra && [ -z "$extra" ] || return 1
-	} < "$1"
+	} 2>/dev/null < "$1" || return 1
 
 	[ "${line%$'\r'}" = "$2" ]
 }

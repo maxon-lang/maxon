@@ -8,7 +8,8 @@
 // tools/wsllauncher/ by the compiler of the run that asks for it). Each is
 // built into bin/ under its directory's name, and kept there with a stamp of what it was built from, so that a run whose inputs are as
 // they were runs the program it kept and builds nothing, and a landing that rebases between its checks builds the program again from
-// what the rebase left, never running one made before it.
+// what the rebase left, never running one made before it. tools/gate/, the gate itself, is kept by the same rule, which `gate
+// prepare` applies for the launchers (prepareGate).
 
 // converterSource is the converter's program.
 export let converterSource = "tools/convert"
@@ -47,6 +48,15 @@ export let instructionCounterSource = "tools/scripts/instructions"
 export let gateSource = "tools/gate"
 
 let stampSuffix = ".stamp"
+
+// The name in bin/ that the gate is built under before it replaces bin/gate whole.
+export let preparedGateName = "gate-next"
+
+// Launchers that keep `bin/gate.fingerprint` (`bin\gate.exe.fingerprint`) run bin/gate as their own build where that file matches, so
+// a checkout that moves to such a commit must not find it beside another gate.
+let launcherStampSuffix = ".fingerprint"
+
+let buildWaitLine = "waiting for another build of the gate in this checkout"
 
 // seedBuildFlagsSource holds the flags of every build by the seed, one to a word: the launchers read it for their builds of
 // the gate, and the action seed-tool for its builds of a program of tools/.
@@ -93,12 +103,139 @@ function libraryOf(root String, compiler String, name String) returns String thr
 	panic("libraryOf: the walk up ends only by returning or throwing")
 end 'libraryOf'
 
-// key is what a built program of a source of the repository at root stands for: the compiler and the source by name, the flags of
-// the build, and the content of every input of it.
-function key(root String, compiler String, source String, flags StringArray) returns String throws sys.Failure
-	let digest = try stamp.pathsDigest(root, paths: try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
-	return "{compiler}\n{source}\n{flags.joined(separator: " ")}\n{digest}"
-end 'key'
+// stampHead is the part of a key that is known without a look at any input.
+function stampHead(compiler String, source String, flags StringArray) returns String
+	return "{compiler}\n{source}\n{flags.joined(separator: " ")}"
+end 'stampHead'
+
+// stampName is the name in bin/ of the stamp of the program of the name, whose executable has the suffix: a checkout that both
+// Windows and WSL run holds two of each.
+function stampName(name String, suffix String) returns String
+	return "{name}{suffix}{stampSuffix}"
+end 'stampName'
+
+// Standing is how a kept program stands to its inputs.
+union Standing
+	// The stamp keeps their listing as it is.
+	listed
+	// The stamp is of their content, under a listing that it does not keep.
+	unlisted(content String, listing stamp.Listing)
+	stale
+end 'Standing'
+
+// KeptProgram is a program of the repository at root that bin/ keeps with a stamp: its key and, once every input is a while old,
+// their listing (stamp.pathsListing), which says without reading a file that nothing was written since.
+type KeptProgram
+	var root as String
+	var compiler as String
+	var source as String
+	var name as String
+	var env as EnvMap
+	var flags as StringArray
+
+	static function make(root String, compiler String, source String, name String, consumes env EnvMap, flags StringArray) returns KeptProgram
+		return KeptProgram{root: root.clone(), compiler: compiler.clone(), source: source.clone(), name: name.clone(), env: env, flags: flags.clone()}
+	end 'make'
+
+	// executable is absolute: a build runs in the root.
+	function executable() returns String throws sys.Failure
+		return try sys.absolute(root, path: compilers.named(name))
+	end 'executable'
+
+	function stampPath() returns String
+		return sys.inRoot(root, path: FilePath.joinedSpelling(compilers.binDirectory, name: stampName(name, suffix: hosts.executableSuffix())))
+	end 'stampPath'
+
+	function listing() returns stamp.Listing throws sys.Failure
+		return try stamp.pathsListing(root, paths: try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
+	end 'listing'
+
+	// contentKey is what a built program of the listed inputs stands for: the compiler and the source by name, the flags of the
+	// build, and the content of every input.
+	function contentKey(listed stamp.Listing) returns String throws sys.Failure
+		let digest = try stamp.filesDigest(listed.files)
+		return "{stampHead(compiler, source: source, flags: flags)}\n{digest}"
+	end 'contentKey'
+
+	// installed is what the file system says of the executable, by which one that another has since put there is told from it,
+	// whatever the clock reads.
+	function installed() returns FileStamp throws sys.Failure
+		let exe = try self.executable()
+		let at = try sys.pathOf(exe)
+		return try FileStamp.of(at) otherwise throw sys.fail("cannot read {exe}")
+	end 'installed'
+
+	// kept is the stamp of the program that is there, none where the program or its stamp is not.
+	function kept() returns Option with String throws sys.Failure
+		if not File.exists(try sys.pathOf(try self.executable())) then return Option.none
+		let at = try sys.pathOf(stampPath())
+		let text = try File.readText(at) otherwise return Option.none
+		return Option.some(text)
+	end 'kept'
+
+	// standing is how the program stands to its inputs, by their listing where the stamp keeps it, else by their content. It
+	// writes nothing, so a caller needs nothing to keep another build of the program out.
+	function standing() returns Standing throws sys.Failure
+		let kept = try self.kept()
+		if not kept.isSome() then return Standing.stale
+		let text = kept.clone().unwrap()
+		let listed = try self.listing()
+		if text.startsWith("{stampHead(compiler, source: source, flags: flags)}\n") and text.endsWith("\n{listed.digest}") then return Standing.listed
+		let content = try self.contentKey(listed)
+		if text != content and not text.startsWith("{content}\n") then return Standing.stale
+		return Standing.unlisted(content, listing: listed.clone())
+	end 'standing'
+
+	// isCurrent is whether the program is of its inputs as they are, whose listing the stamp then keeps if it can. The caller
+	// holds whatever keeps another build of the program out.
+	function isCurrent() returns bool throws sys.Failure
+		match consumes try self.standing() 'standing'
+			listed then return true
+			unlisted(content, listing) then try self.keepSettled(content, listed: listing)
+			stale then return false
+		end 'standing'
+		return true
+	end 'isCurrent'
+
+	// keepSettled has the stamp of that content keep the listing too, once the inputs are old enough for it to be kept.
+	function keepSettled(content String, listed stamp.Listing) throws sys.Failure
+		if listed.settled then try self.writeStamp(content, listed: listed)
+	end 'keepSettled'
+
+	function writeStamp(content String, listed stamp.Listing) throws sys.Failure
+		let text = "{content}\n{listed.digest}" if listed.settled else content.clone()
+		try sys.writeWhole(stampPath(), text: text)
+	end 'writeStamp'
+
+	// keep writes the stamp of a build that was begun on the inputs listed so and of that content. An input written while it ran
+	// leaves none.
+	function keep(content String, listed stamp.Listing) throws sys.Failure
+		let after = try self.listing()
+		if after.digest != listed.digest or (try self.contentKey(after)) != content then return
+		try self.writeStamp(content, listed: listed)
+	end 'keep'
+
+	// built runs the build into the executable at path, which is absolute.
+	function built(path String) returns ProgramBuild throws sys.Failure
+		var sourceArgs = StringArray.create(0)
+		sourceArgs.push(source.clone())
+		sourceArgs.append(flags.clone())
+		let compilerExe = try sys.absolute(root, path: compiler)
+		let args = try compilers.buildArgs(root, compiler: compilerExe, path: path, args: sourceArgs)
+		let out = try compilers.ran(root, env: env, name: compilerExe, args: args)
+		return ProgramBuild.make(out, command: sys.commandText(compilerExe, args: args))
+	end 'built'
+end 'KeptProgram'
+
+// ProgramBuild is how a build of a kept program ended, and the command that it was.
+type ProgramBuild
+	export var out as sys.Ran
+	export var command as String
+
+	static function make(consumes out sys.Ran, consumes command String) returns ProgramBuild
+		return ProgramBuild{out: out, command: command}
+	end 'make'
+end 'ProgramBuild'
 
 // program is the program of the source directory of the repository at root built by a compiler of the tree, in bin/ beside it under the
 // directory's name, built when the stamp beside it is not of its inputs as they are.
@@ -130,7 +267,7 @@ end 'isSeedBuilt'
 // executable cannot be written over.
 export let landingGateName = "gate-landing"
 
-// landingGate builds that gate from the tree's sources, as a launcher builds the running one, and gives the program.
+// landingGate builds that gate from the tree's sources, as `gate prepare` builds the running one, and gives the program.
 export function landingGate(root String, table hosts.Targets) returns String throws sys.Failure
 	return try seedProgram(root, seed: try compilers.librarySeed(root, table: table), source: gateSource, name: landingGateName)
 end 'landingGate'
@@ -143,25 +280,99 @@ export function wslLauncher(root String, compiler String) returns String throws 
 end 'wslLauncher'
 
 // builtProgram is the program of the source, a directory or a file, built by the compiler with the flags, in env, under the name in
-// bin/. A build whose inputs changed while it ran leaves no stamp. The build runs in root, so the program is an absolute path.
+// bin/.
 function builtProgram(root String, compiler String, source String, name String, env EnvMap, flags StringArray) returns String throws sys.Failure
 	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
-	let exe = try sys.absolute(root, path: compilers.named(name))
-	let stampPath = FilePath.joinedSpelling(compilers.binDirectory, name: "{name}{stampSuffix}")
-	let before = try key(root, compiler: compiler, source: source, flags: flags)
-	if File.exists(try sys.pathOf(exe)) and stamp.stampHolds(root, file: stampPath, stamp: before) then return exe
-	sys.remove(sys.inRoot(root, path: stampPath))
-	var sourceArgs = StringArray.create(0)
-	sourceArgs.push(source.clone())
-	sourceArgs.append(flags.clone())
-	let compilerExe = try sys.absolute(root, path: compiler)
-	let args = try compilers.buildArgs(root, compiler: compilerExe, path: exe, args: sourceArgs)
-	let out = try compilers.ran(root, env: env, name: compilerExe, args: args)
-	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compilerExe, args: args)}: {out.ending}")
-	let after = try key(root, compiler: compiler, source: source, flags: flags)
-	if after == before then try sys.writeText(sys.inRoot(root, path: stampPath), text: before)
+	let program = KeptProgram.make(root, compiler: compiler, source: source, name: name, env: env.clone(), flags: flags)
+	let exe = try program.executable()
+	let current = try program.isCurrent()
+	if current then return exe
+	sys.remove(program.stampPath())
+	let listed = try program.listing()
+	let content = try program.contentKey(listed)
+	let build = try program.built(exe)
+	if not build.out.succeeded then throw sys.fail("{build.out.output}{build.command}: {build.out.ending}")
+	try program.keep(content, listed: listed)
 	return exe
 end 'builtProgram'
+
+// PrepareWork is what a look at bin/gate leaves `gate prepare` to do under the build lock.
+enum PrepareWork
+	none
+	// The gate is current, and its stamp can keep a listing of the inputs.
+	keepListing
+	build
+end 'PrepareWork'
+
+function prepareWork(gate KeptProgram, anew bool) returns PrepareWork throws sys.Failure
+	if anew then return PrepareWork.build
+	match consumes try gate.standing() 'standing'
+		listed then return PrepareWork.none
+		unlisted(_, listing) then return PrepareWork.keepListing if listing.settled else PrepareWork.none
+		stale then return PrepareWork.build
+	end 'standing'
+end 'prepareWork'
+
+// prepareGate has bin/gate built from tools/gate/ by the pinned seed, against the library of its release, unless its stamp is of
+// its inputs as they are; anew builds it whatever was there as this preparation began. It fetches nothing, and a current gate
+// waits for no one. Of the launchers that find the gate stale at once, or none that they can run, one builds under the build lock
+// and the others wait and take what it built.
+export function prepareGate(root String, anew bool) throws sys.Failure
+	let gate = KeptProgram.make(root, compiler: try compilers.installedSeed(root), source: gateSource, name: binaryName(gateSource), env: compilers.cacheOffEnvironment(), flags: try seedBuildFlags(root))
+	let work = try prepareWork(gate, anew: anew)
+	if work == PrepareWork.none then return
+	// Looked at before any wait: a gate that another installs during it is not the one that a launcher could not run.
+	let found = try gate.installed()
+	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
+	let lockPath = try sys.pathOf(compilers.buildLockPath(sys.inRoot(root, path: hosts.bootstrapDirectory)))
+	let attempt = try buildLockFor(lockPath, work: work)
+	match consumes attempt 'attempt'
+		acquired(lock) then try preparedAndReleased(root, gate: gate, anew: anew, found: found, lock: lock)
+		heldByAnother then return
+	end 'attempt'
+end 'prepareGate'
+
+// buildLockFor takes the build lock for the work: a build waits for it, and says so, and a current gate takes it only where it is
+// free.
+function buildLockFor(path FilePath, work PrepareWork) returns FileLockAttempt throws sys.Failure
+	let untaken = "cannot take the build lock {path.path}"
+	if work == PrepareWork.keepListing then return try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise throw sys.fail(untaken)
+	return FileLockAttempt.acquired(try FileLock.acquireAnnouncing(path, kind: FileLockKind.exclusive, line: buildWaitLine, stream: LogStream.standardError) otherwise throw sys.fail(untaken))
+end 'buildLockFor'
+
+// preparedAndReleased prepares the gate under the build lock, and gives the lock up.
+function preparedAndReleased(root String, gate KeptProgram, anew bool, found FileStamp, consumes lock FileLock) throws sys.Failure
+	try preparedUnderLock(root, gate: gate, anew: anew, found: found) otherwise (error) 'failed'
+		compilers.releaseBuildLock(lock)
+		throw error
+	end 'failed'
+	compilers.releaseBuildLock(lock)
+end 'preparedAndReleased'
+
+// preparedUnderLock builds the gate beside bin/gate and then replaces that one whole, which a gate that runs from it permits.
+// A current gate is kept: where it is to be built anew, only one that was put there after it was found.
+function preparedUnderLock(root String, gate KeptProgram, anew bool, found FileStamp) throws sys.Failure
+	if not anew or (try gate.installed()).changedSince(found) 'current'
+		let current = try gate.isCurrent()
+		if current then return
+	end 'current'
+	let listed = try gate.listing()
+	let content = try gate.contentKey(listed)
+	let next = try sys.absolute(root, path: compilers.named(preparedGateName))
+	let build = try gate.built(next)
+	if not build.out.succeeded 'unbuilt'
+		// The launcher that finds a gate unable to prepare itself builds one with the seed, which shows the whole output.
+		if anew then printError(build.out.output)
+		throw sys.fail("{build.command} failed: {build.out.ending}")
+	end 'unbuilt'
+	printError(build.out.output)
+	let exe = try gate.executable()
+	sys.remove(gate.stampPath())
+	sys.remove("{exe}{launcherStampSuffix}")
+	try sys.copyFile(next, to: exe)
+	sys.remove(next)
+	try gate.keep(content, listed: listed)
+end 'preparedUnderLock'
 
 // generate runs the generators, which write the generated files again from their inputs: those of tools/gen/, built by the seed against
 // its release's own runtime/ and stdlib/ (compilers.librarySeed). The

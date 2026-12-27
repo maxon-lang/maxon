@@ -20,25 +20,42 @@ test 'left-out directory names are dot names, bin, and obj'
 	end 'kept'
 end 'left-out directory names are dot names, bin, and obj'
 
-// A gate that no launcher started (one run by hand, or a landing's whose rebase brought the launchers in) is named by no launcher: the
-// gate names itself to what it starts, so that its own tests, run under it, never build over it.
-test 'a program that the gate starts is told the gates above this process, and this process last, however it was started'
+// A gate names itself, after those above it, however it was started, so that its own tests, run under it, never build over it.
+test 'a gate tells the programs it starts the gates above it and then itself, and knows itself among them however it is spelled'
 	let own = (try Process.executablePath() otherwise panic("the running test has no path")).path.clone()
-	let above = try Process.environmentVariable(runningGatesVariable) otherwise ""
-	let wanted = own if above == "" else "{above}{pathListSeparator}{own}"
-	var args = StringArray.create(0)
-	#if os(Windows)
-		let program = "powershell"
-		args.append(["-NoProfile", "-Command", "[Console]::Out.Write($env:{runningGatesVariable})"])
-	#else
-		let program = "sh"
-		args.append(["-c", "printf %s \"${runningGatesVariable}\""])
+	let before = try Process.environmentVariable(runningGatesVariable) otherwise ""
+	var above = StringArray.create(0)
+	above.push(FilePath.joinedSpelling(try absolute(repositoryRoot, path: ".") otherwise panic("no root"), name: "no such gate"))
+	above.push(own.clone())
+	#if not os(Windows)
+		let link = "{try temporaryDirectory("maxon-gatelink-") otherwise panic("no directory")}/link"
+		_ = try capture(repositoryRoot, env: noEnvironment(), name: "ln", args: ["-s", own.clone(), link.clone()]) otherwise panic("no link")
+		above.push(link.clone())
 	#endif
-	let out = try ran(repositoryRoot, env: noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
-		panic("{error.text()}")
-	end 'unstarted'
-	if not out.succeeded or out.standardOutput != wanted then panic("{commandText(program, args: args)}: {out.ending}, wanted {wanted}:\n{out.output}")
-end 'a program that the gate starts is told the gates above this process, and this process last, however it was started'
+	for (i, gate) in above.enumerated() 'above'
+		try Process.setEnvironmentVariable(runningGatesVariable, value: gate.clone()) otherwise panic("not set")
+		let nested = try joinRunningGates() otherwise panic("not joined")
+		Expect.equal(nested, expected: i > 0, message: gate)
+		let joined = try Process.environmentVariable(runningGatesVariable) otherwise panic("not set")
+		Expect.equal(joined, expected: "{gate}{pathListSeparator}{own}")
+		var args = StringArray.create(0)
+		#if os(Windows)
+			let program = "powershell"
+			args.append(["-NoProfile", "-Command", "[Console]::Out.Write($env:{runningGatesVariable})"])
+		#else
+			let program = "sh"
+			args.append(["-c", "printf %s \"${runningGatesVariable}\""])
+		#endif
+		let out = try ran(repositoryRoot, env: noEnvironment(), name: program, args: args) otherwise (error) 'unstarted'
+			panic("{error.text()}")
+		end 'unstarted'
+		Expect.equal(out.standardOutput, expected: joined, message: "{commandText(program, args: args)}: {out.ending}")
+	end 'above'
+	#if not os(Windows)
+		removeTree(try directoryOf(link) otherwise panic("no directory"))
+	#endif
+	try Process.setEnvironmentVariable(runningGatesVariable, value: before) otherwise panic("not set")
+end 'a gate tells the programs it starts the gates above it and then itself, and knows itself among them however it is spelled'
 
 // ranInheritingShell runs the script in the host's shell with the gate's own streams and gives how it ended.
 function ranInheritingShell(script String) returns TerminationStatus

@@ -1,5 +1,6 @@
 // The gate in Maxon: every command of the repository's checks, builds, renewals, regenerations and landings, each a module,
-// which tools/gate.ps1 and tools/gate.sh build with the seed and start in the repository's root (tools/gate/README.md).
+// which tools/gate.ps1 and tools/gate.sh start in the repository's root, once it has prepared itself (`gate prepare`,
+// tools/gate/README.md).
 
 let exitOK = 0 as ExitCode
 
@@ -9,6 +10,11 @@ let exitUsage = 2 as ExitCode
 
 // runRoot is the repository's root as the gate names it: the directory it runs in, which atRoot holds it to.
 let runRoot = "."
+
+let prepareCommand = "prepare"
+
+// anewFlag has `gate prepare` build bin/gate whatever was there as it began (programs.prepareGate).
+let anewFlag = "--anew"
 
 let lockedCommand = "locked"
 
@@ -80,6 +86,7 @@ let helpFlag = "--help"
 function commandForms() returns StringArray
 	var forms = StringArray.create(0)
 	forms.push("{lockedCommand} -- <program> [args...]")
+	forms.push("{prepareCommand} [{anewFlag}]")
 	forms.push("{selfabCommand} [--base=<rev>] [--base-compiler=<path>] [--runs=N] [--full] [--root=.] [--note=TEXT]")
 	forms.push("{stdlibCommand} [--check]")
 	forms.push("{selfTimeCommand} [--control] [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]")
@@ -144,6 +151,10 @@ let wslUtf8On = "1"
 
 function main() returns ExitCode
 	try Process.setEnvironmentVariable(wslUtf8Variable, value: wslUtf8On) otherwise panic("gate: the system did not set {wslUtf8Variable}")
+	let nested = try sys.joinRunningGates() otherwise (error) 'unnamed'
+		printError("{error.text()}\n")
+		return exitFailed
+	end 'unnamed'
 	let args = CommandLine.args()
 	let rest = wordsFrom(args, first: 2)
 	if args.count() < 2 'none'
@@ -168,6 +179,8 @@ function main() returns ExitCode
 		printError("gate: run it in the repository's root, which holds {rootMarks().joined(separator: " and ")}: .\\tools\\gate.ps1 or ./tools/gate.sh go there\n")
 		return exitUsage
 	end 'elsewhere'
+	// prepare reads no table and takes the build lock alone: it is what a launcher runs before the gate, whatever else runs.
+	if command == prepareCommand then return prepare(rest, nested: nested)
 	// locked needs no seed or table, and leaves bin/ as it is: the programs it runs are the caller's.
 	if command == lockedCommand then return locked(rest)
 	// settled asks git alone, as `release publish-seed` does before it tags HEAD: it needs no seed or table and takes no lock.
@@ -214,6 +227,24 @@ function main() returns ExitCode
 	held.release()
 	return code
 end 'main'
+
+// prepare has bin/gate built where it is not of its sources as they are (programs.prepareGate). Under a gate that runs this
+// executable it builds nothing, since the build would write over it.
+function prepare(args StringArray, nested bool) returns ExitCode
+	var anew = false
+	if args.count() == 1 and args.get(0) == anewFlag 'anew'
+		anew = true
+	end 'anew' else if args.count() != 0 'words'
+		printError("{usage()}\n")
+		return exitUsage
+	end 'words'
+	if nested and not anew then return exitOK
+	try programs.prepareGate(runRoot, anew: anew) otherwise (error) 'unprepared'
+		printError("gate prepare: {error.text()}\n")
+		return exitFailed
+	end 'unprepared'
+	return exitOK
+end 'prepare'
 
 // lockFor takes the machine's lock for the command: a timing gives way to every other user of it.
 function lockFor(command String) returns sys.MachineHold throws sys.Failure

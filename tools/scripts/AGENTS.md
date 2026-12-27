@@ -10,7 +10,7 @@ Work here is compiler work.
   target or a runner but `runs-on:` followed by the `services` row's runner (the repository-fact test in
   `tests/servers/cli`).
 - `lib/host-binaries.sh` reads it too, in awk, for the shell that runs before a compiler can be fetched (the host's
-  target of the seed fetch, `gate.sh` and `lib/seed.sh`), until maxon-lang/maxon#785 rewrites them. A script that
+  target of the seed fetch and `lib/seed.sh`), until maxon-lang/maxon#785 rewrites them. A script that
   sources it asks its functions and parses no row itself.
 - The options and selectors of `ci targets` are held by the tests of `tools/ci` (`matrix.maxtest`), and the reader's
   by those of `tools/gen/targets`. A new option or selector gets a case there.
@@ -27,6 +27,8 @@ Linux (docs/COMPILER.md, "Counting a program's instructions"). The gate builds i
 
 - Never edit a script while a background job is running it: bash reads a script incrementally by byte
   offset, so an edit shifts the bytes under the live interpreter. Copy it and edit the copy.
+- A relative `cd` is written `CDPATH= cd -- <path>`: with a CDPATH, `cd` searches it for the path and prints where it went, so
+  the script runs in another checkout, or `$(cd <path> && pwd)` gives two lines.
 - Under `set -o pipefail`, an early-exiting reader (`grep -q`, `head -n`, `grep -m`, `sed q`) closes the
   pipe and the writer dies of SIGPIPE, so a pipeline whose `grep` matched reports 141 — only on a big
   input with an early match. Use `grep -q PAT <<<"$VAR"`, a `case` glob, or a temp file; keep `pipefail`.

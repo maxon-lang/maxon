@@ -6,7 +6,8 @@ function written(path String, text String)
 end 'written'
 
 function keyOf(root String, compiler String) returns String
-	return try key(root, compiler: compiler, source: converterSource, flags: StringArray.create(0)) otherwise panic("no key")
+	let program = KeptProgram.make(root, compiler: compiler, source: converterSource, name: binaryName(converterSource), env: sys.noEnvironment(), flags: StringArray.create(0))
+	return try program.contentKey(try program.listing()) otherwise panic("no key")
 end 'keyOf'
 
 function seedFlagsOf(root String) returns String
@@ -73,3 +74,90 @@ test 'the programs that a job of CI, the site and the generators need are built 
 		Expect.isFalse(isSeedBuilt(source), message: source)
 	end 'byTree'
 end 'the programs that a job of CI, the site and the generators need are built by the seed, and the others by the tree'
+
+// KeptTree is a tree with a program of bin/ whose stamp was kept once its inputs were old.
+type KeptTree
+	var root as String
+	var program as KeptProgram
+	var sourceFile as String
+
+	static function make() returns KeptTree
+		let root = try sys.temporaryDirectory("maxon-keptstamp-") otherwise panic("no directory")
+		let compiler = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "seed"), name: "maxon")
+		let sourceFile = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: converterSource), name: "main.maxon")
+		for file in [compiler.clone(), sourceFile.clone(), FilePath.joinedSpelling(root, name: "seed/runtime/rt.maxon"), FilePath.joinedSpelling(root, name: "seed/stdlib/lib.maxon")] 'inputs'
+			written(file, text: "a")
+			try sys.dateBack(file, secondsAgo: 3600) otherwise panic("not dated")
+		end 'inputs'
+		let program = KeptProgram.make(root, compiler: compiler, source: converterSource, name: "convert", env: sys.noEnvironment(), flags: StringArray.create(0))
+		written(try program.executable() otherwise panic("no executable"), text: "built")
+		keptNow(program)
+		return KeptTree{root: root, program: program, sourceFile: sourceFile}
+	end 'make'
+end 'KeptTree'
+
+function keptNow(program KeptProgram)
+	let listed = try program.listing() otherwise panic("no listing")
+	let content = try program.contentKey(listed) otherwise panic("no content")
+	try program.keep(content, listed: listed) otherwise panic("not kept")
+end 'keptNow'
+
+function listedOf(program KeptProgram) returns bool
+	let standing = try program.standing() otherwise panic("no answer")
+	return match standing 'standing'
+		listed gives true
+		unlisted(_, _) gives false
+		stale gives false
+	end 'standing'
+end 'listedOf'
+
+function currentOf(program KeptProgram) returns bool
+	return try program.isCurrent() otherwise panic("no answer")
+end 'currentOf'
+
+test 'an equal listing is current without a file read, and the content decides otherwise'
+	let kept = KeptTree.make()
+	Expect.isTrue(listedOf(kept.program), message: "the listing of old inputs")
+	// The same bytes written again are current, and a listing of an input this young is not kept.
+	written(kept.sourceFile, text: "a")
+	Expect.isFalse(listedOf(kept.program))
+	Expect.isTrue(currentOf(kept.program))
+	Expect.isFalse(listedOf(kept.program), message: "a young input keeps no listing")
+	try sys.dateBack(kept.sourceFile, secondsAgo: 60) otherwise panic("not dated")
+	Expect.isTrue(currentOf(kept.program))
+	Expect.isTrue(listedOf(kept.program), message: "an old one does")
+	// Other bytes of the same size with an older time than the stamp.
+	written(kept.sourceFile, text: "b")
+	try sys.dateBack(kept.sourceFile, secondsAgo: 7200) otherwise panic("not dated")
+	Expect.isFalse(listedOf(kept.program))
+	Expect.isFalse(currentOf(kept.program))
+	sys.removeTree(kept.root)
+end 'an equal listing is current without a file read, and the content decides otherwise'
+
+test 'a program that is gone is not current, whatever its stamp says'
+	let kept = KeptTree.make()
+	sys.remove(try kept.program.executable() otherwise panic("no executable"))
+	Expect.isFalse(listedOf(kept.program))
+	Expect.isFalse(currentOf(kept.program))
+	sys.removeTree(kept.root)
+end 'a program that is gone is not current, whatever its stamp says'
+
+// A checkout on a Windows disk is run by Windows and by WSL, whose executables differ by their suffix.
+test 'Windows and another system keep a stamp and a build lock each in one checkout'
+	Expect.equal(stampName("gate", suffix: ".exe"), expected: "gate.exe.stamp")
+	Expect.equal(stampName("gate", suffix: ""), expected: "gate.stamp")
+	Expect.isTrue(compilers.buildLockPath(".bootstrap", suffix: ".exe") != compilers.buildLockPath(".bootstrap", suffix: ""))
+end 'Windows and another system keep a stamp and a build lock each in one checkout'
+
+// A source that an editor's save had taken away as the inputs were listed, and has put back as they are read, is in neither: a
+// stamp of a listing without it and a content with it would be current once it was deleted.
+test 'the content that a listing is kept beside is of the files it lists'
+	let kept = KeptTree.make()
+	sys.remove(kept.sourceFile)
+	let listed = try kept.program.listing() otherwise panic("no listing")
+	let without = try kept.program.contentKey(listed) otherwise panic("no content")
+	written(kept.sourceFile, text: "a")
+	let read = try kept.program.contentKey(listed) otherwise panic("no content")
+	sys.removeTree(kept.root)
+	Expect.equal(read, expected: without)
+end 'the content that a listing is kept beside is of the files it lists'

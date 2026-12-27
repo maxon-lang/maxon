@@ -24,7 +24,8 @@
 
 set -euo pipefail
 
-repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+# A CDPATH would have `cd` search it for a relative path, and print what it found.
+repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 cd "$repo_root"
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/archive.sh

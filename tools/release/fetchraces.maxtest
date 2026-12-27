@@ -1,0 +1,210 @@
+// A fetch of the seed beside another one, one that a signal ends, and one over a staging that is a link: a seed that is whole
+// is never lost, and one is there at the end. The renames of tools/scripts/fetch-seed.sh are held by a stand-in for `mv`.
+
+// Makes `link` name the directory: a junction on Windows, which needs no privilege.
+function linkTo(directory FilePath, link FilePath)
+	#if os(Windows)
+		try Link.createJunction(link, target: directory) otherwise panic("{link.path} cannot be made")
+	#else
+		try Link.create(link, target: directory.path) otherwise panic("{link.path} cannot be made")
+	#endif
+end 'linkTo'
+
+// Replaces the staging of seed tag A with a link to a copy of it, which it gives.
+function linkedStaging(checkout ScriptCheckout) returns FilePath
+	let staging = checkout.staging(seedTagA)
+	let elsewhere = checkout.root.join("elsewhere")
+	try copyTree(staging, to: elsewhere) otherwise panic("cannot copy {staging.path}")
+	_ = Directory.removeTree(staging)
+	linkTo(elsewhere, link: staging)
+	return elsewhere
+end 'linkedStaging'
+
+// A repair of a linked staging, and a fetch by `ifStale` of one that is not whole, replace the link and leave what it names.
+function expectLinkAloneReplaced(fetch FetchRequest, ifStale String) throws TestFailure
+	let seeded = SeededCheckout.make(fetch)
+	let elsewhere = linkedStaging(seeded.checkout)
+	let staging = seeded.checkout.staging(seedTagA)
+	let compiler = "{compilerName}{scriptTarget().executableSuffix}"
+	try scriptRan(readingFrom(fetch(seeded.checkout, StringArray.create(0)), base: fileBase(seeded.mirror))).expectSuccess()
+	try Expect.isFalse(Link.exists(staging), message: "the staging is still a link")
+	try expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	try expectStaging(elsewhere, tag: seedTagA, payload: "seed-a")
+	_ = Directory.removeTree(staging)
+	_ = Directory.removeTree(elsewhere.join("stdlib"))
+	linkTo(elsewhere, link: staging)
+	try scriptRan(readingFrom(fetch(seeded.checkout, [ifStale.clone()]), base: fileBase(seeded.mirror))).expectSuccess()
+	try Expect.isFalse(Link.exists(staging), message: "the staging is still a link")
+	try expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	try Expect.equal(assetListing(elsewhere), expected: "{compiler} {compiler}{seedRecordSuffix} runtime")
+	_ = Directory.removeTree(staging)
+	linkTo(elsewhere, link: staging)
+	_ = Directory.removeTree(elsewhere)
+	try scriptRan(readingFrom(fetch(seeded.checkout, [ifStale.clone()]), base: fileBase(seeded.mirror))).expectSuccess()
+	try expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	try Expect.isFalse(Link.exists(staging) or Directory.exists(elsewhere), message: "the target of the link was made")
+	seeded.remove()
+end 'expectLinkAloneReplaced'
+
+test 'a fetch over a staging that is a link replaces the link and leaves what it names'
+	expectLinkAloneReplaced(fetchRequest, ifStale: "--if-stale")
+end 'a fetch over a staging that is a link replaces the link and leaves what it names'
+
+// `cd` searches CDPATH for a relative path, and prints where it went.
+test 'a fetch installs into its own checkout whatever CDPATH says'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let other = SeededCheckout.make(fetchRequest)
+	for path in [".", "../{other.checkout.root.filename()}"] 'paths'
+		var request = fetchRequest(checkout, words: ["--if-stale"])
+		request.environment.upsert("CDPATH", value: path.clone())
+		expectPrinted(scriptRan(readingFrom(request, base: fileBase(mirror))), compiler: checkout.stagedCompiler(seedTagA))
+		expectOnlySeed(checkout, tag: seedTagA, payload: "seed-a")
+		_ = Directory.removeTree(checkout.bootstrap())
+	end 'paths'
+	other.remove()
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a fetch installs into its own checkout whatever CDPATH says'
+
+test 'a script goes to its own repository whatever CDPATH says'
+	for script in ["fetch-vendor.sh", "fixpoint.sh", "mac-host.sh"] 'scripts'
+		var request = ProcessRequest.of(bashProgram(), arguments: ["tools/scripts/{script}", "--help"], directory: repositoryRoot)
+		request.environment.upsert("CDPATH", value: ".")
+		let run = scriptRan(request)
+		Expect.contains(run.said.toLower(), needle: "usage", message: script)
+		Expect.isFalse(run.said.contains("No such file or directory"), message: run.said)
+	end 'scripts'
+end 'a script goes to its own repository whatever CDPATH says'
+
+// Which rename of the staging a test holds.
+enum HeldRename
+	// The one that sets aside what is there.
+	aside
+	// The one that puts a seed in its place.
+	place
+end 'HeldRename'
+
+// A file that marks the seed installed for seed tag A.
+function markOf(checkout ScriptCheckout) returns FilePath
+	return checkout.staging(seedTagA).join("stdlib").join("mark")
+end 'markOf'
+
+// The request, a fetch by its twin of `--if-stale` that is held at a rename while another one installs and marks its seed,
+// leaves that one's.
+function expectFirstKept(seeded SeededCheckout, consumes request ProcessRequest) throws TestFailure
+	let compiler = "{compilerName}{scriptTarget().executableSuffix}"
+	try File.delete(seeded.checkout.stagedCompiler(seedTagA)) otherwise panic("cannot delete the compiler")
+	let run = scriptRan(readingFrom(request, base: fileBase(seeded.mirror)))
+	try expectPrinted(run, compiler: seeded.checkout.stagedCompiler(seedTagA))
+	try expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	try Expect.isTrue(File.exists(markOf(seeded.checkout)), message: "the seed that the other fetch installed is gone: {run.said}")
+	try Expect.equal(assetListing(seeded.checkout.staging(seedTagA)), expected: "{compiler} {compiler}{seedRecordSuffix} runtime stdlib")
+end 'expectFirstKept'
+
+#if not os(Windows)
+	// A directory with a stand-in for `mv` that runs `held` before it does a rename for which `condition` holds, which names
+	// what is renamed by its path, $source, and its name, $from, and what it becomes by its name, $to.
+	function standInRenames(condition String, held String) returns FilePath
+		var lines = ["ends() \{ while [ $# -gt 2 ]; do shift; done; source=$1; from=$\{1##*/\}; to=$\{2##*/\}; \}"]
+		lines.push("ends \"$@\"")
+		lines.push("if {condition}; then")
+		lines.push(held.clone())
+		lines.push("fi")
+		lines.push("exec /bin/mv \"$@\"")
+		return standInCommands(["mv"], text: lines.joined(separator: "\n"))
+	end 'standInRenames'
+
+	// The same for the first such rename of the staging of seed tag A.
+	function standInRename(checkout ScriptCheckout, at HeldRename, held String) returns FilePath
+		let word = match at 'word'
+			aside gives "from"
+			place gives "to"
+		end 'word'
+		let staging = checkout.stagingName(seedTagA, target: scriptTarget().name)
+		return standInRenames("[ \"${word}\" = {staging} ] && mkdir \"$\{0%/*\}/held\" 2>/dev/null", held: held)
+	end 'standInRename'
+
+	// The shell's words for a fetch that no stand-in holds, in the checkout, which marks the seed it leaves.
+	function markedFetch(checkout ScriptCheckout) returns String
+		return "PATH='{searchPath()}' bash tools/scripts/fetch-seed.sh --if-stale >/dev/null 2>&1 && echo first > '{markOf(checkout).path}'"
+	end 'markedFetch'
+
+	test 'a fetch keeps the seed that another one installed after it looked'
+		for at in [HeldRename.aside, HeldRename.place] 'renames'
+			let seeded = SeededCheckout.make(fetchRequest)
+			let standIns = standInRename(seeded.checkout, at: at, held: markedFetch(seeded.checkout))
+			var request = fetchRequest(seeded.checkout, words: ["--if-stale"])
+			request.environment.upsert(hostPathVariable.clone(), value: pathBefore(standIns))
+			expectFirstKept(seeded, request: request)
+			_ = Directory.removeTree(standIns)
+			seeded.remove()
+		end 'renames'
+	end 'a fetch keeps the seed that another one installed after it looked'
+
+	// The repair says so once the staging is aside, and stays there for a second; the fetch, whose seed it took, goes on then.
+	test 'a fetch waits out the moment in which a repair has the staging aside'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		let fetching = standInRename(checkout, at: HeldRename.place, held: "/bin/mv \"$@\"\necho > installed\nread -r _ < aside\nexit 0")
+		let repairing = standInRename(checkout, at: HeldRename.place, held: "echo > aside\nsleep 1")
+		var lines = ["mkfifo installed aside"]
+		lines.push("PATH=\"$1:$PATH\" bash tools/scripts/fetch-seed.sh --if-stale >&2 & fetch=$!")
+		lines.push("read -r _ < installed")
+		lines.push("PATH=\"$2:$PATH\" bash tools/scripts/fetch-seed.sh >&2 & repair=$!")
+		lines.push("wait $fetch; echo \"fetch $?\"; wait $repair; echo \"repair $?\"")
+		let request = ProcessRequest.of(bashProgram(), arguments: ["-c", lines.joined(separator: "\n"), "bash", fetching.path.clone(), repairing.path.clone()], directory: checkout.root.path)
+		let run = scriptRan(readingFrom(request, base: fileBase(mirror)))
+		Expect.equal(run.stdout, expected: "fetch 0\nrepair 0\n", message: run.said)
+		expectOnlySeed(checkout, tag: seedTagA, payload: "seed-a")
+		_ = Directory.removeTree(fetching)
+		_ = Directory.removeTree(repairing)
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'a fetch waits out the moment in which a repair has the staging aside'
+
+	// A signal, and the status of a script that it ends.
+	type EndingSignal
+		var name as String
+		var status as ChildExitStatus
+
+		static function make(name String, status ChildExitStatus) returns Self
+			return Self{name: name.clone(), status: status}
+		end 'make'
+	end 'EndingSignal'
+
+	// A fetch with the words that the signal ends at the rename, after what was there is aside, puts that back.
+	function expectPutBack(signal EndingSignal, at HeldRename, words StringArray, whole bool) throws TestFailure
+		let seeded = SeededCheckout.make(fetchRequest)
+		let staging = seeded.checkout.staging(seedTagA)
+		writeTestFile(markOf(seeded.checkout), text: "there before\n")
+		if not whole then _ = Directory.removeTree(staging.join("runtime"))
+		let before = assetListing(staging)
+		let kill = "kill -{signal.name} \"$(cat process)\""
+		let held = match at 'held'
+			aside gives "/bin/mv \"$@\"\n{kill}\nexit 0"
+			place gives "{kill}\nexit 1"
+		end 'held'
+		let standIns = standInRename(seeded.checkout, at: at, held: held)
+		var arguments = ["-c", "echo $$ > process; exec bash tools/scripts/fetch-seed.sh \"$@\"", "bash"]
+		arguments.append(words.clone())
+		var request = ProcessRequest.of(bashProgram(), arguments: arguments, directory: seeded.checkout.root.path)
+		request.environment.upsert(hostPathVariable.clone(), value: pathBefore(standIns))
+		let run = scriptRan(readingFrom(request, base: fileBase(seeded.mirror)))
+		try Expect.equal(run.status, expected: signal.status, message: run.said)
+		try Expect.equal(seeded.checkout.listing(), expected: staging.filename(), message: run.said)
+		try Expect.equal(assetListing(staging), expected: before)
+		try Expect.equal(fileText(markOf(seeded.checkout)), expected: "there before\n")
+		_ = Directory.removeTree(standIns)
+		seeded.remove()
+	end 'expectPutBack'
+
+	test 'a fetch that a signal ends puts back what it set aside'
+		for signal in [EndingSignal.make("HUP", status: 129), EndingSignal.make("INT", status: 130), EndingSignal.make("TERM", status: 143)] 'signals'
+			for at in [HeldRename.aside, HeldRename.place] 'renames'
+				expectPutBack(signal, at: at, words: StringArray.create(0), whole: true)
+				expectPutBack(signal, at: at, words: ["--if-stale"], whole: false)
+			end 'renames'
+		end 'signals'
+	end 'a fetch that a signal ends puts back what it set aside'
+#endif

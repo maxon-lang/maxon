@@ -1169,7 +1169,7 @@ ship_seed_dist() {
 	local session="$1" key="$2" tag="$3" directory="$4" archive_name="$5" checksums_name="$6" staging
 
 	staging="$(marked_value staging "$(remote r_cmd_seed_dist_staging "$session" "$key" "$tag")")"
-	(cd "$directory" && MSYS_NO_PATHCONV=1 scp -q "${ssh_options[@]}" "$archive_name" "$checksums_name" "$scp_login:$staging/")
+	(CDPATH= cd -- "$directory" && MSYS_NO_PATHCONV=1 scp -q "${ssh_options[@]}" "$archive_name" "$checksums_name" "$scp_login:$staging/")
 	remote r_cmd_seed_dist_install "$session" "$key" "$tag"
 }
 
@@ -1277,7 +1277,8 @@ cmd_drop() {
 	remote r_cmd_drop "$1" "$2"
 }
 
-repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+# A CDPATH would have `cd` search it for a relative path, and print what it found.
+repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
 TempNamesTable="$repo_root/tools/scripts/lib/temp-names.tsv"
 . "$repo_root/tools/scripts/lib/system-temp.sh"
 

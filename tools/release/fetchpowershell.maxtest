@@ -93,4 +93,46 @@
 	test 'fetch-seed.ps1 fails at once on a 403, naming the URL and the answer'
 		expectRefusedOnce(seedTagForbidden, forbidden: Option.some(403 as HttpStatusNumber), needle: "403", fetch: powershellFetchRequest)
 	end 'fetch-seed.ps1 fails at once on a 403, naming the URL and the answer'
+
+	test 'fetch-seed.ps1 over a staging that is a junction replaces the junction and leaves what it names'
+		expectLinkAloneReplaced(powershellFetchRequest, ifStale: "-IfStale")
+	end 'fetch-seed.ps1 over a staging that is a junction replaces the junction and leaves what it names'
+
+	// Has the checkout's fetch-seed.ps1 do `held` before a rename, from `$From` to `$To`, for which `condition` holds. An alias
+	// goes before a function of its name, and the script reads the file that defines it.
+	function holdPowershellRename(checkout ScriptCheckout, condition String, held String)
+		let library = checkout.root.join("tools/scripts/lib/download.ps1")
+		var lines = [fileText(library), "function Move-Held([string]$From, [string]$To) \{"]
+		lines.push("	if ({condition}) \{ {held} \}")
+		lines.push("	return & (Get-Command Move-Entry -CommandType Function) $From $To")
+		lines.append(["\}", "Set-Alias Move-Entry Move-Held", ""])
+		writeTestFile(library, text: lines.joined(separator: "\n"))
+	end 'holdPowershellRename'
+
+	test 'fetch-seed.ps1 keeps the seed that another one installed after it looked'
+		for at in [HeldRename.aside, HeldRename.place] 'renames'
+			let seeded = SeededCheckout.make(powershellFetchRequest)
+			let word = match at 'word'
+				aside gives "$From"
+				place gives "$To"
+			end 'word'
+			let once = FilePath.toSlash(seeded.checkout.root.join("held").path)
+			let condition = "(Split-Path -Leaf {word}) -eq '{seeded.checkout.staging(seedTagA).filename()}' -and -not [IO.File]::Exists('{once}')"
+			let script = FilePath.toSlash(seeded.checkout.root.join("tools/scripts/fetch-seed.ps1").path)
+			let other = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '{script}' -IfStale | Out-Null"
+			holdPowershellRename(seeded.checkout, condition: condition, held: "[IO.File]::WriteAllText('{once}', ''); {other}; [IO.File]::WriteAllText('{FilePath.toSlash(markOf(seeded.checkout).path)}', 'first')")
+			expectFirstKept(seeded, request: powershellFetchRequest(seeded.checkout, words: ["-IfStale"]))
+			seeded.remove()
+		end 'renames'
+	end 'fetch-seed.ps1 keeps the seed that another one installed after it looked'
+
+	test 'fetch-seed.ps1 puts back what was there where the place refuses the seed'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		writeTestFile(markOf(seeded.checkout), text: "there before\n")
+		holdPowershellRename(seeded.checkout, condition: "$From -like '*.partial.*'", held: "return $false")
+		powershellFetchRan(seeded.checkout, base: fileBase(seeded.mirror), words: StringArray.create(0)).expectFailure(["cannot replace"])
+		expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+		Expect.equal(fileText(markOf(seeded.checkout)), expected: "there before\n")
+		seeded.remove()
+	end 'fetch-seed.ps1 puts back what was there where the place refuses the seed'
 #endif

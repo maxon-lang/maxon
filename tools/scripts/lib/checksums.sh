@@ -1,5 +1,5 @@
 # WHAT THE CHECKSUM FILE IS CALLED AND HOW A FILE IS HASHED — written ONCE, for every script that checks
-# one. POSIX sh for the reason `host-binaries.sh` gives.
+# one.
 
 ChecksumsAsset="SHA256SUMS"
 

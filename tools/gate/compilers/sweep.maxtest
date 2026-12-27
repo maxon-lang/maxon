@@ -24,6 +24,21 @@ function writeBelow(tree String, entry String)
 	try sys.writeText(path, text: "x\n") otherwise panic("cannot write {path}")
 end 'writeBelow'
 
+// installedBelow makes the staging of the .bootstrap/ the release installed whole, and gives its entries.
+function installedBelow(tree String, staging String, release String) returns StringArray
+	let compiler = "{staging}/maxon{hosts.executableSuffix()}"
+	let record = "{compiler}{hosts.seedRecordSuffix}"
+	var entries = [compiler, record.clone()]
+	for library in libraryTrees() 'libraries'
+		entries.push("{staging}/{library}/core.maxon")
+	end 'libraries'
+	for entry in entries 'entries'
+		writeBelow(tree, entry: entry)
+	end 'entries'
+	try sys.writeText(below(tree, entry: record), text: "{release} {hosts.target()}\n") otherwise panic("cannot write {record}")
+	return entries
+end 'installedBelow'
+
 function aged(tree String, entry String)
 	let path = try sys.pathOf(below(tree, entry: entry)) otherwise panic("no path")
 	let past = try WallClock.nowUnixSeconds() - longAgoSeconds otherwise panic("the clock reads before 1970")
@@ -45,7 +60,7 @@ type SweptTree
 		let host = hosts.target()
 		let exe = hosts.executableSuffix()
 		var kept = StringArray.create(0)
-		kept.append(["lib-seed-a-{host}/maxon", "lib-seed-old-{anotherTarget()}/maxon", "lib-seed-a-{anotherTarget()}.replaced.Ab12Cd/maxon", "release/lib-{sweptRelease}-{host}/maxon", "release/v0.9.0/lib-v0.9.0-{host}/maxon", "gate{exe}.lock", "lib-seed-b-{host}.partial.fresh/half"])
+		kept.append(["lib-seed-old-{anotherTarget()}/maxon", "lib-seed-a-{anotherTarget()}.replaced.Ab12Cd/maxon", "release/v0.9.0/lib-v0.9.0-{host}/maxon", "gate{exe}.lock", "lib-seed-b-{host}.partial.fresh/half"])
 		var swept = StringArray.create(0)
 		swept.append(["lib-seed-old-{host}/maxon", "lib-seed-old-{host}.lock/owner", "maxon{exe}.lock/owner", "maxon{exe}", "maxon{exe}.tag", "release/maxon{exe}", "release/maxon{exe}.tag", "release/lib-v1.0.0-{host}/maxon", "lib-seed-a-{host}.partial.old/half", "lib-seed-a-{host}.replaced.Ab12Cd/maxon", "release/lib-{sweptRelease}-{host}.replaced.Ab12Cd/maxon", "maxon{exe}.partial.old", "maxon{exe}.tag.partial"])
 		for entry in kept 'kept'
@@ -54,6 +69,8 @@ type SweptTree
 		for entry in swept 'swept'
 			writeBelow(tree, entry: entry)
 		end 'swept'
+		kept.append(installedBelow(tree, staging: "lib-seed-a-{host}", release: "seed-a"))
+		kept.append(installedBelow(tree, staging: "release/lib-{sweptRelease}-{host}", release: sweptRelease))
 		aged(tree, entry: "lib-seed-a-{host}.partial.old")
 		aged(tree, entry: "maxon{exe}.partial.old")
 		aged(tree, entry: "maxon{exe}.tag.partial")
@@ -69,14 +86,19 @@ type SweptTree
 		return held
 	end 'present'
 
+	// expectPresent fails unless every one of the entries is there.
+	function expectPresent(entries StringArray) throws TestFailure
+		try Expect.equal(self.present(entries).joined(separator: " "), expected: entries.joined(separator: " "))
+	end 'expectPresent'
+
 	function expectSwept() throws TestFailure
-		try Expect.equal(self.present(kept).joined(separator: " "), expected: kept.joined(separator: " "))
+		try self.expectPresent(kept)
 		try Expect.equal(self.present(swept).joined(separator: " "), expected: "")
 	end 'expectSwept'
 
 	function expectWhole() throws TestFailure
-		try Expect.equal(self.present(kept).joined(separator: " "), expected: kept.joined(separator: " "))
-		try Expect.equal(self.present(swept).joined(separator: " "), expected: swept.joined(separator: " "))
+		try self.expectPresent(kept)
+		try self.expectPresent(swept)
 	end 'expectWhole'
 
 	function remove()
@@ -153,3 +175,73 @@ test 'the sweep takes a seed that a fetch set aside once no program runs from it
 	staged.expectSwept()
 	staged.remove()
 end 'the sweep takes a seed that a fetch set aside once no program runs from it'
+
+// A launcher that was killed leaves the directory it built a starter of the gate in.
+test 'the sweep removes a starter of the gate that was left a day ago, and leaves a new one'
+	let tree = SweptTree.make()
+	writeBelow(tree.tree, entry: "gate-starter.7/gate")
+	writeBelow(tree.tree, entry: "gate-starter.8/gate")
+	aged(tree.tree, entry: "gate-starter.7")
+	sweepSeeds(tree.tree)
+	Expect.equal(tree.present(["gate-starter.7/gate", "gate-starter.8/gate"]).joined(separator: " "), expected: "gate-starter.8/gate")
+	sys.removeTree(tree.tree)
+end 'the sweep removes a starter of the gate that was left a day ago, and leaves a new one'
+
+// linkBelow makes the entry of the tree's .bootstrap/ a link to the directory.
+function linkBelow(tree String, entry String, to String)
+	let link = try sys.pathOf(below(tree, entry: entry)) otherwise panic("no path")
+	#if os(Windows)
+		try Link.createJunction(link, target: try sys.pathOf(to) otherwise panic("no path")) otherwise panic("{link.path} cannot be made")
+	#else
+		try Link.create(link, target: to) otherwise panic("{link.path} cannot be made")
+	#endif
+end 'linkBelow'
+
+// A worktree whose seed is a link to another checkout's.
+test 'the sweep removes an entry that is a link alone, and nothing of what it names'
+	let staged = SweptTree.make()
+	let host = hosts.target()
+	let elsewhere = installedBelow(staged.tree, staging: "../elsewhere", release: "seed-old")
+	let target = FilePath.joinedSpelling(staged.tree, name: "elsewhere")
+	let links = ["lib-seed-linked-{host}", "lib-seed-a-{host}.replaced.Gh56Ij", "lib-seed-a-{host}.partial.linked", "gate-starter.9", "linked.lock"]
+	for link in links 'links'
+		linkBelow(staged.tree, entry: link, to: target)
+	end 'links'
+	let gone = "lib-seed-gone-{host}.partial.linked"
+	linkBelow(staged.tree, entry: gone, to: FilePath.joinedSpelling(staged.tree, name: "nothing"))
+	sweepSeeds(staged.tree)
+	let left = try sys.sortedNames(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no .bootstrap/")
+	for link in links 'removed'
+		Expect.isFalse(left.contains(link), message: "{link} stays")
+	end 'removed'
+	Expect.isFalse(left.contains(gone), message: "{gone} stays")
+	staged.expectPresent(elsewhere)
+	staged.expectSwept()
+	staged.remove()
+end 'the sweep removes an entry that is a link alone, and nothing of what it names'
+
+// The other checkout sweeps it by its own pins.
+test 'the sweep leaves what is in a directory of releases that is a link'
+	let staged = SweptTree.make()
+	let old = installedBelow(staged.tree, staging: "../elsewhere/lib-v1.0.0-{hosts.target()}", release: "v1.0.0")
+	sys.removeTree(below(staged.tree, entry: "release"))
+	linkBelow(staged.tree, entry: "release", to: FilePath.joinedSpelling(staged.tree, name: "elsewhere"))
+	sweepSeeds(staged.tree)
+	staged.expectPresent(old)
+	staged.remove()
+end 'the sweep leaves what is in a directory of releases that is a link'
+
+// A fetch between its two renames, or one that was killed there: what it set aside may be the only seed there is.
+test 'the sweep leaves what a fetch set aside until the seed is installed whole again'
+	let staged = SweptTree.make()
+	let staging = "lib-seed-a-{hosts.target()}"
+	let aside = installedBelow(staged.tree, staging: "{staging}.replaced.Kl78Mn", release: "seed-a")
+	sys.removeTree(below(staged.tree, entry: "{staging}/stdlib"))
+	sweepSeeds(staged.tree)
+	staged.expectPresent(aside)
+	_ = installedBelow(staged.tree, staging: staging, release: "seed-a")
+	sweepSeeds(staged.tree)
+	Expect.equal(staged.present(aside).joined(separator: " "), expected: "")
+	staged.expectSwept()
+	staged.remove()
+end 'the sweep leaves what a fetch set aside until the seed is installed whole again'

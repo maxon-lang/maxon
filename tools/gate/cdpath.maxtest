@@ -1,0 +1,25 @@
+// A launcher in a tree with no gate, which has the fetch of the seed say what builds one.
+
+// launchedUnder starts the launcher of the tree with the CDPATH.
+function launchedUnder(tree String, path String) returns sys.Ran
+	var env = EnvMap.create()
+	env.upsert("CDPATH", value: path.clone())
+	return launched(tree, command: hostLauncher(), args: ["run"], env: env)
+end 'launchedUnder'
+
+// `cd` searches CDPATH for a relative path, and prints where it went: into the other checkout, whose seed is whole, or into its own.
+test 'a launcher with no gate builds it by its own seed whatever CDPATH says'
+	let tree = standInTree(Product.standIn)
+	let other = try sys.temporaryDirectory("maxon-cdpath-") otherwise panic("no directory")
+	try sys.copyTree(tree, to: other) otherwise panic("no second checkout")
+	for (i, path) in [".", other.clone()].enumerated() 'paths'
+		let out = launchedUnder(tree, path: path)
+		Expect.isTrue(out.succeeded, message: "with CDPATH {path}: {out.ending}\n{out.output}")
+		Expect.equal(out.standardOutput.trim(), expected: "run", message: "what the gate says with CDPATH {path}")
+		Expect.equal(recordsIn(tree).count(), expected: i + 1, message: "the builds by the tree's own seed with CDPATH {path}")
+		sys.remove(gateIn(tree))
+	end 'paths'
+	Expect.equal(recordsIn(other).count(), expected: 0, message: "the builds by the other checkout's seed")
+	sys.removeTree(other)
+	sys.removeTree(tree)
+end 'a launcher with no gate builds it by its own seed whatever CDPATH says'

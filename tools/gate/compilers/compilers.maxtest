@@ -189,9 +189,15 @@ function expectCopied(staged Staged) throws TestFailure
 		let mode = try File.mode(try sys.pathOf(compiler) otherwise panic("no path")) otherwise panic("cannot read {compiler}")
 		try Expect.isTrue(mode.isExecutableByOwner(), message: "the copied compiler does not run")
 	#endif
-	let beside = try sys.sortedNames(try sys.directoryOf(directory) otherwise panic("no directory")) otherwise panic("cannot list the seeds")
-	try Expect.equal(beside.joined(separator: " "), expected: try sys.baseName(directory) otherwise panic("no name"))
+	try expectNothingBeside(staged)
 end 'expectCopied'
+
+// expectNothingBeside fails unless the tree's staging is alone in its directory of seeds.
+function expectNothingBeside(staged Staged) throws TestFailure
+	let staging = stagingOf(staged.own())
+	let beside = try sys.sortedNames(try sys.directoryOf(staging) otherwise panic("no directory")) otherwise panic("cannot list the seeds")
+	try Expect.equal(beside.joined(separator: " "), expected: try sys.baseName(staging) otherwise panic("no name"))
+end 'expectNothingBeside'
 
 test 'a tree that pins the repository seed is given a copy of its staging, not a fetch'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
@@ -207,6 +213,82 @@ test 'a copy of the repository seed replaces a staging of the tree that is not w
 	try expectCopied(staged)
 	staged.remove()
 end 'a copy of the repository seed replaces a staging of the tree that is not whole'
+
+// stagingOf is the directory of the compiler of a staged seed.
+function stagingOf(compiler String) returns String
+	return try sys.directoryOf(compiler) otherwise panic("no directory")
+end 'stagingOf'
+
+test 'a copy of the repository seed over a staging that is a link replaces the link alone'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	let elsewhere = compilerStagedIn(FilePath.joinedSpelling(staged.parent, name: "elsewhere"), release: "seed-old")
+	_ = try seedWithRecord(elsewhere, record: recordOf("seed-old")) otherwise panic("the other seed was not staged")
+	let link = try sys.pathOf(stagingOf(staged.own())) otherwise panic("no path")
+	try sys.makeDirectories(try sys.directoryOf(link.path) otherwise panic("no directory")) otherwise panic("no .bootstrap/")
+	let target = try sys.pathOf(stagingOf(elsewhere)) otherwise panic("no path")
+	#if os(Windows)
+		try Link.createJunction(link, target: target) otherwise panic("{link.path} cannot be made")
+	#else
+		try Link.create(link, target: target.path) otherwise panic("{link.path} cannot be made")
+	#endif
+	seedsPinned(staged, fetches: 0)
+	Expect.isFalse(Link.exists(link), message: "the staging is still a link")
+	try expectCopied(staged)
+	Expect.equal(try sys.readText(elsewhere) otherwise "gone", expected: standInContent)
+	staged.remove()
+end 'a copy of the repository seed over a staging that is a link replaces the link alone'
+
+// partialBeside is a copy of a seed of the pinned release beside the staging of the tree's own.
+function partialBeside(staged Staged) returns String
+	let partial = "{stagingOf(staged.own())}{partialMarker}ab12"
+	try sys.copyTree(stagingOf(compilerStagedIn(staged.repository, release: pinnedRelease)), to: partial) otherwise panic("no copy of the seed")
+	return partial
+end 'partialBeside'
+
+// A fetch in the tree installs its seed after the copy looked for one.
+test 'a copy of the seed that comes to a place with a whole one leaves that one'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	let mark = FilePath.joinedSpelling(stagingOf(staged.own()), name: "stdlib/mark")
+	try sys.writeText(mark, text: "first") otherwise panic("no mark")
+	let partial = partialBeside(staged)
+	try placeSeed(partial, to: staged.own(), record: recordOf(pinnedRelease).trim()) otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	sys.removeTree(partial)
+	Expect.equal(try sys.readText(mark) otherwise "gone", expected: "first")
+	expectNothingBeside(staged)
+	staged.remove()
+end 'a copy of the seed that comes to a place with a whole one leaves that one'
+
+test 'a copy of the seed that cannot take its place puts back what was there'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	_ = try seedWithRecord(staged.own(), record: recordOf(pinnedRelease)) otherwise panic("the own seed was not staged")
+	var said = ""
+	try placeSeed("{stagingOf(staged.own())}{partialMarker}none", to: staged.own(), record: recordOf(pinnedRelease).trim()) otherwise (error) 'refused'
+		said = error.text().clone()
+	end 'refused'
+	Expect.contains(said, needle: "cannot put the seed at")
+	Expect.equal(try sys.readText(staged.own()) otherwise "gone", expected: standInContent)
+	expectNothingBeside(staged)
+	staged.remove()
+end 'a copy of the seed that cannot take its place puts back what was there'
+
+function renamedLater(from String, to String)
+	sleep(300)
+	try renamed(from, to: to) otherwise panic("{from} cannot be renamed")
+end 'renamedLater'
+
+test 'a seed that another fetch is replacing as a fetch ends is looked for again'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
+	let staging = stagingOf(staged.own())
+	let aside = "{staging}{replacedMarker}ab12"
+	try renamed(staging, to: aside) otherwise panic("{staging} cannot be renamed")
+	let replacing = async renamedLater(aside, to: staging)
+	var fetcher = StagedFetch.make(SeedStaged.none)
+	seedOf(staged, fetcher: fetcher, fetches: 1)
+	await replacing
+	staged.remove()
+end 'a seed that another fetch is replacing as a fetch ends is looked for again'
 
 // refusedSeed has the staged tree take its seed through the fetcher, which must be refused with the cause and leave the tree no
 // seed; it removes the tree.

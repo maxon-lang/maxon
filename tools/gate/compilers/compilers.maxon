@@ -82,6 +82,14 @@ export function librarySeed(root String, table hosts.Targets) returns String thr
 	return try stagedSeed(root, tree: repositoryTree, target: hosts.target(), table: table, fetcher: fetcher)
 end 'librarySeed'
 
+// installedSeed is the seed that librarySeed gives, and fetches none: it is refused where the pinned one is not installed whole.
+export function installedSeed(root String) returns String throws sys.Failure
+	let pin = try pinnedSeedRelease(root)
+	let seed = try SeedStaging.ofRelease(root, directory: hosts.bootstrapDirectory, target: hosts.target(), tag: pin, source: seedPinFile)
+	if not (try seed.isInstalled()) then throw sys.fail("{try seed.state()}, not {seed.expected}, which {seed.pinFile} names")
+	return seed.compiler.clone()
+end 'installedSeed'
+
 // releasePinFile names the installed release, the one `maxon.maxtasks` is compiled by and CI's job `fresh-clone` installs.
 export let releasePinFile = "tools/scripts/release-tag"
 
@@ -169,7 +177,12 @@ function treeSeed(root String, tree String, target String, table hosts.Targets, 
 	let own = try SeedStaging.of(root, tree: tree, target: target, table: table, fix: baseCompilerFix)
 	if not (try own.isInstalled()) 'unstaged'
 		let held = try seedCompilerIn(root, directory: repository, target: target, table: table, pin: own.pin)
-		if (try installedWhole(held, record: own.expected)) then try copySeed(held, to: own.compiler)
+		if (try installedWhole(held, record: own.expected)) 'held'
+			// The fetch below gives the tree what the copy could not.
+			try copySeed(held, to: own.compiler, record: own.expected) otherwise (error) 'uncopied'
+				print("gate: the repository's seed is not copied: {error.text()}\n")
+			end 'uncopied'
+		end 'held'
 	end 'unstaged'
 	return try stagedSeed(root, tree: tree, target: target, table: table, fetcher: fetcher)
 end 'treeSeed'
@@ -179,41 +192,84 @@ function seedCompilerIn(root String, directory String, target String, table host
 	return try sys.absolute(root, path: FilePath.joinedSpelling(directory, name: try table.librarySeedPath(target, release: pin)))
 end 'seedCompilerIn'
 
-// copySeed copies the seed installed whole whose compiler is at from to the place of the compiler at to, as fetch-seed.sh puts one
-// in place: into a partial directory beside its own, which is renamed to its name whole, what was there set aside first.
-function copySeed(from String, to String) throws sys.Failure
-	let source = try sys.directoryOf(from)
+// copySeed copies the seed installed whole whose compiler is at from, with the record, to the place of the compiler at to, as
+// fetch-seed.sh puts one in place: into a partial directory beside its own, which is renamed to its name whole.
+function copySeed(from String, to String, record String) throws sys.Failure
 	let place = try sys.directoryOf(to)
 	let partial = try sys.temporaryDirectoryIn(try sys.directoryOf(place), prefix: "{try sys.baseName(place)}{partialMarker}")
+	try copiedInto(partial, from: from, to: to, record: record) otherwise (error) 'failed'
+		sys.removeTree(partial)
+		throw error
+	end 'failed'
+	sys.removeTree(partial)
+end 'copySeed'
+
+function copiedInto(partial String, from String, to String, record String) throws sys.Failure
+	let source = try sys.directoryOf(from)
 	let compiler = try sys.baseName(from)
 	for library in libraryTrees() 'libraries'
 		try sys.copyTree(FilePath.joinedSpelling(source, name: library), to: FilePath.joinedSpelling(partial, name: library))
 	end 'libraries'
+	// A repair may replace the source meanwhile and delete the one that is being read, which then lists fewer files.
+	for library in libraryTrees() 'whole'
+		let copied = try sys.filesBelowRoot(partial, dir: library)
+		if copied.joined(separator: "\0") != (try sys.filesBelowRoot(source, dir: library)).joined(separator: "\0") then throw sys.fail("{source} changed while it was read")
+	end 'whole'
 	try sys.copyFile(from, to: FilePath.joinedSpelling(partial, name: compiler))
-	let record = "{compiler}{hosts.seedRecordSuffix}"
-	try sys.writeText(FilePath.joinedSpelling(partial, name: record), text: try sys.readText(FilePath.joinedSpelling(source, name: record)))
-	let target = try sys.pathOf(place)
-	if Directory.exists(target) then _ = try removedSeed(try setAside(place))
-	let made = try sys.pathOf(partial)
-	try File.rename(made, to: target) otherwise (e) 'unplaced'
-		sys.removeTree(partial)
-		throw sys.fail("gate: cannot put the seed at {place} ({e.name})")
-	end 'unplaced'
-end 'copySeed'
+	try sys.writeText(FilePath.joinedSpelling(partial, name: "{compiler}{hosts.seedRecordSuffix}"), text: "{record}\n")
+	// A fetch in the tree may have installed it since.
+	if not (try installedWhole(to, record: record)) then try placeSeed(partial, to: to, record: record)
+end 'copiedInto'
 
-// setAside renames the directory of a seed to a new name beside it that the sweep takes at any age, and gives that name. It
-// throws where Windows refuses the rename, as for a directory that a program stands in.
-function setAside(path String) returns String throws sys.Failure
+// placeSeed renames the seed at partial to the place of the compiler at to, by the steps of fetch-seed.sh: what has the place is
+// set aside and looked at again there, since a fetch may have put a whole seed in it meanwhile, and that one goes back. What was
+// set aside goes back as well where the place refuses the seed, and nothing of it is removed before a whole seed has the place.
+function placeSeed(partial String, to String, record String) throws sys.Failure
+	let place = try sys.directoryOf(to)
+	let aside = try setAside(place)
+	let seed = match aside 'aside'
+		some(held) gives held.clone() if (try installedWhole(FilePath.joinedSpelling(held, name: try sys.baseName(to)), record: record)) else partial.clone()
+		none gives partial.clone()
+	end 'aside'
+	try renamed(seed, to: place) otherwise (error) 'refused'
+		if not (try installedWhole(to, record: record)) 'unplaced'
+			match aside 'back'
+				some(held) then try renamed(held, to: place) otherwise ignore
+				none then break
+			end 'back'
+			throw error
+		end 'unplaced'
+	end 'refused'
+	match aside 'left'
+		some(held) then _ = try removedSeed(held)
+		none then break
+	end 'left'
+end 'placeSeed'
+
+// setAside renames what has the name of a seed's directory, a link as itself, to a new name beside it that the sweep takes, and
+// gives that name, none where nothing has the name. It throws where Windows refuses the rename, as for a directory that a
+// program stands in.
+function setAside(path String) returns Option with String throws sys.Failure
+	let from = try sys.pathOf(path)
 	// A name that nothing has: a rename onto a directory that is there is refused by Windows.
 	let aside = try sys.temporaryDirectoryIn(try sys.directoryOf(path), prefix: "{try sys.baseName(path)}{replacedMarker}")
 	sys.removeTree(aside)
-	let from = try sys.pathOf(path)
 	let into = try sys.pathOf(aside)
 	try File.rename(from, to: into) otherwise (e) 'kept'
+		if e == FileRenameError.notFound then return Option.none
 		throw sys.fail("cannot rename {path} aside ({e.name}): a program may stand in it or hold a file of it open")
 	end 'kept'
-	return aside
+	return Option.some(aside)
 end 'setAside'
+
+// renamed renames the directory of a seed to the name, which the system refuses where a seed has it.
+function renamed(from String, to String) throws sys.Failure
+	let seed = try sys.pathOf(from)
+	let place = try sys.pathOf(to)
+	try File.rename(seed, to: place) otherwise (e) 'refused'
+		throw sys.fail("cannot put the seed at {to} ({e.name})")
+	end 'refused'
+end 'renamed'
 
 // SeedStaging is a place for a pinned release of a target, and the release that the pin names, read when it is made: a tree's seed, or
 // the installed release. Its paths are absolute, since a script that installs a release into it runs in the repository's root.
@@ -273,13 +329,25 @@ type ScriptFetcher implements SeedFetcher
 	end 'fetch'
 end 'ScriptFetcher'
 
+// How often, and at what pause, a seed that was fetched is looked at again before it is refused.
+let replacedLooks = 20
+
+let replacedLookPauseMs = 100
+
 // fetchUnlessInstalled has the fetcher fetch unless the seed is installed whole in its place, and refuses a fetch that leaves it
 // otherwise.
 function fetchUnlessInstalled(seed SeedStaging, mutates fetcher F) uses F throws sys.Failure where F implements SeedFetcher
 	if not (try seed.isInstalled()) 'stale'
 		print("gate: {try seed.state()}, not {seed.expected}, which {seed.pinFile} names: fetching it\n")
 		try fetcher.fetch(seed.tree)
-		if not (try seed.isInstalled()) then throw sys.fail("gate: {fetchSeedScript} left {try seed.state()}, not {seed.expected}, which {seed.pinFile} names")
+		// Another fetch may repair the seed, which has no name between two renames.
+		var installed = try seed.isInstalled()
+		for _ in 0 upto replacedLooks 'replaced'
+			if installed then break 'replaced'
+			sleep(replacedLookPauseMs)
+			installed = try seed.isInstalled()
+		end 'replaced'
+		if not installed then throw sys.fail("gate: {fetchSeedScript} left {try seed.state()}, not {seed.expected}, which {seed.pinFile} names")
 	end 'stale'
 end 'fetchUnlessInstalled'
 
@@ -297,9 +365,8 @@ end 'readPin'
 // are there, and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
 function installedWhole(path String, record String) returns bool throws sys.Failure
 	if (try missingPart(path)).isSome() then return false
-	let file = "{path}{hosts.seedRecordSuffix}"
-	if not File.exists(try sys.pathOf(file)) then return false
-	let text = try sys.readText(file)
+	// A fetch may rename the seed away at any time.
+	let text = try sys.readText("{path}{hosts.seedRecordSuffix}") otherwise return false
 	return text == record or text == "{record}\n" or text == "{record}\r\n"
 end 'installedWhole'
 
@@ -315,9 +382,8 @@ end 'missingPart'
 
 // recordText is what the record of the seed at seedPath says, for a message.
 function recordText(seedPath String) returns String throws sys.Failure
-	let path = "{seedPath}{hosts.seedRecordSuffix}"
-	if not File.exists(try sys.pathOf(path)) then return "unrecorded"
-	return (try sys.readText(path)).trim().clone()
+	let text = try sys.readText("{seedPath}{hosts.seedRecordSuffix}") otherwise return "unrecorded"
+	return text.trim().clone()
 end 'recordText'
 
 // verifyIrFlag is what every corpus of every target, the host's included, is compiled with: it holds the selection and the

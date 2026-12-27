@@ -68,9 +68,9 @@ The compiler is `maxon-bin/`, written in Maxon, and nothing else in the reposito
 the seed, `.bootstrap/lib-<tag>-<target>/maxon` (`maxon.exe` on Windows): a compiler built from `maxon-bin/` and published
 as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, installed beside the `runtime/` and `stdlib/` of its release, which
 `tools/gate.ps1` and `tools/gate.sh` fetch from its public URL
-(`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) wherever it is not installed whole for the pin and host target, and the gate
+(`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) where the gate cannot prepare itself, as where the seed is not installed whole for the pin and host target, and the gate
 again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
-(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
+(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) starts, after `gate prepare` has that seed build it where its sources changed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. No landing needs Go; CI's part `fuzz` does, for `fuzz archives`,
 and sets up the version of `tools/scripts/go-version`. Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) also builds the Go side of the benchmarks' comparisons.

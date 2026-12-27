@@ -40,26 +40,81 @@ PATH in place of `.bootstrap/`, and writes no PATH. TARGET only asserts the host
 No fetch takes a lock. It downloads and unpacks into `<staging>.partial.<random>` beside the staging, checks the archive against the
 release's `SHA256SUMS` (64 hex digits, compared without case; two different digests for one name are refused), requires one top
 directory holding the compiler, `runtime/` and `stdlib/` (a release without the library is refused, naming the renewal), and renames
-the directory to its name. Of two fetches at once one wins and the other drops its own. A staging that is there and is replaced is set
-aside first, as `<staging>.replaced.<random>`, and removed. Windows renames a directory whose program runs, so a repair replaces the
-seed under a running compiler; it deletes no running program's file, so the seed set aside stays, whole, for the gate to remove once
+the directory to its name. What has the name is set aside first, as `<staging>.replaced.<random>`, and looked at again there, since
+another fetch may have put a whole seed in its place meanwhile. A fetch that is no repair puts that one back, or drops it where
+another whole one has the place by then, and nothing set aside is removed before a whole seed has the place. So any number of
+`--if-stale` fetches at once succeed and leave one whole seed with nothing beside it. Repairs at once succeed too; each installs its
+own, over one that another just installed as well. What has the staging's name may be a link or a junction: the link alone is
+replaced, and nothing in what it names is touched.
+
+Between the rename aside and the rename into place the staging has no name, which no fetch can avoid without a lock. A fetch, and the
+gate after a fetch, look again for a few seconds before they refuse a staging that is not there. A compiler that is started from the
+staging in that moment is not found, and one that runs from a seed that a repair replaces loses the library it reads: do not repair
+the seed while something builds with it. HUP, INT or TERM (Ctrl+C on Windows) ends a fetch once it has put back what it set aside,
+unless another seed has the place. A fetch that is killed may leave what it set aside, or an unfinished `.partial.` entry, and never
+a broken staging that is taken for whole: the next fetch installs the seed again.
+
+Windows renames a directory whose program runs, so a repair replaces the seed under a running compiler; it deletes no running program's file, so the seed set aside stays, whole, for the gate to remove once
 that program has ended. Windows refuses the rename where a program has the staging as its current directory or holds a file of it
-open: the fetch then exits 1 and the staging stays whole.
+open: the fetch tries again for a few seconds, and then exits 1 and the staging stays whole.
 
 The gate removes what no command reads from `.bootstrap/` and `.bootstrap/release/` as a command of it takes the machine's lock, and
-leaves all of it while a launcher holds the build lock: the stagings of releases for the host other than the pinned ones, what a fetch
-set aside, at any age, `.partial.` entries a day old, and the seed's old place, `.bootstrap/maxon` with its record and `.lock`
-directories. A seed's compiler is removed first, so one that the system will not delete stays whole for a later command.
+leaves all of it while `gate prepare` holds the build lock: the stagings of releases for the host other than the pinned ones, what a
+fetch set aside, at any age, once the pinned release is installed whole, `.partial.` entries and left starters of the gate a day old,
+and the seed's old place, `.bootstrap/maxon` with its record and `.lock` directories. A seed's compiler is removed first, so one that
+the system will not delete stays whole for a later command. Of an entry that is a link or a junction the link alone is removed, and a
+`.bootstrap/` or `.bootstrap/release/` that is one itself is left to the checkout that it names.
 
 A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
 repository's releases unless `MAXON_DOWNLOAD_BASE` names another; with the repository's, every redirect must be https). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. A transfer that moves nothing for 30 seconds is ended and asked for again, by `download.sh` with curl's low-speed limit and by `download.ps1`, which waits no longer for an answer's headers or for a read of its body (`MAXON_DOWNLOAD_STALL_SECONDS` names another time). The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door. `tools/release` asks again on the same answers in its own reads of a release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `tools/sitesync/` writes and its `--check` (the gate's step `site pages`) holds to the libraries.
 
-The fetch and the launchers stay in shell and PowerShell: they run before any compiler is there to run anything, and a downloader
-written in Maxon would need one. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
-`tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so a seed not
-installed whole is fetched, and on a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or
-`seed none`). The gate checks the staging again against the pin as it is before each run of the seed, and runs the fetch when it is
-not installed whole, so a seed the pin moved past under a running gate (by a rebase, say) is replaced before it builds anything.
+**What stays in shell and PowerShell, and why.** Only what runs before there is a gate to run:
+
+- `tools/scripts/fetch-seed.{sh,ps1}`, with `tools/scripts/lib/`: find the host's target, read the pin, download, check the digest,
+  unpack and rename one directory into place. No compiler is there to run anything, and a downloader written in Maxon would need
+  one.
+- `tools/gate.{sh,ps1}`: record the directory the gate was started from, go to the repository's root, have `bin/gate` prepare itself,
+  build a starter of the gate with the seed where it cannot, and start `bin/gate` (exec'd on Linux and macOS, so a signal, the input
+  and the exit code are the gate's own). `tools/gate.ps1` also keeps its `PSModulePath` line and how it reads the words that
+  PowerShell hands on, both of which are about PowerShell. A start of a prepared gate runs no other program: the shell's
+  builtins, and .NET types and the engine in PowerShell, whose cmdlets load modules.
+- `tools/seed.{sh,ps1}`: start `gate seed` through the launcher.
+
+Which build of the gate is current, how it is built and where it is put are decided in Maxon alone (`gate prepare`, `tools/gate/`):
+the shell writes neither `bin/gate` nor its stamp.
+
+**A launcher** runs `bin/gate prepare`, with no input and its output on standard error, and then `bin/gate <words>`. `gate
+prepare` builds nothing under a gate that runs this executable (`MAXON_RUNNING_GATE`, below) and nothing where the stamp of
+`bin/gate` is of its inputs as they are (`tools/gate/`, the seed, and the `runtime/` and `stdlib/` of the seed's release). A
+current gate waits for no one. A stale one takes the build lock (`.bootstrap/gate.lock`, `gate.exe.lock` on Windows), looks
+again, has the pinned seed build `tools/gate/` as `bin/gate-next`, replaces `bin/gate` whole, which a running gate permits, and
+writes the stamp. It never fetches, and anything it cannot do it says in one line (after the whole output of a build that
+`--anew` ran) and ends non-zero. **Any end but 0** (a crash, the usage error of a gate that has no `prepare`, a missing or
+unstartable file) sends the launcher down one path: `fetch-seed --if-stale`, the seed builds `tools/gate/` as a starter in
+`.bootstrap/gate-starter.<process>/`, the starter runs `prepare --anew`, which builds and replaces `bin/gate`, and the starter
+is removed. `--anew` keeps a `bin/gate` whose stamp holds only where it was put there after that run of `prepare` began (its
+size and times differ from those it found), so of the launchers that find no gate to run at once, one builds `bin/gate` and the
+others take it. Only a failure on that path ends the launcher, so a stale gate's own failure is never the verdict. A
+change of how a gate is judged current is a change of `tools/gate/`, which every gate reads; a gate that answers "current"
+wrongly is cured by deleting `bin/gate`.
+
+**The stamp** of `bin/gate` (`bin/gate.stamp`, `bin\gate.exe.stamp`) is the one of every program that the gate keeps in `bin/`
+(`tools/gate/programs`): what builds it, its source, the flags, the digest of every input's content, and, once no input was written
+within the last 2 s, a listing of the inputs' names, sizes and modification times. An equal listing is current without a file
+being read; otherwise the content decides, so a file written again as it was is no change, and one replaced by another of an older
+time is. A build during which an input changed leaves no stamp.
+
+The inputs below a directory are what a build reads there, as the compiler's discovery does: none below a directory whose name
+starts with a dot, or `bin` or `obj`; no link of such a name; no entry that is no regular file once links are followed (a link
+that names nothing, a pipe, a socket); and of the files whose names start with a dot, those of source (`.maxon`), of tests
+(`.maxtest`), of a project (`.maxproj`) and `.maxonignore` alone. So an editor's lock link and swap file are no inputs. A linked
+file counts by what its target holds. A link that cannot be followed, or a file that cannot be read, fails the command and is
+named. A file that goes between the walk and the read of it, as one does that an editor saves by renaming, is a change: no stamp
+is equal to what is read, so the next look reads the tree again. The stamps of what a run's verdict follows (a step's tests, the
+spec tests' results) take every regular file below a directory, dot names among them, since a test reads what it likes.
+
+The gate checks the staging again against the pin as it is before each run of the seed, and runs the fetch when it is not
+installed whole, so a seed the pin moved past under a running gate (by a rebase, say) is replaced before it builds anything.
 `tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) freezes and publishes a new seed
 (`maxon-bin/AGENTS.md`, "Building and testing"): each is a shell script that only starts `gate seed` through the launcher with its
 arguments, and the work is Maxon (`tools/gate/seed/`, `tools/release/`; docs/RELEASING.md, "Renewing the seed"). No binary is committed. The day-to-day compiler is built from the host's
@@ -107,7 +162,7 @@ wrong, `gate build` starts again from the seed.
 
 The seed compiles against its own release's library, never the tree's: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, `gate generate` builds `tools/gen/`, `gate site` and the step `site pages` build `tools/sitesync/`, the gate's steps `CI tool's tests` and `CI workflows` build `tools/ci/`, its step `release tool's tests` and `gate seed` build `tools/release/`, and every build of `maxon-bin/` by the seed (the C1 of `gate build`, which the gate's compiler step, `tools/scripts/cross-target-gate.sh` and `release.yml` run, the chain's C1, and `selfab`'s and `selftime`'s C1) runs the seed in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`, `compilers.seedFor`; a program's stamp holds the library its compiler finds, `programs.key`). C1 builds C2, and every compiler after it, against the tree's `runtime/` and `stdlib/`, as Go's `cmd/dist` builds toolchain1 with the bootstrap toolchain from the bootstrap's own standard library. So the tree's `runtime/` and `stdlib/` are compiled by the tree's compiler alone, and may use a new row, intrinsic or language form in the commit that adds it: a move of a declaration from a built-in to the library is an ordinary landing, and a table can gain a row that the tree's `runtime/` reads in the same commit as the row. `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` and `tools/release/` may use only what the seed and its release's library have: a new library API reaches them at the next seed renewal, where the seed's library and the tree's differ in something they use, the code writes both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else` (a build by a seed is given `--bootstrap`, as Go's `cmd/dist` builds toolchain1 with `-tags=compiler_bootstrap`), and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name; the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes every build by the seed fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library.
 
-Every build the gate runs with the seed (`gen/`, `sitesync/`, `ci/`, `release/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts and of CI's jobs with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, and the action `.github/actions/seed-tool`), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's staging there when the tree's `tools/scripts/seed-tag` pins a release the repository holds installed whole, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
+Every build the gate runs with the seed (`gen/`, `sitesync/`, `ci/`, `release/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every other build with it (`gate prepare`'s and the launchers' builds of `tools/gate/`, and the action `.github/actions/seed-tool` in CI's jobs), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's staging there when the tree's `tools/scripts/seed-tag` pins a release the repository holds installed whole, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
 
 ```powershell
 .\maxon-bin\.maxon\maxon.exe execute tests/run/arithmetic.maxon
@@ -121,22 +176,17 @@ runs every check (see "Tests"). `.\tools\gate.ps1 generate` runs every generator
 command of the repository is a command of the gate written in Maxon, `tools/gate/` (`tools/gate/README.md`), which holds the gate's steps, the
 seeds' renewal, the regeneration of `specs/` and of `stdlib/`, the build and the landing: `.\tools\gate.ps1 <command>` on Windows and
 `./tools/gate.sh <command>` on Linux and macOS start it (`.\tools\gate.ps1 check|suites|seed|specs|stdlib|build|land|...`), and the other
-scripts only call them, so that every host runs the same steps. A script builds `tools/gate/` with the host's seed into `bin\gate.exe`
-(`bin/gate`) when the content of what that build reads (the files of `tools/gate/`, `runtime/` and `stdlib/`, and the seed) changed,
-which it keeps in `bin\gate.exe.fingerprint` (`bin/gate.fingerprint`; a file written again as it was is no change), and then runs it in the repository's root with
-the arguments. A launcher with a current fingerprint proceeds without waiting. Otherwise it takes the executable's build lock
-under `.bootstrap/`, checks the fingerprint again and holds the lock through the build and publication of the new fingerprint.
-It releases the lock before starting the gate. The operating system releases it if the owner exits unexpectedly.
-Standard output is the gate's alone, which a script may read (`gate selfargs`, `gate program`): what a launcher says itself,
-the seed's fetch and the build of `tools/gate/` included, goes to standard error.
-Started under a running gate (`MAXON_RUNNING_GATE`, in which every gate names its own executable, after those of
-the gates above it, to the programs it starts), a script runs that gate as it is and builds none, since the build would write over
-the executable that runs; a path given to `--tree=`,
-`--table=` or `--message-file=` is taken from the directory it was started in
-(`MAXON_LAUNCH_DIR`), and an absolute one reaches the gate whole however the PowerShell host (`pwsh -File` included) hands it to
-`tools/gate.ps1`. When nothing changed, the start costs well under a tenth of a second. The seed's own `build tools/gate` is no
-such no-op: with its build cache it still takes a quarter of a second and writes the executable again, which Windows refuses
-while another command of the checkout runs it.
+scripts only call them, so that every host runs the same steps. A launcher has `bin/gate` (`bin\gate.exe`) prepare itself and then
+starts it in the repository's root with the arguments (above). Standard output is the gate's alone, which a script may
+read (`gate selfargs`, `gate program`): what a launcher and `gate prepare` say, the seed's fetch and the build of `tools/gate/`
+included, goes to standard error.
+The gate names its own executable, after those of the gates above it, to the programs it starts (`MAXON_RUNNING_GATE`, a list
+apart as `PATH` is, named once as it starts), and `gate prepare` builds nothing for a gate the list names, with links and junctions
+followed, since the build would write over an executable that runs; a path given to `--tree=`, `--table=` or `--message-file=` is
+taken from the directory the gate was started in (`MAXON_LAUNCH_DIR`), and an absolute one reaches the gate whole however the
+PowerShell host (`pwsh -File` included) hands it to `tools/gate.ps1`. When nothing changed, the start costs a few milliseconds on
+Linux. The seed's own `build tools/gate` is no such no-op: with its build cache it still takes a quarter of a second and writes the
+executable again, which Windows refuses while another command of the checkout runs it.
 
 Every command of the compiler and of the gate runs at the priority it was started with, and so do the compilers and executables
 it starts.
@@ -1091,12 +1141,12 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   move. The usual path selection applies to edits that are none, so a round rechecks a test file that both sides edited.
 
   The running gate writes the generated files again where the rebase calls for it, builds the gate of the rebased tip with the
-  seed, as the launchers do, into `bin/gate-landing` (`.exe` on Windows), says `The gate's sources moved at <sha>, which the
+  seed, as `gate prepare` builds `bin/gate`, into `bin/gate-landing` (`.exe` on Windows), says `The gate's sources moved at <sha>, which the
   branch is rebased onto: the landing goes on with the gate built from them (bin/gate-landing, built in <t>)`, writes what it
   has done to `maxon-gate/landing-continued.txt` in the checkout's git directory, and runs `bin/gate-landing land --continued`
   with its own input and output, holding no lock. It exits with that gate's exit code. `--continued` is that gate's alone: it
   takes no other argument, reads the state, removes it, and refuses a state that is missing, written for another HEAD or one it
-  cannot read, naming the file. `bin/gate` stays as the launchers built it.
+  cannot read, naming the file. `bin/gate` stays as it was prepared.
 
   The built gate gates the rebased tip itself, `--gated` or not, and then makes the rounds that are left, the one in progress
   again. It keeps `--dry-run`, `--rounds`, `--accept-rise`, `--earlier` or `--completes`, the tier, the times and the clock (the build counts as work, the
@@ -1206,7 +1256,7 @@ starts with `cleanBin` (`tools/gate/bindir`), once the lock is held and not in a
 removes from `bin\` what no tool of the repository owns and what a step left behind, one line naming each (`bin: removed t.exe: ...`); it
 touches nothing outside `bin\` and never `maxon-bin\.maxon\maxon.exe` or its stamp, the compiler that `gate suites` is given, or the
 cache root `MAXON_RUN_CACHE_ROOT` names. `owners` in `tools/gate/bindir` is the one list of what is owned, each name with the tool that writes
-it: the compiler and its stamp, `gate` and its fingerprint, the spec results and the stamps, the caches, the benchmarks' programs and the `.staging-<digest>`
+it: the compiler and its stamp, `gate` and its stamp, the spec results and the stamps, the caches, the benchmarks' programs and the `.staging-<digest>`
 directory that every build leaves beside its output, which holds the lock of that output's builds, are kept; the compilers of a
 chain (`c0` to `c3`), the seeds of a renewal, `selftest-<target>`, what a spec test writes beside the compiler and `selftime-*` belong to a step, which removes them when it passes; one
 that fails leaves its compilers to be looked at, and the next command removes them. A directory that a running command holds (`sys.EntryMark`, a lock of its `.held` file) is left, whatever it is named, since a timing gives the machine's lock up between its runs. A tool that writes a new name in `bin\` adds it to the list.

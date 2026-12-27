@@ -5,9 +5,10 @@
 # and nothing else: no `gh`, no sign-in, no Git.
 #
 # A seed is one directory, put in place by one rename, its record `<tag> <target>` beside its compiler, as tools/scripts/lib/seed.sh
-# names it (the gate reads it again: tools/gate/compilers). A staging it replaces is set aside first, as
-# `<staging>.replaced.<random>`: Windows renames a directory whose program runs and deletes no running program's file, so what
-# stays of one is the gate's to remove. A released compiler runs `fetch-seed.ps1 TAG -Output PATH` in a checkout
+# names it (the gate reads it again: tools/gate/compilers). What has the staging's name is set aside first, as
+# `<staging>.replaced.<random>`, and looked at again there, by the same steps as fetch-seed.sh, whose head says why. Windows renames
+# a directory whose program runs and deletes no running program's file, so what stays of one is the gate's to remove. A fetch that
+# Ctrl+C ends puts back what it set aside. A released compiler runs `fetch-seed.ps1 TAG -Output PATH` in a checkout
 # (maxon-bin/driver/repositorytasks.maxon), so those words and the staging's place, layout and record stay as they are.
 # The archive is checked against the SHA256SUMS beside it before it is unpacked. Only .NET types read and unpack it, so the
 # PowerShell module path cannot matter.
@@ -56,11 +57,10 @@ function Get-PinnedTag {
 	return $pinned
 }
 
-# The record is one line, `<tag> <target>`, and nothing after it.
+# The record is one line, `<tag> <target>`, and nothing after it. Another fetch may rename it away at any time, so one that
+# cannot be read is none.
 function Read-SeedRecord([string]$Path) {
-	$record = "$Path$RecordSuffix"
-	if (-not [IO.File]::Exists($record)) { return $null }
-	$text = [IO.File]::ReadAllText($record)
+	try { $text = [IO.File]::ReadAllText("$Path$RecordSuffix") } catch [IO.IOException], [UnauthorizedAccessException] { return $null }
 	if ($text.EndsWith("`n")) { $text = $text.Substring(0, $text.Length - 1) }
 	if ($text.Contains("`n")) { return $null }
 	if ($text.EndsWith("`r")) { $text = $text.Substring(0, $text.Length - 1) }
@@ -126,50 +126,61 @@ function Expand-Release([string]$ForTag, [string]$Work) {
 	return $release
 }
 
-# Renames the staged seed to its place, what is there set aside first, and gives that for the caller to remove; a seed that
-# another fetch put there first stays.
-function Move-IntoPlace([string]$Staged, [string]$Library, [string]$ForTag) {
-	$inUse = "a likely cause is that a program has it as its current directory or holds a file of it open; end that and retry"
-	$aside = $null
-	if ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library)) {
-		$name = Get-NameBeside $Library $AsideMarker
-		try {
-			[IO.Directory]::Move($Library, $name)
-			$aside = $name
-		} catch {
-			# Another fetch may have set it aside first.
-			if ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library)) { throw "${Caller}: cannot replace ${Library}: $($_.Exception.Message) ($inUse)" }
-		}
-	}
-	try {
-		[IO.Directory]::Move($Staged, $Library)
-	} catch {
-		$refusal = $_.Exception.Message
-		if (-not (Test-SeedInstalled $Library $ForTag)) {
-			# A gate's sweep may have taken what was set aside; a second fetch installs the seed then.
-			if ($aside -and [IO.Directory]::Exists($aside)) { [IO.Directory]::Move($aside, $Library) }
-			throw "${Caller}: cannot replace ${Library}: $refusal ($inUse)"
-		}
-	}
-	return $aside
+# Whether anything has the name, a link to nothing too: the attributes are the entry's own.
+function Test-Present([string]$Path) {
+	try { [void][IO.File]::GetAttributes($Path); return $true } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $false }
 }
 
-# Removes a seed set aside, its compiler first: one whose compiler Windows will not delete, as it runs, stays whole for the
-# gate's sweep.
-function Remove-SetAside([string]$Aside) {
+# Renames the entry, a link as itself, to a name that nothing has, and says whether it did.
+function Move-Entry([string]$From, [string]$To) {
 	try {
-		[IO.File]::Delete((Join-Path $Aside $ExeName))
-		[IO.Directory]::Delete($Aside, $true)
+		[IO.Directory]::Move($From, $To)
+		return $true
 	} catch {
-		[Console]::Error.WriteLine("${Caller}: $Aside stays for a later command of the gate: $($_.Exception.Message)")
+		$script:Refusal = $_.Exception.GetBaseException().Message
+		return $false
 	}
 }
+
+# Removes an entry set aside: a link alone, never what it names, and a seed its compiler first, so that one whose compiler
+# Windows will not delete, as it runs, stays whole for the gate's sweep.
+function Remove-Entry([string]$Path) {
+	try {
+		$attributes = [IO.File]::GetAttributes($Path)
+		if (($attributes -band [IO.FileAttributes]::Directory) -eq 0) { [IO.File]::Delete($Path); return }
+		$isLink = ($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
+		if (-not $isLink) { [IO.File]::Delete((Join-Path $Path $ExeName)) }
+		[IO.Directory]::Delete($Path, -not $isLink)
+	} catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+		# The gate's sweep took it.
+		return
+	} catch {
+		[Console]::Error.WriteLine("${Caller}: $Path stays for a later command of the gate: $($_.Exception.GetBaseException().Message)")
+	}
+}
+
+# How often, and at what pause, the staging is looked at again before a fetch refuses.
+$Looks = 50
+$LookPauseMilliseconds = 100
 
 function Install-Seed([string]$ForTag, [string]$Library) {
 	# Without -IfStale the staging that is there is replaced; one that another fetch puts there meanwhile is kept.
-	$replace = -not $IfStale -and ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library))
+	$repair = -not $IfStale -and (Test-Present $Library)
 	$staged = Get-NameBeside $Library $StageMarker
+	$asides = [Collections.Generic.List[string]]::new()
+	$settled = $false
+	$script:Refusal = ''
+
+	# What was last set aside, and what goes back where nothing has the place: the last whole seed set aside, and the first
+	# thing set aside where none is whole.
 	$aside = $null
+	$back = $null
+	$chooseBack = {
+		if (-not $aside) { return $back }
+		if ((Test-SeedInstalled $aside $ForTag) -or (-not $back -and (Test-Present $aside))) { return $aside }
+		return $back
+	}
+
 	try {
 		$work = Join-Path $staged 'fetch'
 		[void][IO.Directory]::CreateDirectory($work)
@@ -178,12 +189,48 @@ function Install-Seed([string]$ForTag, [string]$Library) {
 		foreach ($directory in $LibraryDirectories) { [IO.Directory]::Move((Join-Path $release $directory), (Join-Path $staged $directory)) }
 		[IO.Directory]::Delete($work, $true)
 		[IO.File]::WriteAllText((Join-Path $staged "$ExeName$RecordSuffix"), "$ForTag $Target`n")
-		if ($replace -or -not (Test-SeedInstalled $Library $ForTag)) { $aside = Move-IntoPlace $staged $Library $ForTag }
+
+		# A repair ends once its own seed was in place, and any other fetch once a whole one is.
+		for ($look = 0; $repair -or -not (Test-SeedInstalled $Library $ForTag); $look++) {
+			if (Test-Present $Library) {
+				$aside = Get-NameBeside $Library $AsideMarker
+				$asides.Add($aside)
+				[void](Move-Entry $Library $aside)
+				$back = & $chooseBack
+			}
+
+			# The whole seed that another fetch put there since this one looked.
+			$seed = if (-not $repair -and $back -and (Test-SeedInstalled $back $ForTag)) { $back } else { $staged }
+			if (-not (Test-Present $Library) -and (Move-Entry $seed $Library)) {
+				$repair = $false
+				$aside = $null
+				$back = $null
+				continue
+			}
+
+			# The place is not left empty while this waits.
+			if ($back -and -not (Test-Present $Library) -and (Move-Entry $back $Library)) {
+				$aside = $null
+				$back = $null
+			}
+
+			if ($look -ge $Looks) {
+				if (-not [IO.Directory]::Exists($staged)) { throw "${Caller}: cannot replace ${Library}: the seed that this fetch put there is gone" }
+				throw "${Caller}: cannot replace ${Library}: $script:Refusal (a likely cause is that a program has it as its current directory or holds a file of it open; end that and retry)"
+			}
+			[Threading.Thread]::Sleep($LookPauseMilliseconds)
+		}
+		$settled = $true
 	} finally {
+		if (-not $settled) {
+			$back = & $chooseBack
+			if ($back -and -not (Test-Present $Library)) { [void](Move-Entry $back $Library) }
+		}
+		if ($settled -or (Test-SeedInstalled $Library $ForTag)) {
+			foreach ($entry in $asides) { if (Test-Present $entry) { Remove-Entry $entry } }
+		}
 		if ([IO.Directory]::Exists($staged)) { Remove-Item -LiteralPath $staged -Recurse -Force -ErrorAction SilentlyContinue }
-		if ($aside -and [IO.Directory]::Exists($aside)) { Remove-SetAside $aside }
 	}
-	if (-not (Test-SeedInstalled $Library $ForTag)) { throw "${Caller}: $Library is not whole after the fetch" }
 	[Console]::Error.WriteLine("${Caller}: installed $ForTag ($Target) in $Library")
 }
 
