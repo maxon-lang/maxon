@@ -1,0 +1,105 @@
+// The program's end takes the mark from its CPU profile before it asks the writer for the end: from then on no handler of SIGPROF writes a sample
+// or counts a lost one, on whichever thread, and the ring holds still for the writer. The thread that ends the profile keeps its lock, so that a
+// second end, which a failure of what the exit still does would make, leaves the first one's status. An end by a failure whose thread has the
+// spin word, or is the writer or the ticker of macOS, asks for nothing.
+//
+// The writer is a thread of the test's, which writes nothing.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// expect-scheduler: used
+//> an end on the profile's own threads: the writer is not asked
+//> an end with the spin word held: the writer is not asked
+//> the end of the profile: the writer is asked, status completed
+//> samples past it: none
+//> an end after it: status completed
+
+// The words of the test: how much the ring held as the writer was asked, and how many samples were lost then.
+let testWrittenOffset = 0 as Count
+
+let testLostOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+let testSenders = 2 as Count
+
+// testRounds is how many rounds of signals each sender makes at least past the end.
+let testRounds = 4 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldAnyProfileSource)
+		stackStands()
+		let profile = ringProfileBegun()
+		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: set)
+		testEndAsThread(profile, offset: cpuProfileWriterOffset)
+		#if os(macOS)
+			testEndAsThread(profile, offset: cpuProfileTickerOffset)
+		#endif
+		print("an end on the profile's own threads: the writer is {"asked" if testAsked(profile) else "not asked"}\n")
+		lockSamples(profile)
+		_ = profileEndedAtExit(mxcpuStatusAborted)
+		unlockSamples(profile)
+		print("an end with the spin word held: the writer is {"asked" if testAsked(profile) else "not asked"}\n")
+		// That end has the lock for good, as its program ends, where this one goes on.
+		profileUnlock(profile)
+		__Raw.storeRelease(__Raw.threadContext(), offset: contextProfileMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
+		testEnd(profile)
+		_ = profileEndedAtExit(mxcpuStatusAborted)
+		print("an end after it: status {testStatus(profile)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testEndAsThread ends the profile on this thread while the profile has it for its writer or its ticker, by the word that names it.
+	function testEndAsThread(profile Count, offset Count)
+		let thread = __Raw.loadWord(profile, offset: offset)
+		__Raw.storeWord(profile, offset: offset, value: __Raw.threadContext())
+		_ = profileEndedAtExit(mxcpuStatusAborted)
+		__Raw.storeWord(profile, offset: offset, value: thread)
+	end 'testEndAsThread'
+
+	function testEnd(profile Count)
+		let words = keep(testWordsBytes)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testWrites"), argument: words)
+		let senders = sendersStarted(testSenders)
+		awaitWritten(profile, was: mxcpuHeaderBytes)
+		let mark = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset)
+		_ = profileEndedAtExit(mxcpuStatusCompleted)
+		print("the end of the profile: the writer is {"asked" if testAsked(profile) else "not asked"}, status {testStatus(profile)}\n")
+		// This thread takes back the mark that every other thread of a program keeps past the end.
+		__Raw.storeRelease(__Raw.threadContext(), offset: contextProfileMarkOffset, value: mark)
+		for _ in 0 upto testRounds 'rounds'
+			signalOwnThread(profileSignal)
+			sendersHeld(senders)
+			sendersLetGo(senders)
+		end 'rounds'
+		sendersStopped(senders)
+		let same = ringWritten(profile) == __Raw.loadWord(words, offset: testWrittenOffset) and __Raw.loadWord(profile, offset: cpuProfileLostOffset) == __Raw.loadWord(words, offset: testLostOffset)
+		print("samples past it: {"none" if same else "some"}\n")
+	end 'testEnd'
+
+	function testWrites(context Count)
+		let profile = __Raw.cpuProfileAddress()
+		let words = testThreadArgument(context)
+		notesleep(profile, offset: cpuProfileWakeOffset)
+		__Raw.storeWord(words, offset: testWrittenOffset, value: ringWritten(profile))
+		__Raw.storeWord(words, offset: testLostOffset, value: __Raw.loadWord(profile, offset: cpuProfileLostOffset))
+		notewakeup(profile, offset: cpuProfileDoneOffset)
+		endTestThread(context)
+	end 'testWrites'
+
+	function testAsked(profile Count) returns bool
+		return __Raw.loadAcquire(profile, offset: cpuProfileWakeOffset) == noteWoken
+	end 'testAsked'
+
+	function testStatus(profile Count) returns String
+		return "completed" if __Raw.loadWord(profile, offset: cpuProfileStatusOffset) == mxcpuStatusCompleted else "aborted"
+	end 'testStatus'
+#endif

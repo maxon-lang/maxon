@@ -4,6 +4,8 @@
 // handler calling a counter of the test's, over and over until it can open the writer's end, which it can only once the reader
 // is counted, and writes a word. A round whose reader has not had the word by its deadline has lost its writer. Linux's
 // fifo_open keeps the end that came, so the same holds there with nothing blocked.
+// with: runtime/forks
+// with: runtime/members
 // with: runtime/systempipes
 // unsupported-targets: x64-windows, wasm32-wasi
 // model-gap: files
@@ -68,17 +70,6 @@
 		#endif
 	end 'testKilled'
 
-	function testForked() returns Count
-		#if os(Linux)
-			let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
-		#endif
-		#if os(macOS)
-			let child = checkedInt(__Raw.callImport0("fork"))
-		#endif
-		if failed(child) then panic("the system started no helper: {errnoOf(child)}")
-		return child
-	end 'testForked'
-
 	function testExited()
 		#if os(Linux)
 			_ = __Raw.syscall1(linuxSysExit, arg1: 0)
@@ -87,25 +78,6 @@
 			_ = __Raw.callImport1("_exit", arg1: 0)
 		#endif
 	end 'testExited'
-
-	function testAwaited(child Count)
-		let status = __Raw.frameBuffer(wordBytes)
-		__Raw.storeWord(status, offset: 0, value: 0)
-		var waited = testWaited(child, status: status)
-		while interrupted(waited) 'waiting'
-			waited = testWaited(child, status: status)
-		end 'waiting'
-		if waited != child or __Raw.loadWord32(status, offset: 0) != 0 then panic("the helper failed")
-	end 'testAwaited'
-
-	function testWaited(child Count, status Count) returns Count
-		#if os(Linux)
-			return __Raw.syscall4(linuxSysWait4, arg1: child, arg2: status, arg3: 0, arg4: 0)
-		#endif
-		#if os(macOS)
-			return checkedInt(__Raw.callImport3("waitpid", arg1: child, arg2: status, arg3: 0))
-		#endif
-	end 'testWaited'
 
 	// testReadable is whether a pipe has something to read now.
 	function testReadable(fd Count) returns bool
@@ -177,13 +149,13 @@ function main() returns ExitCode
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
 		let program = osProcessId()
-		let child = testForked()
+		let child = forked()
 		if child == 0 'helper'
 			testHelper(words, program: program, path: path)
 			testExited()
 		end 'helper'
 		let all = testRounds(words, path: path)
-		testAwaited(child)
+		if forkedOver(child) != 0 then panic("the helper failed")
 		print("the opens of {testRoundCount} readers had what their writer wrote\n" if all else "a reader had another word\n")
 		print("signals reached the program: {__Raw.loadAcquire(words, offset: testCountOffset) != 0}\n")
 		systemPipeClosed(testReady(words))

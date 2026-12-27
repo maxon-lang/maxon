@@ -1,0 +1,84 @@
+// A program that fails while its CPU profile runs ends the profile before the process: a panic, a fatal error, an abort, a fault and a stack that
+// overflows, on whichever thread, write the report and give the code that they do without a profile, byte for byte, and the file has every
+// sample and says that the program was aborted. The writer goes on only a while after it has been asked, so the end has waited for it.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledends
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+// deadline-ms: 60000
+//> a panic: code 2, aborted, 1 samples, the report of a run without a profile
+//> a fatal error: code 2, aborted, 1 samples, the report of a run without a profile
+//> an abort: code 2, aborted, 1 samples, the report of a run without a profile
+//> a fault: code 2, aborted, 1 samples, the report of a run without a profile
+//> a stack that overflows: code 2, aborted, 1 samples, the report of a run without a profile
+//> a panic on a thread of the runtime's: code 2, aborted, 1 samples, the report of a run without a profile
+
+let testPanic = "a panic"
+
+let testFatal = "a fatal error"
+
+let testAbort = "an abort"
+
+let testFault = "a fault"
+
+let testOverflow = "a stack that overflows"
+
+let testThread = "a panic on a thread of the runtime's"
+
+let testAbortCode = 77 as Count
+
+// The notes of the run whose thread of the runtime's panics: that main is in the call that it waits in, and one that nobody wakes.
+let testAwaitsOffset = 0 as Count
+
+let testNeverOffset = 8 as Count
+
+let testNotesBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let way = endAsked()
+		if way == "" 'case'
+			failuresTold([testPanic, testFatal, testAbort, testFault, testOverflow, testThread])
+			return 0
+		end 'case'
+		endingProfileBegun(writerLate)
+		if way == testPanic then panic("the program panics")
+		if way == testFatal then runtimeFatal("the program ends")
+		if way == testAbort then runtimeAbort(testAbortCode, name: "test")
+		if way == testFault then faultsInOwnFrame()
+		if way == testOverflow then print("{testDown(0)}\n")
+		if way != testThread then panic("the case has no end {way}")
+		testFailsOnAThread()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testDown(depth Count) returns Count
+		return __Raw.wrappingAdd(testDown(__Raw.wrappingAdd(depth, right: 1)), right: 1)
+	end 'testDown'
+
+	// testFailsOnAThread has a thread of the runtime's panic while main waits in a call. The report lists main, and is the same from run to run
+	// only where it finds main in that call, so the thread panics once main is there.
+	function testFailsOnAThread()
+		let notes = keep(testNotesBytes)
+		fillWords(notes, bytes: testNotesBytes, word: 0)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testThreadPanics"), argument: notes)
+		enterBlocking()
+		notewakeup(notes, offset: testAwaitsOffset)
+		notesleep(notes, offset: testNeverOffset)
+		panic("nobody wakes the note")
+	end 'testFailsOnAThread'
+
+	function testThreadPanics(context Count)
+		notesleep(testThreadArgument(context), offset: testAwaitsOffset)
+		panic("a thread panics")
+	end 'testThreadPanics'
+#endif

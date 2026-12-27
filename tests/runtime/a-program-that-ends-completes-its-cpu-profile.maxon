@@ -1,0 +1,119 @@
+// A program that comes to its end while its CPU profile runs ends the profile as a stop does: main's return and Process.exit, from whichever green
+// thread, wait for the writer, and the file has every sample and says that it is whole. A failure after that leaves the file so. Where a stop of
+// the program's own is under way the end leaves the profile to it, and does not wait for it.
+//
+// The wait has no bound but for a thread that has failed meanwhile, and so waits for the exit claim: the writer, or one that has the spin word,
+// would hold the program's end back for good.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledends
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+// deadline-ms: 60000
+//> main returns: code 3, completed, 1 samples
+//> Process.exit on another green thread: code 4, completed, 1 samples
+//> a failure after the profile's end: code 2, completed, 1 samples
+//> Process.exit while a stop waits: code 4, no end, 1 samples
+//> main returns and the writer fails: code 3, no end, 1 samples
+//> main returns and a thread fails with the spin word: code 3, no end, 1 samples
+
+let testReturns = "main returns"
+
+let testExits = "Process.exit on another green thread"
+
+let testFailsAfter = "a failure after the profile's end"
+
+let testStops = "Process.exit while a stop waits"
+
+let testWriterFails = "main returns and the writer fails"
+
+let testSpinFails = "main returns and a thread fails with the spin word"
+
+let testReturnCode = 3 as Count
+
+let testExitCode = 4 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let way = endAsked()
+		if way == "" 'case'
+			endsTold([testReturns, testExits, testFailsAfter, testStops, testWriterFails, testSpinFails])
+			return 0
+		end 'case'
+		testEnds(way)
+		return 3
+	#else
+		return 0
+	#endif
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testEnds is what a run does before main returns.
+	function testEnds(way String)
+		if way == testReturns 'returns'
+			endingProfileBegun(writerLate)
+			return
+		end 'returns'
+		if way == testExits 'exits'
+			endingProfileBegun(writerLate)
+			_ = greenAwait(testGreen(__Raw.codeAddress("testExit")))
+			panic("the program outlived its exit")
+		end 'exits'
+		if way == testFailsAfter 'after'
+			endingProfileBegun(writerLate)
+			_ = profileEndedAtExit(mxcpuStatusCompleted)
+			panic("the program fails after its profile's end")
+		end 'after'
+		if way == testStops 'stops'
+			endingProfileBegun(writerGone)
+			_ = testGreen(__Raw.codeAddress("testStop"))
+			awaitEndAsked()
+			osExitAtOnce(testExitCode)
+		end 'stops'
+		if way == testWriterFails 'writer'
+			endingProfileBegun(writerFailsAsked)
+			return
+		end 'writer'
+		if way != testSpinFails then panic("the case has no end {way}")
+		endingProfileBegun(writerLate)
+		let locked = keep(wordBytes)
+		__Raw.storeWord(locked, offset: 0, value: 0)
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testFailsLocked"), argument: locked)
+		notesleep(locked, offset: 0)
+		// By the door that the entry ends the program through: an executable that counts its allocations waits for the test's thread before it.
+		exitProgram(testReturnCode, ending: ProgramEnd.returned)
+	end 'testEnds'
+
+	function testGreen(code Count) returns Count
+		let g = greenSpawn(code)
+		greenReady(g)
+		return g
+	end 'testGreen'
+
+	function testExit(g Count) returns Count
+		osExitAtOnce(testExitCode)
+		return g
+	end 'testExit'
+
+	function testStop(g Count) returns Count
+		var osError as Count
+		_ = stopCpuProfile(osError)
+		return g
+	end 'testStop'
+
+	// testFailsLocked has the spin word until the program's end is under way, and then fails.
+	function testFailsLocked(context Count)
+		lockSamples(__Raw.cpuProfileAddress())
+		notewakeup(testThreadArgument(context), offset: 0)
+		while not exitUnderWay(schedulerOf(context)) 'runs'
+			__Raw.spinPause()
+		end 'runs'
+		panic("a thread fails with the spin word")
+	end 'testFailsLocked'
+#endif

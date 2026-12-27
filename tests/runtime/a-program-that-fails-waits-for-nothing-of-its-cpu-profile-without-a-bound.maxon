@@ -1,0 +1,72 @@
+// A program that fails while its CPU profile runs writes its report and ends with its code whatever the profile stands at: its writer never comes back,
+// the thread that fails has the profile's lock or its spin word, or is the writer itself. The profile's end is left out where it cannot be
+// made, and so is it by the ends that do not go through the whole of the fatal door: a second failure, the fatal error of a runtime lock and the
+// dump. The file then has its sample and no end.
+//
+// But for the first, the writer would write the end as soon as it was asked, so that the file shows that nobody asked it.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledends
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+// deadline-ms: 60000
+//> a panic while the writer never comes back: code 2, no end, 1 samples, the report of a run without a profile
+//> a panic with the profile's lock: code 2, no end, 1 samples, the report of a run without a profile
+//> a panic with the spin word: code 2, no end, 1 samples, the report of a run without a profile
+//> a second failure: code 2, no end, 1 samples, the report of a run without a profile
+//> the end of a broken lock: code 2, no end, 1 samples, the report of a run without a profile
+//> a panic on the writer: code 2, no end, 1 samples
+//> a dump: code 2, no end, 1 samples
+
+let testGone = "a panic while the writer never comes back"
+
+let testLocked = "a panic with the profile's lock"
+
+let testSpin = "a panic with the spin word"
+
+let testSecond = "a second failure"
+
+let testBroken = "the end of a broken lock"
+
+let testWriter = "a panic on the writer"
+
+let testDump = "a dump"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let way = endAsked()
+		if way == "" 'case'
+			failuresTold([testGone, testLocked, testSpin, testSecond, testBroken])
+			// The report of the first is of the writer, and the dump's names the profile's threads.
+			endsTold([testWriter, testDump])
+			return 0
+		end 'case'
+		testEnds(way)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testEnds(way String)
+		if way == testWriter 'writer'
+			endingProfileBegun(writerFails)
+			endAwaited()
+		end 'writer'
+		endingProfileBegun(writerGone if way == testGone else writerLate)
+		if way == testBroken then lockFatal("the lock is broken")
+		if way == testDump 'dump'
+			if not askDump(osProcessId()) then panic("the dump was not asked for")
+			endAwaited()
+		end 'dump'
+		if way == testLocked then profileLock(__Raw.cpuProfileAddress())
+		if way == testSpin then lockSamples(__Raw.cpuProfileAddress())
+		if way == testSecond then __Raw.storeWord(__Raw.fatalBegunAddress(), offset: 0, value: set)
+		panic("the program panics")
+	end 'testEnds'
+#endif

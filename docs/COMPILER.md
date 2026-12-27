@@ -5205,7 +5205,7 @@ misread. The flag is part of the build cache's key (`Project.coverage`, `Compile
   bytes of the SHA-256 of the code that the sidecar names too (`stampBuildIds`), so that a report joins the counts only to
   the points of the build that counted them. The format is `maxon-bin/mxdbg/mxcov.maxon`, with `MxcovData.parse` to read it.
 - **The exit door** is `exitProgram(code, ending)` in `runtime/output.maxon`, which every end of the program but one by a signal
-  goes through: it takes the exit claim (on every system), calls `boundsTestsAtExit` when the end is `exited`, then
+  goes through: it takes the exit claim (on every system), ends a CPU profile that runs ("A CPU profile"), calls `boundsTestsAtExit` when the end is `exited`, then
   `coverageAtExit(status)`, then in an executable of tests writes the record of its end (`testEndAtExit`), unless the program
   aborted, then ends the process. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
   leak exits), `exited` (`Process.exit`) or `aborted` (a panic, a runtime fatal error or abort, a refused hash variable, the
@@ -11524,8 +11524,17 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is
   cut to its whole records with an end that says aborted where
   the system takes one, and the stop gives the error. A close that a signal breaks off is no failure, since the file is closed and has every
-  record. A program that ends while its profile runs, by a panic, a fault or an exit, leaves the file with no end record, which `MxcpuData`
-  reads as cut, with the samples that are whole.
+  record.
+- **The end of the program ends its profile** (`profileEndedAtExit`), where Go's `os.Exit` and a panic lose what was not written. `exitProgram` does it
+  first of all, once it has the exit claim, by the address that the first start leaves in the profile's record, so a program that starts no
+  profile pays one load and links none of it. The marks go, the writer is asked, and the exit waits for it. At main's return and at
+  `Process.exit` the end record says completed, and the wait has no bound, as a stop's has none, until a thread that has failed waits for the exit claim:
+  that thread may be the writer. After a panic, a fatal error, an abort or a fault the record says aborted, and the end tries: it takes the profile's lock and
+  the spin word only where they are free, waits for the writer a second at most, and does nothing on the writer or the ticker. So the
+  report of the failure and the exit code are what they are without a profile. Neither end waits for a start or a stop of the program's own that is under way.
+  The lock is not given back, so a failure of what the exit does later leaves the profile's end as it is.
+- **A file with no end record** is what every other end leaves: the fatal error of a broken lock, a second failure, the dump, a signal, a kill, and a
+  try that found something held. `MxcpuData` reads it as cut, with the samples that are whole, and the report says that it is partial.
 - **A child** that starts meanwhile has SIGPROF let through and at its default action.
 
 **What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a

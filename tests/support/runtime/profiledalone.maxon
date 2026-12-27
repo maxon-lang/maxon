@@ -1,0 +1,42 @@
+// What the cases of a CPU profile in a program of one thread share. The profile is one as a program takes it, with the system's sources of samples,
+// and nothing here parks the thread, which would have the program get a scheduler.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let aloneRate = 1000 as Count
+
+	// computedProfileBegun starts a profile and computes until the writer has written a sample, however long the system takes for that.
+	export function computedProfileBegun(path String)
+		var osError as Count
+		let started = startCpuProfile(path, rate: aloneRate, osError: osError)
+		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
+		while __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileTakenOffset) <= mxcpuHeaderBytes 'computes'
+			__Raw.spinPause()
+		end 'computes'
+	end 'computedProfileBegun'
+
+	// sampledTold is how a profile's file ends, and whether it has a sample. The file is gone after it.
+	export function sampledTold(path String) returns String
+		var samples as Count
+		let told = profileEnd(path, samples: samples)
+		if samples == 0 then return "{told} without a sample"
+		return told if told == profileUnended else "{told} with samples"
+	end 'sampledTold'
+
+	// The code of a run of which an end of the profile was made, by the thread of the profile's that the case has made fail.
+	let endMadeCode = 5 as Count
+
+	// endedIfAnEndIsMade is what a run does once it has made a thread of the profile's fail: it looks for the first thing that an end of the profile
+	// does, which takes the profile's mark away. A run whose failure makes no end never comes out of here.
+	export function endedIfAnEndIsMade()
+		let profile = __Raw.cpuProfileAddress()
+		while __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != noProfileMark 'stands'
+			__Raw.spinPause()
+		end 'stands'
+		osExitAtOnce(endMadeCode)
+	end 'endedIfAnEndIsMade'
+#endif

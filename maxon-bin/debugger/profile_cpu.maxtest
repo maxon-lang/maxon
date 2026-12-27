@@ -72,28 +72,41 @@ test 'cpu profile report renders exact text, json and folded output with inline 
 	expectText("cpu json report", got: report.json(), want: wantJson)
 end 'cpu profile report renders exact text, json and folded output with inline expansion'
 
-test 'cut cpu profile file renders PARTIAL banner, runCompleted false and keeps whole samples before cut'
-	let reader = cpuTestSidecar()
-	let layout = mxdbg.MxcpuLayout.own()
+// cutSamples are the two samples of a profile file whose end is missing or broken off.
+function cutSamples() returns mxdbg.MxcpuSamples
 	var samples = mxdbg.MxcpuSamples.create(0)
 	samples.push(cpuSample([cpuWorkBodyPc, cpuMainReturnPc]))
 	samples.push(cpuSample([cpuLeafBodyPc, cpuMainReturnPc]))
-	let full = cpuDataOf(samples).image(layout)
+	return samples
+end 'cutSamples'
+
+// expectCutReport holds that a file of cutSamples with no whole end record is read as cut, its report giving both samples and saying that it is partial.
+function expectCutReport(image ByteArray)
+	let parsed = try mxdbg.MxcpuData.parse(image, layout: mxdbg.MxcpuLayout.own()) otherwise (e) 'err'
+		panic("cut parse failed: {e.text()}")
+	end 'err'
+	if not parsed.cut then panic("expected cut == true")
+	let report = mustCpuReport(cpuTestSidecar(), data: parsed)
+	expectIn("PARTIAL banner", text: report.text(), part: "PARTIAL: the profile file was cut off before its end record")
+	expectIn("both samples", text: report.text(), part: "samples: 2 at ")
+	expectIn("runCompleted false", text: report.json(), part: "\"runCompleted\":false,")
+	expectText("kept samples folded", got: report.folded(), want: "main;leaf 1\nmain;work 1\n")
+end 'expectCutReport'
+
+test 'cut cpu profile file renders PARTIAL banner, runCompleted false and keeps whole samples before cut'
+	let full = cpuDataOf(cutSamples()).image(mxdbg.MxcpuLayout.own())
 	// Slice one byte off the end record so the file is cut after the two whole samples
 	var cutImage = ByteArray.create(0)
 	let cutLen = try full.count() - 1 otherwise panic("empty cpu profile image")
 	for i in 0 upto cutLen 'copy'
 		cutImage.push(full.get(i))
 	end 'copy'
-	let parsed = try mxdbg.MxcpuData.parse(cutImage, layout: layout) otherwise (e) 'err'
-		panic("cut parse failed: {e.text()}")
-	end 'err'
-	if not parsed.cut then panic("expected cut == true")
-	let report = mustCpuReport(reader, data: parsed)
-	expectIn("PARTIAL banner", text: report.text(), part: "PARTIAL: the profile file was cut off before its end record")
-	expectIn("runCompleted false", text: report.json(), part: "\"runCompleted\":false,")
-	expectText("kept samples folded", got: report.folded(), want: "main;leaf 1\nmain;work 1\n")
+	expectCutReport(cutImage)
 end 'cut cpu profile file renders PARTIAL banner, runCompleted false and keeps whole samples before cut'
+
+test 'a cpu profile file of a process that was killed has no end record at all, and its report gives every sample and says so'
+	expectCutReport(cpuDataOf(cutSamples(), cut: true).image(mxdbg.MxcpuLayout.own()))
+end 'a cpu profile file of a process that was killed has no end record at all, and its report gives every sample and says so'
 
 test 'every byte flipped in a cpu profile file never panics through parse and report rendering'
 	let reader = cpuTestSidecar()
@@ -225,7 +238,7 @@ test 'wallTime header note and aborted status render in text and json'
 	samples.push(cpuSample([cpuWorkBodyPc, cpuMainReturnPc]))
 	let report = mustCpuReport(reader, data: cpuDataOf(samples, wallTime: true, status: mxdbg.MxcpuStatus.aborted))
 	expectIn("wall time note", text: report.text(), part: "wall time: samples follow wall time, so the total is time wanted, not CPU time used\n")
-	expectIn("aborted PARTIAL banner", text: report.text(), part: "PARTIAL: the program ended by a panic or a fault before its exit door — this profile describes the part that ran\n")
+	expectIn("aborted PARTIAL banner", text: report.text(), part: "PARTIAL: the program failed, or a write of the profile's file did — this profile describes the part that ran\n")
 	expectIn("wallTime json", text: report.json(), part: "\"wallTime\":true,")
 	expectIn("aborted runCompleted json", text: report.json(), part: "\"runCompleted\":false,")
 end 'wallTime header note and aborted status render in text and json'

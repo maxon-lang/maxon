@@ -4,7 +4,7 @@
 //
 // - The handler (profileSignalled) runs on the thread's signal stack with every signal blocked. It reads the registers, the map of the
 //   code, its own thread's context and stack, allocates nothing, and waits for the profile's spin word alone.
-// - Who holds the spin word has every signal blocked, takes no lock and calls nothing that waits, so neither a stop for the monitor, nor a
+// - Who holds the spin word has every signal blocked, or is out of every profile as the program ends, takes no lock and calls nothing that waits, so neither a stop for the monitor, nor a
 //   freeze of the world for the dump, nor a sample ever finds a thread that holds it: a handler waits for some stores of a thread that runs.
 // - The ring has one end that the handlers move, under the spin word, and one that the writer alone moves, which never takes the word.
 // - A thread is sampled for the profile whose mark its own word holds (contextProfileMarkOffset). The start and the stop give every thread its
@@ -18,7 +18,11 @@
 //   of others (schedulerSwaps, maxon-bin/ir): the lock, the making and the start of the profile's threads, and the list of the threads to sample.
 //   Its profile takes nothing from the heap, whose pages would come with it.
 //
-// Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the look of a thread's birth and end alone.
+// - A program that ends while its profile runs ends the profile first (profileEndedAtExit). Go loses the profile at any end that does not stop it;
+//   a profile here may be of a program that knows nothing of it.
+//
+// Nothing but startCpuProfile and stopCpuProfile names the rest, so a program that calls neither keeps the looks of a thread's birth and end and of
+// its own end alone.
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// The profile's record is g.cpuProfile, of cpuProfileBytes. The mutex is between starts and stops, and guards the words after
@@ -55,6 +59,7 @@
 
 	let cpuProfileStartedOffset = 96 as Count
 
+	// cpuProfileEndedOffset is when the stop ended the profile, or 0 where the writer is to take the time (profileDuration).
 	let cpuProfileEndedOffset = 104 as Count
 
 	// cpuProfileErrorOffset is the errno of the write that failed, or 0. The writer stores it before it is done.
@@ -114,6 +119,13 @@
 		// It is there without a profile too.
 		let suspensionOffset = 240 as Count
 	#endif
+
+	// cpuProfileEndCodeOffset is the address of the code by which the program's end ends the profile (profileEndedAtExit), 0 until the first
+	// profile. The fatal door calls it so, since that code by its name would be a chain of calls that comes back to the door.
+	let cpuProfileEndCodeOffset = 248 as Count
+
+	// cpuProfileStatusOffset is the status of the end record, which that code alone changes.
+	let cpuProfileStatusOffset = 256 as Count
 
 	let noProfileRate = 0 as Count
 
@@ -191,7 +203,9 @@
 		noteclear(profile, offset: cpuProfileWakeOffset)
 		noteclear(profile, offset: cpuProfileDoneOffset)
 		__Raw.storeWord(profile, offset: cpuProfileStartedOffset, value: monotonicNanos())
+		__Raw.storeWord(profile, offset: cpuProfileEndedOffset, value: 0)
 		__Raw.storeWord(profile, offset: cpuProfileRunsOffset, value: set)
+		__Raw.storeRelease(profile, offset: cpuProfileEndCodeOffset, value: __Raw.codeAddress("profileEndedAtExit"))
 		// The writer comes after the mark, which it takes away where a write fails.
 		setProfileRate(profile, rate: rate)
 		startRuntimeThread(schedulerOfThread(), thread: writer)
@@ -257,6 +271,54 @@
 		return CpuProfileStop.completed if osError == 0 else CpuProfileStop.failed
 	end 'stopCpuProfile'
 
+	// profileEndedAtExit ends the profile that runs as the program ends (exitProgram), with the status of its end record. The claimant of the exit
+	// claim runs it. An end by a failure waits for nothing without a bound: the failing thread, or one that never comes back, may hold what the
+	// end needs. So does another end once a thread waits for the claim, which may be the writer, that failed (profileEndTries). Nor does it wait where
+	// it is on the writer or on the ticker. Where it cannot go on, the file stays without an end record.
+	//
+	// It never gives the lock back, so that a failure of what the exit still does finds the profile's end made.
+	//
+	// The thread leaves the profile before it takes the spin word, for no handler on it may wait for that. The other threads keep their marks and
+	// the ticker is not waited for: none finds the profile's mark any more. Nothing here has a path to the fatal door, which would be a chain of
+	// calls with no bound (areadepth.maxon): so the writer takes the time, and the wait is of naps.
+	function profileEndedAtExit(status Count) returns Count
+		let profile = __Raw.cpuProfileAddress()
+		let context = __Raw.threadContext()
+		if context == __Raw.loadWord(profile, offset: cpuProfileWriterOffset) then return 0
+		#if os(Windows) or os(macOS)
+			if context == __Raw.loadWord(profile, offset: cpuProfileTickerOffset) then return 0
+		#endif
+		if profileTryLock(profile) == unset or __Raw.loadWord(profile, offset: cpuProfileRunsOffset) == unset then return 0
+		#if os(Linux) or os(macOS)
+			__Raw.storeRelease(context, offset: contextProfileMarkOffset, value: openToProfiles)
+		#endif
+		while not tryLockSamples(profile) 'spin'
+			if profileEndTries(status) then return 0
+			osyield()
+		end 'spin'
+		__Raw.storeRelease(profile, offset: cpuProfileMarkOffset, value: noProfileMark)
+		unlockSamples(profile)
+		__Raw.storeWord(profile, offset: cpuProfileStatusOffset, value: status)
+		notewakeup(profile, offset: cpuProfileWakeOffset)
+		var due = endingNotDue
+		while __Raw.loadAcquire(profile, offset: cpuProfileDoneOffset) == 0 'writes'
+			if profileEndTries(status) 'bound'
+				let now = endingClockMillis()
+				if due == endingNotDue then due = __Raw.wrappingAdd(now, right: endingWaitMillis)
+				if now >= due then return 0
+			end 'bound'
+			threadNap(endingNapNanos)
+		end 'writes'
+		return 0
+	end 'profileEndedAtExit'
+
+	// profileEndTries is whether the profile's end at the program's end is to wait for nothing without a bound.
+	function profileEndTries(status Count) returns bool
+		if status == mxcpuStatusAborted then return true
+		let scheduler = schedulerOfThread()
+		return scheduler != noScheduler and exitClaimWaited(scheduler)
+	end 'profileEndTries'
+
 	// profileLocked takes the profile's lock where a profile runs or runs none, as runs says, and is whether it did.
 	function profileLocked(profile Count, runs Count) returns bool
 		profileLock(profile)
@@ -266,7 +328,8 @@
 	end 'profileLocked'
 
 	// profileLock and profileUnlock take and give the profile's lock, the runtime's mutex: a stop waits for the writer with it held, so who waits
-	// for it parks. A program without the scheduler has no one to park, and the link puts the two after them in their place there.
+	// for it parks. profileTryLock takes it where it is free, and says so by set. A program without the scheduler has no one to park, and the link puts the three after
+	// them in their place there.
 	function profileLock(profile Count)
 		mutexLock(profile, offset: cpuProfileMutexOffset)
 	end 'profileLock'
@@ -275,13 +338,21 @@
 		mutexUnlock(profile, offset: cpuProfileMutexOffset)
 	end 'profileUnlock'
 
+	function profileTryLock(profile Count) returns Count
+		return set if mutexTryLock(profile, offset: cpuProfileMutexOffset) else unset
+	end 'profileTryLock'
+
 	function profileLockAlone(profile Count)
-		if __Raw.compareExchange(profile, offset: cpuProfileMutexOffset, expected: unset, desired: set) != unset then panic("the one thread of a program starts or stops a CPU profile while it does so")
+		if profileTryLockAlone(profile) == unset then panic("the one thread of a program starts or stops a CPU profile while it does so")
 	end 'profileLockAlone'
 
 	function profileUnlockAlone(profile Count)
 		__Raw.storeRelease(profile, offset: cpuProfileMutexOffset, value: unset)
 	end 'profileUnlockAlone'
+
+	function profileTryLockAlone(profile Count) returns Count
+		return set if __Raw.compareExchange(profile, offset: cpuProfileMutexOffset, expected: unset, desired: set) == unset else unset
+	end 'profileTryLockAlone'
 
 	// handleProfileSignal gives SIGPROF its action, the first time.
 	function handleProfileSignal(profile Count)
@@ -511,7 +582,7 @@
 		end 'takeSample'
 	#endif
 
-	// samplesLost counts samples that were due and not taken, whatever the reason. The spin word is held, or no handler writes any more (endCompleted).
+	// samplesLost counts samples that were due and not taken, whatever the reason. The spin word is held, or no handler writes any more (endWhole).
 	function samplesLost(profile Count, count Count)
 		__Raw.storeWord(profile, offset: cpuProfileLostOffset, value: __Raw.wrappingAdd(__Raw.loadWord(profile, offset: cpuProfileLostOffset), right: count))
 	end 'samplesLost'
@@ -775,7 +846,7 @@
 			error = ringTaken(profile)
 			if error == 0 then whole = __Raw.loadWord(profile, offset: cpuProfileTakenOffset)
 			if asked and error == 0 'asked'
-				error = endCompleted(profile, length: whole)
+				error = endWhole(context, profile: profile, length: whole)
 				break 'writes'
 			end 'asked'
 		end 'writes'
@@ -843,8 +914,8 @@
 		#endif
 	end 'profileWritten'
 
-	// endCompleted writes the samples that were lost last and the end record after the length that the file has, and gives 0 or the errno.
-	function endCompleted(profile Count, length Count) returns Count
+	// endWhole writes the samples that were lost last and the end record after the length that the file has, and gives 0 or the errno.
+	function endWhole(context Count, profile Count, length Count) returns Count
 		let lost = lostUnrecorded(profile)
 		let records = __Raw.frameBuffer(mxcpuLostBytes + mxcpuEndBytes)
 		var at = 0 as Count
@@ -853,10 +924,9 @@
 			__Raw.storeWord(records, offset: mxcpuLostCountOffset, value: lost)
 			at = mxcpuLostBytes
 		end 'lost'
-		let duration = __Raw.wrappingSub(__Raw.loadWord(profile, offset: cpuProfileEndedOffset), right: __Raw.loadWord(profile, offset: cpuProfileStartedOffset))
-		endRecord(__Raw.wrappingAdd(records, right: at), status: mxcpuStatusCompleted, duration: duration)
+		endRecord(__Raw.wrappingAdd(records, right: at), status: __Raw.loadWord(profile, offset: cpuProfileStatusOffset), duration: profileDuration(context, profile: profile))
 		return profileWritten(profile, at: length, data: records, length: __Raw.wrappingAdd(at, right: mxcpuEndBytes))
-	end 'endCompleted'
+	end 'endWhole'
 
 	// endFailed ends the profile whose write failed: no thread is sampled from here on, and the file, cut back to the length that holds whole
 	// records alone, has an end record that says so where the system still takes one. The stop may store the same marks at the same time.
@@ -865,9 +935,16 @@
 		__Raw.storeRelease(profile, offset: cpuProfileThreadsMarkOffset, value: noProfileMark)
 		if not profileTruncated(profile, length: length) or length < mxcpuHeaderBytes then return
 		let record = __Raw.frameBuffer(mxcpuEndBytes)
-		endRecord(record, status: mxcpuStatusAborted, duration: __Raw.wrappingSub(nanotime(context), right: __Raw.loadWord(profile, offset: cpuProfileStartedOffset)))
+		endRecord(record, status: mxcpuStatusAborted, duration: profileDuration(context, profile: profile))
 		_ = profileWritten(profile, at: length, data: record, length: mxcpuEndBytes)
 	end 'endFailed'
+
+	// profileDuration is the time from the profile's start to its stop, or to now where no stop has said when it was.
+	function profileDuration(context Count, profile Count) returns Count
+		var ended = __Raw.loadWord(profile, offset: cpuProfileEndedOffset)
+		if ended == 0 then ended = nanotime(context)
+		return __Raw.wrappingSub(ended, right: __Raw.loadWord(profile, offset: cpuProfileStartedOffset))
+	end 'profileDuration'
 
 	function profileTruncated(profile Count, length Count) returns bool
 		#if os(Windows)

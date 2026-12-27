@@ -1,0 +1,180 @@
+// The ends of a program that takes a CPU profile of itself. A case runs itself again for each way to end, which the run's first argument names, and
+// then reads the file that the run has left:
+//
+//	let way = endAsked()
+//	if way == "" then ... endsTold([...]) ... else ... endingProfileBegun(writerLate) ... the end
+//
+// A run's profile has one sample, which is in its file before the run ends, and no source of the system's. Its writer stands before a round from
+// then on, until what the run has chosen.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+
+// wasm32-wasi has none of the facilities this file reaches (threads, processes): what follows is compiled for the other systems alone, as the runtime's own files are.
+#if os(Windows) or os(Linux) or os(macOS)
+	// What the writer does once the sample is in the file: it goes on a while after the profile's end has asked it to, so that an end that does not
+	// wait for it leaves no end record; it never comes back; it fails after it has been asked; it fails at once; or it is late and the ticker fails.
+	export let writerLate = 0 as Count
+
+	export let writerGone = 1 as Count
+
+	export let writerFailsAsked = 2 as Count
+
+	export let writerFails = 3 as Count
+
+	export let tickerFails = 4 as Count
+
+	// The record of a run: what its writer does, the note that says that the writer stands, and a note that nobody wakes.
+	let endWriterOffset = 0 as Count
+
+	let endStandsOffset = 8 as Count
+
+	let endNeverOffset = 16 as Count
+
+	let endRecordBytes = 24 as Count
+
+	let writerLateNanos = 100000000 as Count
+
+	// The argument after the end's name: whether the run takes a profile.
+	let profiledArgument = 2 as Count
+
+	let isProfiled = "profiled"
+
+	let isPlain = "plain"
+
+	let runArguments = 3 as Count
+
+	let endedMs = 20000 as Count
+
+	export typealias EndNames = Array with String
+
+	typealias EndRuns = Array with Count
+
+	// endAsked is the end that this run is to come to, or empty in the case itself.
+	export function endAsked() returns String
+		return ownArgument(verbArgument)
+	end 'endAsked'
+
+	// endsTold prints how a run came to each end, all of them at once: its exit code and what its file says.
+	export function endsTold(ends EndNames)
+		let runs = endsStarted(ends, profiled: isProfiled)
+		for i in 0 upto ends.count() 'ends'
+			let way = endAt(ends, index: i)
+			var report as String
+			let code = runOver(runs, index: i, report: report)
+			print("{way}: code {code}, {profileTold(endPath(way))}\n")
+		end 'ends'
+	end 'endsTold'
+
+	// failuresTold is endsTold of failures, and says of each whether a run without a profile wrote the same report and gave the same code.
+	export function failuresTold(ends EndNames)
+		let runs = endsStarted(ends, profiled: isProfiled)
+		let plain = endsStarted(ends, profiled: isPlain)
+		for i in 0 upto ends.count() 'ends'
+			let way = endAt(ends, index: i)
+			var report as String
+			let code = runOver(runs, index: i, report: report)
+			var plainReport as String
+			let plainCode = runOver(plain, index: i, report: plainReport)
+			let same = code == plainCode and sameReport(report, other: plainReport)
+			print("{way}: code {code}, {profileTold(endPath(way))}, {"the report of a run without a profile" if same else "another report than a run without a profile"}\n")
+			if not same then print("{report}\nwithout a profile, code {plainCode}:\n{plainReport}\n")
+		end 'ends'
+	end 'failuresTold'
+
+	function endAt(ends EndNames, index Count) returns String
+		return (try ends.get(index) otherwise panic("no end {index}")).clone()
+	end 'endAt'
+
+	function endsStarted(ends EndNames, profiled String) returns EndRuns
+		var runs = EndRuns.create(0)
+		for way in ends 'ends'
+			let argv = bytesWithOwnBox()
+			token(argv, text: ownPath())
+			token(argv, text: way)
+			token(argv, text: profiled)
+			runs.push(runStarted(argv, argc: runArguments, output: spawnOutputCollect, flags: 0))
+		end 'ends'
+		return runs
+	end 'endsStarted'
+
+	// runOver is the exit code of a run, once it has ended, and what it wrote to its errors.
+	function runOver(runs EndRuns, index Count, sets report String) returns Count
+		let result = runCollected(try runs.get(index) otherwise panic("no run {index}"), ms: endedMs)
+		report = takenText(subprocessResultStderr(result))
+		let kind = subprocessResultStatusKind(result)
+		let code = subprocessResultStatusCode(result)
+		subprocessResultRelease(result)
+		if kind != resultExited then panic("a run ended with the status kind {kind} and the code {code}, and wrote: {report}")
+		return code
+	end 'runOver'
+
+	function endPath(way String) returns String
+		return "{way}.mxcpu"
+	end 'endPath'
+
+	// endingProfileBegun starts this run's profile, unless the run is to have none, and comes back once its sample is written and the writer stands.
+	export function endingProfileBegun(writer Count)
+		schedYield()
+		if ownArgument(profiledArgument) != isProfiled then return
+		let record = keep(endRecordBytes)
+		fillWords(record, bytes: endRecordBytes, word: 0)
+		__Raw.storeWord(record, offset: endWriterOffset, value: writer)
+		let profile = __Raw.cpuProfileAddress()
+		__Raw.storeWord(profile, offset: cpuProfileHookWordOffset, value: record)
+		__Raw.storeRelease(profile, offset: cpuProfileHookOffset, value: __Raw.codeAddress("endingAsks"))
+		var osError as Count
+		let started = startCpuProfile(endPath(endAsked()), rate: profileRate, osError: osError)
+		if started != CpuProfileStart.started then panic("no profile started: {started.name}, errno {osError}")
+		sampleWritten()
+		if writer != writerFails then noteAwaited(record, offset: endStandsOffset)
+	end 'endingProfileBegun'
+
+	// endingAsks is where the profile may be held (profileHook).
+	function endingAsks(what Count, first Count, second Count) returns Count
+		if what == profileHookHeld then return 1 if first == testHoldNoProfileSource else 0
+		if what != profileHookThread then return 0
+		let profile = __Raw.cpuProfileAddress()
+		if first == testHoldTickWake 'ticker'
+			let run = __Raw.loadWord(profile, offset: cpuProfileHookWordOffset)
+			let fails = __Raw.loadWord(run, offset: endWriterOffset) == tickerFails and __Raw.loadAcquire(run, offset: endStandsOffset) == noteWoken
+			if fails then panic("the ticker fails")
+		end 'ticker'
+		if first != testHoldProfileWriter then return 0
+		let written = ringWritten(profile)
+		if written == mxcpuHeaderBytes or written != __Raw.loadWord(profile, offset: cpuProfileTakenOffset) then return 0
+		let record = __Raw.loadWord(profile, offset: cpuProfileHookWordOffset)
+		if __Raw.loadAcquire(record, offset: endStandsOffset) == noteWoken then return 0
+		let writer = __Raw.loadWord(record, offset: endWriterOffset)
+		if writer == writerFails then panic("the writer fails")
+		notewakeup(record, offset: endStandsOffset)
+		if writer == writerGone then notesleep(record, offset: endNeverOffset)
+		notesleep(profile, offset: cpuProfileWakeOffset)
+		if writer == writerFailsAsked then panic("the writer fails")
+		threadNap(writerLateNanos)
+		return 0
+	end 'endingAsks'
+
+	function noteAwaited(record Count, offset Count)
+		enterBlocking()
+		notesleep(record, offset: offset)
+		exitBlocking()
+	end 'noteAwaited'
+
+	// endAwaited is for a run that something else than the caller ends.
+	export function endAwaited()
+		let never = keep(wordBytes)
+		__Raw.storeWord(never, offset: 0, value: 0)
+		noteAwaited(never, offset: 0)
+		panic("nobody wakes the note")
+	end 'endAwaited'
+
+	// awaitEndAsked looks until the writer has been asked for the profile's end.
+	export function awaitEndAsked()
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(__Raw.cpuProfileAddress(), right: cpuProfileWakeOffset), was: 0), withinNanos: endedMs * nanosPerMilli) then panic("nobody asked for the profile's end")
+	end 'awaitEndAsked'
+#endif

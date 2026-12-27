@@ -262,6 +262,90 @@
 		end 'awaitSampleHeld'
 	#endif
 
+	// sampleWritten writes a sample of one frame to the ring, as a source of samples would.
+	export function sampleWritten()
+		let profile = __Raw.cpuProfileAddress()
+		let frames = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(frames, offset: 0, value: __Raw.codeStartAddress())
+		lockSamples(profile)
+		addSample(profile, flags: 0, frames: frames, count: 1)
+		unlockSamples(profile)
+	end 'sampleWritten'
+
+	export let profileUnended = "no end"
+
+	// profileTold is how a profile's file ends, and how many samples it has. The file is gone after it.
+	export function profileTold(path String) returns String
+		var samples as Count
+		let way = profileEnd(path, samples: samples)
+		return "{way}, {samples} samples"
+	end 'profileTold'
+
+	// profileEnd is how a profile's file ends, completed, aborted or profileUnended, and its count of samples. The file is gone after it.
+	export function profileEnd(path String, sets samples Count) returns String
+		var length as Count
+		let file = fileRead(path, length: length)
+		fileRemoved(path)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		samples = recordsOf(first, past: past, tag: mxcpuRecSample)
+		if recordsOf(first, past: past, tag: mxcpuRecEnd) == 0 then return profileUnended
+		return "completed" if __Raw.loadWord(__Raw.wrappingSub(past, right: mxcpuEndBytes), offset: mxcpuEndStatusOffset) == mxcpuStatusCompleted else "aborted"
+	end 'profileEnd'
+
+	// The most digits of a place in the program's code as a trace gives it. An address in memory has more.
+	let placeDigitsMost = 8 as Count
+
+	// sameReport is whether two runs of the program wrote the same report of a failure, but for what the system chooses anew for each run: the
+	// addresses in memory, and where the main thread's stack starts, which decides how many calls it takes before it overflows.
+	export function sameReport(report String, other String) returns bool
+		let told = chosenHidden(report)
+		let otherTold = chosenHidden(other)
+		return beginsReport(told, whole: otherTold) or beginsReport(otherTold, whole: told)
+	end 'sameReport'
+
+	// beginsReport is whether a report is the whole of another, or that one with its naming of the calls cut at a line. The names come after every
+	// line of offsets, and end at a time of their own (tracenames.maxon), so that a run may name fewer calls than another.
+	function beginsReport(report String, whole String) returns bool
+		let lists = whole.split("\n  ")
+		let listed = try lists.first() otherwise panic("a split gives no part")
+		// The last line before the first name is the head of the names, which is written with it.
+		return report != "" and whole.startsWith(report) and report.split("\n").count() >= listed.split("\n").count()
+	end 'beginsReport'
+
+	// faultsInOwnFrame writes to address 0, for a run whose report is compared with another's. On arm64 the report of a fault may list the link
+	// register, which holds the return of the last call that was made before the fault: here that is the call of this function, which a caller writes
+	// at one place, whatever the run did to come to it. It reads its frame record, so it is never copied into its caller.
+	export function faultsInOwnFrame()
+		if __Raw.framePointer() != 0 then __Raw.storeWord(0, offset: 0, value: 0)
+	end 'faultsInOwnFrame'
+
+	function chosenHidden(report String) returns String
+		// Each list of a trace, the offsets and the names, leaves out the middle of a long stack: ...12345 left out...
+		var shown = ""
+		var leftOut = false
+		for part in report.split("...") 'parts'
+			shown = "{shown}..." if leftOut else "{shown}{part}"
+			leftOut = not leftOut
+		end 'parts'
+		var text = ""
+		for piece in shown.split("0x") 'numbers'
+			let bytes = __Raw.stringBytes(piece)
+			let length = __Raw.stringLength(piece)
+			var digits = 0 as Count
+			while digits < length and isHexDigit(__Raw.loadByte(bytes, offset: digits)) 'digits'
+				digits = __Raw.wrappingAdd(digits, right: 1)
+			end 'digits'
+			if digits <= placeDigitsMost then digits = 0
+			text = "{text}0x{stringOfBytes(__Raw.wrappingAdd(bytes, right: digits), length: __Raw.wrappingSub(length, right: digits))}"
+		end 'numbers'
+		return text
+	end 'chosenHidden'
+
+	function isHexDigit(byte Byte) returns bool
+		return (byte >= 0x30 and byte <= 0x39) or (byte >= 0x61 and byte <= 0x66)
+	end 'isHexDigit'
+
 	// fileRead is the whole of a file, which the process keeps, and its length.
 	export function fileRead(path String, sets length Count) returns Count
 		let words = __Raw.frameBuffer(2 * wordBytes)

@@ -801,22 +801,31 @@ end 'ProgramEnd'
 // ended otherwise left, which the run's reaper or job holds.
 function exitProgram(code Count, ending ProgramEnd)
 	takeExitClaim(__Raw.threadContext())
+	#if os(Windows) or os(Linux) or os(macOS)
+		// First of all, so that no sample is of what the exit does.
+		let endsProfile = __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileEndCodeOffset)
+		if endsProfile != 0 then _ = __Raw.callCode1(endsProfile, arg1: mxcpuStatusCompleted if endCompleted(ending) else mxcpuStatusAborted)
+	#endif
 	#if os(macOS)
 		let scheduler = schedulerOfThread()
 		if scheduler != noScheduler then descendantsGateAtExit(scheduler)
 	#endif
 	var last = code
 	if ending == ProgramEnd.exited then last = boundsTestsAtExit(code)
-	let completed = match ending 'completed'
-		returned or
-		exited gives true
-		aborted gives false
-	end 'completed'
+	let completed = endCompleted(ending)
 	coverageAtExit(coverageCompleted if completed else coverageAborted)
 	heapProfileAtExit(mxheapStatusCompleted if completed else mxheapStatusAborted)
 	if completed then testEndAtExit()
 	exitProcess(last)
 end 'exitProgram'
+
+function endCompleted(ending ProgramEnd) returns bool
+	return match ending 'ending'
+		returned or
+		exited gives true
+		aborted gives false
+	end 'ending'
+end 'endCompleted'
 
 // testEndAtStart and testEndAtExit are what the start calls before main runs, and the exit door last of all for an end that main's
 // return or Process.exit gave. They do nothing, and the build of an executable of tests settles them as testEndMake and

@@ -2154,11 +2154,18 @@ function endingWaitOver(scheduler Count, lost bool, dueAddress Count) returns bo
 end 'endingWaitOver'
 
 // endingClockMillis is a clock in milliseconds with no path to a failure, since the link refuses a lock's wait a stack depth through the fatal
-// door: on Windows the performance counter's read may fail (monotonicNanos), and this one is the tick count.
+// door: on Windows the performance counter's read may fail (monotonicNanos), and this one is the tick count, and on Linux a count of nanoseconds
+// may be past a word (timespecNanos).
 function endingClockMillis() returns Count
 	#if os(Windows)
 		return __Raw.callImport0("GetTickCount64")
-	#else
+	#endif
+	#if os(Linux)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		clockGettime(linuxClockMonotonic, time: time)
+		return (__Raw.loadWord(time, offset: 0) and lowHalfMask) * (nanosPerSecond / nanosPerMilli) + __Raw.loadWord(time, offset: wordBytes) / nanosPerMilli
+	#endif
+	#if not os(Windows) and not os(Linux)
 		return monotonicNanos() / nanosPerMilli
 	#endif
 end 'endingClockMillis'

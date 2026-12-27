@@ -1,0 +1,112 @@
+// A program of one thread ends its CPU profile before itself, as one with the scheduler does: the file is whole after main's return and Process.exit,
+// and says that the program was aborted after a failure, whose report and code are those of a run without a profile, byte for byte. The profile
+// is one as a program takes it, with the system's sources of samples.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledalone
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: processes
+// expect-scheduler: none
+//> main returns: code 3, completed with samples
+//> Process.exit: code 4, completed with samples
+//> a panic: code 2, aborted with samples, the report of a run without a profile
+//> a fatal error: code 2, aborted with samples, the report of a run without a profile
+//> a fault: code 2, aborted with samples, the report of a run without a profile
+//> a stack that overflows: code 2, aborted with samples, the report of a run without a profile
+//> the end of a broken lock: code 2, no end, the report of a run without a profile
+
+let testReturns = "main returns"
+
+let testExits = "Process.exit"
+
+let testPanic = "a panic"
+
+let testFatal = "a fatal error"
+
+let testFault = "a fault"
+
+let testOverflow = "a stack that overflows"
+
+let testBroken = "the end of a broken lock"
+
+let testReturnCode = 3 as Count
+
+let testExitCode = 4 as Count
+
+// What follows an end's name for a run that takes no profile.
+let testPlain = ", plain"
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let asked = ownArgument(verbArgument)
+		if asked != "" then return testEnds(asked)
+		var plain = ""
+		// The run of a failure without a profile comes before the one with it. All start at one place, which their traces have.
+		for way in testWays() 'ends'
+			let run = aloneStarted(way, errors: "{way}.txt")
+			if run == 0 then return testEnds(way)
+			let code = aloneOver(run)
+			let report = testText("{way}.txt")
+			if way.endsWith(testPlain) 'plain'
+				plain = report
+				continue 'ends'
+			end 'plain'
+			print("{way}: code {code}, {sampledTold("{way}.mxcpu")}")
+			if way == testReturns or way == testExits 'ended'
+				print("\n")
+				continue 'ends'
+			end 'ended'
+			let same = sameReport(report, other: plain)
+			print(", {"the report of a run without a profile" if same else "another report than a run without a profile"}\n")
+			if not same then print("{report}\nwithout a profile:\n{plain}\n")
+		end 'ends'
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	typealias TestWays = Array with String
+
+	function testWays() returns TestWays
+		var ways = [testReturns, testExits]
+		for way in [testPanic, testFatal, testFault, testOverflow, testBroken] 'failures'
+			ways.push("{way}{testPlain}")
+			ways.push(way.clone())
+		end 'failures'
+		return ways
+	end 'testWays'
+
+	// testEnds is what a run does, up to the code that main returns.
+	function testEnds(asked String) returns ExitCode
+		let plain = asked.endsWith(testPlain)
+		if not plain then computedProfileBegun("{asked}.mxcpu")
+		if asked == testReturns then return testReturnCode as ExitCode
+		if asked == testExits then osExitAtOnce(testExitCode)
+		if testIs(asked, way: testPanic) then panic("the program panics")
+		if testIs(asked, way: testFatal) then runtimeFatal("the program ends")
+		if testIs(asked, way: testFault) then faultsInOwnFrame()
+		if testIs(asked, way: testOverflow) then print("{testDown(0)}\n")
+		if testIs(asked, way: testBroken) then lockFatal("the lock is broken")
+		panic("the case has no end {asked}")
+	end 'testEnds'
+
+	function testIs(asked String, way String) returns bool
+		return asked == way or asked == "{way}{testPlain}"
+	end 'testIs'
+
+	function testDown(depth Count) returns Count
+		return __Raw.wrappingAdd(testDown(__Raw.wrappingAdd(depth, right: 1)), right: 1)
+	end 'testDown'
+
+	function testText(path String) returns String
+		var length as Count
+		let file = fileRead(path, length: length)
+		fileRemoved(path)
+		return stringOfBytes(file, length: length)
+	end 'testText'
+#endif
