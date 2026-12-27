@@ -1992,6 +1992,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 15:41:51 | ad916a70 | A wake that would only repeat a standing ask for a spinning thread takes no scheduler lock | 517388 | 9299 | 9019 | 9000 | 25781312 | 1958.2 | 2065.8 | eric-pc x64-windows | Lint +33.4% since 04ea43cf | 5229 | 119956 | 1.1 | 2.0 | 1.1 | 29633 | — | 259896177321 (index 97.755883, 5c12e97d) |
 | 2026-12-27 15:59:57 | 912a89cc | A fault on a green thread's stack is no stack overflow, wherever the system placed that stack | 517419 | 9232 | 9099 | 9313 | 25782464 | 1961.1 | 2065.8 | eric-pc x64-windows | Lint +33.7% since 04ea43cf | 5235 | 119956 | 4.5 | 1.9 | 0.9 | 29698 | — | 259593709483 (index 97.674204, ad916a70) |
 | 2026-12-27 16:15:10 | 43474c37 | The later-target cases of a carried conformance hold what an extension at home does (#1130) | 517420 | 9887 | 9303 | 9104 | 25783744 | 1962.7 | 2065.2 | eric-pc x64-windows | Lint +32.8% since 04ea43cf | 5207 | 119995 | 4.0 | 2.1 | 0.2 | 29494 | — | 259929514357 (index 97.883041, 912a89cc) |
+| 2026-12-27 16:17:24 | 96c80f2d | The machine model holds x64's release stores in store buffers, so fuzz --scheduler sees a store that a later load passes | 517867 | 9310 | 9229 | 9199 | 25796608 | 1964.7 | 2068.2 | eric-pc x64-windows | Lint +34.3% since 04ea43cf | 5188 | 119995 | 3.6 | 2.6 | 0.2 | 29845 | — | 259864118396 (index 97.766363, 43474c37) |
 
 ## Accepted rises
 
@@ -3143,6 +3144,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 15:41:51 | ad916a70 | eric-pc x64-windows | 6 | 49398914 | 11036.3 | 15031 | 1134.5 | 1.998 | 1.99 | 1.79 | — | 31543906 | 2.000 |
 | 2026-12-27 15:59:57 | 912a89cc | eric-pc x64-windows | 6 | 49398914 | 11036.3 | 15328 | 1139.6 | 1.998 | 2.26 | 1.85 | — | 31543906 | 2.000 |
 | 2026-12-27 16:15:10 | 43474c37 | eric-pc x64-windows | 6 | 49408517 | 11037.2 | 15140 | 1142.7 | 1.998 | 2.37 | 1.85 | — | 31543906 | 2.000 |
+| 2026-12-27 16:17:24 | 96c80f2d | eric-pc x64-windows | 6 | 49408517 | 11037.2 | 15859 | 1134.3 | 1.998 | 2.62 | 1.92 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
