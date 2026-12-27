@@ -173,8 +173,7 @@ export type Selector
 	// spareInstrs is the buffer of the machine instructions of the function selected last, which the next one writes into
 	// rather than growing a new one.
 	var spareInstrs as MInstrList
-	// functionStart is the boundary each function of the module starts on: runtimeAlignment in the runtime, and
-	// functionAlignment elsewhere.
+	// functionStart is the boundary the function being selected starts on (functionStartOf).
 	var functionStart as Count
 	// zeroing is where the function being selected empties its owning slots (slotzero.maxon).
 	var zeroing as SlotZeroing
@@ -3059,12 +3058,16 @@ function nameRuntimeStart(mutates u CodeUnit, p ast.Project, ms ast.ModuleState,
 	end 'start'
 end 'nameRuntimeStart'
 
-// functionStartOf is the boundary the functions of a module start on: runtimeAlignment in the runtime, and functionAlignment
-// in any other module, or in code of none, as a test's.
-function functionStartOf(p ast.Project, module diag.ModuleID) returns Count
+// functionStartOf is the boundary the function fid starts on, and the bodies its code makes: runtimeAlignment in the
+// runtime, and functionAlignment in any other module.
+function functionStartOf(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns Count
+	if not ast.isRuntimeModule(p, modID: ms.module) then return functionAlignment
 	var unrecorded = ast.TargetReads.none()
-	if ast.isRuntimeModule(p, modID: module) then return runtimeAlignment(p.targetReadBy(unrecorded).arch)
-	return functionAlignment
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	// A function that no declaration of this module made has no file to be cold by.
+	var cold = false
+	if entry.hasDecl and entry.decl.module == ms.module then cold = isColdRuntimeFile(ast.declFileName(p, ms: ms, ref: entry.decl))
+	return runtimeAlignment(p.targetReadBy(unrecorded).arch, cold: cold)
 end 'functionStartOf'
 
 // unitOrigin says which module's code the unit made of ms holds.
@@ -3199,7 +3202,6 @@ function moduleSelector(p ast.Project, ms ast.ModuleState, verifies bool) return
 	var sel = Selector.new(verifies, target: p.targetReadBy(unrecorded))
 	sel.u.system = Option.some(p.targetReadBy(unrecorded).system)
 	sel.u.origin = unitOrigin(p, ms: ms)
-	sel.functionStart = functionStartOf(p, module: ms.module)
 	sel.harvest = LocalHarvest.new(p.reportsReach)
 	return sel
 end 'moduleSelector'
@@ -3224,6 +3226,7 @@ function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms as
 	let linkage = FunctionLinkage.of(p, ms: ms, fid: f.decl)
 	sel.u.preemptible = ast.preemptibleFunction(p, ms: ms, fid: f.decl)
 	nameRuntimeStart(sel.u, p: p, ms: ms, symbol: linkage.symbol, fid: f.decl)
+	sel.functionStart = functionStartOf(p, ms: ms, fid: f.decl)
 	var unrecorded = ast.TargetReads.none()
 	match consumes ir.foreignFunctionRow(p, ms: ms, fn: f.decl, targetReads: unrecorded) 'foreign'
 		some(row) then sel.u.foreignFunctions.push(ForeignFunction.make(linkage.symbol.clone(), row: row))

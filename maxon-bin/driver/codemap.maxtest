@@ -609,6 +609,39 @@ test 'the map of a linked image says of each function what its instructions do t
 	end 'machines'
 end 'the map of a linked image says of each function what its instructions do to the stack, on x64 and on arm64'
 
+// startsOnABoundary is whether the function that symbol names starts on so many bytes of the image's code.
+function startsOnABoundary(linked backend.Linked, symbol String, boundary Count) returns bool
+	let into = past(resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart)), address: resolved(linked, symbol: symbol))
+	return (try into mod boundary otherwise panic("a boundary of 0")) == 0
+end 'startsOnABoundary'
+
+// expectColdFile holds the named functions of one cold file of the runtime to starting as the program's do: each on 16 bytes, and
+// not each of them on a line of 128.
+function expectColdFile(linked backend.Linked, symbols StringArray, label String)
+	var offALine = 0 as Count
+	for symbol in symbols 'cold'
+		if not startsOnABoundary(linked, symbol: symbol, boundary: 16) then panic("{label}: {symbol} does not start on 16 bytes")
+		if not startsOnABoundary(linked, symbol: symbol, boundary: 128) then offALine = table.successor(offALine)
+	end 'cold'
+	if offALine == 0 then panic("{label}: each of {symbols.count()} functions of a cold file starts on a line of 128 bytes")
+end 'expectColdFile'
+
+// A CPU profile's files are cold (isColdRuntimeFile): a program carries no padding to a line for them, and the rest of the
+// runtime keeps still in its lines.
+test 'on arm64 the functions of a CPU profile start on 16 bytes, and the rest of the runtime on lines of 128'
+	let source = "function main() returns ExitCode\n\tvar osError as Count\n\tif startCpuProfile(\"p.mxcpu\", rate: 100, osError: osError) != CpuProfileStart.started then return 1\n\tvar writeError as Count\n\treturn 0 if stopCpuProfile(writeError) == CpuProfileStop.completed else 2\nend 'main'\n"
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.macos] 'systems'
+		let machine = ast.Target.make(ast.TargetArch.arm64, system: system)
+		let linked = linkedImageOf(source, machine: machine, label: "cold")
+		expectColdFile(linked, symbols: ["runtime::startCpuProfile", "runtime::stopCpuProfile", "runtime::sampleStack", "runtime::addSample", "runtime::openProfileFile", "runtime::profileWriterMain"], label: machine.name())
+		let ticker = ["runtime::giveCpuTimer", "runtime::setProcessCpuTimer"] if system == ast.TargetSystem.linux else ["runtime::usesProcessor", "runtime::settleUse", "runtime::threadUse", "runtime::tickThreads"]
+		expectColdFile(linked, symbols: ticker, label: machine.name())
+		for symbol in ["runtime::writeAll", "runtime::pagesTaken", "runtime::mapRowOf", "runtime::osyield"] 'hot'
+			if not startsOnABoundary(linked, symbol: symbol, boundary: 128) then panic("{machine.name()}: {symbol} does not start on a line of 128 bytes")
+		end 'hot'
+	end 'systems'
+end 'on arm64 the functions of a CPU profile start on 16 bytes, and the rest of the runtime on lines of 128'
+
 function mappedMachines() returns ast.TargetList
 	return [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] as ast.TargetList
 end 'mappedMachines'

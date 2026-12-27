@@ -9490,7 +9490,9 @@ with it 9 in and 23.7 with it 10 to 14 in; the window rule makes the code of `ma
 to measure its loops, and its section starts on a line, which the padding is computed from. The link starts every section
 on 16 bytes, and moves one to the next line when that has it span one line fewer; it starts each unit, and the image its
 code, on a line, and fills the gaps with `int3`. A section carries the boundary it asks for (`CodeSection.alignment`), which
-the build cache keeps with it. Against none of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
+the build cache keeps with it. On arm64 each function of the runtime starts on a line of 128 bytes, so that
+a change to one moves no other within its line (`runtimeAlignment`), but for the functions of the runtime's cold files, a CPU
+profile's (`isColdRuntimeFile`), which start as the program's do. Against none of this, the code of `maxon-bin` is 7% larger and the spread of a loop's time over
 where it lands went from 48 ms to 3 ms.
 
 #### Liveness, spilling and E5001
