@@ -1446,7 +1446,7 @@ A value of a type with destructors is taken apart outside them.
 
 ### E3925 — `closureBorrow`
 
-A function value that holds a borrow escapes it: it is stored, returned, consumed, copied, kept by a foreign value, captured by something that may outlive the borrow, or given where generic code may keep it: to a parameter that stands for a type parameter, or to a call of a function value whose result, a `mutates` parameter or captures can hold it. So is a tuple with such a function value in it. Take a parameter with `consumes` to own the value, or let the closure capture a copy.
+A function value that holds a borrow escapes it: it is stored, returned, consumed, copied, kept by a foreign value, captured by something that may outlive the borrow, or given where generic code may keep it: to a parameter that stands for a type parameter, or to a call of a function value whose result, a `mutates` parameter or captures can hold it. A closure over a type parameter that may keep what it is lent is one too, where the type parameter stands for a function type. So is a tuple with such a function value in it. Take a parameter with `consumes` to own the value, or let the closure capture a copy.
 
 ### E3926 — `borrowedReturn`
 

@@ -1,0 +1,83 @@
+// A closure over a type parameter whose type shows no way out for a function value is given one that borrows where it reads nothing
+// of it, reads another part of its tuple or gives it to a call of a function value. One that takes the value 'consumes' may keep
+// it, and so may every closure at an instance where the type parameter is no function type.
+//> ignored 7
+//> given on 53
+//> twice given on 53
+//> beside it 9
+//> taken 2
+//> text 2
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+type Ways uses T where T implements Copyable and Droppable
+	export var v as T
+	typealias Op = function(T) returns Count
+	typealias Pairs = function((T, Count)) returns Count
+	typealias Take = function(consumes T) returns Count
+
+	static function ignoring() returns Op
+		return function(_ T) gives 7
+	end 'ignoring'
+
+	static function through(consumes run Op) returns Op
+		return function(x T) gives run(x)
+	end 'through'
+
+	static function beside() returns Pairs
+		return function(x (T, Count)) gives x.1
+	end 'beside'
+
+	static function taking() returns Take
+		return function(consumes x T) gives Self.held(x)
+	end 'taking'
+
+	static function held(x T) returns Count
+		let copies = [x.clone(), x.clone()]
+		return copies.count()
+	end 'held'
+end 'Ways'
+
+type Keeps uses T where T implements Copyable and Droppable
+	export var v as T
+	typealias Op = function(T) returns Count
+
+	static function named() returns Op
+		return function(x T) gives Self.held(x)
+	end 'named'
+
+	static function held(x T) returns Count
+		let copies = [x.clone(), x.clone()]
+		return copies.count()
+	end 'held'
+end 'Keeps'
+
+typealias ReaderWays = Ways with Reader
+
+typealias TextKeeps = Keeps with String
+
+function run(f Reader, by ReaderWays.Op) returns Count
+	return by(f)
+end 'run'
+
+function borrowing(s String)
+	let g = function() gives s.byteLength()
+	print("ignored {run(g, by: ReaderWays.ignoring())}\n")
+	let through = ReaderWays.through(function(f Reader) gives f())
+	print("given on {run(g, by: through)}\n")
+	print("twice given on {run(g, by: ReaderWays.through(through))}\n")
+end 'borrowing'
+
+function main() returns ExitCode
+	let text = "a text long enough to have a box of its own, number {5}"
+	borrowing(text)
+	let beside = ReaderWays.beside()
+	print("beside it {beside((function() gives 1, 9))}\n")
+	let copy = text.clone()
+	let taking = ReaderWays.taking()
+	print("taken {taking(function() gives copy.byteLength())}\n")
+	let named = TextKeeps.named()
+	print("text {named(text)}\n")
+	return 0
+end 'main'

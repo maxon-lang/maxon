@@ -1,0 +1,52 @@
+// keptUse is a use, in the body of closure, of its parameter local that may keep the function value that the parameter is lent at the
+// type arguments args of params, or none where every use of it ends with the call: the argument that a call of another function value
+// only borrows, whose type has no way out for it (wayOut), or a part that holds no function value. Every other use may keep it, one
+// that a nested closure or a coroutine makes among them.
+export function keptUse(tree Tree, typing Typing, mutates tt TypeSlot, reads TypeTable, closure NodeID, local LocalID, params TypeIDList, args TypeIDList) returns Option with NodeID
+	var roots = NodeIDList.create(0)
+	pushListed(tree, ref: closureExprBodyRef(tree, id: closure), out: roots)
+	var nodes = NodeIDList.create(0)
+	for root in roots 'roots'
+		subtreeNodes(tree, root: root, out: nodes)
+	end 'roots'
+	// Each node comes after the one that holds it, so what a use ends in comes before the name.
+	var started = NodeBoolMap.new()
+	var ending = NodeBoolMap.new()
+	for e in nodes 'nodes'
+		let k = tree.kindOf(e)
+		if k == NodeKind.closureExpr and capturesLocal(typing, closure: e, local: local) then return Option.some(e)
+		if k == NodeKind.asyncExpr then started.insert(asyncExprCall(tree, id: e) as Count, value: true)
+		if k == NodeKind.callExpr and not started.has(e as Count) then addLentArguments(tree, typing: typing, tt: tt, reads: reads, call: e, params: params, args: args, out: ending)
+		if k == NodeKind.memberExpr and typing.members.has(e as Count) 'part'
+			let t = substituteType(tt, reads: reads, t: nodeType(typing, node: e), params: params, args: args)
+			if t != noType and not mayHoldFunction(tt, reads: reads, t: t) then ending.insert(throughPlace(tree, typing: typing, e: memberExprObj(tree, id: e)) as Count, value: true)
+		end 'part'
+		if k != NodeKind.nameExpr or ending.has(e as Count) then continue 'nodes'
+		var slot as Count
+		if not typing.names.find(e as Count, slot: slot) then continue 'nodes'
+		if typing.names.valueAt(slot).kind == NameKind.nameLocal and typing.names.valueAt(slot).local == local then return Option.some(e)
+	end 'nodes'
+	return Option.none
+end 'keptUse'
+
+function capturesLocal(typing Typing, closure NodeID, local LocalID) returns bool
+	var slot as Count
+	if not typing.closures.find(closure as Count, slot: slot) then return false
+	for capture in typing.closures.valueAt(slot).captures 'captures'
+		if capture.outerLocal == local then return true
+	end 'captures'
+	return false
+end 'capturesLocal'
+
+// addLentArguments adds to out each argument that the call of a function value, whose type has no way out, only borrows. One that is
+// boxed for the call is a value of its own, which the callee may copy.
+function addLentArguments(tree Tree, typing Typing, mutates tt TypeSlot, reads TypeTable, call NodeID, params TypeIDList, args TypeIDList, mutates out NodeBoolMap)
+	var slot as Count
+	if not typing.calls.find(call as Count, slot: slot) or typing.calls.valueAt(slot).kind != CallKind.callValue then return
+	let t = substituteType(tt, reads: reads, t: nodeType(typing, node: callExprCallee(tree, id: call)), params: params, args: args)
+	if wayOut(tt, reads: reads, t: t).isSome() then return
+	for (i, arg) in typing.calls.valueAt(slot).ordered.enumerated() 'args'
+		if arg == 0 or typing.boxes.has(arg as Count) or typing.calls.valueAt(slot).paramSpecAt(i as Count).conv != Convention.convLet then continue 'args'
+		out.insert(throughPlace(tree, typing: typing, e: arg) as Count, value: true)
+	end 'args'
+end 'addLentArguments'

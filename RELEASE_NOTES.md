@@ -306,6 +306,13 @@ release's version as its heading when the release is cut.
   Fix: take the parameter with `consumes` and pass it a function value that owns what it holds, or keep it no longer than the
   call: call it, or pass it to a named function that declares its parameter with a function type. For a closure that borrows
   a local, give it a copy to own, `let copy = s.clone()` before it and `copy` in its body.
+- A closure over a type parameter does not keep what it is lent where the type parameter stands for a function type, or for a
+  tuple with one, and the closure's type shows no place for it: `function(x T) gives Self.held(x)` of a
+  `function(T) returns Count` is `E3925` at the instance `T` is `Reader`, since a call of it is given function values that
+  borrow. 0.7.0 compiled it, and **a program could read freed memory** where the code sent the function value to a service in
+  an interface value. A closure that ignores `x`, or only gives it to a call of a function value, stays legal.
+  Fix: have the closure take the value with `consumes`, `function(consumes x T)`, and pass it a function value that owns what
+  it holds; or call the function by its name in place of the closure.
 - A method that an extension of an interface adds over a type parameter, `function take(f E) returns E` in `extension Seq`,
   does not meet a requirement that takes a function type there, `function take(f Reader) returns Reader` with `E` bound to
   `Reader` (`E3016`). A call through the requirement only lends the function value, and the method's code may keep it. 0.7.0

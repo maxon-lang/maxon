@@ -450,37 +450,24 @@ end 'requireNotKept'
 // at index i, as a refusal says it, or none where the call only uses it. Code over a type parameter, which is checked once, may
 // store, clone or return what stands for one, whatever the convention. Nothing says which code a function value runs, a closure's
 // over a type parameter among it, so each parameter of its call may be one, and what its type says is where that code can leave what
-// it is given (wayOut).
+// it is given (ast.wayOut). One whose type says nowhere is held to that where its closure is made (ir.requireLentEnds).
 function mayKeep(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns Option with String
 	if not holdsFunction(o, p: p, ms: ms, e: arg) then return Option.none
 	if call.kind == ast.CallKind.callValue 'value'
 		let callee = ast.callExprCallee(ms.tree(), id: e)
 		let written = makesClosure(o, p: p, ms: ms, e: callee)
 		let called = functionText(ms.tree(), e: callee, written: written, closure: "this closure")
-		return match consumes wayOut(o, p: p, ms: ms, e: e, call: call, callee: callee) 'way'
+		return match consumes ast.wayOut(ms.types, reads: p.types, t: ownType(o, node: callee)) 'way'
 			some(way) gives Option.some("passed to a call of {called}, a function value whose code may be written over a type parameter, and {way}")
 			none gives Option.none
 		end 'way'
 	end 'value'
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.signature()).paramAt(i).ty
-	return match standsForFunction(p, ms: ms, declared: declared, given: ownType(o, node: arg)) 'stands'
+	return match ast.standsForFunction(ms.types, reads: p.types, declared: declared, given: ownType(o, node: arg)) 'stands'
 		some(param) gives Option.some("passed where the type parameter '{nameOfType(p, ms: ms, t: param)}' stands, whose code may store, clone or return it")
 		none gives Option.none
 	end 'stands'
 end 'mayKeep'
-
-// wayOut is where code that the call e of the function value callee runs, whose signature call is, may leave what it is given so that
-// it outlives the call, as a refusal says it, or none where no type of the call can hold a function value (ast.mayHoldFunction): what
-// the code keeps of it then ends with the call, or, of an async call, with the coroutine, whose promise is tied to it. A function type
-// has no error.
-function wayOut(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, callee ast.NodeID) returns Option with String
-	if ast.mayHoldFunction(ms.types, reads: p.types, t: ownType(o, node: e)) then return Option.some("whose result can hold it")
-	for spec in call.paramSpecs 'params'
-		if ast.isByAddress(spec.conv) and ast.mayHoldFunction(ms.types, reads: p.types, t: spec.ty) then return Option.some("which may leave it in an argument that it changes")
-	end 'params'
-	if ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: callee)) then return Option.some("which may keep it in what it captured")
-	return Option.none
-end 'wayOut'
 
 // failBorrows refuses the value of e, whose function values hold the borrows b, where it escapes, which what says.
 function failBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, b OwnBorrows, what String, instead String = useWithinCall)

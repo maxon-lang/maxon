@@ -4327,6 +4327,39 @@ keep it or give it out: where the result can hold a function value (one itself, 
 with one in it, an interface value, a promise of anything), where a `mutates` or `sets` parameter can, or where the type
 `mutates captures`. A call of a `function(Reader) returns Count` takes one.
 
+So a closure over a type parameter whose type shows no such place does not keep what it is lent where the type parameter
+stands for a function type, or for a tuple with one (**E3925**). It may ignore the value, or give it to a call of a function
+value that cannot keep it; a `clone()`, a named function that is given it and a closure that captures it may keep it. Take the value
+with `consumes` where the closure keeps it:
+
+```maxon error
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+type Ways uses T where T implements Copyable and Droppable
+	export var v as T
+	typealias Look = function(T) returns Count
+
+	static function look() returns Look
+		return function(x T) gives Self.copies(x) // E3925: this closure may keep 'x' here, which it only borrows
+	end 'look'
+
+	static function copies(x T) returns Count
+		let held = [x.clone(), x.clone()]
+		return held.count()
+	end 'copies'
+end 'Ways'
+
+typealias ReaderWays = Ways with Reader
+
+function main() returns ExitCode
+	let look = ReaderWays.look()
+	print("{look(function() gives 1)}\n")
+	return 0
+end 'main'
+```
+
 Where the call must change what the closure reads, let the closure own a copy: `let copy = self.names.clone()` before it, and
 `copy` in its body.
 

@@ -1647,9 +1647,9 @@ end 'Greeter'
   service: it is not copied, passed in a message, replied, frozen, boxed in an interface value or held by another service's
   state. Put what two services share, or what code uses without a service, in a `type`, and send the fields or the handle.
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
-  frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
-  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `stop`, nor
-  a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
+  frozen values; a promise, a function value outside an interface value or a closure that captured an owner cannot (E3217,
+  E3140). A service's state holds no promise (E3216), and a message does not wait on another party (E3221). A service may
+  not declare `stop`, nor a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
   (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
   any type no conformance to `Ends` or a backlog policy, nor a policy's `admit` or `shed` (E3994): declare
   them in the type itself.

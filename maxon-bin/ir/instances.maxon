@@ -723,6 +723,7 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) 'closure'
 		requireCapturesStay(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
 		requireLentStays(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+		requireLentEnds(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
 	end 'closure'
 	if p.typingAt(ast.modIndex(module)).startCrossings.has(site as Count) then requireStartCrossings(p, ms: ms, module: module, start: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
 	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
@@ -1198,6 +1199,32 @@ function requireLentStays(p ast.Project, mutates ms ast.ModuleState, module diag
 		pushInstanceError(p, module: module, site: node, code: diag.errAssignToImmutable, message: "{what}{bindingText(p, ms: ms, of: RefusedFor.replacing, t: written, found: found)}", errs: errs)
 	end 'params'
 end 'requireLentStays'
+
+// requireLentEnds refuses, in an instance of generic code, the closure at site where it may keep a function value that it is lent at a
+// parameter that a type parameter declares (ast.keptUse) and its type has no way out for it: a call of it as a function value is then
+// given one that borrows (check.requireNotKept), since nothing that the call sees can hold it. Where the type has one, that call is
+// refused instead.
+function requireLentEnds(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, found InstanceSet, mutates errs diag.ErrorList)
+	let info = p.typingAt(ast.modIndex(module)).closures.expect(site as Count, what: "closure").clone()
+	let closureTy = ast.substituteType(ms.types, reads: p.types, t: info.ty, params: bindParams, args: bindArgs)
+	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: info.ty) 'params'
+		if ast.funcParamConv(ms.types, reads: p.types, t: info.ty, index: i) != ast.Convention.convLet then continue 'params'
+		let written = ast.funcParamType(ms.types, reads: p.types, t: info.ty, index: i)
+		let stands = ast.standsForFunction(ms.types, reads: p.types, declared: written, given: ast.funcParamType(ms.types, reads: p.types, t: closureTy, index: i))
+		if not stands.isSome() then continue 'params'
+		if ast.wayOut(ms.types, reads: p.types, t: closureTy).isSome() then return
+		let local = ast.paramLocal(p, ms: ms, f: info.fn, index: i)
+		if local == ast.noLocal then continue 'params'
+		let use = ast.keptUse(p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), tt: ms.types, reads: p.types, closure: site, local: local, params: bindParams, args: bindArgs)
+		if not use.isSome() then continue 'params'
+		let name = p.typingAt(ast.modIndex(module)).localAt(local as Count).name.clone()
+		let param = stands.unwrap()
+		let bound = ast.substituteType(ms.types, reads: p.types, t: param, params: bindParams, args: bindArgs)
+		let given = ast.typeName(ms.types, reads: p.types, t: bound)
+		let shown = ast.typeName(ms.types, reads: p.types, t: closureTy)
+		pushInstanceError(p, module: module, site: use.unwrap(), code: diag.errClosureBorrow, message: "this closure may keep '{name}' here, which it only borrows: '{ast.typeName(ms.types, reads: p.types, t: param)}' stands for '{given}', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type '{shown}' cannot see that it is kept{bindingText(p, ms: ms, of: RefusedFor.keeping, t: written, found: found)}", errs: errs)
+	end 'params'
+end 'requireLentEnds'
 
 // requireStartCrossings refuses, in an instance of generic code, the async call at start where it gives its coroutine a value that may not
 // leave the green thread at the instance's type arguments, the first of them as the check does (check.requireStartable), which judged

@@ -96,7 +96,7 @@ A value reaches another thread in one of these ways.
 
 `maxon-bin/ast/crossing.maxon` decides what crosses. A borrow, a promise, the state or the owner of a service, an OS
 handle and a type parameter that is not `sendable` do not cross, though a parallel loop, which only borrows, may read
-some of them. A function value crosses as a frozen value does, but not in a message.
+some of them. A function value crosses as a frozen value does, but in a message only inside an interface value.
 
 **Coroutines** of one green thread never run at once. `async` lends its coroutine what it passes until the promise
 is awaited.

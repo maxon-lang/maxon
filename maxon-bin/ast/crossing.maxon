@@ -329,10 +329,23 @@ end 'holdsErased'
 
 // mayHoldFunction is whether a value of the type t may hold a function value that other code put in it, by the parts holdsReply looks
 // through, or lend one, as a cursor and a view do. An interface value and a type parameter may stand for a type that does, and the
-// coroutine of a promise may hold what its call was given, whatever it gives. No service holds one that was sent to it (E3217).
-export function mayHoldFunction(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+// coroutine of a promise may hold what its call was given, whatever it gives. A handle gives back no more than its messages do,
+// each of a type of its own.
+function mayHoldFunction(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	return holdsKind(tt, reads: reads, t: t, held: Held.function)
 end 'mayHoldFunction'
+
+// wayOut is where the code of a value of the function type t may leave what it is lent so that it outlives the call, as a refusal says
+// it, or none where nothing that the type names can hold a function value (mayHoldFunction). A function type has no error. Code over a
+// type parameter can keep it out of the type's sight, as in an interface value that it sends to a service, so a closure of such code
+// is judged where its instance is made (ir.requireLentEnds).
+export function wayOut(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+	if mayHoldFunction(tt, reads: reads, t: funcResult(tt, reads: reads, t: t)) then return Option.some("whose result can hold it")
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		if isByAddress(funcParamConv(tt, reads: reads, t: t, index: i)) and mayHoldFunction(tt, reads: reads, t: funcParamType(tt, reads: reads, t: t, index: i)) then return Option.some("which may leave it in an argument that it changes")
+	end 'params'
+	return Option.some("which may keep it in what it captured") if funcMutatesCaptures(tt, reads: reads, t: t) else Option.none
+end 'wayOut'
 
 // heldServiceState is the state of a service that a value of the type t is or holds, by the parts holdsReply looks through, or
 // none where it holds none.

@@ -1,0 +1,141 @@
+// A call through a function value gives one that borrows to code that its type says can neither keep it nor give it out. So a
+// closure over a type parameter does not keep what it is lent at an instance where that is a function value: it copies it, gives
+// it to a named function or captures it nowhere, also through a second generic type, as a part of a tuple, and beside a handle or
+// an owner of a service, which could be sent it inside an interface value.
+// unsupported-targets: wasm32-wasi
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+interface Counted
+	function count() returns Count
+end 'Counted'
+
+type Read implements Counted
+	export let f as Reader
+
+	static function make(consumes f Reader) returns Self
+		return Self{f: f}
+	end 'make'
+
+	function count() returns Count
+		return self.f()
+	end 'count'
+end 'Read'
+
+service Box has stopPolicy Drain
+	var kept as Array with Counted
+
+	static function create() returns Self
+		return Self{kept: Array.create(0)}
+	end 'create'
+
+	export function put(mutates self, consumes x Counted)
+		self.kept.push(x)
+	end 'put'
+end 'Box'
+
+type Ways uses T where T implements Copyable and Droppable
+	export var v as T
+	typealias Op = function(T) returns Count
+	typealias Twice = function(Op) returns Count
+	typealias Pairs = function((T, Count)) returns Count
+	typealias Sends = function(T, Box.handle) returns Count
+	typealias Ends = function(T, consumes Box.owner) returns Count
+	typealias Boxed = function(consumes T) returns Counted
+	typealias Take = function(consumes T) returns Count
+
+	static function copied(consumes take Take) returns Op
+		return function(x T) gives take(x.clone())
+	end 'copied'
+
+	static function named() returns Op
+		return function(x T) gives Self.held(x)
+	end 'named'
+
+	static function captured(consumes run Op, consumes twice Twice) returns Op
+		return function(x T) gives twice(function(_ T) gives run(x))
+	end 'captured'
+
+	static function part() returns Pairs
+		return function(x (T, Count)) gives Self.held(x.0)
+	end 'part'
+
+	static function sent(consumes boxed Boxed) returns Sends
+		return function(x T, h Box.handle) gives Self.send(h, x: x, boxed: boxed)
+	end 'sent'
+
+	static function ended(consumes boxed Boxed) returns Ends
+		return function(x T, consumes o Box.owner) gives Self.end(o, x: x, boxed: boxed)
+	end 'ended'
+
+	static function held(x T) returns Count
+		let copies = [x.clone()]
+		return copies.count()
+	end 'held'
+
+	static function send(h Box.handle, x T, boxed Boxed) returns Count
+		try h.put(boxed(x.clone())) otherwise ignore
+		return 1
+	end 'send'
+
+	static function end(consumes o Box.owner, x T, boxed Boxed) returns Count
+		let sent = Self.send(o.handle, x: x, boxed: boxed)
+		o.stop()
+		return sent
+	end 'end'
+end 'Ways'
+
+type Outer uses U where U implements Copyable and Droppable
+	export var u as U
+	typealias Inner = Ways with U
+	typealias Op = function(U) returns Count
+
+	static function named() returns Op
+		return Inner.named()
+	end 'named'
+end 'Outer'
+
+typealias ReaderWays = Ways with Reader
+
+typealias Counting = (Reader, Count)
+
+typealias ReaderOuter = Outer with Counting
+
+function firstByte(s String) returns Count
+	for b in s.bytes() 'bytes'
+		return b
+	end 'bytes'
+	return 0
+end 'firstByte'
+
+function boxes(consumes f Reader) returns Counted
+	return Read.make(f)
+end 'boxes'
+
+function runs(s String, h Box.handle, consumes o Box.owner) returns Count
+	let g = function() gives firstByte(s)
+	let copied = ReaderWays.copied(function(consumes f Reader) gives f())
+	let named = ReaderWays.named()
+	let captured = ReaderWays.captured(function(f Reader) gives f(), twice: function(_ ReaderWays.Op) gives 2)
+	let part = ReaderWays.part()
+	let sent = ReaderWays.sent(boxes)
+	let ended = ReaderWays.ended(boxes)
+	let outer = ReaderOuter.named()
+	let first = copied(g) == named(g) and captured(g) == part((function() gives 1, 2))
+	let second = outer((function() gives 1, 2)) == sent(g, h)
+	let third = ended(g, o)
+	return third if first and second else 0
+end 'runs'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3925 at 49:35 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn(Reader) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).copied'
+// expect-error: E3925 at 53:40 containing this closure may keep 'x' here, which it only borrows: 'T' stands for '(Reader, Count)', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn((Reader, Count)) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with (Reader, Count)).named'
+// expect-error: E3925 at 53:40 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn(Reader) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).named'
+// expect-error: E3925 at 57:36 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn(Reader) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).captured'
+// expect-error: E3925 at 61:49 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn((Reader, Count)) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).part'
+// expect-error: E3925 at 65:60 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn(Reader, Box.handle) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).sent'
+// expect-error: E3925 at 69:67 containing this closure may keep 'x' here, which it only borrows: 'T' stands for 'Reader', where a function value may hold borrows of its caller's values, and a call of the closure through a function value of the type 'fn(Reader, consumes Box.owner) returns Count' cannot see that it is kept. It is lent there in the instance '(Ways with Reader).ended'

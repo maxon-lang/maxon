@@ -2592,15 +2592,15 @@ type Slot
 	end 'choose'
 end 'Slot'
 
-function keptOrArmed(kept (Thunk, Integer), keep bool) returns (Thunk, Integer)
-	return kept.clone() if keep else (seven, 3)
+function keptOrArmed(consumes kept (Thunk, Integer), keep bool) returns (Thunk, Integer)
+	return kept if keep else (seven, 3)
 end 'keptOrArmed'
 
 function main() returns ExitCode
 	var s = Slot.create()
 	s.choose(Mode.live)
 	let first = try s.pair.0() + s.pair.1 otherwise panic("out of range")
-	s.pair = keptOrArmed(s.pair, keep: false)
+	s.pair = keptOrArmed(s.pair.clone(), keep: false)
 	let second = try s.pair.0() + s.pair.1 otherwise panic("out of range")
 	print("{first} {second}\n")
 	return 0
@@ -2700,8 +2700,8 @@ type Slot
 		return Self{pair: (idle, 0)}
 	end 'create'
 
-	function arm(mutates self, armed Armed)
-		self.pair = armed.clone()
+	function arm(mutates self, consumes armed Armed)
+		self.pair = armed
 	end 'arm'
 end 'Slot'
 

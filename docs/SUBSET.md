@@ -1514,13 +1514,22 @@ type parameter does not meet a requirement that declares a function type there (
 `function take(f E) returns E` does not meet `function take(f Reader) returns Reader`.
 
 The code of a function value may be a closure over a type parameter, which its type does not tell, so a call of one is
-judged by where that code can leave what it is given (`check.wayOut`): its result, a `mutates` or `sets` parameter, and
+judged by where that code can leave what it is given (`ast.wayOut`): its result, a `mutates` or `sets` parameter, and
 what it captured where the type `mutates captures`. A result or a parameter is such a place where its type may hold a
 function value (`ast.mayHoldFunction`): a function type, an interface, a type parameter, a promise of anything, whose
 coroutine holds what its call was given, and a tuple, a record, a union, an array, a frozen value, a view or a cursor with
 one of them in it. So `runner(f, 7)` of a `function(Op, Count) returns Count` takes a lent `f`, and `e(f)` of a
 `function(Reader) returns Reader` does not. An `async` call of a function value is judged the same, and its promise is
 tied to what the call was lent.
+
+Where the type shows no such place, the closure is judged instead, at each instance of the code that makes it
+(`ir.requireLentEnds`): one that is lent a value whose type mentions a type parameter, which stands there for a function type
+or for a tuple with one, and may keep the value is `E3925` at that use (`ast.keptUse`). Code over a type parameter can keep it
+where the type of the closure does not tell, as in an interface value that it sends to a service. The closure may leave the
+value alone, read a part of it that holds no function value, and give it to a call of a function value that only borrows it
+and whose type shows no place for it. Every other use may keep it: a `clone()`, an argument of a named function, a capture of
+a closure inside it, an `async` call. The closure takes the value with `consumes`, and then receives only one that owns what
+it holds. So `function(x T) gives Self.held(x)` is legal at a `String` and refused at a `Reader`, whatever it is given there.
 
 The collection methods that take a closure (`map`, `filter`, `sortBy`) take it at a parameter of a function type, which
 lends it, so a closure that borrows may be passed to them. A closure's purity and capabilities are not checked beyond its
@@ -4978,7 +4987,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   not (`E3217`, for a reply's value too, as maxon's, and `E3140` for an error a message throws that cannot cross back). A function value crosses as a frozen value does: its closure owns what it
   captured and only reads it, or has one owner where it changes it, its count is atomic, and a closure that borrows never
   escapes (`E3925`) nor owns what holds a promise (`E3141`). A service still refuses one, as maxon does (`E3217`,
-  `ast.unsendableToService`): a message could call it only by waiting on what the check cannot see (`E3221`). A
+  `ast.unsendableToService`): a message could call it only by waiting on what the check cannot see (`E3221`). An interface
+  value may bring one to a service in its box, which then owns all that the function value holds, since code puts none there
+  that it is only lent ("A lent function value does not outlive its call"). A
   parameter is `let` or `consumes`, never `mutates` or `sets` (`E3217`); either way its argument moves into the service,
   so the sender's variable is spent (`E3102`), and the contents of a frozen value, which are lent, are not sent (`E3217`).
   The state holds no promise (`E3216`).
