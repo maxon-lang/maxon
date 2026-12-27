@@ -8626,8 +8626,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     notice, and its report says `its run ended the lane's process, which <how the process ended>:` and then what the process wrote,
     the panic. A further worker takes what the record holds and makes the runs that are left, so that every other seed has its
     verdict and the summary counts them all. Where none of the seeds ends a worker alone, the lane names them in a line and exits 1.
-    Where a worker ends with no seed in hand, as by a panic in the build of a harness, there is none to pass over, and the lane ends
-    with 2.
+    Where a worker ends with no seed in hand and no harness being built, there is none to pass over, and the lane ends with 2.
+  - **A harness whose build ends the process**, its calibration run with it, fails by its name. A worker records which harness it is
+    building, and after such an end the supervisor has that harness built again alone, to read what the process writes. A notice on
+    standard error names it, and the workers after neither build it nor run a seed of it, so the lane goes on with the other
+    harnesses. In place of its counts the summary says `<harness>: failure: the harness was not searched: its build ended the lane's
+    process, which <how the process ended>:`, what the process wrote and the replay line of the first seed that drew it. The lane exits 1.
+    Where the build alone ends no worker the harness is not searched either, and its line says so.
   - **A searched run's inputs** are the same everywhere, as those of every run on the model are (see "The machine model", "The
     program's inputs"): a seed with the same pins gives the same run in any shell, checkout and host. The run's pins are those that
     its environment names (the gate and each shard of the nightly name a seed of their own, which gives the search its variety) and,

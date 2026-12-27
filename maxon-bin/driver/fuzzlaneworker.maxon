@@ -6,6 +6,10 @@
 // The worker runs several seeds at once, so a panic does not say which of them it is of. The supervisor runs each seed that the worker had
 // in hand again alone, in a worker of its own: a run on the model is the same run every time, so the one that ended the worker ends its
 // own too. That end is recorded as what the seed came to, a failure.
+//
+// A panic in the build of a harness, its calibration run with it, is of no seed's run. A worker records the build that it is at, and the
+// supervisor has that build made again alone. The harness has failed then, and the workers after pass over every seed of it: each would only
+// build it again.
 
 // laneDeadlineMs ends no lane that anyone waits for: how long a lane may run is its caller's to say.
 let laneDeadlineMs = 30 * 24 * 60 * 60 * 1000 as WaitDeadlineMs
@@ -13,6 +17,10 @@ let laneDeadlineMs = 30 * 24 * 60 * 60 * 1000 as WaitDeadlineMs
 let begunPrefix = "begun-"
 
 let endedPrefix = "ended-"
+
+let buildingPrefix = "building-"
+
+let unsearchedPrefix = "unsearched-"
 
 let aloneName = "alone"
 
@@ -66,28 +74,63 @@ type LaneRecord
 		return Option.some(run)
 	end 'ended'
 
+	// builds says that the harness which seed is the first to draw is being built, until built, with the notice that is given where the
+	// build ends the worker.
+	function builds(seed Count, notice String)
+		self.write("{buildingPrefix}{seed}", text: notice)
+	end 'builds'
+
+	function built(seed Count)
+		let mark = self.file("{buildingPrefix}{seed}")
+		if not project.deleteFile(mark) then panic("fuzz: {mark} cannot be removed, so the harness would stay one that is being built")
+	end 'built'
+
+	// building is the seed whose harness a worker began to build and did not end building, or none.
+	function building() returns Option with Count
+		let seeds = self.seedsOf(buildingPrefix)
+		if seeds.isEmpty() then return Option.none
+		return Option.some(table.itemAt(seeds, at: 0))
+	end 'building'
+
+	// losesHarness says that no worker is to build the harness which seed is the first to draw, and why.
+	function losesHarness(seed Count, why String)
+		self.write("{unsearchedPrefix}{seed}", text: why)
+	end 'losesHarness'
+
+	// unsearched is why the harness which seed is the first to draw is not to be built, or none where it is.
+	function unsearched(seed Count) returns Option with String
+		return project.readTextFile(self.file("{unsearchedPrefix}{seed}"))
+	end 'unsearched'
+
 	// inHand are the seeds that a worker began and did not end, in their order.
 	function inHand() returns project.CountList
+		return self.seedsOf(begunPrefix).filter(function(seed Count) gives not self.ended(seed).isSome())
+	end 'inHand'
+
+	// seedsOf are the seeds of the files whose names are prefix and a seed, in their order.
+	function seedsOf(prefix String) returns project.CountList
 		var seeds = project.CountList.create(0)
 		for entry in (try Directory.list(FilePath.init(directory)) otherwise panic("fuzz: the record {directory} cannot be listed")) 'entries'
 			let name = entry.filename().clone()
-			let digits = try name.cutPrefix(begunPrefix) otherwise continue 'entries'
+			let digits = try name.cutPrefix(prefix) otherwise continue 'entries'
 			let seed = parseSeed(digits)
 			if not seed.isSome() then panic("fuzz: the record {directory} holds {entry.path}, which names no seed")
-			if not self.ended(seed.clone().unwrap()).isSome() then seeds.push(seed.unwrap())
+			seeds.push(seed.unwrap())
 		end 'entries'
 		seeds.sort()
 		return seeds
-	end 'inHand'
+	end 'seedsOf'
 
-	function noticeOf(seed Count) returns String
-		return match consumes project.readTextFile(self.file("{begunPrefix}{seed}")) 'notice'
+	// noticeOf is the notice that seed was given as it was begun or, by the prefix of that, as the build of its harness was.
+	function noticeOf(seed Count, prefix String) returns String
+		return match consumes project.readTextFile(self.file("{prefix}{seed}")) 'notice'
 			some(text) gives text
-			none gives panic("fuzz: seed {seed} is in hand and has no notice")
+			none gives panic("fuzz: {prefix}{seed} is recorded and has no notice")
 		end 'notice'
 	end 'noticeOf'
 
-	// alone is the seed that the worker is to run and no other, or none for a worker of the lane.
+	// alone is the seed that the worker is to run and no other, or whose harness it is only to build where that is recorded as being built,
+	// or none for a worker of the lane.
 	function alone() returns Option with Count
 		return self.number(aloneName)
 	end 'alone'
@@ -175,6 +218,11 @@ function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode 
 			return diagnosticsExitCode if code == 0 and unblamed else code
 		end 'finished'
 		scratch.removeEndedScratches()
+		let building = record.building()
+		if building.isSome() 'building'
+			if not blamedBuild(options, workers: workers, record: record, seed: building.unwrap(), ended: status) then return fuzzFailedExitCode
+			continue 'workers'
+		end 'building'
 		let seeds = record.inHand()
 		if seeds.isEmpty() 'none'
 			printError("fuzz: the lane's process {target.endWords(status)} with no seed in hand, so there is none to pass over\n")
@@ -191,6 +239,32 @@ function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode 
 	end 'workers'
 	panic("fuzz: the lane has no end")
 end 'supervisedLane'
+
+// lostProcessText is how a report says that what, a run or a build, ended the process it was made in, as ended says.
+function lostProcessText(what String, ended LaneEnd) returns String
+	return "its {what} ended the lane's process, which {target.endWords(ended.status)}: {trimSpace(ended.said)}"
+end 'lostProcessText'
+
+// blamedBuild has the harness which seed is the first to draw, whose build a worker that ended so was at, built again alone, to read what the
+// process writes, and records that the harness is not searched. That is so where the build alone ends no worker too, or a build that ends
+// some workers would have the lane go on for ever. It says whether the lane can go on.
+function blamedBuild(options FuzzOptions, workers W, record LaneRecord, seed Count, ended TerminationStatus) uses W returns bool where W implements LaneWorkers
+	let notice = record.noticeOf(seed, prefix: buildingPrefix)
+	record.write(aloneName, text: "{seed}")
+	let ran = laneEnd(options, workers: workers, hears: true)
+	if not ran.isSome() then return false
+	let alone = ran.unwrap()
+	scratch.removeEndedScratches()
+	printError(notice)
+	if record.building().isSome() 'guilty'
+		record.losesHarness(seed, why: lostProcessText("build", ended: alone))
+		record.built(seed)
+	end 'guilty' else 'unfound'
+		if alone.said != "" then printError(alone.said)
+		record.losesHarness(seed, why: "the lane's process {target.endWords(ended)} at its build, and its build alone ended none: the fault is of the lane's process, or of the host")
+	end 'unfound'
+	return record.unsearched(seed).isSome() and project.deleteFile(record.file(aloneName))
+end 'blamedBuild'
 
 // seedsText names seeds in a line.
 function seedsText(seeds project.CountList) returns String
@@ -228,8 +302,8 @@ function blamedSeeds(options FuzzOptions, workers W, record LaneRecord, seeds pr
 			continue 'seeds'
 		end 'innocent'
 		scratch.removeEndedScratches()
-		printError(record.noticeOf(seed))
-		record.ends(seed, run: SeedRun.ofLostProcess("its run ended the lane's process, which {target.endWords(alone.status)}: {trimSpace(alone.said)}"))
+		printError(record.noticeOf(seed, prefix: begunPrefix))
+		record.ends(seed, run: SeedRun.ofLostProcess(lostProcessText("run", ended: alone)))
 		if not record.ended(seed).isSome() then return Blame.unrunnable
 		blame = Blame.blamed
 	end 'seeds'

@@ -216,17 +216,36 @@ type BuiltHarness
 end 'BuiltHarness'
 
 // SchedulerHarness is a test of the runtime that the lane runs, named by its place below tests/runtime without its extension,
-// with what its directive says; built once a seed has drawn it; and the counts of its runs.
+// with what its directive says; built once a seed has drawn it, or why it is not searched; and the counts of its runs.
 type SchedulerHarness
 	var name as String
 	var file as String
 	var directive as ModelHarness
 	var built as Option with BuiltHarness
+	// unsearched is why no seed of the harness is run, which fails it: its build ended a worker before this one (blamedBuild).
+	var unsearched as Option with String
 	var tally as HarnessTally
 
 	static function make(consumes name String, consumes file String, consumes directive ModelHarness) returns SchedulerHarness
-		return SchedulerHarness{name: name, file: file, directive: directive, built: Option.none, tally: HarnessTally.new()}
+		return SchedulerHarness{name: name, file: file, directive: directive, built: Option.none, unsearched: Option.none, tally: HarnessTally.new()}
 	end 'make'
+
+	// readied builds the harness where seed, the first of a batch to draw it, finds it neither built nor passed over, and is false where it
+	// cannot be built, which it has said. record says meanwhile that it is being built, or, from a worker before this one, that it is not to be.
+	function readied(mutates self, seed Count, options FuzzOptions, record LaneRecord) returns bool
+		if built.isSome() or unsearched.isSome() then return true
+		// The build makes the calibration run of the seed's plan too, so the seed's command replays an end of either.
+		let replay = modelReplayCommand(file, pins: options.pins.modelled(options.first), seed: Option.some(seed), races: raceModeOf(options.listsRaces))
+		let why = record.unsearched(seed)
+		if why.isSome() 'lost'
+			unsearched = Option.some("the harness was not searched: {why.unwrap()}\nreplay: {replay}")
+			return true
+		end 'lost'
+		record.builds(seed, notice: "fuzz: {name} is not searched: the lane's process ended as it was built; replay: {replay}\n")
+		built = BuiltHarness.of(file, options: options)
+		record.built(seed)
+		return built.isSome()
+	end 'readied'
 
 	// recordedRun is what the run of the harness under the search of seed came to: what record holds of it, or the run made now, which
 	// record has in hand meanwhile. A notice on standard error names a seed that has not passed as soon as its run has ended, so that
@@ -368,7 +387,8 @@ let seedsPerBatch = 2048 as Count
 
 // searchedSeeds runs each seed of the options', a batch at a time, on the harness it draws, building a harness when a seed first
 // draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. What record
-// holds from a worker before this one is neither run nor printed again, and is counted. The races that the runs met go to listed. It is
+// holds from a worker before this one is neither run nor printed again, and is counted. No seed of a harness that is not searched is run
+// or counted. The races that the runs met go to listed. It is
 // false where a harness cannot be built, which it has said.
 function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, record LaneRecord, runtimeNote String, mutates listed RaceList) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
@@ -386,28 +406,29 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		end 'draws'
 		var place = 0 as Count
 		for mutates harness in harnesses 'builds'
-			if drawn.contains(place) and not harness.built.isSome() 'first'
-				harness.built = BuiltHarness.of(harness.file, options: options)
-				if not harness.built.isSome() then return false
-			end 'first'
+			let mine = place
 			place = table.successor(place)
+			let at = try drawn.findFirst(mine) otherwise continue 'builds'
+			let seed = try first + (at as Count) otherwise panic("fuzz: the seeds pass the largest number")
+			if not harness.readied(seed, options: options, record: record) then return false
 		end 'builds'
 		var runs = SeedRuns.filled(size, value: SeedRun.waiting())
 		parallel (i, out) in runs.enumerated() 'seeds'
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
-			out = harness.recordedRun(seed, record: record)
+			if not harness.unsearched.isSome() then out = harness.recordedRun(seed, record: record)
 		end 'seeds'
 		for (i, run) in runs.enumerated() 'runs'
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
+			if harness.unsearched.isSome() then continue 'runs'
 			if options.listsRaces then harness.lists(seed, run: run, listed: listed)
 			if run.kind != ModelVerdictKind.passed and seed >= unreported then print("{harness.failureLine(seed, run: run, runtimeNote: runtimeNote)}\n")
 		end 'runs'
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'
 			for (i, run) in runs.enumerated() 'own'
-				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
+				if table.itemAt(drawn, at: i as Count) == tallied and not harness.unsearched.isSome() then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, made: run.checks, moved: run.moves, forced: run.forcedMoves)
 			end 'own'
 			tallied = table.successor(tallied)
 		end 'tallies'
@@ -422,7 +443,8 @@ function judgedNothing(judge String) returns String
 	return "the harness is there for {judge}, which judged nothing in any of its runs"
 end 'judgedNothing'
 
-// unjudgedMark stands between the name of a harness that fails though no run of it did and why (HarnessTally.unjudged).
+// unjudgedMark stands between the name of a harness that fails though no run of it did and why (HarnessTally.unjudged,
+// SchedulerHarness.unsearched).
 let unjudgedMark = ": failure: "
 
 // printedUnjudged prints why the harness name fails though no run of it did, and is true.
@@ -456,7 +478,7 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 	return code
 end 'schedulerLane'
 
-// ranAlone runs seed and no other, on the harness it draws.
+// ranAlone runs seed and no other, on the harness it draws, or only builds that harness where record says that it is being built.
 function ranAlone(options FuzzOptions, record LaneRecord, seed Count) returns ExitCode
 	let found = laneHarnesses(options)
 	if not found.isSome() then return fuzzFailedExitCode
@@ -465,12 +487,16 @@ function ranAlone(options FuzzOptions, record LaneRecord, seed Count) returns Ex
 	var harness = (try harnesses.get(drawn) otherwise panic("fuzz: a seed drew a harness past the set")).clone()
 	harness.built = BuiltHarness.of(harness.file, options: options)
 	if not harness.built.isSome() then return fuzzFailedExitCode
+	if record.building().isSome() 'build'
+		record.built(seed)
+		return 0
+	end 'build'
 	_ = harness.recordedRun(seed, record: record)
 	return 0
 end 'ranAlone'
 
 // searchedLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
-// when any run is a failure or a gap, or lists a race, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
+// when any run is a failure or a gap, or lists a race, or a harness is not searched, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
 function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	let found = laneHarnesses(options)
 	if not found.isSome() then return fuzzFailedExitCode
@@ -486,6 +512,10 @@ function searchedLane(options FuzzOptions, record LaneRecord) returns ExitCode
 	var moves = 0 as Count
 	var forcedMoves = 0 as Count
 	for harness in harnesses 'harnesses'
+		if harness.unsearched.isSome() 'unsearched'
+			failed = printedUnjudged(harness.name, why: harness.unsearched.clone().unwrap())
+			continue 'harnesses'
+		end 'unsearched'
 		probes.add(harness.tally.probes)
 		stops.add(harness.tally.stops)
 		holds.add(harness.tally.holds)
