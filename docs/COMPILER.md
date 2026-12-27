@@ -4442,16 +4442,27 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   code that runs next, where only the paths that reach the statement run it; or else the instruction that ran last before it in
   its block, where that one neither calls nor stores; or else each branch into its block, with the way the branch goes to reach
   it (`mxdbg.MxdbgPlaceWhen`), so that a folded `if` in a loop stops on none of the rounds that pass it by. A place takes no
-  instruction and no byte of the executable. What the locals' records say of a place's address is what holds there, not at the
+  instruction and no byte of the executable.
+  A statement that has a row needs places too where jump threading takes a way past the block that ran it: after
+  `let c = a and b`, the way on which `a` is false goes past the branch of `if c`. The anchors that move to such a way are marked
+  (`ir.DebugEntry.bypassed`), and each gets a place unless a run from it reaches, before it reaches an anchor of the statement
+  again, where a breakpoint on the statement stops: a row that starts it, or the call-entry row of a call it makes. The run may
+  go through other statements' code first, as that of a lazy argument or of a loop's body.
+  What the locals' records say of a place's address is what holds there, not at the
   statement, so a place names the locals that a definition, an end or the end of a scope between the two concerns: they are
-  *unsettled*, and shown as optimized out. The sidecar's writer keeps the places of a line that no line entry of the same body in
-  the same function is on, those of its first such statement alone (`UnenteredLines`). Go marks another value of the block in
-  such a case (`cmd/compile/internal/ssa/numberlines.go`) and loses the statement where there is none.
+  *unsettled*, and shown as optimized out. The sidecar's writer drops the places of a line that a line entry of the same body in
+  the same function cancels, and keeps those of the line's first such statement alone (`UnenteredLines`): any entry of the line
+  cancels a place, but for a place on a way past a branch only an entry of an earlier statement of the line does, so that
+  `if c then break` stops once. Go marks another value of the block where a statement's value goes
+  (`cmd/compile/internal/ssa/numberlines.go`) and loses the statement where there is none.
   A statement of an inlined copy that folds away whole goes with the copy (`ir.BodyTrim`), whose records would else double at
   every link of a chain of functions that each call the one before twice.
   A statement keeps no place where no address says that it is reached: in an arm that if-conversion made a select, a test past
   the first of a chain of `if`s that a jump table answers, whose table goes straight to the answer, and one between a call or a
-  store and a join of paths. In the compiler's own build that is about one statement in seventy-five, most of them such tests.
+  store and a join of paths. A way threaded past a branch has no stop either where its last instruction calls or stores and runs
+  straight into the join, or where it takes a far arm64 branch of two instructions; and a statement that one way runs twice, as
+  in unrolled copies, stops once there. In the compiler's own build the statements with no place are about one in seventy-five,
+  most of them such tests.
 - **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
   it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the

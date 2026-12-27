@@ -398,7 +398,7 @@ end 'isShell'
 // alone, no statement and no line entry, and the row after it is compared with the row before it, so an arm's counter adds
 // no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
 // there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line. Then come the places of the statements
-// whose lines no entry of their function is on (UnenteredLines).
+// that no line entry of their function stands for (UnenteredLines).
 function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, consumes rowPlaces PlacedSpans, callPlaces PlacedSpans, consumes statementPlaces PlacedSpans, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
@@ -458,9 +458,11 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, lines CodeLines, 
 	unentered.write(w, lines: lines)
 end 'writeRows'
 
-// UnenteredLines are the places of the statements that have no row (CodeLines.places), by the line each is on, of which only
-// those of a line that the code of their function enters nowhere are written: a breakpoint on any other line has its line
-// entries. Of the statements of such a line, the first in the text alone keeps its places, so that a stop comes once.
+// UnenteredLines are the places of the statements (CodeLines.places), by the line each is on, of which only those are
+// written that no line entry of the same body of their function cancels: any entry of the line, since a breakpoint there has
+// it, and for a place on a way past the statement's block (DebugPlace.bypassed) only one of an earlier statement of the line,
+// whose stop that way has made. Of the statements of a line, the first in the text alone keeps its places, so that a stop
+// comes once.
 type UnenteredLines
 	var at as PlacedSpans
 	var functions as project.CountList
@@ -494,7 +496,8 @@ type UnenteredLines
 		if not byLine.find(lineKey(place), slot: slot) then return
 		var i = byLine.valueAt(slot)
 		while i != noPlace 'chain'
-			if table.itemAt(functions, at: i) == f and siteOfPlace(lines, i: i) == ir.spanSite(lines.origins, s: span) then table.setItemAt(entered, at: i, value: true)
+			let bypassed = (try lines.places.get(i) otherwise panic("backend: a place past the list")).bypassed
+			if table.itemAt(functions, at: i) == f and siteOfPlace(lines, i: i) == ir.spanSite(lines.origins, s: span) and (not bypassed or place.column < at.placeAt(i).column) then table.setItemAt(entered, at: i, value: true)
 			i = table.itemAt(next, at: i)
 		end 'chain'
 	end 'enter'

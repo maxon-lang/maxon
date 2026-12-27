@@ -4,6 +4,17 @@ let FoldedSource = "tests/check/debug-info-folded.maxon"
 
 let FoldedUnknown = "unavailable"
 
+let ThreadedCase = "cli-debug-threaded-statement"
+
+// ThreadedSource is a program that jump threading takes ways past the statements of. It calls each of its functions that
+// holds one ThreadedCalls times.
+let ThreadedSource = "tests/check/debug-info-threaded.maxon"
+
+let ThreadedCalls = 12
+
+// Step is how many calls there are for each one that stops.
+typealias Step = int(1 to 2)
+
 test 'a folded statement in a loop stops each time control reaches it and at no other'
 	if not (try harness.sessionsRun()) then return
 	let source = harness.checkoutDocumentText(FoldedSource)
@@ -30,14 +41,85 @@ test 'a statement whose only code was a copy that allocation removed stops befor
 	if shown != "{stopped}0," and shown != "{stopped}{FoldedUnknown}," then panic("expected {stopped} and kept as it is before the assignment, or {FoldedUnknown}, got {shown}")
 end 'a statement whose only code was a copy that allocation removed stops before its assignment'
 
+test 'a statement whose branch is threaded past stops once for each call, by whichever way the call reaches it'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(ThreadedSource)
+	let executable = harness.debuggeeIn(ThreadedCase, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(ThreadedCase)
+	for statement in ["if c 'held'", "if c and a", "if c and d", "if c then return", "if c then break"] 'statements'
+		let line = sourceLineStarting(source, text: statement)
+		let shown = stopsOfTheRun(executable, staged: caseDir, line: line, atEach: "print n;continue")
+		try Expect.equal(shown, expected: onceForEachCall(line, step: 1), message: "the stops on `{statement}`")
+	end 'statements'
+	harness.discardStagedDir(caseDir)
+end 'a statement whose branch is threaded past stops once for each call, by whichever way the call reaches it'
+
+test 'a statement that control still reaches the code of has no second stop on a way threaded past a branch'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(ThreadedSource)
+	let caseName = "{ThreadedCase}-once"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	// Its own first branch, a read of a lazy argument ahead of its code, and a loop's body ahead of its step.
+	for statement in ["if a and b", "return n if", "for _ in 0"] 'statements'
+		let line = sourceLineStarting(source, text: statement)
+		let shown = stopsOfTheRun(executable, staged: caseDir, line: line, atEach: "continue")
+		var expected = ""
+		for _ in 0 upto ThreadedCalls 'calls'
+			expected = "{expected}stop {line},"
+		end 'calls'
+		try Expect.equal(shown, expected: expected, message: "the stops on `{statement}`")
+	end 'statements'
+	harness.discardStagedDir(caseDir)
+end 'a statement that control still reaches the code of has no second stop on a way threaded past a branch'
+
+test 'a way past a statement that has no instruction of its own makes no stop on it'
+	if not (try harness.sessionsRun()) then return
+	let source = harness.checkoutDocumentText(ThreadedSource)
+	let caseName = "{ThreadedCase}-unstopped"
+	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
+	let caseDir = harness.testScratchDir().join(caseName)
+	let line = sourceLineStarting(source, text: "if c 'lost'")
+	let shown = stopsOfTheRun(executable, staged: caseDir, line: line, atEach: "print n;continue")
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(shown, expected: onceForEachCall(line, step: 2), message: "the stops on the test that the odd calls pass")
+end 'a way past a statement that has no instruction of its own makes no stop on it'
+
+// onceForEachCall is what a session shows that stops on line once in every step-th call of ThreadedCalls and prints the
+// call's number there.
+function onceForEachCall(line Count, step Step) returns String
+	var shown = ""
+	for call in 1 to ThreadedCalls 'calls'
+		if call mod step == 0 then shown = "{shown}stop {line},{call},"
+	end 'calls'
+	return shown
+end 'onceForEachCall'
+
+// stopsOfTheRun is what a session of executable shows that breaks on line and gives the commands of atEach at each stop up
+// to the program's end, with commands to spare for twice as many stops as there are calls.
+function stopsOfTheRun(executable FilePath, staged FilePath, line Count, atEach String) returns String
+	var commands = "break main.maxon:{line};run"
+	for _ in 0 upto ThreadedCalls * 2 'stops'
+		commands = "{commands};{atEach}"
+	end 'stops'
+	return shownBy(executable, staged: staged, commands: commands, pastTheEnd: true)
+end 'stopsOfTheRun'
+
 // foldedSession is what a session of the commands on source shows, each part ending in a comma: the line of each stop, and the
 // value of each print, or that it has none there. The session runs to the program's end.
 function foldedSession(name String, source String, commands String) returns String
 	let caseName = "{FoldedCase}-{name}"
 	let executable = harness.debuggeeIn(caseName, source: source, extraArguments: ["--verify-ir"])
 	let caseDir = harness.testScratchDir().join(caseName)
-	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: caseDir)
+	let shown = shownBy(executable, staged: caseDir, commands: commands, pastTheEnd: false)
 	harness.discardStagedDir(caseDir)
+	return shown
+end 'foldedSession'
+
+// shownBy is what a session of the commands on executable shows, as foldedSession gives it. Where pastTheEnd, the commands
+// that follow the program's end are not held to anything.
+function shownBy(executable FilePath, staged FilePath, commands String, pastTheEnd bool) returns String
+	let session = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: staged)
 	let said = "stdout: {session.stdout}\nstderr: {session.stderr}"
 	if not session.succeeded() then panic("the session {session.status.description()}. {said}")
 	if eventLines(session.stdout, start: "\{\"event\":\"exit\"").count() != 1 then panic("the program did not run to its end. {said}")
@@ -46,6 +128,7 @@ function foldedSession(name String, source String, commands String) returns Stri
 		if line == "" then continue 'events'
 		let doc = try Json.parse(line) otherwise panic("an event is no JSON: {line}")
 		let event = try doc.getString(doc.root, key: "event") otherwise panic("an event has no name: {line}")
+		if event == "exit" and pastTheEnd then break 'events'
 		if event == "error" then panic("a command failed: {line}")
 		if event == "stop" then shown = "{shown}stop {try doc.getInt(doc.root, key: "line") otherwise panic("a stop has no line: {line}")},"
 		if event != "value" then continue 'events'
@@ -54,4 +137,4 @@ function foldedSession(name String, source String, commands String) returns Stri
 		shown = "{shown}{FoldedUnknown if unavailable else try doc.getString(value, key: "display") otherwise panic("a value has no display: {line}")},"
 	end 'events'
 	return shown
-end 'foldedSession'
+end 'shownBy'

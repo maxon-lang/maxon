@@ -57,7 +57,8 @@ end 'DebugKind'
 // as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
 // entry (binding), in the slot it is held in until SSA construction. It is defined and ended as a local is, and its memory
 // is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
-// say in between. For debugStatement, the span of the statement (call) and the anchor.
+// say in between. For debugStatement, the span of the statement (call), the anchor, and whether the anchor is on a way that
+// goes past a block that ran the statement (bypassed), which needs a place though another way has the statement's code.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -79,10 +80,11 @@ export type DebugEntry
 	export var awaiting as bool
 	export var released as bool
 	export var lost as bool
+	export var bypassed as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false, bypassed: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -743,6 +745,7 @@ export type PastAnchors
 			while i != noDefinition 'entries'
 				if f.debugAt(i).edge == (leftBy if onTheEdge else noAnchor) 'ran'
 					self.carry(f, i: i, block: block, offset: offset, edge: edge, exact: true, reg: passedFor(f, past: past, r: f.debugAt(i).reg, argsStart: argsStart, argsCount: argsCount), joined: false)
+					if f.debugAt(i).kind == DebugKind.debugStatement then bypass(f, i: table.predecessor(f.debug.count()))
 				end 'ran'
 				i = table.itemAt(next, at: i)
 			end 'entries'
@@ -1072,6 +1075,7 @@ export type PastAnchors
 			if not exact then return
 			var reached = DebugEntry.statement(f.debugAt(i).call, block: block, offset: offset)
 			reached.edge = edge
+			reached.bypassed = f.debugAt(i).bypassed
 			pushDebug(f, entry: reached)
 			self.index(f, i: table.predecessor(f.debug.count()))
 			return
@@ -1092,6 +1096,11 @@ export type PastAnchors
 		self.index(f, i: table.predecessor(f.debug.count()))
 	end 'carry'
 end 'PastAnchors'
+
+// bypass says of the statement i of f's debug list that its way goes past the block that ran it (DebugEntry.bypassed).
+function bypass(mutates f IrFunction, i Count)
+	(try f.debug.get(i) otherwise panic("ir: a statement past the debug list")).bypassed = true
+end 'bypass'
 
 // dropEntry says that the anchored entry i of f's debug list never happens.
 function dropEntry(mutates f IrFunction, i Count)
