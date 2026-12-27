@@ -480,13 +480,18 @@ function callLoweredWithWork(mutates u CodeUnit, a ast.TargetArch, call LoweredC
 	takeResult(u, a: a)
 end 'callLoweredWithWork'
 
-// callRuntimeWithWork calls an entry of the runtime with the value in the work register as its one argument, and leaves its
-// result there.
+// callRuntimeWithWork calls an entry of the runtime with the value in the work register as its one argument. A caller that reads
+// what the entry gives takes it (takeResult).
 function callRuntimeWithWork(mutates u CodeUnit, a ast.TargetArch, entry ir.Rt)
 	RoutineOp.move(rArg, src: rWork).emit(u, a: a)
 	RoutineOp.callSymbol(ir.rtSymbol(entry)).emit(u, a: a)
-	takeResult(u, a: a)
 end 'callRuntimeWithWork'
+
+// callRuntimeWithWord is callRuntimeWithWork with the word at disp of the frame.
+function callRuntimeWithWord(mutates u CodeUnit, a ast.TargetArch, disp Imm32, entry ir.Rt)
+	RoutineOp.load(rArg, base: rFrame, disp: disp).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(entry)).emit(u, a: a)
+end 'callRuntimeWithWord'
 
 // takeResult moves what a call returned into the work register.
 function takeResult(mutates u CodeUnit, a ast.TargetArch)
@@ -515,8 +520,7 @@ end 'routineReturn'
 
 // freeArgument gives back the box that the routine's argument is.
 function freeArgument(mutates u CodeUnit, a ast.TargetArch)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
+	callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtFree)
 end 'freeArgument'
 
 // beginNonEmpty starts a routine of a value that is 0 where it holds nothing: such a value goes to the label it gives,
@@ -932,17 +936,16 @@ function settlePromise(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 	// A String's box is made whether or not the function threw, so it is dropped before the two ways part.
 	let boxed = ast.heldAsString(ms.types, reads: p.types, t: result)
 	routinePrologue(u, a: a, locals: 2)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncDropWait)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+	callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtAsyncDropWait)
 	if errTy == ast.noType 'plain'
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncTake)
+		callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtAsyncTake)
+		takeResult(u, a: a)
 		if managed then dropResult(u, a: a, p: p, ms: ms, ty: result)
 	end 'plain' else 'throws'
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncError)
-		RoutineOp.store(rFrame, disp: routineLocal0, src: rWork).emit(u, a: a)
-		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtAsyncTake)
+		callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtAsyncError)
+		RoutineOp.store(rFrame, disp: routineLocal0, src: rResult).emit(u, a: a)
+		callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtAsyncTake)
+		takeResult(u, a: a)
 		if boxed then dropResult(u, a: a, p: p, ms: ms, ty: result)
 		let returned = branchOnWordAt(u, a: a, reg: rSecond, base: rFrame, disp: routineLocal0, cond: MCond.equal)
 		if ir.errorOwned(ms.types, reads: p.types, t: errTy) 'unionError'
@@ -1583,8 +1586,7 @@ function dropServiceRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, 
 	keepHeld(u, a: a, offset: serviceStateOffset)
 	RoutineOp.load(rWork, base: rSecond, disp: imm32Of(serviceEndingOffset)).emit(u, a: a)
 	RoutineOp.store(rFrame, disp: routineLocal2, src: rWork).emit(u, a: a)
-	RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtServiceFreed)
+	callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtServiceFreed)
 	endHeld(u, a: a, p: p, ms: ms, ty: ty, done: done)
 end 'dropServiceRecord'
 
@@ -2118,12 +2120,11 @@ function releaseAndEnd(mutates u CodeUnit, a ast.TargetArch, p ast.Project, muta
 		RoutineOp.branchCompareImm(MCond.equal, left: rResult, imm: imm32Of(releasePassed), label: passed).emit(u, a: a)
 		RoutineOp.branchCompareImm(MCond.equal, left: rResult, imm: imm32Of(releaseMuted), label: kept).emit(u, a: a)
 		RoutineOp.load(rSecond, base: rFrame, disp: routineArg).emit(u, a: a)
-		RoutineOp.load(rWork, base: rSecond, disp: imm32Of(start)).emit(u, a: a)
+		RoutineOp.load(rSecond, base: rSecond, disp: imm32Of(start)).emit(u, a: a)
 		dropServiceHold(u, a: a, p: p, ms: ms, ty: body.serviceType)
 		RoutineOp.bind(passed).emit(u, a: a)
 		// Through the uncounted door that the record came by (whenLowering).
-		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
-		callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
+		callRuntimeWithWord(u, a: a, disp: routineArg, entry: ir.Rt.rtFreeUncounted)
 	end 'sent'
 	RoutineOp.bind(kept).emit(u, a: a)
 	rEpilogue(u, a: a)
@@ -2140,16 +2141,15 @@ function parkHoldAndRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project, 
 	RoutineOp.load(rArg, base: rFrame, disp: routineArg).emit(u, a: a)
 	RoutineOp.moveImm(rArgWord, imm: try postedRecordBytes(body) as FullRangeInt otherwise panic("routines: a behaviour past memory")).emit(u, a: a)
 	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtServicePostedPark)).emit(u, a: a)
-	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
+	RoutineOp.load(rSecond, base: rFrame, disp: routineLocal0).emit(u, a: a)
 	dropServiceHold(u, a: a, p: p, ms: ms, ty: serviceTy)
 end 'parkHoldAndRecord'
 
-// dropServiceHold drops a behaviour's hold on the service whose record is in the work register: the count steps down in
+// dropServiceHold drops a behaviour's hold on the service whose record is in the second register: the count steps down in
 // place, and only the last hold's drop, after the service has ended itself, calls the drop routine of its handle type with
 // the record, which ends its state and gives the record back (dropServiceRecord).
 function dropServiceHold(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, ty ast.TypeID)
 	let done = u.asm.newLabel()
-	RoutineOp.move(rSecond, src: rWork).emit(u, a: a)
 	releaseHold(u, a: a, sanitizes: p.switches.sanitizes, countOffset: serviceCountOffset, done: done)
 	RoutineOp.move(rWork, src: rSecond).emit(u, a: a)
 	routineCall(u, a: a, p: p, ms: ms, kind: RoutineKind.dropRoutine, ty: ty)
@@ -2375,8 +2375,7 @@ function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	RoutineOp.store(rFrame, disp: routineLocal1, src: rWork).emit(u, a: a)
 	testFreed(u, a: a, sanitizes: p.switches.sanitizes, ahead: ReadAhead.box(routineLocal1), first: FirstRead.word)
 	dropValueAt(u, a: a, p: p, ms: ms, base: rWork, offset: 0, ty: ty)
-	RoutineOp.load(rWork, base: rFrame, disp: routineLocal1).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
+	callRuntimeWithWord(u, a: a, disp: routineLocal1, entry: ir.Rt.rtFree)
 	RoutineOp.bind(none).emit(u, a: a)
 end 'dropResult'
 

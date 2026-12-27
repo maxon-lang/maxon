@@ -124,6 +124,28 @@ test 'a copy into a place, a copy of a view, a native drop and a settle of a Str
 	end 'targets'
 end 'a copy into a place, a copy of a view, a native drop and a settle of a String test what they read under --sanitize alone'
 
+// argumentsThroughWork is how many words of the frame the unit's routines pass to a call through the work register.
+function argumentsThroughWork(u CodeUnit) returns Count
+	var found = 0 as Count
+	for (i, step) in u.steps.enumerated() 'steps'
+		if i == 0 then continue 'steps'
+		let load = keptOpOf((try u.steps.get(i - 1) otherwise panic("steps: index out of range")).op)
+		let move = keptOpOf(step.op)
+		let throughWork = load.tag == RoutineOpTag.load and load.first == rWork and load.second == rFrame and move.tag == RoutineOpTag.move and move.first == rArg and move.second == rWork
+		if throughWork then found = table.successor(found)
+	end 'steps'
+	return found
+end 'argumentsThroughWork'
+
+test 'a routine loads a word of its frame that it gives to the runtime straight into the argument register'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		for routine in unplantedRoutines(a, system: ast.TargetSystem.linux, sanitizes: false) 'routines'
+			let through = argumentsThroughWork(routine.unit)
+			if through != 0 then panic("{routine.label}: {through} words of the frame go to a call through the work register")
+		end 'routines'
+	end 'targets'
+end 'a routine loads a word of its frame that it gives to the runtime straight into the argument register'
+
 test 'an op of a routine gives the address of the stack to nothing, and reaches memory from it and compares it'
 	let refused = [RoutineOp.move(rWork, src: rFrame), RoutineOp.move(rArg, src: RoutineReg.stack), RoutineOp.addImm(rFrame, imm: 8), RoutineOp.add(rWork, src: rFrame), RoutineOp.sub(rWork, src: rFrame), RoutineOp.passArg(0, src: rFrame), RoutineOp.argOfRole(1, src: rFrame), RoutineOp.store(rWork, disp: 0, src: rFrame), RoutineOp.storeSymbol("word", src: rFrame), RoutineOp.lockAdd(rWork, disp: 0, src: rFrame)]
 	for op in refused 'refused'
