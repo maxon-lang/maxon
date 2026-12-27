@@ -1875,6 +1875,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 01:28:26 | 9aeb9fa5 | A redirect of the spec registry to what is no URL is refused with the text that came, escaped | 498670 | 9040 | 8750 | 8781 | 24924004 | 1884.9 | 1976.8 | eric-pc x64-windows | Lint +15.4% since 96e129da | 5010 | 118917 | 4.7 | 1.8 | 0.9 | 24839 | — | 244713857204 (index 96.236767, 173dd5d5) |
 | 2026-12-27 01:55:27 | 333563d4 | The debugger names the thread that really runs a green thread | 498727 | 9077 | 8328 | 8633 | 24928356 | 1886.3 | 1975.9 | eric-pc x64-windows | Lint +17.6% since 96e129da | 5066 | 118917 | 1.0 | 1.7 | 0.2 | 25299 | — | 244848958546 (index 96.427755, 9aeb9fa5) |
 | 2026-12-27 01:58:53 | d99304d1 | On arm64 macOS the gate's `selftest` runs with `cross1`, `fuzz` with `main`, and `cross2` alone, so that no job there passes its cap | 498727 | 9037 | 8697 | 8474 | 24928356 | 1889.3 | 1976.9 | eric-pc x64-windows | Lint +16.3% since 96e129da | 5050 | 118917 | 4.1 | 1.3 | 0.2 | 25026 | — | 245407093781 (index 96.496824, 333563d4) |
+| 2026-12-27 02:01:54 | b773edad | What a reading of C headers rested on is known: the paths it read, and those where it looked and found nothing | 499091 | 9205 | 8407 | 8530 | 24938788 | 1886.3 | 1976.8 | eric-pc x64-windows | Lint +16.8% since 96e129da | 5040 | 118917 | 4.1 | 1.2 | 0.2 | 25153 | — | 244885145469 (index 96.226106, d99304d1) |
 
 ## Accepted rises
 
@@ -2909,6 +2910,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 01:28:26 | 9aeb9fa5 | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14546 | 1133.2 | 1.998 | 1.98 | 1.78 | — | 32105142 | 2.000 |
 | 2026-12-27 01:55:27 | 333563d4 | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 15125 | 1131.5 | 1.998 | 2.34 | 1.87 | — | 32105142 | 2.000 |
 | 2026-12-27 01:58:53 | d99304d1 | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 15375 | 1135.6 | 1.998 | 2.08 | 1.82 | — | 32105142 | 2.000 |
+| 2026-12-27 02:01:54 | b773edad | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14843 | 1133.7 | 1.998 | 2.28 | 1.83 | — | 32105142 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
