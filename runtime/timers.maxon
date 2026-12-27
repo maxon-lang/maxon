@@ -143,17 +143,12 @@ function countDead(proc Count, change Count)
 end 'countDead'
 
 // publishWhen writes the when of an entry on a heap moved to earlier, before lowerModified reads its heap's modified when,
-// as Go's modify stores t.astate before it loads minWhenModified, both sequentially consistent: on arm64 a stlr, which the
-// ldar of lowerModified is not done before; on x64 an exchange, a full fence, since a plain store may be done after a later
-// load. Against timersAdjust's exchange of the modified when for 0, then, either the scan that follows the exchange reads
-// the new when, or lowerModified reads 0 and lowers it again.
+// as Go's modify stores t.astate before it loads minWhenModified (storeSequential). Against timersAdjust's exchange of the
+// modified when for 0, then, either the scan that follows the exchange reads the new when, or lowerModified reads 0 and
+// lowers it again.
 function publishWhen(entry Count, due Count)
 	let offset = taggedOffset(entry, tag: timerEntryTag, record: timerWhenOffset, green: greenWhenOffset)
-	#if arch(arm64)
-		__Raw.storeRelease(entry, offset: offset, value: due)
-	#else
-		_ = __Raw.atomicExchange(entry, offset: offset, value: due)
-	#endif
+	storeSequential(entry, offset: offset, value: due)
 end 'publishWhen'
 
 // lowerModified is Go's updateMinWhenModified for an entry on a processor's heap moved to earlier, under the entry's lock,

@@ -1550,12 +1550,14 @@ function handOffProc(scheduler Count, proc Count)
 	if when != noTimer then wakeEventQueue(scheduler, at: when)
 end 'handOffProc'
 
-// acquireProc is Go's acquirep: the thread holds the processor and runs its queues.
+// acquireProc is Go's acquirep: the thread holds the processor and runs its queues. The status reads running before the thread goes on
+// to a service's handle (storeSequential), as after exitBlocking's claim: a service's end steps the handle and then reads the status
+// (gracePassed), so either this thread sees the handle stale or the grace period waits for its processor.
 function acquireProc(context Count, proc Count)
 	if proc == noProc then panic("a thread acquires no processor")
 	__Raw.storeRelease(context, offset: contextProcOffset, value: proc)
 	__Raw.storeRelease(proc, offset: procThreadOffset, value: context)
-	__Raw.storeRelease(proc, offset: procStatusOffset, value: procRunning)
+	storeSequential(proc, offset: procStatusOffset, value: procRunning)
 	schedTrace(traceProcStart, subject: proc)
 end 'acquireProc'
 

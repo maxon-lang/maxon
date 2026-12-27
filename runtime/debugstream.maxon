@@ -337,15 +337,10 @@ function dsEntryAt(base Count, position Count) returns Count
 end 'dsEntryAt'
 
 // dsCommit sets the committed bit of an entry whose payload is written, which makes it readable, and rings the reader that
-// waits for it. The store is sequentially consistent with the load of the armed fill after it: arm64's release store and
-// acquire load are (STLR, LDAR), and x64 takes XCHG, as Go's atomic.Store does there.
+// waits for it. The store is done before the load of the armed fill after it (storeSequential).
 function dsCommit(base Count, entry Count)
 	let header = __Raw.loadWord(entry, offset: 0) or dsEntryCommittedBit
-	#if arch(x64)
-		_ = __Raw.atomicExchange(entry, offset: 0, value: header)
-	#else
-		__Raw.storeRelease(entry, offset: 0, value: header)
-	#endif
+	storeSequential(entry, offset: 0, value: header)
 	#if os(Windows) or os(Linux) or os(macOS)
 		if __Raw.loadAcquire(base, offset: dsOffDoorFill) != 0 then dsRing(base)
 	#endif
