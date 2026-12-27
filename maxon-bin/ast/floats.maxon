@@ -22,22 +22,16 @@ let infiniteExponentField = 2047
 
 let exponentBias = 1023
 
-let precision = 53
-
-let minNormalExponent = -1022
-
-let maxExponent = 1023
-
 // The decimal exponents past which a literal is surely past f64.max, or surely rounds to 0.
 let overflowDecimalExponent = 310
 
 let underflowDecimalExponent = -400
 
-// The margin past a literal's length at which its exponent stops growing, and the significant digits of it that are
-// kept: the library reader's floatTextExponentMargin and floatTextKeptDigits, for their reasons.
+// The margin past a literal's length at which its exponent stops growing, and the fast-path digit limit (19 significant
+// digits fit in a Count, and 10^19 also fits for bracketing).
 let exponentMargin = 1000 as Count
 
-let keptDigits = 768 as Count
+let fastDigits = 19 as Count
 
 // The notation of a diagnostic's float, as maxon's: fixed from scale -3 to 17, scientific past it.
 let fixedMaxScale = 17
@@ -56,14 +50,7 @@ let decimalChunkDigits = 9 as Count
 
 let digitZeroByte = 48 as Byte
 
-typealias Limb = int(0 to 4294967295)
-
 typealias NonZeroLimb = int(1 to 4294967295)
-
-typealias LimbShift = int(0 to 31)
-
-// Limbs is a big integer that is not negative, 32 bits to a limb, the least significant first, with no zero limb on top.
-typealias Limbs = Array with Limb
 
 typealias Digit = int(0 to 9)
 
@@ -96,145 +83,69 @@ end 'Decimal'
 
 // --- big integers ---
 
-function bigOf(v Count) returns Limbs
-	var out = Limbs.create(0)
+function bigOf(v Count) returns FloatExactLimbs
+	var out = FloatExactLimbs.create(0)
 	var rest = v
 	while rest != 0 'limbs'
-		out.push((rest and limbMask) as Limb)
+		out.push((rest and limbMask) as FloatExactLimb)
 		rest = rest shr limbBits
 	end 'limbs'
 	return out
 end 'bigOf'
 
-function bigTrim(mutates a Limbs)
-	var n = a.count()
-	while n > 0 and (try a.get(n - 1) otherwise panic("a: index out of range")) == 0 'top'
-		_ = try a.pop() otherwise panic("floats: a limb was just counted")
-		n = n - 1
-	end 'top'
-end 'bigTrim'
-
-// bigMulAdd sets a to a * m + add, for an m that is not 0, so that no zero limb comes on top.
-function bigMulAdd(mutates a Limbs, m NonZeroLimb, add Limb)
-	let factor = m as Count
-	var carry = add
-	for i in 0 upto a.count() 'each'
-		let t = (a.get(i) as Count) * factor + (carry as Count)
-		a.set(i, value: (t and limbMask) as Limb)
-		carry = (t / limbBase) as Limb
-	end 'each'
-	if carry != 0 then a.push(carry)
-end 'bigMulAdd'
-
 // bigMulPow sets a to a * base^n.
-function bigMulPow(mutates a Limbs, base NonZeroLimb, n Count)
+function bigMulPow(mutates a FloatExactLimbs, base NonZeroLimb, n Count)
 	for _ in 0 upto n 'each'
-		bigMulAdd(a, m: base, add: 0)
+		floatExactMulAdd(a, m: base as FloatExactLimb, add: 0)
 	end 'each'
 end 'bigMulPow'
 
-function bigMul(a Limbs, b Limbs) returns Limbs
-	var out = Limbs.create(a.count() + b.count())
+function bigMul(a FloatExactLimbs, b FloatExactLimbs) returns FloatExactLimbs
+	var out = FloatExactLimbs.create(a.count() + b.count())
 	for i in 0 upto a.count() 'rows'
-		var carry = 0 as Limb
+		var carry = 0 as FloatExactLimb
 		let ai = a.get(i) as Count
 		var at = i
 		for j in 0 upto b.count() 'cols'
 			let t = ai * (b.get(j) as Count) + ((try out.get(at) otherwise panic("out: index out of range")) as Count) + (carry as Count)
-			try out.set(at, value: (t and limbMask) as Limb) otherwise panic("out: index out of range")
-			carry = (t / limbBase) as Limb
+			try out.set(at, value: (t and limbMask) as FloatExactLimb) otherwise panic("out: index out of range")
+			carry = (t / limbBase) as FloatExactLimb
 			at = table.successor(at)
 		end 'cols'
 		try out.set(at, value: carry) otherwise panic("out: index out of range")
 	end 'rows'
-	bigTrim(out)
+	floatExactTrim(out)
 	return out
 end 'bigMul'
 
-// bigShl is a * 2^n.
-function bigShl(a Limbs, n Count) returns Limbs
-	let part = (n mod limbBits) as LimbShift
-	var out = Limbs.create(n / limbBits)
-	var carry = 0 as Limb
-	for i in 0 upto a.count() 'each'
-		let t = ((a.get(i) as Count) shl part) + (carry as Count)
-		out.push((t and limbMask) as Limb)
-		carry = (t / limbBase) as Limb
-	end 'each'
-	out.push(carry)
-	bigTrim(out)
-	return out
-end 'bigShl'
-
-function bigCmp(a Limbs, b Limbs) returns FloatOrder
-	if a.count() != b.count() then return FloatOrder.less if a.count() < b.count() else FloatOrder.greater
-	var i = a.count()
-	while i > 0 'down'
-		i = i - 1
-		if (try a.get(i) otherwise panic("a: index out of range")) != (try b.get(i) otherwise panic("b: index out of range")) then return FloatOrder.less if (try a.get(i) otherwise panic("a: index out of range")) < (try b.get(i) otherwise panic("b: index out of range")) else FloatOrder.greater
-	end 'down'
-	return FloatOrder.equal
-end 'bigCmp'
-
-// bigSub sets a to a - b, for a b that is not larger.
-function bigSub(mutates a Limbs, b Limbs)
-	var borrow = 0 as Limb
-	for i in 0 upto a.count() 'each'
-		var sub = borrow as Count
-		if i < b.count() then sub = sub + (b.get(i) as Count)
-		let ai = a.get(i) as Count
-		if ai >= sub 'fits'
-			a.set(i, value: (ai - sub) as Limb)
-			borrow = 0
-		end 'fits' else 'borrows'
-			a.set(i, value: try (ai + limbMask + 1 - sub) as Limb otherwise panic("floats: a borrow is past a limb"))
-			borrow = 1
-		end 'borrows'
-	end 'each'
-	if borrow != 0 then panic("floats: a subtraction went below 0")
-	bigTrim(a)
-end 'bigSub'
-
-function bigAdd(a Limbs, b Limbs) returns Limbs
-	var out = Limbs.create(0)
-	var carry = 0 as Limb
+function bigAdd(a FloatExactLimbs, b FloatExactLimbs) returns FloatExactLimbs
+	var out = FloatExactLimbs.create(0)
+	var carry = 0 as FloatExactLimb
 	let longer = a.count() if a.count() > b.count() else b.count()
 	for i in 0 upto longer 'each'
 		var t = carry as Count
 		if i < a.count() then t = t + (a.get(i) as Count)
 		if i < b.count() then t = t + (b.get(i) as Count)
-		out.push((t and limbMask) as Limb)
-		carry = (t / limbBase) as Limb
+		out.push((t and limbMask) as FloatExactLimb)
+		carry = (t / limbBase) as FloatExactLimb
 	end 'each'
 	out.push(carry)
-	bigTrim(out)
+	floatExactTrim(out)
 	return out
 end 'bigAdd'
 
-function bigBitLength(a Limbs) returns FullRangeInt
-	let n = a.count()
-	if n == 0 then return 0
-	var top = a.get(n - 1) as Count
-	var bits = try ((n - 1) * limbBits) as FullRangeInt otherwise panic("floats: a number is past the word")
-	while top != 0 'bits'
-		bits = try bits + 1 otherwise panic("floats: a number is past the word")
-		top = top shr 1
-	end 'bits'
-	return bits
-end 'bigBitLength'
-
 // bigDivSmall sets a to a / d and gives the remainder.
-function bigDivSmall(mutates a Limbs, d NonZeroLimb) returns Limb
+function bigDivSmall(mutates a FloatExactLimbs, d NonZeroLimb) returns FloatExactLimb
 	let divisor = d as Count
-	var rem = 0 as Limb
+	var rem = 0 as FloatExactLimb
 	var i = a.count()
 	while i > 0 'down'
 		i = i - 1
 		let cur = ((rem as Count) shl limbBits) + ((try a.get(i) otherwise panic("a: index out of range")) as Count)
-		try a.set(i, value: try (cur / divisor) as Limb otherwise panic("floats: a quotient is past a limb")) otherwise panic("a: index out of range")
-		rem = (cur mod divisor) as Limb
+		try a.set(i, value: try (cur / divisor) as FloatExactLimb otherwise panic("floats: a quotient is past a limb")) otherwise panic("a: index out of range")
+		rem = (cur mod divisor) as FloatExactLimb
 	end 'down'
-	bigTrim(a)
+	floatExactTrim(a)
 	return rem
 end 'bigDivSmall'
 
@@ -257,59 +168,8 @@ function unsignedOf(v FullRangeInt) returns Count
 end 'unsignedOf'
 
 // roundRatio is the double nearest num / den * 2^exp2, ties to even, with the sign neg; num and den are not 0.
-function roundRatio(neg bool, num Limbs, den Limbs, exp2 FullRangeInt) returns Count
-	var e0 = 0 as FullRangeInt
-	var e = 0 as FullRangeInt
-	var k = 0 as FullRangeInt
-	var p = precision as FullRangeInt
-	try 'exponents'
-		e0 = bigBitLength(num) - bigBitLength(den)
-		if e0 >= 0 'up'
-			if bigCmp(num, b: bigShl(den, n: unsignedOf(e0))) == FloatOrder.less then e0 = e0 - 1
-		end 'up' else 'down'
-			if bigCmp(bigShl(num, n: negatedOf(e0)), b: den) == FloatOrder.less then e0 = e0 - 1
-		end 'down'
-		e = e0 + exp2
-		if e < minNormalExponent then p = e + floatExponentBias
-		k = p - 1 - e0
-	end 'exponents' otherwise 'past'
-		panic("floats: an exponent is past the word")
-	end 'past'
-	if e > maxExponent then return infinity(neg)
-	if p < 0 then return signedZero(neg)
-	let biasedExponent = e + exponentBias
-	var n = num.clone()
-	var d = den.clone()
-	if k >= 0 'scaleUp'
-		n = bigShl(num, n: unsignedOf(k))
-	end 'scaleUp' else 'scaleDown'
-		d = bigShl(den, n: negatedOf(k))
-	end 'scaleDown'
-	var q = 0 as Count
-	var i = unsignedOf(p)
-	while i > 0 'bits'
-		i = i - 1
-		let di = bigShl(d, n: i)
-		if bigCmp(n, b: di) != FloatOrder.less 'set'
-			bigSub(n, b: di)
-			q = try q + (1 as Count shl i) otherwise panic("floats: a significand is past 53 bits")
-		end 'set'
-	end 'bits'
-	let half = bigCmp(bigShl(n, n: 1), b: d)
-	if half == FloatOrder.greater or (half == FloatOrder.equal and q mod 2 == 1) then q = table.successor(q)
-	var bits = q
-	if p == precision 'normal'
-		var biased = biasedExponent as FullRangeInt
-		var sig = q
-		if sig == floatLeadingBit * 2 'carried'
-			sig = floatLeadingBit
-			biased = biased + 1
-		end 'carried'
-		if biased >= infiniteExponentField then return infinity(neg)
-		let field = unsignedOf(biased)
-		bits = try (field shl floatFractionBits) + (sig - floatLeadingBit) otherwise panic("floats: a significand lost its leading bit")
-	end 'normal'
-	return bits or signedZero(neg)
+function roundRatio(neg bool, num FloatExactLimbs, den FloatExactLimbs, exp2 FullRangeInt) returns Count
+	return floatExactRound(num.clone(), den: den.clone(), exp2: exp2) or signedZero(neg)
 end 'roundRatio'
 
 // --- the parts of a double ---
@@ -360,20 +220,20 @@ export function floatAdd(a Count, b Count) returns Count
 	let eb = floatExponent(b)
 	var e = ea
 	if eb < e then e = eb
-	let ma = bigShl(bigOf((floatSignificand(a) as Count)), n: (ea - e) as Count)
-	let mb = bigShl(bigOf((floatSignificand(b) as Count)), n: (eb - e) as Count)
+	let ma = floatExactShl(bigOf((floatSignificand(a) as Count)), n: (ea - e) as Count)
+	let mb = floatExactShl(bigOf((floatSignificand(b) as Count)), n: (eb - e) as Count)
 	let na = floatIsNegative(a)
 	let nb = floatIsNegative(b)
 	if na == nb then return roundRatio(na, num: bigAdd(ma, b: mb), den: bigOf(1), exp2: e as FullRangeInt)
-	let order = bigCmp(ma, b: mb)
-	if order == FloatOrder.equal then return 0
-	if order == FloatOrder.greater 'leftLarger'
+	let order = floatExactCompare(ma, b: mb)
+	if order == 0 then return 0
+	if order > 0 'leftLarger'
 		var diff = ma.clone()
-		bigSub(diff, b: mb)
+		floatExactSub(diff, b: mb)
 		return roundRatio(na, num: diff, den: bigOf(1), exp2: e as FullRangeInt)
 	end 'leftLarger'
 	var diff = mb.clone()
-	bigSub(diff, b: ma)
+	floatExactSub(diff, b: ma)
 	return roundRatio(nb, num: diff, den: bigOf(1), exp2: e as FullRangeInt)
 end 'floatAdd'
 
@@ -426,31 +286,31 @@ export function floatSqrt(a Count) returns Count
 	var m = bigOf((floatSignificand(a) as Count))
 	var e = floatExponent(a) as FullRangeInt
 	if e mod 2 != 0 'odd'
-		m = bigShl(m, n: 1)
+		m = floatExactShl(m, n: 1)
 		e = e - 1
 	end 'odd'
 	// Scaled by 2^(2s), the root has at least 56 bits, so the bit past it decides the rounding with no tie.
 	let s = 60 as FullRangeInt
-	let scaled = bigShl(m, n: (s * 2) as Count)
+	let scaled = floatExactShl(m, n: (s * 2) as Count)
 	var rest = scaled.clone()
-	var root = Limbs.create(0)
-	var bit = bigShl(bigOf(1), n: unsignedOf((bigBitLength(scaled) / 2) * 2))
+	var root = FloatExactLimbs.create(0)
+	var bit = floatExactShl(bigOf(1), n: unsignedOf(((floatExactBitLength(scaled) as FullRangeInt) / 2) * 2))
 	while bit.count() > 0 'digits'
 		let trial = bigAdd(root, b: bit)
-		if bigCmp(rest, b: trial) != FloatOrder.less 'take'
-			bigSub(rest, b: trial)
+		if floatExactCompare(rest, b: trial) >= 0 'take'
+			floatExactSub(rest, b: trial)
 			root = bigAdd(halved(root), b: bit)
 		end 'take' else 'skip'
 			root = halved(root)
 		end 'skip'
 		bit = halved(halved(bit))
 	end 'digits'
-	var twice = bigShl(root, n: 1)
-	if rest.count() > 0 then bigMulAdd(twice, m: 1, add: 1)
+	var twice = floatExactShl(root, n: 1)
+	if rest.count() > 0 then floatExactMulAdd(twice, m: 1, add: 1)
 	return roundRatio(false, num: twice, den: bigOf(1), exp2: e / 2 - s - 1)
 end 'floatSqrt'
 
-function halved(a Limbs) returns Limbs
+function halved(a FloatExactLimbs) returns FloatExactLimbs
 	var out = a.clone()
 	_ = bigDivSmall(out, d: 2 as NonZeroLimb)
 	return out
@@ -554,9 +414,9 @@ end 'floatSingleNearest'
 // --- text to bits ---
 
 // floatFromText reads a literal's text: digits with '_' between them, a point, the fraction, and an exponent
-// [eE][+-]digits.
+// [eE][+-]digits, rounded to the nearest binary64, ties to even.
 export function floatFromText(text String) returns FloatParse
-	var digits = bigOf(0)
+	var d19 = 0 as Count
 	var significant = 0 as Count
 	var fractionDigits = 0 as FullRangeInt
 	var pastPoint = false
@@ -571,11 +431,11 @@ export function floatFromText(text String) returns FloatParse
 			if pastPoint 'fraction'
 				fractionDigits = try fractionDigits + 1 otherwise panic("floats: a literal has too many digits")
 			end 'fraction'
-			let d = (c - 48) as Limb
+			let d = (c - 48) as Count
 			if significant > 0 or d != 0 'counted'
 				significant = table.successor(significant)
-				if significant <= keptDigits 'kept'
-					bigMulAdd(digits, m: 10, add: d)
+				if significant <= fastDigits 'kept'
+					d19 = try d19 * 10 + d otherwise panic("floats: 19 digits fit in a Count")
 				end 'kept' else if d != 0 'dropped'
 					droppedNonZero = true
 				end 'dropped'
@@ -585,6 +445,7 @@ export function floatFromText(text String) returns FloatParse
 		end 'other'
 		at = at + 1
 	end 'mantissa'
+	let mantissaEnd = at
 	var exp10 = 0 as FullRangeInt
 	var negativeExponent = false
 	if at < n 'exponent'
@@ -603,28 +464,25 @@ export function floatFromText(text String) returns FloatParse
 		end 'digits'
 	end 'exponent'
 	if negativeExponent then exp10 = try -exp10 otherwise panic("floats: the exponent is clamped")
-	if digits.count() == 0 then return FloatParse.bits(0)
+	if significant == 0 then return FloatParse.bits(0)
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - fractionDigits + (significant as FullRangeInt) otherwise panic("floats: a magnitude is past the word")
 	if magnitude > overflowDecimalExponent then return FloatParse.overflow
 	if magnitude < underflowDecimalExponent then return FloatParse.bits(0)
-	let kept = significant if significant < keptDigits else keptDigits
-	var scale = magnitude - (kept as FullRangeInt)
-	// A dropped digit that is not 0 is read as one more digit 1: it is strictly between the same two numbers of the kept digits.
-	if droppedNonZero 'sticky'
-		bigMulAdd(digits, m: 10, add: 1)
-		scale = scale - 1
-	end 'sticky'
-	var bits = 0 as Count
-	if scale >= 0 'whole'
-		var num = digits.clone()
-		bigMulPow(num, base: 10, n: scale as Count)
-		bits = roundRatio(false, num: num, den: bigOf(1), exp2: 0)
-	end 'whole' else 'fraction'
-		var den = bigOf(1)
-		bigMulPow(den, base: 10, n: negatedOf(scale))
-		bits = roundRatio(false, num: digits, den: den, exp2: 0)
-	end 'fraction'
+	let kept = significant if significant < fastDigits else fastDigits
+	let scale = magnitude - (kept as FullRangeInt)
+	if not droppedNonZero 'exact19'
+		let bits = floatFromDecimal(d19 as FloatWord, power: scale)
+		if floatIsInfinite(bits) then return FloatParse.overflow
+		return FloatParse.bits(bits)
+	end 'exact19'
+	let lo = floatFromDecimal(d19 as FloatWord, power: scale)
+	let hi = floatFromDecimal((try d19 + 1 otherwise panic("floats: 19 digits plus one fit in a Count")) as FloatWord, power: scale)
+	if lo == hi 'bracketed'
+		if floatIsInfinite(lo) then return FloatParse.overflow
+		return FloatParse.bits(lo)
+	end 'bracketed'
+	let bits = floatExactBits(text, start: 0, stop: mantissaEnd, magnitude: magnitude)
 	if floatIsInfinite(bits) then return FloatParse.overflow
 	return FloatParse.bits(bits)
 end 'floatFromText'
@@ -632,9 +490,9 @@ end 'floatFromText'
 // --- bits to text ---
 
 // decimalDigits are the decimal digits of a big integer that is not 0, the most significant first.
-function decimalDigits(a Limbs) returns Digits
+function decimalDigits(a FloatExactLimbs) returns Digits
 	var rest = a.clone()
-	var chunks = Limbs.create(0)
+	var chunks = FloatExactLimbs.create(0)
 	while rest.count() > 0 'chunks'
 		chunks.push(bigDivSmall(rest, d: decimalChunk))
 	end 'chunks'
@@ -679,11 +537,11 @@ function withoutTrailingZeros(digits Digits) returns Digits
 end 'withoutTrailingZeros'
 
 // exactDecimal is the decimal m * 2^e, for an m that is not 0.
-function exactDecimal(m Limbs, e FullRangeInt) returns Decimal
+function exactDecimal(m FloatExactLimbs, e FullRangeInt) returns Decimal
 	var big = m.clone()
 	var point = 0 as FullRangeInt
 	if e >= 0 'up'
-		big = bigShl(m, n: e as Count)
+		big = floatExactShl(m, n: e as Count)
 	end 'up' else 'down'
 		bigMulPow(big, base: 5, n: negatedOf(e))
 		point = e
@@ -770,3 +628,9 @@ export function floatDiagnosticText(bits Count) returns String
 	end 'scientific'
 	return "{sign}{fixedDisplay(d)}"
 end 'floatDiagnosticText'
+
+// floatScaleDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded to nearest with ties to even: 0 for
+// underflow and floatOverflowBits for overflow.
+export function floatScaleDecimal(digits Count, power FullRangeInt) returns FullRangeInt
+	return try floatFromDecimal(digits as FloatWord, power: power) as FullRangeInt otherwise panic("floats: float magnitude past signed word")
+end 'floatScaleDecimal'

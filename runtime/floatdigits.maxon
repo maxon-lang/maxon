@@ -21,7 +21,7 @@ typealias FloatExponent = int(-1074 to 971)
 // that of a logarithm, a power of two's among them.
 typealias FloatPowerExponent = int(-400 to 400)
 
-typealias FloatLogarithm = int(-1100 to 1100)
+typealias FloatLogarithm = int(-1200 to 1200)
 
 typealias FloatScaleShift = int(0 to 63)
 
@@ -40,7 +40,19 @@ let floatFieldMask = 0x7FF as Count
 // bits counted in, so that a normal double's e is its field less floatExponentBias.
 let floatSubnormalExponent = -1074 as FloatExponent
 
+let floatGreatestExponent = 971 as FloatExponent
+
 let floatExponentBias = 1075 as FullRangeInt
+
+let floatGreatestDecimalPower = 308 as FullRangeInt
+
+let floatOverflowBits = 0x7FF0000000000000 as Count
+
+let floatQuarterNormal = (1 as FloatWord) shl 55
+
+let floatSignificandLimit = (1 as FloatWord) shl 53
+
+let floatSignificandLeading = (1 as FloatWord) shl 52
 
 let floatTopBit = 0x8000000000000000 as FloatWord
 
@@ -128,6 +140,67 @@ function floatShortest(magnitude Count) returns (Count, FloatPowerExponent)
 	// Quarters rounded to the nearest whole, a half to the even one.
 	return (((value + 1 + ((value shr 2) and 1)) shr 2) as Count, width)
 end 'floatShortest'
+
+// floatFromDecimal is the IEEE-754 magnitude bits of digits * 10^power, rounded to nearest with ties to even: 0 for
+// underflow and floatOverflowBits for overflow.
+function floatFromDecimal(digits FloatWord, power FullRangeInt) returns Count
+	if digits == 0 or power < floatLeastPower then return 0
+	if power > floatGreatestDecimalPower then return floatOverflowBits
+	var x = digits
+	var lz = 0 as FullRangeInt
+	if (x and (0xFFFFFFFF00000000 as FloatWord)) == 0 'clz32'
+		x = x shl 32
+		lz = lz + 32
+	end 'clz32'
+	if (x and (0xFFFF000000000000 as FloatWord)) == 0 'clz16'
+		x = x shl 16
+		lz = lz + 16
+	end 'clz16'
+	if (x and (0xFF00000000000000 as FloatWord)) == 0 'clz8'
+		x = x shl 8
+		lz = lz + 8
+	end 'clz8'
+	if (x and (0xF000000000000000 as FloatWord)) == 0 'clz4'
+		x = x shl 4
+		lz = lz + 4
+	end 'clz4'
+	if (x and (0xC000000000000000 as FloatWord)) == 0 'clz2'
+		x = x shl 2
+		lz = lz + 2
+	end 'clz2'
+	if (x and (0x8000000000000000 as FloatWord)) == 0 'clz1'
+		x = x shl 1
+		lz = lz + 1
+	end 'clz1'
+	let p = power as FloatPowerExponent
+	let (high, low) = floatPowerOf(p)
+	let binary = floatLogarithm(power, slope: floatLog2Slope, start: floatLog2Start, shift: floatLog2Shift)
+	var u = floatScaled(x, high: high, low: low, shift: 8)
+	var eLsb = (binary as FullRangeInt) - lz + 11
+	if u >= floatQuarterNormal 'shiftDown'
+		u = (u shr 1) or (u and 1)
+		eLsb = eLsb + 1
+	end 'shiftDown'
+	if eLsb < (floatSubnormalExponent as FullRangeInt) 'subnormal'
+		let sub = (floatSubnormalExponent as FullRangeInt) - eLsb
+		if sub >= 56 then return 0
+		let subShift = try sub as FloatScaleShift otherwise panic("a subnormal shift is past a word")
+		let lowMask = ((1 as FloatWord) shl subShift) - 1
+		let sticky = 1 as FloatWord if (u and lowMask) != 0 else 0 as FloatWord
+		u = (u shr subShift) or sticky
+		eLsb = floatSubnormalExponent as FullRangeInt
+	end 'subnormal'
+	var m = (u + 1 + ((u shr 2) and 1)) shr 2
+	if m == floatSignificandLimit 'carry'
+		m = floatSignificandLeading
+		eLsb = eLsb + 1
+	end 'carry'
+	if eLsb > (floatGreatestExponent as FullRangeInt) then return floatOverflowBits
+	if m == 0 then return 0
+	if eLsb == (floatSubnormalExponent as FullRangeInt) and m < floatSignificandLeading then return m as Count
+	let field = try (eLsb + floatExponentBias) as Count otherwise panic("a double's exponent field is past the word")
+	return (field shl floatFractionBits) or ((m as Count) and floatFractionMask)
+end 'floatFromDecimal'
 
 // floatScaled is x times the power of ten that high * 2^64 - low stands for, its top word shifted down by shift, which
 // counts quarters, with the last bit set where anything below it is. The power is rounded up, so a product that is exact

@@ -53,3 +53,44 @@ test 'a double is narrowed to the nearest float of C, and from the middle to the
 		if narrowed != nearest then panic("the double of the bits {given} narrows to {narrowed}, not to {nearest}")
 	end 'each'
 end 'a double is narrowed to the nearest float of C, and from the middle to the even one'
+
+test 'floatScaleDecimal scales decimal significands to exact IEEE-754 magnitude bits'
+	Expect.equal(floatScaleDecimal(1, power: 0), expected: 0x3FF0000000000000, message: "1e0")
+	Expect.equal(floatScaleDecimal(0, power: 0), expected: 0, message: "0e0")
+	Expect.equal(floatScaleDecimal(1, power: -343), expected: 0, message: "underflow below table")
+	Expect.equal(floatScaleDecimal(1, power: 309), expected: 0x7FF0000000000000, message: "overflow above 308")
+	Expect.equal(floatScaleDecimal(5, power: -324), expected: 0x0000000000000001, message: "smallest subnormal 5e-324")
+	Expect.equal(floatScaleDecimal(2470328229206232721, power: -342), expected: 0x0000000000000001, message: "just above 2^-1075")
+	Expect.equal(floatScaleDecimal(2470328229206232720, power: -342), expected: 0x0000000000000000, message: "just below 2^-1075")
+	Expect.equal(floatScaleDecimal(22250738585072011, power: -324), expected: 0x000FFFFFFFFFFFFF, message: "greatest subnormal")
+	Expect.equal(floatScaleDecimal(22250738585072012, power: -324), expected: 0x0010000000000000, message: "subnormal rounding up to least normal")
+	Expect.equal(floatScaleDecimal(17976931348623157, power: 292), expected: 0x7FEFFFFFFFFFFFFF, message: "greatest finite double")
+	Expect.equal(floatScaleDecimal(1797693134862315807, power: 290), expected: 0x7FEFFFFFFFFFFFFF, message: "just below overflow midpoint")
+	Expect.equal(floatScaleDecimal(1797693134862315808, power: 290), expected: 0x7FF0000000000000, message: "just above overflow midpoint")
+	Expect.equal(floatScaleDecimal(17976931348623159, power: 292), expected: 0x7FF0000000000000, message: "overflow to infinity")
+end 'floatScaleDecimal scales decimal significands to exact IEEE-754 magnitude bits'
+
+function expectOverflow(text String, what String)
+	match floatFromText(text) 'read'
+		bits(value) then panic("{what} was read as bits {value}, expected overflow")
+		overflow then return
+	end 'read'
+end 'expectOverflow'
+
+test 'floatFromText handles bounds, d19+1==10^19, and >19-digit straddles'
+	Expect.equal(bitsOfLiteral("2470328229206232721e-342"), expected: 0x0000000000000001, message: "just above 2^-1075")
+	Expect.equal(bitsOfLiteral("2470328229206232720e-342"), expected: 0x0000000000000000, message: "just below 2^-1075")
+	Expect.equal(bitsOfLiteral("9999999999999999999e-343"), expected: 0x0000000000000000, message: "19 nines at -343")
+	Expect.equal(bitsOfLiteral("99999999999999999995e-19"), expected: 0x4024000000000000, message: "d19+1==10^19 at -19")
+	Expect.equal(bitsOfLiteral("99999999999999999995e0"), expected: 0x4415AF1D78B58C40, message: "d19+1==10^19 at 0")
+	Expect.equal(bitsOfLiteral("99999999999999999995e-342"), expected: 0x0000000000000014, message: "d19+1==10^19 at -342")
+	expectOverflow("1e309", what: "1e309")
+	expectOverflow("99999999999999999995e289", what: "99999999999999999995e289")
+	Expect.equal(bitsOfLiteral("2.2250738585072011e-308"), expected: 0x000FFFFFFFFFFFFF, message: "greatest subnormal")
+	Expect.equal(bitsOfLiteral("2.2250738585072012e-308"), expected: 0x0010000000000000, message: "least normal")
+	Expect.equal(bitsOfLiteral("1.797693134862315807937289714053e308"), expected: 0x7FEFFFFFFFFFFFFF, message: "just below overflow midpoint")
+	expectOverflow("1.7976931348623158079372897140531e308", what: "just above overflow midpoint")
+	Expect.equal(bitsOfLiteral("1.00000000000000011102230246251565404236316680908203125"), expected: 0x3FF0000000000000, message: "1+2^-53 even tie")
+	Expect.equal(bitsOfLiteral("1.000000000000000111022302462515654042363166809082031251"), expected: 0x3FF0000000000001, message: "just above 1+2^-53")
+	Expect.equal(bitsOfLiteral("1.00000000000000033306690738754696212708950042724609375"), expected: 0x3FF0000000000002, message: "1+3*2^-53 odd tie")
+end 'floatFromText handles bounds, d19+1==10^19, and >19-digit straddles'

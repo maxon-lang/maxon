@@ -1,8 +1,8 @@
-// The interpreter's, the lexer's, the compiler's and the library's copies of the files of the runtime that they share: one
-// text says what each operation means, and each runs it where the executable runs the runtime's.
+// The interpreter's, the lexer's, the compiler's and the library's copies of the shared files: one text says what each
+// operation means, and each runs it where the executable runs the original's.
 
-// Copy is a file of the runtime, what it holds for a message, a generated file that is its copy, and whether the copy ends in the
-// host of the text operations (hostTemplatePath), for a module that has no runtime.
+// Copy is a shared source file (repo-relative path), what it holds for a message, a generated file that is its copy, and
+// whether the copy ends in the host of the text operations (hostTemplatePath), for a module that has no runtime.
 type Copy
 	var source as String
 	var what as String
@@ -16,40 +16,41 @@ end 'Copy'
 
 typealias Copies = Array with Copy
 
-let runtimeDir = "runtime/"
-
-let textOpsSource = "textops.maxon"
+let textOpsSource = "runtime/textops.maxon"
 
 // hostTemplatePath is the one text of what the interpreter and the lexer each give the text operations that the runtime gives by
 // its own memory and vectors (textops_host.template).
 let hostTemplatePath = "tools/gen/builtin/textops_host.template"
 
-let ucdSource = "ucd.maxon"
+let ucdSource = "runtime/ucd.maxon"
 
-let hashFoldSource = "hashfold.maxon"
+let hashFoldSource = "runtime/hashfold.maxon"
 
-let hashFinishSource = "hashfinish.maxon"
+let hashFinishSource = "runtime/hashfinish.maxon"
 
-let floatDigitsSource = "floatdigits.maxon"
+let floatDigitsSource = "runtime/floatdigits.maxon"
 
-let growthSource = "growth.maxon"
+let floatExactSource = "stdlib/text/parsable/FloatExact.maxon"
 
-let pathBytesSource = "pathbytes.maxon"
+let growthSource = "runtime/growth.maxon"
 
-// copies are the copies of the runtime's files.
+let pathBytesSource = "runtime/pathbytes.maxon"
+
+// copies are the copies of the shared files.
 function copies() returns Copies
 	var out = Copies.create(0)
-	out.push(Copy.make(textOpsSource.clone(), what: "text operations", dest: "maxon-bin/interp/textops_gen.maxon", hosted: true))
-	out.push(Copy.make(textOpsSource.clone(), what: "text operations", dest: "maxon-bin/syntax/textops_gen.maxon", hosted: true))
-	out.push(Copy.make(textOpsSource.clone(), what: "UTF-8 decoder", dest: "stdlib/text/json/Utf8Decoder_gen.maxon", hosted: false))
-	out.push(Copy.make(ucdSource.clone(), what: "UCD tables", dest: "maxon-bin/interp/ucd_gen.maxon", hosted: false))
-	out.push(Copy.make(hashFoldSource.clone(), what: "hash fold", dest: "maxon-bin/interp/hashfold_gen.maxon", hosted: false))
-	out.push(Copy.make(hashFinishSource.clone(), what: "hash finish", dest: "maxon-bin/interp/hashfinish_gen.maxon", hosted: false))
-	out.push(Copy.make(hashFinishSource.clone(), what: "hash finish", dest: "stdlib/core/HashFinish_gen.maxon", hosted: false))
-	out.push(Copy.make(growthSource.clone(), what: "growth policy", dest: "maxon-bin/interp/growth_gen.maxon", hosted: false))
-	out.push(Copy.make(floatDigitsSource.clone(), what: "float digits", dest: "maxon-bin/ast/floatdigits_gen.maxon", hosted: false))
-	out.push(Copy.make(pathBytesSource.clone(), what: "path bytes", dest: "maxon-bin/interp/pathBytes_gen.maxon", hosted: false))
-	out.push(Copy.make(pathBytesSource.clone(), what: "path bytes", dest: "stdlib/system/directory/pathBytes_gen.maxon", hosted: false))
+	out.push(Copy.make(textOpsSource.clone(), what: "the runtime's text operations", dest: "maxon-bin/interp/textops_gen.maxon", hosted: true))
+	out.push(Copy.make(textOpsSource.clone(), what: "the runtime's text operations", dest: "maxon-bin/syntax/textops_gen.maxon", hosted: true))
+	out.push(Copy.make(textOpsSource.clone(), what: "the runtime's UTF-8 decoder", dest: "stdlib/text/json/Utf8Decoder_gen.maxon", hosted: false))
+	out.push(Copy.make(ucdSource.clone(), what: "the runtime's UCD tables", dest: "maxon-bin/interp/ucd_gen.maxon", hosted: false))
+	out.push(Copy.make(hashFoldSource.clone(), what: "the runtime's hash fold", dest: "maxon-bin/interp/hashfold_gen.maxon", hosted: false))
+	out.push(Copy.make(hashFinishSource.clone(), what: "the runtime's hash finish", dest: "maxon-bin/interp/hashfinish_gen.maxon", hosted: false))
+	out.push(Copy.make(hashFinishSource.clone(), what: "the runtime's hash finish", dest: "stdlib/core/HashFinish_gen.maxon", hosted: false))
+	out.push(Copy.make(growthSource.clone(), what: "the runtime's growth policy", dest: "maxon-bin/interp/growth_gen.maxon", hosted: false))
+	out.push(Copy.make(floatDigitsSource.clone(), what: "the runtime's float digits", dest: "maxon-bin/ast/floatdigits_gen.maxon", hosted: false))
+	out.push(Copy.make(floatExactSource.clone(), what: "the library's exact float rounding", dest: "maxon-bin/ast/floatexact_gen.maxon", hosted: false))
+	out.push(Copy.make(pathBytesSource.clone(), what: "the runtime's path bytes", dest: "maxon-bin/interp/pathBytes_gen.maxon", hosted: false))
+	out.push(Copy.make(pathBytesSource.clone(), what: "the runtime's path bytes", dest: "stdlib/system/directory/pathBytes_gen.maxon", hosted: false))
 	return out
 end 'copies'
 
@@ -64,22 +65,22 @@ export union CopyError implements Error
 	end 'text'
 end 'CopyError'
 
-// copied is each copy of a file of the runtime, its text with a header that names it and with its lines ending in a newline
+// copied is each copy of a shared file, its text with a header that names it and with its lines ending in a newline
 // alone, and, for a hosted copy, the host's text after it: of its declarations, those that helpers asks the copy for and
 // those they name (asked), so that a copy holds nothing its directory does not read.
 function copied(root String, helpers output.Helpers) returns output.Outputs throws CopyError
 	var outs = output.Outputs.create(0)
 	for c in copies() 'copies'
-		let path = "{runtimeDir}{c.source}"
+		let path = c.source.clone()
 		let src = try output.readText(root, path: path) otherwise (error) 'unread'
-			throw CopyError.unreadable("the runtime's {c.what}", error: error)
+			throw CopyError.unreadable(c.what.clone(), error: error)
 		end 'unread'
 		var text = src.replace("\r\n", with: "\n")
 		var from = path.clone()
 		if c.hosted 'host'
 			from = "{path} and {hostTemplatePath}"
 			let host = try output.readText(root, path: hostTemplatePath) otherwise (error) 'unread'
-				throw CopyError.unreadable("the host of the {c.what}", error: error)
+				throw CopyError.unreadable("the host of {c.what}", error: error)
 			end 'unread'
 			text = "{text}\n{host.replace("\r\n", with: "\n")}"
 		end 'host'

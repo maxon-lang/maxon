@@ -1,20 +1,6 @@
-// maxon's float.fromString, which maxon reads with the reader of its float literals (Builtins.maxon's
-// __float_bitsFromText) and which is this library's own here, since that file is the compiler's: the same grammar, and the
-// double correctly rounded, as the compiler reads a literal (maxon-bin/ast/floats.maxon). The digits that decide the
-// rounding are one big integer and the power of ten scales it or its denominator, so the value is an exact ratio that is
-// rounded once, to the nearest double, ties to even. floatTextRead is the reader of a prefix of a String, which fromString
-// is built on. bitsFromText and textFromBits are maxon's library statics over the same reader and over the printer of a
-// float's text (Builtins.maxon's __float_bitsFromText and __float_textFromBits, reached as float.bitsFromText and
-// float.textFromBits).
-
-typealias FloatTextLimb = int(0 to 4294967295)
-
-typealias FloatTextLimbs = Array with FloatTextLimb
-
-typealias FloatTextShift = int(0 to 31)
-
-// FloatTextOrder is how two big integers compare: -1, 0 or 1 as the first is less, equal or greater.
-typealias FloatTextOrder = int(-1 to 1)
+// maxon's float.fromString, float.bitsFromText and float.textFromBits: the same grammar and correctly rounded double as a
+// float literal, and the shortest text of a double's bits. floatTextRead is the reader of a prefix of a String, which
+// fromString is built on.
 
 typealias FloatTextExponent = int(-2000000 to 2000000)
 
@@ -23,36 +9,14 @@ typealias FloatTextDigit = int(0 to 9)
 
 typealias FloatTextDigits = Array with FloatTextDigit
 
-// The most digits every whole number of which is below 2^53, so that a double holds it exactly, and FloatTextWhole the
-// whole numbers of so many digits.
-let floatTextExactDigits = 15 as Count
-
-typealias FloatTextWhole = int(0 to 999999999999999)
-
-let floatTextLimbMask = 4294967295 as Count
-
-let floatTextLimbBits = 32 as Count
-
-let floatTextLimbBase = 4294967296 as Count
-
-let floatTextPrecision = 53 as FloatTextExponent
-
-let floatTextUnitExponent = 1075 as FloatTextExponent
-
-let floatTextMinNormalExponent = -1022 as FloatTextExponent
-
-let floatTextMaxExponent = 1023 as FloatTextExponent
-
-let floatTextExponentBias = 1023 as FloatTextExponent
+// The most significant digits held in a single Count (10^19 - 1 < 2^64, and 10^19 also fits in Count for bracketing).
+let floatTextFastDigits = 19 as Count
 
 let floatTextSignificandBits = 52 as Count
 
-let floatTextImplicitBit = 4503599627370496 as Count
-
 let floatTextSignBit = 9223372036854775808 as Count
 
-// The decimal magnitudes past which the text is surely past f64.max, or surely rounds to 0: a bound on the powers of ten
-// the ratio is built of.
+// The decimal magnitudes past which the text is surely past f64.max, or surely rounds to 0.
 let floatTextOverflowMagnitude = 310 as FullRangeInt
 
 let floatTextUnderflowMagnitude = -400 as FullRangeInt
@@ -61,15 +25,6 @@ let floatTextUnderflowMagnitude = -400 as FullRangeInt
 // The digits move the magnitude by no more than the length, so a stopped exponent is still past them, and one that the
 // digits can cancel is read exactly.
 let floatTextExponentMargin = 1000 as Count
-
-// The significant digits that are kept, a bound on the big integers. The rounding turns only at a point halfway between
-// two doubles, an odd number below 2^54 times a power of two that is 2^-1075 at least, whose decimal has at most 768
-// significant digits: no such point is strictly between two neighbouring numbers of 768 digits, so of the digits after
-// the kept ones only whether any is not 0 can matter.
-let floatTextKeptDigits = 768 as Count
-
-// The bits of the infinity that a text past f64.max reads as, before the sign.
-let floatTextInfinityBits = 9218868437227405312 as Count
 
 // The bits of a double but its sign, and its exponent field, which is all ones for an infinity and a NaN.
 let floatTextMagnitudeMask = 9223372036854775807 as Count
@@ -204,10 +159,6 @@ function floatTextDigitText(digits FloatTextDigits, from Count, until Count) ret
 	return text
 end 'floatTextDigitText'
 
-enum FloatTextFailure implements Error
-	overflow
-end 'FloatTextFailure'
-
 // floatTextDigitAt is whether the text has a byte at a position and it is a decimal digit.
 function floatTextDigitAt(text String, at Count) returns bool
 	if at >= text.byteLength() then return false
@@ -223,9 +174,7 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 	let (negative, mantissaStart) = parseSignAt(text, at: at)
 	if not floatTextDigitAt(text, at: mantissaStart) then throw ParseError.invalidFormat
 	var cursor = mantissaStart
-	var digits = FloatTextLimbs.create(0)
-	// The digits as a number, while they are no more than floatTextExactDigits.
-	var whole = 0 as FloatTextWhole
+	var d19 = 0 as Count
 	var significant = 0 as Count
 	var fractionDigits = 0 as Count
 	var pastPoint = false
@@ -234,12 +183,11 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 		let c = text.byteAt(cursor) as Count
 		if c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue 'digit'
 			if pastPoint then fractionDigits = try fractionDigits + 1 otherwise throw ParseError.invalidFormat
-			let d = (c - ParseByte.zero.rawValue) as FloatTextLimb
+			let d = c - ParseByte.zero.rawValue
 			if significant > 0 or d != 0 'counted'
 				significant = try significant + 1 otherwise throw ParseError.invalidFormat
-				if significant <= floatTextExactDigits then whole = try whole * 10 + (d as FloatTextWhole) otherwise panic("FloatText: a whole number is past its digits")
-				if significant <= floatTextKeptDigits 'kept'
-					floatTextMulAdd(digits, m: 10, add: d)
+				if significant <= floatTextFastDigits 'kept'
+					d19 = try d19 * 10 + d otherwise panic("FloatText: 19 digits fit in a Count")
 				end 'kept' else if d != 0 'dropped'
 					droppedNonZero = true
 				end 'dropped'
@@ -251,6 +199,7 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 		end 'other'
 		cursor = cursor + 1
 	end 'mantissa'
+	let mantissaEnd = cursor
 	var exp10 = 0 as FullRangeInt
 	if cursor < n and (text.byteAt(cursor) == ParseByte.lowerE or text.byteAt(cursor) == ParseByte.upperE) 'exponent'
 		var first = cursor + 1
@@ -274,175 +223,22 @@ function floatTextRead(text String, at Count) returns FloatTextRead throws Parse
 		end 'written'
 	end 'exponent'
 	let sign = floatTextSignBit if negative else 0
-	if digits.count() == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
-	// The double is the number itself, with no big-number division.
-	if exp10 == 0 and fractionDigits == 0 and significant <= floatTextExactDigits 'exact'
-		let exact = floatTextUnsigned(__Builtins.floatToBits(whole as FullRangeFloat))
-		return FloatTextRead.create(exact or sign, pastRange: false, endAt: cursor)
-	end 'exact'
+	if significant == 0 then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
 	// magnitude is the decimal exponent of the number written as 0.d1d2..., d1 not 0.
 	let magnitude = try exp10 - (fractionDigits as FullRangeInt) + (significant as FullRangeInt) otherwise panic("FloatText: a magnitude is past the word")
 	if magnitude > floatTextOverflowMagnitude 'over'
-		return FloatTextRead.create(floatTextInfinityBits or sign, pastRange: true, endAt: cursor)
+		return FloatTextRead.create(floatExactInfinityBits or sign, pastRange: true, endAt: cursor)
 	end 'over'
 	if magnitude < floatTextUnderflowMagnitude then return FloatTextRead.create(sign, pastRange: false, endAt: cursor)
-	let kept = significant if significant < floatTextKeptDigits else floatTextKeptDigits
-	var scale = (magnitude - (kept as FullRangeInt)) as FloatTextExponent
-	// A dropped digit that is not 0 is read as one more digit 1: it is strictly between the same two numbers of the kept digits.
-	if droppedNonZero 'sticky'
-		floatTextMulAdd(digits, m: 10, add: 1)
-		scale = scale - 1
-	end 'sticky'
-	var den = floatTextOne()
-	if scale >= 0 'whole'
-		floatTextMulPow10(digits, n: floatTextShift(scale))
-	end 'whole' else 'fraction'
-		floatTextMulPow10(den, n: floatTextShift(-scale))
-	end 'fraction'
-	let bits = try floatTextRound(digits, den: den) otherwise 'overflow'
-		return FloatTextRead.create(floatTextInfinityBits or sign, pastRange: true, endAt: cursor)
-	end 'overflow'
-	return FloatTextRead.create(bits or sign, pastRange: false, endAt: cursor)
+	let kept = significant if significant < floatTextFastDigits else floatTextFastDigits
+	let scale = magnitude - (kept as FullRangeInt)
+	if not droppedNonZero 'exact19'
+		let bits = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
+		return FloatTextRead.create(bits or sign, pastRange: bits == floatExactInfinityBits, endAt: cursor)
+	end 'exact19'
+	let lo = try __Builtins.scaleFloatDecimal(d19, scale) as Count otherwise panic("FloatText: magnitude bits are negative")
+	let hi = try __Builtins.scaleFloatDecimal(try d19 + 1 otherwise panic("FloatText: 19 digits plus one fit in a Count"), scale) as Count otherwise panic("FloatText: magnitude bits are negative")
+	if lo == hi then return FloatTextRead.create(lo or sign, pastRange: lo == floatExactInfinityBits, endAt: cursor)
+	let bits = floatExactBits(text, start: mantissaStart, stop: mantissaEnd, magnitude: magnitude)
+	return FloatTextRead.create(bits or sign, pastRange: bits == floatExactInfinityBits, endAt: cursor)
 end 'floatTextRead'
-
-function floatTextOne() returns FloatTextLimbs
-	var one = FloatTextLimbs.create(0)
-	one.push(1)
-	return one
-end 'floatTextOne'
-
-function floatTextTrim(mutates a FloatTextLimbs)
-	var n = a.count()
-	while n > 0 and (try a.get(n - 1) otherwise panic("a: index out of range")) == 0 'top'
-		_ = try a.pop() otherwise panic("FloatText: a limb was just counted")
-		n = n - 1
-	end 'top'
-end 'floatTextTrim'
-
-// floatTextMulAdd sets a to a * m + add, for an m that is not 0, so that no zero limb comes on top.
-function floatTextMulAdd(mutates a FloatTextLimbs, m FloatTextLimb, add FloatTextLimb)
-	let factor = m as Count
-	var carry = add
-	for i in 0 upto a.count() 'each'
-		let t = (a.get(i) as Count) * factor + (carry as Count)
-		a.set(i, value: (t and floatTextLimbMask) as FloatTextLimb)
-		carry = (t / floatTextLimbBase) as FloatTextLimb
-	end 'each'
-	if carry != 0 then a.push(carry)
-end 'floatTextMulAdd'
-
-function floatTextMulPow10(mutates a FloatTextLimbs, n Count)
-	for _ in 0 upto n 'each'
-		floatTextMulAdd(a, m: 10, add: 0)
-	end 'each'
-end 'floatTextMulPow10'
-
-// floatTextShl is a * 2^n.
-function floatTextShl(a FloatTextLimbs, n Count) returns FloatTextLimbs
-	let part = (n mod floatTextLimbBits) as FloatTextShift
-	var out = FloatTextLimbs.create(n / floatTextLimbBits)
-	var carry = 0 as FloatTextLimb
-	for i in 0 upto a.count() 'each'
-		let t = ((a.get(i) as Count) shl part) + (carry as Count)
-		out.push((t and floatTextLimbMask) as FloatTextLimb)
-		carry = (t / floatTextLimbBase) as FloatTextLimb
-	end 'each'
-	out.push(carry)
-	floatTextTrim(out)
-	return out
-end 'floatTextShl'
-
-// floatTextCompare is -1, 0 or 1 as a is less than, equal to or greater than b.
-function floatTextCompare(a FloatTextLimbs, b FloatTextLimbs) returns FloatTextOrder
-	if a.count() != b.count() then return -1 if a.count() < b.count() else 1
-	var i = a.count()
-	while i > 0 'down'
-		i = i - 1
-		if (try a.get(i) otherwise panic("a: index out of range")) != (try b.get(i) otherwise panic("b: index out of range")) then return -1 if (try a.get(i) otherwise panic("a: index out of range")) < (try b.get(i) otherwise panic("b: index out of range")) else 1
-	end 'down'
-	return 0
-end 'floatTextCompare'
-
-// floatTextSub sets a to a - b, for a b that is not larger.
-function floatTextSub(mutates a FloatTextLimbs, b FloatTextLimbs)
-	var borrow = 0 as FloatTextLimb
-	for i in 0 upto a.count() 'each'
-		var sub = borrow as Count
-		if i < b.count() then sub = sub + (b.get(i) as Count)
-		let ai = a.get(i) as Count
-		if ai >= sub 'fits'
-			a.set(i, value: (ai - sub) as FloatTextLimb)
-			borrow = 0
-		end 'fits' else 'borrows'
-			a.set(i, value: try (ai + floatTextLimbMask + 1 - sub) as FloatTextLimb otherwise panic("FloatText: a borrow is past a limb"))
-			borrow = 1
-		end 'borrows'
-	end 'each'
-	if borrow != 0 then panic("FloatText: a subtraction went below 0")
-	floatTextTrim(a)
-end 'floatTextSub'
-
-function floatTextBitLength(a FloatTextLimbs) returns FloatTextExponent
-	let n = a.count()
-	if n == 0 then return 0
-	var top = a.get(n - 1) as Count
-	var bits = try ((n - 1) * floatTextLimbBits) as FloatTextExponent otherwise panic("FloatText: a number is past its bound")
-	while top != 0 'bits'
-		bits = try bits + 1 otherwise panic("FloatText: a number is past its bound")
-		top = top shr 1
-	end 'bits'
-	return bits
-end 'floatTextBitLength'
-
-// floatTextShift is a shift that the exponents say is not negative, as a count of bits.
-function floatTextShift(v FloatTextExponent) returns Count
-	return try v as Count otherwise panic("FloatText: a shift is negative")
-end 'floatTextShift'
-
-// floatTextRound is the bits of the double nearest num / den, ties to even, for a num and a den that are not 0; past
-// f64.max it fails.
-function floatTextRound(consumes num FloatTextLimbs, consumes den FloatTextLimbs) returns Count throws FloatTextFailure
-	var e0 = try (floatTextBitLength(num) - floatTextBitLength(den)) as FloatTextExponent otherwise panic("FloatText: a bit length is past its bound")
-	if e0 >= 0 'up'
-		if floatTextCompare(num, b: floatTextShl(den, n: floatTextShift(e0))) < 0 then e0 = e0 - 1
-	end 'up' else 'down'
-		if floatTextCompare(floatTextShl(num, n: floatTextShift(-e0)), b: den) < 0 'below'
-			e0 = try e0 - 1 otherwise panic("FloatText: a bit length is past its bound")
-		end 'below'
-	end 'down'
-	if e0 > floatTextMaxExponent then throw FloatTextFailure.overflow
-	var p = floatTextPrecision
-	if e0 < floatTextMinNormalExponent then p = e0 + floatTextUnitExponent
-	if p < 0 then return 0
-	let k = try (p - 1 - e0) as FloatTextExponent otherwise panic("FloatText: a scale is past its bound")
-	var n = num
-	var d = den
-	if k >= 0 'scaleUp'
-		n = floatTextShl(n, n: floatTextShift(k))
-	end 'scaleUp' else 'scaleDown'
-		d = floatTextShl(d, n: floatTextShift(-k))
-	end 'scaleDown'
-	var q = 0 as Count
-	var i = floatTextShift(p)
-	while i > 0 'bits'
-		i = i - 1
-		let di = floatTextShl(d, n: i)
-		if floatTextCompare(n, b: di) >= 0 'set'
-			floatTextSub(n, b: di)
-			q = try q + (1 as Count shl i) otherwise panic("FloatText: a significand is past 53 bits")
-		end 'set'
-	end 'bits'
-	let half = floatTextCompare(floatTextShl(n, n: 1), b: d)
-	if half > 0 or (half == 0 and q mod 2 == 1) 'roundUp'
-		q = try q + 1 otherwise panic("FloatText: a significand is past 53 bits")
-	end 'roundUp'
-	if p != floatTextPrecision then return q
-	var biased = (e0 + floatTextExponentBias) as FloatTextExponent
-	var significand = q
-	if significand == floatTextImplicitBit * 2 'carried'
-		significand = floatTextImplicitBit
-		biased = biased + 1
-	end 'carried'
-	if biased > floatTextMaxExponent + floatTextExponentBias then throw FloatTextFailure.overflow
-	return try (floatTextShift(biased) shl floatTextSignificandBits) + (significand - floatTextImplicitBit) otherwise panic("FloatText: a significand lost its leading bit")
-end 'floatTextRound'
