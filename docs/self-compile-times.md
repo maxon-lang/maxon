@@ -1970,6 +1970,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 13:22:38 | bff4a335 | The arms of a branch whose types clash are refused for that, whatever another arm has wrong | 515946 | 9287 | 9054 | 8888 | 25689856 | 1950.3 | 2051.8 | eric-pc x64-windows | Lint +31.8% since 04ea43cf | 5101 | 119661 | 2.1 | 2.0 | 0.2 | 29193 | — | 258478665546 (index 97.049401, e66a4a6c) |
 | 2026-12-27 13:28:30 | 163c25ba | The profiler's cases that the move mode broke hold their thread's stack and area | 515946 | 9239 | 8967 | 8887 | 25689856 | 1963.3 | 2062.0 | eric-pc x64-windows | Lint +31.9% since 04ea43cf | 5106 | 119661 | 0.5 | 2.5 | 1.6 | 29214 | — | 258533755196 (index 97.079347, bff4a335) |
 | 2026-12-27 13:33:40 | 9eac2259 | A launcher's case takes a token of its own for each launch, so that no run asks another's launcher | 515946 | 9222 | 9044 | 8835 | 25689856 | 1952.5 | 2054.3 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5092 | 119661 | 5.6 | 3.0 | 0.5 | 29148 | — | 258931037346 (index 97.076680, 163c25ba) |
+| 2026-12-27 13:40:17 | a95ce0ea | C's frames are 1 MB in the recursion that takes C's whole stack, where stacks move at their checks | 515947 | 9312 | 9200 | 9093 | 25691008 | 1950.4 | 2054.1 | eric-pc x64-windows | Lint +30.9% since 04ea43cf | 5127 | 119713 | 1.9 | 0.5 | 0.3 | 28994 | — | 258559874037 (index 96.950207, 9eac2259) |
 
 ## Accepted rises
 
@@ -3099,6 +3100,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 13:22:38 | bff4a335 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15421 | 1135.2 | 1.998 | 2.03 | 1.81 | — | 31524435 | 2.000 |
 | 2026-12-27 13:28:30 | 163c25ba | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15515 | 1136.2 | 1.998 | 2.20 | 1.85 | — | 31524435 | 2.000 |
 | 2026-12-27 13:33:40 | 9eac2259 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 16328 | 1130.4 | 1.998 | 2.37 | 1.88 | — | 31524435 | 2.000 |
+| 2026-12-27 13:40:17 | a95ce0ea | eric-pc x64-windows | 6 | 49363754 | 11032.7 | 15109 | 1134.6 | 1.998 | 2.08 | 1.78 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
