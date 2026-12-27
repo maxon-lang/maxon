@@ -210,7 +210,7 @@ function semWithdrawn(waiter Count, address Count) returns bool
 end 'semWithdrawn'
 
 // semWoken gives a waiter taken off its queue its one wake. A releaser that hands over goes behind it on its own processor (Go's
-// goyield), where it is a green thread that holds no lock of the runtime's, so the waiter runs at once on the rest of its slice.
+// goyield), where it is a green thread that holds no lock of the runtime's and does not end the process, so the waiter runs at once on the rest of its slice.
 function semWoken(waiter Count, handoff bool)
 	let g = __Raw.loadWord(waiter, offset: semWaiterGreenOffset)
 	if g == noGreen 'thread'
@@ -223,7 +223,8 @@ function semWoken(waiter Count, handoff bool)
 		return
 	end 'unowned'
 	ready(context, g: g)
-	if handoff and __Raw.loadWord(context, offset: contextGreenOffset) != noGreen and __Raw.loadWord(context, offset: contextLocksOffset) == 0 then goyield(context)
+	let yields = handoff and __Raw.loadWord(context, offset: contextGreenOffset) != noGreen and __Raw.loadWord(context, offset: contextLocksOffset) == 0
+	if yields and not holdsExitClaim(schedulerOfThread(), context: context) then goyield(context)
 end 'semWoken'
 
 // The queue of a root, under its lock: a list of the distinct addresses waited for, each by its oldest waiter (semWaiterOtherOffset),

@@ -2074,8 +2074,9 @@ function lock2(record Count, offset Count)
 			end 'passive'
 		end 'spin'
 		if (v and mutexLocked) == 0 then lockFatal("runtime lock: sleeping while the lock is available")
-		if frozeWorld(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context) 'ending'
-			frozenLockAwaited(record, offset: offset)
+		let froze = frozeWorld(__Raw.loadAcquire(scheduler, offset: schedDumpOffset), context: context)
+		if froze or holdsExitClaim(scheduler, context: context) 'ending'
+			endingLockAwaited(scheduler, record: record, offset: offset, froze: froze)
 			v = __Raw.loadAcquire(record, offset: offset)
 			continue 'tryAcquire'
 		end 'ending'
@@ -2094,23 +2095,47 @@ function lock2(record Count, offset Count)
 	end 'tryAcquire'
 end 'lock2'
 
-// The naps in which the thread that froze the world waits for a lock, together a second or more, far past the time for which running code
-// holds one.
-let frozenLockNaps = 50 as Count
+// How long the thread that ends the process waits for what another may hold for good, far past the time for which running code holds a lock. It
+// is read off the clock, since a signal ends a nap early and the monitor may send one each millisecond.
+let endingWaitMillis = 1000 as Count
 
-let frozenLockNapNanos = 20000000 as Count
+let endingNapNanos = 1000000 as Count
 
-// frozenLockAwaited returns once a lock that the thread which froze the world waits for is given back, and ends the process where it is not
-// within its naps: a thread that the freeze missed gives its lock back, but one that failed under a lock, that thread itself
-// among them, has it for good. Go takes no lock between the listing of a panic and exit (dopanic_m, runtime/panic.go), where the exit
-// hooks here do, as the end of the descendants on macOS.
-function frozenLockAwaited(record Count, offset Count)
-	for _ in 0 upto frozenLockNaps 'naps'
-		if not bitsSet(record, offset: offset, bits: mutexLocked) then return
-		threadNap(frozenLockNapNanos)
-	end 'naps'
-	if bitsSet(record, offset: offset, bits: mutexLocked) then lockFatal("runtime lock: held for good, and needed to end the failed program")
-end 'frozenLockAwaited'
+let endingNotDue = 0 as Count
+
+// endingLockAwaited returns once a lock that the thread which ends the process waits for is given back, and ends the process where it is not
+// within its bound: a thread that failed under a lock, that thread itself among them, has it for good, as has one that the freeze
+// stopped or that waits for the first's. The bound runs from where such a thread is there (lockLost), which is looked at again after each nap,
+// since the holder may fail during the wait. Go takes no lock between the listing of a panic and exit (dopanic_m, runtime/panic.go),
+// where the exit hooks here do, as the end of the descendants on macOS.
+function endingLockAwaited(scheduler Count, record Count, offset Count, froze bool)
+	var due = endingNotDue
+	while bitsSet(record, offset: offset, bits: mutexLocked) 'held'
+		if endingWaitOver(scheduler, lost: froze or lockLost(scheduler), dueAddress: __Raw.addressOf(due)) then lockFatal("runtime lock: held for good, and needed to end the failed program")
+		threadNap(endingNapNanos)
+	end 'held'
+end 'endingLockAwaited'
+
+// endingWaitOver is one look of a wait of the thread that ends the process: whether the wait has lasted its bound since what it waits for was
+// first lost, by the time at an address, endingNotDue before. It has none while another has frozen the world: that is the dump, which ends the
+// process itself once it is written.
+function endingWaitOver(scheduler Count, lost bool, dueAddress Count) returns bool
+	if not lost or stopsAtFreeze(scheduler, context: __Raw.threadContext()) then return false
+	let now = endingClockMillis()
+	let due = __Raw.loadWord(dueAddress, offset: 0)
+	if due == endingNotDue then __Raw.storeWord(dueAddress, offset: 0, value: __Raw.wrappingAdd(now, right: endingWaitMillis))
+	return due != endingNotDue and now >= due
+end 'endingWaitOver'
+
+// endingClockMillis is a clock in milliseconds with no path to a failure, since the link refuses a lock's wait a stack depth through the fatal
+// door: on Windows the performance counter's read may fail (monotonicNanos), and this one is the tick count.
+function endingClockMillis() returns Count
+	#if os(Windows)
+		return __Raw.callImport0("GetTickCount64")
+	#else
+		return monotonicNanos() / nanosPerMilli
+	#endif
+end 'endingClockMillis'
 
 // unlock2 is Go's unlock2 with no profile of the contention: the low byte cleared at once, and a sleeper woken where the lock had
 // one. The wake reads the word, and may write it, once another thread can have taken the lock and let it go. Go's collector keeps the
@@ -3280,7 +3305,9 @@ end 'requestedWorkers'
 // stepLive), so nothing would have been left; and none is stopped for its pinned green thread (stopPinned), which would be
 // live too. The thread of one that finished pinned ends: it leaves the others in the hold that counts it ended, after its last change to
 // its heap (endThread), which ends the wait here as a park does. A thread started meanwhile is counted before it is made
-// (reserveThread) and stops like the rest. It gives back how many threads it took off the idle list, which the leak report writes beside otherThreadCount.
+// (reserveThread) and stops like the rest. A thread that failed meanwhile waits for the exit claim, which the main thread has, and never
+// parks: the main thread looks for one between two naps of its wait (exitClaimWaited) and then waits no more, since nothing is counted
+// (checkLeaks), unless the dump is being written, which ends the process itself. It gives back how many threads it took off the idle list, which the leak report writes beside otherThreadCount.
 function quiesceForCount(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return 0
@@ -3304,7 +3331,9 @@ function quiesceForCount(context Count) returns Count
 		noteclear(scheduler, offset: schedStopNoteOffset)
 		unlock(scheduler, offset: schedLockOffset)
 		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
-		notesleep(scheduler, offset: schedStopNoteOffset)
+		while not notetsleep(scheduler, offset: schedStopNoteOffset, nanos: endingNapNanos) 'parking'
+			if exitClaimWaited(scheduler) and not stopsAtFreeze(scheduler, context: context) then return parked
+		end 'parking'
 	end 'quiesce'
 end 'quiesceForCount'
 

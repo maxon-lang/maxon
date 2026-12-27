@@ -1,0 +1,35 @@
+// The dump of the state is being written, for a while as with a slow reader of standard error, as main's end waits for the threads to park and one
+// has failed: the dump ends the program, with its own code, and main's end does not cut it short.
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-exit: 7
+//> main returns
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testDumps"), argument: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testFailsLate"), argument: 0)
+	write(standardOutputStream, text: "main returns\n")
+	return 0
+end 'main'
+
+function testDumps(context Count) returns Count
+	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: schedulerOf(context))
+	holdMonitor(schedulerOf(context))
+	__Raw.storeRelease(schedulerOf(context), offset: schedDumpOffset, value: context or set)
+	threadNap(300000000)
+	__Raw.exitProcess(7)
+end 'testDumps'
+
+function testFailsLate(context Count) returns Count
+	while not isFrozen(schedulerOf(context)) 'freezing'
+		__Raw.spinPause()
+	end 'freezing'
+	runtimeFatal("a failure after main's end wins")
+	return 0
+end 'testFailsLate'
+
+function exitClaimed(scheduler Count) returns Count
+	return set if exitUnderWay(scheduler) else unset
+end 'exitClaimed'

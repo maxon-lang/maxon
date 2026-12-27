@@ -1,0 +1,52 @@
+// No thread fails. One holds the exit claim for a moment as main ends, as the monitor does on Windows to stop a thread and a thread that ends
+// does to close its handle (preemptThread, clearThreadIdentity), and another frees its last box and parks 200 ms later: the count of the leaks
+// is to wait for it.
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-exit: 0
+//> main returns
+
+let testHeldOffset = 0 as Count
+
+let testBoxedOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	let words = keep(testWordsBytes)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testClaimsBriefly"), argument: words)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testParksLate"), argument: words)
+	while __Raw.loadAcquire(words, offset: testHeldOffset) == unset or __Raw.loadAcquire(words, offset: testBoxedOffset) == unset 'starting'
+		__Raw.spinPause()
+	end 'starting'
+	write(standardOutputStream, text: "main returns\n")
+	return 0
+end 'main'
+
+function testClaimsBriefly(context Count) returns Count
+	let scheduler = schedulerOf(context)
+	lock(scheduler, offset: schedExitClaimOffset)
+	__Raw.storeRelease(testThreadArgument(context), offset: testHeldOffset, value: set)
+	while __Raw.loadAcquire(scheduler, offset: schedExitClaimOffset) == mutexLocked 'alone'
+		__Raw.spinPause()
+	end 'alone'
+	unlock(scheduler, offset: schedExitClaimOffset)
+	endTestThread(context)
+	return 0
+end 'testClaimsBriefly'
+
+function testParksLate(context Count) returns Count
+	let box = allocUncounted(48)
+	__Raw.storeRelease(testThreadArgument(context), offset: testBoxedOffset, value: set)
+	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: schedulerOf(context))
+	threadNap(200000000)
+	freeUncounted(box)
+	endTestThread(context)
+	return 0
+end 'testParksLate'
+
+function exitClaimed(scheduler Count) returns Count
+	return set if exitUnderWay(scheduler) else unset
+end 'exitClaimed'

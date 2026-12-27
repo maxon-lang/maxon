@@ -354,7 +354,14 @@ end 'greenTake'
 
 // ready is Go's goready: a parked or new green thread goes to runnext of the running thread's processor, and a thread is
 // woken for an idle processor; a running one is notified instead.
+//
+// The thread that ends the process may have no processor (leaveProcForGood): its green thread goes on the global run queue. No deadlock is
+// found meanwhile (exitUnderWay), so it counts nothing, as readyUnowned does.
 function ready(context Count, g Count)
+	if __Raw.loadWord(context, offset: contextProcOffset) == noProc 'ends'
+		_ = queueUnowned(__Raw.loadWord(context, offset: contextSchedulerOffset), g: g)
+		return
+	end 'ends'
 	if queueReady(context, g: g) then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
 end 'ready'
 
@@ -363,15 +370,20 @@ end 'ready'
 // incidlelocked round injectglist), since it may be none that the scheduler counts, which would find a deadlock between the two.
 function readyUnowned(scheduler Count, g Count) returns bool
 	decidleLocked(scheduler)
+	let queued = queueUnowned(scheduler, g: g)
+	incidleLocked(scheduler)
+	return queued
+end 'readyUnowned'
+
+function queueUnowned(scheduler Count, g Count) returns bool
 	let queued = markReady(g)
 	if queued 'queue'
 		setEntryLink(g, next: noGreen)
 		lock(scheduler, offset: schedLockOffset)
 		injectGreenList(scheduler, proc: noProc, list: g)
 	end 'queue'
-	incidleLocked(scheduler)
 	return queued
-end 'readyUnowned'
+end 'queueUnowned'
 
 // queueReady is ready but for the wake: it queues a parked or new green thread on runnext of the running thread's
 // processor, and says whether it did. mainRun readies main's green thread with it alone, as Go's newproc wakes no thread
@@ -1187,6 +1199,8 @@ function enterBlocking()
 	// (exitBlocking).
 	if offGreenStack(context) then return
 	if keepsProcLocked(context) then return
+	// One that ends the process may have left its processor for good (leaveProcForGood).
+	if __Raw.loadWord(context, offset: contextProcOffset) == noProc then return
 	leaveProcToMonitor(context)
 end 'enterBlocking'
 
@@ -1197,7 +1211,7 @@ end 'enterBlocking'
 // door takes the exit claim and may enter a blocking call, so the failure of any other thread ends the process as a broken lock does.
 function keepsProcLocked(context Count) returns bool
 	if __Raw.loadWord(context, offset: contextLocksOffset) == 0 then return false
-	if __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedExitingOffset) == exitClaimant(context) then return true
+	if holdsExitClaim(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then return true
 	lockFatal("a blocking call was entered while the thread holds a lock of the runtime's")
 	return true
 end 'keepsProcLocked'
@@ -1211,6 +1225,19 @@ function leaveProcToMonitor(context Count)
 	_ = __Raw.atomicExchange(proc, offset: procStatusOffset, value: procSyscall)
 end 'leaveProcToMonitor'
 
+// leaveProcForGood leaves the processor of a thread that ends the process, or waits for the claim to, to the monitor, and has the thread go on
+// with none: it takes none back, and its blocking calls have none to leave. A fault in a blocking call left it already.
+function leaveProcForGood(context Count)
+	if __Raw.loadWord(context, offset: contextGreenOffset) == noGreen or __Raw.loadWord(context, offset: contextProcOffset) == noProc then return
+	if __Raw.loadWord(context, offset: contextSyscallOffset) == unset then leaveProcToMonitor(context)
+	goOnWithoutProc(context)
+end 'leaveProcForGood'
+
+function goOnWithoutProc(context Count)
+	__Raw.storeRelease(context, offset: contextProcOffset, value: noProc)
+	__Raw.storeRelease(context, offset: contextSyscallOffset, value: unset)
+end 'goOnWithoutProc'
+
 // blockingCallHold marks held and sleeps until the test clears it, where a test sets hold; one load of the word otherwise.
 function blockingCallHold(context Count, hold Count, held Count)
 	_ = holdAt(__Raw.loadWord(context, offset: contextSchedulerOffset), hold: hold, mark: held, bits: held, value: 0, blocking: false)
@@ -1223,8 +1250,7 @@ end 'blockingCallHold'
 function exitBlocking()
 	let context = __Raw.threadContext()
 	let entered = __Raw.loadWord(context, offset: contextSyscallOffset)
-	// In a handler the call under way is the one that it interrupted, and with a lock held it is the wait for the exit claim
-	// (exitClaimWait), which left the processor for good.
+	// In a handler the call under way is the one that it interrupted.
 	if entered == unset or offGreenStack(context) or inHandler(context) or keepsProcLocked(context) then return
 	// Go's exitsyscall leaves for its slow path at a freeze (freezetheworld's stopwait), which stops there.
 	if stopsAtFreeze(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then freezeStop(context)
@@ -1241,9 +1267,14 @@ function exitBlocking()
 		honourAsk(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 		return
 	end 'kept'
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	// The thread that ends the process waits neither for a processor nor for the scheduler's lock, which one that failed may hold for good.
+	if holdsExitClaim(scheduler, context: context) 'ends'
+		goOnWithoutProc(context)
+		return
+	end 'ends'
 	__Raw.storeRelease(context, offset: contextProcOffset, value: noProc)
 	setGreenClockAside(context)
-	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	lock(scheduler, offset: schedLockOffset)
 	let idle = idleProcAfterCall(scheduler)
 	unlock(scheduler, offset: schedLockOffset)
@@ -1312,6 +1343,7 @@ end 'procTakenBack'
 // the ask is left for the call's end (exitBlocking).
 function asyncPreempted(context Count, g Count) returns bool
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset or not askPending(g) or stopHeldOff(context) or inHandler(context) then return false
+	if holdsExitClaim(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then return false
 	askTaken(context, g: g)
 	return true
 end 'asyncPreempted'
@@ -1362,8 +1394,16 @@ function takeAsk(context Count, g Count)
 	if not stopHeldOff(context) and not inHandler(context) then stopAsked(context, g: g)
 end 'takeAsk'
 
-// stopAsked has the running green thread g stop where an ask found it at a check of the runtime's: Go's gopreempt_m.
+// stopAsked has the running green thread g stop where an ask found it at a check of the runtime's: Go's gopreempt_m. The thread that ends the
+// process gives its processor to the green threads behind it and goes on: queued, it would run again only once another party took the
+// scheduler's lock, which one that failed may hold for good.
 function stopAsked(context Count, g Count)
+	if __Raw.loadWord(context, offset: contextProcOffset) == noProc then return
+	if holdsExitClaim(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) 'ends'
+		askTaken(context, g: g)
+		leaveProcForGood(context)
+		return
+	end 'ends'
 	askTaken(context, g: g)
 	switchToScheduler(context, intent: intentPreempted)
 end 'stopAsked'

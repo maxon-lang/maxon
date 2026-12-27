@@ -1,0 +1,36 @@
+// The thread that ends the program waits for a lock whose holder still runs; the holder then fails under it and
+// waits for the exit claim, so the lock is held for good, and the program ends with a line that says so. The world is not frozen, as at
+// Process.exit and main's return.
+// with: runtime/threads
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: fatal error: runtime lock: held for good, and needed to end the failed program
+
+let testLockedOffset = 0 as Count
+
+let testLockOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	let words = keep(testWordsBytes)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testHolder"), argument: words)
+	while __Raw.loadAcquire(words, offset: testLockedOffset) == unset 'locking'
+		__Raw.spinPause()
+	end 'locking'
+	takeExitClaim(__Raw.threadContext())
+	lock(words, offset: testLockOffset)
+	writeText(standardError(), text: "a lock held for good was taken\n")
+	return 0
+end 'main'
+
+function testHolder(context Count) returns Count
+	let words = testThreadArgument(context)
+	lock(words, offset: testLockOffset)
+	__Raw.storeRelease(words, offset: testLockedOffset, value: set)
+	while not bitsSet(words, offset: testLockOffset, bits: mutexSpinning) 'waited'
+		__Raw.spinPause()
+	end 'waited'
+	runtimeFatal("a failure under a lock wins")
+	return 0
+end 'testHolder'

@@ -1,0 +1,26 @@
+// A thread that fails once the main thread has the exit claim waits for the claim for good and never parks: the wait for every other thread to
+// park, before the leaks are counted, ends, and what the thread holds is no leak.
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-exit: 0
+//> main returns
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testFailsLate"), argument: 0)
+	write(standardOutputStream, text: "main returns\n")
+	return 0
+end 'main'
+
+function testFailsLate(context Count) returns Count
+	let box = allocUncounted(48)
+	watchOnThread(__Raw.codeAddress("exitClaimed"), argument: schedulerOf(context))
+	runtimeFatal("a failure after main's end wins")
+	freeUncounted(box)
+	return 0
+end 'testFailsLate'
+
+function exitClaimed(scheduler Count) returns Count
+	return set if exitUnderWay(scheduler) else unset
+end 'exitClaimed'

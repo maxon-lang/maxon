@@ -507,6 +507,7 @@ end 'panicEmptySlot'
 
 // fatalClaim is the fatal door's first act, Go's startpanic_m: the exit claim, before a byte is written.
 function fatalClaim()
+	lineRoom()
 	let context = __Raw.threadContext()
 	takeExitClaim(context)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -516,6 +517,13 @@ function fatalClaim()
 	let hold = __Raw.loadWord(scheduler, offset: schedFatalHoldCodeOffset)
 	if hold != 0 then _ = __Raw.callCode1(hold, arg1: context)
 end 'fatalClaim'
+
+// lineRoom has the stack grow, where it is to, for the line of a failure before the exit claim is taken: a growth takes locks that another
+// failure may hold for good, and the claimant's line is written whatever they do. Its frame stands for the line's writers, whose own depth it
+// cannot ask for (__Raw.askWholeStack): on macOS a write may park.
+function lineRoom()
+	__Raw.storeByte(__Raw.frameBuffer(lineRoomBytes), offset: 0, value: 0)
+end 'lineRoom'
 
 // fatalHold is the fatal door's test hold (testHoldDoorClaimed) of the thread whose context it is given, which holds the door.
 function fatalHold(context Count) returns Count
@@ -557,6 +565,9 @@ function fatalListing(registers Count)
 		_ = __Raw.callCode1(listing, arg1: registers)
 	#endif
 end 'fatalListing'
+
+// lineRoomBytes is more than the writers of a failure's line take, down to the system's call.
+let lineRoomBytes = 2048 as Count
 
 // The runtime's aborts, maxon's (its RuntimeAbort): each writes `fatal error: runtime abort N (name)` to standard error and
 // goes through the fatal door.
@@ -701,10 +712,14 @@ end 'panicArraySize'
 // checkLeaks is the end of an executable that counts its allocations, after main, when nothing it started is live: a box still live is a drop that the
 // program lacks, so it says how many on standard error and exits with leakExitCode. Otherwise it gives back main's exit
 // code. A panic and a trap exit without it, since they end the program with values still held. It counts once every other
-// thread that runs green threads has parked for good (quiesceForCount). The first line is the count, which tests match;
+// thread that runs green threads has parked for good (quiesceForCount). Where one has failed since main ended, what it holds is no leak and
+// main's end came first, so nothing is counted. The first line is the count, which tests match;
 // the lines after it say where the boxes are (writeLeakDetail).
 function checkLeaks(code Count) returns Count
-	let parked = quiesceForCount(__Raw.threadContext())
+	let context = __Raw.threadContext()
+	let parked = quiesceForCount(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler != noScheduler and exitClaimWaited(scheduler) then return code
 	sanitizeProgramRuns(false)
 	sweepServiceTable(__Raw.threadContext())
 	sweepScratch(__Raw.threadContext())

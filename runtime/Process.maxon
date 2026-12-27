@@ -658,11 +658,25 @@ end 'endHold'
 				lock(tracking, offset: trackHostLockOffset)
 				let listed = listRemove(tracking, head: trackStartsWaitersOffset, item: waiter, link: startsWaiterNextOffset)
 				unlock(tracking, offset: trackHostLockOffset)
-				if not listed then greenSemAcquire(unit, lifo: false, greenThread: greenThread, reason: semaphoreWaitReason, subject: tracking)
+				if not listed then owedUnitTaken(unit, tracking: tracking, greenThread: greenThread)
 			end 'expired'
 		end 'look'
 		panic("a wait for the starts on their way left the loop that only its answers leave")
 	end 'startsAwaited'
+
+	// How long a wait for an owed unit lasts between two looks for a failure.
+	let owedLookNanos = 20000000 as Count
+
+	// owedUnitTaken takes the unit that a start's end gives a wait it has taken off the list. The thread that ends the process waits no longer
+	// than for a lost lock (endingWaitOver) where another waits for the exit claim, which may have been the giver.
+	function owedUnitTaken(unit Count, tracking Count, greenThread bool)
+		let scheduler = schedulerOfThread()
+		var due = endingNotDue
+		while not greenSemAcquireUntil(unit, deadline: __Raw.wrappingAdd(monotonicNanos(), right: owedLookNanos), greenThread: greenThread, reason: semaphoreWaitReason, subject: tracking) 'owed'
+			if scheduler == noScheduler or not holdsExitClaim(scheduler, context: __Raw.threadContext()) then continue 'owed'
+			if endingWaitOver(scheduler, lost: exitClaimWaited(scheduler), dueAddress: __Raw.addressOf(due)) then lockFatal("the end of a start that failed is needed to end the program")
+		end 'owed'
+	end 'owedUnitTaken'
 
 	// startsQuiet is whether no start is on its way and none has begun since startsAwaited stored how many had, but for those of foreign
 	// libraries' workers: a round that ran meanwhile found every child already started, recorded where the host records them, and may be the

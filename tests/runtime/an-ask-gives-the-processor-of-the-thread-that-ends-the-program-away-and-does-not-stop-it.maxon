@@ -1,0 +1,32 @@
+// An ask to stop finds the thread that ends the program: it leaves its processor to the green threads behind it and goes on without one, through
+// its blocking calls too, while the scheduler's lock, which a switch would need, is held for good.
+// with: runtime/threads
+// unsupported-targets: wasm32-wasi
+// expect-exit: 4
+//> the claimant goes on with no processor
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let context = __Raw.threadContext()
+	takeExitClaim(context)
+	let words = keep(wordBytes)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testLocks"), argument: words)
+	while __Raw.loadAcquire(words, offset: 0) == unset 'locking'
+		__Raw.spinPause()
+	end 'locking'
+	__Raw.storeRelease(__Raw.loadWord(context, offset: contextGreenOffset), offset: greenPreemptOffset, value: set)
+	preemptionPoint()
+	if __Raw.loadWord(context, offset: contextProcOffset) != noProc then panic("the ask left the processor")
+	enterBlocking()
+	exitBlocking()
+	write(standardOutputStream, text: "the claimant goes on with no processor\n")
+	exitProgram(4, ending: ProgramEnd.exited)
+	return 0
+end 'main'
+
+function testLocks(context Count) returns Count
+	lock(schedulerOf(context), offset: schedLockOffset)
+	__Raw.storeRelease(testThreadArgument(context), offset: 0, value: set)
+	runtimeFatal("a failure under the scheduler's lock wins")
+	return 0
+end 'testLocks'
