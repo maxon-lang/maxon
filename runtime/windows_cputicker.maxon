@@ -1,0 +1,211 @@
+// What samples the threads of a program while a CPU profile runs on Windows: one thread of the runtime's own at highest priority
+// (startRaisedThread), waiting on a one-shot 100 ns waitable timer armed per tick and a stop event.
+//
+// - Each tick visits every worker thread on schedAllThreadsOffset, deciding by one table (isCandidateDue / sampleCandidate / TickOutcome):
+//     * Not due: asleep (contextAsleepOffset != 0), not marked for this profile (contextProfileMarkOffset != mark), handle gone
+//       (contextThreadOffset == 0), or thread cycle count (QueryThreadCycleTime) unchanged since the previous tick of this profile.
+//     * Due and lost: exit claim held (tryLock(schedExitClaimOffset) failed), SuspendThread failed, already suspended by another suspender (prevCount > 0),
+//       GetThreadContext failed, walk found no frame, tryLockSamples failed, or profile mark changed before the ring write.
+//     * Due and sampled: walk found frames and addSample wrote a sample (or counted a ring-full loss).
+// - The exit claim (schedExitClaimOffset) is held for ONE thread at a time, never over the whole tick. Between SuspendThread and ResumeThread
+//   nothing allocates, takes any lock, calls the loader or console, or panics; the 16-byte-aligned CONTEXT buffer and the frames buffer live on
+//   the ticker's own stack. Nothing of the thread is read before GetThreadContext answers, and CONTEXT is zeroed before ResumeThread.
+// - Stack bounds while a stack may be moving: sampleStack checks contextMovingOffset == stackChanges first and returns placeAlone without touching
+//   the stack. Otherwise greenStackHolds bounds a green thread's stack by switchedStackSpan(g), and threadStack bounds a thread's own stack by
+//   [contextStackGuardOffset, contextStackRootOffset]; every memory load is bounds-checked via returnReadable or isRecord before dereference, and
+//   every return address is checked against program code (inCode).
+// - The ticker never waits for cpuProfileSpinOffset (tryLockSamples): spinning at highest priority on a word held by a normal thread would livelock
+//   on one processor. Losses go to the lock-free cpuProfileTickLostOffset, which lostUnrecorded folds into cpuProfileLostOffset.
+
+#if os(Windows)
+	// tickTimerSignalled is WAIT_OBJECT_0 + 1: the timer handle (index 1, after stopEvent at index 0).
+	let tickTimerSignalled = 1 as Count
+
+	enum TickOutcome
+		notDue
+		sampled
+		lost
+	end 'TickOutcome'
+
+	function startProfileTicker(scheduler Count, profile Count)
+		let ticker = profileThread(scheduler, profile: profile, offset: cpuProfileTickerOffset, code: __Raw.codeAddress("profileTickerMain"))
+		noteclear(profile, offset: cpuProfileTickerDoneOffset)
+		let stopEvent = __Raw.callImport4("CreateEventW", arg1: noEventAttributes, arg2: manualReset, arg3: startsUnset, arg4: noEventName)
+		if stopEvent == 0 then panic("cannot make the CPU profile stop event")
+		let timer = profileWaitableTimer(scheduler)
+		if timer == 0 'noTimer'
+			closeHandle(stopEvent)
+			panic("cannot make the CPU profile timer")
+		end 'noTimer'
+		__Raw.storeWord(profile, offset: cpuProfileStopEventOffset, value: stopEvent)
+		__Raw.storeWord(profile, offset: cpuProfileTimerOffset, value: timer)
+		__Raw.storeWord(profile, offset: cpuProfileTickLostOffset, value: 0)
+		__Raw.storeWord(profile, offset: cpuProfileTickDueOffset, value: 0)
+		__Raw.storeRelease(profile, offset: cpuProfileTickMarkOffset, value: __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset))
+		startRaisedThread(ticker)
+	end 'startProfileTicker'
+
+	function stopProfileTicker(profile Count)
+		let stopEvent = __Raw.loadWord(profile, offset: cpuProfileStopEventOffset)
+		if stopEvent != 0 then _ = __Raw.callImport1("SetEvent", arg1: stopEvent)
+		enterBlocking()
+		notesleep(profile, offset: cpuProfileTickerDoneOffset)
+		exitBlocking()
+		let timer = __Raw.loadWord(profile, offset: cpuProfileTimerOffset)
+		if timer != 0 'timer'
+			closeHandle(timer)
+			__Raw.storeWord(profile, offset: cpuProfileTimerOffset, value: 0)
+		end 'timer'
+		if stopEvent != 0 'event'
+			closeHandle(stopEvent)
+			__Raw.storeWord(profile, offset: cpuProfileStopEventOffset, value: 0)
+		end 'event'
+	end 'stopProfileTicker'
+
+	function profileWaitableTimer(scheduler Count) returns Count
+		let timer = highResolutionTimer(scheduler)
+		if timer != 0 then return timer
+		return __Raw.callImport4("CreateWaitableTimerExW", arg1: 0, arg2: 0, arg3: 0, arg4: timerAllAccess)
+	end 'profileWaitableTimer'
+
+	function profileTickerMain(context Count)
+		let scheduler = schedulerOf(context)
+		let profile = __Raw.loadAcquire(scheduler, offset: schedProfileOffset)
+		let mark = __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset)
+		if mark != noProfileMark then runProfileTicker(scheduler, profile: profile, mark: mark)
+		notewakeup(profile, offset: cpuProfileTickerDoneOffset)
+	end 'profileTickerMain'
+
+	function runProfileTicker(scheduler Count, profile Count, mark Count)
+		let rate = mark and profileMarkRateMask
+		let periodNanos = try nanosPerSecond / rate otherwise panic("a CPU profile has a rate above 0")
+		let timer = __Raw.loadWord(profile, offset: cpuProfileTimerOffset)
+		// cpuProfileStopEventOffset and cpuProfileTimerOffset are consecutive words in profile: {stopEvent, timer}.
+		let handles = __Raw.wrappingAdd(profile, right: cpuProfileStopEventOffset)
+		let contextBuf = __Raw.frameBuffer(windowsContextBytes + windowsContextAlignment)
+		let registers = __Raw.wrappingAdd(contextBuf, right: __Raw.wrappingSub(windowsContextAlignment, right: contextBuf mod windowsContextAlignment))
+		let frames = __Raw.frameBuffer(mostFramesBytes)
+		var due = __Raw.wrappingAdd(monotonicNanos(), right: periodNanos)
+		while true 'ticks'
+			let before = monotonicNanos()
+			var waitUnits = 1 as Count
+			if due > before 'future'
+				let units = __Raw.wrappingSub(due, right: before) / waitTimerUnitNanos
+				if units > 1 then waitUnits = units
+			end 'future'
+			if not armWaitableTimer(timer, units: waitUnits) then panic("cannot arm the CPU profile timer")
+			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
+			if waited == waitObjectSignalled then break 'ticks'
+			if waited != tickTimerSignalled then panic("waiting on the CPU profile timer failed")
+			if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) != mark then break 'ticks'
+			_ = holdAt(scheduler, hold: testHoldTickWake, mark: testTickWakeHeld, bits: testTickWakeHeld, value: 0, blocking: false)
+			let now = monotonicNanos()
+			let skipped = winTicksPassed(due, period: periodNanos, now: now)
+			if not testHeld(scheduler, bits: testHoldNoProfileSource) 'sample'
+				tickThreads(scheduler, profile: profile, mark: mark, skipped: skipped, registers: registers, frames: frames)
+			end 'sample'
+			let after = monotonicNanos()
+			let currentDue = __Raw.wrappingAdd(due, right: try periodNanos * skipped otherwise panic("a CPU profile elapsed time fits in a word"))
+			let passed = winTicksPassed(currentDue, period: periodNanos, now: after)
+			if passed != 0 and not testHeld(scheduler, bits: testHoldNoProfileSource) 'passed'
+				countSkippedThreads(scheduler, profile: profile, mark: mark, skipped: passed)
+			end 'passed'
+			due = __Raw.wrappingAdd(currentDue, right: try periodNanos * __Raw.wrappingAdd(passed, right: 1) otherwise panic("a CPU profile elapsed time fits in a word"))
+		end 'ticks'
+	end 'runProfileTicker'
+
+	function winTicksPassed(due Count, period Count, now Count) returns Count
+		if now < due then return 0
+		return try __Raw.wrappingSub(now, right: due) / period otherwise panic("a CPU profile has a period above 0")
+	end 'winTicksPassed'
+
+	function isCandidateDue(thread Count, mark Count) returns bool
+		if __Raw.loadAcquire(thread, offset: contextAsleepOffset) != unset then return false
+		if __Raw.loadAcquire(thread, offset: contextProfileMarkOffset) != mark then return false
+		return __Raw.loadAcquire(thread, offset: contextThreadOffset) != 0
+	end 'isCandidateDue'
+
+	function tickThreads(scheduler Count, profile Count, mark Count, skipped Count, registers Count, frames Count)
+		var next = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while next != noThread 'threads'
+			let thread = next
+			next = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+			if not isCandidateDue(thread, mark: mark) then continue 'threads'
+			match sampleCandidate(scheduler, profile: profile, thread: thread, mark: mark, registers: registers, frames: frames) 'outcome'
+				notDue then continue 'threads'
+				sampled then recordTickSampled(profile, skipped: skipped)
+				lost then recordTickLost(profile, count: __Raw.wrappingAdd(skipped, right: 1))
+			end 'outcome'
+		end 'threads'
+	end 'tickThreads'
+
+	function recordTickSampled(profile Count, skipped Count)
+		if skipped != 0 then recordTickLost(profile, count: skipped)
+		countTickDue(profile, count: 1)
+	end 'recordTickSampled'
+
+	function countSkippedThreads(scheduler Count, profile Count, mark Count, skipped Count)
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if isCandidateDue(thread, mark: mark) then recordTickLost(profile, count: skipped)
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		end 'threads'
+	end 'countSkippedThreads'
+
+	function sampleCandidate(scheduler Count, profile Count, thread Count, mark Count, registers Count, frames Count) returns TickOutcome
+		if not tryLock(scheduler, offset: schedExitClaimOffset) then return TickOutcome.lost
+		let handle = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+		if handle == 0 'gone'
+			unlock(scheduler, offset: schedExitClaimOffset)
+			return TickOutcome.notDue
+		end 'gone'
+		let cycles = threadCycles(handle)
+		if cycles != noCycles 'cyclesRead'
+			let seen = __Raw.loadWord(thread, offset: contextTickMarkOffset) == mark
+			let prevCycles = __Raw.loadWord(thread, offset: contextUsedOffset)
+			__Raw.storeWord(thread, offset: contextTickMarkOffset, value: mark)
+			__Raw.storeWord(thread, offset: contextUsedOffset, value: cycles)
+			if seen and cycles == prevCycles 'idle'
+				unlock(scheduler, offset: schedExitClaimOffset)
+				return TickOutcome.notDue
+			end 'idle'
+		end 'cyclesRead'
+		let suspender = __Raw.threadContext()
+		__Raw.storeWord(thread, offset: contextSuspenderOffset, value: suspender)
+		let prev = dword(__Raw.callImport1("SuspendThread", arg1: handle))
+		var count = 0 as Count
+		var flags = 0 as Count
+		if prev != suspendFailed 'suspended'
+			if prev == 0 'fresh'
+				__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextInteger or windowsContextExceptionRequest)
+				if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
+					var walked as Count
+					flags = sampleStack(thread, registers: registers, into: frames, count: walked)
+					count = walked
+				end 'read'
+				fillWords(registers, bytes: windowsContextBytes, word: 0)
+			end 'fresh'
+			_ = __Raw.callImport1("ResumeThread", arg1: handle)
+		end 'suspended'
+		__Raw.storeWord(thread, offset: contextSuspenderOffset, value: noThread)
+		unlock(scheduler, offset: schedExitClaimOffset)
+		if count == 0 then return TickOutcome.lost
+		if not tryLockSamples(profile) then return TickOutcome.lost
+		var outcome = TickOutcome.lost
+		if __Raw.loadAcquire(profile, offset: cpuProfileMarkOffset) == mark 'active'
+			addSample(scheduler, profile: profile, flags: flags, frames: frames, count: count)
+			outcome = TickOutcome.sampled
+		end 'active'
+		unlockSamples(profile)
+		return outcome
+	end 'sampleCandidate'
+
+	function countTickDue(profile Count, count Count)
+		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickDueOffset, value: count)
+	end 'countTickDue'
+
+	function recordTickLost(profile Count, count Count)
+		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickDueOffset, value: count)
+		_ = __Raw.atomicAdd(profile, offset: cpuProfileTickLostOffset, value: count)
+	end 'recordTickLost'
+#endif

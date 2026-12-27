@@ -1,0 +1,108 @@
+// On Windows sampling at 1000 Hz a thread inside Windows API calls (which use rbp freely without a frame chain) alongside a
+// thread in a tight loop of calls (prologues and epilogues) never faults, produces valid .mxcpu records, and satisfies taken + lost = due.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> samples were taken: yes
+//> call loop was sampled: yes
+//> every sample record is valid: yes
+//> taken plus lost equals due: yes
+
+let testPath = "win-syscall-callloop.mxcpu"
+
+let testRate = 1000 as Count
+
+let testWorkNanos = 200000000 as Count
+
+let testStopOffset = 0 as Count
+
+let testReadyOffset = 8 as Count
+
+let testDoneOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testSyscallAndCallLoop()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testSyscallAndCallLoop()
+		let scheduler = schedulerOfThread()
+		let profile = cpuProfileMade(scheduler)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSyscallRbp"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never started")
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		testCallLoop(testWorkNanos)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		__Raw.storeRelease(words, offset: testStopOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("syscall thread never stopped")
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let callHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testCallLoop"))
+		let valid = allSamplesValid(first, past: past)
+		reportIs("samples were taken", ok: taken > 0)
+		reportIs("call loop was sampled", ok: callHits > 0)
+		reportIs("every sample record is valid", ok: valid)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if taken == 0 or callHits == 0 or not valid or __Raw.wrappingAdd(taken, right: lost) != due 'diag'
+			print("taken {taken}, callHits {callHits}, lost {lost}, due {due}\n")
+		end 'diag'
+		fileRemoved(testPath)
+	end 'testSyscallAndCallLoop'
+
+	// testSyscallRbp repeatedly invokes Win32 APIs (kernel32/ntdll) whose frames use rbp for arbitrary values.
+	function testSyscallRbp(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		__Raw.storeRelease(words, offset: testReadyOffset, value: set)
+		var idle = 0 as Count
+		var kernel = 0 as Count
+		var user = 0 as Count
+		var acc = 0 as Count
+		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+			_ = __Raw.callImport3("GetSystemTimes", arg1: __Raw.addressOf(idle), arg2: __Raw.addressOf(kernel), arg3: __Raw.addressOf(user))
+			acc = __Raw.wrappingAdd(acc, right: idle xor kernel xor user)
+		end 'work'
+		if acc == 0 then print("unreachable\n")
+		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		endTestThread(context)
+	end 'testSyscallRbp'
+
+	// testCallLoop runs a tight loop of nested calls on main's green thread so 1000 Hz ticks frequently land inside prologues and epilogues.
+	function testCallLoop(nanos Count)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		var acc = 1 as Count
+		while monotonicNanos() < until 'work'
+			for _ in 0 upto 2000 'burst'
+				acc = testCallA(acc, depth: 6)
+			end 'burst'
+		end 'work'
+		if acc == 0 then print("unreachable\n")
+	end 'testCallLoop'
+
+	function testCallA(x Count, depth Count) returns Count
+		if depth == 0 then return testCallLeaf(x)
+		return testCallB(__Raw.wrappingAdd(x, right: 1), depth: __Raw.wrappingSub(depth, right: 1))
+	end 'testCallA'
+
+	function testCallB(x Count, depth Count) returns Count
+		if depth == 0 then return testCallLeaf(x)
+		return testCallA(__Raw.wrappingAdd(x, right: 3), depth: __Raw.wrappingSub(depth, right: 1))
+	end 'testCallB'
+
+	function testCallLeaf(x Count) returns Count
+		return __Raw.wrappingAdd(x, right: 7)
+	end 'testCallLeaf'
+#endif

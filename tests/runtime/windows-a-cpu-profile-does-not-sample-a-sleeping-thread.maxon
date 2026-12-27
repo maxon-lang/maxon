@@ -1,0 +1,127 @@
+// On Windows a thread asleep in semasleep or sleepMs is not sampled by the CPU profiler: contextAsleepOffset marks it not due,
+// zero samples are charged to the sleeping thread or sleep site, and taken + lost = due.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/lots
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> all threads asleep took no samples from sleep: yes
+//> sleeping phase taken plus lost equals due: yes
+//> awake worker was sampled: yes
+//> sleeping worker was not sampled: yes
+//> mixed phase taken plus lost equals due: yes
+
+let testSleepPath = "win-asleep-only.mxcpu"
+
+let testMixedPath = "win-asleep-mixed.mxcpu"
+
+let testRate = 500 as Count
+
+let testSleepMs = 150 as Count
+
+// mostWakeTicks bounds transient start/stop wake ticks during the 150 ms sleep (~75 ticks at 500 Hz); sampling a sleeping thread
+// at every tick gives ~74 or more due ticks and fails this bound.
+let mostWakeTicks = 20 as Count
+
+let testWorkNanos = 150000000 as Count
+
+let testNoteOffset = 0 as Count
+
+let testContextOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testAllAsleep()
+		testMixedAsleepAndAwake()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testAllAsleep()
+		sleepMs(1)
+		let profile = cpuProfileMade(schedulerOfThread())
+		sourcedCpuProfileBegun(testSleepPath, rate: testRate)
+		sleepMs(testSleepMs)
+		var length as Count
+		let file = cpuProfileEnded(testSleepPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let external = externalSamples(first, past: past)
+		// Asleep threads are marked not due, so due stays below mostWakeTicks and zero samples land in OS sleep/wait calls.
+		let sleepOk = due <= mostWakeTicks and external == 0
+		reportIs("all threads asleep took no samples from sleep", ok: sleepOk)
+		reportIs("sleeping phase taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due)
+		if not sleepOk or __Raw.wrappingAdd(taken, right: lost) != due then print("sleep-only: taken {taken}, lost {lost}, due {due}, external {external}\n")
+		fileRemoved(testSleepPath)
+	end 'testAllAsleep'
+
+	function testMixedAsleepAndAwake()
+		let profile = cpuProfileMade(schedulerOfThread())
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		noteclear(words, offset: testNoteOffset)
+		let sleeper = lotStarted(__Raw.codeAddress("testSleeper"), argument: words, count: 1)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: 2000000000) then panic("sleeper never stored context")
+		let sleeperCtx = __Raw.loadAcquire(words, offset: testContextOffset)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(sleeperCtx, right: contextAsleepOffset), was: unset), withinNanos: 2000000000) then panic("sleeper never marked asleep")
+		sourcedCpuProfileBegun(testMixedPath, rate: testRate)
+		testWorker(testWorkNanos)
+		var length as Count
+		let file = cpuProfileEnded(testMixedPath, length: length)
+		notewakeup(words, offset: testNoteOffset)
+		_ = lotAwaited(sleeper, count: 1)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		var beside = Functions.create(2)
+		beside.push(__Raw.codeAddress("testWorker"))
+		beside.push(__Raw.codeAddress("testSleeper"))
+		let workerHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testWorker"), beside: beside)
+		let sleeperHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testSleeper"), beside: beside)
+		let externalHits = externalSamples(first, past: past)
+		reportIs("awake worker was sampled", ok: workerHits > 0)
+		reportIs("sleeping worker was not sampled", ok: sleeperHits == 0 and externalHits == 0)
+		reportIs("mixed phase taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if workerHits == 0 or sleeperHits != 0 or externalHits != 0 or __Raw.wrappingAdd(taken, right: lost) != due 'diag'
+			print("mixed: taken {taken}, lost {lost}, due {due}, worker {workerHits}, sleeper {sleeperHits}, external {externalHits}\n")
+		end 'diag'
+		fileRemoved(testMixedPath)
+	end 'testMixedAsleepAndAwake'
+
+	function testSleeper(g Count) returns Count
+		let words = greenArgument(g, index: 0)
+		enterBlocking()
+		__Raw.storeRelease(words, offset: testContextOffset, value: __Raw.threadContext())
+		notesleep(words, offset: testNoteOffset)
+		exitBlocking()
+		return 0
+	end 'testSleeper'
+
+	function testWorker(nanos Count)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		var acc = 1 as Count
+		while monotonicNanos() < until 'work'
+			for _ in 0 upto 2000 'spin'
+				acc = __Raw.wrappingAdd(acc, right: 3)
+			end 'spin'
+		end 'work'
+		if acc == 0 then print("unreachable\n")
+	end 'testWorker'
+
+	function externalSamples(first Count, past Count) returns Count
+		var found = 0 as Count
+		var at = first
+		while at < past 'records'
+			if __Raw.loadWord(at, offset: mxcpuRecTagOffset) == mxcpuRecSample and sampleFlags(at) == mxcpuSampleExternal then found = __Raw.wrappingAdd(found, right: 1)
+			at = recordAfter(at)
+		end 'records'
+		return found
+	end 'externalSamples'
+#endif

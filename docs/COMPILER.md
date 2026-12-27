@@ -11232,6 +11232,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   off, nothing or all in place of a fifth, while the total is right and no sample is lost. On macOS a thread that waits in a call at every tick has no sample of the work between, and what is past the ten periods that it may be owed is lost.
 - **Work between many short waits is misjudged on Linux.** The kernel looks at a thread's clock at its own tick, so work that many very short waits break off is counted low, and the work
   beside it high: about 10 points high beside reads of a pipe at 100 samples a second, against the thread's own clock, and the same by a bare timer of the kernel's with no profile.
+- **Short work right after a sleep is counted low on Windows.** Because `sleepMs` and the sampling thread both wake on Windows waitable timers, work of about a millisecond that starts right after a sleep is counted too low (about 14 to 17% in place of 20% at 100 and 1000 samples a second, with about 10% of samples in `semawakeup`, matching Go 1.27.4's `runtime/pprof` at 16.3% on the same workload).
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes
   every 100 ms and when the stop asks, blocks SIGPROF, and ends with the profile, whose next start uses its record again once the
   thread is gone, as it does the ticker's, for which the stop does not wait. A write that fails ends the profile: the marks go, the file is

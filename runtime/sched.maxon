@@ -259,7 +259,7 @@ function workerMain(context Count)
 		end 'own' else 'worker'
 			if movesStacks(schedulerOf(context)) then moveArea(threadSwitch(context))
 			setThreadIdentity(context)
-			#if os(Linux) or os(macOS)
+			#if os(Windows) or os(Linux) or os(macOS)
 				joinProfiles(context, scheduler: schedulerOf(context))
 			#endif
 			acquireProc(context, proc: __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc))
@@ -385,6 +385,8 @@ function endThread(context Count, scheduler Count)
 	end 'main'
 	#if os(Linux) or os(macOS)
 		blockEverySignal()
+	#endif
+	#if os(Windows) or os(Linux) or os(macOS)
 		leaveProfiles(context, scheduler: scheduler)
 	#endif
 	lock(scheduler, offset: schedLockOffset)
@@ -398,7 +400,7 @@ function endThread(context Count, scheduler Count)
 	#endif
 end 'endThread'
 
-#if os(Linux) or os(macOS)
+#if os(Windows) or os(Linux) or os(macOS)
 	// The word at contextProfileMarkOffset of a thread that no CPU profile samples: noProfileMark where none may, for a thread that is not born
 	// yet, has left or is the runtime's own, and openToProfiles where the next start may. No profile has either for its mark (profileMark),
 	// and noProfileMark is the scheduler's and the profile's where no profile runs.
@@ -2290,7 +2292,7 @@ function osyield()
 	#endif
 end 'osyield'
 
-#if os(macOS)
+#if os(Windows) or os(macOS)
 	// markAsleep and markAwake stand right before and right after every wait of the runtime's own that sleeps, Go's mp.blocked
 	// (lock_sema.go), so that a thread that reads the word of a context (contextAsleepOffset) can leave a sleeper unsignalled. The
 	// stores are plain on purpose: the word publishes nothing, and a reader that sees either value late skips one thread or signals
@@ -2324,7 +2326,10 @@ function semasleep(block Count)
 		end 'sleep'
 	#endif
 	#if os(Windows)
+		let context = __Raw.threadContext()
+		markAsleep(context)
 		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset), arg2: waitForever))
+		markAwake(context)
 		if waited != waitObjectSignalled then lockFatal(semaSleepFailed)
 	#endif
 	#if os(macOS)
@@ -2517,7 +2522,9 @@ end 'shortWaitsHeld'
 		while true 'wait'
 			let left = timeLeft(context, deadline: deadline)
 			if left == 0 then return false
+			markAsleep(context)
 			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitMillis(left)))
+			markAwake(context)
 			if waited == semaWaitSignalled then return true
 			if waited == waitObjectSignalled 'dump'
 				noteDumpAsked(scheduler, waited: waited)
@@ -2715,7 +2722,7 @@ function makeScheduler(mainContext Count) returns Count
 		__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: started)
 		__Raw.storeWord(scheduler, offset: schedClockOffset, value: started)
 		setThreadIdentity(mainContext)
-		#if os(Linux) or os(macOS)
+		#if os(Windows) or os(Linux) or os(macOS)
 			joinProfiles(mainContext, scheduler: scheduler)
 		#endif
 		#if os(Linux)
@@ -2820,7 +2827,7 @@ function renewThread(context Count)
 	#if os(Linux) or os(macOS)
 		unmapSignalStack(context)
 	#endif
-	#if os(macOS)
+	#if os(Windows) or os(macOS)
 		markAwake(context)
 	#endif
 	__Raw.storeWord(context, offset: contextStartCodeOffset, value: workerLoop)

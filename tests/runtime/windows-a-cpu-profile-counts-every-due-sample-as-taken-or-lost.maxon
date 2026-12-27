@@ -1,0 +1,61 @@
+// On Windows every due sample of a CPU profile is either taken into the file or counted as lost (taken + lost = due), and a second
+// profile starts and stops cleanly after the first closes all of its handles.
+// with: runtime/cpuprofiles
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> samples were taken: yes
+//> taken plus lost equals due: yes
+//> a second profile starts and stops cleanly: yes
+
+let testPath = "win-due.mxcpu"
+
+let testRate = 500 as Count
+
+let testComputeNanos = 150000000 as Count
+
+let testSecondNanos = 80000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testDueAccounting()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testDueAccounting()
+		let profile = cpuProfileMade(schedulerOfThread())
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		computeFor(testComputeNanos)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		reportIs("samples were taken", ok: taken > 0)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if __Raw.wrappingAdd(taken, right: lost) != due or taken == 0 then print("taken {taken}, lost {lost}, due {due}\n")
+		fileRemoved(testPath)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		computeFor(testSecondNanos)
+		var secondLength as Count
+		let secondFile = cpuProfileEnded(testPath, length: secondLength)
+		let secondFirst = __Raw.wrappingAdd(secondFile, right: mxcpuHeaderBytes)
+		let secondPast = __Raw.wrappingAdd(secondFile, right: secondLength)
+		let secondTaken = recordsOf(secondFirst, past: secondPast, tag: mxcpuRecSample)
+		let secondLost = lostTold(secondFirst, past: secondPast)
+		let secondDue = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let secondOk = secondTaken > 0 and __Raw.wrappingAdd(secondTaken, right: secondLost) == secondDue
+		reportIs("a second profile starts and stops cleanly", ok: secondOk)
+		if not secondOk then print("second: taken {secondTaken}, lost {secondLost}, due {secondDue}\n")
+		fileRemoved(testPath)
+	end 'testDueAccounting'
+
+	function computeFor(nanos Count)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		while monotonicNanos() < until 'work'
+			procyield(100)
+		end 'work'
+	end 'computeFor'
+#endif

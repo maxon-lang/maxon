@@ -1,0 +1,93 @@
+// On Windows a thread already suspended by a second suspender (SuspendThread returning prev > 0) is counted as due and lost,
+// is not sampled, is not prematurely resumed, and resumes cleanly when the second suspender calls ResumeThread.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/threads
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> worker stayed suspended across ticks: yes
+//> ticks while suspended were counted as lost: yes
+//> suspended worker was not sampled: yes
+//> taken plus lost equals due: yes
+//> worker resumed and finished cleanly: yes
+
+let testPath = "win-second-suspender.mxcpu"
+
+let testRate = 500 as Count
+
+let testSuspendMs = 80 as Count
+
+let testContextOffset = 0 as Count
+
+let testCounterOffset = 8 as Count
+
+let testStopOffset = 16 as Count
+
+let testDoneOffset = 24 as Count
+
+let testWordsBytes = 32 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testSecondSuspender()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testSecondSuspender()
+		let scheduler = schedulerOfThread()
+		let profile = cpuProfileMade(scheduler)
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testSuspendedWorker"), argument: words)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testContextOffset), was: 0), withinNanos: 2000000000) then panic("worker never stored context")
+		let workerCtx = __Raw.loadAcquire(words, offset: testContextOffset)
+		let handle = __Raw.loadAcquire(workerCtx, offset: contextThreadOffset)
+		if handle == 0 then panic("worker has no thread handle")
+		let prev = dword(__Raw.callImport1("SuspendThread", arg1: handle))
+		if prev == suspendFailed then panic("SuspendThread failed")
+		let countBefore = __Raw.loadAcquire(words, offset: testCounterOffset)
+		// Start profile while worker is already suspended; main sleeps so only the suspended worker is due.
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		sleepMs(testSuspendMs)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let countWhileSuspended = __Raw.loadAcquire(words, offset: testCounterOffset)
+		let resumed = dword(__Raw.callImport1("ResumeThread", arg1: handle))
+		if resumed == resumeFailed then panic("ResumeThread failed")
+		// Verify worker resumes and makes forward progress before stopping it.
+		let advanced = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testCounterOffset), was: countWhileSuspended), withinNanos: 2000000000)
+		__Raw.storeRelease(words, offset: testStopOffset, value: set)
+		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testDoneOffset), was: unset), withinNanos: 2000000000) then panic("worker never stopped")
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let workerHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testSuspendedWorker"))
+		reportIs("worker stayed suspended across ticks", ok: countWhileSuspended == countBefore)
+		reportIs("ticks while suspended were counted as lost", ok: lost > 0)
+		reportIs("suspended worker was not sampled", ok: workerHits == 0)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		reportIs("worker resumed and finished cleanly", ok: advanced)
+		if countWhileSuspended != countBefore or lost == 0 or workerHits != 0 or __Raw.wrappingAdd(taken, right: lost) != due or not advanced 'diag'
+			print("before {countBefore}, while {countWhileSuspended}, lost {lost}, taken {taken}, due {due}, workerHits {workerHits}, advanced {advanced}\n")
+		end 'diag'
+		fileRemoved(testPath)
+	end 'testSecondSuspender'
+
+	function testSuspendedWorker(context Count)
+		let words = testThreadArgument(context)
+		setThreadIdentity(context)
+		joinProfiles(context, scheduler: schedulerOf(context))
+		__Raw.storeRelease(words, offset: testContextOffset, value: context)
+		var n = 0 as Count
+		while __Raw.loadAcquire(words, offset: testStopOffset) == unset 'work'
+			n = __Raw.wrappingAdd(n, right: 1)
+			__Raw.storeRelease(words, offset: testCounterOffset, value: n)
+			procyield(20)
+		end 'work'
+		__Raw.storeRelease(words, offset: testDoneOffset, value: set)
+		endTestThread(context)
+	end 'testSuspendedWorker'
+#endif

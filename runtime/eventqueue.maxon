@@ -1398,10 +1398,7 @@ end 'tookBreak'
 		if cancelled == statusPending then return packetUntied
 		if cancelled != statusSuccess and cancelled != statusCancelled then panic("runtime: the system refused to cancel the event queue's wait packet")
 		let timer = noTimerHandle if testHeld(scheduler, bits: testRefuseQueueTimer) else __Raw.loadWord(scheduler, offset: schedWaitTimerOffset)
-		var due = __Raw.wrappingSub(0, right: delay / waitTimerUnitNanos)
-		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 'unset'
-			panic("runtime: the system refused to set the event queue's wait timer")
-		end 'unset'
+		if not armWaitableTimer(timer, units: delay / waitTimerUnitNanos) then panic("runtime: the system refused to set the event queue's wait timer")
 		let tie = waitPacketAssociated(scheduler, packet: packet, object: timer, key: eventTimerKey)
 		if tie == packetUntied then panic("runtime: the system refused to tie the event queue's wait timer to its port")
 		return tie
@@ -1448,7 +1445,10 @@ end 'tookBreak'
 			if tie == packetSignalled then return 0
 			if tie == packetTied then wait = eventWaitForeverMillis
 		end 'timed'
-		if dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: entries, arg3: eventSlots, arg4: __Raw.addressOf(got), arg5: wait, arg6: notAlertable)) == 0 'none'
+		if wait != 0 then markAsleep(context)
+		let ok = dword(__Raw.callImport6("GetQueuedCompletionStatusEx", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: entries, arg3: eventSlots, arg4: __Raw.addressOf(got), arg5: wait, arg6: notAlertable))
+		if wait != 0 then markAwake(context)
+		if ok == 0 'none'
 			if dword(__Raw.callImport0("GetLastError")) == waitTimeout then return 0
 			panic("the event queue's wait failed")
 		end 'none'

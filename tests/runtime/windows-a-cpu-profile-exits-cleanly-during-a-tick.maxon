@@ -1,0 +1,124 @@
+// On Windows exiting during a 1000 Hz CPU profile tick succeeds cleanly every time (20 children exiting with code 42 while
+// worker threads are sampled), and holding schedExitClaimOffset causes ticks to be counted as due and lost without suspending.
+// with: runtime/cpuprofiles
+// with: runtime/lots
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+//> twenty children exited cleanly during ticks: yes
+//> holding exit claim counts ticks as lost: yes
+//> taken plus lost equals due: yes
+
+let testVerb = "exit-child"
+
+let testExitCode = 42 as Count
+
+let testChildren = 20 as Count
+
+let testBatch = 4 as Count
+
+let testChildMs = 15 as Count
+
+let testChildRate = 1000 as Count
+
+let testClaimPath = "win-exit-claim.mxcpu"
+
+let testClaimHoldNanos = 60000000 as Count
+
+let testWaitMs = 15000 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		if ownArgument(verbArgument) == testVerb 'child'
+			runExitChild(ownArgument(2))
+			return 0
+		end 'child'
+		testTwentyExits()
+		testExitClaimBlocksTicker()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function runExitChild(tag String)
+		let path = "win-exit-{tag}.mxcpu"
+		sourcedCpuProfileBegun(path, rate: testChildRate)
+		_ = lotStarted(__Raw.codeAddress("childSpinner"), argument: 0, count: 2)
+		sleepMs(testChildMs)
+		exitProgram(testExitCode, ending: ProgramEnd.exited)
+	end 'runExitChild'
+
+	function childSpinner(g Count) returns Count
+		var acc = 1 as Count
+		while true 'spin'
+			for _ in 0 upto 1000 'burst'
+				acc = __Raw.wrappingAdd(acc, right: 1)
+				procyield(50)
+			end 'burst'
+			schedYield()
+		end 'spin'
+		return acc
+	end 'childSpinner'
+
+	function testTwentyExits()
+		var ok = true
+		var launched = 0 as Count
+		let runs = alloc(testBatch * wordBytes)
+		while launched < testChildren 'batches'
+			var count = __Raw.wrappingSub(testChildren, right: launched)
+			if count > testBatch then count = testBatch
+			for i in 0 upto count 'start'
+				let idx = __Raw.wrappingAdd(launched, right: i)
+				let argv = bytesWithOwnBox()
+				token(argv, text: ownPath())
+				token(argv, text: testVerb)
+				token(argv, text: "{idx}")
+				__Raw.storeWord(runs, offset: i * wordBytes, value: runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0))
+			end 'start'
+			for i in 0 upto count 'wait'
+				let idx = __Raw.wrappingAdd(launched, right: i)
+				let run = __Raw.loadWord(runs, offset: i * wordBytes)
+				let result = runCollected(run, ms: testWaitMs)
+				let kind = subprocessResultStatusKind(result)
+				let code = subprocessResultStatusCode(result)
+				subprocessResultRelease(result)
+				if kind != resultExited or code != testExitCode 'bad'
+					print("child {idx}: kind {kind}, code {code}\n")
+					ok = false
+				end 'bad'
+				let path = "win-exit-{idx}.mxcpu"
+				let err = __Raw.frameBuffer(wordBytes)
+				__Raw.storeWord(err, offset: 0, value: 0)
+				osDelete(path, takesLink: true, errorAddress: err)
+			end 'wait'
+			launched = __Raw.wrappingAdd(launched, right: count)
+		end 'batches'
+		free(runs)
+		reportIs("twenty children exited cleanly during ticks", ok: ok)
+	end 'testTwentyExits'
+
+	function testExitClaimBlocksTicker()
+		let scheduler = schedulerOfThread()
+		let profile = cpuProfileMade(scheduler)
+		sourcedCpuProfileBegun(testClaimPath, rate: 500)
+		lock(scheduler, offset: schedExitClaimOffset)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testClaimHoldNanos)
+		while monotonicNanos() < until 'hold'
+			procyield(100)
+		end 'hold'
+		unlock(scheduler, offset: schedExitClaimOffset)
+		var length as Count
+		let file = cpuProfileEnded(testClaimPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		// 60 ms at 500 Hz is ~30 due ticks; while exit claim is held nearly all due ticks must be lost, not taken.
+		reportIs("holding exit claim counts ticks as lost", ok: lost > taken and lost >= 10)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if lost <= taken or lost < 10 or __Raw.wrappingAdd(taken, right: lost) != due then print("claim: taken {taken}, lost {lost}, due {due}\n")
+		fileRemoved(testClaimPath)
+	end 'testExitClaimBlocksTicker'
+#endif

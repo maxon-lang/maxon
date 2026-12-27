@@ -1,0 +1,55 @@
+// On Windows a green thread whose stack moves on every check under 1000 Hz profiling never faults: samples taken during a move
+// record placeAlone with mxcpuSampleSystem, other samples walk cleanly, and taken + lost = due.
+// with: runtime/cpuprofiles
+// with: runtime/moves
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> samples were taken during stack moves: yes
+//> every sample is valid: yes
+//> taken plus lost equals due: yes
+
+let testPath = "win-move-stacks.mxcpu"
+
+let testRate = 1000 as Count
+
+let testDepth = 36 as Count
+
+let testWorkNanos = 200000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		_ = onMovingStack(__Raw.codeAddress("testMovingStacks"))
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testMovingStacks(g Count) returns Count
+		let profile = cpuProfileMade(schedulerOfThread())
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: testWorkNanos)
+		while monotonicNanos() < until 'rounds'
+			_ = __Raw.setStackLimit(everyCheck)
+			if testDescend(testDepth) != testDepth then panic("a level of the descent was lost")
+		end 'rounds'
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let valid = allSamplesValid(first, past: past)
+		reportIs("samples were taken during stack moves", ok: taken > 0)
+		reportIs("every sample is valid", ok: valid)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if taken == 0 or not valid or __Raw.wrappingAdd(taken, right: lost) != due then print("taken {taken}, lost {lost}, due {due}\n")
+		fileRemoved(testPath)
+		return 0
+	end 'testMovingStacks'
+
+	function testDescend(n Count) returns Count
+		if n == 0 then return 0
+		_ = __Raw.setStackLimit(everyCheck)
+		return __Raw.wrappingAdd(testDescend(__Raw.wrappingSub(n, right: 1)), right: 1)
+	end 'testDescend'
+#endif

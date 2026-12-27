@@ -635,24 +635,35 @@ end 'exitClaimant'
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
 		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context
 		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset) if monitor else highResolutionTimer(scheduler)
-		let slept = timer != 0 and sleepOnTimer(scheduler, timer: timer, asked: asked, micros: micros)
+		let slept = timer != 0 and sleepOnTimer(context, scheduler: scheduler, timer: timer, asked: asked, micros: micros)
 		if not monitor and timer != 0 then closeHandle(timer)
 		if slept then return
 		var millis = (__Raw.wrappingAdd(micros, right: nanosPerMicro - 1) / nanosPerMicro) as Count
 		if millis == 0 then millis = 1
-		noteDumpAsked(scheduler, waited: __Raw.callImport2("WaitForSingleObject", arg1: asked, arg2: millis))
+		markAsleep(context)
+		let waited = __Raw.callImport2("WaitForSingleObject", arg1: asked, arg2: millis)
+		markAwake(context)
+		noteDumpAsked(scheduler, waited: waited)
 	end 'sleepMicros'
 
 	// sleepOnTimer sleeps on a waitable timer and the event of the dump, and says whether it could set the timer.
-	function sleepOnTimer(scheduler Count, timer Count, asked Count, micros Count) returns bool
-		var due = __Raw.wrappingSub(0, right: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns"))
-		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 then return false
+	function sleepOnTimer(context Count, scheduler Count, timer Count, asked Count, micros Count) returns bool
+		if not armWaitableTimer(timer, units: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns")) then return false
 		let handles = __Raw.frameBuffer(sleepHandlesBytes)
 		__Raw.storeWord(handles, offset: 0, value: asked)
 		__Raw.storeWord(handles, offset: wordBytes, value: timer)
-		noteDumpAsked(scheduler, waited: __Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
+		markAsleep(context)
+		let waited = __Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever)
+		markAwake(context)
+		noteDumpAsked(scheduler, waited: waited)
 		return true
 	end 'sleepOnTimer'
+
+	// armWaitableTimer arms a one-shot waitable timer for a relative delay in 100 ns units, and says whether the system accepted it.
+	function armWaitableTimer(timer Count, units Count) returns bool
+		var due = __Raw.wrappingSub(0, right: units)
+		return dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) != 0
+	end 'armWaitableTimer'
 
 	// A sleep waits on the event of the dump and on the timer, the event first, so that the answer names it when both are set.
 	let sleepHandles = 2 as Count

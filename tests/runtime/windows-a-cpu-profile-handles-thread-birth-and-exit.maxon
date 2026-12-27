@@ -1,0 +1,72 @@
+// On Windows a thread born while a CPU profile runs joins the profile and is sampled, and a thread that ends during the profile
+// leaves cleanly (leaveProfiles + clearThreadIdentity) with no crash and taken + lost = due.
+// with: runtime/cpuprofiles
+// with: runtime/lots
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> threads ended during profile: yes
+//> born workers were sampled: yes
+//> taken plus lost equals due: yes
+
+let testPath = "win-birth-exit.mxcpu"
+
+let testRate = 500 as Count
+
+let testWaveCount = 4 as Count
+
+let testWaves = 2 as Count
+
+let testWorkNanos = 50000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testBirthAndExit()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testBirthAndExit()
+		let scheduler = schedulerOfThread()
+		let profile = cpuProfileMade(scheduler)
+		_ = schedPin()
+		let endedBefore = __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset)
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		for _ in 0 upto testWaves 'waves'
+			let workers = lotStarted(__Raw.codeAddress("testBornWorker"), argument: testWorkNanos, count: testWaveCount)
+			_ = lotAwaited(workers, count: testWaveCount)
+		end 'waves'
+		let endedAfter = __Raw.loadAcquire(scheduler, offset: schedEndedThreadsOffset)
+		var length as Count
+		let file = cpuProfileEnded(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let workerHits = samplesThrough(first, past: past, code: __Raw.codeAddress("testBornWorker"))
+		let ended = __Raw.wrappingSub(endedAfter, right: endedBefore)
+		reportIs("threads ended during profile", ok: ended >= testWaveCount)
+		reportIs("born workers were sampled", ok: workerHits > 0)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if ended < testWaveCount or workerHits == 0 or __Raw.wrappingAdd(taken, right: lost) != due 'diag'
+			print("ended {ended}, workerHits {workerHits}, taken {taken}, lost {lost}, due {due}\n")
+		end 'diag'
+		fileRemoved(testPath)
+		_ = schedUnpin()
+	end 'testBirthAndExit'
+
+	// testBornWorker pins itself and returns pinned so its OS thread exits through endThread (leaveProfiles + clearThreadIdentity).
+	function testBornWorker(g Count) returns Count
+		let nanos = greenArgument(g, index: 0)
+		_ = schedPin()
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		var acc = 1 as Count
+		while monotonicNanos() < until 'work'
+			for _ in 0 upto 1000 'spin'
+				acc = __Raw.wrappingAdd(acc, right: 5)
+			end 'spin'
+		end 'work'
+		if acc == 0 then print("unreachable\n")
+		return 0
+	end 'testBornWorker'
+#endif

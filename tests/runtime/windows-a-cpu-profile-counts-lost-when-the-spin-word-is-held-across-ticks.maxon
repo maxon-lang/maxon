@@ -1,0 +1,55 @@
+// On Windows the raised-priority ticker never waits for cpuProfileSpinOffset: holding the spin word across several ticks neither
+// deadlocks nor livelocks, the profile ends cleanly, and every due sample is accounted for as taken or lost with lost > 0.
+// with: runtime/cpuprofiles
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the profile ended cleanly: yes
+//> ticks while the spin word was held were counted as lost: yes
+//> taken plus lost equals due: yes
+
+let testPath = "win-spin.mxcpu"
+
+let testRate = 500 as Count
+
+let testHoldNanos = 80000000 as Count
+
+let testAfterNanos = 80000000 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		testSpinHeld()
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function testSpinHeld()
+		let profile = cpuProfileMade(schedulerOfThread())
+		sourcedCpuProfileBegun(testPath, rate: testRate)
+		lockSamples(profile)
+		computeFor(testHoldNanos)
+		unlockSamples(profile)
+		computeFor(testAfterNanos)
+		var osError as Count
+		let stopped = stopCpuProfile(osError)
+		let completed = stopped == CpuProfileStop.completed and osError == 0
+		reportIs("the profile ended cleanly", ok: completed)
+		var length as Count
+		let file = fileRead(testPath, length: length)
+		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
+		let past = __Raw.wrappingAdd(file, right: length)
+		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
+		let lost = lostTold(first, past: past)
+		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		reportIs("ticks while the spin word was held were counted as lost", ok: lost > 0)
+		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
+		if __Raw.wrappingAdd(taken, right: lost) != due or lost == 0 then print("taken {taken}, lost {lost}, due {due}\n")
+		fileRemoved(testPath)
+	end 'testSpinHeld'
+
+	function computeFor(nanos Count)
+		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		while monotonicNanos() < until 'work'
+			procyield(100)
+		end 'work'
+	end 'computeFor'
+#endif
