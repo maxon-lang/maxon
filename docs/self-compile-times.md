@@ -1896,6 +1896,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 04:42:19 | 42eb1300 | A lent function value outlives no call, by way of a tuple, a chosen value or a function value over T | 502946 | 9121 | 8437 | 8462 | 25057252 | 1894.5 | 1986.8 | eric-pc x64-windows | Lint +19.7% since 96e129da | 5057 | 119481 | 5.7 | 1.6 | 0.3 | 25953 | — | 245370692807 (index 95.345713, eab4a588) |
 | 2026-12-27 04:46:35 | 69ab897e | The duplication ledger has the row of three predicates of the fuzzer | 502946 | 9171 | 8539 | 8553 | 25057252 | 1894.5 | 1989.4 | eric-pc x64-windows | Lint +17.4% since 96e129da | 5079 | 119481 | 2.8 | 2.2 | 1.4 | 25450 | — | 245730475660 (index 95.423921, 42eb1300) |
 | 2026-12-27 04:47:20 | cd5c1c8f | A stored entry of a zip archive is read with one copy of each byte, as Go reads it, and the tar benchmark no longer times its own copy of the archive | 502946 | 9105 | 8508 | 8582 | 25057252 | 1895.6 | 1987.8 | eric-pc x64-windows | Lint +19.7% since 96e129da | 5096 | 119481 | 2.0 | 1.4 | 0.5 | 25967 | — | 245430763890 (index 95.273016, 69ab897e) |
+| 2026-12-27 04:57:30 | 7666fadf | A branch on a comparison that others read too goes by the flags | 503262 | 9143 | 8764 | 8333 | 25017024 | 1901.5 | 1997.8 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5073 | 119481 | 0.6 | 2.5 | 1.4 | 25423 | — | 244942077104 (index 95.085712, cd5c1c8f) |
 
 ## Accepted rises
 
@@ -2951,6 +2952,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 04:42:19 | 42eb1300 | eric-pc x64-windows | 6 | 49701324 | 10944.0 | 14750 | 1138.7 | 1.998 | 2.24 | 1.82 | — | 32106515 | 2.000 |
 | 2026-12-27 04:46:35 | 69ab897e | eric-pc x64-windows | 6 | 49701324 | 10944.0 | 14953 | 1132.6 | 1.998 | 2.10 | 1.81 | — | 32106515 | 2.000 |
 | 2026-12-27 04:47:20 | cd5c1c8f | eric-pc x64-windows | 6 | 49701326 | 10944.0 | 15015 | 1130.0 | 1.998 | 2.20 | 1.82 | — | 32106517 | 2.000 |
+| 2026-12-27 04:57:30 | 7666fadf | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15515 | 1137.5 | 1.998 | 2.18 | 1.81 | — | 32106517 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
