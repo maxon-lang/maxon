@@ -22,6 +22,12 @@
 // The cost is linear in the function plus what is rewritten: every register is learnt constant or a copy at most once,
 // and then only its readers are visited again, through use lists that a copy splices into its value's; every edge is
 // dropped at most once. Every array is kept from one function to the next.
+//
+// The rewrites end because every definition reads only registers defined before it, in the order of the blocks (rank) and
+// of the instructions in each: a rewrite that reads through a definition reads an earlier one. The code the entry reaches
+// is so by its dominators, but a loop cut off from the entry gives its header's parameter a value made from the parameter
+// itself. So the blocks the entry does not reach are dead from the start, and a parameter becomes a value only where an
+// edge from an earlier block still passes it one (visitParam).
 
 // The kinds of a worklist item: an instruction, a block's terminator, or a block parameter (by its place in blockParams).
 let itemInstr = 0 as Count
@@ -77,6 +83,11 @@ export type Fold
 	var reached as Array with bool
 	// absorbed is, by block, whether compact lays it out at the end of its one predecessor, which only jumps to it.
 	var absorbed as Array with bool
+	// rank is the number of each block in an order that has every block after the blocks that dominate it, which no rewrite
+	// changes, since each edge the fold makes stands for one that was there. graph finds it where a block goes back to an
+	// earlier one.
+	var rank as Array with Count
+	var graph as ir.Graph
 	// By parameter, by its place in blockParams: its block, whether it is gone and whether it is queued.
 	var paramBlock as Array with Count
 	var paramGone as Array with bool
@@ -130,7 +141,7 @@ export type Fold
 	var differing as ir.RegList
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -202,6 +213,7 @@ export type Fold
 		pairTo.clear()
 		try livePreds.set(0, value: 1) otherwise panic("livePreds: index out of range")
 		var shifts = false
+		var goesBack = false
 		for b in 0 upto blocks 'blocks'
 			for i in 0 upto f.blockAt(b).paramCount 'params'
 				let e = sum(f.blockAt(b).params, b: i)
@@ -222,7 +234,10 @@ export type Fold
 					try defs.instr.set(r, value: ir.indexOf(k)) otherwise panic("Defs.instr: an index past the end")
 				end 'writes'
 				let fail = ir.failTarget(f.instrAt(k))
-				if fail != ir.noBlock then table.countUp(livePreds, at: ir.blockIndex(fail))
+				if fail != ir.noBlock 'fails'
+					table.countUp(livePreds, at: ir.blockIndex(fail))
+					goesBack = goesBack or ir.blockIndex(fail) <= b
+				end 'fails'
 			end 'instrs'
 			regs.clear()
 			ir.termReads(f, t: f.blockAt(b).term, out: regs)
@@ -235,6 +250,7 @@ export type Fold
 			for e in 0 upto successors.out.count() 'edges'
 				let t = ir.blockIndex(successors.outAt(e))
 				table.countUp(livePreds, at: t)
+				goesBack = goesBack or t <= b
 				var seen = false
 				for q in firstPair upto pairFrom.count() 'seen'
 					if (try pairTo.get(q) otherwise panic("pairTo: index out of range")) == t then seen = true
@@ -252,8 +268,14 @@ export type Fold
 		let found = exchange(lowParams, value: none)
 		lowParams = exchange(defs.lowWord, value: found)
 		preds.build(pairTo, targets: pairFrom, nodes: blocks)
+		if goesBack 'graph'
+			ir.addBlockEdges(graph, f: f, edges: successors)
+			graph.buildOrder(blocks)
+		end 'graph'
 		for b in 0 upto blocks 'unentered'
-			if (try livePreds.get(b) otherwise panic("livePreds: index out of range")) == 0 then markOnce(blockDead, stack: dying, top: dyingTop, i: b)
+			put(rank, at: b, v: graph.rpoAt(b) if goesBack else b)
+			let entered = graph.reachedAt(b) if goesBack else table.itemAt(livePreds, at: b) > 0
+			if not entered then markOnce(blockDead, stack: dying, top: dyingTop, i: b)
 		end 'unentered'
 		self.drainDying(f)
 		for b in 0 upto blocks 'queue'
@@ -1174,7 +1196,8 @@ export type Fold
 
 	// visitParam removes the parameter blockParams[e] where every edge into its block that is not dead passes one value or
 	// the parameter itself: it is that value from here on. Where they pass constants that are all the same but in
-	// different registers, it becomes a constant at the start of its block.
+	// different registers, it becomes a constant at the start of its block. A block that only later ones still enter is the
+	// header of a loop cut off from the entry, which killUnreached kills, and its parameters stay as they are.
 	function visitParam(mutates self, mutates f ir.IrFunction, e Count)
 		let b = try paramBlock.get(e) otherwise panic("paramBlock: index out of range")
 		if (try paramGone.get(e) otherwise panic("paramGone: index out of range")) or (try blockDead.get(b) otherwise panic("blockDead: index out of range")) then return
@@ -1184,7 +1207,7 @@ export type Fold
 		var same = true
 		var constant = true
 		var c = 0 as ir.Word
-		self.edgesInto(f, b: b)
+		if not self.edgesInto(f, b: b) then return
 		for edge in 0 upto into.count() 'edges'
 			let arg = self.find(f.argAt(sum(try into.get(edge) otherwise panic("into: index out of range"), b: i)))
 			if arg == p then continue 'edges'
@@ -1213,14 +1236,19 @@ export type Fold
 		self.learn(p, v: c)
 	end 'visitParam'
 
-	// edgesInto lists in into where the arguments start of each edge into block b from a block that is not dead.
-	function edgesInto(mutates self, f ir.IrFunction, b Count)
+	// edgesInto lists in into where the arguments start of each edge into block b from a block that is not dead, and gives
+	// whether one of them comes from a block before b (rank).
+	function edgesInto(mutates self, f ir.IrFunction, b Count) returns bool
 		into.clear()
+		var fromBefore = false
 		for at in preds.rowStart(b) upto preds.rowEnd(b) 'preds'
 			let q = preds.entryAt(at)
 			if (try blockDead.get(q) otherwise panic("blockDead: index out of range")) then continue 'preds'
+			let listed = into.count()
 			ir.argsInto(successors, f: f, from: q, into: b, starts: into)
+			if into.count() > listed and table.itemAt(rank, at: q) < table.itemAt(rank, at: b) then fromBefore = true
 		end 'preds'
+		return fromBefore
 	end 'edgesInto'
 
 	// killUnreached kills the blocks that the walk from the entry does not reach but that an edge from a block as dead
@@ -1309,7 +1337,7 @@ export type Fold
 			let e = link - 1
 			let b = try paramBlock.get(e) otherwise panic("paramBlock: index out of range")
 			let at = try e - f.blockAt(b).params otherwise panic("opt: a parameter before its block's")
-			self.edgesInto(f, b: b)
+			_ = self.edgesInto(f, b: b)
 			for edge in 0 upto into.count() 'edges'
 				markOnce(regLive, stack: marks, top: marksTop, i: ir.regIndex(f.argAt(sum(into.get(edge), b: at))))
 			end 'edges'

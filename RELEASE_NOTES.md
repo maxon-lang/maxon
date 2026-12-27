@@ -1388,6 +1388,9 @@ release's version as its heading when the release is cut.
   order.
 - A loop whose bound is a checked operation that fails into the code after the loop, as
   `while i < (try xs.count() - 1 otherwise 0) and more`, could end the build in an internal compiler error.
+- A build did not end where a constant condition skips a loop that turns a `bool` over (`v = not v`, `v = v == false`) and the
+  code after it tests the `bool` with `not`, as in a function that returns first `if skips` over a `let skips = true`, or
+  in one that calls itself, once its copy in a caller knows the argument. 0.7.0 has the fault too.
 - A read of an array element at an index that does not change inside two nested loops could run before the check of that
   index, and so reach outside the array: a program that should panic in its `otherwise panic(...)` ended in an invalid memory
   access. A read after an inner loop that never ends could run before that loop. 0.7.0 has both faults.

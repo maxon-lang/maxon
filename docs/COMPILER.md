@@ -5215,7 +5215,7 @@ what a later pass such as reference counting or an optimization changes.
   by the expanded read or by the `byteat` at the address of its bytes with the displacement added, while a read past the
   end is left to the check that fails before it), propagates copies, applies the rules of `generic.rules` (among them one
   shape for sums with constants: an unchecked `(x + a) + b` is `x + (a + b)` modulo the word, as unsigned as the outer sum, unless `x` is itself such a sum,
-  which ends the rewrites at a counter added to itself in code nothing reaches, and `(x + y) - x` is `y` where the difference
+  and `(x + y) - x` is `y` where the difference
   is unchecked, or checked of a checked sum of its sign, which cannot fail; and, run again past a function's source form, those of
   `pressure.rules`, which may make an instruction hold more values at once than the one it replaces: maxon's
   `strengthReduceDivision`, where a division or a remainder by a constant other than 0, 1 and -1 is a shift for a power of
@@ -5236,7 +5236,10 @@ what a later pass such as reference counting or an optimization changes.
   what followed it in its block goes), an operation with no meaning on its constants (a division by 0, a negative shift
   count) is left to its guard, and nothing that can fail or has an effect is removed, moved or merged. It is linear in the
   function plus its rewrites: a register is learnt constant or a copy at most once, only its readers are visited again,
-  through use lists that a copy splices into its value's, and an edge is dropped at most once. On `maxon-bin` it takes 287,030
+  through use lists that a copy splices into its value's, and an edge is dropped at most once. Its rewrites end because each
+  reads through a definition to an earlier one, in the order of the blocks: a loop that a folded branch cuts off from the
+  entry keeps its header's parameters until it is removed, since each would become a value made from itself (`v = not v`),
+  and the blocks the entry does not reach when the pass starts are dead from the start (`opt.Fold.rank`). On `maxon-bin` it takes 287,030
   instructions to 269,402, folds 816 branches and removes 786 parameters; it decides no check there, since the range
   analysis leaves none whose operands are constants.
 - **The expansion of the primitives** (`maxon-bin/opt/expand.maxon`) runs after the fold, on each module, before leaf
