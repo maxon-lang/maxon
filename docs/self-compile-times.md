@@ -1921,6 +1921,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 07:08:21 | ee21d1db | What a hook that is not on reads for its arguments leaves nothing | 508046 | 9099 | 8701 | 8709 | 25292608 | 1920.7 | 2016.1 | eric-pc x64-windows | Lint +19.9% since 96e129da | 5084 | 119544 | 3.1 | 1.6 | 0.4 | 26210 | — | 249300112561 (index 94.879010, f2a9cb16) |
 | 2026-12-27 07:15:02 | 4274eb68 | A plants file for the other half of the scheduler harnesses, and none of them was blind | 508092 | 9174 | 8794 | 8687 | 25295296 | 1923.4 | 2018.3 | eric-pc x64-windows | Lint +20.2% since 96e129da | 5055 | 119544 | 2.5 | 0.9 | 1.5 | 26290 | — | 249393033773 (index 94.984332, ee21d1db) |
 | 2026-12-27 07:21:00 | 00c473de | The debugger says optimized out of a value that code reads and nothing holds | 508160 | 9119 | 8893 | 8961 | 25299264 | 1919.5 | 2019.9 | eric-pc x64-windows | Lint +19.5% since 96e129da | 5089 | 119544 | 4.1 | 2.2 | 0.8 | 26138 | — | 249734083165 (index 95.010494, 4274eb68) |
+| 2026-12-27 07:33:31 | af7f09cd | `check`, `lint` and `safeffi check` compare the C declarations of a project with its headers, and write nothing | 508453 | 9034 | 8635 | 8540 | 25313728 | 1921.1 | 2017.9 | eric-pc x64-windows | Lint +19.5% since 96e129da | 5032 | 119544 | 0.9 | 2.1 | 0.5 | 26147 | — | 249459691408 (index 94.900058, 00c473de) |
 
 ## Accepted rises
 
@@ -3001,6 +3002,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 07:08:21 | ee21d1db | eric-pc x64-windows | 6 | 50729698 | 11002.8 | 15078 | 1137.5 | 1.998 | 2.79 | 1.85 | — | 32733127 | 2.000 |
 | 2026-12-27 07:15:02 | 4274eb68 | eric-pc x64-windows | 6 | 50729698 | 11002.8 | 14781 | 1128.5 | 1.998 | 2.12 | 1.81 | — | 32733127 | 2.000 |
 | 2026-12-27 07:21:00 | 00c473de | eric-pc x64-windows | 6 | 50730838 | 11091.0 | 14953 | 1144.9 | 1.998 | 2.20 | 1.82 | — | 32733127 | 2.000 |
+| 2026-12-27 07:33:31 | af7f09cd | eric-pc x64-windows | 6 | 50730841 | 11091.0 | 15265 | 1138.7 | 1.998 | 2.18 | 1.83 | — | 32734525 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
