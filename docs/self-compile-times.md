@@ -1933,6 +1933,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 08:42:37 | 61a6ee48 | A hot loop does not pay on each pass for what is already proven | 510666 | 9102 | 8941 | 8544 | 25367488 | 1926.8 | 2029.3 | eric-pc x64-windows | Lint +22.9% since 96e129da | 5039 | 119559 | 1.2 | 2.7 | 0.2 | 26979 | — | 249435533816 (index 94.477750, per 1000 lines) |
 | 2026-12-27 08:42:53 | 877dfe62 | What a hook reads for its arguments goes with its call, and no read that the source makes | 510707 | 9352 | 9035 | 8811 | 25369856 | 1926.7 | 2030.7 | eric-pc x64-windows | Lint +23.2% since 96e129da | 5070 | 119559 | 3.4 | 0.3 | 0.4 | 27047 | — | 248969244803 (index 94.211240, 61a6ee48) |
 | 2026-12-27 08:46:43 | dde36835 | The reach of a program holds every module of the library that it needs without writing a word of it | 510732 | 9171 | 8822 | 8734 | 25368640 | 1925.9 | 2030.6 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5058 | 119559 | 0.3 | 1.8 | 0.9 | 26962 | — | 248799216760 (index 94.156575, 877dfe62) |
+| 2026-12-27 08:58:42 | 025d5a2d | `build` and `execute` of a described folder take the settings of its project | 510794 | 9091 | 8748 | 8710 | 25371264 | 1941.8 | 2039.3 | eric-pc x64-windows | Lint +23.0% since 96e129da | 5029 | 119559 | 5.2 | 1.3 | 0.4 | 27004 | — | 248891135636 (index 94.179076, dde36835) |
 
 ## Accepted rises
 
@@ -3025,6 +3026,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 08:42:37 | 61a6ee48 | eric-pc x64-windows | 6 | 50204559 | 11073.0 | 15125 | 1134.4 | 1.998 | 2.21 | 1.84 | — | 32205408 | 2.000 |
 | 2026-12-27 08:42:53 | 877dfe62 | eric-pc x64-windows | 6 | 50209139 | 11068.3 | 15046 | 1133.8 | 1.998 | 1.99 | 1.77 | — | 32205408 | 2.000 |
 | 2026-12-27 08:46:43 | dde36835 | eric-pc x64-windows | 6 | 50206292 | 11068.2 | 14828 | 1132.5 | 1.998 | 2.11 | 1.75 | — | 32203143 | 2.000 |
+| 2026-12-27 08:58:42 | 025d5a2d | eric-pc x64-windows | 6 | 50206548 | 11068.2 | 15296 | 1132.3 | 1.998 | 2.20 | 1.85 | — | 32203143 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
