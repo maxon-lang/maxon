@@ -1,0 +1,28 @@
+// Each build here writes an executable, so the code of every target is generated over the declarations of the one file.
+
+let FourLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux) and arch(x64)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#elseif os(Linux) and arch(arm64)\n\tlet totalLibrary = \"libtotal-elf-arm64.so\"\n#elseif os(macOS)\n\tlet totalLibrary = \"libtotal-macho-arm64.dylib\"\n#endif\n"
+
+let FourLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux) or os(macOS)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
+function fourEntries() returns String
+	return "{windowsAndLinux()}, {sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)}, {sharedEntry(SharedMacosTarget, library: SharedMacosLibrary)}"
+end 'fourEntries'
+
+test 'one file is written for four targets, and the build of each agrees with it'
+	let libraries = [SharedWindowsLibrary, SharedLinuxLibrary, SharedArmLinuxLibrary, SharedMacosLibrary]
+	let project = sharedBuild("shared-four", header: LongTotalHeader, entries: fourEntries(), libraries: libraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build, for Windows")
+	try project.expectDeclares(FourLibraryNames, what: "the file written for four")
+	try project.expectDeclares(FourLongAliases, what: "the file written for four")
+	let written = project.declarations()
+	project.rewrite("a ")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
+	_ = try project.builtFor(SharedArmLinuxTarget, what: "the build for arm64 Linux")
+	_ = try project.builtFor(SharedMacosTarget, what: "the build for macOS")
+	try Expect.equal(project.declarations(), expected: written, message: "a build wrote the file")
+	project.rewrite("b ")
+	try project.skipsFor(SharedWindowsTarget, what: "the build for Windows after those of the others")
+	project.rewrite("c ")
+	try project.skipsFor(SharedLinuxTarget, what: "the build for x64 Linux after that for Windows")
+	project.discard()
+end 'one file is written for four targets, and the build of each agrees with it'

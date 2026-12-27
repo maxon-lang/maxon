@@ -1,30 +1,242 @@
-// A file of declarations that several targets share is mended by the lines that a build gives to paste, which keep from a target
-// what it cannot have.
+// What a build writes into a file of declarations that several targets share, and how the lines that it gives to paste mend
+// that file, which keep from a target what it cannot have.
+
+let WindowsAndLinuxLibraries = [SharedWindowsLibrary, SharedLinuxLibrary]
+
+let EveryRowDeclaration = "int total_of_every_row(int a);\n"
+
+// A record and a function of one name, as `struct stat` stands beside `stat()`.
+let TotalRecordDiffers = "#ifdef _WIN32\nstruct total \{ int a; int b; \};\n#else\nstruct total \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct total t);\n"
+
+let TotalRecordAndFunctionDiffer = "#ifdef _WIN32\nstruct total \{ int a; int b; \};\nint total(int a, int b);\n#else\nstruct total \{ int a; long long b; \};\nint total(int a, double b);\n#endif\nint total_of_every_row(struct total t);\n"
+
+// C's `char` is signed on x64 and unsigned on arm64 Linux, so a typedef of it that Windows or x64 Linux wrote does not hold
+// there.
+let CharHeader = "typedef char letter_t;\nint total(int a, int b);\nint total_of_every_row(letter_t c);\n"
+
+// A typedef of `wchar_t` and a constant that depends on the width of `long`: both are written once, as the writing target has
+// them.
+let WidthValuesHeader = "#include <wchar.h>\ntypedef wchar_t wide_t;\n#define LONG_BYTES sizeof(long)\nint total(int a, int b);\nint total_of_every_row(wide_t w);\n"
 
 // A function that the header declares for every target and one library does not have.
 let RowHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
 
 let RowlessMacosLibrary = "libtotal-macho-arm64-without-every-row.dylib"
 
+// A function that takes more arguments on macOS than a foreign function can.
+let VariadicRowHeader = "int total(int a, int b);\n#ifdef __APPLE__\nint total_of_every_row(const char *format, ...);\n#else\nint total_of_every_row(int a);\n#endif\n"
+
+// A record and an enumeration that Windows declares otherwise: each ends in a line of its own.
+let BlockHeader = "#ifdef _WIN32\nenum colour \{ red = 1, green = 2 \};\nstruct pair \{ int a; int b; \};\n#else\nenum colour \{ red = 1, green = 3 \};\nstruct pair \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct pair p, enum colour c);\n"
+
+// The library of each target in turn stands in one file, for an entry with no `target:`.
+let OneNameLibrary = "total.so"
+
+let DifferingRowHeader = "int total(int a, int b);\n#ifdef _WIN32\nint total_of_every_row(int a);\n#else\nint total_of_every_row(long long a);\n#endif\n"
+
+let LinuxArm = "#elseif os(Linux)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
+let WrongLinuxAlias = "#elseif os(Linux)\n\ttypealias total_id = int(i32.min to i32.max) implements CInt\n#endif\n"
+
+let SharedLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#endif\n"
+
+let SharedLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
+let ThreeLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#elseif os(macOS)\n\tlet totalLibrary = \"libtotal-macho-arm64.dylib\"\n#endif\n"
+
+let ThreeLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux) or os(macOS)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
+let ThreeLibraries = [SharedWindowsLibrary, SharedLinuxLibrary, SharedMacosLibrary]
+
+function threeEntries() returns StagedEntries
+	var entries = windowsAndLinux()
+	entries.push(sharedEntry(SharedMacosTarget, library: SharedMacosLibrary))
+	return entries
+end 'threeEntries'
+
+function oneNameEntry(target String = "") returns StagedEntry
+	return StagedEntry.make("Total", header: StagedHeaderName, library: OneNameLibrary, output: StagedDeclarationsName, target: target.clone())
+end 'oneNameEntry'
+
+// keptFromMacosEntries list Windows and macOS, whose library is the one given.
+function keptFromMacosEntries(macosLibrary String) returns StagedEntries
+	return [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedMacosTarget, library: macosLibrary.clone())]
+end 'keptFromMacosEntries'
+
+// expectWrittenAlike holds the build for writer to write a file that declares names and aliases, with which the build for
+// each of others agrees as it is.
+function expectWrittenAlike(mutates project StagedProject, writer String, names String, aliases String, others StringArray) throws TestFailure
+	_ = try project.builtFor(writer, what: "the first build")
+	try project.expectDeclares(names, what: "the file that the first build wrote")
+	try project.expectDeclares(aliases, what: "the file that the first build wrote")
+	let written = project.declarations()
+	for target in others 'others'
+		_ = try project.builtFor(target, what: "the build for {target}")
+	end 'others'
+	try Expect.equal(project.declarations(), expected: written, message: "a build wrote the file")
+end 'expectWrittenAlike'
+
+// expectBothKept has writer write the file of the header for itself and for reader, and holds one paste to make both agree.
+// The header has a `total` that the program's caller cannot call.
+function expectBothKept(mutates project StagedProject, writer String, reader String, wanted StringArray) throws TestFailure
+	project.write(StagedCallerName, content: UncalledSum)
+	_ = try project.builtFor(writer, what: "the first build")
+	_ = try project.expectOnePaste(writer, reader: reader, wanted: wanted)
+	try project.expectDeclares("type total\n", what: "the pasted file")
+	try project.expectDeclares("foreign function total(", what: "the pasted file")
+end 'expectBothKept'
+
 // expectKeptFromMacos builds for Windows a file that declares a function which macOS cannot have, pastes what the build for
 // macOS gives, and holds both builds to agree with the pasted file. project lists an entry for each of the two.
 function expectKeptFromMacos(mutates project StagedProject) throws TestFailure
 	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
 	try project.expectDeclares("foreign function total_of_every_row(", what: "the file written by Windows")
-	let said = try project.expectRefused(project.buildFor(SharedMacosTarget), code: "E3937", wanted: [LinesMarker, "#if os(Windows)"], what: "the build for the target that cannot have it")
+	let said = try project.expectRefusedUnwritten(SharedMacosTarget, wanted: [LinesMarker, "#if os(Windows)"])
 	try expectSettled(said, name: "total_of_every_row")
-	try project.expectPasted(said)
-	let pastedText = project.declarations()
-	try project.expectAccepted(try project.checkFor(SharedMacosTarget), what: "the check of the pasted file for macOS")
-	_ = try project.builtFor(SharedMacosTarget, what: "the build for macOS after the paste")
-	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after the paste")
+	let pastedText = try project.expectMended(said, checked: SharedMacosTarget, built: [SharedMacosTarget, SharedWindowsTarget])
 	// The comparison is kept: a declaration that is not for this target leaves nothing to mend.
 	try project.skipsFor(SharedMacosTarget, what: "the build for macOS of which nothing changed")
 	try Expect.equal(project.declarations(), expected: pastedText, message: "a build wrote the pasted file")
 end 'expectKeptFromMacos'
 
+test 'the first writing of a shared file asks for the library of every entry that shares it'
+	var project = StagedProject.make("shared-missing", header: LongTotalHeader, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary])
+	_ = try project.expectRefused(project.buildFor(SharedWindowsTarget), code: "E3939", wanted: [SharedLinuxLibrary, SharedLinuxTarget, "File.exists"], what: "the first build without the other target's library")
+	try Expect.isFalse(project.holds(StagedDeclarationsName), message: "that build wrote the file")
+	project.ended()
+end 'the first writing of a shared file asks for the library of every entry that shares it'
+
+test 'a shared file that is there asks for the library of the target at hand alone'
+	var project = StagedProject.make("shared-there", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	project.delete(SharedLinuxLibrary)
+	try project.skipsFor(SharedWindowsTarget, what: "the build without the other target's library")
+	project.write(StagedHeaderName, content: "{LongTotalHeader}{EveryRowDeclaration}")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build that adds without the other target's library")
+	try project.expectDeclares("foreign function total_of_every_row(a CInt) returns CInt", what: "the file that the build added to")
+	project.ended()
+end 'a shared file that is there asks for the library of the target at hand alone'
+
+test 'one file is written for two targets, and the build of each agrees with it'
+	var project = StagedProject.make("shared-two", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	try expectWrittenAlike(project, writer: SharedWindowsTarget, names: SharedLibraryNames, aliases: SharedLongAliases, others: [SharedLinuxTarget])
+	try project.skipsFor(SharedWindowsTarget, what: "the build for Windows after that for Linux")
+	try project.skipsFor(SharedLinuxTarget, what: "the build for Linux after that for Windows")
+	project.ended()
+end 'one file is written for two targets, and the build of each agrees with it'
+
+test 'the file that the other target writes first holds the same'
+	var project = StagedProject.make("shared-two-linux-first", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	try expectWrittenAlike(project, writer: SharedLinuxTarget, names: SharedLibraryNames, aliases: SharedLongAliases, others: [SharedWindowsTarget])
+	project.ended()
+end 'the file that the other target writes first holds the same'
+
+test 'a record that differs keeps the function of its name, which does not'
+	var project = StagedProject.make("shared-stat-record", header: TotalRecordDiffers, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	try expectBothKept(project, writer: SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "var b as CInt64"])
+	project.ended()
+end 'a record that differs keeps the function of its name, which does not'
+
+test 'a record and a function of one name that both differ are each given their own, from Windows to Linux'
+	var project = StagedProject.make("shared-stat-to-linux", header: TotalRecordAndFunctionDiffer, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	try expectBothKept(project, writer: SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "var b as CInt64", "b CDouble"])
+	project.ended()
+end 'a record and a function of one name that both differ are each given their own, from Windows to Linux'
+
+test 'a record and a function of one name that both differ are each given their own, from Linux to Windows'
+	var project = StagedProject.make("shared-stat-to-windows", header: TotalRecordAndFunctionDiffer, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	try expectBothKept(project, writer: SharedLinuxTarget, reader: SharedWindowsTarget, wanted: [LinesMarker, "var b as CInt", "b CInt) returns"])
+	project.ended()
+end 'a record and a function of one name that both differ are each given their own, from Linux to Windows'
+
+test 'a `char` that one architecture has unsigned is refused there, with lines that name the architecture'
+	var entries = windowsAndLinux()
+	entries.push(sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary))
+	var project = StagedProject.make("shared-char", header: CharHeader, entries: entries, libraries: [SharedWindowsLibrary, SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux, which has the same `char`")
+	let said = try project.expectRefusedUnwritten(SharedArmLinuxTarget, wanted: [LinesMarker, "arch(arm64)", "typealias letter_t = int(0 to u8.max) implements CUint8"])
+	_ = try project.expectMended(said, checked: SharedArmLinuxTarget, built: [SharedArmLinuxTarget, SharedLinuxTarget, SharedWindowsTarget])
+	project.ended()
+end 'a `char` that one architecture has unsigned is refused there, with lines that name the architecture'
+
+test 'a value that differs on another target is refused there, with the lines that give each target its own'
+	var project = StagedProject.make("shared-widths", header: WidthValuesHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares("let LONG_BYTES = 4 as CSize", what: "the file written by Windows")
+	let said = try project.expectRefusedUnwritten(SharedLinuxTarget, wanted: [LinesMarker, "'LONG_BYTES' differs", "let LONG_BYTES = 8 as CSize", "typealias wide_t = int(i32.min to i32.max) implements CInt32"])
+	try Expect.isFalse(said.contains("delete it and build again"), message: "a file of two targets is told to be deleted:\n{said}")
+	_ = try project.expectMended(said, checked: SharedLinuxTarget, built: [SharedLinuxTarget, SharedWindowsTarget])
+	project.ended()
+end 'a value that differs on another target is refused there, with the lines that give each target its own'
+
 test 'a function that one library lacks is refused there, with the lines that keep it from that target'
-	var project = StagedProject.make("shared-rowless", header: RowHeader, entries: [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedMacosTarget, library: RowlessMacosLibrary)], libraries: [SharedWindowsLibrary, RowlessMacosLibrary])
+	var project = StagedProject.make("shared-rowless", header: RowHeader, entries: keptFromMacosEntries(RowlessMacosLibrary), libraries: [SharedWindowsLibrary, RowlessMacosLibrary])
 	try expectKeptFromMacos(project)
 	project.ended()
 end 'a function that one library lacks is refused there, with the lines that keep it from that target'
+
+test 'a function that one header cannot give a target is refused there, with the lines that keep it from that target'
+	var project = StagedProject.make("shared-variadic", header: VariadicRowHeader, entries: keptFromMacosEntries(SharedMacosLibrary), libraries: [SharedWindowsLibrary, SharedMacosLibrary])
+	try expectKeptFromMacos(project)
+	project.ended()
+end 'a function that one header cannot give a target is refused there, with the lines that keep it from that target'
+
+test 'a record and an enumeration that differ on another target are given each its own'
+	var project = StagedProject.make("shared-blocks", header: BlockHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	let said = try project.expectRefusedUnwritten(SharedLinuxTarget, wanted: [LinesMarker, "#elseif os(Linux)", "green", "var b "])
+	// A file of several targets gives no record its size.
+	try Expect.isFalse(said.contains("// struct pair, "), message: "a record of a shared file is given its size:\n{said}")
+	_ = try project.expectMended(said, checked: SharedLinuxTarget, built: [SharedLinuxTarget, SharedWindowsTarget])
+	project.ended()
+end 'a record and an enumeration that differ on another target are given each its own'
+
+test 'a difference of an entry with no target says to give each target an entry, and following it mends both'
+	var project = StagedProject.make("no-target", header: DifferingRowHeader, entries: [oneNameEntry()], libraries: StringArray.create(0))
+	project.copyLibrary(SharedWindowsLibrary, to: OneNameLibrary)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for the first target")
+	project.copyLibrary(SharedLinuxLibrary, to: OneNameLibrary)
+	let said = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: ["'total_of_every_row' differs", "give each target an entry of its own", "`target:`", "the same `output:`"], what: "the build for the second target")
+	try Expect.isTrue(said.contains("delete it"), message: "the error no longer says what mends a file that is stale:\n{said}")
+	project.list([oneNameEntry(SharedWindowsTarget), oneNameEntry(SharedLinuxTarget)])
+	// The library's name differs too, which is said first: the declarations are compared once the file holds it.
+	for what in ["the lines of the library's name", "the lines of the function"] 'pastes'
+		let lines = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker], what: what)
+		try project.expectPasted(lines)
+	end 'pastes'
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for the second target after the pastes")
+	project.copyLibrary(SharedWindowsLibrary, to: OneNameLibrary)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for the first target after the paste")
+	project.ended()
+end 'a difference of an entry with no target says to give each target an entry, and following it mends both'
+
+test 'a build compares and completes the branch of its own target alone'
+	var project = StagedProject.make("shared-branches", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares(LinuxArm, what: "the file written for both")
+	project.write(StagedDeclarationsName, content: project.declarations().replace(LinuxArm, with: WrongLinuxAlias))
+	try project.expectDeclares(WrongLinuxAlias, what: "the edited file")
+	project.write(StagedHeaderName, content: "{LongTotalHeader}{EveryRowDeclaration}")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows, which adds what the header gained")
+	try project.expectDeclares(WrongLinuxAlias, what: "the file that the build for Windows added to")
+	try project.expectDeclares("foreign function total_of_every_row(a CInt) returns CInt", what: "the file that the build for Windows added to")
+	let said = try project.expectRefusedUnwritten(SharedLinuxTarget, wanted: ["total_id"])
+	try Expect.isFalse(said.contains("delete it and build again"), message: "a file of two targets is told to be deleted:\n{said}")
+	project.ended()
+end 'a build compares and completes the branch of its own target alone'
+
+test 'one file is written for three targets, and the build of each agrees with it'
+	var project = StagedProject.make("shared-three", header: LongTotalHeader, entries: threeEntries(), libraries: ThreeLibraries)
+	try expectWrittenAlike(project, writer: SharedWindowsTarget, names: ThreeLibraryNames, aliases: ThreeLongAliases, others: [SharedLinuxTarget, SharedMacosTarget])
+	project.ended()
+end 'one file is written for three targets, and the build of each agrees with it'
+
+test 'a third target listed later is given the lines to paste'
+	var project = StagedProject.make("shared-third", header: LongTotalHeader, entries: windowsAndLinux(), libraries: ThreeLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build, for two")
+	project.list(threeEntries())
+	let said = try project.expectRefusedUnwritten(SharedMacosTarget, wanted: [LinesMarker, "\"{SharedMacosLibrary}\""])
+	_ = try project.expectMended(said, checked: SharedMacosTarget, built: [SharedMacosTarget, SharedLinuxTarget, SharedWindowsTarget])
+	project.ended()
+end 'a third target listed later is given the lines to paste'

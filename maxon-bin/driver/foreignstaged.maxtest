@@ -414,3 +414,52 @@ function lineNumber(word String, heading String) returns Count throws TestFailur
 		return 0
 	end 'unread'
 end 'lineNumber'
+
+let SharedMacosLibrary = "libtotal-macho-arm64.dylib"
+
+// LongTotalHeader has a typedef of its own over C's `long`, whose range is another on Windows.
+let LongTotalHeader = "typedef long total_id;\ntotal_id total(total_id a, int b);\n"
+
+// UncalledSum stands where the caller of the library stands, in a case whose header has a `total` that it cannot call.
+let UncalledSum = "export function sum() returns String\n\treturn \"5\"\nend 'sum'\n"
+
+function windowsAndLinux() returns StagedEntries
+	return [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary)]
+end 'windowsAndLinux'
+
+extension StagedProject
+	function delete(name String)
+		let at = try FilePath.from(self.path(name)) otherwise panic("{name} is no path")
+		try File.delete(at) otherwise panic("{name} cannot be removed")
+	end 'delete'
+
+	// expectRefusedUnwritten holds the build for target to be refused with E3937, saying each of wanted, and to write nothing,
+	// and is what it said.
+	function expectRefusedUnwritten(target String, wanted StringArray) returns String throws TestFailure
+		let before = self.declarations()
+		let said = try self.expectRefused(self.buildFor(target), code: "E3937", wanted: wanted, what: "the build for {target}")
+		try Expect.equal(self.declarations(), expected: before, message: "that build wrote the file")
+		return said
+	end 'expectRefusedUnwritten'
+
+	// expectMended pastes the lines that said gives, holds the check for checked and the build for each of built to agree with
+	// the file then, and is its text.
+	function expectMended(said String, checked String, built StringArray) returns String throws TestFailure
+		try self.expectPasted(said)
+		let pastedText = self.declarations()
+		try self.expectAccepted(try self.checkFor(checked), what: "the check of the pasted file for {checked}")
+		for target in built 'targets'
+			_ = try self.builtFor(target, what: "the build for {target} after the paste")
+		end 'targets'
+		try Expect.equal(self.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+		return pastedText
+	end 'expectMended'
+
+	// expectOnePaste holds the build for reader to give lines of a file that writer wrote, which pasted as they are leave both
+	// builds agreeing with it, and is what that build said.
+	function expectOnePaste(writer String, reader String, wanted StringArray) returns String throws TestFailure
+		let said = try self.expectRefusedUnwritten(reader, wanted: wanted)
+		_ = try self.expectMended(said, checked: reader, built: [reader.clone(), writer.clone()])
+		return said
+	end 'expectOnePaste'
+end 'StagedProject'
