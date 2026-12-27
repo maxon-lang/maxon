@@ -2001,6 +2001,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 16:44:29 | 055033bb | The cases of a foreign build compile the runtime and the library once a run between them | 518000 | 9408 | 9141 | 9068 | 25813632 | 1962.5 | 2069.5 | eric-pc x64-windows | Lint +34.6% since 04ea43cf | 5205 | 120012 | 2.1 | 2.6 | 0.4 | 29920 | — | 259990865809 (index 97.818382, ddec260b) |
 | 2026-12-27 16:53:42 | 586a2b41 | Wsl.maxonRun draws the token of its run, so that no route ends the tree of another run | 518005 | 9245 | 9195 | 9158 | 25814144 | 1959.8 | 2066.2 | eric-pc x64-windows | Lint +33.7% since 04ea43cf | 5139 | 120017 | 2.6 | 2.3 | 1.6 | 29716 | — | 259885696340 (index 97.808786, 055033bb) |
 | 2026-12-27 16:53:49 | 9797d9aa | The fold ends on a loop that a folded branch cuts off from the entry | 518038 | 9587 | 9353 | 9267 | 25815296 | 1964.8 | 2068.4 | eric-pc x64-windows | Lint +33.4% since 04ea43cf | 5230 | 120017 | 2.8 | 1.7 | 0.9 | 29656 | — | 261562664845 (index 98.544933, 586a2b41) |
+| 2026-12-27 16:59:16 | 70804df8 | A harness of the scheduler lane that judged nothing in any of many runs fails | 518113 | 9336 | 9486 | 9093 | 25820416 | 1967.4 | 2069.1 | eric-pc x64-windows | Lint +34.0% since 04ea43cf | 5195 | 120017 | 0.3 | 3.0 | 0.2 | 29788 | — | 261618544416 (index 98.728159, 9797d9aa) |
 
 ## Accepted rises
 
@@ -3161,6 +3162,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 16:44:29 | 055033bb | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15359 | 1140.1 | 1.998 | 2.28 | 1.85 | — | 31543906 | 2.000 |
 | 2026-12-27 16:53:42 | 586a2b41 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15265 | 1136.5 | 1.998 | 2.17 | 1.83 | — | 31543906 | 2.000 |
 | 2026-12-27 16:53:49 | 9797d9aa | eric-pc x64-windows | 6 | 49431208 | 11070.7 | 15265 | 1136.9 | 1.998 | 2.33 | 1.84 | — | 31543906 | 2.000 |
+| 2026-12-27 16:59:16 | 70804df8 | eric-pc x64-windows | 6 | 49431208 | 11070.7 | 15218 | 1147.9 | 1.998 | 2.14 | 1.81 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
