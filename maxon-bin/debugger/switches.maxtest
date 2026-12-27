@@ -5,6 +5,8 @@
 
 	let oneProcessor = "MAXON_MAX_PROCS=1"
 
+	let noPreemption = "MAXON_PREEMPT=off"
+
 	// A function of the runtime that calls rt.stackSwitch.
 	let switchCaller = "runtime::switchToScheduler"
 
@@ -143,15 +145,22 @@
 		end 'chosen'
 	end 'reachSwitch'
 
+	// The one processor is with main's thread from its lap to the switch, so no other thread makes one between.
 	function reachOffAnother(mutates engine DebugEngine with PtraceHost, entry Count, start Count)
-		let name = ir.rtSymbol(ir.Rt.rtStackSwitch)
-		requireReached(reachFrom(engine, entry: entry, offset: start, name: name))
-		for _ in 0 upto mostDoorStops 'stops'
-			if mainOnAnother(engine) then return
-			requireReached(stopOnceAt(engine, offset: start, name: name))
-		end 'stops'
-		panic("main leaves no thread but the first")
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: lapName), name: lapName, nth: lapElsewhere))
+		requireReached(stopOnceAt(engine, offset: start, name: ir.rtSymbol(ir.Rt.rtStackSwitch)))
+		if not mainOnAnother(engine) then panic("main leaves no thread but the first")
 	end 'reachOffAnother'
+
+	// reachAlone runs the stopped thread on to offset, the code of name, with every other thread held, so that the stop there is its own:
+	// the monitor comes to the runtime's code as often as the host lets it. The code between must wait for no other thread.
+	function reachAlone(mutates engine DebugEngine with PtraceHost, offset Count, name String)
+		let thread = engine.thread
+		engine.host.holdThreads(Option.some(thread))
+		requireReached(stopOnceAt(engine, offset: offset, name: name))
+		engine.host.letHeldGo()
+		if engine.thread != thread then panic("thread {engine.thread} came to {name} while it was held")
+	end 'reachAlone'
 
 	// mainOnAnother is whether the stopped thread is on main's green thread's stack and is not the program's first.
 	function mainOnAnother(engine DebugEngine with PtraceHost) returns bool
@@ -221,12 +230,20 @@
 		return program
 	end 'singleProcessor'
 
+	// unpreempted is a launch in which only the waits of the program's green threads take its one processor from a thread, so that the
+	// order of the switches is the program's own and not the host's schedule.
+	function unpreempted(built BuiltProgram) returns ProgramLaunch
+		var program = singleProcessor(built)
+		if program.assign(noPreemption).isSome() then panic("cannot set {noPreemption}")
+		return program
+	end 'unpreempted'
+
 	// sampledSwitch samples a program at one instruction of a switch, in a run of its own, and is the place, none past the switch.
 	// A walk that differs from the debugger's joins wrong.
 	function sampledSwitch(built BuiltProgram, start Count, chosen ChosenSwitch, steps Count, mutates wrong StringArray) returns Option with SwitchPlace
 		let reader = built.reader()
 		let textRva = FrameWalk.textRvaOf(reader)
-		var engine = launchedEngine(singleProcessor(built), reader: reader)
+		var engine = launchedEngine(unpreempted(built), reader: reader)
 		let stood = switchPlace(engine, entry: codeEntryOf(built.exe.path, textRva: textRva).unwrap(), start: start, chosen: chosen, steps: steps)
 		if stood.isSome() 'stood'
 			let place = stood.clone().unwrap()
@@ -464,21 +481,22 @@
 		if ast.Target.host().system == ast.TargetSystem.linux then walkEveryStub()
 	end 'a thread at every instruction of the routines of the entry stub that have a caller is walked to the callers it had at the first'
 
-	// The most stops at rt.hostCall before the one that a green thread's read of the clock makes.
-	let mostDoorStops = 64 as Count
+	// movingSource has main run on a thread that is not the program's first. Main alone calls lap, so a stop there is a place in main's
+	// own course. Each lap reads the clock before anything that another thread may hold up, and then sleeps, which gives the strand to
+	// holds: that pins the thread main has left before main can go on, so main's next lap is on another.
+	let movingSource = "typealias Bit = int(0 to 1)\n\ntypealias Laps = int(0 to 2)\n\nfunction holds() returns Bit\n\tlet pin = MachinePin.acquire()\n\tsleep(3600000)\n\tpin.release()\n\treturn 0\nend 'holds'\n\nfunction lap() returns Laps\n\tlet began = Clock.nowMs()\n\tlet held = async holds()\n\tsleep(1 if began > 0 else 2)\n\tlet further = lap()\n\treturn (await held) + further mod 2\nend 'lap'\n\nfunction main() returns ExitCode\n\treturn 0 if lap() == 0 else 1\nend 'main'\n"
 
-	// movingSource has main run on a thread that is not the program's first: each lap pins the thread that main leaves as it sleeps, so that
-	// another has to run it, and the first is pinned at the latest once every other that ran main is.
-	let movingSource = "typealias Bit = int(0 to 1)\n\ntypealias Laps = int(0 to 2)\n\nfunction holds() returns Bit\n\tlet pin = MachinePin.acquire()\n\tsleep(3600000)\n\tpin.release()\n\treturn 0\nend 'holds'\n\nfunction lap() returns Laps\n\tlet held = async holds()\n\tsleep(1)\n\tlet further = lap()\n\treturn (await held) + further mod 2\nend 'lap'\n\nfunction main() returns ExitCode\n\treturn 0 if lap() == 0 else 1\nend 'main'\n"
+	let lapName = "export::lap"
 
-	// doorOnGreen takes the program, a thread of which stands in the first call of rt.hostCall, to the first that main's green thread makes, on
-	// a thread that is not the program's first where elsewhere says so.
+	// The first lap that main begins on a thread that is not the program's first.
+	let lapElsewhere = 2 as Count
+
+	// doorOnGreen takes the program to a call of rt.hostCall that main's green thread makes, on a thread that is not the program's first
+	// where elsewhere says so.
 	function doorOnGreen(mutates engine DebugEngine with PtraceHost, door Count, elsewhere bool)
-		for _ in 0 upto mostDoorStops 'stops'
-			requireReached(stopOnceAt(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall)))
-			if mainOnAnother(engine) if elsewhere else onMain(engine) then return
-		end 'stops'
-		panic("main's green thread does not call rt.hostCall{" on another thread" if elsewhere else ""}")
+		requireReached(stopOnceAt(engine, offset: deliveryTarget(engine, name: lapName), name: lapName, nth: lapElsewhere if elsewhere else 1))
+		reachAlone(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall))
+		if not (mainOnAnother(engine) if elsewhere else onMain(engine)) then panic("main's green thread does not call rt.hostCall{" on another thread" if elsewhere else ""}")
 	end 'doorOnGreen'
 
 	// stepDoor takes the thread through the call of the door that it stands at the first instruction of. The word names the stack that the
@@ -523,10 +541,10 @@
 		panic("{door} did not return")
 	end 'stepDoor'
 
-	function stepEveryDoor(name String, source String, elsewhere bool)
-		let program = StubbedProgram.make(name, source: source)
+	function stepEveryDoor(name String, elsewhere bool)
+		let program = StubbedProgram.make(name, source: movingSource)
 		let door = deliveryTarget(program.built.code, name: ir.rtSymbol(ir.Rt.rtHostCall))
-		var engine = program.launched()
+		var engine = launchedEngine(unpreempted(program.built), reader: program.built.reader())
 		requireReached(reachFrom(engine, entry: program.entry, offset: door, name: ir.rtSymbol(ir.Rt.rtHostCall)))
 		if stepDoor(engine) != 0 then panic("a call from the thread's own stack left it")
 		doorOnGreen(engine, door: door, elsewhere: elsewhere)
@@ -536,26 +554,23 @@
 	end 'stepEveryDoor'
 
 	test 'the word for the running stack names the stack that a thread stands on at every instruction of rt.hostCall, but beside a change of the stack pointer'
-		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor("doors", source: stubbedSource, elsewhere: false)
+		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor("doors", elsewhere: false)
 	end 'the word for the running stack names the stack that a thread stands on at every instruction of rt.hostCall, but beside a change of the stack pointer'
 
 	test 'the word for the running stack names the own stack of whichever thread runs the green thread that calls rt.hostCall'
-		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor("moving-doors", source: movingSource, elsewhere: true)
+		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor("moving-doors", elsewhere: true)
 	end 'the word for the running stack names the own stack of whichever thread runs the green thread that calls rt.hostCall'
 
 	// nestingTest is a test of the runtime whose nestingFunction, which a door runs on the worker's stack, uses the door again.
 	let nestingTest = "a-call-that-leaves-the-green-thread-s-stack-runs-on-the-worker-s-and-keeps-the-green-one-to-walk-from.maxon"
 
-	let nestingFunction = "testInside"
+	let nestingFunction = "export::testInside"
 
 	// nestedDoorOf takes the thread to the first instruction of a door that the function nestingFunction uses.
 	function nestedDoorOf(mutates engine DebugEngine with PtraceHost, entry Count, door Count)
-		requireReached(reachFrom(engine, entry: entry, offset: door, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack)))
-		for _ in 0 upto mostDoorStops 'stops'
-			if engineWalk(engine).names.contains(nestingFunction) then return
-			requireReached(stopOnceAt(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack)))
-		end 'stops'
-		panic("{nestingFunction} uses no door")
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: nestingFunction), name: nestingFunction))
+		reachAlone(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack))
+		if not engineWalk(engine).names.contains(nestingFunction) then panic("{nestingFunction} uses no door")
 	end 'nestedDoorOf'
 
 	// NestedDoors is the list of nested doors as the debugger's stopped thread has it: the word of its context, and the one that the frame of
