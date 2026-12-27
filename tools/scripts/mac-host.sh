@@ -87,7 +87,7 @@ usage() {
 		"                                     archive and SHA256SUMS are downloaded here with gh and installed as" \
 		"                                     --seed-from installs them, its library included. --seed-from=DIR needs" \
 		"                                     --seed=TAG and installs the seed from DIR (a directory holding the" \
-		"                                     $MacTarget archive and SHA256SUMS that freeze-seed.sh writes) instead: both files are" \
+		"                                     $MacTarget archive and SHA256SUMS that release freeze-seed writes) instead: both files are" \
 		"                                     copied to the Mac and tools/scripts/fetch-seed.sh checks and unpacks them there," \
 		"                                     so TAG need not be published" \
 		"  run <session> <token> <program> [arguments...]" \

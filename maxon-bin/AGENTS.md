@@ -97,10 +97,10 @@ in its surroundings, a ```` ```maxon error ```` with its refusals, and shown out
 a distribution must be installed: the step fails without them and never skips), every spec test (failing when one that
 `specs/passed.txt` lists does not pass) and `fuzz`. Every file of `stdlib/` is edited by hand but the curves' generated
 `CombTables.maxon`, which the step `curve tables` holds to what `.\tools\gate.ps1 stdlib` writes.
-`.\tools\seed.ps1` (`./tools/seed.sh`) freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
-itself), `gate build`, `tools/scripts/freeze-seed.sh` (that compiler builds `maxon-bin/` for each native target, packaged as a
-release archive is, with the commit's `runtime/` and `stdlib/` beside it) and `tools/scripts/publish-seed.sh` (refused where git is in the middle of something in the checkout, `gate settled`; otherwise the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
-created, `tools/scripts/seed-tag` written); the pin is then committed. Every gate whose parts include `main` holds the host's
+`.\tools\seed.ps1` (`./tools/seed.sh`), which start `gate seed`, freeze and publish a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
+itself), `gate build`, `release freeze-seed` (that compiler builds `maxon-bin/` for each native target, packaged as a
+release archive is, with the commit's `runtime/` and `stdlib/` beside it) and `release publish-seed` (refused where git is in the middle of something in the checkout, `gate settled`; otherwise the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
+created, `tools/scripts/seed-tag` written; `gate seed --dry-run` sends nothing); the pin is then committed (docs/RELEASING.md, "Renewing the seed"). Every gate whose parts include `main` holds the host's
 seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identical to it).
 
 - **Under WSL**, on a checkout of a Windows drive, permission bits bind only where the mount records them (the `metadata` option of

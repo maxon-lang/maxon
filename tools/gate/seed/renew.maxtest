@@ -1,0 +1,62 @@
+// gate seed: the order of its steps, where it stops, and that it gives the machine's lock up before it publishes.
+
+// A renewal that notes each step, and fails the one named.
+type ScriptedRenewal implements RenewalSteps
+	var steps as StringArray
+	var failing as String
+
+	static function make(failing String) returns Self
+		return Self{steps: StringArray.create(0), failing: failing.clone()}
+	end 'make'
+
+	function chain(mutates self) throws sys.Failure
+		try self.noted("chain")
+	end 'chain'
+
+	function build(mutates self) throws sys.Failure
+		try self.noted("build")
+	end 'build'
+
+	function release(mutates self, words StringArray) returns ExitCode throws sys.Failure
+		self.steps.push(words.joined(separator: " "))
+		let verb = try words.first() otherwise panic("release with no verb")
+		return 1 if verb == self.failing else 0
+	end 'release'
+
+	function unlock(mutates self)
+		self.steps.push("unlock")
+	end 'unlock'
+
+	function noted(mutates self, step String) throws sys.Failure
+		self.steps.push(step.clone())
+		if step == self.failing then throw sys.fail("{step} failed")
+	end 'noted'
+end 'ScriptedRenewal'
+
+// The exit code and the steps of a renewal given the words, the step `failing` failing.
+function renewalOf(words StringArray, failing String = "") returns String
+	let parsed = RenewalWords.parse(words)
+	if not parsed.isSome() then return "refused"
+	var renewal = ScriptedRenewal.make(failing)
+	let code = renewed(renewal, words: parsed.clone().unwrap())
+	return "{code}: {renewal.steps.joined(separator: ", ")}"
+end 'renewalOf'
+
+test 'the chain, the build and the freeze run under the lock, which is given up before the publication'
+	Expect.equal(renewalOf(StringArray.create(0)), expected: "0: chain, build, freeze-seed, unlock, publish-seed")
+	Expect.equal(renewalOf(["--dry-run", "--date=2026-03-09"]), expected: "0: chain, build, freeze-seed --date=2026-03-09, unlock, publish-seed --dry-run")
+end 'the chain, the build and the freeze run under the lock, which is given up before the publication'
+
+test 'the first step that fails ends the renewal, with the lock given up'
+	Expect.equal(renewalOf(StringArray.create(0), failing: "chain"), expected: "1: chain, unlock")
+	Expect.equal(renewalOf(StringArray.create(0), failing: "build"), expected: "1: chain, build, unlock")
+	Expect.equal(renewalOf(StringArray.create(0), failing: "freeze-seed"), expected: "1: chain, build, freeze-seed, unlock")
+	Expect.equal(renewalOf(StringArray.create(0), failing: "publish-seed"), expected: "1: chain, build, freeze-seed, unlock, publish-seed")
+end 'the first step that fails ends the renewal, with the lock given up'
+
+test 'gate seed takes --date= and --dry-run, and refuses any other word before it runs a step'
+	for word in ["--date", "--dryrun", "--help-me", "v1.0.0"] 'words'
+		Expect.equal(renewalOf([word.clone()]), expected: "refused", message: word)
+	end 'words'
+	Expect.equal(runRenewal("../..", args: ["--bogus"], table: hosts.fixtureTargets()), expected: 2)
+end 'gate seed takes --date= and --dry-run, and refuses any other word before it runs a step'

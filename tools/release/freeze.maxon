@@ -1,0 +1,200 @@
+// `release freeze-seed`: the compiler of HEAD, cross-built for each release target and packed with the `runtime/` and `stdlib/` of
+// that commit, as the bootstrap seed that `release publish-seed` publishes. It sends nothing and does not write the pin.
+//
+// The compiler that runs it must be built from the commit that it freezes, since the seed is whatever that compiler writes and
+// the tag is cut at HEAD: an uncommitted source and a compiler older than a source are refused.
+
+let seedDateFlag = "--date="
+
+// The widths of the parts of YYYY-MM-DD.
+let seedDatePartWidths = [4, 2, 2]
+
+let seedDateSeparator = "-"
+
+// Where the compiler's own sources are, beside its library.
+let compilerDirectoryName = "maxon-bin"
+
+// A file of this suffix is prose, which no build reads.
+let proseSuffix = ".md"
+
+// The build cache that a compiler keeps beside what it builds, which is no source.
+let buildCacheDirectory = ".maxon"
+
+let nanosPerUnixSecond = 1000000000
+
+union FreezeRequest
+	help
+	refused(message String)
+	freeze(date Option with String)
+end 'FreezeRequest'
+
+function freezeSeedUsage() returns StringArray
+	return ["release freeze-seed [{seedDateFlag}YYYY-MM-DD]", "    build the compiler of HEAD for each release target into {seedDistDirectory}/, as a bootstrap seed tagged with the date", "    (today in UTC) and the commit"]
+end 'freezeSeedUsage'
+
+function isSeedDate(text String) returns bool
+	let parts = text.split(seedDateSeparator)
+	if parts.count() != seedDatePartWidths.count() then return false
+	for (i, part) in parts.enumerated() 'parts'
+		let width = try seedDatePartWidths.get(i) otherwise panic("isSeedDate: as many parts as widths")
+		if part.byteLength() != width or not isMadeOf(part, bytes: decimalDigits) then return false
+	end 'parts'
+	return true
+end 'isSeedDate'
+
+function freezeRequest(args StringArray) returns FreezeRequest
+	var date = Option.none as Option with String
+	for arg in args 'arguments'
+		if isHelpFlag(arg) then return FreezeRequest.help
+		let given = try arg.cutPrefix(seedDateFlag) otherwise return FreezeRequest.refused(unknownWordMessage(arg))
+		if not isSeedDate(given) then return FreezeRequest.refused(unknownWordMessage(arg))
+		date = Option.some(given.clone())
+	end 'arguments'
+	return FreezeRequest.freeze(date)
+end 'freezeRequest'
+
+// The day of the moment in UTC, as YYYY-MM-DD.
+function utcDay(seconds UnixSeconds) returns String
+	let nanos = try seconds * nanosPerUnixSecond otherwise panic("utcDay: a moment past the clock")
+	let moment = WallClock.rfc3339Millis(nanos as UnixNanos)
+	let parts = moment.split("T")
+	return (try parts.first() otherwise panic("utcDay: a timestamp has a date")).clone()
+end 'utcDay'
+
+function runFreezeSeed(args StringArray, root String, host ReleaseHost, mutates processes P, mutates clock C, mutates terminal T) uses P, C, T returns ExitCode where P implements ProcessDoor, C implements ClockDoor, T implements Terminal
+	match freezeRequest(args) 'request'
+		help then return saidUsage(freezeSeedUsage(), terminal: terminal)
+		refused(message) then return refusedArguments(message, terminal: terminal)
+		freeze(date) then return frozen(root, date: seedDate(date, now: clock.unixSeconds()), host: host, processes: processes, terminal: terminal)
+	end 'request'
+end 'runFreezeSeed'
+
+function seedDate(given Option with String, now UnixSeconds) returns String
+	match given 'date'
+		some(named) then return named.clone()
+		none then return utcDay(now)
+	end 'date'
+end 'seedDate'
+
+function frozen(root String, date String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns ExitCode where P implements ProcessDoor, T implements Terminal
+	try freezeSeed(root, date: date, host: host, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		terminal.complain(refusal.message())
+		return exitFailed
+	end 'refused'
+	return exitOK
+end 'frozen'
+
+function freezeSeed(root String, date String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+	try requireBuiltCompiler(root, host: host)
+	let targets = try releaseTargetsOrRefuse(root)
+	// The notes name the version that this host's compiler of the seed answers, so the host must be a target.
+	let hostTarget = try hostReleaseTarget(targets, host: host)
+	let commit = (try requiredGit(root, arguments: ["rev-parse", "HEAD"], processes: processes)).trim().clone()
+	try requireCommittedSources(root, processes: processes)
+	try requireCompilerNewerThanSources(root, host: host)
+	let tag = "{seedTagPrefix}{seedTagSeparator}{date}{seedTagSeparator}{commit.sliceBytes(0, endPos: seedCommitAbbreviation)}"
+	// A freeze that stops part of the way leaves no tag to publish.
+	try removeFile(try atRoot(root, name: seedTagFile))
+	try removeDirectory(try atRoot(root, name: seedDistDirectory))
+	try makeDirectory(try atRoot(root, name: seedDistDirectory))
+	var archives = StringArray.create(0)
+	var hostAnswer = Option.none as Option with String
+	for target in targets 'targets'
+		let answer = try freezeTarget(root, target: target, tag: tag, asksVersion: target.name == hostTarget.name, host: host, processes: processes, terminal: terminal)
+		if answer.isSome() then hostAnswer = answer.clone()
+		archives.push(target.archiveName(tag))
+	end 'targets'
+	var version as String
+	match hostAnswer 'answered'
+		some(said) then version = said.clone()
+		none then panic("freezeSeed: the host is one of the targets")
+	end 'answered'
+	let checksums = try writeChecksums(try atRoot(root, name: seedDistDirectory), names: archives)
+	try writeFile(try atRoot(root, name: seedNotesFile), text: seedNotes(commit, version: version))
+	try writeFile(try atRoot(root, name: seedTagFile), text: "{tag}\n")
+	terminal.say("release: {tag} is ready and NOT published. Compiler: {version}")
+	for line in checksums.lines() 'checksums'
+		terminal.say("{checksumIndent}{line}")
+	end 'checksums'
+end 'freezeSeed'
+
+// freezeTarget builds and packs the seed of one target, and gives what its compiler answers to `version` where it is asked.
+function freezeTarget(root String, target ReleaseTarget, tag String, asksVersion bool, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T returns Option with String throws Refusal where P implements ProcessDoor, T implements Terminal
+	let output = try CrossOutput.fresh(root, beside: seedDistDirectory, target: target)
+	let log = "{seedWorkDirectory}/build-{target.name}.log"
+	terminal.say("release: building {target.name} (log: {log})")
+	let arguments = try selfArguments(root, output: output.compiler, target: target, host: host, processes: processes, terminal: terminal)
+	try crossBuild(root, arguments: arguments, output: output.compiler, report: BuildReport.logged(log), target: target, host: host, processes: processes, terminal: terminal)
+	try stageArchive(root, directory: seedDistDirectory, kind: ArchiveKind.seed, target: target, version: tag, compiler: output.compiler, host: host, processes: processes, terminal: terminal)
+	var answer = Option.none as Option with String
+	if asksVersion 'native'
+		let program = try atRoot(root, name: output.compiler)
+		let said = try requiredRun(ProcessRequest.of(program.path, arguments: ["version"], directory: root), processes: processes, terminal: terminal)
+		answer = Option.some(said.stdout.trim().clone())
+	end 'native'
+	try removeDirectory(try atRoot(root, name: output.directory))
+	return answer
+end 'freezeTarget'
+
+function compilerSources() returns StringArray
+	var directories = [compilerDirectoryName.clone()]
+	directories.append(libraryDirectories.clone())
+	return directories
+end 'compilerSources'
+
+function requireCommittedSources(root String, mutates processes P) uses P throws Refusal where P implements ProcessDoor
+	var arguments = ["status", "--porcelain", "--"]
+	arguments.append(compilerSources())
+	arguments.push(":!*{proseSuffix}")
+	let changes = (try requiredGit(root, arguments: arguments, processes: processes)).trimEnd().clone()
+	if changes.isEmpty() then return
+	throw Refusal.because("release: uncommitted changes under {compilerSources().joined(separator: " ")} — the seed is cut at HEAD:\n{changes}")
+end 'requireCommittedSources'
+
+function requireCompilerNewerThanSources(root String, host ReleaseHost) throws Refusal
+	let compiler = host.compilerProgram()
+	let built = try modifiedNanos(try atRoot(root, name: compiler))
+	for directory in compilerSources() 'directories'
+		match consumes try sourceNewerThan(try atRoot(root, name: directory), since: built) 'found'
+			some(source) then throw Refusal.because("release: {source.path} is newer than {compiler} — remove the compiler and run gate build")
+			none then break
+		end 'found'
+	end 'directories'
+end 'requireCompilerNewerThanSources'
+
+function modifiedNanos(path FilePath) returns UnixNanos throws Refusal
+	let info = try File.info(path) otherwise throw Refusal.because(cannotReadMessage(path.path))
+	return try info.modifiedTime.unixNanos() otherwise panic("modifiedNanos: the time of {path.path} is past the clock")
+end 'modifiedNanos'
+
+// The first source below the directory that was written after `since`, none where there is none.
+function sourceNewerThan(directory FilePath, since UnixNanos) returns Option with FilePath throws Refusal
+	for entry in try entriesOf(directory) 'entries'
+		let mode = try File.linkMode(entry) otherwise throw Refusal.because(cannotReadMessage(entry.path))
+		if mode.kind == FileKind.directory 'below'
+			if entry.filename() == buildCacheDirectory then continue 'entries'
+			match consumes try sourceNewerThan(entry, since: since) 'found'
+				some(source) then return Option.some(source)
+				none then continue 'entries'
+			end 'found'
+		end 'below'
+		if mode.kind != FileKind.regular or entry.filename().endsWith(proseSuffix) then continue 'entries'
+		if (try modifiedNanos(entry)) > since then return Option.some(entry.clone())
+	end 'entries'
+	return Option.none
+end 'sourceNewerThan'
+
+function seedNotes(commit String, version String) returns String
+	var lines = ["Frozen bootstrap seed, not a release. Built from commit {commit} by `release freeze-seed`.", ""]
+	lines.push("Each archive holds the compiler for one target, with the `runtime/` and `stdlib/` of that commit beside it.")
+	lines.push("`{seedPinFile}` pins this tag and")
+	lines.push("`tools/scripts/fetch-seed.sh` downloads it; CI and `tools/scripts/build-from-seed.sh` build the tree with it.")
+	lines.push("It is a pre-release so that `releases/latest`, which the installers and `maxon upgrade` follow, never")
+	lines.push("resolves to it. Never move this tag or replace an asset: the pin means exactly these bytes.")
+	lines.append(["", "Compiler: {version}", "", "`{checksumsAsset}` lists the archives."])
+	return endedLines(lines)
+end 'seedNotes'
+
+function freezeSeedVerb(args StringArray, mutates doors LiveDoors) returns ExitCode
+	return runFreezeSeed(args, root: runRoot, host: liveHost(), processes: doors.processes, clock: doors.clock, terminal: doors.terminal)
+end 'freezeSeedVerb'

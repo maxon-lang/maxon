@@ -160,18 +160,22 @@ allocated, the processor time, the peak memory and the time of each stage are pr
 
 ## Renewing the seed
 
-The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` is to use a language feature that the seed does not compile
-or a library API that its release's library does not have; `runtime/` and `stdlib/` never wait for a renewal. Land the feature written
-without using it, renew the seed, and commit the new pin with the first use of the feature. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and
-`./tools/seed.sh` on Linux and macOS are the freeze and the publish in one command, each with an authenticated `gh`:
+The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` or `tools/release/` is to use a
+language feature that the seed does not compile or a library API that its release's library does not have; `runtime/` and `stdlib/` never
+wait for a renewal. Land the feature written without using it, renew the seed, and commit the new pin with the first use of the feature.
+`.\tools\seed.ps1` on Windows and `./tools/seed.sh` on Linux and macOS start `gate seed`, the freeze and the publish in one command, which
+needs a `gh` that may write to the repository:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself.
 2. `gate build` builds the compiler at `maxon-bin/.maxon/`.
-3. `tools/scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built on Windows)
-   under its final name, and packages each as a release archive with `SHA256SUMS`. It refuses a compiler older than a source under
+3. `release freeze-seed` has that compiler build `maxon-bin/` for each native target (another system's is cross-built) under its final
+   name, and packs each with the `runtime/` and `stdlib/` of `HEAD` and `SHA256SUMS`. It refuses a compiler older than a source under
    `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them, because the tag is cut at `HEAD`.
-4. `tools/scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives, and writes
-   `tools/scripts/seed-tag`, which the caller commits.
+4. `release publish-seed` makes every check, then pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the
+   archives and `SHA256SUMS` last, and writes `tools/scripts/seed-tag`, which the caller commits. A publication that stopped part of the
+   way is run again.
+
+The first step that fails ends the renewal. `--dry-run` does the first three, makes the checks of the fourth and sends nothing.
 
 Continuous integration proves each platform's new seed: every gate holds the host's seed to reproducing itself. Old seeds stay published,
 because every `seed-*` release is pinned by some commit, and bisecting and a benchmark's control arm build from them.

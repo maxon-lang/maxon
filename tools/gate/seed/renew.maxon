@@ -1,0 +1,128 @@
+// gate seed renews the bootstrap seed: gate chain (the seed that builds the tree reproduces itself), gate build, then `release
+// freeze-seed` and `release publish-seed` (tools/release/). The first step that fails ends it with its exit code. The machine's
+// lock is held for all but the publication, which builds nothing, as a landing holds it by the step.
+
+export let renewCommand = "seed"
+
+// The words of freeze-seed and publish-seed that gate seed passes on.
+let freezeDateFlag = "--date="
+
+let publishDryRunFlag = "--dry-run"
+
+let freezeSeedVerb = "freeze-seed"
+
+let publishSeedVerb = "publish-seed"
+
+export let renewFlags = "[--date=YYYY-MM-DD] [--dry-run]"
+
+// What each verb of the release program is started with.
+type RenewalWords
+	var freeze as StringArray
+	var publish as StringArray
+
+	static function parse(args StringArray) returns Option with RenewalWords
+		var freeze = [freezeSeedVerb.clone()]
+		var publish = [publishSeedVerb.clone()]
+		for arg in args 'arguments'
+			if arg.startsWith(freezeDateFlag) 'date'
+				freeze.push(arg.clone())
+			end 'date' else if arg == publishDryRunFlag 'dry'
+				publish.push(arg.clone())
+			end 'dry' else 'unknown'
+				return Option.none
+			end 'unknown'
+		end 'arguments'
+		return Option.some(RenewalWords{freeze: freeze, publish: publish})
+	end 'parse'
+end 'RenewalWords'
+
+// The steps of a renewal, which a test scripts.
+interface RenewalSteps
+	function chain(mutates self) throws sys.Failure
+	// build makes the compiler of the sources and the release program.
+	function build(mutates self) throws sys.Failure
+	// release runs the release program that build made, with the words, and gives its exit code.
+	function release(mutates self, words StringArray) returns ExitCode throws sys.Failure
+	function unlock(mutates self)
+end 'RenewalSteps'
+
+type LiveRenewal implements RenewalSteps
+	var root as String
+	var table as hosts.Targets
+	var held as sys.MachineHold
+	var releaseProgram as Option with String
+
+	static function make(root String, consumes table hosts.Targets, consumes held sys.MachineHold) returns Self
+		return Self{root: root.clone(), table: table, held: held, releaseProgram: Option.none}
+	end 'make'
+
+	function chain(mutates self) throws sys.Failure
+		try provedHostSeed(self.root, table: self.table)
+	end 'chain'
+
+	// The compiler is removed first: a build keeps one that is current by its content, which freeze-seed, holding it to the
+	// times of its sources, refuses where a source was written again as it was.
+	function build(mutates self) throws sys.Failure
+		sys.remove(sys.inRoot(self.root, path: compilers.compilerPath()))
+		try compilers.Builder.make(self.root).build(self.table)
+		self.releaseProgram = Option.some(try programs.seedBuilt(self.root, source: programs.releaseSource, table: self.table))
+	end 'build'
+
+	function release(mutates self, words StringArray) returns ExitCode throws sys.Failure
+		var program = ""
+		match self.releaseProgram 'built'
+			some(path) then program = path.clone()
+			none then panic("gate seed: the release program is run before it is built")
+		end 'built'
+		let status = try sys.ranInheriting(self.root, env: sys.noEnvironment(), name: program, args: words, deadline: sys.stepDeadlineMs)
+		return sys.shellExitCodeOf(status)
+	end 'release'
+
+	function unlock(mutates self)
+		let taken = exchange(self.held, value: sys.MachineHold.none())
+		taken.release()
+	end 'unlock'
+
+	// A renewal ends with the lock given up, whatever unlock did.
+	function close(destructs self)
+		self.held.release()
+	end 'close'
+end 'LiveRenewal'
+
+export function runRenewal(root String, args StringArray, table hosts.Targets) returns ExitCode
+	let parsed = RenewalWords.parse(args)
+	if not parsed.isSome() 'refused'
+		printError("usage: gate {renewCommand} {renewFlags}\n")
+		return 2
+	end 'refused'
+	var held = try sys.holdMachineLock() otherwise (error) 'unlocked'
+		printError("{error.text()}\n")
+		return 1
+	end 'unlocked'
+	bindir.cleanBin(root, dir: compilers.binDirectory, keep: bindir.keeps(renewCommand, args: args))
+	var steps = LiveRenewal.make(root, table: table.clone(), held: held)
+	let code = renewed(steps, words: parsed.clone().unwrap())
+	steps.close()
+	return code
+end 'runRenewal'
+
+function renewed(mutates steps S, words RenewalWords) uses S returns ExitCode where S implements RenewalSteps
+	let frozen = try frozenSeed(steps, words: words) otherwise (error) 'failed'
+		print("{error.text()}\n")
+		steps.unlock()
+		return 1
+	end 'failed'
+	steps.unlock()
+	if frozen != 0 then return frozen
+	return try steps.release(words.publish) otherwise (error) 'unstarted'
+		print("{error.text()}\n")
+		return 1
+	end 'unstarted'
+end 'renewed'
+
+// The steps that hold the machine's lock, which end in the freeze's exit code.
+function frozenSeed(mutates steps S, words RenewalWords) uses S returns ExitCode throws sys.Failure where S implements RenewalSteps
+	try steps.chain()
+	try steps.build()
+	return try steps.release(words.freeze)
+end 'frozenSeed'

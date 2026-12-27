@@ -1,0 +1,214 @@
+// `release freeze-seed`: what it refuses, and the seed it writes for each release target, packed for real by the host's own
+// tools, the gate and the compiler stood in.
+
+let freezeDate = "2026-03-09"
+
+// The last second of freezeDate in UTC.
+let freezeDateLastSecond = 1773100799 as UnixSeconds
+
+let freezeSource = "maxon-bin/driver/main.maxon"
+
+// A tree with a source of the compiler, its built compiler newer than every source.
+function freezeRepository() returns TestRepository
+	let repository = stagingRepository()
+	repository.write(freezeSource, text: "compiler source\n")
+	// The compiler and its build cache are ignored, as the repository ignores them.
+	repository.write(".gitignore", text: "**/.maxon/\n")
+	_ = repository.commit("a source of the compiler")
+	standInWrite(repository.path(), path: liveHost().compilerProgram(), text: "the built compiler")
+	return repository
+end 'freezeRepository'
+
+function freezeTargets(repository TestRepository) returns ReleaseTargets
+	return try releaseTargets(repository.path()) otherwise (error) 'unread'
+		panic("{error.message()}")
+	end 'unread'
+end 'freezeTargets'
+
+// The stand-ins of a freeze whose every build writes its compiler.
+function freezeProcesses(repository TestRepository) returns StandInProcesses
+	var processes = StandInProcesses.make()
+	for target in freezeTargets(repository) 'targets'
+		let none = Option.none as Option with String
+		processes.scripted.on(standInSelfArgumentsCommand(target.name, directory: seedDistDirectory), stdout: standInSelfArguments(target.name, version: none, directory: seedDistDirectory))
+	end 'targets'
+	processes.buildWrites = [standInOutput.clone()]
+	return processes
+end 'freezeProcesses'
+
+function freezeRan(repository TestRepository, args StringArray, mutates processes StandInProcesses) returns VerbResult
+	var terminal = RecordedTerminal.make()
+	var clock = FixedClock.make(seconds: freezeDateLastSecond)
+	let status = runFreezeSeed(args, root: repository.path(), host: liveHost(), processes: processes, clock: clock, terminal: terminal)
+	return VerbResult.of(status, terminal: terminal)
+end 'freezeRan'
+
+// The tag of a freeze of the repository's HEAD on freezeDate.
+function freezeTag(repository TestRepository) returns String
+	return "seed-{freezeDate}-{repository.git(["rev-parse", "HEAD"]).sliceBytes(0, endPos: seedCommitAbbreviation)}"
+end 'freezeTag'
+
+// A freeze on freezeDate that is refused before any target is built.
+function freezeRefused(repository TestRepository) returns VerbResult throws TestFailure
+	var processes = freezeProcesses(repository)
+	let ran = freezeRan(repository, args: ["--date={freezeDate}"], processes: processes)
+	try Expect.isFalse(processes.commands().contains("selfargs"), message: "no target was built")
+	try Expect.isFalse(standInExists(repository.path(), name: seedTagFile), message: "no tag was written")
+	try Expect.isFalse(Directory.exists(standInPath(repository.path(), name: seedDistDirectory)), message: "nothing was packed")
+	return ran
+end 'freezeRefused'
+
+// The one archive of the target holds its compiler and HEAD's runtime/ and stdlib/, and nothing else.
+function freezeExpectArchive(repository TestRepository, target ReleaseTarget, tag String) throws TestFailure
+	let archive = target.archiveName(tag)
+	let stem = target.archiveStem(tag)
+	let compiler = "maxon{target.executableSuffix}"
+	var wanted = ["{stem}/{compiler}", "{stem}/runtime/runtime.maxon", "{stem}/stdlib/core/core.maxon"]
+	wanted.sort()
+	let into = standInUnpacked(repository.path(), archive: archive, directory: seedDistDirectory)
+	try Expect.equal(standInTree(into).joined(separator: "\n"), expected: wanted.joined(separator: "\n"), message: archive)
+	try Expect.equal(standInRead(into.path, name: "{stem}/{compiler}"), expected: "built compiler", message: archive)
+	try Expect.equal(standInRead(into.path, name: "{stem}/runtime/runtime.maxon"), expected: "runtime source\n", message: archive)
+	if target.archiveSuffix == tarGzSuffix then try Expect.isTrue(standInExecutableInTar(repository.path(), archive: archive, member: "{stem}/{compiler}", directory: seedDistDirectory), message: archive)
+	_ = Directory.removeTree(into)
+end 'freezeExpectArchive'
+
+test 'a freeze packs the compiler of each release target with HEAD\'s runtime/ and stdlib/, and writes the sums, the notes and the tag'
+	let repository = freezeRepository()
+	// What no build of the seed reads is no reason to refuse it: a change outside the compiler's sources, and prose and the build
+	// cache among them, however new.
+	repository.write("README.md", text: "changed\n")
+	repository.write("stdlib/notes.md", text: "uncommitted prose\n")
+	standInWrite(repository.path(), path: "maxon-bin/.maxon/later", text: "a build cache")
+	var processes = freezeProcesses(repository)
+	let ran = freezeRan(repository, args: ["--date={freezeDate}"], processes: processes)
+	let tag = freezeTag(repository)
+	let commit = repository.git(["rev-parse", "HEAD"]).trim().clone()
+	Expect.equal(ran.errors, expected: "")
+	Expect.equal(ran.status, expected: 0)
+	Expect.equal(standInRead(repository.path(), name: seedTagFile), expected: "{tag}\n")
+	var sums = StringArray.create(0)
+	for target in freezeTargets(repository) 'targets'
+		try freezeExpectArchive(repository, target: target, tag: tag)
+		let archive = target.archiveName(tag)
+		let digest = try fileSha256(standInPath(repository.path(), name: "{seedDistDirectory}/{archive}")) otherwise (refusal) 'unread'
+			panic("{refusal.message()}")
+		end 'unread'
+		sums.push("{digest}  {archive}")
+		Expect.contains(ran.output, needle: "release: building {target.name} (log: temp/seed/build-{target.name}.log)\nrelease: wrote {seedDistDirectory}/{archive}\n")
+		Expect.contains(processes.commands(), needle: "--target={target.name} --output={standInBuiltCompiler(target.name, directory: seedDistDirectory)}")
+		Expect.isFalse(Directory.exists(standInPath(repository.path(), name: "{seedDistDirectory}/{target.name}.build")), message: "the build's directory is removed")
+	end 'targets'
+	sums.sort()
+	Expect.equal(standInRead(repository.path(), name: "{seedDistDirectory}/SHA256SUMS").lines().count(), expected: sums.count())
+	for line in sums 'sums'
+		Expect.contains(standInRead(repository.path(), name: "{seedDistDirectory}/SHA256SUMS"), needle: "{line}\n")
+		Expect.contains(ran.output, needle: "  {line}\n")
+	end 'sums'
+	let notes = standInRead(repository.path(), name: seedNotesFile)
+	Expect.startsWith(notes, needle: "Frozen bootstrap seed, not a release. Built from commit {commit} by `release freeze-seed`.\n\n")
+	Expect.contains(notes, needle: "`tools/scripts/seed-tag` pins this tag and\n")
+	Expect.contains(notes, needle: "\nCompiler: maxon 9.9.9 (abc1234 2026-01-01) (any-host)\n\n`SHA256SUMS` lists the archives.\n")
+	Expect.contains(ran.output, needle: "release: {tag} is ready and NOT published. Compiler: maxon 9.9.9 (abc1234 2026-01-01) (any-host)\n")
+	repository.remove()
+end 'a freeze packs the compiler of each release target with HEAD\'s runtime/ and stdlib/, and writes the sums, the notes and the tag'
+
+test 'a freeze given no date is tagged with the day in UTC'
+	let repository = freezeRepository()
+	var processes = freezeProcesses(repository)
+	Expect.equal(freezeRan(repository, args: StringArray.create(0), processes: processes).status, expected: 0)
+	Expect.equal(standInRead(repository.path(), name: seedTagFile), expected: "{freezeTag(repository)}\n")
+	repository.remove()
+end 'a freeze given no date is tagged with the day in UTC'
+
+test 'a freeze over an uncommitted source of the compiler, its runtime or its library is refused'
+	for source in [freezeSource, "runtime/runtime.maxon", "stdlib/new.maxon"] 'sources'
+		let repository = freezeRepository()
+		repository.write(source, text: "uncommitted\n")
+		standInWrite(repository.path(), path: liveHost().compilerProgram(), text: "the built compiler")
+		let ran = try freezeRefused(repository)
+		Expect.equal(ran.status, expected: 1, message: source)
+		Expect.startsWith(ran.errors, needle: "release: uncommitted changes under maxon-bin runtime stdlib — the seed is cut at HEAD:\n")
+		Expect.contains(ran.errors, needle: " {source}\n")
+		repository.remove()
+	end 'sources'
+end 'a freeze over an uncommitted source of the compiler, its runtime or its library is refused'
+
+test 'a freeze with a compiler older than a source is refused'
+	for source in [freezeSource, "runtime/runtime.maxon", "stdlib/core/core.maxon"] 'sources'
+		let repository = freezeRepository()
+		let later = Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("a time past the clock"))
+		let written = standInPath(repository.path(), name: source)
+		try File.setTimes(written, accessedTime: later, modifiedTime: later) otherwise panic("cannot date {source}")
+		let ran = try freezeRefused(repository)
+		Expect.equal(ran.refusal(), expected: "1 release: {written.path} is newer than {liveHost().compilerProgram()} — remove the compiler and run gate build\n")
+		repository.remove()
+	end 'sources'
+end 'a freeze with a compiler older than a source is refused'
+
+test 'a freeze with no built compiler is refused'
+	let repository = freezeRepository()
+	try File.delete(standInPath(repository.path(), name: liveHost().compilerProgram())) otherwise panic("cannot remove the compiler")
+	let ran = try freezeRefused(repository)
+	Expect.equal(ran.refusal(), expected: "1 release: no compiler at {liveHost().compilerProgram()} — build one first (see CONTRIBUTING.md)\n")
+	repository.remove()
+end 'a freeze with no built compiler is refused'
+
+test 'a build that fails, or writes no compiler, ends the freeze with no tag, and its log holds what it said'
+	let repository = freezeRepository()
+	let targets = freezeTargets(repository)
+	let first = try targets.first() otherwise panic("no release target")
+	let log = "temp/seed/build-{first.name}.log"
+	standInWrite(repository.path(), path: seedTagFile, text: "seed-2026-01-01-000000000000\n")
+	var failing = freezeProcesses(repository)
+	failing.buildStatus = 1
+	let failed = freezeRan(repository, args: ["--date={freezeDate}"], processes: failing)
+	Expect.equal(failed.refusal(), expected: "1 release: cross-build failed for {first.name} — see {log}\n")
+	Expect.equal(standInRead(repository.path(), name: log), expected: "the program's own words\n")
+	// The tag of an earlier freeze, whose files are gone, publishes nothing.
+	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+	var silent = freezeProcesses(repository)
+	silent.buildWrites = StringArray.create(0)
+	let empty = freezeRan(repository, args: ["--date={freezeDate}"], processes: silent)
+	Expect.equal(empty.refusal(), expected: "1 release: cross-build failed for {first.name} — see {log}\n")
+	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+	repository.remove()
+end 'a build that fails, or writes no compiler, ends the freeze with no tag, and its log holds what it said'
+
+test 'a packer that succeeds and writes no archive ends the freeze'
+	let repository = freezeRepository()
+	var processes = freezeProcesses(repository)
+	// The programs that write a zip, by the host's own name for them; the first release target ships one.
+	processes.silent = ["bsdtar", "zip", "tar.exe"]
+	let ran = freezeRan(repository, args: ["--date={freezeDate}"], processes: processes)
+	let targets = freezeTargets(repository)
+	let first = try targets.first() otherwise panic("no release target")
+	Expect.equal(first.archiveSuffix, expected: zipSuffix)
+	Expect.equal(ran.refusal(), expected: "1 release: packaging {first.name} wrote no {seedDistDirectory}/{first.archiveName(freezeTag(repository))}\n")
+	Expect.isFalse(standInExists(repository.path(), name: seedTagFile))
+	repository.remove()
+end 'a packer that succeeds and writes no archive ends the freeze'
+
+test 'a freeze takes a date of the shape YYYY-MM-DD and no other word'
+	for word in ["--date=2026-3-9", "--date=2026-03-09x", "--date=yesterday", "--date=", "--dry-run", "v1.0.0"] 'words'
+		Expect.equal(freezeRefusal(word), expected: "release: unknown argument: {word}", message: word)
+	end 'words'
+	match freezeRequest(["--date={freezeDate}"]) 'request'
+		freeze(date) then Expect.isTrue(date.holds(freezeDate))
+		help or
+		refused then Expect.fail("a date of the shape is taken")
+	end 'request'
+	match freezeRequest(["--help"]) 'asked'
+		help then return
+		freeze or
+		refused then Expect.fail("--help asks for the usage")
+	end 'asked'
+end 'a freeze takes a date of the shape YYYY-MM-DD and no other word'
+
+function freezeRefusal(word String) returns String
+	match freezeRequest([word.clone()]) 'request'
+		refused(message) then return message.clone()
+		help or
+		freeze then return "it was taken"
+	end 'request'
+end 'freezeRefusal'

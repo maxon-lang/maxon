@@ -4,7 +4,7 @@
 # builds this tree, and stage the library its release carries in `.bootstrap/lib-<tag>-<target>/`.
 #
 # ⭐ THE SEED IS THE RELEASE `tools/scripts/seed-tag` NAMES. It is a compiler frozen by
-# `tools/scripts/freeze-seed.sh` and published as a `seed-*` pre-release by `land.yml`, and it
+# `release freeze-seed` and published as a `seed-*` pre-release by `release publish-seed`, and it
 # stays the seed until a commit moves the pin: a new release does not change what builds this tree.
 # The pin is read from the checkout, so a commit and the seed that builds it travel together.
 #
@@ -40,9 +40,8 @@
 #                                                # another target to PATH, leaving this host's slot untouched;
 #                                                # a relative PATH is from the caller's directory
 #   tools/scripts/fetch-seed.sh TAG --from=DIR         # from DIR's archives and SHA256SUMS, as
-#                                                # freeze-seed.sh writes them to temp/seed/dist,
-#                                                # before TAG is published, as land.yml's
-#                                                # proofs do
+#                                                # `release freeze-seed` writes them to
+#                                                # temp/seed/dist, before TAG is published
 #   tools/scripts/fetch-seed.sh TAG --copy-from=SEED   # the seed at SEED, whose `.tag` record must name TAG and the
 #                                                # target, instead of a release's (exit 10
 #                                                # when it names another); how the gate gives another tree

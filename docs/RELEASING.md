@@ -17,7 +17,7 @@ for its own target. `tools/scripts/fetch-seed.sh` downloads it from the release'
 facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
 stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the binary,
 and refuses a non-host target without `--output=PATH`. Each seed archive holds, for one target, the compiler and, beside it,
-the `runtime/` and `stdlib/` of the commit `tools/scripts/freeze-seed.sh` froze, laid out as a release archive is. `tools/gate.sh` calls
+the `runtime/` and `stdlib/` of the commit `release freeze-seed` froze, laid out as a release archive is. `tools/gate.sh` calls
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
 `tools/scripts/fetch-seed.ps1 -IfStale`, so absent or stale seeds are replaced; build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
@@ -47,18 +47,30 @@ match the release's `SHA256SUMS`.
 
 The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` or `tools/release/` is to use a language feature the seed does not compile
 or a library API its release's library does not have (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written
-without using it, then renew, and commit the new pin as that section says. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
-publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
+without using it, then renew, and commit the new pin as that section says. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows and `./tools/seed.sh` on Linux and macOS start `gate seed [--date=YYYY-MM-DD] [--dry-run]`
+(`tools/gate/seed/`), the freeze and the publish in one command. The publication needs a `gh` that may write to the repository. Its
+four steps, of which the first that fails ends it with its exit code:
 
 1. `gate chain` proves that the seed that builds the tree reproduces itself (the seed builds C1 against its release's library,
    C1 builds C2 against the tree's, C2 builds a C3 identical to it);
-2. `gate build` builds the compiler at `maxon-bin/.maxon/`;
-3. `tools/scripts/freeze-seed.sh` has that compiler build `maxon-bin/` for each native target (Linux's and macOS's are cross-built
-   on Windows) under its final name, and packages each as a release archive with `SHA256SUMS`. It refuses a compiler older
-   than a source under `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them, because the tag is cut at
-   `HEAD`;
-4. `tools/scripts/publish-seed.sh` pushes the tag `seed-<date>-<first 12 of HEAD>`, creates the pre-release, uploads the archives
-   and writes `tools/scripts/seed-tag`, which the caller commits.
+2. `gate build` builds the compiler at `maxon-bin/.maxon/`, which the renewal removes first, so that it is written after every
+   source;
+3. `release freeze-seed [--date=YYYY-MM-DD]` (`tools/release/`, which the seed builds) has that compiler build `maxon-bin/` for
+   each native target (another system's is cross-built) under its final name, and packs each as the seed's archive, the compiler
+   with the `runtime/` and `stdlib/` of HEAD beside it, into `temp/seed/dist/` with `SHA256SUMS` and the pre-release's notes. The
+   tag is `seed-<date>-<first 12 of HEAD>`, the date being today's in UTC where none is given. It refuses a compiler older than a
+   source under `maxon-bin/`, `stdlib/` or `runtime/`, and an uncommitted change under them (prose aside), because the tag is cut
+   at `HEAD`;
+4. `release publish-seed [--dry-run]` makes every check before it writes anything: the files of the freeze, `gate settled`, HEAD
+   being the frozen commit, write access, the tag being at no other commit here or on `origin`, and no published release of the
+   tag. It then tags HEAD (keeping a tag that is there), pushes the tag, has GitHub confirm that it holds it, creates the
+   pre-release, uploads the archives and then `SHA256SUMS`, without which a release is no seed, and writes
+   `tools/scripts/seed-tag`, which the caller commits.
+
+The machine's lock is held for the first three steps and not for the publication. A publication that stopped part of the way is
+run again: its unfinished pre-release, one with no `SHA256SUMS`, is deleted and made again, unless the `tools/scripts/seed-tag`
+of `origin`'s main names its tag. `--dry-run` freezes as a renewal does, then makes the publication's checks, says what it would
+do and sends nothing: no tag, no push, no write to GitHub and no pin.
 
 Publishing a seed deploys nothing and starts no workflow: none starts at the event `release`, which a pre-release is too, or at
 the push of a seed's tag, and `bin/ci workflows` refuses one that does (`docs/COMPILER.md`, "Continuous integration").
@@ -90,8 +102,8 @@ machine set aside for it, times the newest commit on `main` each time it is free
 
 Nothing writes the version down. The gate's builds of the compiler (`gate selfargs`) derive it from git and pass it as
 `--define`, the way go's `-ldflags -X` does — a tag `vX.Y.Z` or a branch `release/X.Y.Z` gives the number, and anything else
-is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh` and, for a target it cross-builds, `release package`
-ask the gate for them, so every build of the compiler is made the same way.
+is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh`, `release freeze-seed` and, for a target it cross-builds,
+`release package` ask the gate for them, so every build of the compiler is made the same way.
 
 What ships is whatever the **built compiler reports**:
 

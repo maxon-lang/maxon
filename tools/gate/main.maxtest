@@ -6,17 +6,18 @@ let repositoryRoot = "../.."
 
 typealias Commands = Array with StringArray
 
-// launchCommands are the ways each launcher is started. `pwsh` splits a script's argument that starts with a dash at its first
-// colon, the colon dropped, and the script must give the gate the word as it was typed.
-function launchCommands() returns Commands
+// launchCommands are the ways each launcher of the script, tools/<script>.ps1 or tools/<script>.sh, is started. `pwsh` splits a
+// script's argument that starts with a dash at its first colon, the colon dropped, and the script must give the gate the word
+// as it was typed.
+function launchCommands(script String = "gate") returns Commands
 	var all = Commands.create(0)
 	#if os(Windows)
 		for host in ["powershell", "pwsh"] 'hosts'
-			all.push("{host} -NoProfile -File tools/gate.ps1".split(" "))
-			all.push("{host} -NoProfile tools/gate.ps1".split(" "))
+			all.push("{host} -NoProfile -File tools/{script}.ps1".split(" "))
+			all.push("{host} -NoProfile tools/{script}.ps1".split(" "))
 		end 'hosts'
 	#else
-		all.push("sh tools/gate.sh".split(" "))
+		all.push("sh tools/{script}.sh".split(" "))
 	#endif
 	return all
 end 'launchCommands'
@@ -305,9 +306,16 @@ let stagedGateOutput = "the gate of the staged tree ran"
 // renewalAnswer is what a launcher says when the pinned seed's release staged no library.
 let renewalAnswer = "renew the seed"
 
+// The gate of a staged tree that prints stagedGateOutput, and one that prints each word that it is given.
+function printingGate() returns String
+	return "function main() returns ExitCode\n\tprint(\"{stagedGateOutput}\\n\")\n\treturn 0 as ExitCode\nend 'main'\n"
+end 'printingGate'
+
+let wordPrintingGate = "function main() returns ExitCode\n\tfor (i, word) in CommandLine.args().enumerated() 'words'\n\t\tif i > 0 then print(\"\{word\}\\n\")\n\tend 'words'\n\treturn 0 as ExitCode\nend 'main'\n"
+
 // launchTree is a tree with the launchers, tools/scripts/, the host's seed and the library of its release staged as the repository's are,
-// junk in its own runtime/ and stdlib/, and a gate that prints stagedGateOutput.
-function launchTree(tree String, seed String, staged String) throws sys.Failure
+// junk in its own runtime/ and stdlib/, and a gate of the source.
+function launchTree(tree String, seed String, staged String, gateSource String) throws sys.Failure
 	try seededTree(tree, seed: seed, staged: staged)
 	for dir in ["runtime", "stdlib"] 'junk'
 		let at = FilePath.joinedSpelling(tree, name: dir)
@@ -316,7 +324,7 @@ function launchTree(tree String, seed String, staged String) throws sys.Failure
 	end 'junk'
 	let gate = FilePath.joinedSpelling(tree, name: "tools/gate")
 	try sys.makeDirectories(gate)
-	try sys.writeText(FilePath.joinedSpelling(gate, name: "main.maxon"), text: "function main() returns ExitCode\n\tprint(\"{stagedGateOutput}\\n\")\n\treturn 0 as ExitCode\nend 'main'\n")
+	try sys.writeText(FilePath.joinedSpelling(gate, name: "main.maxon"), text: gateSource)
 	let flags = "tools/gate/seed-build-flags"
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: flags), to: FilePath.joinedSpelling(tree, name: flags))
 end 'launchTree'
@@ -325,7 +333,7 @@ end 'launchTree'
 // repository's are.
 function seededTree(tree String, seed String, staged String) throws sys.Failure
 	try sys.copyTree(sys.inRoot(repositoryRoot, path: "tools/scripts"), to: FilePath.joinedSpelling(tree, name: "tools/scripts"))
-	for launcher in ["tools/gate.ps1", "tools/gate.sh"] 'launchers'
+	for launcher in ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh"] 'launchers'
 		try sys.copyFile(sys.inRoot(repositoryRoot, path: launcher), to: FilePath.joinedSpelling(tree, name: launcher))
 	end 'launchers'
 	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: try sys.directoryOf(seed)))
@@ -337,13 +345,13 @@ function seededTree(tree String, seed String, staged String) throws sys.Failure
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: staged), to: FilePath.joinedSpelling(tree, name: staged))
 end 'seededTree'
 
-function stagedLauncher(sets staged String) returns String
+function stagedLauncher(sets staged String, gateSource String = printingGate()) returns String
 	let table = hosts.fixtureTargets()
 	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
 	let seed = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
 	staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
 	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
-	try launchTree(tree, seed: seed, staged: staged) otherwise (error) 'unmade'
+	try launchTree(tree, seed: seed, staged: staged, gateSource: gateSource) otherwise (error) 'unmade'
 		sys.removeTree(tree)
 		panic("{error.text()}")
 	end 'unmade'
@@ -456,3 +464,19 @@ test 'gate site gives the site sync its flags, a directory of the built site fro
 		if siteArgs(args, launch: launch).isSome() then panic("gate site takes {args.joined(separator: " ")}")
 	end 'refused'
 end 'gate site gives the site sync its flags, a directory of the built site from where the gate was started'
+
+test 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with their arguments'
+	var staged as String
+	let tree = stagedLauncher(staged, gateSource: wordPrintingGate)
+	var words = StringArray.create(0)
+	words.append(["--date=2026-03-09", "--dry-run"])
+	for command in launchCommands("seed") 'commands'
+		let out = launched(tree, command: command, args: words)
+		let given = out.standardOutput.lines().joined(separator: " ")
+		if not out.succeeded or given != "seed --date=2026-03-09 --dry-run" 'otherwise'
+			sys.removeTree(tree)
+			panic("{command.joined(separator: " ")} gave the gate \"{given}\": {out.ending}\n{out.output}")
+		end 'otherwise'
+	end 'commands'
+	sys.removeTree(tree)
+end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with their arguments'

@@ -35,6 +35,14 @@ let suiteDeadlineMs = 21600000 as WaitDeadlineMs
 
 let buildDeadlineMs = 1800000 as WaitDeadlineMs
 
+// What an archive carries beside the compiler and HEAD's runtime/ and stdlib/.
+enum ArchiveKind
+	// A release's: the examples, the documents, the licences and the installation guide.
+	released
+	// A bootstrap seed's: nothing else.
+	seed
+end 'ArchiveKind'
+
 union PackageRequest
 	help
 	refused(message String)
@@ -156,8 +164,8 @@ function packageNative(root String, target ReleaseTarget, skipTests bool, host R
 	try makeDirectory(try atRoot(root, name: distDirectory))
 	if not skipTests then try runSuites(root, target: target, host: host, processes: processes, terminal: terminal)
 	terminal.say("release: packaging {target.name} (version {version})")
-	try stageArchive(root, target: target, version: version, compiler: compiler, host: host, processes: processes, terminal: terminal)
-	try removeFile(try atRoot(root, name: "{archivePath(target, version: version)}{untestedSuffix}"))
+	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: compiler, host: host, processes: processes, terminal: terminal)
+	try removeFile(try atRoot(root, name: "{archivePath(distDirectory, target: target, version: version)}{untestedSuffix}"))
 end 'packageNative'
 
 // The suites run before the archive exists, on the architecture that the archive is for: the gate's lanes of the host's own
@@ -194,22 +202,34 @@ function underShell(request ProcessRequest, log String) returns ProcessRequest
 	return wrapped
 end 'underShell'
 
+// The compiler of a cross build for the target goes into a directory of its own beside the staging, so that only the
+// compiler, and no sidecar, is staged.
+type CrossOutput
+	var directory as String
+	var compiler as String
+
+	// fresh is an output in an empty directory below `beside`, a path from the repository's root: a compiler writes into no
+	// directory that is not there.
+	static function fresh(root String, beside String, target ReleaseTarget) returns Self throws Refusal
+		let directory = "{beside}/{target.name}.build"
+		try removeDirectory(try atRoot(root, name: directory))
+		try makeDirectory(try atRoot(root, name: directory))
+		return Self{directory: directory.clone(), compiler: "{directory}/{compilerName}{target.executableSuffix}"}
+	end 'fresh'
+end 'CrossOutput'
+
 // A cross-built compiler cannot be asked its version on this host, so the archive is named by what the gate's arguments tell
-// the build. It is built beside the staging directory, so that only the compiler, and no sidecar, is staged.
+// the build.
 function packageCross(root String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	try makeDirectory(try atRoot(root, name: distDirectory))
-	let buildDirectory = "{distDirectory}/{target.name}.build"
-	try removeDirectory(try atRoot(root, name: buildDirectory))
-	// A compiler writes into no directory that is not there.
-	try makeDirectory(try atRoot(root, name: buildDirectory))
-	let output = "{buildDirectory}/{compilerName}{target.executableSuffix}"
-	let arguments = try selfArguments(root, output: output, target: target, host: host, processes: processes, terminal: terminal)
+	let output = try CrossOutput.fresh(root, beside: distDirectory, target: target)
+	let arguments = try selfArguments(root, output: output.compiler, target: target, host: host, processes: processes, terminal: terminal)
 	let version = definedVersion(arguments)
 	terminal.say("release: packaging {target.name} (version {version})")
-	try crossBuild(root, arguments: arguments, output: output, target: target, host: host, processes: processes, terminal: terminal)
-	try stageArchive(root, target: target, version: version, compiler: output, host: host, processes: processes, terminal: terminal)
-	try removeDirectory(try atRoot(root, name: buildDirectory))
-	try writeFile(try atRoot(root, name: "{archivePath(target, version: version)}{untestedSuffix}"), text: "")
+	try crossBuild(root, arguments: arguments, output: output.compiler, report: BuildReport.spoken, target: target, host: host, processes: processes, terminal: terminal)
+	try stageArchive(root, directory: distDirectory, kind: ArchiveKind.released, target: target, version: version, compiler: output.compiler, host: host, processes: processes, terminal: terminal)
+	try removeDirectory(try atRoot(root, name: output.directory))
+	try writeFile(try atRoot(root, name: "{archivePath(distDirectory, target: target, version: version)}{untestedSuffix}"), text: "")
 	terminal.complain("release: ⚠ {target.name} was CROSS-BUILT and its suite was not run here")
 end 'packageCross'
 
@@ -236,38 +256,76 @@ function definedVersion(arguments StringArray) returns String
 	return version
 end 'definedVersion'
 
-function crossBuild(root String, arguments StringArray, output String, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+// Where what a build writes goes.
+union BuildReport
+	// What it complains of goes to the terminal.
+	spoken
+	// Both of its streams go to the file, a path from the repository's root.
+	logged(log String)
+
+	// What a failure of the build adds to its message.
+	function pointer() returns String
+		return match self 'report'
+			spoken gives ""
+			logged(log) gives " — see {log}"
+		end 'report'
+	end 'pointer'
+end 'BuildReport'
+
+function crossBuild(root String, arguments StringArray, output String, report BuildReport, target ReleaseTarget, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	var request = ProcessRequest.of(host.compilerProgram(), arguments: arguments, directory: root)
 	request.deadline = buildDeadlineMs
 	var built = false
 	match processes.run(request) 'ran'
-		ran(result) then built = saidOfBuild(result, terminal: terminal)
+		ran(result) then built = try reportedBuild(root, result: result, report: report, terminal: terminal)
 		notFound then terminal.complain("release: {host.compilerProgram()} was not found")
 		failed(reason) then terminal.complain("release: {reason}")
 	end 'ran'
 	if built then built = File.exists(try atRoot(root, name: output))
-	if not built then throw Refusal.because("release: cross-build failed for {target.name}")
+	if not built then throw Refusal.because("release: cross-build failed for {target.name}{report.pointer()}")
 end 'crossBuild'
 
-function saidOfBuild(result ProcessResult, mutates terminal T) uses T returns bool where T implements Terminal
-	sayWritten(result.stderr, terminal: terminal)
+// Whether the build ran to success, having put what it wrote where the report says.
+function reportedBuild(root String, result ProcessResult, report BuildReport, mutates terminal T) uses T returns bool throws Refusal where T implements Terminal
+	match report 'report'
+		spoken then sayWritten(result.stderr, terminal: terminal)
+		logged(log) then try writeFile(try atRoot(root, name: log), text: "{result.stdout}{result.stderr}")
+	end 'report'
 	return result.succeeded()
-end 'saidOfBuild'
+end 'reportedBuild'
 
-function archivePath(target ReleaseTarget, version String) returns String
-	return "{distDirectory}/{target.archiveName(version)}"
+function archivePath(directory String, target ReleaseTarget, version String) returns String
+	return "{directory}/{target.archiveName(version)}"
 end 'archivePath'
 
-// stageArchive lays out what the archive holds under dist/, packs it and removes the layout.
-function stageArchive(root String, target ReleaseTarget, version String, compiler String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+// stageArchive lays out what the archive holds under `directory`, a path from the repository's root, packs it there and
+// removes the layout.
+function stageArchive(root String, directory String, kind ArchiveKind, target ReleaseTarget, version String, compiler String, host ReleaseHost, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	let stem = target.archiveStem(version)
-	let stageName = "{distDirectory}/{stem}"
+	let stageName = "{directory}/{stem}"
 	let stage = try atRoot(root, name: stageName)
 	try removeDirectory(stage)
 	try makeDirectory(stage)
 	// A compiler keeps the name it was built under: a Mach-O signature names its file.
 	try copyFile(try atRoot(root, name: compiler), to: stage.join("{compilerName}{target.executableSuffix}"), mode: FilePermission.executable)
-	try stageSources(root, stageName: stageName, processes: processes, terminal: terminal)
+	var sources = libraryDirectories.clone()
+	match kind 'sources'
+		released then sources.push(examplesDirectory.clone())
+		seed then break
+	end 'sources'
+	try stageSources(root, stageName: stageName, sources: sources, processes: processes, terminal: terminal)
+	match kind 'documents'
+		released then try stageDocuments(root, stage: stage, target: target, version: version, terminal: terminal)
+		seed then break
+	end 'documents'
+	try makeArchive(directory, stem: stem, suffix: target.archiveSuffix, host: host, root: root, processes: processes, terminal: terminal)
+	try removeDirectory(stage)
+	let archive = archivePath(directory, target: target, version: version)
+	if not isNonEmptyFile(try atRoot(root, name: archive)) then throw Refusal.because("release: packaging {target.name} wrote no {archive}")
+	terminal.say("release: wrote {archive}")
+end 'stageArchive'
+
+function stageDocuments(root String, stage FilePath, target ReleaseTarget, version String, mutates terminal T) uses T throws Refusal where T implements Terminal
 	let docs = stage.join(docsDirectory)
 	try makeDirectory(docs)
 	try stageDocs(root, into: docs, terminal: terminal)
@@ -275,16 +333,12 @@ function stageArchive(root String, target ReleaseTarget, version String, compile
 		try copyFile(try atRoot(root, name: name.clone()), to: stage.join(name.clone()), mode: FilePermission.normal)
 	end 'files'
 	try writeFile(stage.join(installGuideName), text: installGuide(version, target: target))
-	try makeArchive(distDirectory, stem: stem, suffix: target.archiveSuffix, host: host, root: root, processes: processes, terminal: terminal)
-	try removeDirectory(stage)
-	terminal.say("release: wrote {archivePath(target, version: version)}")
-end 'stageArchive'
+end 'stageDocuments'
 
 // The compiler finds runtime/ and stdlib/ by walking up from its executable, so they are laid beside it.
-function stageSources(root String, stageName String, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
+function stageSources(root String, stageName String, sources StringArray, mutates processes P, mutates terminal T) uses P, T throws Refusal where P implements ProcessDoor, T implements Terminal
 	var words = ["archive", "--format=tar", "--output={stageName}/{headArchiveName}", "HEAD", "--"]
-	words.append(libraryDirectories.clone())
-	words.push(examplesDirectory.clone())
+	words.append(sources.clone())
 	_ = try packingRun(ProcessRequest.of("git", arguments: words, directory: root), processes: processes, terminal: terminal)
 	let stage = try atRoot(root, name: stageName)
 	_ = try packingRun(ProcessRequest.of("tar", arguments: ["-xf", headArchiveName.clone()], directory: stage.path), processes: processes, terminal: terminal)
