@@ -1,5 +1,5 @@
 # WHAT A BOOTSTRAP SEED IS CALLED AND WHERE ITS PIECES LIVE — written ONCE, for every script that
-# freezes, proves, publishes, pins or fetches one, so no two of them disagree about a tag or a path.
+# pins, fetches or proves one, so no two of them disagree about a tag or a path.
 
 # Sourced here, not left to the caller: `mac-host.sh` and benchrun's harnesses source this file alone.
 . tools/scripts/lib/host-binaries.sh
@@ -7,7 +7,6 @@
 . tools/scripts/lib/system-temp.sh
 . tools/scripts/lib/download.sh
 
-SeedTagPrefix="seed"
 SeedPinFile="tools/scripts/seed-tag"
 SeedRecordSuffix=".tag"
 SeedExitNotCurrent=10
@@ -18,26 +17,11 @@ SeedLockPollSeconds="0.1"
 SeedLockUnownedPolls=100
 SeedHeldSuffix=".held"
 SeedLibraryPrefix="lib-"
-SeedCommitAbbreviation=12
-SeedDateFormat="%Y-%m-%d"
-SeedDatePattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
-SeedWorkDirectory="temp/seed"
-SeedDistDirectory="$SeedWorkDirectory/dist"
-SeedChecksumsFile="$SeedDistDirectory/$ChecksumsAsset"
-SeedNotesFile="$SeedDistDirectory/NOTES.md"
-SeedRepoApi="repos/{owner}/{repo}"
-GhUploadHost="https://uploads.github.com"
 SeedDownloadBase="https://github.com/maxon-lang/maxon/releases/download"
 SeedExitNotPublished=44
 SeedHttpNotFound=404
 SeedCurlCannotRead=37
 SeedDiscard="/dev/null"
-
-# The commit in the tag keeps two freezes on one day apart.
-seed_tag() {
-	local date_stamp="$1" commit="$2"
-	printf '%s-%s-%s' "$SeedTagPrefix" "$date_stamp" "${commit:0:$SeedCommitAbbreviation}"
-}
 
 seed_record_path() {
 	printf '%s%s' "$1" "$SeedRecordSuffix"
@@ -119,7 +103,7 @@ seed_lock_acquire() {
 	printf '%s\n' "$(seed_process_id "$$")" > "$lock/$SeedLockOwnerFile"
 }
 
-# test-seed-slot.sh holds an install here, inside the lock, to order a concurrent fetch against it.
+# A test holds an install here, inside the lock, to order a concurrent fetch against it.
 seed_install_hold() {
 	[ -n "${MAXON_SEED_INSTALL_HOLD:-}" ] || return 0
 	: > "$MAXON_SEED_INSTALL_HOLD$SeedHeldSuffix"
@@ -383,42 +367,6 @@ seed_release_published() {
 	[ "$found" != "$SeedExitNotPublished" ] || return 1
 	[ "$found" = 0 ] || exit 1
 	SeedReleaseTag="$tag"
-}
-
-seed_release_require_assets() {
-	local tag="$1" target archive file
-
-	seed_release_assets=()
-
-	for target in $MaxonTargets; do
-		archive="$(maxon_archive_file "$tag" "$target")"
-		seed_release_assets+=("$SeedDistDirectory/$archive")
-	done
-
-	seed_release_assets+=("$SeedChecksumsFile")
-
-	for file in "$SeedNotesFile" "${seed_release_assets[@]}"; do
-		[ -s "$file" ] || { echo "$(basename "$0"): $file is missing or empty — $tag cannot be published" >&2; exit 1; }
-	done
-}
-
-seed_release_create() {
-	local tag="$1" repository file
-
-	gh api "$SeedRepoApi/git/ref/tags/$tag" --silent \
-		|| { echo "$(basename "$0"): the tag $tag is not on the remote — $tag cannot be published" >&2; return 1; }
-	repository="$(gh api "$SeedRepoApi" --jq .full_name)" || return 1
-	SeedReleaseId="$(gh api "$SeedRepoApi/releases" -f tag_name="$tag" -F prerelease=true \
-		-f name="Maxon bootstrap seed ${tag#"$SeedTagPrefix-"}" -F body=@"$SeedNotesFile" --jq .id)" || return 1
-
-	for file in "${seed_release_assets[@]}"; do
-		gh api --method POST -H "Content-Type: application/octet-stream" --input "$file" --silent \
-			"$GhUploadHost/repos/$repository/releases/$SeedReleaseId/assets?name=$(basename "$file")" || return 1
-	done
-}
-
-seed_release_delete() {
-	gh api --method DELETE "$SeedRepoApi/releases/$SeedReleaseId" --silent
 }
 
 seed_release_download() {

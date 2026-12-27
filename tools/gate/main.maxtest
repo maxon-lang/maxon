@@ -329,13 +329,20 @@ function launchTree(tree String, seed String, staged String, gateSource String) 
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: flags), to: FilePath.joinedSpelling(tree, name: flags))
 end 'launchTree'
 
+// copyScripts copies tools/scripts/ and the files of the repository into the tree.
+function copyScripts(tree String, files StringArray) throws sys.Failure
+	try sys.copyTree(sys.inRoot(repositoryRoot, path: "tools/scripts"), to: FilePath.joinedSpelling(tree, name: "tools/scripts"))
+	for file in files 'files'
+		let target = FilePath.joinedSpelling(tree, name: file)
+		try sys.makeDirectories(try sys.directoryOf(target))
+		try sys.copyFile(sys.inRoot(repositoryRoot, path: file), to: target)
+	end 'files'
+end 'copyScripts'
+
 // seededTree is a tree with the launchers, tools/scripts/, and the host's seed and the library of its release staged as the
 // repository's are.
 function seededTree(tree String, seed String, staged String) throws sys.Failure
-	try sys.copyTree(sys.inRoot(repositoryRoot, path: "tools/scripts"), to: FilePath.joinedSpelling(tree, name: "tools/scripts"))
-	for launcher in ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh"] 'launchers'
-		try sys.copyFile(sys.inRoot(repositoryRoot, path: launcher), to: FilePath.joinedSpelling(tree, name: launcher))
-	end 'launchers'
+	try copyScripts(tree, files: ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh"])
 	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: try sys.directoryOf(seed)))
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: seed), to: FilePath.joinedSpelling(tree, name: seed))
 	let record = "{seed}{hosts.seedRecordSuffix}"
@@ -480,3 +487,105 @@ test 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with
 	end 'commands'
 	sys.removeTree(tree)
 end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with their arguments'
+
+#if not os(Windows)
+	// standInSeed is a seed that compiles nothing: started as the compiler it copies itself to bin/gate, and started as that
+	// gate it says what it was given.
+	let standInSeed = "#!/bin/sh\nset -eu\nif [ \"$\{0##*/\}\" = gate ]; then echo \"dispatched $*\"; exit 0; fi\necho \"builder $0 cache=$MAXON_RUN_CACHE_ROOT $*\"\ncp \"$0\" bin/gate\n"
+
+	// Stand-ins that make gate.sh take the host for Linux of the CPU that TEST_CPU names: `uname`, and Linux's `flock`, which Git
+	// Bash and macOS lack and which no other launcher of such a tree needs.
+	let fakeUname = "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo \"$TEST_CPU\" ;; *) exit 1 ;; esac\n"
+
+	let fakeFlock = "#!/bin/sh\nexit 0\n"
+
+	let otherCpuSeedTag = "seed-2026-01-01-aaaaaaaaaaaa"
+
+	// The target whose release the mirror holds, which both spellings of its CPU name.
+	let otherCpuTarget = "arm64-linux"
+
+	function writeExecutable(path String, text String)
+		let file = try FilePath.from(path) otherwise panic("{path} is no path")
+		try Directory.createAll(try file.parent() otherwise panic("{path} has no directory")) otherwise panic("cannot make the directory of {path}")
+		try File.writeText(file, content: text, mode: FilePermission.executable) otherwise panic("cannot write {path}")
+	end 'writeExecutable'
+
+	// stageMirror lays out below mirror/ the release of otherCpuSeedTag for otherCpuTarget, whose compiler is standInSeed.
+	function stageMirror(tree String) throws sys.Failure
+		let stem = "maxon-{otherCpuSeedTag}-{otherCpuTarget}"
+		let stage = FilePath.joinedSpelling(tree, name: "stage")
+		writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/maxon"), text: standInSeed)
+		for directory in ["runtime", "stdlib"] 'library'
+			writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/{directory}/files.txt"), text: "")
+		end 'library'
+		let release = FilePath.joinedSpelling(tree, name: "mirror/{otherCpuSeedTag}")
+		try sys.makeDirectories(release)
+		let archive = "{stem}.tar.gz"
+		let packed = try sys.ran(release, env: sys.noEnvironment(), name: "tar", args: ["-czf", archive.clone(), "-C", stage.clone(), stem.clone()])
+		if not packed.succeeded then throw sys.fail("tar: {packed.output}")
+		let packedFile = try sys.pathOf(FilePath.joinedSpelling(release, name: archive))
+		let bytes = try File.readBinary(packedFile) otherwise throw sys.fail("cannot read {archive}")
+		try sys.writeText(FilePath.joinedSpelling(release, name: "SHA256SUMS"), text: "{Hex.encode(sha256(bytes))}  {archive}\n")
+	end 'stageMirror'
+
+	// otherCpuTree is a tree with gate.sh, the fetch and the stand-ins, which pins otherCpuSeedTag, and the mirror of its release.
+	function otherCpuTree() returns String
+		let tree = try sys.temporaryDirectory("maxon-othercpu-") otherwise panic("no directory")
+		try copyScripts(tree, files: ["tools/gate.sh", "tools/gate/seed-build-flags"]) otherwise panic("cannot copy the launcher")
+		try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{otherCpuSeedTag}\n") otherwise panic("no pin")
+		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/uname"), text: fakeUname)
+		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/flock"), text: fakeFlock)
+		try stageMirror(tree) otherwise (error) 'unmade'
+			panic("{error.text()}")
+		end 'unmade'
+		return tree
+	end 'otherCpuTree'
+
+	function launchedAsCpu(tree String, cpu String) returns sys.Ran
+		var env = EnvMap.create()
+		let path = try Process.environmentVariable("PATH") otherwise panic("this process has no PATH")
+		env.upsert("PATH", value: "{FilePath.joinedSpelling(tree, name: "stand-ins")}:{path}")
+		env.upsert("TEST_CPU", value: cpu.clone())
+		env.upsert("MAXON_DOWNLOAD_BASE", value: "file://{FilePath.joinedSpelling(tree, name: "mirror")}")
+		return try sys.ran(tree, env: env, name: "sh", args: ["tools/gate.sh", "build"]) otherwise (error) 'unstarted'
+			panic("{error.text()}")
+		end 'unstarted'
+	end 'launchedAsCpu'
+
+	function recordIn(tree String, path String) returns String
+		let record = try sys.readText(FilePath.joinedSpelling(tree, name: path)) otherwise (error) 'unread'
+			panic("{error.text()}")
+		end 'unread'
+		return record.trim().clone()
+	end 'recordIn'
+
+	test 'gate.sh takes either spelling of an arm64 CPU for arm64-linux, and gives standard output to the gate alone'
+		let flags = try sys.readText(sys.inRoot(repositoryRoot, path: "tools/gate/seed-build-flags")) otherwise panic("no flags")
+		for cpu in ["aarch64", "arm64"] 'cpus'
+			let tree = otherCpuTree()
+			let out = launchedAsCpu(tree, cpu: cpu)
+			if not out.succeeded then panic("Linux {cpu} did not launch: {out.ending}\n{out.output}")
+			Expect.equal(out.standardOutput, expected: "dispatched build\n", message: cpu)
+			// The fetch and the build speak on standard error.
+			Expect.contains(out.output, needle: "fetch-seed.sh: ", message: cpu)
+			Expect.contains(out.output, needle: "lib-{otherCpuSeedTag}-{otherCpuTarget}/maxon cache=off", message: cpu)
+			Expect.contains(out.output, needle: "build tools/gate {flags.trim()} --output=bin/gate", message: cpu)
+			let wanted = "{otherCpuSeedTag} {otherCpuTarget}"
+			Expect.equal(recordIn(tree, path: ".bootstrap/lib-{otherCpuSeedTag}-{otherCpuTarget}/maxon{hosts.seedRecordSuffix}"), expected: wanted, message: cpu)
+			Expect.equal(recordIn(tree, path: ".bootstrap/maxon{hosts.seedRecordSuffix}"), expected: wanted, message: cpu)
+			sys.removeTree(tree)
+		end 'cpus'
+	end 'gate.sh takes either spelling of an arm64 CPU for arm64-linux, and gives standard output to the gate alone'
+
+	test 'gate.sh refuses a CPU that no target has, naming the targets, and makes no .bootstrap'
+		let tree = otherCpuTree()
+		let out = launchedAsCpu(tree, cpu: "unknown")
+		if out.succeeded then panic("an unsupported host started the gate: {out.output}")
+		Expect.contains(out.output, needle: "unsupported host: unknown-linux")
+		for target in hosts.fixtureTargets().all 'targets'
+			Expect.contains(out.output, needle: target)
+		end 'targets'
+		Expect.isFalse(Directory.exists(try FilePath.from(FilePath.joinedSpelling(tree, name: ".bootstrap")) otherwise panic("no path")))
+		sys.removeTree(tree)
+	end 'gate.sh refuses a CPU that no target has, naming the targets, and makes no .bootstrap'
+#endif

@@ -1,0 +1,242 @@
+// A release host on the loopback for the tests of the download scripts and the installers. It serves a directory laid out as
+// <base>/<tag>/<asset>, answers chosen paths otherwise and keeps what it answered, so that a test meets what GitHub's release
+// host does.
+
+// How the host answers a path in place of serving the file at it.
+union HostAnswer
+	// The status with no body.
+	status(code HttpStatusNumber)
+	// A 302 to another path of this host, as GitHub answers /releases/latest.
+	redirect(target String)
+	// The head that the file at the path would have, no byte of its body, and the connection held until the client hangs up.
+	stall
+end 'HostAnswer'
+
+// One answer to a path. A rule of one request is spent by it.
+type HostRule
+	var path as String
+	var answer as HostAnswer
+	var oneRequest as bool
+	var spent as bool
+
+	static function make(path String, consumes answer HostAnswer, oneRequest bool) returns Self
+		return Self{path: path.clone(), answer: answer, oneRequest: oneRequest, spent: false}
+	end 'make'
+end 'HostRule'
+
+typealias HostRules = Array with HostRule
+
+// The paths that the host does not answer with their file. A path is spelled as the host logs it, without its leading slash.
+type HostScript
+	var rules as HostRules
+
+	static function make() returns Self
+		return Self{rules: HostRules.create(0)}
+	end 'make'
+
+	// The first request of the path is answered so, and the ones after it as the other rules say.
+	function once(mutates self, path String, answer HostAnswer)
+		self.rules.push(HostRule.make(path, answer: answer.clone(), oneRequest: true))
+	end 'once'
+
+	// Every request of the path that no rule of one request answers.
+	function always(mutates self, path String, answer HostAnswer)
+		self.rules.push(HostRule.make(path, answer: answer.clone(), oneRequest: false))
+	end 'always'
+
+	// The answer to the next request of the path, none where its file is served.
+	function take(mutates self, path String) returns Option with HostAnswer
+		var standing = Option.none as Option with HostAnswer
+		for at in 0 upto self.rules.count() 'rules'
+			var rule = self.rules.get(at).clone()
+			if rule.path != path or rule.spent then continue 'rules'
+			if rule.oneRequest 'first'
+				rule.spent = true
+				let answer = rule.answer.clone()
+				self.rules.set(at, value: rule)
+				return Option.some(answer)
+			end 'first'
+			standing = Option.some(rule.answer.clone())
+		end 'rules'
+		return standing
+	end 'take'
+end 'HostScript'
+
+// The longest that the host waits for a client, or for one to hang up: past the deadline of a script's run, so that a
+// script that never gives up fails by its own deadline.
+let hostWaitMs = 90000 as SocketDeadlineMs
+
+// The request that ends the host, which it does not log.
+let hostStopMethod = "POST"
+
+let headMethod = "HEAD"
+
+let headEnd = "\r\n\r\n"
+
+let hostReason = "Answer"
+
+typealias HostedBytes = int(0 to u32.max)
+
+// Serves the directory on the listener until a request of hostStopMethod, and gives its answers, `<status> <path>` or
+// `stalled <path>` a line.
+function serveReleases(mutates server TcpListener, root String, mutates rules HostScript) returns StringArray
+	let base = hostBase(server.port())
+	var answered = StringArray.create(0)
+	while true 'requests'
+		try server.setAcceptDeadline(hostWaitMs) otherwise panic("release host: no deadline")
+		var connection = try server.accept() otherwise panic("release host: nobody called")
+		let words = requestHead(connection).split(" ")
+		let method = try words.get(0) otherwise panic("release host: a request with no method")
+		let target = try words.get(1) otherwise panic("release host: a request with no path")
+		if method == hostStopMethod 'stop'
+			sendAnswer(connection, status: assetStatusFound, length: 0)
+			try connection.close() otherwise ignore
+			break 'requests'
+		end 'stop'
+		let path = try target.cutPrefix("/") otherwise panic("release host: {target} is no path of a host")
+		match rules.take(path) 'rule'
+			some(answer) then answered.push(answeredByRule(connection, path: path, answer: answer, root: root, base: base))
+			none then answered.push(answeredWithFile(connection, path: path, root: root, method: method))
+		end 'rule'
+		try connection.close() otherwise ignore
+	end 'requests'
+	return answered
+end 'serveReleases'
+
+// The request line and headers of the connection.
+function requestHead(mutates connection TcpClient) returns String
+	try connection.setReadDeadline(hostWaitMs) otherwise panic("release host: no deadline")
+	var head = ""
+	while not head.contains(headEnd) 'head'
+		let chunk = try connection.readSome(serverReadBytes) otherwise panic("release host: no request")
+		if chunk.isEmpty() then panic("release host: a client hung up in its request")
+		head = "{head}{String.from(chunk)}"
+	end 'head'
+	return head
+end 'requestHead'
+
+function sendAnswer(mutates connection TcpClient, status HttpStatusNumber, length Count, fields String = "", body String = "")
+	_ = try connection.send("HTTP/1.1 {status} {hostReason}\r\n{fields}Content-Length: {length}\r\nConnection: close{headEnd}{body}") otherwise panic("release host: no answer")
+end 'sendAnswer'
+
+function answeredByRule(mutates connection TcpClient, path String, answer HostAnswer, root String, base String) returns String
+	return match answer 'answer'
+		status(code) gives answeredWithStatus(connection, path: path, status: code)
+		redirect(target) gives answeredWithRedirect(connection, path: path, location: "{base}/{target}")
+		stall gives answeredWithStall(connection, path: path, root: root)
+	end 'answer'
+end 'answeredByRule'
+
+function answeredWithStatus(mutates connection TcpClient, path String, status HttpStatusNumber) returns String
+	sendAnswer(connection, status: status, length: 0)
+	return "{status} {path}"
+end 'answeredWithStatus'
+
+function answeredWithRedirect(mutates connection TcpClient, path String, location String) returns String
+	sendAnswer(connection, status: hostRedirectStatus, length: 0, fields: "Location: {location}\r\n")
+	return "{hostRedirectStatus} {path}"
+end 'answeredWithRedirect'
+
+// The head of the file's answer and nothing more, until the client hangs up.
+function answeredWithStall(mutates connection TcpClient, path String, root String) returns String
+	let file = standInPath(root, name: path)
+	let bytes = try File.readBinary(file) otherwise panic("release host: no file to stall at {file.path}")
+	sendAnswer(connection, status: assetStatusFound, length: bytes.count() as Count)
+	awaitHangUp(connection)
+	return "stalled {path}"
+end 'answeredWithStall'
+
+let hostRedirectStatus = 302 as HttpStatusNumber
+
+// A client hangs up by ending its sending or by resetting the connection.
+function awaitHangUp(mutates connection TcpClient)
+	var chunk = try connection.readSome(serverReadBytes) otherwise return
+	while not chunk.isEmpty() 'sent'
+		chunk = try connection.readSome(serverReadBytes) otherwise return
+	end 'sent'
+end 'awaitHangUp'
+
+function answeredWithFile(mutates connection TcpClient, path String, root String, method String) returns String
+	let file = standInPath(root, name: path)
+	if not File.exists(file) 'absent'
+		sendAnswer(connection, status: assetStatusAbsent, length: 0)
+		return "{assetStatusAbsent} {path}"
+	end 'absent'
+	let bytes = try File.readBinary(file) otherwise panic("release host: cannot read {file.path}")
+	let body = "" if method == headMethod else String.from(bytes)
+	sendAnswer(connection, status: assetStatusFound, length: bytes.count() as Count, body: body)
+	return "{assetStatusFound} {path}"
+end 'answeredWithFile'
+
+function hostListener() returns TcpListener
+	return try TcpListener.bind(loopback, port: 0) otherwise panic("release host: no listener on the loopback")
+end 'hostListener'
+
+function hostBase(port NetworkPort) returns String
+	return "http://{loopback}:{port}"
+end 'hostBase'
+
+// Ends the host on the port.
+function stopHost(port NetworkPort)
+	var connection = try TcpClient.connect(loopback, port: port, deadlineMs: hostWaitMs) otherwise panic("stopHost: no release host on port {port}")
+	_ = try connection.send("{hostStopMethod} / HTTP/1.1\r\nContent-Length: 0{headEnd}") otherwise panic("stopHost: not asked")
+	_ = try connection.readSome(serverReadBytes) otherwise panic("stopHost: not answered")
+	try connection.close() otherwise ignore
+end 'stopHost'
+
+// A script that answers the first request of each path with a gateway timeout.
+function timingOutOnce(paths StringArray) returns HostScript
+	var script = HostScript.make()
+	for path in paths 'paths'
+		script.once(path.clone(), answer: HostAnswer.status(504))
+	end 'paths'
+	return script
+end 'timingOutOnce'
+
+// One run of a script against a release host: the run, the host's base and what it answered while the script ran.
+type HostedRun
+	var run as ScriptRun
+	var base as String
+	var answered as StringArray
+
+	static function make(consumes run ScriptRun, base String, consumes answered StringArray) returns Self
+		return Self{run: run, base: base.clone(), answered: answered}
+	end 'make'
+
+	// The script succeeded, having said of each path that it was answered a gateway timeout, once.
+	function expectAskedAgain(paths StringArray) throws TestFailure
+		try self.run.expectSuccess()
+		for path in paths 'paths'
+			try Expect.contains(self.run.said, needle: "{self.base}/{path} answered HTTP 504")
+		end 'paths'
+		try Expect.equal(answersStarting(self.answered, start: "504 "), expected: paths.count() as Count, message: self.run.said)
+	end 'expectAskedAgain'
+end 'HostedRun'
+
+// Runs the request, which reads its releases below the base of a host that serves the directory while it runs.
+function ranWhileServing(root FilePath, consumes script HostScript, consumes request ProcessRequest) returns HostedRun
+	var server = hostListener()
+	var rules = script
+	let port = server.port()
+	let base = hostBase(port)
+	let client = async ranThenStopped(readingFrom(request, base: base), port: port)
+	let answered = serveReleases(server, root: root.path, rules: rules)
+	try server.close() otherwise ignore
+	let run = await client
+	return HostedRun.make(run, base: base, answered: answered)
+end 'ranWhileServing'
+
+function ranThenStopped(consumes request ProcessRequest, port NetworkPort) returns ScriptRun
+	let run = scriptRan(request)
+	stopHost(port)
+	return run
+end 'ranThenStopped'
+
+// How many of the host's answers begin so.
+function answersStarting(answered StringArray, start String) returns Count
+	var count = 0 as Count
+	for line in answered 'lines'
+		if line.startsWith(start) then count = try count + 1 otherwise panic("more answers than a count holds")
+	end 'lines'
+	return count
+end 'answersStarting'

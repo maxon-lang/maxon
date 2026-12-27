@@ -11,6 +11,10 @@ DownloadAttempts=6
 DownloadFirstBackoffSeconds=1
 DownloadBackoffFactor=2
 DownloadConnectTimeoutSeconds=30
+# A transfer that moves less than this for this long has stalled: curl ends it with exit 28, which is asked again.
+# MAXON_DOWNLOAD_STALL_SECONDS names another time.
+DownloadStallBytesPerSecond=1
+DownloadStallSeconds="${MAXON_DOWNLOAD_STALL_SECONDS:-30}"
 DownloadHttpOk=200
 DownloadHttpNone=000
 DownloadHttpServerErrorFirst=500
@@ -58,7 +62,7 @@ download_get() {
 
 	while :; do
 		DownloadCurlExit=0
-		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
+		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" --speed-limit "$DownloadStallBytesPerSecond" --speed-time "$DownloadStallSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
 		DownloadStatus="${download_reply%% *}"
 		DownloadFinalUrl="${download_reply#* }"
 

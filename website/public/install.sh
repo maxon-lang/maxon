@@ -175,6 +175,8 @@ Environment:
   MAXON_INSTALL       where Maxon is installed (default ~/.maxon)
   MAXON_DOWNLOAD_BASE a mirror of the release assets, laid out as <base>/v<version>/<asset>; <base>/latest
                       redirects to <base>/v<version> for an install with no --version
+  MAXON_DOWNLOAD_STALL_SECONDS
+                      how long a download may move nothing before it is ended and asked again (default 30)
 
 Uninstall: rm -rf ~/.maxon, then remove what put it on PATH: the maxon link this
 script made in ~/.local/bin or ~/bin, or the line it added to your shell profile.
@@ -201,6 +203,10 @@ DownloadAttempts=6
 DownloadFirstBackoffSeconds=1
 DownloadBackoffFactor=2
 DownloadConnectTimeoutSeconds=30
+# A transfer that moves less than this for this long has stalled: curl ends it with exit 28, which is asked again.
+# MAXON_DOWNLOAD_STALL_SECONDS names another time.
+DownloadStallBytesPerSecond=1
+DownloadStallSeconds="${MAXON_DOWNLOAD_STALL_SECONDS:-30}"
 DownloadHttpOk=200
 DownloadHttpNone=000
 DownloadHttpServerErrorFirst=500
@@ -248,7 +254,7 @@ download_get() {
 
 	while :; do
 		DownloadCurlExit=0
-		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
+		download_reply="$(curl --connect-timeout "$DownloadConnectTimeoutSeconds" --speed-limit "$DownloadStallBytesPerSecond" --speed-time "$DownloadStallSeconds" "$@" -sSL -o "$download_destination" -w '%{http_code} %{url_effective}' "$download_url")" || DownloadCurlExit=$?
 		DownloadStatus="${download_reply%% *}"
 		DownloadFinalUrl="${download_reply#* }"
 

@@ -234,21 +234,6 @@ maxon_target_archive_ext() (
 	printf '%s' "$archive_ext"
 )
 
-maxon_archive_extensions() (
-	listed_extensions=" "
-
-	for known_target in $MaxonTargets; do
-		archive_extension="$(maxon_target_archive_ext "$known_target")" || exit 1
-
-		case "$listed_extensions" in
-			*" $archive_extension "*) ;;
-			*)
-				listed_extensions="$listed_extensions$archive_extension "
-				printf '%s\n' "$archive_extension" ;;
-		esac
-	done
-)
-
 maxon_archive_stem() {
 	maxon_require_target "$2" || return 1
 

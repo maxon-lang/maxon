@@ -1,0 +1,334 @@
+// The parts of the fetch that are about the slot `.bootstrap/maxon`: its record and `--print-record`, the lock directories of an
+// install, `--from`, `--copy-from`, a fetch for another target, `--allow-none`, and what build-from-seed.sh refuses of a slot.
+
+let lockSuffix = ".lock"
+
+let lockOwnerFile = "owner"
+
+// What a `--copy-from` of a seed of another release exits with.
+let notCurrentStatus = 10
+
+let usageStatus = 2
+
+// The tag's release as `freeze-seed.sh` leaves it, a directory that `--from` reads.
+function fromDirectory(tag String, payload String) returns FilePath
+	let directory = testDirectory("dist")
+	stageRelease(directory, tag: tag, target: scriptTarget(), payload: payload, directories: StringArray.create(0))
+	return directory
+end 'fromDirectory'
+
+function fetchFrom(checkout ScriptCheckout, tag String, directory FilePath, words StringArray) returns ScriptRun
+	var all = [tag.clone(), "--from={FilePath.toSlash(directory.path)}"]
+	all.append(words.clone())
+	return fetchRan(checkout, base: nowhereBase(checkout), words: all)
+end 'fetchFrom'
+
+// What `--print-record` says of the slot at the path.
+function printedRecord(checkout ScriptCheckout, words StringArray) returns String
+	var all = ["--print-record"]
+	all.append(words.clone())
+	let run = fetchRan(checkout, base: nowhereBase(checkout), words: all)
+	if not run.succeeded then panic("--print-record failed: {run.said}")
+	return run.stdout.trim().clone()
+end 'printedRecord'
+
+function slashed(path FilePath) returns String
+	return FilePath.toSlash(path.path)
+end 'slashed'
+
+// A slot of another directory of the checkout, which `--output=` names.
+function slotIn(checkout ScriptCheckout, directory String) returns FilePath
+	return checkout.root.join(directory.clone()).join("{compilerName}{scriptTarget().executableSuffix}")
+end 'slotIn'
+
+function slotRecordOf(slot FilePath) returns FilePath
+	return suffixed(slot, suffix: seedRecordSuffix)
+end 'slotRecordOf'
+
+// The id, as a lock's owner file names it, of a process that has ended.
+function endedOwner() returns String
+	let run = bashRan(". tools/scripts/lib/seed.sh; sleep 0.2 & p=$!; id=$(seed_process_id \"$p\"); wait \"$p\"; printf '%s' \"$id\"", directory: standInPath(repositoryRoot, name: "."), words: StringArray.create(0))
+	if not run.succeeded then panic("no id of an ended process: {run.said}")
+	return run.stdout.trim().clone()
+end 'endedOwner'
+
+function holdLock(slot FilePath, owner String)
+	writeTestFile(suffixed(slot, suffix: lockSuffix).join(lockOwnerFile), text: "{owner}\n")
+end 'holdLock'
+
+test '--from installs from a directory of archives, with no unzip or zip on PATH, and if-stale does not read it where current'
+	let directory = fromDirectory(seedTagA, payload: "seed-a")
+	let checkout = ScriptCheckout.make()
+	let standIns = standInMissingZipTools(checkout.root)
+	let slot = slotIn(checkout, directory: "slot")
+	var request = fetchRequest(checkout, words: [seedTagA.clone(), "--from={slashed(directory)}", "--output={slashed(slot)}"])
+	request.environment.upsert(hostPathVariable.clone(), value: pathForArchive(standIns, suffix: scriptTarget().archiveSuffix))
+	try scriptRan(readingFrom(request, base: nowhereBase(checkout))).expectSuccess()
+	Expect.contains(fileText(slot), needle: "seed-a")
+	expectNoStandInRan(checkout.root)
+	let absent = checkout.root.join("does-not-exist")
+	fetchFrom(checkout, tag: seedTagA, directory: absent, words: ["--output={slashed(slot)}", "--if-stale"]).expectSuccess()
+	checkout.remove()
+	_ = Directory.removeTree(directory)
+	_ = Directory.removeTree(standIns)
+end '--from installs from a directory of archives, with no unzip or zip on PATH, and if-stale does not read it where current'
+
+test 'a slot without its record, or recorded for another target, is stale, and a fetch restores it'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let record = slotRecordOf(seeded.checkout.slot())
+	try File.delete(record) otherwise panic("cannot delete the record")
+	seeded.expectStaleThenRestored()
+	writeTestFile(record, text: "{seedTagA} {otherScriptTarget().name}\n")
+	seeded.expectStaleThenRestored()
+	seeded.remove()
+end 'a slot without its record, or recorded for another target, is stale, and a fetch restores it'
+
+test 'a rename that fails leaves the slot\'s binary and no record'
+	let directory = fromDirectory(seedTagA, payload: "seed-a")
+	let checkout = ScriptCheckout.make()
+	fetchFrom(checkout, tag: seedTagA, directory: directory, words: StringArray.create(0)).expectSuccess()
+	let script = ". tools/scripts/lib/seed.sh; seed_install_binary \"$1\" \"$2\" \"$3\" \"$4\""
+	let run = bashRan(script, directory: checkout.root, words: [slashed(checkout.root.join("no-such-staged")), slashed(checkout.slot()), seedTagB.clone(), scriptTarget().name.clone()])
+	Expect.isFalse(run.succeeded, message: "a missing staged file was installed: {run.said}")
+	Expect.contains(fileText(checkout.slot()), needle: "seed-a")
+	Expect.isFalse(File.exists(slotRecordOf(checkout.slot())), message: "a failed rename left a record")
+	checkout.remove()
+	_ = Directory.removeTree(directory)
+end 'a rename that fails leaves the slot\'s binary and no record'
+
+test '--print-record prints the slot\'s record, and none where it is not one line of a tag and a target'
+	let directory = fromDirectory(seedTagA, payload: "seed-a")
+	let checkout = ScriptCheckout.make()
+	let slot = slotIn(checkout, directory: "slot")
+	let output = "--output={slashed(slot)}"
+	Expect.equal(printedRecord(checkout, words: [output.clone()]), expected: "none")
+	fetchFrom(checkout, tag: seedTagA, directory: directory, words: [output.clone()]).expectSuccess()
+	let target = scriptTarget().name.clone()
+	Expect.equal(printedRecord(checkout, words: [output.clone()]), expected: "{seedTagA} {target}")
+	for record in ["malformed-single-token\n", "{seedTagA} {target} extra\n", "{seedTagA} {target}\nsecond-line\n"] 'records'
+		writeTestFile(slotRecordOf(slot), text: record.clone())
+		Expect.equal(printedRecord(checkout, words: [output.clone()]), expected: "none", message: record)
+	end 'records'
+	checkout.remove()
+	_ = Directory.removeTree(directory)
+end '--print-record prints the slot\'s record, and none where it is not one line of a tag and a target'
+
+test 'a fetch with no --output installs into .bootstrap, which --print-record then reads'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	installed(checkout, base: fileBase(mirror), words: ["--if-stale"])
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+	Expect.equal(printedRecord(checkout, words: StringArray.create(0)), expected: "{seedTagA} {scriptTarget().name}")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a fetch with no --output installs into .bootstrap, which --print-record then reads'
+
+test 'a copy of another slot\'s seed is refused where it is of another release, and takes its library\'s staging'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	installed(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	let copy = slotIn(checkout, directory: "copy")
+	let words = ["--copy-from={slashed(checkout.slot())}", "--output={slashed(copy)}"]
+	var other = [seedTagB.clone()]
+	other.append(words.clone())
+	let refused = fetchRan(checkout, base: nowhereBase(checkout), words: other)
+	Expect.equal(refused.status, expected: notCurrentStatus)
+	Expect.contains(refused.said, needle: "not {seedTagB} {scriptTarget().name}")
+	Expect.isFalse(File.exists(copy), message: "a seed of another release was copied")
+	var same = [seedTagA.clone()]
+	same.append(words.clone())
+	installed(checkout, base: nowhereBase(checkout), words: same)
+	Expect.contains(fileText(copy), needle: "seed-a")
+	expectRecord(slotRecordOf(copy), tag: seedTagA, target: scriptTarget().name)
+	Expect.equal(assetListing(parentDirectory(copy)), expected: checkout.installedListing(seedTagA))
+	let staging = parentDirectory(copy).join(checkout.stagingName(seedTagA, target: scriptTarget().name))
+	Expect.contains(fileText(staging.join(copy.filename())), needle: "seed-a")
+	Expect.contains(fileText(staging.join("runtime").join("files.txt")), needle: "seed-a")
+	installed(checkout, base: nowhereBase(checkout), words: [seedTagA.clone(), "--output={slashed(copy)}", "--if-stale"])
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a copy of another slot\'s seed is refused where it is of another release, and takes its library\'s staging'
+
+test 'a fetch removes the staging of the release before'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	installed(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	installed(checkout, base: fileBase(mirror), words: [seedTagB.clone()])
+	Expect.isFalse(Directory.exists(checkout.staging(seedTagA)), message: "the staging of the release before was kept")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a fetch removes the staging of the release before'
+
+test 'a fetch of another target to another path keeps the host\'s staging beside its own'
+	let mirror = seedMirror()
+	let other = otherScriptTarget()
+	stageRelease(mirror.join(seedTagB), tag: seedTagB, target: other, payload: "seed-other", directories: libraryNames)
+	stageRelease(mirror.join(seedTagB), tag: seedTagB, target: scriptTarget(), payload: "seed-b", directories: libraryNames)
+	_ = try writeChecksums(mirror.join(seedTagB), names: [stagedArchiveName(seedTagB, target: other), stagedArchiveName(seedTagB, target: scriptTarget())]) otherwise panic("no checksums")
+	let checkout = ScriptCheckout.make(seedTagB)
+	installed(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	installed(checkout, base: fileBase(mirror), words: [seedTagB.clone(), other.name.clone(), "--output={slashed(checkout.bootstrap().join("other-maxon"))}"])
+	Expect.contains(fileText(checkout.bootstrap().join(checkout.stagingName(seedTagB, target: other.name)).join("stdlib/files.txt")), needle: "seed-other")
+	Expect.contains(fileText(checkout.staging(seedTagB).join("stdlib/files.txt")), needle: "seed-b")
+	installed(checkout, base: nowhereBase(checkout), words: ["--if-stale"])
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a fetch of another target to another path keeps the host\'s staging beside its own'
+
+test 'a fetch of another target with no --output is refused, naming it'
+	let directory = fromDirectory(seedTagA, payload: "seed-other")
+	let checkout = ScriptCheckout.make()
+	let run = fetchFrom(checkout, tag: seedTagA, directory: directory, words: [otherScriptTarget().name.clone()])
+	Expect.equal(run.status, expected: usageStatus, message: run.said)
+	Expect.contains(run.said, needle: "--output=")
+	checkout.remove()
+	_ = Directory.removeTree(directory)
+end 'a fetch of another target with no --output is refused, naming it'
+
+test '--allow-none accepts a release that is not published, naming it'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let run = fetchRan(checkout, base: fileBase(mirror), words: [seedTagUnpublished.clone(), "--allow-none"])
+	try run.expectSuccess()
+	Expect.contains(run.said, needle: "{seedTagUnpublished} is not published")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end '--allow-none accepts a release that is not published, naming it'
+
+test 'a lock left by a process that ended is refused with the fix, and nothing is installed'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	holdLock(checkout.slot(), owner: endedOwner())
+	let run = fetchRan(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	try run.expectFailure(["remove ./.bootstrap/{checkout.slot().filename()}{lockSuffix}"])
+	Expect.isFalse(File.exists(checkout.slot()), message: "a fetch past an ended owner's lock installed a seed")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a lock left by a process that ended is refused with the fix, and nothing is installed'
+
+// A build by the seed that the slot of the checkout refuses, naming each of the needles and the fetch.
+function expectBuildRefused(checkout ScriptCheckout, needles StringArray) throws TestFailure
+	let request = ProcessRequest.of(bashProgram(), arguments: ["tools/scripts/build-from-seed.sh"], directory: checkout.root.path)
+	var all = needles.clone()
+	all.push("tools/scripts/fetch-seed.sh")
+	try scriptRan(request).expectFailure(all)
+end 'expectBuildRefused'
+
+test 'build-from-seed.sh refuses a slot of another tag or target, or with no record, or empty'
+	let directory = fromDirectory(seedTagA, payload: "seed-a")
+	let checkout = ScriptCheckout.make()
+	#if os(Windows)
+		for words in [["init", "--quiet"], ["config", "core.longpaths", "true"]] 'git'
+			try scriptRan(ProcessRequest.of("git", arguments: words.clone(), directory: checkout.root.path)).expectSuccess()
+		end 'git'
+	#endif
+	fetchFrom(checkout, tag: seedTagA, directory: directory, words: ["--if-stale"]).expectSuccess()
+	let target = scriptTarget().name.clone()
+	checkout.pin(seedTagB)
+	expectBuildRefused(checkout, needles: [seedTagA.clone(), seedTagB.clone()])
+	writeTestFile(slotRecordOf(checkout.slot()), text: "{seedTagB} {otherScriptTarget().name}\n")
+	expectBuildRefused(checkout, needles: [otherScriptTarget().name.clone(), target.clone()])
+	try File.delete(slotRecordOf(checkout.slot())) otherwise panic("cannot delete the record")
+	expectBuildRefused(checkout, needles: ["none", seedTagB.clone()])
+	_ = Directory.removeTree(checkout.bootstrap())
+	expectBuildRefused(checkout, needles: ["none", seedTagB.clone()])
+	checkout.remove()
+	_ = Directory.removeTree(directory)
+end 'build-from-seed.sh refuses a slot of another tag or target, or with no record, or empty'
+
+#if os(Windows)
+	test 'fetch-seed.ps1 -PrintRecord prints the slot\'s record'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		let run = powershellFetchRan(seeded.checkout, base: fileBase(seeded.mirror), words: ["-PrintRecord"])
+		try run.expectSuccess()
+		Expect.equal(run.stdout.trim(), expected: "{seedTagA} {scriptTarget().name}")
+		seeded.remove()
+	end 'fetch-seed.ps1 -PrintRecord prints the slot\'s record'
+
+	// How long a fetch that a live owner's lock holds up is watched before the lock is let go.
+	let lockedWatchMs = 3000 as Milliseconds
+
+	test 'fetch-seed.ps1 waits on a lock whose owner is alive, and installs once it is let go'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		holdLock(checkout.slot(), owner: "{Process.id()}")
+		let waiter = async powershellFetchRan(checkout.clone(), base: fileBase(mirror), words: StringArray.create(0))
+		sleep(lockedWatchMs)
+		Expect.isFalse(waiter.isComplete(), message: "fetch-seed.ps1 did not wait for a live owner's lock")
+		Expect.isFalse(File.exists(checkout.slot()), message: "a seed was installed under a live process's lock")
+		_ = Directory.removeTree(suffixed(checkout.slot(), suffix: lockSuffix))
+		let run = await waiter
+		try run.expectSuccess()
+		expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'fetch-seed.ps1 waits on a lock whose owner is alive, and installs once it is let go'
+
+	test 'fetch-seed.ps1 refuses a lock whose owner has ended'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		holdLock(checkout.slot(), owner: endedOwner())
+		powershellFetchRan(checkout, base: fileBase(mirror), words: StringArray.create(0)).expectFailure(["which has ended"])
+		Expect.isFalse(File.exists(checkout.slot()), message: "fetch-seed.ps1 installed past an ended owner's lock")
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'fetch-seed.ps1 refuses a lock whose owner has ended'
+#else
+	// The hook of an install that a test holds: the install writes `<hold>.held` once it holds the slot's lock, and goes on once
+	// `<hold>` is there.
+	let holdVariable = "MAXON_SEED_INSTALL_HOLD"
+
+	let heldSuffix = ".held"
+
+	// A pipe at the path. A script's write to it ends the read of it.
+	function makePipe(path FilePath)
+		let run = scriptRan(ProcessRequest.of("mkfifo", arguments: [path.path.clone()]))
+		if not run.succeeded then panic("no pipe at {path.path}: {run.said}")
+	end 'makePipe'
+
+	function awaitPipe(path FilePath)
+		let run = scriptRan(ProcessRequest.of("cat", arguments: [path.path.clone()]))
+		if not run.succeeded then panic("nothing came of {path.path}: {run.said}")
+	end 'awaitPipe'
+
+	test 'a second fetch stages its own copy and waits for the lock of the first, and nothing is installed meanwhile'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		let hold = checkout.root.join("race-hold")
+		let held = checkout.root.join("race-hold{heldSuffix}")
+		let waiting = checkout.root.join("race-waiting")
+		makePipe(held)
+		makePipe(waiting)
+		// The second fetch sleeps only as it waits for the lock; the first sleep says that it has come to it.
+		let sleepers = standInCommands(["sleep"], text: "[ -e \"{waiting.path}.told\" ] || \{ : > \"{waiting.path}.told\"; : > \"{waiting.path}\"; \}\nexec /bin/sleep \"$@\"")
+		var firstRequest = readingFrom(fetchRequest(checkout, words: StringArray.create(0)), base: fileBase(mirror))
+		firstRequest.environment.upsert(holdVariable.clone(), value: hold.path.clone())
+		var secondRequest = readingFrom(fetchRequest(checkout, words: StringArray.create(0)), base: fileBase(mirror))
+		secondRequest.environment.upsert(hostPathVariable.clone(), value: pathBefore(sleepers))
+		let first = async scriptRan(firstRequest)
+		awaitPipe(held)
+		let second = async scriptRan(secondRequest)
+		awaitPipe(waiting)
+		Expect.isFalse(second.isComplete(), message: "the second fetch did not wait for the first's lock")
+		Expect.isFalse(File.exists(checkout.slot()), message: "a seed was installed while the first fetch held the lock")
+		Expect.equal(stagesOf(checkout.slot()), expected: 2)
+		writeTestFile(hold, text: "")
+		let firstRun = await first
+		let secondRun = await second
+		expectBothInstalled(checkout, first: firstRun, second: secondRun)
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+		_ = Directory.removeTree(sleepers)
+	end 'a second fetch stages its own copy and waits for the lock of the first, and nothing is installed meanwhile'
+
+	// The staged copies beside the slot.
+	function stagesOf(slot FilePath) returns Count
+		var count = 0 as Count
+		let directory = parentDirectory(slot)
+		let entries = try Directory.list(directory) otherwise panic("cannot list {directory.path}")
+		for entry in entries 'entries'
+			if entry.filename().startsWith("{slot.filename()}.partial.") then count = try count + 1 otherwise panic("more stages than a count holds")
+		end 'entries'
+		return count
+	end 'stagesOf'
+#endif

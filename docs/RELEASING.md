@@ -297,20 +297,18 @@ The installers take the new target from the release itself, whose `SHA256SUMS` l
   records the mode it finds on disk, and Windows has no POSIX mode to find — `chmod +x` in Git Bash
   changes nothing a native `tar` can see. Symptom when this lapses: `bash: ./maxon: Permission denied`
   on Linux and macOS, from an archive that looks perfectly normal.
-  ⚠ `--mode` is GNU tar's and **macOS ships bsdtar, which refuses it**, so the packers — `release package`'s,
-  and the seed's in `tools/scripts/lib/archive.sh` — PROBE for the flag rather than inferring it from the
-  platform, and fall back to a plain tar where `chmod +x` is real. Each then reads the mode back out of the
-  listing and fails the package if it is not executable — this bit has shipped wrong twice and neither build
-  nor upload noticed.
+  ⚠ `--mode` is GNU tar's and **macOS ships bsdtar, which refuses it**, so the packer (`release package`'s, which
+  `release freeze-seed` shares) PROBES for the flag rather than inferring it from the platform, and falls back to a
+  plain tar where `chmod +x` is real. It then reads the mode back out of the listing and fails the package if it is
+  not executable — this bit has shipped wrong twice and neither build nor upload noticed.
 - ⛔ **On Windows every archive is unpacked, and every `.zip` written, by Windows' own bsdtar**,
-  `System32\tar.exe`, named by its full path, by the release program and the scripts alike. Git for
+  `System32\tar.exe`, named by its full path, by the release program and by the scripts, which only unpack. Git for
   Windows need not ship `unzip` or `xz` (the CI image's ships neither) and never ships `zip`, and the
   `tar` its bash finds first is GNU tar, which reads no zip. PowerShell's `Compress-Archive` is no
   substitute: it writes backslashes as path separators, which extract as files with literal
   backslashes in their names everywhere but Windows. Elsewhere a bsdtar does the same where the host
-  has one (macOS's `tar`), and a host without one needs `zip` and `unzip` only for a `.zip`.
-  `tools/scripts/test-archive.sh`, which CI runs on all three hosts, holds the scripts to it, and the tests of
-  `tools/release` hold the release program.
+  has one (macOS's `tar`), and a host without one needs `zip` (to write) and `unzip` (to read) only for a `.zip`.
+  The tests of `tools/release`, which CI runs on every host, hold the release program and the scripts' unpacking to it.
 - ⚠ **`maxon.mxdbg` is not a release asset.** A cross-build writes one beside its output, so `release package`
   builds outside the stage and copies the compiler alone into it.
 

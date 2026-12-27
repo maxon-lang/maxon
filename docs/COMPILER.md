@@ -32,7 +32,7 @@ release, so no caller sees a partial seed or a missing record; a lock whose proc
 lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, with its library's staging
 where SEED has one, when its record names TAG and the target (else it exits 10): the gate gives another tree the repository's seed with
 it. A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
-repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door. `tools/release` asks again on the same answers in its own reads of a release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `tools/sitesync/` writes and its `--check` (the gate's step `site pages`) holds to the libraries. `tools/scripts/fetch-seed.ps1` is its twin for the download of
+repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. A transfer that moves nothing for 30 seconds is ended by `download.sh`, with curl's low-speed limit, and asked for again (`MAXON_DOWNLOAD_STALL_SECONDS` names another time). The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door. `tools/release` asks again on the same answers in its own reads of a release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `tools/sitesync/` writes and its `--check` (the gate's step `site pages`) holds to the libraries. `tools/scripts/fetch-seed.ps1` is its twin for the download of
 the pinned x64 Windows seed, with Windows PowerShell's .NET alone, and writes the slot, its library's staging and its locks exactly
 as `fetch-seed.sh` does. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
 `tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so
@@ -216,7 +216,7 @@ meets it.
 
 The jobs of a release are a second program, `tools/release`, a verb for each job (`docs/RELEASING.md`), which `release.yml` and the
 workflows that follow a release build the same way (`source: tools/release`, giving `bin/release`). The gate builds it with the seed
-and tests it (`release tool's tests`), and `gate program tools/release` builds it into `bin/` for a person.
+and tests it (`release tool's tests`), and `gate program tools/release` builds it into `bin/` for a person. The same tests run the installers and the fetch of the seed as their users do, against a release host of their own on the loopback: `install.sh` on Linux and macOS, `install.ps1` under Windows PowerShell and PowerShell 7 on Windows, and the fetch with `zip` and `unzip` shadowed by commands that fail, since a cold seed fetch may need no tool a host can lack. They need `curl`, `bash` and the host's shells.
 
 **The table decides every lane.** Which target a lane runs, on which runner, in which jobs of the gate and with which flags is its row of
 `tools/scripts/targets/targets.tsv` (the columns and the roles are in `docs/RELEASING.md`, "Targets are rows of `targets.tsv`"), and no workflow spells a target or a runner except
@@ -277,8 +277,7 @@ protection off, so nothing scans the executables the gate builds. On macOS it au
 A job that runs the part `fuzz`, whatever its runner's image has, sets up the Go version that `tools/scripts/go-version` names (`actions/setup-go`):
 the step `fuzz archives` compares the library's archives with Go's readers and fails in CI where it cannot. `ci.yml` writes that step once, and every gate job takes it.
 Before its gate, a job that runs the part `main` or `servers` installs the Node version `vscode-extension/.node-version` names and runs `npm ci` in `vscode-extension/`, which
-the gate's step `driver tasks` needs for the extension's tasks and the extension suite for itself, and `gate-main` runs `tools/scripts/test-archive.sh` (on Windows with Git for Windows' bash, `tools/scripts/git-bash.ps1`), which packs and unpacks every archive format and
-fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. After its gate, the job that runs the part `servers` of a lane with the role `vscode-suite` runs the VS Code extension's
+the gate's step `driver tasks` needs for the extension's tasks and the extension suite for itself. After its gate, the job that runs the part `servers` of a lane with the role `vscode-suite` runs the VS Code extension's
 end-to-end suite (`npm test` in `vscode-extension/`, over the same `node_modules/`, under `xvfb-run -a` on Linux, where `npm run package` then packages the `.vsix`); the step sets `MAXON_E2E_COMPILER` to
 the compiler the lane's gate built, and runs after a failed gate too.
 
@@ -307,7 +306,7 @@ compiler finds `runtime/` and `stdlib/` by walking up from its executable, which
 
 **The two hosts' builds are compared.** The step `cross digests` of the part `cross1`, on `arm64-macos` and `x64-linux`, has the run's compiler build `maxon-bin` and a fixed sample of programs for each target foreign to the Mac, a few spec tests among them for `x64-windows`, each with the same arguments, spelled from the repository's root (the gate's module `digests`), and writes `bin/digests-<host>.txt`, a line for each executable with its SHA-256. Each of those jobs uploads its list as the artifact `cross-digests-<target>`, and the job `cross-digests`, which needs `gate-parts`, downloads them and runs `./tools/gate.sh compare-digests --lists=<dir>`. The command fails naming each output whose bytes differ between the two hosts, and each host whose list is not there. The job is skipped when a job of `gate-parts` failed or was never placed, by which the verdict is red or undecided already, and a re-run of an undecided attempt runs it.
 
-The job `scripts` runs what runs once, whatever the lanes: `bin/ci workflows`, and the tests of the scripts, `test-seed-slot.sh` and `test-install-scripts.sh` (`install.sh` on this Ubuntu job; `install.ps1` runs it on the Windows lane's job `gate-main`, under Windows PowerShell and PowerShell 7).
+The job `scripts` runs what runs once, whatever the lanes: `bin/ci workflows`.
 A job fails on the step that fails, with the gate's own output.
 
 A run's verdict is not GitHub's conclusion of it. Every workflow but `ci-rerun.yml` (below) ends in the job `verdict`, the same
@@ -808,6 +807,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `stdlib/archive/`, `stdlib/compress/`, `tools/probes/` | `archive probe`: `tools/probes/`, built by the compiler of the run, tries the library's tar, tar.gz, zip, DEFLATE, gzip and extraction over a few hundred seeds (`probes archives`, `tools/probes/README.md`), a few seconds on 4 processors; CI's `fuzz archives` runs many more seeds from the same first one, and fails there where it cannot compare with Go's readers |
 | `.github/workflows/`, `.github/actions/`, `tools/ci/`, `tools/scripts/targets/targets.tsv`, a `.sh` file under `tools/`, the seed pin `tools/scripts/seed-tag` or `tools/gate/seed-build-flags` | `CI workflows`: `tools/ci/` built by the seed, then `bin/ci workflows` |
 | `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) | `site pages`: `gate site --check` (`tools/sitesync/`, built by the seed), which fails on a page that differs from what its source generates, printing the page and its source, and on a link of any page of the docs that leads to no page or to no heading of its page, printing the file, the line and the link |
+| `website/public/install.*`, `tools/scripts/fetch-seed.*`, `tools/scripts/lib/` | `release tool's tests`, which run the installers and the fetch of the seed |
 | `vscode-extension/` | `extension types`: `node node_modules/typescript/bin/tsc --noEmit` there (what `npx tsc --noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests' included, and prints it |
 | a support file of the corpus (a `.maxon` file below `tests/support/`) | `lint support files`, of the changed ones alone |
 | a checked document ("The samples of the documents", above) | `samples`, of the changed documents alone |
@@ -833,7 +833,7 @@ Left to CI and named in one line: `selftest`, the gate's tests, `server tests` a
 runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, the spec step under the interpreter
 and the unshared spec step and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info for any
 other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of
-tests the change does not touch, the generators' tests but for a generator change, `CI tool's tests`, `release tool's tests`, `probes' tests`, the converter, the driver files, `driver tasks`,
+tests the change does not touch, the generators' tests but for a generator change, `CI tool's tests`, `release tool's tests` but for a change of the installers or of the seed's fetch, `probes' tests`, the converter, the driver files, `driver tasks`,
 `examples and benchmarks`, `lint support files` but for the changed ones, `compile grows linearly`, the fuzz steps (`fuzz scheduler` and `fuzz archives` among them), the fuzz, bench
 and nightly fuzz runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, `memcheck of a preempted program`, the cache and
 `cache after a rerun`, `stdlib compiles for <target>` and the chain for a change outside what calls for them, and every

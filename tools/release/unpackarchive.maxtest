@@ -1,0 +1,99 @@
+// tools/scripts/lib/archive.sh's `unpack_archive` on a PATH with no `unzip` and no `zip`, as Git for Windows' bash may have
+// neither: both are stand-ins that record the call and fail as a missing command does. On Windows and macOS none of them
+// runs; a host without a bsdtar unpacks a .zip with the real ones.
+
+// The status of a command that is not there.
+let missingCommandStatus = 127
+
+let standInCalls = "stand-ins-called"
+
+// Stand-ins for `unzip` and `zip` that record their calls in the directory.
+function standInMissingZipTools(directory FilePath) returns FilePath
+	let calls = FilePath.toSlash(directory.join(standInCalls).path)
+	return standInCommands(["unzip", "zip"], text: "echo \"$0 $*\" >> \"{calls}\"\necho \"$0: command not found\" >&2\nexit {missingCommandStatus}")
+end 'standInMissingZipTools'
+
+function expectNoStandInRan(directory FilePath) throws TestFailure
+	let calls = directory.join(standInCalls)
+	if File.exists(calls) then try Expect.fail("a command that the host may lack ran: {fileText(calls)}")
+end 'expectNoStandInRan'
+
+// The bsdtar that archive.sh finds here, no text where it finds none.
+function shellBsdtar() returns String
+	let run = bashRan(". tools/scripts/lib/archive.sh && host_bsdtar", directory: standInPath(repositoryRoot, name: "."), words: StringArray.create(0))
+	if not run.succeeded then panic("host_bsdtar failed: {run.said}")
+	return run.stdout.trim().clone()
+end 'shellBsdtar'
+
+// The PATH of a case that handles the archive of the suffix: a .zip needs the real zip and unzip where there is no bsdtar.
+function pathForArchive(standIns FilePath, suffix String) returns String
+	if suffix == zipSuffix and shellBsdtar().isEmpty() then return searchPath()
+	return pathBefore(standIns)
+end 'pathForArchive'
+
+function unpacked(standIns FilePath, archive FilePath, into FilePath, suffix String) returns ScriptRun
+	let script = ". tools/scripts/lib/archive.sh && unpack_archive \"$1\" \"$2\""
+	var request = ProcessRequest.of(bashProgram(), arguments: ["-c", script.clone(), "bash", FilePath.toSlash(archive.path), FilePath.toSlash(into.path)], directory: standInPath(repositoryRoot, name: ".").path)
+	request.environment.upsert(hostPathVariable.clone(), value: pathForArchive(standIns, suffix: suffix))
+	return scriptRan(request)
+end 'unpacked'
+
+// A directory that holds the payload that the archives are packed from.
+function payloadDirectory() returns FilePath
+	let root = testDirectory("archive")
+	writeTestFile(root.join("payload").join("maxon"), text: "binary\n", mode: FilePermission.executable)
+	writeTestFile(root.join("payload/sub/data.txt"), text: "nested data\n")
+	return root
+end 'payloadDirectory'
+
+// Packs the payload of the directory as payload.<suffix> there. Nothing packs a tar.xz but a tar.
+function packPayload(root FilePath, suffix String)
+	var processes = LiveProcesses.make()
+	var terminal = RecordedTerminal.make()
+	if suffix == tarXzSuffix 'xz'
+		let tar = try hostBsdtar(liveHost(), root: root.path, processes: processes) otherwise panic("no tar")
+		let program = tar.clone().unwrap() if tar.isSome() else "tar"
+		let run = scriptRan(ProcessRequest.of(program, arguments: ["-cJf", "payload.{suffix}", "payload"], directory: root.path))
+		if not run.succeeded then panic("packing a .{suffix} failed: {run.said}")
+		return
+	end 'xz'
+	try makeArchive(".", stem: "payload", suffix: suffix, host: liveHost(), root: root.path, processes: processes, terminal: terminal) otherwise (refusal) 'refused'
+		panic("{refusal.message()} {terminal.errors}")
+	end 'refused'
+end 'packPayload'
+
+test 'the hosts that ship a bsdtar are found to have one'
+	let found = shellBsdtar()
+	#if os(Windows)
+		Expect.isFalse(found.isEmpty(), message: "Windows ships a bsdtar, and host_bsdtar found none")
+	#endif
+	#if os(macOS)
+		Expect.isFalse(found.isEmpty(), message: "macOS ships a bsdtar, and host_bsdtar found none")
+	#endif
+	Expect.equal(found.lines().count() as Count, expected: 0 if found.isEmpty() else 1, message: found)
+end 'the hosts that ship a bsdtar are found to have one'
+
+test 'unpack_archive reads a zip, a tar.gz and a tar.xz without unzip or zip'
+	for suffix in [zipSuffix, tarGzSuffix, tarXzSuffix] 'formats'
+		let root = payloadDirectory()
+		let standIns = standInMissingZipTools(root)
+		packPayload(root, suffix: suffix)
+		let into = root.join("unpacked")
+		let run = unpacked(standIns, archive: root.join("payload.{suffix}"), into: into, suffix: suffix)
+		try run.expectSuccess()
+		Expect.equal(standInRead(into.path, name: "payload/sub/data.txt").trim(), expected: "nested data", message: suffix)
+		Expect.equal(standInRead(into.path, name: "payload/maxon").trim(), expected: "binary", message: suffix)
+		expectNoStandInRan(root)
+		_ = Directory.removeTree(root)
+		_ = Directory.removeTree(standIns)
+	end 'formats'
+end 'unpack_archive reads a zip, a tar.gz and a tar.xz without unzip or zip'
+
+test 'unpack_archive names an archive that no unpacker reads'
+	let root = payloadDirectory()
+	let standIns = standInMissingZipTools(root)
+	unpacked(standIns, archive: root.join("payload.rar"), into: root.join("unpacked"), suffix: "rar").expectFailure(["no unpacker reads"])
+	expectNoStandInRan(root)
+	_ = Directory.removeTree(root)
+	_ = Directory.removeTree(standIns)
+end 'unpack_archive names an archive that no unpacker reads'

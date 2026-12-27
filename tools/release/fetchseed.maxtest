@@ -1,0 +1,362 @@
+// tools/scripts/fetch-seed.sh and, on Windows, fetch-seed.ps1: what a fetch installs, when it fetches nothing and what it
+// refuses, each in a checkout of the test's own over a release host on the loopback or a directory laid out as one.
+
+// A request for one of the fetch scripts with the words, in the checkout.
+typealias FetchRequest = function(ScriptCheckout, StringArray) returns ProcessRequest
+
+// A mirror of seed tags A and B, and a checkout in which a fetch script has installed A from it.
+type SeededCheckout
+	var mirror as FilePath
+	var checkout as ScriptCheckout
+
+	static function make(fetch FetchRequest) returns Self
+		var seeded = Self{mirror: seedMirror(), checkout: ScriptCheckout.make()}
+		let run = scriptRan(readingFrom(fetch(seeded.checkout, StringArray.create(0)), base: fileBase(seeded.mirror)))
+		if not run.succeeded then panic("the first fetch failed: {run.said}")
+		return seeded
+	end 'make'
+
+	// fetch-seed.sh of the words from the base fails, naming the needle, and leaves the seed of seed tag A and nothing beside it.
+	function expectRefused(base String, words StringArray, needle String) throws TestFailure
+		try fetchRan(self.checkout, base: base, words: words).expectFailure([needle.clone()])
+		try expectOnlySeed(self.checkout, tag: seedTagA, payload: "seed-a")
+	end 'expectRefused'
+
+	// --if-stale finds the installed seed stale, and a fetch restores it.
+	function expectStaleThenRestored() throws TestFailure
+		try expectStale(self.checkout, tag: seedTagA)
+		try installed(self.checkout, base: fileBase(self.mirror), words: ["--if-stale"])
+		try expectSeed(self.checkout, tag: seedTagA, payload: "seed-a")
+	end 'expectStaleThenRestored'
+
+	function remove()
+		self.checkout.remove()
+		_ = Directory.removeTree(self.mirror)
+	end 'remove'
+end 'SeededCheckout'
+
+// --if-stale finds the installed seed stale: it asks the base, which holds nothing, and fails naming it.
+function expectStale(checkout ScriptCheckout, tag String) throws TestFailure
+	let base = nowhereBase(checkout)
+	try fetchRan(checkout, base: base, words: [tag.clone(), "--if-stale"]).expectFailure([base.clone()])
+end 'expectStale'
+
+// A mirror of the tag's release alone, whose archive carries the directories beside its compiler.
+function mirrorOfRelease(tag String, directories StringArray) returns FilePath
+	let mirror = testDirectory("mirror")
+	stageRelease(mirror.join(tag.clone()), tag: tag, target: scriptTarget(), payload: "seed-b", directories: directories)
+	return mirror
+end 'mirrorOfRelease'
+
+test 'a release\'s tag installs from the archive named by its version'
+	let mirror = testDirectory("mirror")
+	stageRelease(mirror.join(publishedTag), tag: publishedTag, target: scriptTarget(), payload: "release-lib", directories: libraryNames)
+	let checkout = ScriptCheckout.make()
+	installed(checkout, base: fileBase(mirror), words: [publishedTag.clone()])
+	expectSeed(checkout, tag: publishedTag, payload: "release-lib")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a release\'s tag installs from the archive named by its version'
+
+test 'a release that carries no library records its staging alone'
+	let mirror = mirrorOfRelease(seedTagA, directories: StringArray.create(0))
+	let checkout = ScriptCheckout.make()
+	installed(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	expectRecord(checkout.stagedRecord(seedTagA), tag: seedTagA, target: scriptTarget().name)
+	Expect.isFalse(File.exists(checkout.stagedCompiler(seedTagA)), message: "an archive without a library staged a copy of the seed")
+	expectSlot(checkout, tag: seedTagA, payload: "seed-b")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a release that carries no library records its staging alone'
+
+test 'if-stale fetches nothing where the staging holds the pinned tag'
+	let seeded = SeededCheckout.make(fetchRequest)
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: ["--if-stale"])
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: [seedTagA.clone(), "--if-stale"])
+	expectSeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'if-stale fetches nothing where the staging holds the pinned tag'
+
+test 'if-stale installs another tag, staged beside its own library'
+	let seeded = SeededCheckout.make(fetchRequest)
+	installed(seeded.checkout, base: fileBase(seeded.mirror), words: [seedTagB.clone(), "--if-stale"])
+	expectSeed(seeded.checkout, tag: seedTagB, payload: "seed-b")
+	seeded.remove()
+end 'if-stale installs another tag, staged beside its own library'
+
+test 'a staging without its record is stale, and a fetch restores it'
+	let seeded = SeededCheckout.make(fetchRequest)
+	try File.delete(seeded.checkout.stagedRecord(seedTagA)) otherwise panic("cannot delete the record")
+	seeded.expectStaleThenRestored()
+	seeded.remove()
+end 'a staging without its record is stale, and a fetch restores it'
+
+test 'a staging whose record is not one line of the pinned tag and the host\'s target is stale'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let target = scriptTarget().name.clone()
+	for record in ["{seedTagA} {otherScriptTarget().name}\n", "malformed-single-token\n", "{seedTagA} {target} extra\n", "{seedTagA} {target}\nsecond-line\n"] 'records'
+		writeTestFile(seeded.checkout.stagedRecord(seedTagA), text: record.clone())
+		seeded.expectStaleThenRestored()
+	end 'records'
+	seeded.remove()
+end 'a staging whose record is not one line of the pinned tag and the host\'s target is stale'
+
+test 'an archive that does not match its SHA256SUMS is refused and leaves what was installed'
+	let seeded = SeededCheckout.make(fetchRequest)
+	writeTestFile(seeded.mirror.join(seedTagB).join(checksumsAsset), text: "{"0".repeated(64)}  {stagedArchiveName(seedTagB, target: scriptTarget())}\n")
+	seeded.expectRefused(fileBase(seeded.mirror), words: [seedTagB.clone(), "--if-stale"], needle: "does not match {checksumsAsset}")
+	seeded.remove()
+end 'an archive that does not match its SHA256SUMS is refused and leaves what was installed'
+
+test 'an archive without a compiler is refused and leaves what was installed'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let target = scriptTarget()
+	let release = seeded.mirror.join(seedTagB)
+	let stem = target.archiveStem(seedTagB)
+	writeTestFile(release.join(stem).join("README.txt"), text: "not a binary\n")
+	let archive = stagedArchiveName(seedTagB, target: target)
+	// The release packer refuses an archive without a compiler, so the host's tar makes this one.
+	if target.archiveSuffix == zipSuffix 'zip'
+		try File.delete(release.join(archive)) otherwise panic("cannot delete the archive")
+		packStaged(release, stem: stem, target: target)
+	end 'zip' else 'tar'
+		try scriptRan(ProcessRequest.of("tar", arguments: ["-czf", archive.clone(), stem.clone()], directory: release.path)).expectSuccess()
+	end 'tar'
+	writeSums(release, name: archive)
+	seeded.expectRefused(fileBase(seeded.mirror), words: [seedTagB.clone(), "--if-stale"], needle: "no maxon binary")
+	seeded.remove()
+end 'an archive without a compiler is refused and leaves what was installed'
+
+test 'the library is staged beside the seed and never beside the slot'
+	let seeded = SeededCheckout.make(fetchRequest)
+	for directory in libraryNames 'directories'
+		Expect.isFalse(Directory.exists(seeded.checkout.bootstrap().join(directory.clone())), message: "the library's {directory}/ was put beside the slot")
+	end 'directories'
+	expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'the library is staged beside the seed and never beside the slot'
+
+test 'an archive with a part of the library is refused, and what was installed stays'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let part = mirrorOfRelease(seedTagB, directories: ["stdlib"])
+	seeded.expectRefused(fileBase(part), words: [seedTagB.clone()], needle: "carries stdlib/ but not runtime/")
+	seeded.remove()
+	_ = Directory.removeTree(part)
+end 'an archive with a part of the library is refused, and what was installed stays'
+
+test 'a staging of another target is left alone'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let other = checkout.bootstrap().join(checkout.stagingName(seedTagA, target: otherScriptTarget().name))
+	writeTestFile(other.join("{compilerName}{seedRecordSuffix}"), text: "{seedTagA} {otherScriptTarget().name}\n")
+	installed(checkout, base: fileBase(mirror), words: [seedTagB.clone()])
+	expectSeed(checkout, tag: seedTagB, payload: "seed-b")
+	Expect.isTrue(Directory.exists(other), message: "another target's staging was removed")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a staging of another target is left alone'
+
+test 'a release is read from its URL, with no gh'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let ran = checkout.root.join("gh-ran")
+	let standIns = standInCommands(["gh"], text: "echo gh was run >> \"{FilePath.toSlash(ran.path)}\"\nexit 99")
+	var request = fetchRequest(checkout, words: ["--if-stale"])
+	request.environment.upsert(hostPathVariable.clone(), value: pathBefore(standIns))
+	try scriptRan(readingFrom(request, base: fileBase(mirror))).expectSuccess()
+	expectOnlySeed(checkout, tag: seedTagA, payload: "seed-a")
+	var unpublished = fetchRequest(checkout, words: [seedTagUnpublished.clone()])
+	unpublished.environment.upsert(hostPathVariable.clone(), value: pathBefore(standIns))
+	try scriptRan(readingFrom(unpublished, base: fileBase(mirror))).expectFailure(["{seedTagUnpublished} is not published"])
+	Expect.isFalse(File.exists(ran), message: "the fetch ran gh")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+	_ = Directory.removeTree(standIns)
+end 'a release is read from its URL, with no gh'
+
+test 'a release that is not published is named and refused'
+	let seeded = SeededCheckout.make(fetchRequest)
+	seeded.expectRefused(fileBase(seeded.mirror), words: [seedTagUnpublished.clone()], needle: "{seedTagUnpublished} is not published")
+	seeded.remove()
+end 'a release that is not published is named and refused'
+
+test 'a fetch unpacks with no unzip and no zip on PATH'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let standIns = standInMissingZipTools(checkout.root)
+	var request = fetchRequest(checkout, words: StringArray.create(0))
+	request.environment.upsert(hostPathVariable.clone(), value: pathForArchive(standIns, suffix: scriptTarget().archiveSuffix))
+	try scriptRan(readingFrom(request, base: fileBase(mirror))).expectSuccess()
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+	expectNoStandInRan(checkout.root)
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+	_ = Directory.removeTree(standIns)
+end 'a fetch unpacks with no unzip and no zip on PATH'
+
+// Two runs of a fetch into one checkout succeeded and left the seed of seed tag A and nothing beside it.
+function expectBothInstalled(checkout ScriptCheckout, first ScriptRun, second ScriptRun) throws TestFailure
+	try first.expectSuccess()
+	try second.expectSuccess()
+	try expectOnlySeed(checkout, tag: seedTagA, payload: "seed-a")
+end 'expectBothInstalled'
+
+test 'two fetches at once leave one staging and nothing beside it'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let first = async fetchRan(checkout.clone(), base: fileBase(mirror), words: StringArray.create(0))
+	let second = async fetchRan(checkout.clone(), base: fileBase(mirror), words: StringArray.create(0))
+	let firstRun = await first
+	let secondRun = await second
+	expectBothInstalled(checkout, first: firstRun, second: secondRun)
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'two fetches at once leave one staging and nothing beside it'
+
+test 'a gateway timeout of the release host is asked again once, and the seed arrives'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let archive = seedArchivePath()
+	let paths = [seedSumsPath(), archive.clone()]
+	let hosted = ranWhileServing(mirror, script: timingOutOnce(paths), request: fetchRequest(checkout, words: StringArray.create(0)))
+	hosted.expectAskedAgain(paths)
+	Expect.equal(answersStarting(hosted.answered, start: "200 {archive}"), expected: 1)
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a gateway timeout of the release host is asked again once, and the seed arrives'
+
+// A fetch of the tag over a release host of the mirror, which answers its checksums with the status where one is given: the
+// fetch fails, naming their URL and the needle, after that one request.
+function expectRefusedOnce(tag String, forbidden Option with HttpStatusNumber, needle String, fetch FetchRequest) throws TestFailure
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	var script = HostScript.make()
+	match forbidden 'status'
+		some(code) then script.always("{tag}/{checksumsAsset}", answer: HostAnswer.status(code))
+		none then break
+	end 'status'
+	let hosted = ranWhileServing(mirror, script: script, request: fetch(checkout, [tag.clone()]))
+	try hosted.run.expectFailure(["{hosted.base}/{tag}/{checksumsAsset}", needle.clone()])
+	try Expect.equal(hosted.answered.count(), expected: 1)
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'expectRefusedOnce'
+
+test 'a 404 of the release host fails at once, naming the URL'
+	let none = Option.none as Option with HttpStatusNumber
+	expectRefusedOnce(seedTagUnpublished, forbidden: none, needle: "{seedTagUnpublished} is not published", fetch: fetchRequest)
+end 'a 404 of the release host fails at once, naming the URL'
+
+test 'a 403 of the release host fails at once, naming the URL and the answer'
+	expectRefusedOnce(seedTagForbidden, forbidden: Option.some(403 as HttpStatusNumber), needle: "HTTP 403", fetch: fetchRequest)
+end 'a 403 of the release host fails at once, naming the URL and the answer'
+
+// The path of the mirror's archive of seed tag A on a release host.
+function seedArchivePath() returns String
+	return "{seedTagA}/{stagedArchiveName(seedTagA, target: scriptTarget())}"
+end 'seedArchivePath'
+
+function seedSumsPath() returns String
+	return "{seedTagA}/{checksumsAsset}"
+end 'seedSumsPath'
+
+// The environment variable that shortens how long a download may move nothing, in seconds.
+let stallVariable = "MAXON_DOWNLOAD_STALL_SECONDS"
+
+test 'a body that stalls is ended and asked for again'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make()
+	let archive = seedArchivePath()
+	var script = HostScript.make()
+	script.once(archive, answer: HostAnswer.stall)
+	var request = fetchRequest(checkout, words: StringArray.create(0))
+	request.environment.upsert(stallVariable.clone(), value: "1")
+	let hosted = ranWhileServing(mirror, script: script, request: request)
+	try hosted.run.expectSuccess()
+	Expect.contains(hosted.run.said, needle: "{hosted.base}/{archive} answered curl exit 28")
+	Expect.equal(answersStarting(hosted.answered, start: "stalled {archive}"), expected: 1)
+	Expect.equal(answersStarting(hosted.answered, start: "200 {archive}"), expected: 1)
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a body that stalls is ended and asked for again'
+
+#if os(Windows)
+	// A request for fetch-seed.ps1 with the words, in the checkout, by Windows PowerShell, which every Windows has.
+	function powershellFetchRequest(checkout ScriptCheckout, words StringArray) returns ProcessRequest
+		var arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", checkout.root.join("tools/scripts/fetch-seed.ps1").path.clone()]
+		arguments.append(words.clone())
+		return ProcessRequest.of("powershell.exe", arguments: arguments, directory: checkout.root.path)
+	end 'powershellFetchRequest'
+
+	function powershellFetchRan(checkout ScriptCheckout, base String, words StringArray) returns ScriptRun
+		return scriptRan(readingFrom(powershellFetchRequest(checkout, words: words), base: base))
+	end 'powershellFetchRan'
+
+	test 'fetch-seed.ps1 installs a release by version under its tag at -Output'
+		let mirror = testDirectory("mirror")
+		stageRelease(mirror.join(publishedTag), tag: publishedTag, target: scriptTarget(), payload: "release-lib", directories: libraryNames)
+		let checkout = ScriptCheckout.make()
+		powershellFetchRan(checkout, base: fileBase(mirror), words: [publishedTag.clone(), "-Output", ".bootstrap/release/maxon.exe"]).expectSuccess()
+		let staged = checkout.bootstrap().join("release").join("lib-{publishedTag}-{scriptTarget().name}").join("maxon.exe")
+		Expect.contains(fileText(staged), needle: "release-lib")
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'fetch-seed.ps1 installs a release by version under its tag at -Output'
+
+	test 'fetch-seed.ps1 installs the seed and its library and leaves nothing beside them'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+		seeded.remove()
+	end 'fetch-seed.ps1 installs the seed and its library and leaves nothing beside them'
+
+	test 'fetch-seed.sh accepts what fetch-seed.ps1 installed'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: ["--if-stale"])
+		seeded.remove()
+	end 'fetch-seed.sh accepts what fetch-seed.ps1 installed'
+
+	test 'fetch-seed.ps1 -IfStale fetches nothing where the staging holds the pinned tag'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		powershellFetchRan(seeded.checkout, base: "file:///nowhere", words: ["-IfStale"]).expectSuccess()
+		seeded.remove()
+	end 'fetch-seed.ps1 -IfStale fetches nothing where the staging holds the pinned tag'
+
+	test 'fetch-seed.ps1 refuses an archive that does not match its SHA256SUMS and keeps what was installed'
+		let seeded = SeededCheckout.make(powershellFetchRequest)
+		writeTestFile(seeded.mirror.join(seedTagB).join(checksumsAsset), text: "{"0".repeated(64)}  {stagedArchiveName(seedTagB, target: scriptTarget())}\n")
+		seeded.checkout.pin(seedTagB)
+		powershellFetchRan(seeded.checkout, base: fileBase(seeded.mirror), words: StringArray.create(0)).expectFailure(["does not match {checksumsAsset}"])
+		expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+		seeded.remove()
+	end 'fetch-seed.ps1 refuses an archive that does not match its SHA256SUMS and keeps what was installed'
+
+	test 'fetch-seed.ps1 names a release that is not published'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		powershellFetchRan(checkout, base: fileBase(mirror), words: [seedTagUnpublished.clone()]).expectFailure(["{seedTagUnpublished} is not published"])
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'fetch-seed.ps1 names a release that is not published'
+
+	test 'fetch-seed.ps1 asks again after a gateway timeout, naming the URL'
+		let mirror = seedMirror()
+		let checkout = ScriptCheckout.make()
+		let paths = [seedSumsPath(), seedArchivePath()]
+		let hosted = ranWhileServing(mirror, script: timingOutOnce(paths), request: powershellFetchRequest(checkout, words: StringArray.create(0)))
+		hosted.expectAskedAgain(paths)
+		expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+		checkout.remove()
+		_ = Directory.removeTree(mirror)
+	end 'fetch-seed.ps1 asks again after a gateway timeout, naming the URL'
+
+	test 'fetch-seed.ps1 fails at once on a 404, naming the URL'
+		let none = Option.none as Option with HttpStatusNumber
+		expectRefusedOnce(seedTagUnpublished, forbidden: none, needle: "{seedTagUnpublished} is not published", fetch: powershellFetchRequest)
+	end 'fetch-seed.ps1 fails at once on a 404, naming the URL'
+
+	test 'fetch-seed.ps1 fails at once on a 403, naming the URL and the answer'
+		expectRefusedOnce(seedTagForbidden, forbidden: Option.some(403 as HttpStatusNumber), needle: "403", fetch: powershellFetchRequest)
+	end 'fetch-seed.ps1 fails at once on a 403, naming the URL and the answer'
+#endif
