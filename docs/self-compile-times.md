@@ -1906,6 +1906,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 05:52:25 | 956bcd2e | `build`, `run` and `test` write the declarations of the C libraries that a project file lists, and compare them | 505690 | 9119 | 8757 | 8546 | 25174080 | 1915.7 | 2009.0 | eric-pc x64-windows | Lint +19.1% since 96e129da | 5069 | 119522 | 3.2 | 1.0 | 0.3 | 25943 | — | 246717011825 (index 95.042642, f36a2fc0) |
 | 2026-12-27 05:57:02 | 0f52f456 | The case that steps through a move of a stack makes a call in which a changed return moves for certain | 505690 | 9030 | 8530 | 8450 | 25174080 | 1910.5 | 2007.9 | eric-pc x64-windows | Lint +18.9% since 96e129da | 5025 | 119522 | 2.9 | 1.7 | 0.1 | 25906 | — | 246604144413 (index 95.035390, 956bcd2e) |
 | 2026-12-27 05:59:12 | b7423916 | A comparison that the copies of a sunk comparison read is not removed | 505692 | 9063 | 8672 | 8620 | 25174208 | 1911.0 | 2008.6 | eric-pc x64-windows | Lint +19.6% since 96e129da | 5065 | 119522 | 3.9 | 1.5 | 0.3 | 26049 | — | 246875771219 (index 95.052878, 0f52f456) |
+| 2026-12-27 06:02:47 | dab469b6 | The duplication ledger has the rows of the test of a comparison that copies read | 505692 | 9154 | 8698 | 8662 | 25174208 | 1913.3 | 2007.3 | eric-pc x64-windows | Lint +20.5% since 96e129da | 5021 | 119522 | 4.6 | 1.0 | 0.4 | 26254 | — | 246931296740 (index 94.937491, b7423916) |
 
 ## Accepted rises
 
@@ -2971,6 +2972,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 05:52:25 | 956bcd2e | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 14984 | 1136.6 | 1.998 | 2.14 | 1.83 | — | 32118627 | 2.000 |
 | 2026-12-27 05:57:02 | 0f52f456 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 14703 | 1137.1 | 1.998 | 2.14 | 1.81 | — | 32118627 | 2.000 |
 | 2026-12-27 05:59:12 | b7423916 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 14656 | 1143.9 | 1.998 | 2.15 | 1.81 | — | 32118627 | 2.000 |
+| 2026-12-27 06:02:47 | dab469b6 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 15015 | 1130.5 | 1.998 | 2.33 | 1.84 | — | 32118627 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
