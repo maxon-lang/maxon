@@ -1977,6 +1977,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 13:57:49 | 2dfd9e53 | The nightly's scheduler lane runs its seeds in one process on every processor, where four took more memory than the runner has | 516196 | 9316 | 9273 | 8976 | 25726848 | 1953.2 | 2054.3 | eric-pc x64-windows | Lint +32.2% since 04ea43cf | 5141 | 119728 | 4.9 | 0.9 | 0.2 | 29288 | — | 258765657901 (index 97.045430, 31e08919) |
 | 2026-12-27 13:59:29 | f20b6fc7 | A declared number in a value that waits joins the call's span, and the other arguments are joined before such a value is refused | 516377 | 9305 | 9243 | 9040 | 25733760 | 1954.0 | 2055.2 | eric-pc x64-windows | Lint +33.9% since 04ea43cf | 5135 | 119728 | 2.7 | 2.1 | 0.3 | 29669 | — | 258818140842 (index 97.193643, 2dfd9e53) |
 | 2026-12-27 14:10:48 | d58880e3 | The gate prepares itself, and its launchers only start it | 516377 | 9204 | 9177 | 9403 | 25733760 | 1953.2 | 2054.6 | eric-pc x64-windows | busy machine | 5239 | 119728 | 4.8 | 2.3 | 0.2 | 29498 | — | 259023288281 (index 97.192143, f20b6fc7) |
+| 2026-12-27 14:14:42 | 87daa3ed | A debugger that stops a thread as it moves a stack knows whose stack each frame is on, at every instant | 516359 | 9289 | 9171 | 9063 | 25733824 | 1954.9 | 2056.0 | eric-pc x64-windows | Lint +34.3% since 04ea43cf | 5153 | 119730 | 1.8 | 3.6 | 0.4 | 29769 | — | 259094871843 (index 97.255884, f20b6fc7) |
 
 ## Accepted rises
 
@@ -3113,6 +3114,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 13:57:49 | 2dfd9e53 | eric-pc x64-windows | 6 | 49364571 | 11032.7 | 15484 | 1136.8 | 1.998 | 2.10 | 1.84 | — | 31524435 | 2.000 |
 | 2026-12-27 13:59:29 | f20b6fc7 | eric-pc x64-windows | 6 | 49364620 | 11033.0 | 15250 | 1138.2 | 1.998 | 2.17 | 1.82 | — | 31524484 | 2.000 |
 | 2026-12-27 14:10:48 | d58880e3 | eric-pc x64-windows | 6 | 49364620 | 11033.0 | 15234 | 1131.5 | 1.998 | 2.12 | 1.81 | — | 31524484 | 2.000 |
+| 2026-12-27 14:14:42 | 87daa3ed | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15109 | 1135.8 | 1.998 | 2.24 | 1.82 | — | 31524484 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
