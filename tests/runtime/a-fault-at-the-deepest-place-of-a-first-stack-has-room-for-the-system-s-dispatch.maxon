@@ -44,7 +44,8 @@ function main() returns ExitCode
 	write(standardErrorStream, text: "on {testProcessor()}, XCR0 {testStates()}, the system says a context is {savedContextBytes()} bytes long, a first stack doubled {hostStackDoublings()} times\n")
 	let scheduler = schedulerOfThread()
 	let shared = alloc(testRecordBytes)
-	exitClaimLock(scheduler)
+	// With no count of it, as the fatal door takes it: main writes while it has the claim.
+	acquireLock(scheduler, offset: schedExitClaimOffset)
 	let lot = lotStarted(__Raw.codeAddress("testDeep"), argument: shared, count: 1)
 	let claim = __Raw.wrappingAdd(scheduler, right: schedExitClaimOffset)
 	if not lookUntil(UnsignalledState.asleepOnRuntimeLock(claim, sleepers: 1), withinNanos: testFaultNanos) then panic("the fault never waited for the exit claim")
@@ -53,7 +54,7 @@ function main() returns ExitCode
 	if frame < deepest or frame >= __Raw.wrappingAdd(deepest, right: testStep) then panic("the frame that faulted is not the deepest")
 	print("the stack is of the first size\n")
 	write(standardErrorStream, text: "the system wrote {__Raw.wrappingSub(frame, right: testLowest(shared))} bytes below the frame that faulted, of {dispatchRoom()}\n")
-	// The claim is taken with no count of it (acquireLock), and given back as a lock is.
+	// The claim is given back as a lock is, which counts one less.
 	locksHeldStep(1)
 	unlock(scheduler, offset: schedExitClaimOffset)
 	return 0 if lotAwaited(lot, count: 1) == 1 else 1
