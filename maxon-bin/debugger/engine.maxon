@@ -14,7 +14,7 @@ end 'StopReason'
 
 // TrapPurpose is what a trap is held for: by a motion, the return point a step runs to, a place `until` runs to, the program's
 // entry, which the launch runs to from the loader's stop, or the place a signal's handler resumes a step it diverted; and by the
-// session, the stack overflow of a green thread (overflowFunctionName).
+// session, the stack overflow of a green thread (watchOverflow).
 enum TrapPurpose
 	returnPoint
 	runTarget
@@ -22,10 +22,6 @@ enum TrapPurpose
 	stepResume
 	overflow
 end 'TrapPurpose'
-
-// overflowFunctionName is the function of the runtime's that ends a program whose green thread has filled its stack. The program meets no
-// fault there, which a full stack of a thread's own ends in, so the engine keeps a trap at its start and says that a stop there is one.
-let overflowFunctionName = "runtime::stackOverflowed"
 
 // Each DAP id owns a separate hold even where several targets and the console share one trap.
 export union BreakOwner
@@ -498,10 +494,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return EntryPark.parked
 	end 'enteredAt'
 
-	// watchOverflow plants the trap of a green thread's stack overflow, where the program has the function.
+	// watchOverflow plants the trap of a green thread's stack overflow, where the program has the function of the runtime's that ends
+	// a program whose green thread has filled its stack. The program meets no fault there, which a full stack of a thread's own ends
+	// in, so the engine says that a stop at its start is one.
 	function watchOverflow(mutates self)
 		for f in 0 upto reader.functionCount() 'functions'
-			if reader.nameOf(reader.funcs, i: f) != overflowFunctionName then continue 'functions'
+			if reader.nameOf(reader.funcs, i: f) != ir.ToolFunction.stackOverflow.rawValue then continue 'functions'
 			_ = self.plant(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count, purpose: TrapPurpose.overflow)
 		end 'functions'
 	end 'watchOverflow'

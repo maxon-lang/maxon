@@ -1,0 +1,87 @@
+// What the tools rest on where they find a function of the runtime by its name (ir.ToolFunction): the runtime's source has it,
+// and a call of it stays a call.
+
+// toolProbeName is the function that a test adds to a copy of the runtime, which calls each of them on its hot path.
+let toolProbeName = "probeToolFunctions"
+
+// toolTestName names the test of the runtime that the tests compile, and its executable.
+let toolTestName = "tool-functions"
+
+// probeCall is the statement of the probe that calls tool.
+function toolProbeCall(tool ir.ToolFunction) returns String
+	return match tool 'tool'
+		stackOverflow gives "stackOverflowed()"
+		threadPark gives "waitStopped(word)"
+		greenMaker gives "_ = newGreen(word, code: word, kind: word)"
+		greenRunner gives "greenMain(word)"
+		greenSwitcher gives "switchToScheduler(word, intent: word)"
+		heapSampler gives "heapProfileSample(word, box: word, bytes: word)"
+	end 'tool'
+end 'toolProbeCall'
+
+// sourceNameOf is tool's name as the runtime's source and the IR text have it.
+function sourceNameOf(tool ir.ToolFunction) returns String
+	return tool.rawValue.replace("{ast.runtimeQualifier}{ast.linkSeparator}", with: "")
+end 'sourceNameOf'
+
+// standInFor renames the function name of the runtime at dir and gives the declaration of one of the same signature that does
+// nothing, which the inliner copies into any caller unless the name alone keeps it a call.
+function standInFor(name String, dir String) returns String
+	let opening = "function {name}("
+	for path in sourcesIn(dir) 'files'
+		let text = readText(path)
+		for line in text.split("\n") 'lines'
+			let declared = line.trim()
+			if not declared.startsWith(opening) then continue 'lines'
+			let renamed = text.replace(opening, with: "function {name}Renamed(").replace("end '{name}'", with: "end '{name}Renamed'")
+			try File.writeText(try FilePath.from(path) otherwise panic("{path} is not a path"), content: renamed) otherwise panic("{path} cannot be written")
+			let body = "\treturn 0\n" if declared.contains(" returns ") else ""
+			return "{declared}\n{body}end '{name}'\n\n"
+		end 'lines'
+	end 'files'
+	panic("the runtime declares no function {name}")
+end 'standInFor'
+
+// emittedIr is the IR text of the functions named, as a test of the runtime compiles them with the runtime of home. A name that
+// the compile has no function for is refused.
+function emittedIr(made TestDirectory, home ast.Home, named StringArray) returns String
+	var options = made.process.options(home.clone(), cache: TestCache.cold)
+	options.emitIr = true
+	for name in named 'names'
+		options.irFunctions.push(name.clone())
+	end 'names'
+	let errs = runtimeTestErrors(made, name: toolTestName, source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n", options: options)
+	if errs.count() > 0 then panic("the test of the runtime does not compile: {joinErrors(errs)}")
+	return readText("{stagedExecutable(made.path, name: toolTestName, target: options.target)}{irExtension}")
+end 'emittedIr'
+
+test 'each function that a tool finds by name is a function of the runtime'
+	var made = TestDirectory.make("tool-functions", of: "found")
+	var named = StringArray.create(0)
+	for tool in ir.ToolFunction.allCases 'tools'
+		named.push(sourceNameOf(tool))
+	end 'tools'
+	_ = emittedIr(made, home: checkoutHome(), named: named)
+	made.ended()
+end 'each function that a tool finds by name is a function of the runtime'
+
+// A leaf of the runtime is copied into the runtime's own functions alone, so the probe is one of them.
+test 'a call of a function that a tool finds by name is not copied however small the function is'
+	var made = TestDirectory.make("tool-functions", of: "called")
+	let home = homeWithRuntimeCopy(made)
+	let runtime = home.runtime.clone().unwrap()
+	var standIns = StringArray.create(0)
+	var calls = StringArray.create(0)
+	for tool in ir.ToolFunction.allCases 'tools'
+		standIns.push(standInFor(sourceNameOf(tool), dir: runtime))
+		calls.push("\t{toolProbeCall(tool)}\n")
+	end 'tools'
+	let probe = "{standIns.joined(separator: "")}function {toolProbeName}(word Count)\n{calls.joined(separator: "")}end '{toolProbeName}'\n"
+	_ = addRuntimeFile(made, name: "ToolProbe.maxon", content: probe)
+	let functions = irFunctionTexts(emittedIr(made, home: home, named: StringArray from [toolProbeName]))
+	made.ended()
+	let probed = try functions.first() otherwise panic("the IR has no function {toolProbeName}")
+	for tool in ir.ToolFunction.allCases 'held'
+		if countCalls(probed.lines, symbol: sourceNameOf(tool)) != 1 then panic("a tool finds {tool.rawValue} by name, and its call is copied")
+	end 'held'
+end 'a call of a function that a tool finds by name is not copied however small the function is'

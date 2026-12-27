@@ -5265,8 +5265,11 @@ what a later pass such as reference counting or an optimization changes.
   read of the array's length and buffer. The function itself stays as it is, and is copied so. A function with a loop is
   measured as it is: those passes rotate a loop before they merge, and a value merged out of its header would keep rotation
   from turning it. The curves' readers and writers of limbs, `feLoad`, `feStore` and `p256Load`, are leaves so
-  (`tests/ir/a-guarded-reader-and-writer-of-limbs-is-a-leaf.maxon`). `--explain-inline` (see `docs/CLI_REFERENCE.md`) prints the last verdict on each function: `leaf (hot H of B, cold C of 12)`,
-  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `linked`, `elevated`, `lends a buffer of its frame` or `a shape no copy may have`. A call
+  (`tests/ir/a-guarded-reader-and-writer-of-limbs-is-a-leaf.maxon`). A function that a link or a tool finds by its name is neither a
+  leaf nor a body, whatever its size (`IrFunction.foundByName`): a link replaces it or walks to it, and a tool traps it, follows
+  its calls or looks for it in the sidecar, each of which a copy would escape. Those of the runtime are listed by
+  `ir.symbolsFoundByName`; a name that a tool looks up is a case of `ir.ToolFunction`, which the tool reads and the list holds. `--explain-inline` (see `docs/CLI_REFERENCE.md`) prints the last verdict on each function: `leaf (hot H of B, cold C of 12)`,
+  `stays a call: hot H over B` (or `cold C over B`), `calls <callee>`, `calls through <operation>`, `found by name`, `elevated`, `lends a buffer of its frame` or `a shape no copy may have`. A call
   is replaced only outside a cold block; a function whose calls were all copies is a leaf from then on (maxon's
   `followPromotedLeaves`), so a module's functions are inlined into callees first (`opt.calleesFirst`), and a predicate over
   a helper, or `String.hash` over the fold of its bytes, is copied whole. A copy is blocks of
@@ -6681,7 +6684,7 @@ whose `missingFunctions` is live, as the table
 function's index in its type, its C name, where its stub is, and whether the function's own code is live. `open` passes over a row whose
 function is not, and `missingFunctions` looks up every one. A function that is called, that is taken as a value, or that an
 interface's table names is live; one that is only declared is not, so a library without it opens. The inliner makes no copy of the code of such
-a function or of `missingFunctions` (`IrFunction.linkReplaced`), since the link would not see the function in the copy.
+a function or of `missingFunctions` (`IrFunction.foundByName`), since the link would not see the function in the copy.
 
 A program that declares a foreign type, or a test of the runtime that calls `rt.foreign.open`, is linked with three things more
 (`RuntimeOptions.servesForeign`): the entry's branch into `rt.serveForeign`, with the worker's console handler on Windows and its signal
@@ -6787,7 +6790,7 @@ witness of an option of `ir.linkOptions`). A function of `runtime/foreign.maxon`
 under the name that its callers use, and one whose name ends in `Plain`, which knows of none and which the full one calls. A link without the
 witness puts the plain form in the place of the full one (`foreignCallbackSwaps`, `maxon-bin/ir/linkswaps.maxon`), so a program that gives C
 no function has the code that it would have if there were no callbacks, and a message that asks for one is a malformed reply there. The inliner
-copies none of these functions into a caller (`linkReplacedSymbols`).
+copies none of these functions into a caller (`symbolsFoundByName`).
 
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
@@ -9608,7 +9611,7 @@ instruction loses nothing. A function at the baseline writes none, and its code 
 the search of bytes, AES and the carry-less product, twenty vectors live at once, floats of arithmetic, rounding and conversion, eighteen floats live at once, floats live across
 calls) and holds the results of the avx2 functions to the baseline's.
 
-*The inliner.* A function above the baseline is neither a leaf nor a body (`Leaves.classify`, as a function a link may replace is not): it is copied
+*The inliner.* A function above the baseline is neither a leaf nor a body (`Leaves.classify`, as a function found by name is not): it is copied
 nowhere, so no copy puts its instructions in a function below its level (`opt.Preemptible` is the same shape of rule), and a copy into a function of its
 own level, which would be sound, is not made yet. Calls of it stay calls.
 
@@ -10245,7 +10248,7 @@ until that and what a dispatch writes beside it fit under the same 2,656 (`stack
 writes some 12,500 bytes, and a green thread starts with 16 KiB, 12,800 of them for the dispatch. The check at a function's entry is the same,
 since it compares with the limit that the stack's record holds. Each growth at least doubles a stack, up to 256 MiB (`stackReserveBytes`): a recursion without
 end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
-debugger keeps a trap at the start of that function, and a stop there is the
+debugger keeps a trap at the start of that function, which the inliner never copies (`ir.ToolFunction`), and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`).
 
 - **A park shrinks the stack** (`shrinkStack`), as Go's collection does. The green thread runs `stackShrunk` through `rt.moveStack` before it
