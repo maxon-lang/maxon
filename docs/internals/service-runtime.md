@@ -38,11 +38,14 @@ a service that has ended: a send through it fails `serviceStopped`, a watch of i
 freed record is reused only after a grace period, once every processor has passed a scheduling point since the free, since a
 sender reads the record and compares the generation in runtime code with no park between.
 
+Each processor keeps records of its own and moves them from and to the table a batch at a time, as Go's `gfget` and
+`gfput` do dead goroutines (the header of `runtime/servicetable.maxon`).
+
 | Word | Holds |
 | --- | --- |
 | `serviceCountOffset` | The holds that keep the record: the service's life hold, one for the behaviour that runs or is runnable, and one for each posted record that is not queued yet |
 | `serviceTailOffset` | The newest request slot queued on the service, or 0 when the service is idle |
-| `serviceEndingOffset` | The service's `Ends` finish, or 0 |
+| `serviceEndingOffset` | The service's `Ends` finish, or 0 (`serviceBatchOffset` once the record is freed) |
 | `serviceStateOffset` | The state, which a behaviour is given the address of |
 | `serviceGateOffset` | The gate word (below) |
 | `serviceHandleOffset` | The service's own handle |
@@ -65,7 +68,7 @@ and a cancel look at their own watches alone. The lock of an armed list is taken
 no lock is taken under the latter.
 
 An owner's end makes the service whose code runs it the parent (`serviceAdopt`). The child may end itself at the same moment,
-and the word that holds its parent is, once it has completed, the link of the table's free lists. So the adoption first counts
+and the word that holds its parent is, once it has completed, the link of the lists of freed records. So the adoption first counts
 itself in the child's `serviceChildrenOffset`, by a compare-exchange that fails once the child has completed, and writes nothing
 before it. While it is counted the child cannot complete: the adoption steps the parent's count, writes the parent, and takes its
 own count off in the step that sets `serviceParented`, completing the child where nothing else was left.

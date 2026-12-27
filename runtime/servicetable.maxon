@@ -6,9 +6,17 @@
 //
 // - The directory (schedServiceDirectoryOffset) is a fixed array of the addresses of the segments, by number, made with
 //   the scheduler, so a handle's record is one load of the directory and an offset in the segment (serviceRecord).
-// - A record carved is the next of the segment being carved; a segment is carved from the page heap (keep) when the last
-//   is full. The directory holds svcSegments segments of svcSegmentRecords records each.
-// - A freed record is reused only after a grace period (below), from the table's free lists, under the table's lock.
+// - Records are carved serviceBatch at a time, which divides a segment, so a batch lies in one; a segment is carved from the
+//   page heap (keep) when the last is full. The directory holds svcSegments segments of svcSegmentRecords records each.
+// - A freed record is reused only after a grace period (below).
+// - Each processor keeps records of its own, so that starts and ends take the table's lock once in a batch each, as Go's
+//   gfget and gfput move dead goroutines between p.gFree and sched.gFree a batch at a time: the records it may take, past
+//   their grace or carved and never used, and the records that ended on it, which go to the table as one batch to wait out
+//   their grace. The table's lists hold whole batches, each head linked to the next batch's
+//   (serviceBatchOffset) and its members through serviceParentOffset, so a batch moves under the lock by one link. Go puts
+//   and takes one list each way, with a hysteresis (gfput, gfget); here a record ended on a processor may not be taken from
+//   there before its grace, so the two lists never mix. As in Go nothing is given back as a processor idles: each keeps
+//   fewer than two batches. A thread with no processor puts a batch of one, and takes one record and gives the rest back.
 // - A record's generation starts at firstServiceGeneration and steps as the service completes (serviceCompleted); a record
 //   whose generation would pass the largest is retired, never reused, so a generation never comes round to one a handle
 //   holds.
@@ -25,12 +33,17 @@
 // or a signal (docs/COMPILER.md, "Green threads": a preemption only asks, and runtime code never answers), with no park between
 // them: so a processor that has passed a scheduling point since a record was freed (procProgressOffset, stepped at each
 // search for work, findRunnable, and each start of a green thread, execute) is not inside such a stretch begun before the
-// free. A freed record waits on the pending list; the
-// first take that finds no record ready seals the pending list with a snapshot of each made processor's progress, and a
-// sealed list is ready once every processor of the snapshot is not running (idle, or its thread in a blocking call, which
-// runs no send), has stepped its progress, or is the processor of the take that asks, whose green thread is in the take
-// and so in no send. A processor whose thread the system has descheduled mid-send holds its progress back, which only
-// delays reuse; so does one that runs one green thread for long without a pick, which a turn of behaviours bounds.
+// free. A freed record's batch waits on the pending list; the first take of a batch that finds none ready seals the pending
+// list with a snapshot of each made processor's progress, and a sealed list is ready once every processor of the snapshot
+// is not running (idle, or its thread in a blocking call, which runs no send), has stepped its progress, or is the
+// processor of the take that asks, whose green thread is in the take and so in no send. A processor whose thread the system
+// has descheduled mid-send holds its progress back, which only delays reuse; so does one that runs one green thread for
+// long without a pick, which a turn of behaviours bounds. Until then only serviceParentOffset and, in the head of a batch,
+// serviceBatchOffset are written: a sender, a closer or a holder of a ring's lock that found the service live may still
+// read the rest.
+//
+// The grace period looks at processors alone, so a sender with no processor is outside it: only a thread that ends the
+// process goes on with none (leaveProcForGood).
 //
 // Every entry given a handle compares its generation before it reads or writes the record, with no scheduling point between,
 // so a handle that outlives its service finds it ended (a send fails serviceStopped, a watch is given at once, a stop does
@@ -58,6 +71,10 @@ let svcSegmentMask = 4095 as Count
 
 let svcSegments = 16384 as Count
 
+// serviceBatch is how many records move between a processor and the table at once, as gfget moves 32, and how many are
+// carved at once.
+let serviceBatch = 32 as Count
+
 // The handle's two halves.
 let serviceIndexMask = 0x00000000ffffffff as Count
 
@@ -82,10 +99,10 @@ let serviceUnfinished = 0x40000000ffffffff as Count
 // adoptionEnds is the change by which an adoption ends: the parent is published and the adoption's own count comes off.
 let adoptionEnds = serviceParented - 1
 
-// The table's record: its lock, how many records it has carved, its lists of free records (linked through their
-// serviceParentOffset, which holds no parent once a service has completed) ready to take, freed since the last seal, and
-// sealed with a snapshot, the processors made at the seal, the snapshot (a word for each processor, its progress then), how
-// many records it has retired, and its ended record (endedServiceRecord).
+// The table's record: its lock, how many records it has carved, its lists of batches of freed records, ready to take, freed
+// since the last seal, and sealed with a snapshot, the processors made at the seal, the snapshot (a word for each processor,
+// its progress then), its list of retired records, its ended record (endedServiceRecord), and how many times its lock has
+// been taken.
 let svcTableLockOffset = 0 as Count
 
 let svcTableCarvedOffset = 8 as Count
@@ -104,7 +121,9 @@ let svcTableRetiredOffset = 56 as Count
 
 let svcTableEndedOffset = 64 as Count
 
-let svcTableBytes = 72 as Count
+let svcTableTakesOffset = 72 as Count
+
+let svcTableBytes = 80 as Count
 
 let noServiceRecord = 0 as Count
 
@@ -137,8 +156,7 @@ end 'newEndedRecord'
 
 // endedServiceRecord is the table's ended record.
 function endedServiceRecord() returns Count
-	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	return __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), offset: svcTableEndedOffset)
+	return __Raw.loadWord(serviceTable(), offset: svcTableEndedOffset)
 end 'endedServiceRecord'
 
 // serviceRecord is the record of a handle, whatever its generation: what the compiled code of a when on a service and of a
@@ -160,65 +178,171 @@ function handleOf(record Count) returns Count
 	return __Raw.loadAcquire(record, offset: serviceHandleOffset)
 end 'handleOf'
 
-// tableTake is a record for a new service, its handle word set and every other word for serviceCreate to write: one ready
-// for reuse, else a new one carved.
-function tableTake() returns Count
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let table = __Raw.loadWord(scheduler, offset: schedServiceTableOffset)
+// serviceTable is the scheduler's table, which a first take on main makes with the scheduler.
+function serviceTable() returns Count
+	return __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedServiceTableOffset)
+end 'serviceTable'
+
+// lockTable counts each take of the table's lock, which a test of the runtime reads (svcTableTakesOffset).
+function lockTable(table Count)
 	lock(table, offset: svcTableLockOffset)
-	var record = listPop(table, head: svcTableReadyOffset, link: serviceParentOffset)
-	if record == noServiceRecord 'advance'
-		advanceGrace(table, scheduler: scheduler)
-		record = listPop(table, head: svcTableReadyOffset, link: serviceParentOffset)
-	end 'advance'
-	if record != noServiceRecord 'reuse'
-		unlock(table, offset: svcTableLockOffset)
-		freePastGrace(record)
-		return record
-	end 'reuse'
-	let index = carvedIndex(table, carvedOffset: svcTableCarvedOffset, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
-	let directory = __Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset)
-	let made = segmentRecord(directory, index: index, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
-	unlock(table, offset: svcTableLockOffset)
-	__Raw.storeRelease(made, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
-	return made
+	_ = addWord(table, offset: svcTableTakesOffset, change: 1)
+end 'lockTable'
+
+// tableTake is a record for a new service, its handle word set and every other word for serviceCreate to write, as Go's
+// gfget. The processor's words are its thread's with no lock: runtime code is never stopped between the reads and the stores.
+function tableTake() returns Count
+	let proc = ownedProc(__Raw.threadContext())
+	if proc == noProc then return tableTakeWithNoProcessor()
+	var record = listPop(proc, head: procServicesFreeOffset, link: serviceParentOffset)
+	if record == noServiceRecord 'refill'
+		record = takeBatch(serviceTable())
+		__Raw.storeWord(proc, offset: procServicesFreeOffset, value: __Raw.loadWord(record, offset: serviceParentOffset))
+	end 'refill'
+	freePastGrace(record)
+	return record
 end 'tableTake'
 
-// tableRelease gives back the record of a service that has ended and that nothing holds, to wait out the grace period on
-// the pending list, unless its generation is the last, which retires it.
+// tableTakeWithNoProcessor is tableTake on a thread with no processor, which keeps no records: it takes the first of a batch
+// and puts the others back as a ready one.
+function tableTakeWithNoProcessor() returns Count
+	let table = serviceTable()
+	let record = takeBatch(table)
+	let rest = __Raw.loadWord(record, offset: serviceParentOffset)
+	if rest != noServiceRecord 'rest'
+		lockTable(table)
+		listPush(table, head: svcTableReadyOffset, item: rest, link: serviceBatchOffset)
+		unlock(table, offset: svcTableLockOffset)
+	end 'rest'
+	freePastGrace(record)
+	return record
+end 'tableTakeWithNoProcessor'
+
+// takeBatch is a batch of records that may be taken: a ready one of the table's, or else one carved, which needs no grace
+// period. A carved batch is linked after the unlock, since its indexes are the caller's alone.
+function takeBatch(table Count) returns Count
+	lockTable(table)
+	let ready = popReady(table)
+	if ready != noServiceRecord 'ready'
+		unlock(table, offset: svcTableLockOffset)
+		return ready
+	end 'ready'
+	let first = carveBatch(table)
+	unlock(table, offset: svcTableLockOffset)
+	return linkedBatch(first)
+end 'takeBatch'
+
+// popReady takes a batch off the ready list, after a look for a passed grace period where it holds none, under the table's
+// lock, and gives noServiceRecord where there is still none.
+function popReady(table Count) returns Count
+	var batch = listPop(table, head: svcTableReadyOffset, link: serviceBatchOffset)
+	if batch == noServiceRecord 'advance'
+		advanceGrace(table, scheduler: __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset))
+		batch = listPop(table, head: svcTableReadyOffset, link: serviceBatchOffset)
+	end 'advance'
+	return batch
+end 'popReady'
+
+// carveBatch carves a batch of records and gives its first index, under the table's lock, which its segment is made under.
+function carveBatch(table Count) returns Count
+	let first = carvedIndex(table, carvedOffset: svcTableCarvedOffset, records: serviceBatch, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	_ = segmentRecord(__Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset), index: first, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
+	return first
+end 'carveBatch'
+
+// linkedBatch is the batch of the carved indexes from first, each record's handle set.
+function linkedBatch(first Count) returns Count
+	let batch = serviceRecord(first)
+	var record = batch
+	for i in 0 upto serviceBatch 'records'
+		let index = __Raw.wrappingAdd(first, right: i)
+		__Raw.storeRelease(record, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
+		let next = noServiceRecord if i == serviceBatch - 1 else __Raw.wrappingAdd(record, right: serviceBytes)
+		__Raw.storeWord(record, offset: serviceParentOffset, value: next)
+		record = next
+	end 'records'
+	return batch
+end 'linkedBatch'
+
+// tableRelease gives back the record of a service that has ended and that nothing holds, as Go's gfput, unless its
+// generation is the last, which retires it.
 function tableRelease(record Count)
-	let table = __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: schedServiceTableOffset)
-	let handle = __Raw.loadAcquire(record, offset: serviceHandleOffset)
-	lock(table, offset: svcTableLockOffset)
-	if handle < serviceGenerationUnit 'retired'
-		// A retired record keeps its pending words and its holds: no grace period is waited out for a record never reused.
-		_ = addWord(table, offset: svcTableRetiredOffset, change: 1)
+	if __Raw.loadAcquire(record, offset: serviceHandleOffset) < serviceGenerationUnit 'retired'
+		// Never reused, it waits out no grace period and keeps its pending words and holds, so it is listed for the leak sweep.
+		let table = serviceTable()
+		lockTable(table)
+		listPush(table, head: svcTableRetiredOffset, item: record, link: serviceParentOffset)
 		unlock(table, offset: svcTableLockOffset)
 		return
 	end 'retired'
-	listPush(table, head: svcTablePendingOffset, item: record, link: serviceParentOffset)
-	unlock(table, offset: svcTableLockOffset)
+	let proc = ownedProc(__Raw.threadContext())
+	if proc == noProc 'alone'
+		tableReleaseWithNoProcessor(record)
+		return
+	end 'alone'
+	listPush(proc, head: procServicesEndedOffset, item: record, link: serviceParentOffset)
+	if addWord(proc, offset: procServicesEndedCountOffset, change: 1) == serviceBatch then flushEndedServices(proc)
 end 'tableRelease'
 
+// tableReleaseWithNoProcessor is tableRelease on a thread with no processor, a batch of one. Go's gfput always has a P.
+function tableReleaseWithNoProcessor(record Count)
+	__Raw.storeWord(record, offset: serviceParentOffset, value: noServiceRecord)
+	pushPending(record)
+end 'tableReleaseWithNoProcessor'
+
+// flushEndedServices puts the records that ended on a processor on the table's pending list, as gfput spills to sched.gFree.
+function flushEndedServices(proc Count)
+	let batch = __Raw.loadWord(proc, offset: procServicesEndedOffset)
+	if batch == noServiceRecord then panic("a flush of a processor on which no service record has ended")
+	pushPending(batch)
+	__Raw.storeWord(proc, offset: procServicesEndedOffset, value: noServiceRecord)
+	__Raw.storeWord(proc, offset: procServicesEndedCountOffset, value: 0)
+end 'flushEndedServices'
+
+// pushPending puts a batch on the pending list by one link. Its members' links are written before the lock, whose unlock
+// publishes them to whoever takes the batch.
+function pushPending(batch Count)
+	let table = serviceTable()
+	lockTable(table)
+	listPush(table, head: svcTablePendingOffset, item: batch, link: serviceBatchOffset)
+	unlock(table, offset: svcTableLockOffset)
+end 'pushPending'
+
 // freePastGrace frees what a record of an ended service holds until the grace period has passed: its pending words, which a send that found
-// the service live may read, and its holds, which a receiver that lets it go or a stop may.
+// the service live may read, and its holds, which a receiver that lets it go or a stop may. Each word is looked at before the
+// exchange that takes it: a carved record holds neither, and two locked instructions on its first use slow a start.
 function freePastGrace(record Count)
-	freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
-	freeHolds(record)
+	if __Raw.loadWord(record, offset: servicePendingOffset) != 0 then freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
+	if __Raw.loadWord(record, offset: serviceHoldsOffset) != 0 then freeHolds(record)
 end 'freePastGrace'
 
-// sweepServiceTable frees the pending words and the holds that the records on the table's free lists still hold, and the posted record the
-// ended record keeps for its next post, at the end of a program
-// that counts its allocations, once no other thread runs (quiesceForCount), so nothing reads them.
+// sweepServiceTable frees the pending words and the holds that the freed records on the processors' lists and the table's
+// still hold, and the posted record the ended record keeps for its next post, at the end of a program that counts its
+// allocations, once no other thread runs (quiesceForCount), so nothing reads them.
 function sweepServiceTable(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
 	let table = __Raw.loadWord(scheduler, offset: schedServiceTableOffset)
-	freePastGraceOf(__Raw.loadWord(table, offset: svcTableReadyOffset))
-	freePastGraceOf(__Raw.loadWord(table, offset: svcTablePendingOffset))
-	freePastGraceOf(__Raw.loadWord(table, offset: svcTableSealedOffset))
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let proc = procAt(scheduler, index: i)
+		freePastGraceOf(__Raw.loadWord(proc, offset: procServicesFreeOffset))
+		freePastGraceOf(__Raw.loadWord(proc, offset: procServicesEndedOffset))
+	end 'procs'
+	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTableReadyOffset))
+	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTablePendingOffset))
+	freePastGraceOfBatches(__Raw.loadWord(table, offset: svcTableSealedOffset))
+	freePastGraceOf(__Raw.loadWord(table, offset: svcTableRetiredOffset))
 	freeUncounted(__Raw.atomicExchange(__Raw.loadWord(table, offset: svcTableEndedOffset), offset: serviceSpareOffset, value: noSpare))
 end 'sweepServiceTable'
+
+function freePastGraceOfBatches(first Count)
+	var batch = first
+	while batch != noServiceRecord 'batches'
+		freePastGraceOf(batch)
+		batch = __Raw.loadWord(batch, offset: serviceBatchOffset)
+	end 'batches'
+end 'freePastGraceOfBatches'
 
 function freePastGraceOf(first Count)
 	var record = first
@@ -254,7 +378,7 @@ end 'advanceGrace'
 // its snapshot where its progress has not stepped, and the caller is here, not inside a send: whatever send it was in at
 // the seal has ended.
 function gracePassed(table Count, scheduler Count) returns bool
-	let own = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	let own = ownedProc(__Raw.threadContext())
 	let snapshot = __Raw.loadWord(table, offset: svcTableSnapshotOffset)
 	for i in 0 upto __Raw.loadWord(table, offset: svcTableSealedProcsOffset) 'procs'
 		let proc = procAt(scheduler, index: i)
@@ -375,12 +499,3 @@ function holdProcessor(flags Count, spinning Count, stop Count)
 		__Raw.spinPause()
 	end 'spin'
 end 'holdProcessor'
-
-// tableCarved and tableRetired are what tests/runtime/service-table.maxon reads of the table.
-function tableCarved() returns Count
-	return __Raw.loadWord(__Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedServiceTableOffset), offset: svcTableCarvedOffset)
-end 'tableCarved'
-
-function tableRetired() returns Count
-	return __Raw.loadWord(__Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedServiceTableOffset), offset: svcTableRetiredOffset)
-end 'tableRetired'

@@ -1,15 +1,16 @@
 // A service may end itself while another's message ends it as its owner (rt.service.adopt), at any point after the adoption has compared
 // its handle's generation. The adoption is held at each of its two points while the service ends and gives its record up:
 // - before the exchange by which it counts itself in the service (testHoldAdoptLooked), the service completes and its record lies on a
-//   free list, which links it through the word that a parent is written in: the adoption writes nothing, and the records that the table
-//   gives to new services after the grace period are never the live parent's;
+//   list of freed records, which links it through the word that a parent is written in: the adoption writes nothing, and the records
+//   that the table gives to new services after the grace period are never the live parent's;
 // - after it (testHoldAdoptCounted), the service cannot complete, and its record is on no list: the adoption publishes the parent and
 //   completes the service, which steps the parent's count back.
-// The adopting message keeps its processor while it is held, so one processor cannot hold the case.
+// The adopting message keeps its processor while it is held, so one processor cannot hold the case. A record that ends waits on its
+// processor until a batch of them goes to the table, which the case has each processor that ends one do at once (flushEndedServices).
 // with: runtime/calls
 // with: runtime/handservices
 //> an adoption held before its count wrote nothing, and one held after it completed the service
-// model-harness: processors 1 2 3 4, steps 202333
+// model-harness: processors 1 2 3 4, steps 303959
 
 // What a parent's message is given: the handle of the child it adopts, and the words it sets and waits for once it has.
 let adoptsChildOffset = 0 as Count
@@ -20,8 +21,9 @@ let adoptsGoesOffset = 16 as Count
 
 let adoptsBytes = 24 as Count
 
-// The records that are taken after an adoption: more than the lists of records freed so far hold.
-let takesAfter = 8 as Count
+// The records that are taken after an adoption: the batches within which one whose grace period has passed is taken again,
+// what the taking processor holds, the take that seals and the one that finds the sealed batch ready.
+let takesAfter = 3 * serviceBatch
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
@@ -59,6 +61,7 @@ function heldAdoption(scheduler Count, hold Count) returns bool
 	handClose(child)
 	serviceOwnEnded(child)
 	serviceFreed(child)
+	flushMine()
 	let meanwhile = not serviceLive(child, given: handle)
 	testHoldsChange(scheduler, clear: hold, add: 0)
 	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
@@ -69,7 +72,7 @@ function heldAdoption(scheduler Count, hold Count) returns bool
 		let record = tableTake()
 		if record == child then childGiven = true
 		if record == parent then panic("the record of a live service was given to a new one")
-		if not childGiven then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
+		if not childGiven and graceOver(scheduler) == unset then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
 	end 'takes'
 	if not childGiven then panic("the record of the adopted service was not given to a new one")
 	let ended = serviceStopped(handleOf(parent))
@@ -87,11 +90,19 @@ function adopts(record Count) returns Count
 	handStarts(record)
 	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
 	let given = __Raw.loadWord(record, offset: recordWordOffset(1))
-	serviceAdopt(__Raw.loadWord(given, offset: adoptsChildOffset))
+	_ = serviceAdopt(__Raw.loadWord(given, offset: adoptsChildOffset))
+	flushMine()
 	inCallUntilSet(__Raw.loadWord(given, offset: adoptsCalledOffset), goes: __Raw.loadWord(given, offset: adoptsGoesOffset))
 	handEnds(record)
 	return 0
 end 'adopts'
+
+// flushMine gives the table the records that ended on the thread's processor, where one did: the child's ends on the
+// processor of whichever of its end and its adoption completes it.
+function flushMine()
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	if __Raw.loadWord(proc, offset: procServicesEndedOffset) != noServiceRecord then flushEndedServices(proc)
+end 'flushMine'
 
 // graceOver is whether the grace period of the table's sealed records has passed.
 function graceOver(scheduler Count) returns Count

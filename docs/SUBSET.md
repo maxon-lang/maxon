@@ -4367,7 +4367,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   no green thread in a blocking call whose processor the monitor took (`schedSyscallNoProcOffset`) and none held by a debugger the decision is stored, and from then on no thread is given a processor, so a later
   event never runs anything and the live count that is read, once, is the one reported.
 - **A handle is an index and a generation** (`runtime/servicetable.maxon`): every service's record (its count, mailbox tail, ending and state, its gate and
-  the words of its backpressure, 168 bytes) comes from the service table, whose segments are carved from the page heap
+  the words of its backpressure, 256 bytes) comes from the service table, whose segments are carved from the page heap
   and never go back to it, and a `T.handle` is one word, the record's index in the table and the record's generation above
   it, never the record's address. Each entry that is given a handle finds its record by one load of the table's directory
   (`rt.service.record`), a `when` on a service (each message) holds the record, and a send through a handle whose
@@ -4381,15 +4381,18 @@ maxon's surface, on the records of the service table, behaviours and green threa
   record's last drop is always a thunk's, in the drop routine of the service's handle type, which knows the state's type
   (`dropServiceRecord` in `maxon-bin/backend/routines.maxon`). The service completes once it has ended itself and every child has
   completed: its generation steps, once, and its watches are given. A record goes back to the table once it has completed and
-  its last drop has run, which reuses it only once every processor that was running when it was freed has picked a green thread or a behaviour
-  since (`procProgressOffset`), so a sender between its compare of the generation and its compare-exchange of the gate,
+  its last drop has run, which reuses it only once every processor that was running when its batch was sealed has picked a green thread or
+  a behaviour since (`procProgressOffset`), so a sender between its compare of the generation and its compare-exchange of the gate,
   which is runtime code that nothing stops, never lands in another service; the record of a generation's last is retired.
   A record's pending words (a coalescing kind's) are freed only as it is reused, since a send that replaces a pending
   message reads them with no place taken (`servicePutPending`).
-  The table keeps the records of ended services for reuse: its memory is that of the most services alive at once, 168
-  bytes each (about 168 MB after a peak of a million). A send decodes its handle once: `rt.service.reserve` gives the
+  The table keeps the records of ended services for reuse: its memory is that of the most services alive at once, 256
+  bytes each (about 256 MB after a peak of a million), with those that wait out their grace and fewer than 64 that each
+  processor keeps. A send decodes its handle once: `rt.service.reserve` gives the
   record where it took a place, which the message's behaviour names, and else the case of `SendError` plus 1, every one
-  below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Every take and free of a record takes the table's one lock, and the retired records are not counted against the table's 64M (#443).
+  below the least record (`sendRecordFloor` in `maxon-bin/ir/services.maxon`). Each processor keeps records of its own, so
+  starts and ends seldom take the table's lock. The table holds 64M records, and a retired record's index is never used
+  again, so each one takes from that capacity.
 - A call through the handle of an export or public instance method of `T` is a **message** (`E3136` for any other method): the
   service runs it on a green thread, one at a time, in the order the sends were made, so a handler that sleeps or
   is preempted still holds the service. A send fails, with `SendError`, as `serviceStopped` once the service has been asked

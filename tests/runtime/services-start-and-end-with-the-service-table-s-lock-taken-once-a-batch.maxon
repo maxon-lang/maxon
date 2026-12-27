@@ -1,0 +1,26 @@
+// A processor keeps service records of its own (runtime/servicetable.maxon), so that services start and end with the table's
+// lock taken once in a batch of each: 64 starts and ends on one processor, held throughout, take it, and at most 6 times.
+// with: runtime/handservices
+//> 64 services started and ended took the table's lock at least once and at most 6 times: true
+
+let testServices = 64 as Count
+
+// Two batches of records carved for the starts and two of ended records given to the table, and no more than a few beside.
+let testMostTakes = 6 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let before = __Raw.loadWord(serviceTable(), offset: svcTableTakesOffset)
+	for _ in 0 upto testServices 'services'
+		let svc = newHandService()
+		serviceOwnEnded(svc)
+		serviceFreed(svc)
+	end 'services'
+	let takes = __Raw.wrappingSub(__Raw.loadWord(serviceTable(), offset: svcTableTakesOffset), right: before)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("{testServices} services started and ended took the table's lock at least once and at most {testMostTakes} times: {takes >= 1 and takes <= testMostTakes}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

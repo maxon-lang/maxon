@@ -1,0 +1,33 @@
+// A processor with no free green thread's record takes a batch of the scheduler's and keeps the ones it does not serve
+// (takeFreeGreen), as Go's gfget does.
+//> a processor took a batch of free green threads: true
+
+let testGreens = 40 as Count
+
+let testListBytes = 320 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let records = alloc(testListBytes)
+	for i in 0 upto testGreens 'takes'
+		__Raw.storeWord(records, offset: listOffset(i), value: takeFreeGreen(scheduler, proc: noProc))
+	end 'takes'
+	for i in 0 upto testGreens 'gives'
+		putFreeGreen(scheduler, proc: noProc, g: __Raw.loadWord(records, offset: listOffset(i)))
+	end 'gives'
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	let served = takeFreeGreen(scheduler, proc: proc)
+	let kept = __Raw.loadWord(proc, offset: procFreeGreenCountOffset)
+	putFreeGreen(scheduler, proc: proc, g: served)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("a processor took a batch of free green threads: {kept == freeGreensMoved - 1}\n")
+	free(records)
+	return 0
+end 'main'
+
+function listOffset(i Count) returns Count
+	return try i * wordBytes otherwise panic("a green thread past the list")
+end 'listOffset'
+
+// unsupported-targets: wasm32-wasi

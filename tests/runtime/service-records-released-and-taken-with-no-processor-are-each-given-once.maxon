@@ -1,0 +1,75 @@
+// A thread with no processor keeps no service records (runtime/servicetable.maxon): it takes one of a batch and gives the
+// others back to the table, carving a whole batch where none is ready, and releases a batch of one. Such a release between
+// processors' batches loses none of them: every record released comes back once.
+//> a take with no processor carved a whole batch: true, and its other records were taken before another: true
+//> every record released came back once: true
+
+// The records released: three batches of a processor's and one with no processor between the second and the third.
+let testRecords = 97 as Count
+
+let testListBytes = 776 as Count
+
+// Where a record's state word holds what the case knows of it.
+let testReleased = 1 as Count
+
+let testTakenAgain = 2 as Count
+
+// The takes within which every record released is given again: several batches past what was released.
+let testMostTakes = 320 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldNoPreempt)
+	let carved = __Raw.loadWord(serviceTable(), offset: svcTableCarvedOffset)
+	markTaken(tableTakeWithNoProcessor())
+	let wholeBatch = __Raw.wrappingSub(__Raw.loadWord(serviceTable(), offset: svcTableCarvedOffset), right: carved) == serviceBatch
+	for _ in 1 upto serviceBatch 'rest'
+		markTaken(tableTakeWithNoProcessor())
+	end 'rest'
+	let restFirst = __Raw.wrappingSub(__Raw.loadWord(serviceTable(), offset: svcTableCarvedOffset), right: carved) == serviceBatch
+	print("a take with no processor carved a whole batch: {wholeBatch}, and its other records were taken before another: {restFirst}\n")
+	let records = alloc(testListBytes)
+	for i in 0 upto testRecords 'takes'
+		__Raw.storeWord(records, offset: listOffset(i), value: tableTake())
+	end 'takes'
+	let alone = testRecords - 1
+	for i in 0 upto testRecords 'releases'
+		if i == 64 then release(records, at: alone, alone: true)
+		if i != alone then release(records, at: i, alone: false)
+	end 'releases'
+	var back = 0 as Count
+	for take in 0 upto testMostTakes 'again'
+		if back == testRecords then break 'again'
+		let record = tableTakeWithNoProcessor() if take mod 3 == 0 else tableTake()
+		if __Raw.loadWord(record, offset: serviceStateOffset) == testReleased 'released'
+			back = back + 1
+		end 'released'
+		markTaken(record)
+	end 'again'
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	print("every record released came back once: {back == testRecords}\n")
+	free(records)
+	return 0
+end 'main'
+
+function listOffset(i Count) returns Count
+	return try i * wordBytes otherwise panic("a record past the list")
+end 'listOffset'
+
+function release(records Count, at Count, alone bool)
+	let record = __Raw.loadWord(records, offset: listOffset(at))
+	__Raw.storeWord(record, offset: serviceStateOffset, value: testReleased)
+	if alone 'alone'
+		tableReleaseWithNoProcessor(record)
+		return
+	end 'alone'
+	tableRelease(record)
+end 'release'
+
+// markTaken marks a record as the case's, which panics where the case holds it already.
+function markTaken(record Count)
+	if __Raw.loadWord(record, offset: serviceStateOffset) == testTakenAgain then panic("a record was given twice")
+	__Raw.storeWord(record, offset: serviceStateOffset, value: testTakenAgain)
+end 'markTaken'
+
+// unsupported-targets: wasm32-wasi

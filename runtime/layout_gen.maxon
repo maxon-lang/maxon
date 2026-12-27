@@ -162,6 +162,9 @@ let serviceTailOffset = 8 as Count
 // serviceEndingOffset is where a service's record holds the address of the code that ends its state in place of a drop (its `Ends` finish), or 0.
 let serviceEndingOffset = 16 as Count
 
+// serviceBatchOffset is where the head of a batch of records on a central list of the service table (servicetable.maxon) holds the head of the next batch, 0 for the last. The word is serviceEndingOffset, written before the record's grace period has passed, which is sound only because nothing reads it late: a drop routine reads it before it calls rt.service.freed, and nothing reads it after.
+let serviceBatchOffset = 16 as Count
+
 // serviceStateOffset is where a service's record holds its state, a word or a String's two: a message is given this field's address.
 let serviceStateOffset = 24 as Count
 
@@ -210,7 +213,7 @@ let serviceChildrenOffset = 144 as Count
 // servicePendingOffset is where a service whose type has kinds of a coalescing policy holds the box of their pending words, a word each, 0 for none, kept until the record is reused, past the grace period, so that a send that found the service live reads them whatever ends meanwhile.
 let servicePendingOffset = 152 as Count
 
-// serviceParentOffset is where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set and only while the adoption's own count keeps the service from completing, since a free record of the service table holds the next one free here.
+// serviceParentOffset is where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set and only while the adoption's own count keeps the service from completing, since a freed record of the service table, to be reused or retired, holds the next one of its list here.
 let serviceParentOffset = 160 as Count
 
 // serviceMutedLockOffset is where a service holds the lock of its ring of slowed senders (serviceMutedOffset), a runtime lock (lock2): only its holder changes the ring.
@@ -1356,7 +1359,7 @@ let schedRecycledOffset = 608 as Count
 // schedParkWakesOffset is where the scheduler's record holds how many times a thread's wait has returned: stopped on its event (waitStopped) or in the event queue's wait, stepped atomically.
 let schedParkWakesOffset = 616 as Count
 
-// schedServiceTableOffset is where the scheduler's record holds the service table (servicetable.maxon): its lock, its free lists and how many records it has carved, made with the scheduler.
+// schedServiceTableOffset is where the scheduler's record holds the service table (servicetable.maxon): its lock, its lists of freed records and how many records it has carved, made with the scheduler.
 let schedServiceTableOffset = 648 as Count
 
 // schedDescendantsOffset is where the scheduler's record holds the tracking of the process's descendants (process.maxon), decided before main runs: 0 where the process does not track them, and else the address of the tracking's record.
@@ -1808,6 +1811,15 @@ let procGreenIdNextOffset = 2440 as Count
 
 // procGreenIdEndOffset is where a processor holds the id past its batch: the batch is spent when procGreenIdNextOffset reaches it, and both are 0 before the first.
 let procGreenIdEndOffset = 2448 as Count
+
+// procServicesFreeOffset is where a processor holds the service records that it may take, past their grace period or carved and never used, for its own starts (Go's p.gFree), linked through serviceParentOffset, 0 for none, which only the thread holding the processor reads and writes, and the leak sweep.
+let procServicesFreeOffset = 2456 as Count
+
+// procServicesEndedOffset is where a processor holds the service records that ended on it and are not on the table's pending list yet, linked through serviceParentOffset, 0 for none, which only the thread holding the processor reads and writes, and the leak sweep: it never takes from them, since no grace period has begun for them.
+let procServicesEndedOffset = 2464 as Count
+
+// procServicesEndedCountOffset is where a processor holds how many records procServicesEndedOffset chains: at a batch of them it puts them on the table's pending list.
+let procServicesEndedCountOffset = 2472 as Count
 
 // procStacksOffset is where a processor holds its caches of free stacks (stackCaches of stackCacheBytes each), which only the thread that holds the processor reads and writes.
 let procStacksOffset = 2496 as Count

@@ -1,0 +1,33 @@
+# The faults that records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time.maxon must
+# find. docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# A record that ends goes back to its processor's free records, with no grace period, so a new service takes it while a reader
+# may be at it and its box.
+row an-ended-record-taken-again-with-no-grace
+file runtime/servicetable.maxon
+red a plain read of 8 bytes in runtime::pendingBox
+seeds 2000
+-	listPush(proc, head: procServicesEndedOffset, item: record, link: serviceParentOffset)
+-	if addWord(proc, offset: procServicesEndedCountOffset, change: 1) == serviceBatch then flushEndedServices(proc)
++	listPush(proc, head: procServicesFreeOffset, item: record, link: serviceParentOffset)
+
+# A thread with no processor links its batch of one through the word of a batch's members, so the word that links the batches
+# holds what the service left there, and the table takes that for the next batch.
+row a-release-with-no-processor-links-its-record-as-a-member
+file runtime/servicetable.maxon
+red the record that nothing gave back was given to a new service
+seeds 2000
+-	__Raw.storeWord(record, offset: serviceParentOffset, value: noServiceRecord)
+-	pushPending(record)
++	let table = serviceTable()
++	lockTable(table)
++	listPush(table, head: svcTablePendingOffset, item: record, link: serviceParentOffset)
++	unlock(table, offset: svcTableLockOffset)
+
+# The list of ended records is not emptied as it goes to the table, so the next record ended is chained to records that are
+# on the table's lists already, and they are listed twice.
+row the-ended-records-stay-listed-once-they-are-on-the-table
+file runtime/servicetable.maxon
+red a record was given to two services at once
+seeds 2000
+-	__Raw.storeWord(proc, offset: procServicesEndedOffset, value: noServiceRecord)

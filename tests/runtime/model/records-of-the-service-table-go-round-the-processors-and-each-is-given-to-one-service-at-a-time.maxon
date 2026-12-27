@@ -1,0 +1,134 @@
+// Writers start services with a pending word and end them, so that the records go round the processors' lists and the batches
+// of the table (runtime/servicetable.maxon), some taken and released as a thread with no processor takes and releases them.
+// Readers meanwhile ask through the handles the writers publish, live or stale, whether a message is pending, which reads a
+// record and its box that the grace period keeps from a new service while a reader may be at them. No record is given to
+// two services at once, and the record that the case never gives back is given to none.
+// model-harness: processors 1 2 3 4, steps 2199179
+//> every record was given to one service at a time
+
+let testWriters = 3 as Count
+
+let testReaders = 2 as Count
+
+let testRounds = 8 as Count
+
+// Each writer's services of one round: a batch of a processor's records fills within a few rounds.
+let testServices = 16 as Count
+
+// A writer's services are taken, and others released, as a thread with no processor does it, one in this many.
+let testAloneEvery = 5 as Count
+
+// The marks of the owned records, by the index of a record.
+let testMarks = 4096 as Count
+
+// The words the green threads share: how many writers are done, the record that nothing gives back, the handles the writers
+// publish, and the marks.
+let testDoneOffset = 0 as Count
+
+let testMarkerOffset = 8 as Count
+
+let testSlotsOffset = 16 as Count
+
+let testSlots = 48 as Count
+
+let testMarksOffset = 400 as Count
+
+let testSharedBytes = 33168 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testSharedBytes)
+	let marker = tableTake()
+	__Raw.storeWord(shared, offset: testMarkerOffset, value: marker)
+	markOwned(shared, record: marker)
+	let threads = alloc((testWriters + testReaders) * wordBytes)
+	for i in 0 upto testWriters + testReaders 'start'
+		let g = greenSpawn(__Raw.codeAddress("testWrites") if i < testWriters else __Raw.codeAddress("testReads"))
+		greenSetArgument(g, index: 0, value: shared)
+		greenSetArgument(g, index: 1, value: i)
+		__Raw.storeWord(threads, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'start'
+	for i in 0 upto testWriters + testReaders 'ends'
+		_ = greenAwait(__Raw.loadWord(threads, offset: i * wordBytes))
+	end 'ends'
+	free(threads)
+	free(shared)
+	print("every record was given to one service at a time\n")
+	return 0
+end 'main'
+
+function testWrites(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let writer = greenArgument(g, index: 1)
+	let marker = __Raw.loadWord(shared, offset: testMarkerOffset)
+	let started = alloc(testServices * wordBytes)
+	for _ in 0 upto testRounds 'rounds'
+		for i in 0 upto testServices 'starts'
+			let svc = testStarts(i)
+			if svc == marker then panic("the record that nothing gave back was given to a new service")
+			markOwned(shared, record: svc)
+			// A service that ends its state by a finish holds that code's address here, so a list linked through another word
+			// than a freed record's is led astray by it.
+			__Raw.storeWord(svc, offset: serviceEndingOffset, value: marker)
+			__Raw.storeWord(started, offset: i * wordBytes, value: svc)
+			__Raw.storeRelease(shared, offset: try testSlotsOffset + (writer * testServices + i) * wordBytes otherwise panic("a slot past memory"), value: handleOf(svc))
+		end 'starts'
+		greenYield()
+		for i in 0 upto testServices 'stops'
+			let svc = __Raw.loadWord(started, offset: i * wordBytes)
+			markFree(shared, record: svc)
+			testEnds(svc, alone: i mod testAloneEvery == 0)
+		end 'stops'
+		greenYield()
+	end 'rounds'
+	free(started)
+	_ = __Raw.atomicAdd(shared, offset: testDoneOffset, value: 1)
+	return 0
+end 'testWrites'
+
+// testStarts is a writer's new service.
+function testStarts(i Count) returns Count
+	if i mod testAloneEvery != 1 then return serviceRecord(serviceCreatePending(1, words: 1, name: 0))
+	let svc = tableTakeWithNoProcessor()
+	initServiceRecord(svc, state: 1, pending: allocUncounted(wordBytes), name: 0)
+	return svc
+end 'testStarts'
+
+// testEnds is a service's end and its last drop, and where alone says so the release of a thread with no processor.
+function testEnds(svc Count, alone bool)
+	serviceOwnEnded(svc)
+	if not alone 'own'
+		serviceFreed(svc)
+		return
+	end 'own'
+	_ = __Raw.atomicAdd(svc, offset: serviceChildrenOffset, value: serviceReleased)
+	tableReleaseWithNoProcessor(svc)
+end 'testEnds'
+
+function testReads(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) < testWriters 'reads'
+		for i in 0 upto testSlots 'slots'
+			let handle = __Raw.loadAcquire(shared, offset: testSlotsOffset + i * wordBytes)
+			if handle != 0 then _ = servicePendingHeld(handle, slot: 0)
+		end 'slots'
+		greenYield()
+	end 'reads'
+	return 0
+end 'testReads'
+
+function markOwned(shared Count, record Count)
+	if __Raw.atomicExchange(shared, offset: markOffset(record), value: set) != unset then panic("a record was given to two services at once")
+end 'markOwned'
+
+function markFree(shared Count, record Count)
+	_ = __Raw.atomicExchange(shared, offset: markOffset(record), value: unset)
+end 'markFree'
+
+function markOffset(record Count) returns Count
+	let index = handleOf(record) and serviceIndexMask
+	if index >= testMarks then panic("more records than the case has marks for")
+	return testMarksOffset + index * wordBytes
+end 'markOffset'
+
+// unsupported-targets: wasm32-wasi

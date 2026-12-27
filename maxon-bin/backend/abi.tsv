@@ -223,6 +223,7 @@ const	frozenBoxBytes	3	words	runtime	-	the size of the box of a frozen value.
 const	serviceCountOffset	0	words	runtime backend	-	where a service's record holds how many holds keep it, stepped atomically.
 const	serviceTailOffset	1	words	runtime	-	where a service's record holds the address of the newest request slot queued on it, its mailbox's tail, or 0 when no message holds or waits for it.
 const	serviceEndingOffset	2	words	runtime backend	-	where a service's record holds the address of the code that ends its state in place of a drop (its `Ends` finish), or 0.
+const	serviceBatchOffset	2	words	runtime	-	where the head of a batch of records on a central list of the service table (servicetable.maxon) holds the head of the next batch, 0 for the last. The word is serviceEndingOffset, written before the record's grace period has passed, which is sound only because nothing reads it late: a drop routine reads it before it calls rt.service.freed, and nothing reads it after.
 const	serviceStateOffset	3	words	runtime backend	-	where a service's record holds its state, a word or a String's two: a message is given this field's address.
 # A service is a cown with its mailbox's gate after the cown's words, so a behaviour, a share and a drop of the handle
 # are a cown's.
@@ -241,7 +242,7 @@ const	serviceOnOffset	16	words	runtime	-	where an entry of a service, its record
 const	serviceSpareOffset	17	words	runtime	-	where a service keeps the record of a posted message to it whose delivery has finished, for its next post to take in place of a new one (rt.service.postedTake), or 0: it holds nothing and no hold on the service, and the service's free frees it.
 const	serviceChildrenOffset	18	words	runtime	-	where a service holds the count of the services it ended as their owner that have not ended yet and of an adoption of it under way, plus serviceOwnEnd while it has not ended itself, and its flags serviceParented, serviceDone and serviceReleased (servicetable.maxon), stepped atomically: the step that takes the count to 0 completes it, which its watches see, and bumps its generation.
 const	servicePendingOffset	19	words	runtime	-	where a service whose type has kinds of a coalescing policy holds the box of their pending words, a word each, 0 for none, kept until the record is reused, past the grace period, so that a send that found the service live reads them whatever ends meanwhile.
-const	serviceParentOffset	20	words	runtime	-	where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set and only while the adoption's own count keeps the service from completing, since a free record of the service table holds the next one free here.
+const	serviceParentOffset	20	words	runtime	-	where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set and only while the adoption's own count keeps the service from completing, since a freed record of the service table, to be reused or retired, holds the next one of its list here.
 const	serviceMutedLockOffset	21	words	runtime	-	where a service holds the lock of its ring of slowed senders (serviceMutedOffset), a runtime lock (lock2): only its holder changes the ring.
 const	serviceArmedLockOffset	22	words	runtime	-	where a service holds the lock of its armed list (serviceArmedOffset), a runtime lock (lock2): only its holder changes the list.
 const	serviceNameOffset	23	words	runtime	-	where a service holds the name of its type, the address of its datum in the executable's read-only data (ir.serviceNameDatum): the text the report of a deadlock names its behaviours by; written once as the service is made, before any message can reach it.
@@ -773,7 +774,7 @@ const	schedGlobalBesideOffset	97	words	runtime	-	where the scheduler's record ho
 const	schedRecordsCarvedOffset	75	words	runtime	-	where the scheduler's record holds how many green threads' records have been carved, never taken from a free list, stepped atomically.
 const	schedRecycledOffset	76	words	runtime	-	where the scheduler's record holds how many green threads' records its free list served, stepped under the lock; what a processor's own list served counts in procRecycledOffset.
 const	schedParkWakesOffset	77	words	runtime	-	where the scheduler's record holds how many times a thread's wait has returned: stopped on its event (waitStopped) or in the event queue's wait, stepped atomically.
-const	schedServiceTableOffset	81	words	runtime	-	where the scheduler's record holds the service table (servicetable.maxon): its lock, its free lists and how many records it has carved, made with the scheduler.
+const	schedServiceTableOffset	81	words	runtime	-	where the scheduler's record holds the service table (servicetable.maxon): its lock, its lists of freed records and how many records it has carved, made with the scheduler.
 const	schedDescendantsOffset	78	words	runtime	-	where the scheduler's record holds the tracking of the process's descendants (process.maxon), decided before main runs: 0 where the process does not track them, and else the address of the tracking's record.
 # The service table's two words start a line of the record's own (78 holds the descendants' tracking, 79 the system's
 # roots), which only the log sinks' two words and the processors' addresses after them share: every handle's decode reads
@@ -1105,7 +1106,11 @@ const	procProgressOffset	304	words	runtime	-	where a processor holds how many sc
 # The processor's batch of green threads' ids (newGreen), an owner's words on the line of its progress.
 const	procGreenIdNextOffset	305	words	runtime debugger	-	where a processor holds the next id of the batch its thread gives the green threads it makes, which only the thread holding the processor reads and writes.
 const	procGreenIdEndOffset	306	words	runtime debugger	-	where a processor holds the id past its batch: the batch is spent when procGreenIdNextOffset reaches it, and both are 0 before the first.
-# The processor's free stacks start a line of their own (words 307 to 311 are left empty).
+# The processor's own records of the service table (servicetable.maxon), an owner's words on the line of its progress.
+const	procServicesFreeOffset	307	words	runtime	-	where a processor holds the service records that it may take, past their grace period or carved and never used, for its own starts (Go's p.gFree), linked through serviceParentOffset, 0 for none, which only the thread holding the processor reads and writes, and the leak sweep.
+const	procServicesEndedOffset	308	words	runtime	-	where a processor holds the service records that ended on it and are not on the table's pending list yet, linked through serviceParentOffset, 0 for none, which only the thread holding the processor reads and writes, and the leak sweep: it never takes from them, since no grace period has begun for them.
+const	procServicesEndedCountOffset	309	words	runtime	-	where a processor holds how many records procServicesEndedOffset chains: at a batch of them it puts them on the table's pending list.
+# The processor's free stacks start a line of their own.
 const	procStacksOffset	312	words	runtime	-	where a processor holds its caches of free stacks (stackCaches of stackCacheBytes each), which only the thread that holds the processor reads and writes.
 const	procBytes	320	words	runtime model	-	the size of a processor.
 
