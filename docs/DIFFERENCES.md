@@ -44,8 +44,9 @@
 - **A fault beside the stack pointer is a stack overflow only at the end of a known stack.** maxon's POSIX fault handler
   calls any `SIGSEGV` or `SIGBUS` within `StackFaultReachBytes` of the faulting stack pointer an overflow, so pages that a
   program gave back just above the top of the main thread's stack faulted as `panic: stack overflow` (CI, x64-linux). Here the
-  stack pointer must also be within that reach of the guard of the thread's own stack (`target.stackFaultReach`), which
-  it is only when that stack is spent. A green thread's stack has no guard: the check of the function that would outrun
+  stack pointer must also be within that reach of the guard of the thread's own stack (`target.stackFaultReach`), and the
+  thread must be on that stack: a fault on a green thread's stack is never a stack overflow, wherever the system placed it.
+  A green thread's stack has no guard: the check of the function that would outrun
   it ends the program. Windows is as maxon: the system raises `STATUS_STACK_OVERFLOW` by the bounds of a thread's own
   stack.
 - **Every signal and exception a fault can raise ends through the fatal door, from one signal table** (`signal` rows of

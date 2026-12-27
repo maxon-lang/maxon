@@ -1,0 +1,31 @@
+// A recursion of the runtime's on the worker's stack ends at that stack's guard, which the fault handler names a stack overflow while the
+// thread names a green thread (target.isStackOverflow). Each frame is of nearly a page, the most that is taken with no touch on the way
+// down, so the stack pointer is as far past the last page touched as code of the compiler's has it.
+// with: runtime/placedthreads
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: stack overflow at rip=0x
+
+let testFrameBytes = 4000 as Count
+
+// testReserveBytes is a small stack, so that little memory is taken.
+let testReserveBytes = 262144 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		_ = runOnPlacedThread(__Raw.codeAddress("testLeaves"), reserve: testReserveBytes)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testLeaves(g Count) returns Count
+		return __Raw.onWorkerStack(__Raw.codeAddress("testDescends"), arg1: g)
+	end 'testLeaves'
+
+	function testDescends(n Count) returns Count
+		let room = __Raw.frameBuffer(testFrameBytes)
+		__Raw.storeWord(room, offset: testFrameBytes - wordBytes, value: n)
+		return __Raw.wrappingAdd(testDescends(__Raw.wrappingAdd(n, right: 1)), right: __Raw.loadWord(room, offset: testFrameBytes - wordBytes))
+	end 'testDescends'
+#endif

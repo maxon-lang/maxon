@@ -4843,8 +4843,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     refused (`the program is already stopped`). A fault stops the program with a `stop` of reason `fault` whose `fault`
     names it as the program's own fault handler would (the host's `FaultClass`): the Windows host by the exception code,
     through the table the handler is written from (`target.windowsFaults`), and the macOS host by the handler's rule for a
-    bad access (`target.isStackOverflow`), with the guard of the faulting thread's own stack, found by the figure of
-    `contextStackGuardOffset` in the program's sidecar; a sidecar that lacks it is refused at the
+    bad access (`target.isStackOverflow`), with the guard of the faulting thread's own stack and the words that say whether the
+    thread is on that stack, found by the figures of `contextStackGuardOffset`, `contextGreenOffset` and `systemRecordSpOffset`
+    in the program's sidecar; a sidecar that lacks one is refused at the
     launch, naming the rebuild. `detach` writes back the byte of every trap, answers every event
     the system holds for the session (a running program is broken into first, so that a trap a thread took before its byte
     was written back is reported, and put back on that byte, ahead of the break-in), holds every thread from the last
@@ -10860,7 +10861,12 @@ writes `fatal error: signal 0x<number> during the fatal path at …` and exits w
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
 within 64 KB of the guard of the thread's own stack (`contextStackGuardOffset`, which the entry and a worker's start
-write), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
+write) and the thread is on that stack, any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so.
+The thread is on its own stack where its context names no green thread (`contextGreenOffset`) or where the green thread's code has
+left its stack through a door, which holds the thread's system record from before it leaves until it is back
+(`systemRecordSpOffset`). Where the stack pointer lies does not say it: the system may place a green thread's stack right below the
+guard, and code of the system's library that takes a large frame and touches no page on the way down has its stack pointer below the
+guard at a real overflow. The handler
 calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
 failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated

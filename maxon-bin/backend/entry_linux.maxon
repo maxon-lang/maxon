@@ -429,8 +429,8 @@ end 'emitSignalSyscall'
 // emitLinuxFaultHandler writes the handler of the signals it catches (System V: the signal in rdi, the siginfo in rsi, the
 // context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
 // error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals), making nothing but system calls, and goes through the fatal door (emitFaultExit), as the Windows one does. A memory fault is a stack
-// overflow when it is beside the stack pointer and the stack pointer is beside the guard of the thread's own stack
-// (isStackOverflow).
+// overflow when it is beside the stack pointer, the stack pointer is beside the guard of the thread's own stack and the thread is on that
+// stack (isStackOverflow).
 function emitLinuxFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
@@ -464,6 +464,7 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.load(rax, base: r8, disp: imm32Of(contextStackGuardOffset))
 	u.asm.sub(rcx, src: rax)
 	emitReachTest(u, value: rcx, to: wild)
+	emitOwnStackTest(u, context: r8, scratch: rax, to: wild)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.stackOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(wild)
@@ -487,6 +488,16 @@ function emitReachTest(mutates u CodeUnit, value target.X64Register, to LabelID)
 	u.asm.cmpImm(value, imm: 2 * target.stackFaultReach)
 	u.asm.jcc(MCond.aboveEqual, label: to)
 end 'emitReachTest'
+
+// emitOwnStackTest goes to `to` when the thread of a context is on a green thread's stack (target.isStackOverflow).
+function emitOwnStackTest(mutates u CodeUnit, context target.X64Register, scratch target.X64Register, to LabelID)
+	let own = u.asm.newLabel()
+	u.asm.load(scratch, base: context, disp: imm32Of(contextGreenOffset))
+	u.asm.jumpIfZero(scratch, label: own)
+	u.asm.load(scratch, base: context, disp: systemRecordDisp(systemRecordSpOffset))
+	u.asm.jumpIfZero(scratch, label: to)
+	u.asm.bind(own)
+end 'emitOwnStackTest'
 
 // emitStderrSyscall writes the rdx bytes at rsi to standard error.
 function emitStderrSyscall(mutates u CodeUnit)

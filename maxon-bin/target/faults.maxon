@@ -228,9 +228,8 @@ end 'windowsFaultOf'
 // wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
 // may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
 // thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of the
-// thread's own stack, which its context knows (contextStackGuardOffset) and which it is near only when that stack is spent. The stack of a
-// green thread has no guard, since each function asks for its room (runtime/stacks.maxon). maxon classifies by the stack
-// pointer alone.
+// thread's own stack, which its context knows (contextStackGuardOffset), and be that stack's (isStackOverflow). maxon classifies by the
+// stack pointer alone.
 export let stackFaultReach = 0x10000
 
 // withinStackFaultReach is whether a lies within stackFaultReach of b, as the handlers' reach tests judge it: a - b +
@@ -240,8 +239,14 @@ function withinStackFaultReach(a Count, b Count) returns bool
 	return b - a <= stackFaultReach
 end 'withinStackFaultReach'
 
-// isStackOverflow is whether a memory fault at an address is a stack overflow, as the handlers judge one: beside the
-// stack pointer, with the stack pointer beside the guard of the thread's own stack, 0 for a thread that knows none.
-export function isStackOverflow(faultAddress Count, stackPointer Count, guard Count) returns bool
-	return withinStackFaultReach(faultAddress, b: stackPointer) and withinStackFaultReach(stackPointer, b: guard)
+// isStackOverflow is whether a memory fault at an address is a stack overflow, as the handlers judge one: beside the stack pointer, with the
+// stack pointer beside the guard of the thread's own stack, 0 for a thread that knows none, and with the thread on that stack.
+//
+// green and left say which stack it is on: the green thread that the thread's context names (contextGreenOffset), and the stack pointer
+// that the green thread's code left its stack at for the thread's own, 0 where it has not (systemRecordSpOffset). The stack of a green thread
+// has no guard and ends by no fault, since each function asks for its room (runtime/stacks.maxon), and the system may place one right below
+// the guard of the thread that runs it. The stack pointer cannot tell: code of the system's that takes a large frame and touches no page on
+// the way down has it below the guard too, wherever that is.
+export function isStackOverflow(faultAddress Count, stackPointer Count, guard Count, green Count, left Count) returns bool
+	return withinStackFaultReach(faultAddress, b: stackPointer) and withinStackFaultReach(stackPointer, b: guard) and (green == 0 or left != 0)
 end 'isStackOverflow'

@@ -491,7 +491,7 @@ end 'emitArm64SignalCall'
 // error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals),
 // as maxon's arm64 runtime does, making nothing but system calls and the exit claim, and goes through the fatal door (emitFaultExit). arm64's division
 // raises no signal, so a SIGFPE reads as the x64 handler reads one. A memory fault is a stack overflow by x64's rule
-// (isStackOverflow): beside the stack pointer, with the stack pointer beside the guard of the thread's own stack.
+// (isStackOverflow): beside the stack pointer, with the stack pointer beside the guard of the thread's own stack and the thread on it.
 function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
@@ -541,6 +541,7 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64ReachTest(u, value: stubTemp, scratch: stubFourth, to: wild)
 	emitArm64LoadContext(u, system: system, dst: stubFourth)
 	u.asm.arm64BranchIfZero(stubFourth, label: wild)
+	emitArm64OwnStackTest(u, context: stubFourth, scratch: stubTemp, to: wild)
 	u.asm.arm64Load(stubTemp, base: stubFourth, disp: arm64Disp(contextStackGuardOffset))
 	u.asm.arm64Sub(stubTemp, left: stubThird, right: stubTemp)
 	emitArm64ReachTest(u, value: stubTemp, scratch: stubFourth, to: wild)
@@ -665,6 +666,16 @@ function emitArm64ReachTest(mutates u CodeUnit, value target.Arm64Register, scra
 	u.asm.arm64Cmp(value, right: scratch)
 	u.asm.arm64BranchIf(MCond.aboveEqual, label: to)
 end 'emitArm64ReachTest'
+
+// emitArm64OwnStackTest is emitOwnStackTest on arm64.
+function emitArm64OwnStackTest(mutates u CodeUnit, context target.Arm64Register, scratch target.Arm64Register, to LabelID)
+	let own = u.asm.newLabel()
+	u.asm.arm64Load(scratch, base: context, disp: arm64Disp(contextGreenOffset))
+	u.asm.arm64BranchIfZero(scratch, label: own)
+	u.asm.arm64Load(scratch, base: context, disp: arm64SystemRecordDisp(systemRecordSpOffset))
+	u.asm.arm64BranchIfZero(scratch, label: to)
+	u.asm.bind(own)
+end 'emitArm64OwnStackTest'
 
 // Arm64SignalLayout is what the stub reads and writes of a system's signals: the number of SIGFPE, which its handler tells
 // apart from a memory fault, the si_code of an integer overflow, where a siginfo_t holds si_code and the address of a fault, and where a

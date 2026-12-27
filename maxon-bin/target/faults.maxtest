@@ -30,3 +30,23 @@ test 'a number that no signal has on a system is none'
 	if signalNumbered(99, linuxSystem: true).isSome() then panic("signal 99 of Linux")
 	if signalNumbered(0, linuxSystem: false).isSome() then panic("signal 0 of macOS")
 end 'a number that no signal has on a system is none'
+
+// The guard of a thread's own stack, a stack pointer on each side of it, and what the words of a thread's context hold of its green thread.
+let testGuard = 0x7F0000100000 as Count
+
+let testGreen = 0x7F0000900000 as Count
+
+let testLeft = 0x7F0000A00000 as Count
+
+test 'a fault beside the stack pointer is a stack overflow beside the guard of the stack that the thread is on'
+	for sp in [testGuard + 0x100, testGuard - 0x4000] 'sides'
+		let address = sp - 8
+		if not isStackOverflow(address, stackPointer: sp, guard: testGuard, green: 0, left: 0) then panic("no overflow in the scheduler at {sp}")
+		if not isStackOverflow(address, stackPointer: sp, guard: testGuard, green: testGreen, left: testLeft) then panic("no overflow in a call that left the green thread's stack at {sp}")
+		if isStackOverflow(address, stackPointer: sp, guard: testGuard, green: testGreen, left: 0) then panic("an overflow on the stack of a green thread at {sp}")
+		if isStackOverflow(sp - 2 * stackFaultReach, stackPointer: sp, guard: testGuard, green: 0, left: 0) then panic("an overflow far from the stack pointer {sp}")
+		if isStackOverflow(address, stackPointer: sp, guard: 0, green: 0, left: 0) then panic("an overflow of a thread that knows no guard at {sp}")
+	end 'sides'
+	let far = testGuard + 2 * stackFaultReach
+	if isStackOverflow(far - 8, stackPointer: far, guard: testGuard, green: 0, left: 0) then panic("an overflow far from the guard")
+end 'a fault beside the stack pointer is a stack overflow beside the guard of the stack that the thread is on'

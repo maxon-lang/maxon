@@ -88,19 +88,23 @@ function lackedFigure(mutates lacks bool) returns Count
 end 'lackedFigure'
 
 // StackGuards are what a host holds a memory fault to, to tell a stack overflow from another fault as the program's own
-// fault handler does (target.isStackOverflow): where a thread's context holds the guard of its own stack, by the figures of the
-// program's sidecar, and the route to a thread's context (ContextRoute).
+// fault handler does (target.isStackOverflow): where a thread's context holds the guard of its own stack, its green thread and the stack
+// pointer that this one left its stack at, by the figures of the program's sidecar, and the route to a thread's context (ContextRoute).
 type StackGuards
 	var guard as Count
+	var green as Count
+	var left as Count
 	var route as ContextRoute
 
 	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the route to a context.
 	static function read(reader mxdbg.MxdbgReader) returns Option with StackGuards
 		var lacks = false
 		let guard = figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks)
+		let green = figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks)
+		let left = plus(figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks))
 		if lacks then return Option.none
 		return match consumes ContextRoute.of(reader) 'route'
-			some(r) gives Option.some(StackGuards{guard: guard, route: r})
+			some(r) gives Option.some(StackGuards{guard: guard, green: green, left: left, route: r})
 			none gives Option.none
 		end 'route'
 	end 'read'
@@ -109,7 +113,7 @@ type StackGuards
 	// stackPointer, is a stack overflow.
 	function isOverflow(host H, thread Count, address Count, stackPointer Count) uses H returns bool where H implements DebugHost
 		let context = route.contextAt(host, base: host.threadBase(thread), imageBase: host.imageBase())
-		return context != 0 and target.isStackOverflow(address, stackPointer: stackPointer, guard: host.knownWord(plus(context, by: guard)))
+		return context != 0 and target.isStackOverflow(address, stackPointer: stackPointer, guard: host.knownWord(plus(context, by: guard)), green: host.knownWord(plus(context, by: green)), left: host.knownWord(plus(context, by: left)))
 	end 'isOverflow'
 end 'StackGuards'
 

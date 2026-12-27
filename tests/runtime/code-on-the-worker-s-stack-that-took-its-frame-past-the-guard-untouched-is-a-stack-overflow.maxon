@@ -1,0 +1,45 @@
+// Code of the system's may take a frame of many pages and touch none on the way down, so that its stack pointer is past the guard of the
+// thread's own stack at the first touch. That is a stack overflow, though the stack pointer lies where another stack may (target.isStackOverflow):
+// the thread's words say that it left the green thread's.
+// with: runtime/placedthreads
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: stack overflow at rip=0x
+
+// testPastBytes is how far below the guard the stack pointer is.
+let testPastBytes = 8192 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		_ = runOnPlacedThread(__Raw.codeAddress("testLeaves"), reserve: stackReserveBytes)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testLeaves(g Count) returns Count
+		return __Raw.onWorkerStack(__Raw.codeAddress("testPast"), arg1: g)
+	end 'testLeaves'
+
+	// testPast has a signal's handler take the thread's stack pointer below the guard, as such a frame does.
+	function testPast(_ Count) returns Count
+		let context = __Raw.threadContext()
+		testHoldsChange(schedulerOf(context), clear: 0, add: testHoldNoPreempt)
+		if failed(guardPage(__Raw.wrappingSub(__Raw.loadWord(context, offset: contextStackGuardOffset), right: placedRoomBytes), bytes: placedRoomBytes)) then panic("no guard below the thread's stack")
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testTakes"))
+		_ = signalThread(__Raw.loadWord(context, offset: contextThreadOffset))
+		return 0
+	end 'testPast'
+
+	function testTakes(signalContext Count)
+		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+		__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.sp), offset: 0, value: __Raw.wrappingSub(__Raw.loadWord(context, offset: contextStackGuardOffset), right: testPastBytes))
+		__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0, value: __Raw.codeAddress("testTouches"))
+	end 'testTakes'
+
+	// testTouches has a frame record, which it stores right below the stack pointer.
+	function testTouches(n Count) returns Count
+		return __Raw.wrappingAdd(testPast(n), right: 1)
+	end 'testTouches'
+#endif

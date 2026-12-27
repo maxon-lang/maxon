@@ -1,0 +1,37 @@
+// A write past the low end of a green thread's stack is an invalid access wherever the stack lies: right below the guard of its thread's own
+// stack too, where the stack pointer is as near that guard as where the thread's own stack is spent (target.isStackOverflow). The system may
+// place a stack there by itself. Here the green thread goes over to one in a room of the test's.
+// with: runtime/placedthreads
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access
+//> the green thread's stack ends where the guard begins: yes
+
+let testClass = 3 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		_ = runOnPlacedThread(__Raw.codeAddress("testBelow"), reserve: stackReserveBytes)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testBelow(g Count) returns Count
+		let ends = __Raw.loadWord(__Raw.threadContext(), offset: contextStackGuardOffset)
+		let low = __Raw.wrappingSub(ends, right: placedStackBytes)
+		if stackClassBytes(testClass) != placedStackBytes then panic("the room is for a stack of another class")
+		if failed(guardPage(__Raw.wrappingSub(low, right: stackGuardBytes), bytes: stackGuardBytes)) then panic("no guard below the test's stack")
+		_ = __Raw.moveStack(__Raw.codeAddress("testGoes"), arg1: g)
+		let span = switchedStackSpan(g)
+		write(standardOutputStream, text: "the green thread's stack ends where the guard begins: {"yes" if spanEnd(span) == ends and onGreenStack() else "no"}\n")
+		__Raw.storeWord(__Raw.wrappingSub(spanLow(span), right: wordBytes), offset: 0, value: 7)
+		return 0
+	end 'testBelow'
+
+	function testGoes(g Count, lowest Count) returns Count
+		let context = __Raw.threadContext()
+		let low = __Raw.wrappingSub(__Raw.loadWord(context, offset: contextStackGuardOffset), right: placedStackBytes)
+		return stackMoved(context, g: g, onto: stackSpan(low, class: testClass), lowest: lowest)
+	end 'testGoes'
+#endif

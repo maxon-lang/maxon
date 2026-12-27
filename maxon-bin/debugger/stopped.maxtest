@@ -26,12 +26,12 @@ function standingOnGreen() returns StandingThread
 	return standingScene(bThread, sp: greenRunSp, fp: greenParkFp)
 end 'standingOnGreen'
 
-// wholeScene is the scene's memory with the program's code at its start.
-function wholeScene() returns WordMemory
+// wholeScene is the memory of a scene's words with the program's code at its start.
+function wholeScene(words project.CountList) returns WordMemory
 	var memory = WordMemory.of(0, words: project.CountList.create(0))
 	memory.bytes = walkText(ast.TargetArch.x64)
 	memory.bytes.append(ByteArray.filled(minus(walkMemoryBase, by: memory.bytes.count()), value: 0))
-	memory.bytes.append(wordBytesOf(sceneRunning(), width: wordBytes))
+	memory.bytes.append(wordBytesOf(words, width: wordBytes))
 	return memory
 end 'wholeScene'
 
@@ -50,7 +50,7 @@ end 'greenPlace'
 test 'a look at a program that stands says of its threads and of a green thread what a session says, and gives the memory back'
 	var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
 	for _ in 0 upto 2 'looks'
-		program.stands(wholeScene(), threads: [standingScene(aThread, sp: minus(ownParkFp, by: 0x18), fp: ownParkFp), standingOnGreen()])
+		program.stands(wholeScene(sceneRunning()), threads: [standingScene(aThread, sp: minus(ownParkFp, by: 0x18), fp: ownParkFp), standingOnGreen()])
 		let told = program.look()
 		let back = program.leaves()
 		if back.readWord(aBase).unwrap() != aContext then panic("stopped: the memory given back is another")
@@ -67,6 +67,30 @@ test 'a look at a program that stands says of its threads and of a green thread 
 		if greenPlace(b.outermost) != "{StackName.green(1).key()} {minus(greenHigh, by: greenMainFp + frameRecordBytes)}" then panic("stopped: the thread {bThread} ends at {greenPlace(b.outermost)}")
 	end 'looks'
 end 'a look at a program that stands says of its threads and of a green thread what a session says, and gives the memory back'
+
+// faultGuard is the guard of the own stack of each thread of the scene, and faultSp a stack pointer beside it.
+let faultGuard = 0x500000 as Count
+
+let faultSp = faultGuard - 0x1000
+
+// isOverflowAt is whether the scene's memory says that a fault of a thread, right below faultSp, is a stack overflow.
+function isOverflowAt(words project.CountList, thread Count) returns bool
+	var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
+	program.stands(wholeScene(words), threads: [standingScene(aThread, sp: faultSp, fp: ownParkFp), standingOnGreen()])
+	return StackGuards.read(sceneSidecar()).unwrap().isOverflow(program.engine.host, thread: thread, address: minus(faultSp, by: wordBytes), stackPointer: faultSp)
+end 'isOverflowAt'
+
+test 'a fault with the stack pointer beside the guard is a stack overflow of the thread that runs no green thread or has left its stack'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	for context in [aContext, bContext] 'contexts'
+		placeWalkWord(words, address: plus(context, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: faultGuard)
+	end 'contexts'
+	if not isOverflowAt(words, thread: aThread) then panic("no overflow of a thread that runs its scheduler")
+	if isOverflowAt(words, thread: bThread) then panic("an overflow on the stack of a green thread")
+	recordsCall(words, context: bContext, sp: greenRunSp, fp: greenParkFp, pc: inPark)
+	if not isOverflowAt(words, thread: bThread) then panic("no overflow of a thread that has left the green thread's stack")
+end 'a fault with the stack pointer beside the guard is a stack overflow of the thread that runs no green thread or has left its stack'
 
 // deepRecordsAt is where the frame records of a deep stack begin, past the scene's memory.
 let deepRecordsAt = 0x6000 as Count
@@ -101,10 +125,7 @@ end 'deepCounts'
 test 'a look says every frame of a stack, however deep it is'
 	for count in deepCounts() 'counts'
 		var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
-		var memory = wholeScene()
-		memory.bytes = (try memory.bytes.slice(0, endIndex: walkMemoryBase) otherwise panic("stopped: no code before the scene")).toArray()
-		memory.bytes.append(wordBytesOf(deepScene(count), width: wordBytes))
-		program.stands(memory, threads: [standingDeep(), standingOnGreen()])
+		program.stands(wholeScene(deepScene(count)), threads: [standingDeep(), standingOnGreen()])
 		let told = program.look().threads.get(0).clone()
 		if told.frames.count() != count or told.truncated then panic("a look tells {told.frames.count()} frames of {count}")
 	end 'counts'
