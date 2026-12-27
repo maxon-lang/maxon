@@ -137,6 +137,23 @@ enum CacheRootMode
 	find
 end 'CacheRootMode'
 
+// CacheUse is what a compile's options ask of the build cache that the environment names.
+enum CacheUse
+	none
+	reads
+	writes
+
+	// ofRunner is what the runner of a project file asks of the cache for a command of this use: one whose own programs take
+	// none still reads it.
+	function ofRunner() returns CacheUse
+		return match self 'use'
+			none or
+			reads gives CacheUse.reads
+			writes gives CacheUse.writes
+		end 'use'
+	end 'ofRunner'
+end 'CacheUse'
+
 // cacheFolder is the directory at the relative path name in the cache root, taken as mode says. A host with no root compiles
 // without the cache, as maxon's library cache does.
 function cacheFolder(name String, mode CacheRootMode) returns CacheFolder
@@ -289,15 +306,18 @@ type CacheSetup
 	// index is every record of the store at dir, read as the compile began (StoreIndex.load), and store the process's writer.
 	var index as StoreIndex
 	var store as Option with SegmentStore.handle
+	// writes is whether the compile puts records in the store. One that only reads it (CacheUse.reads) has no time and no writer
+	// either, so it copies no record forward, trims nothing and bounds nothing.
+	var writes as bool
 
 	static function off() returns CacheSetup
-		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none, keeping: CacheKeeping.all(), index: StoreIndex.none(), store: Option.none}
+		return CacheSetup{dir: "", base: table.Digest.none(), modules: backend.UnitModules.none(), verifies: false, speculates: false, now: Option.none, keeping: CacheKeeping.all(), index: StoreIndex.none(), store: Option.none, writes: false}
 	end 'off'
 
-	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count, consumes store Option with SegmentStore.handle, temporary Option with String = Option.none) returns CacheSetup
+	static function make(consumes dir String, consumes base table.Digest, consumes modules backend.UnitModules, verifies bool, speculates bool, consumes now Option with Count, consumes store Option with SegmentStore.handle, writes bool, temporary Option with String = Option.none) returns CacheSetup
 		let keeping = CacheKeeping.of(dir, temporary: temporaryDirectory(temporary))
 		let index = StoreIndex.load(dir)
-		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping, index: index, store: store}
+		return CacheSetup{dir: dir, base: base, modules: modules, verifies: verifies, speculates: speculates, now: now, keeping: keeping, index: index, store: store, writes: writes}
 	end 'make'
 
 	// get is the record of kind under key that the store holds whole, its digest held as check says (storeGet).
@@ -314,6 +334,7 @@ type CacheSetup
 	end 'contentsOf'
 
 	function put(kind SealedKind, key table.Digest, contents ByteArray)
+		if not writes then return
 		storePut(index, store: store, kind: kind, key: key, unchecked: project.CountList.create(0), contents: contents, now: now)
 	end 'put'
 
@@ -342,7 +363,7 @@ end 'contentsIn'
 // build for a WebAssembly target takes none: the code unit of a module of it holds the emitter's own function bodies and fixups,
 // which no entry stores.
 function usesBuildCache(options Options) returns bool
-	if refusesCache(options) and (options.cacheDir != "" or options.usesCache) then panic("driver: a compile with an option that no key holds (an uncached row of cache.tsv) names the build cache")
+	if refusesCache(options) and (options.cacheDir != "" or options.cacheUse != CacheUse.none) then panic("driver: a compile with an option that no key holds (an uncached row of cache.tsv) names the build cache")
 	return options.cacheDir != "" and not (options.target.isWasm() or freshReports(options) or options.keepsIrText or options.keepsLowered or options.reportsAll)
 end 'usesBuildCache'
 
@@ -408,7 +429,14 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 	h.addText(entryMagic)
 	h.addCount(entryFormat)
 	digestCompileKeyInputs(h, v: CompileKeyInputs.of(p, compiled: compiled, options: options))
-	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: fileSystemNow(options.cacheDir), store: options.store.clone(), temporary: options.cacheTemporary)
+	let writes = options.cacheUse != CacheUse.reads
+	var now = Option.none as Option with Count
+	var store = Option.none as Option with SegmentStore.handle
+	if writes 'writing'
+		now = fileSystemNow(options.cacheDir)
+		store = options.store.clone()
+	end 'writing'
+	return CacheSetup.make(options.cacheDir.clone(), base: h.digest(), modules: backend.UnitModules.of(p), verifies: options.verifiesCache, speculates: options.speculates and not options.verifiesCache, now: now, store: store, writes: writes, temporary: options.cacheTemporary)
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse
@@ -1438,15 +1466,34 @@ function dropUntaken(mutates plans Array with CachePlan, taken Placed)
 	end 'plans'
 end 'dropUntaken'
 
-// withCache is options with the build cache that the environment names (cacheRootVariable, off for none), where their command
-// takes one (Options.usesCache), the compile makes a program, whose modules' code units are what an entry holds, and it may
-// (usesBuildCache). The options it gives have taken the cache, so a build done again with them keeps what they say of it. A
-// directory that cannot be made gives none, silently: a command that speaks of its build warned of it once, as it started
-// (warnOfUnmadeCache).
+// withCache is options with the build cache that the environment names (cacheRootVariable, off for none) taken as their use
+// asks (Options.cacheUse), where the compile makes a program, whose modules' code units are what an entry holds. One that
+// writes takes it where it may (usesBuildCache), making its directory; one that only reads takes what is there and makes
+// nothing (readOnlyCacheOf). The options it gives have taken the cache, so a build done again with them keeps what they say of
+// it. A directory that cannot be made gives none, silently: a command that speaks of its build warned of it once, as it
+// started (warnOfUnmadeCache).
 function withCache(options Options, makesProgram bool) returns Options
 	var cached = options.clone()
-	if not options.usesCache or not makesProgram then return cached
-	cached.usesCache = false
+	if options.cacheDir != "" or not makesProgram then return cached
+	match options.cacheUse 'use'
+		none then return cached
+		reads then takeToRead(cached)
+		writes then takeToWrite(cached)
+	end 'use'
+	return cached
+end 'withCache'
+
+// takeToRead gives cached the build cache that the environment names where one is there, making nothing.
+function takeToRead(mutates cached Options)
+	match consumes readOnlyCacheOf(cached) 'found'
+		some(found) then takeCache(cached, dir: found.dir, compiler: found.compiler)
+		none then break
+	end 'found'
+end 'takeToRead'
+
+// takeToWrite gives cached the build cache that the environment names, its directory made and held for the compiler
+// (takeIdentity), and leaves it asking for none where it cannot or may not take it.
+function takeToWrite(mutates cached Options)
 	let compilers = match cacheFolder(compilersFolder, mode: CacheRootMode.make) 'folder'
 		at(made) gives made.clone()
 		off or
@@ -1455,16 +1502,21 @@ function withCache(options Options, makesProgram bool) returns Options
 	end 'folder'
 	cached.cacheDir = compilers.clone()
 	if not usesBuildCache(cached) 'unused'
-		cached.cacheDir = ""
-		return cached
+		takeNone(cached)
+		return
 	end 'unused'
 	let compiler = compilerIdentity()
-	match consumes takeIdentity(compilers, identity: compiler.hex(), scratches: options.scratches, held: unraced, store: options.store) 'identity'
+	match consumes takeIdentity(compilers, identity: compiler.hex(), scratches: cached.scratches, held: unraced, store: cached.store) 'identity'
 		some(dir) then takeCache(cached, dir: dir, compiler: compiler)
-		none then cached.cacheDir = ""
+		none then takeNone(cached)
 	end 'identity'
-	return cached
-end 'withCache'
+end 'takeToWrite'
+
+// takeNone leaves cached with no build cache, and asking for none.
+function takeNone(mutates cached Options)
+	cached.cacheDir = ""
+	cached.cacheUse = CacheUse.none
+end 'takeNone'
 
 // ReadOnlyCache is the directory and compiler identity of an existing build cache that a compile may read without writing
 // anything to it (readOnlyCacheOf).
@@ -1479,14 +1531,14 @@ end 'ReadOnlyCache'
 
 // readOnlyCacheOf is the build cache directory and compiler identity that a compile which does not write the build cache may
 // read from without creating any directory, hold, lineage, or file: options.cacheDir when already named (and present on disk),
-// or the compiler's directory under the cache root when options.usesCache is set and the cache is not off.
+// or the compiler's directory under the cache root when the options ask for the cache (cacheUse) and it is not off.
 function readOnlyCacheOf(options Options) returns Option with ReadOnlyCache
 	if refusesCache(options) then return Option.none
 	if options.cacheDir != "" 'explicit'
 		if not project.isDirectoryPath(options.cacheDir) then return Option.none
 		return Option.some(ReadOnlyCache.make(options.cacheDir.clone(), compiler: options.compiler.clone()))
 	end 'explicit'
-	if not options.usesCache then return Option.none
+	if options.cacheUse == CacheUse.none then return Option.none
 	let compilers = match cacheFolder(compilersFolder, mode: CacheRootMode.find) 'folder'
 		at(found) gives found.clone()
 		off or

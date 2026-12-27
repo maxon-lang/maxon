@@ -3602,9 +3602,11 @@ commands and its library cache (`build`, `run`, `project`, `library`), so `compi
 a magic of its own (`maxon module cache entry`) and its key holds the compiler's own identity, so neither compiler takes the other's files. A host where no row's
 variable is set, or whose `compilers` cannot be made in the first root, compiles without the cache, as maxon's library cache does, and `maxon cache` names the variables to set.
 Which commands' programs take the cache is a column of the command roster (`commandline.takesBuildCache`: `build`, `check`, `execute`,
-`fix`, `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`), which the command's options carry to every compile it makes, a project
-file's runners included (`Options.usesCache`); a compile takes the cache only where they do and it makes a program (`withCache`),
-so `check`'s own compile takes none and the runners of the project file it reads do. Where the first root's `compilers` cannot be
+`fix`, `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`), which the command's options carry to every compile it makes
+(`Options.cacheUse`); a compile takes the cache only where it makes a program (`withCache`), so `check`'s own compile takes none
+and the runners of the project file it reads do. A runner of a command outside that column, as `lint` or `safeffi check`, reads
+the cache (`CacheUse.ofRunner`): it links what is there and makes no directory, record, copy, use stamp, lock or trim, so a
+damaged record is a miss that stays as it is, and with no cache there it compiles as with the cache off. Where the first root's `compilers` cannot be
 made, a command whose options carry it says so once, as it starts (`warnOfUnmadeCache`; all but `execute`, which says nothing
 of its build: `commandline.warnsOfUnmadeCache`), in one line on standard error, `warning: the build cache is off:
 cannot make <directory> (from <variable>): <reason>`, the reason naming the directory of the path that could not be made: one that is

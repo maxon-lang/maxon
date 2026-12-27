@@ -62,16 +62,42 @@ public function countOf(path FilePath, name String, what String) returns Count t
 	var total = 0 as Count
 	for line in outputLines(fileText(path)) 'lines'
 		let columns = line.split(MetricsColumnSeparator)
-		if (try columns.get(0) otherwise "") != CountRowKind or (try columns.get(1) otherwise "") != name then continue 'lines'
-		try Expect.equal(columns.count(), expected: CountRowColumns, message: "{what} wrote a count row of {columns.count()} columns: {line}")
-		let counted = try Count.fromString(try columns.get(2) otherwise panic("a row held to its columns has a number")) otherwise 'unread'
-			try Expect.fail("{what} wrote a count row whose number is not a whole one: {line}")
-			return total
-		end 'unread'
+		if not countsRow(columns, name: name) then continue 'lines'
+		let counted = try countedIn(columns, line: line, what: what)
 		total = try total + counted otherwise panic("more counted than memory")
 	end 'lines'
 	return total
 end 'countOf'
+
+// goalsThatLowered are the goals of the compiles of the metrics file at path that lowered a module, in its order: a compile's
+// `count` rows follow its `compile` row.
+public function goalsThatLowered(path FilePath, what String) returns StringArray throws TestFailure
+	var goals = StringArray.create(0)
+	var goal = ""
+	for line in outputLines(fileText(path)) 'lines'
+		let columns = line.split(MetricsColumnSeparator)
+		if (try columns.get(0) otherwise "") == CompileRowKind 'compile'
+			goal = (try columns.get(1) otherwise panic("a compile row names its goal")).clone()
+		end 'compile' else if countsRow(columns, name: ModulesLoweredCount) 'lowered'
+			let lowered = try countedIn(columns, line: line, what: what)
+			if lowered > 0 then goals.push(goal.clone())
+		end 'lowered'
+	end 'lines'
+	return goals
+end 'goalsThatLowered'
+
+function countsRow(columns StringArray, name String) returns bool
+	return (try columns.get(0) otherwise "") == CountRowKind and (try columns.get(1) otherwise "") == name
+end 'countsRow'
+
+// countedIn is the number of the `count` row line, of columns.
+function countedIn(columns StringArray, line String, what String) returns Count throws TestFailure
+	try Expect.equal(columns.count(), expected: CountRowColumns, message: "{what} wrote a count row of {columns.count()} columns: {line}")
+	return try Count.fromString(try columns.get(2) otherwise panic("a row held to its columns has a number")) otherwise 'unread'
+		try Expect.fail("{what} wrote a count row whose number is not a whole one: {line}")
+		return 0
+	end 'unread'
+end 'countedIn'
 
 public function hasGoal(rows CompileRowArray, goal String) returns bool
 	for row in rows 'rows'

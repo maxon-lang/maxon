@@ -120,7 +120,8 @@ end 'build'
 
 The project file is compiled **for the host**, whatever `--target` says, because this machine runs it. It is compiled on its
 own (the project's other files are outside it), to an executable in the compiler's directory of temporary files that is deleted
-once it has run, and every build compiles it again: there is no cache of the runner, and no build record. The compile is
+once it has run, and every command that runs it compiles it again, linking the modules the [build cache](/docs/cli/#the-build-cache) holds:
+there is no cache of the runner's executable, and no build record. The compile is
 **silent** apart from one line on standard output, ahead of the build's own report, `Compiled -> <path>` or `Up to date -> <path>`:
 
 ```text

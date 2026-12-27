@@ -1,0 +1,108 @@
+// A command that keeps no build cache compiles the project file's runner from the cache where the cache holds it, and writes
+// nothing there.
+
+let ReadsCacheCaseDirName = "cli-lint-and-safeffi-check-of-a-project-read-the-build-cache"
+
+let NoCacheCaseDirName = "cli-lint-and-safeffi-check-of-a-project-make-no-build-cache"
+
+let DamagedCacheCaseDirName = "cli-lint-of-a-project-over-damaged-records-writes-nothing"
+
+let RunnerMetricsFileName = "metrics.tsv"
+
+let ReadsCacheProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let LintedGoal = "linted"
+
+// CacheUsingCase is a staged project, whose program declares a foreign type so that `safeffi check` has something to check,
+// and the build cache that its commands are given.
+type CacheUsingCase
+	let dirs as harness.CaseDirs
+	let root as FilePath
+
+	static function staged(caseDirName String) returns CacheUsingCase
+		let root = harness.freshOutsideCheckoutDir(caseDirName)
+		let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: ReadsCacheProject), harness.TreeFile.make("src/main.maxon", content: oneFileProgram(TotalRow))]
+		harness.writeStagedBytes(root.join(HostTotalLibrary), content: checkedLibraryBytes(HostTotalLibrary))
+		return CacheUsingCase{dirs: harness.CaseDirs.stagedIn(root, files: files), root: root.clone()}
+	end 'staged'
+
+	function command(arguments StringArray, cache String) returns String throws TestFailure
+		let ran = harness.spawnCompiler(arguments, staged: self.dirs.tree, environment: Environment.inheritUpdating([harness.CacheRootVariable: cache.clone()]))
+		try Expect.isTrue(ran.succeeded(), message: "`maxon {arguments.joined(separator: " ")}` {ran.status.description()}: {ran.stdout}{ran.stderr}")
+		return ran.stdout.clone()
+	end 'command'
+
+	function build() throws TestFailure
+		_ = try self.command(["build"], cache: self.dirs.cacheRoot.path)
+	end 'build'
+
+	function checkLibraries(cache String) throws TestFailure
+		_ = try self.command(["safeffi", "check", "--library=../{HostTotalLibrary}"], cache: cache)
+	end 'checkLibraries'
+
+	// loweredBy are the goals of the compiles of `lint arguments` that lowered a module, its runner's and the runtime's among them.
+	function loweredBy(arguments StringArray, cache String) returns StringArray throws TestFailure
+		let metrics = self.root.join(RunnerMetricsFileName)
+		var linted = ["lint", "{harness.MetricsFlagPrefix}{metrics.path}"]
+		linted.append(arguments.clone())
+		_ = try self.command(linted, cache: cache)
+		let what = "`maxon lint --metrics=`"
+		let rows = try harness.compileRowsOf(metrics, what: what)
+		try Expect.isTrue(harness.hasGoal(rows, goal: harness.ExecutableGoal), message: "{what} reports no compile of the project file's runner:\n{harness.rowsSpelling(rows)}")
+		return try harness.goalsThatLowered(metrics, what: what)
+	end 'loweredBy'
+
+	function stamped() returns String
+		return harness.joined(harness.entriesStamped(self.dirs.cacheRoot), separator: harness.LineFeed)
+	end 'stamped'
+
+	function discard()
+		harness.discardStagedDir(self.root)
+	end 'discard'
+end 'CacheUsingCase'
+
+test 'lint of a project after a build takes the project file runner from the build cache and writes nothing there'
+	let project = CacheUsingCase.staged(ReadsCacheCaseDirName)
+	try project.build()
+	let built = project.stamped()
+	for arguments in [StringArray.create(0), ["src"]] 'paths'
+		let lowered = try project.loweredBy(arguments, cache: project.dirs.cacheRoot.path)
+		let others = lowered.filter(function(goal String) gives goal != LintedGoal)
+		try Expect.equal(others.joined(separator: " "), expected: "", message: "the lint after a build lowered modules in other compiles than its own")
+		try Expect.equal(project.stamped(), expected: built, message: "the lint wrote to the build cache")
+	end 'paths'
+	try project.checkLibraries(project.dirs.cacheRoot.path)
+	try Expect.equal(project.stamped(), expected: built, message: "`maxon safeffi check` wrote to the build cache")
+	// The control: check writes the cache as it runs the same runner, which the stamps show.
+	_ = try project.command([harness.CheckCommandName, "src"], cache: project.dirs.cacheRoot.path)
+	try Expect.notEqual(project.stamped(), expected: built, message: "`maxon check` left every stamp of the build cache, so the stamps would show no write")
+	project.discard()
+end 'lint of a project after a build takes the project file runner from the build cache and writes nothing there'
+
+test 'lint and safeffi check of a project with no build cache compile its runner and make no cache'
+	let project = CacheUsingCase.staged(NoCacheCaseDirName)
+	let absent = project.dirs.cacheRoot.join("absent")
+	let empty = project.stamped()
+	for cache in [absent.path.clone(), project.dirs.cacheRoot.path.clone(), "off"] 'roots'
+		let lowered = try project.loweredBy(StringArray.create(0), cache: cache)
+		try Expect.isTrue(lowered.contains(harness.ExecutableGoal), message: "the lint with the cache root '{cache}' compiled no runner: {lowered.joined(separator: " ")}")
+		try project.checkLibraries(cache)
+	end 'roots'
+	try Expect.isFalse(Directory.exists(absent), message: "a command that keeps no build cache made {absent.path}")
+	try Expect.equal(project.stamped(), expected: empty, message: "a command that keeps no build cache wrote to an empty one")
+	project.discard()
+end 'lint and safeffi check of a project with no build cache compile its runner and make no cache'
+
+test 'lint of a project over damaged records compiles its runner again and leaves the records as they are'
+	let project = CacheUsingCase.staged(DamagedCacheCaseDirName)
+	try project.build()
+	let records = try harness.cacheRecords(project.dirs.cacheRoot, what: "the build")
+	for record in harness.recordsOfKind(records, kind: harness.EntryKind) 'entries'
+		harness.changeRecordContents(record)
+	end 'entries'
+	let damaged = project.stamped()
+	let lowered = try project.loweredBy(StringArray.create(0), cache: project.dirs.cacheRoot.path)
+	try Expect.isTrue(lowered.contains(harness.ExecutableGoal), message: "the lint linked a damaged record: {lowered.joined(separator: " ")}")
+	try Expect.equal(project.stamped(), expected: damaged, message: "the lint changed the damaged build cache")
+	project.discard()
+end 'lint of a project over damaged records compiles its runner again and leaves the records as they are'
