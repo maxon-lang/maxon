@@ -1,23 +1,29 @@
 // The monitor asks a green thread to stop once its slice is over, and the listing of a failure outlasts a slice. A stop of the thread that ends
-// the program would run a green thread that was listed, which stops its thread for good (leaveListed), and nothing would end the program.
+// the program would run a green thread that was listed, which stops its thread for good (leaveListed), and nothing would end the program. Nor
+// does the thread leave its processor, which would go to such a green thread.
 //
 // A green thread is ready on the failing thread's processor, which runs it next where the ask is taken.
 // with: runtime/calls
 // with: runtime/frozenends
 // with: runtime/lots
+// with: runtime/watches
 // unsupported-targets: wasm32-wasi
 // expect-exit: 2
 // expect-stderr: fatal error: the test's failure
 // expect-stderr: green thread
-//> the end went on
+//> the end went on, its processor kept
 
 function main() returns ExitCode
 	othersKept()
 	greenReady(greenSpawn(__Raw.codeAddress("testListed")))
 	failureListed()
+	let proc = failingProc()
 	__Raw.storeRelease(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset), offset: greenPreemptOffset, value: set)
 	preemptionPoint()
-	writeText(standardSlot(standardOutputStream), text: "the end went on\n")
+	let slot = standardSlot(standardOutputStream)
+	writeText(slot, text: "the end went on, its processor ")
+	writeText(slot, text: keptOrLost(proc))
+	writeText(slot, text: "\n")
 	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
 	return 0
 end 'main'

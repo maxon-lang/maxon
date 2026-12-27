@@ -1,0 +1,62 @@
+// Another thread has the exit claim for a moment as a program fails, as the monitor has it on Windows to suspend a thread, and the monitor takes
+// the processor from the fatal door's wait. The thread that ends the program waits for no processor: it lists the failure without one, and so
+// goes on after the listing, where its blocking calls have no processor to leave and an ask to stop has none to give away.
+//
+// The other thread gives the claim back only once the processor is taken.
+// with: runtime/calls
+// with: runtime/frozenends
+// with: runtime/lots
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: fatal error: the test's failure
+// expect-stderr: green thread
+//> after the listing: no processor
+//> the call and the ask ended
+
+// What main shares with the thread that has the claim: main's processor, and whether the thread has the claim.
+let testProcOffset = 0 as Count
+
+let testHeldOffset = 8 as Count
+
+let testWordsBytes = 16 as Count
+
+function main() returns ExitCode
+	othersKept()
+	let scheduler = schedulerOfThread()
+	let context = __Raw.threadContext()
+	let slot = standardSlot(standardOutputStream)
+	let words = keep(testWordsBytes)
+	__Raw.storeWord(words, offset: testProcOffset, value: __Raw.loadWord(context, offset: contextProcOffset))
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testHolds"), argument: words)
+	while __Raw.loadAcquire(words, offset: testHeldOffset) == unset 'held'
+		__Raw.spinPause()
+	end 'held'
+	failureListed()
+	writeText(slot, text: "after the listing: no processor\n" if __Raw.loadWord(context, offset: contextProcOffset) == noProc else "after the listing: a processor\n")
+	enterBlocking()
+	exitBlocking()
+	__Raw.storeRelease(__Raw.loadWord(context, offset: contextGreenOffset), offset: greenPreemptOffset, value: set)
+	preemptionPoint()
+	writeText(slot, text: "the call and the ask ended\n")
+	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
+	return 0
+end 'main'
+
+// testHolds has the exit claim until the monitor, which it lets go once the failure waits for the claim, has taken main's processor.
+function testHolds(context Count)
+	let scheduler = schedulerOf(context)
+	let words = testThreadArgument(context)
+	lock(scheduler, offset: schedExitClaimOffset)
+	__Raw.storeRelease(words, offset: testHeldOffset, value: set)
+	while not exitClaimWaited(scheduler) 'waited'
+		__Raw.spinPause()
+	end 'waited'
+	releaseMonitor(scheduler)
+	while __Raw.loadAcquire(__Raw.loadWord(words, offset: testProcOffset), offset: procStatusOffset) == procSyscall 'taken'
+		__Raw.spinPause()
+	end 'taken'
+	unlock(scheduler, offset: schedExitClaimOffset)
+	endTestThread(context)
+end 'testHolds'

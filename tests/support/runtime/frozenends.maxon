@@ -1,15 +1,23 @@
 // The program as its fatal door leaves it for what ends the process: the failure listed, the world frozen, and only the thread that failed
 // going on (exitProgram), with every processor but its own kept for good by a thread that the freeze stopped. A test keeps the others
 // (othersKept), fails (failureListed) and then does as an exit hook does.
+//
+// The fatal door may lose the failing thread's processor before the world is frozen: the monitor takes it in the wait for the exit claim, or
+// the end of that wait takes an ask to stop. The monitor is held from the start of the others to the end of the listing, so that the thread
+// still has its processor there; a test that is to lose it lets the monitor go itself (releaseMonitor).
 // with: runtime/calls
 // with: runtime/lots
+// with: runtime/watches
 
 // wasm32-wasi has no scheduler to freeze.
 #if os(Windows) or os(Linux) or os(macOS)
 	let failingAlone = 1 as Count
 
-	// othersKept starts a green thread on every processor but the caller's, which never ends, and returns once each runs.
+	// othersKept holds the monitor, has an ask that it made before taken, while others may still run the caller on, and starts a green
+	// thread on every processor but the caller's, which never ends. It returns once each runs. The caller holds no lock (holdMonitor).
 	export function othersKept()
+		holdMonitor(schedulerOfThread())
+		preemptionPoint()
 		let started = newWord()
 		let others = __Raw.wrappingSub(procCount(schedulerOfThread()), right: failingAlone)
 		if others != 0 then _ = lotStarted(__Raw.codeAddress("testTurnsForGood"), argument: started, count: others)
@@ -26,10 +34,23 @@
 		panic("a loop without an end ended")
 	end 'testTurnsForGood'
 
-	// failureListed goes through the fatal door by hand, up to the end of its listing.
+	// failureListed goes through the fatal door by hand, up to the end of its listing, and lets the monitor go.
 	export function failureListed()
 		fatalClaim()
 		writeFatal("the test's failure")
 		fatalListing(noRegisters)
+		releaseMonitor(schedulerOfThread())
 	end 'failureListed'
+
+	// failingProc is the processor of the thread that failed, which a test needs it to have after the listing.
+	export function failingProc() returns Count
+		let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+		if proc == noProc then panic("the failed thread has no processor after the listing")
+		return proc
+	end 'failingProc'
+
+	// keptOrLost is what a test says of the processor that the failed thread had, once it is to have kept it.
+	export function keptOrLost(proc Count) returns String
+		return "kept" if __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset) == proc else "lost"
+	end 'keptOrLost'
 #endif
