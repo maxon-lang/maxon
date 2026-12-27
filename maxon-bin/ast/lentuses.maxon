@@ -1,20 +1,52 @@
-// keptUse is a use, in the body of closure, of its parameter local that may keep the function value that the parameter is lent at the
-// type arguments args of params, or none where every use of it ends with the call: the argument that a call of another function value
+// KeptUses are the uses that may keep what the parameters of a closure are lent, by the parameter's local, and walked how many nodes of
+// the closure the search for them read: its work, which a test holds to the closure's size.
+export type KeptUses
+	// asked are the locals that the uses are sought of.
+	var asked as NodeBoolMap
+	var kept as table.IntMap with NodeID
+	export var walked as Count
+
+	static function sought(locals LocalIDList, walked Count) returns Self
+		var asked = NodeBoolMap.new()
+		for local in locals 'locals'
+			asked.insert(local as Count, value: true)
+		end 'locals'
+		return Self{asked: asked, kept: table.IntMap.new(), walked: walked}
+	end 'sought'
+
+	// of is the first use that may keep what local is lent, or none where every use of it ends with the call.
+	export function of(local LocalID) returns Option with NodeID
+		var slot as Count
+		if not kept.find(local as Count, slot: slot) then return Option.none
+		return Option.some(kept.valueAt(slot))
+	end 'of'
+
+	// note records use as the use of local, where it is asked and has none yet.
+	function note(mutates self, local LocalID, use NodeID)
+		if asked.has(local as Count) and not kept.has(local as Count) then kept.insert(local as Count, value: use)
+	end 'note'
+end 'KeptUses'
+
+// keptUses are the uses, in the body of closure, of its parameters locals that may keep the function value that each is lent at the
+// type arguments args of params. A use ends with the call where it is the argument that a call of another function value
 // only borrows, whose type has no way out for it (wayOut), or a part that holds no function value. Every other use may keep it, one
-// that a nested closure or a coroutine makes among them.
-export function keptUse(tree Tree, typing Typing, mutates tt TypeSlot, reads TypeTable, closure NodeID, local LocalID, params TypeIDList, args TypeIDList) returns Option with NodeID
+// that a coroutine makes among them. A nested closure that captures the parameter is a use, and names it by a local of its own, so
+// what is in one is not read here: a closure is read once, however many are around it.
+export function keptUses(tree Tree, typing Typing, mutates tt TypeSlot, reads TypeTable, closure NodeID, locals LocalIDList, params TypeIDList, args TypeIDList) returns KeptUses
 	var roots = NodeIDList.create(0)
 	pushListed(tree, ref: closureExprBodyRef(tree, id: closure), out: roots)
 	var nodes = NodeIDList.create(0)
 	for root in roots 'roots'
-		subtreeNodes(tree, root: root, out: nodes)
+		nodesOutsideClosures(tree, root: root, out: nodes)
 	end 'roots'
+	var out = KeptUses.sought(locals, walked: nodes.count())
 	// Each node comes after the one that holds it, so what a use ends in comes before the name.
 	var started = NodeBoolMap.new()
 	var ending = NodeBoolMap.new()
 	for e in nodes 'nodes'
 		let k = tree.kindOf(e)
-		if k == NodeKind.closureExpr and capturesLocal(typing, closure: e, local: local) then return Option.some(e)
+		var slot as Count
+		if k == NodeKind.closureExpr then noteCaptures(typing, closure: e, out: out)
 		if k == NodeKind.asyncExpr then started.insert(asyncExprCall(tree, id: e) as Count, value: true)
 		if k == NodeKind.callExpr and not started.has(e as Count) then addLentArguments(tree, typing: typing, tt: tt, reads: reads, call: e, params: params, args: args, out: ending)
 		if k == NodeKind.memberExpr and typing.members.has(e as Count) 'part'
@@ -22,21 +54,21 @@ export function keptUse(tree Tree, typing Typing, mutates tt TypeSlot, reads Typ
 			if t != noType and not mayHoldFunction(tt, reads: reads, t: t) then ending.insert(throughPlace(tree, typing: typing, e: memberExprObj(tree, id: e)) as Count, value: true)
 		end 'part'
 		if k != NodeKind.nameExpr or ending.has(e as Count) then continue 'nodes'
-		var slot as Count
 		if not typing.names.find(e as Count, slot: slot) then continue 'nodes'
-		if typing.names.valueAt(slot).kind == NameKind.nameLocal and typing.names.valueAt(slot).local == local then return Option.some(e)
+		let name = typing.names.valueAt(slot)
+		if name.kind == NameKind.nameLocal then out.note(name.local, use: e)
 	end 'nodes'
-	return Option.none
-end 'keptUse'
+	return out
+end 'keptUses'
 
-function capturesLocal(typing Typing, closure NodeID, local LocalID) returns bool
+// noteCaptures adds to out the closure as a use of each local that it captures.
+function noteCaptures(typing Typing, closure NodeID, mutates out KeptUses)
 	var slot as Count
-	if not typing.closures.find(closure as Count, slot: slot) then return false
+	if not typing.closures.find(closure as Count, slot: slot) then return
 	for capture in typing.closures.valueAt(slot).captures 'captures'
-		if capture.outerLocal == local then return true
+		out.note(capture.outerLocal, use: closure)
 	end 'captures'
-	return false
-end 'capturesLocal'
+end 'noteCaptures'
 
 // addLentArguments adds to out each argument that the call of a function value, whose type has no way out, only borrows. One that is
 // boxed for the call is a value of its own, which the callee may copy.

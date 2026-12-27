@@ -1,0 +1,69 @@
+// What the search for the uses that keep a closure's lent parameters reads (ast.keptUses) grows with the closures' text: each is read
+// once, however many parameters it has and however many closures are around it.
+
+let lentUsesHead = "typealias Amount = int(0 to 1000)\n\ntypealias Step = function(Amount) returns Amount\n\nfunction run(f Step) returns Amount\n\treturn f(1)\nend 'run'\n\n"
+
+// sumOf is what adds terms ones up.
+function sumOf(terms Count) returns String
+	return "1{" + 1".repeated(terms)}"
+end 'sumOf'
+
+// lentClosure is a closure of parameters, as they are written, that gives body.
+function lentClosure(parameters String, body String) returns String
+	return "function({parameters}) gives {body}"
+end 'lentClosure'
+
+// lentProgram is a program that makes the function value closure.
+function lentProgram(closure String) returns String
+	return "{lentUsesHead}function main() returns ExitCode\n\tlet f = {closure}\n\treturn 0\nend 'main'\n"
+end 'lentProgram'
+
+// manyLent is a program with a closure of n parameters, whose body has some terms for each.
+function manyLent(n Count) returns String
+	var parameters = "x0 Amount"
+	for i in 1 upto n 'more'
+		parameters = "{parameters}, x{i} Amount"
+	end 'more'
+	return lentProgram(lentClosure(parameters, body: sumOf(n)))
+end 'manyLent'
+
+// nestedLent is a program with a closure in a closure, n deep, each of one parameter.
+function nestedLent(n Count) returns String
+	var closure = lentClosure("x0 Amount", body: "1 as Amount")
+	for i in 1 upto n 'closures'
+		closure = lentClosure("x{i} Amount", body: "run({closure})")
+	end 'closures'
+	return lentProgram(closure)
+end 'nestedLent'
+
+// lentUsesWork is how many nodes the search reads for every closure of the program text, each asked of all its parameters.
+function lentUsesWork(text String) returns Count
+	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
+	_ = loweredProgram(p, path: "lentuses.maxon", text: text)
+	var ms = ast.lendProject(p)
+	let place = modulePlace(p, path: "")
+	var work = 0 as Count
+	for slot in p.typingAt(place).closures.inKeyOrder() 'closures'
+		let site = try p.typingAt(place).closures.keyAt(slot) as ast.NodeID otherwise panic("a key of the closures is no node")
+		let info = p.typingAt(place).closures.valueAt(slot).clone()
+		var locals = ast.LocalIDList.create(0)
+		for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: info.ty) 'params'
+			locals.push(ast.paramLocal(p, ms: ms, f: info.fn, index: i))
+		end 'params'
+		let kept = ast.keptUses(p.moduleAt(place).tree, typing: p.typingAt(place), tt: ms.types, reads: p.types, closure: site, locals: locals, params: ast.TypeIDList.create(0), args: ast.TypeIDList.create(0))
+		work = try work + kept.walked otherwise panic("lentuses: a count past memory")
+	end 'closures'
+	return work
+end 'lentUsesWork'
+
+// expectTwice holds the work of a program twice as long to at most two and a half times the work.
+function expectTwice(once Count, twice Count, what String)
+	if once == 0 then panic("the search read nothing of {what}")
+	let most = try once * 5 / 2 otherwise panic("lentuses: a count past memory")
+	if twice > most then panic("the search read {once} nodes of {what}, and {twice} of twice as many")
+end 'expectTwice'
+
+test 'the search for what a closure keeps reads each closure once'
+	expectTwice(lentUsesWork(manyLent(16)), twice: lentUsesWork(manyLent(32)), what: "a closure of 16 parameters")
+	expectTwice(lentUsesWork(nestedLent(8)), twice: lentUsesWork(nestedLent(16)), what: "8 closures in one another")
+end 'the search for what a closure keeps reads each closure once'
