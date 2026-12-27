@@ -1989,6 +1989,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 15:09:27 | 23d936e2 | A walk for files leaves out a pipe, a socket and a device, so a build beside one ends | 517064 | 9364 | 9300 | 9308 | 25764096 | 1959.0 | 2061.1 | eric-pc x64-windows | Lint +32.6% since 04ea43cf | 5194 | 119953 | 3.1 | 1.4 | 0.4 | 29428 | — | 259580493771 (index 97.891503, a4fbb11d) |
 | 2026-12-27 15:16:34 | beac217c | A program writes a pointer constant of C's, and `==` tells that C gave one back | 517389 | 9329 | 9108 | 8893 | 25780416 | 1956.1 | 2061.8 | eric-pc x64-windows | Lint +35.3% since 04ea43cf | 5222 | 119953 | 0.9 | 1.6 | 0.9 | 30040 | — | 259821489923 (index 97.855781, 23d936e2) |
 | 2026-12-27 15:21:04 | 5c12e97d | A function of the runtime that a tool finds by name is never inlined | 517388 | 9290 | 9455 | 8978 | 25781312 | 1961.2 | 2063.0 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5241 | 119953 | 0.3 | 1.7 | 1.2 | 29544 | — | 259646881807 (index 97.809912, beac217c) |
+| 2026-12-27 15:41:51 | ad916a70 | A wake that would only repeat a standing ask for a spinning thread takes no scheduler lock | 517388 | 9299 | 9019 | 9000 | 25781312 | 1958.2 | 2065.8 | eric-pc x64-windows | Lint +33.4% since 04ea43cf | 5229 | 119956 | 1.1 | 2.0 | 1.1 | 29633 | — | 259896177321 (index 97.755883, 5c12e97d) |
 
 ## Accepted rises
 
@@ -3137,6 +3138,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 15:09:27 | 23d936e2 | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 16171 | 1137.1 | 1.998 | 2.22 | 1.88 | — | 31539541 | 2.000 |
 | 2026-12-27 15:16:34 | beac217c | eric-pc x64-windows | 6 | 49398488 | 11036.2 | 14968 | 1139.6 | 1.998 | 2.00 | 1.76 | — | 31543906 | 2.000 |
 | 2026-12-27 15:21:04 | 5c12e97d | eric-pc x64-windows | 6 | 49398448 | 11036.2 | 15640 | 1137.9 | 1.998 | 2.35 | 1.89 | — | 31543906 | 2.000 |
+| 2026-12-27 15:41:51 | ad916a70 | eric-pc x64-windows | 6 | 49398914 | 11036.3 | 15031 | 1134.5 | 1.998 | 1.99 | 1.79 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
