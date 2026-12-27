@@ -262,7 +262,7 @@ export type Registry
 			let location = try reply.namedLocation()
 			let from = try URL.parse(requested) otherwise panic("Registry.redirectTarget: a request's address parses")
 			let home = try URL.parse(base) otherwise panic("Registry.redirectTarget: the registry's address parses")
-			let target = try URL.resolve(from, reference: location) otherwise throw redirectedElsewhere()
+			let target = try URL.resolve(from, reference: location) otherwise throw SpecFault.malformed("redirected to an address that is no URL: {shownLocation(location)}")
 			if not sharesOrigin(target, home: home) then throw redirectedElsewhere()
 			return target
 		end 'redirectTarget'
@@ -391,11 +391,18 @@ end 'sleepPause'
 		return targetHost.toLower() == homeHost.toLower() and targetPort == homePort
 	end 'sharesOrigin'
 
+	// A `Location` as a message shows it: without its query and its fragment, which can hold a secret.
+	function shownLocation(location String) returns String
+		let beforeQuery = (try location.split("?").get(0) otherwise panic("shownLocation: a split has a part")).clone()
+		let address = (try beforeQuery.split("#").get(0) otherwise panic("shownLocation: a split has a part")).clone()
+		return __SpecCopy.printable(__SpecCopy.shortened(address))
+	end 'shownLocation'
+
 	// The fault of a redirect of a request for `asked` that stays within the registry.
 	function movedFault(asked String, path String, location String) returns SpecFault
 		return match consumes addressedSpecOf(path) 'other'
 			spec(found) gives redirectedElsewhere() if found == asked else SpecFault.moved(asked.clone(), newSpec: found)
-			unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {__SpecCopy.printable(__SpecCopy.shortened(location))}")
+			unreadable gives SpecFault.malformed("redirected to the address of a spec that is no `<owner>/<name>`: {shownLocation(location)}")
 			noSpec gives redirectedElsewhere()
 		end 'other'
 	end 'movedFault'
