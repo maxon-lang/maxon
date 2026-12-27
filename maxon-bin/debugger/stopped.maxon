@@ -1,0 +1,223 @@
+// What a debug session says of the threads of a program that no system runs and that stands as a whole (StoppedProgram): the engine of a
+// session over a host that has the program's memory and its threads' registers and nothing else of it (MemoryHost).
+
+// StandingThread is a thread of such a program: its id, its thread pointer, none for one that the program has not given one yet, and its
+// registers.
+export type StandingThread
+	var id as Count
+	var base as Option with Count
+	var registers as RegisterFile
+
+	// of takes a word for each general register and the low word of each vector register, by their numbers.
+	export static function of(id Count, consumes base Option with Count, arch ast.TargetArch, pc Count, consumes generals project.CountList, consumes vectorLows project.CountList) returns StandingThread
+		return StandingThread{id: id, base: base, registers: RegisterFile.make(arch, pc: pc, general: generals, vectorLows: vectorLows)}
+	end 'of'
+end 'StandingThread'
+
+export typealias StandingThreads = Array with StandingThread
+
+// ToldThread is a thread as its reader has it: its frames, the innermost first, and where the outermost of them stands, the record of the
+// green thread it runs, 0 for none, with none from a reader that does not say, and whether the reader says that its walk was cut short.
+export type ToldThread
+	export var id as Count
+	export var frames as PhysicalFrames
+	export var outermost as Option with StackPlace
+	export var runs as Option with Count
+	export var truncated as bool
+
+	static function make(id Count, consumes frames PhysicalFrames, consumes outermost Option with StackPlace, consumes runs Option with Count, truncated bool) returns ToldThread
+		return ToldThread{id: id, frames: frames, outermost: outermost, runs: runs, truncated: truncated}
+	end 'make'
+end 'ToldThread'
+
+export typealias ToldThreads = Array with ToldThread
+
+// ToldGreen is a green thread as a debug session has it: its record, its id, the thread that runs it and its frames.
+export type ToldGreen
+	export var record as Count
+	export var id as Count
+	export var runner as Option with Count
+	export var frames as PhysicalFrames
+
+	static function make(record Count, id Count, consumes runner Option with Count, consumes frames PhysicalFrames) returns ToldGreen
+		return ToldGreen{record: record, id: id, runner: runner, frames: frames}
+	end 'make'
+end 'ToldGreen'
+
+export typealias ToldGreens = Array with ToldGreen
+
+export type ToldProgram
+	export var threads as ToldThreads
+	export var greens as ToldGreens
+
+	static function make(consumes threads ToldThreads, consumes greens ToldGreens) returns ToldProgram
+		return ToldProgram{threads: threads, greens: greens}
+	end 'make'
+end 'ToldProgram'
+
+// StoppedProgram is a program that stands as a whole while it is looked at. Its reader makes many reads for one look, so nothing of the
+// program may run between the first of them and the last.
+export type StoppedProgram uses M where M implements ProgramMemory and Droppable
+	var engine as DebugEngine with MemoryHost with M
+
+	// of is the program that reader describes, with its image at imageBase.
+	export static function of(consumes reader mxdbg.MxdbgReader, imageBase Count) returns Self
+		let textRva = FrameWalk.textRvaOf(reader)
+		return Self{engine: DebugEngine.make(MemoryHost.at(imageBase), reader: reader, textRva: textRva, budgetMs: 0)}
+	end 'of'
+
+	// stands gives the program's memory and its threads to the look, and leaves takes the memory back after it.
+	export function stands(mutates self, consumes memory M, consumes threads StandingThreads)
+		engine.host.memory = Option.some(memory)
+		engine.host.threads = threads
+	end 'stands'
+
+	export function leaves(mutates self) returns M
+		return match consumes exchange(engine.host.memory, value: Option.none as Option with M) 'memory'
+			some(memory) gives memory
+			none gives panic("debugger: a program that does not stand has no memory to give back")
+		end 'memory'
+	end 'leaves'
+
+	// look is what the session tells of every thread and of each green thread that lives.
+	export function look() returns ToldProgram
+		let listed = match consumes programThreads(engine) 'threads'
+			some(found) gives found
+			none gives panic("debugger: the sidecar of a program of this compiler lacks a figure of its threads")
+		end 'threads'
+		var threads = ToldThreads.create(0)
+		for t in listed.os 'os'
+			let frames = threadFrames(engine, thread: t.thread)
+			let outermost = engine.frameWalk.outermostPlace(engine.host, base: engine.host.threadBase(t.thread), thread: t.thread, physical: frames)
+			threads.push(ToldThread.make(t.thread, frames: frames, outermost: outermost, runs: Option.some(t.runs), truncated: false))
+		end 'os'
+		var greens = ToldGreens.create(0)
+		for g in listed.greens 'greens'
+			greens.push(ToldGreen.make(g.address, id: g.id, runner: listed.runner(g.address), frames: greenFrames(engine, threads: listed, record: g)))
+		end 'greens'
+		return ToldProgram.make(threads, greens: greens)
+	end 'look'
+end 'StoppedProgram'
+
+let onlyLookedAt = "debugger: a program that stands only to be looked at was asked to go on or to change"
+
+// MemoryHost is the host of a program that stands, by its memory and its threads' registers: it answers what a look asks, and every other
+// operation of a host is one that no look makes.
+type MemoryHost uses M implements DebugHost where M implements ProgramMemory and Droppable
+	var base as Count
+	var memory as Option with M
+	var threads as StandingThreads
+
+	static function at(imageBase Count) returns Self
+		return Self{base: imageBase, memory: Option.none, threads: StandingThreads.create(0)}
+	end 'at'
+
+	function readSystem(address Count, count Count) returns Option with ByteArray
+		return match memory 'memory'
+			some(held) gives held.readSystem(address, count: count)
+			none gives panic("debugger: a program that does not stand is looked at")
+		end 'memory'
+	end 'readSystem'
+
+	function registers(thread Count) returns Option with RegisterFile
+		for t in threads 'threads'
+			if t.id == thread then return Option.some(t.registers.clone())
+		end 'threads'
+		return Option.none
+	end 'registers'
+
+	function threadList() returns project.CountList
+		var ids = project.CountList.create(0)
+		for t in threads 'threads'
+			ids.push(t.id)
+		end 'threads'
+		return ids
+	end 'threadList'
+
+	function threadBase(thread Count) returns Option with Count
+		for t in threads 'threads'
+			if t.id == thread then return t.base.clone()
+		end 'threads'
+		return Option.none
+	end 'threadBase'
+
+	function imageBase() returns Count
+		return base
+	end 'imageBase'
+
+	function wait(mutates self, mutates line ClientLine, ask HostWait) returns HostEvent
+		panic("{onlyLookedAt}")
+	end 'wait'
+
+	function waitCounts() returns WaitCounts
+		panic("{onlyLookedAt}")
+	end 'waitCounts'
+
+	function handOn(mutates self)
+		panic("{onlyLookedAt}")
+	end 'handOn'
+
+	function writeMemory(mutates self, address Count, bytes ByteArray) returns bool
+		panic("{onlyLookedAt}")
+	end 'writeMemory'
+
+	function setProgramCounter(thread Count, address Count) returns bool
+		panic("{onlyLookedAt}")
+	end 'setProgramCounter'
+
+	function setTrapFlag(mutates self, thread Count, armed bool) returns bool
+		panic("{onlyLookedAt}")
+	end 'setTrapFlag'
+
+	function holdThreads(mutates self, spared Option with Count)
+		panic("{onlyLookedAt}")
+	end 'holdThreads'
+
+	function letHeldGo(mutates self)
+		panic("{onlyLookedAt}")
+	end 'letHeldGo'
+
+	function breakIn(mutates self) returns bool
+		panic("{onlyLookedAt}")
+	end 'breakIn'
+
+	function detach(mutates self) returns bool
+		panic("{onlyLookedAt}")
+	end 'detach'
+
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+		panic("{onlyLookedAt}")
+	end 'awaitOwnEnd'
+
+	function terminate(mutates self)
+		panic("{onlyLookedAt}")
+	end 'terminate'
+
+	function abandon(mutates self)
+		panic("{onlyLookedAt}")
+	end 'abandon'
+
+	function unended() returns Option with String
+		panic("{onlyLookedAt}")
+	end 'unended'
+
+	function inSystemCall(thread Count) returns bool
+		panic("{onlyLookedAt}")
+	end 'inSystemCall'
+
+	function ended() returns bool
+		panic("{onlyLookedAt}")
+	end 'ended'
+
+	function takeOutput(mutates self) returns StringArray
+		panic("{onlyLookedAt}")
+	end 'takeOutput'
+
+	function outputFailure() returns Option with String
+		panic("{onlyLookedAt}")
+	end 'outputFailure'
+
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+		panic("{onlyLookedAt}")
+	end 'traceAnswer'
+end 'MemoryHost'

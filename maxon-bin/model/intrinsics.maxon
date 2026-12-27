@@ -17,7 +17,7 @@ function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String
 	m.memory.races.steps(step)
 	let point = switchPointOf(symbol, step: step)
 	if point.isSome() and m.switchesAt(point.unwrap()) then return
-	if step == stubStart and growsStack(symbol) and m.signalDue() 'signal'
+	if step == stubStart and ir.growsStack(symbol) and m.signalDue() 'signal'
 		if not m.switchesAt(SwitchPoint.signalEntry) then m.signalAtStart()
 		return
 	end 'signal'
@@ -166,12 +166,6 @@ function checkReturn(entry Count) returns Count
 	return ir.wrapSub(entry, b: backend.x64ShortJumpBytes)
 end 'checkReturn'
 
-// growsStack is whether intrinsic code is what an entry check calls, which takes a sent signal at its start: the function that asks for the
-// longer stack is entered already and has no frame yet, and its caller waits.
-function growsStack(symbol String) returns bool
-	return symbol == ir.rtSymbol(ir.Rt.rtMoreStack) or symbol == ir.rtSymbol(ir.Rt.rtMoreStackBig)
-end 'growsStack'
-
 // The step of rt.moreStackBig that rt.moveStack returns to.
 let moreStackMoved = 1 as Count
 
@@ -281,6 +275,7 @@ function threadStart(mutates m Machine, step Count, start Count)
 		ownStack(m, context: own)
 		signalStack(m)
 		if m.halted() then return
+		noteOwnStack(m)
 		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtWorkerMain), first: own, second: Option.none, start: start, step: threadWorkerReturned)
 		return
 	end 'child'
@@ -325,10 +320,12 @@ function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, star
 	if step == stubStart 'start'
 		doorOut(m)
 		if m.halted() then return
+		m.thread.movesStack = true
 		doorCallsWithWord(m, second: lowestInUse(m.thread.regs.of(backend.doorFrame)), start: start)
 		return
 	end 'start'
 	if step == doorFunctionReturned 'returned'
+		m.thread.movesStack = false
 		stackWent(m, lowered: lowered, distance: m.thread.regs.word(resultNumber(false)))
 		if not m.halted() then doorBack(m)
 		return
@@ -363,6 +360,7 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	m.framesDropped(dropped)
 	let move = StackMove.make(lowestInUse(frame), high: high, distance: distance)
 	m.framesGoWith(lowered, move: move)
+	m.thread.frames.noteGoes(move, low: stack.low)
 	let other = m.stops.moveWith(green, move: move)
 	if other.isSome() 'foreign'
 		m.found(interp.Oracle.runtimeState, what: "the stack of the green thread {green:x} moves over [{move.lowest:x}, {move.high:x}), where a return of the green thread {other.unwrap():x} is held")
@@ -564,9 +562,10 @@ function stackSwitch(mutates m Machine)
 	m.parked.park(sp, chain: m.thread.takeChain())
 	let liveSps = m.liveStackPointers()
 	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
+	var starting = false
 	match consumes switchIn(m.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
 		resumes(chain) then m.thread.giveChain(chain)
-		starts(dropped) then m.startStack(dropped)
+		starts(dropped) then starting = m.startStack(dropped)
 		runsTwice(what) then runsTwice(m, left: sp, what: what)
 	end 'found'
 	if m.halted() then return
@@ -581,7 +580,23 @@ function stackSwitch(mutates m Machine)
 	end 'loadGprs'
 	m.thread.regs.setWord(resultNumber(false), value: from)
 	m.returnFrom()
+	if starting then noteGreenStack(m)
 end 'stackSwitch'
+
+// noteGreenStack notes whose stack one is as it starts: the green thread's that rt.greenStart has in the register of the word that it calls
+// its code with. Its id is read here once, and a word of a record never again.
+function noteGreenStack(mutates m Machine)
+	if m.halted() then return
+	let green = m.thread.regs.of(backend.greenStartWord)
+	let id = m.peekWord(ir.wrapAdd(green, b: greenIdOffset))
+	m.thread.frames.note = Option.some(StackNote.make(green, number: id, span: m.thread.stack.clone(), sp: m.thread.regs.sp()))
+end 'noteGreenStack'
+
+// noteOwnStack notes the running thread's own stack, below whose top its areas lie, before the first call on it.
+function noteOwnStack(mutates m Machine)
+	let sp = m.thread.regs.sp()
+	m.thread.frames.note = Option.some(StackNote.make(0, number: m.thread.tid, span: StackSpan.make(0, high: ir.wrapAdd(sp, b: backend.ownAreasBytes())), sp: sp))
+end 'noteOwnStack'
 
 // runsTwice ends the run for a switch to a stack that a thread runs on or ran off. The thread first takes back the frames that it
 // left parked at the stack pointer left, which the report names what it does by.
@@ -653,6 +668,7 @@ function stubSetUp(mutates m Machine, start Count)
 		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
 	end 'dump'
 	m.thread.regs.setFp(deepestFrame)
+	noteOwnStack(m)
 	m.push(ir.wrapAdd(start, b: stubMainReturned))
 	m.jumpToSymbol(backend.runMainSymbol)
 end 'stubSetUp'

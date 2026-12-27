@@ -7,8 +7,9 @@
 // intrinsic code by the meaning written for it once here (intrinsics.maxon).
 
 // returnOffset is how far past the start of a function's code the return address of each of its calls is: an address
-// inside its code, which a walk of the frames finds the function by.
-let returnOffset = 1 as Count
+// inside its code, which a walk of the frames finds the function by. It lies past the two instructions that make the frame record of every
+// function that calls: a signal may stop a thread there, and at an address in them a walk would take the record for not made.
+let returnOffset = 4 as Count
 
 let x64 = ast.TargetArch.x64
 
@@ -115,7 +116,7 @@ let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
 // (stops.maxon), the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
-// taken, and what the probes came to, how many times a green thread's stack moved, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
+// taken, and what the probes came to, the instants at which a reader from outside has it stand (holds.maxon), how many times a green thread's stack moved, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
@@ -142,6 +143,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var probeSteps as Count
 	var tally as ProbeTally
 	var stops as StopsOwed
+	var holding as Holds
 	var moves as Count
 	var raceWords as ast.StringList
 	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
@@ -154,7 +156,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, sharedKernel: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), moves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, sharedKernel: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), holding: Holds.none(), moves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -173,6 +175,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		outcome.scheduleDigest = schedule.digest()
 		outcome.probes = tally.clone()
 		outcome.stops = stops.tally.clone()
+		outcome.holds = holding.tally.clone()
 		outcome.moves = moves
 		return outcome
 	end 'outcome'
@@ -253,10 +256,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'stoppedInFrame'
 
 	// startStack gives the running thread a stack the runtime made, with no frames, where the switch to it dropped frames that
-	// held dropped bytes.
-	function startStack(mutates self, dropped Count)
+	// held dropped bytes, and is true.
+	function startStack(mutates self, dropped Count) returns bool
 		self.framesDropped(dropped)
 		thread.giveChain(FrameChain.none())
+		return true
 	end 'startStack'
 
 	function placeName() returns String

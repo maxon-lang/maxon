@@ -1,9 +1,10 @@
 // run runs a program for x64 Linux on the machine model: its image as the link made it in process and its functions as the
 // build lowered them, with input as its standard input, args and env as its arguments and environment, seed for the random
 // bytes the kernel gives it and every draw of a search, and schedule deciding which thread runs. It ends as a livelock once it
-// has taken steps steps (stepBound is the usual), and races says whether it ends at a race of the raw memory. It ends as the process does, or where the program meets what the model does
+// has taken steps steps (stepBound is the usual), and races says whether it ends at a race of the raw memory. A searched run stands for as
+// many instants as holding says, for its reader (holds.maxon). It ends as the process does, or where the program meets what the model does
 // not run: one with a function whose code is too short to hold where a thread stopped in it ends before its first step.
-export function run(p ast.Project, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, schedule Schedule, steps Count, races RaceMode) returns ModelOutcome
+export function run(p ast.Project, consumes linked backend.Linked, lowered opt.LoweredLists, consumes input ByteArray, args Array with String, env Array with String, seed ir.Word, schedule Schedule, steps Count, races RaceMode, consumes holding Holding = Holding.nothing) returns ModelOutcome
 	let program = ProgramIndex.of(p, lowered: lowered, linked: linked)
 	let short = program.irCodeWithin(interruptOffset)
 	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
@@ -14,6 +15,7 @@ export function run(p ast.Project, consumes linked backend.Linked, lowered opt.L
 	var m = Machine.make(memory, kernel: Kernel.new(input, seed: seed), program: program, linked: linked, scheduler: schedule.scheduler(seed), pc: entry, limit: steps)
 	m.thread.regs.setSp(sp)
 	m.memory.races.ask(races)
+	m.holding = schedule.holds(holding, seed: seed)
 	execute(m, p: p, lowered: lowered)
 	return reported(m, p: p, lowered: lowered)
 end 'run'
@@ -40,6 +42,7 @@ function executeOn(mutates m Machine, lowered opt.LoweredLists)
 		m.deliverRaised()
 		return
 	end 'raised'
+	if m.retired >= m.holding.due and holdDue(m) then return
 	runCode(m, lowered: lowered)
 end 'executeOn'
 
@@ -56,9 +59,16 @@ function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	let entry = m.program.part(at).entry
 	let checks = m.program.part(at).checkedBytes > 0 or m.program.part(at).askedDepth > 0
 	let isFunction = m.program.part(at).kind.irFunction().isSome()
-	if checks and isFunction and m.thread.pc == entry and not passesCheck(m, entry: entry, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) then return
+	if checks and isFunction and m.thread.pc == entry 'check'
+		let sp = m.thread.regs.sp()
+		if not passesCheck(m, entry: entry, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) 'asks'
+			if not m.halted() then m.thread.frames.askers.push(Asker.make(entry, sp: sp, depth: m.thread.frames.depth))
+			return
+		end 'asks'
+	end 'check'
 	// Code whose check had the stack grown goes on in its body.
 	let grown = checks and m.thread.pc == checkReturn(entry)
+	if grown and isFunction then _ = try m.thread.frames.askers.pop() otherwise panic("model: a stack that no function asked to have grown")
 	if grown and not isFunction then m.thread.pc = m.program.part(at).body
 	let kind = m.program.part(at).kind.clone()
 	match consumes kind 'kind'
@@ -108,6 +118,7 @@ end 'functionAlong'
 // that: where the runtime's slow path takes it, the frame comes back to the instruction with it. In a function that makes an address of its
 // frame, what an instruction and a terminator do with such an address is kept here for all of them (addresses.maxon).
 function stepInstr(mutates m Machine, f ir.IrFunction)
+	if m.retired >= m.holding.due and holdDue(m) then return
 	m.memory.races.steps(instrStep(m.thread.frames.atInstr))
 	if m.thread.frames.atInstr == m.thread.frames.areaDue and not m.takesDueArea(f) then return
 	if m.thread.resume != Resume.answered and (m.thread.broken.isSome() or m.signalDue()) 'signal'

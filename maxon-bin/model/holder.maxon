@@ -1,0 +1,200 @@
+// What reads the program from outside it while the machine holds its threads, as a debugger or a profiler does (Holder), and what
+// that reader says of them. The machine takes no word of it for the truth: the oracle holdTrue (holdtrue.maxon) compares it with the frames
+// that the machine itself runs.
+
+// StoppedThread is a thread as the system shows it where it stands: its id, its thread pointer, the address of its code, and a word for each
+// general register and the low word of each vector register, by their numbers.
+export type StoppedThread
+	export var tid as Count
+	export var threadPointer as Count
+	export var pc as Count
+	export var generals as project.CountList
+	export var vectorLows as project.CountList
+
+	static function of(t ModelThread, pc Count) returns StoppedThread
+		var generals = project.CountList.create(0)
+		for number in 0 upto generalCount 'generals'
+			generals.push(t.regs.word(number))
+		end 'generals'
+		var vectorLows = project.CountList.create(0)
+		for number in 0 upto vectorCount 'vectors'
+			vectorLows.push(t.regs.word(heldSum(generalCount, b: number)))
+		end 'vectors'
+		return StoppedThread{tid: t.tid, threadPointer: t.threadPointer, pc: pc, generals: generals, vectorLows: vectorLows}
+	end 'of'
+end 'StoppedThread'
+
+export typealias StoppedThreads = Array with StoppedThread
+
+// StackOwner is whose stack one is: a green thread's by its id, the one that an OS thread started on, the one that its signals' handlers
+// run on, or one that the program keeps no record of.
+export union StackOwner
+	green(id Count)
+	own(tid Count)
+	signals(tid Count)
+	unrecorded
+
+	function text() returns String
+		return match self 'owner'
+			green(id) gives "the green thread {id}'s stack"
+			own(tid) gives "the thread {tid}'s own stack"
+			signals(tid) gives "the thread {tid}'s signal stack"
+			unrecorded gives "a stack of no record"
+		end 'owner'
+	end 'text'
+end 'StackOwner'
+
+// SeenPlace is where a reader says that a stack pointer is: how far below the high end of whose stack.
+export type SeenPlace
+	var owner as StackOwner
+	var below as Count
+
+	export static function make(consumes owner StackOwner, below Count) returns SeenPlace
+		return SeenPlace{owner: owner, below: below}
+	end 'make'
+
+	function text() returns String
+		return "{below} bytes below the high end of {owner.text()}"
+	end 'text'
+end 'SeenPlace'
+
+// SeenFrame is a frame as a reader walks it: the address in its code, which is that of an interrupted instruction where top says so and else
+// of a call's return, and its stack and frame pointers.
+export type SeenFrame
+	var pc as Count
+	var sp as Count
+	var fp as Count
+	var top as bool
+
+	export static function make(pc Count, sp Count, fp Count, top bool) returns SeenFrame
+		return SeenFrame{pc: pc, sp: sp, fp: fp, top: top}
+	end 'make'
+
+	// codeAddress is an address of the instruction that the frame is at.
+	function codeAddress() returns Count
+		return pc if top else ir.wrapSub(pc, b: 1)
+	end 'codeAddress'
+end 'SeenFrame'
+
+export typealias SeenFrames = Array with SeenFrame
+
+// SeenThread is what a reader says of a thread: its frames, the innermost first, where the outermost of them stands, the record of the green
+// thread that it runs, 0 for none, with none from a reader that does not say, and whether the reader says that it missed a frame.
+export type SeenThread
+	var tid as Count
+	var frames as SeenFrames
+	var place as Option with SeenPlace
+	var runs as Option with Count
+	var missed as bool
+
+	export static function make(tid Count, consumes frames SeenFrames, consumes place Option with SeenPlace, consumes runs Option with Count, missed bool) returns SeenThread
+		return SeenThread{tid: tid, frames: frames, place: place, runs: runs, missed: missed}
+	end 'make'
+end 'SeenThread'
+
+export typealias SeenThreads = Array with SeenThread
+
+// SeenGreen is what a reader says of a green thread, by the address of its record: its id, the thread that runs it and its frames.
+export type SeenGreen
+	var record as Count
+	var id as Count
+	var runner as Option with Count
+	var frames as SeenFrames
+
+	export static function make(record Count, id Count, consumes runner Option with Count, consumes frames SeenFrames) returns SeenGreen
+		return SeenGreen{record: record, id: id, runner: runner, frames: frames}
+	end 'make'
+end 'SeenGreen'
+
+export typealias SeenGreens = Array with SeenGreen
+
+export type SeenProcess
+	var threads as SeenThreads
+	var greens as SeenGreens
+
+	export static function make(consumes threads SeenThreads, consumes greens SeenGreens) returns SeenProcess
+		return SeenProcess{threads: threads, greens: greens}
+	end 'make'
+end 'SeenProcess'
+
+// Holder is a reader of the program from outside it. A look at every thread (everyThread) is one instant: only a reader that has stopped
+// every thread before its first read may be asked so, since the reads of any other lie between steps of the threads that run. A reader
+// that holds one thread makes its reads one at a time (readsOn), and the others run on between two of them.
+export interface Holder
+	function everyThread(mutates self, mutates memory Memory, threads StoppedThreads) returns SeenProcess
+	function takes(mutates self, thread StoppedThread)
+	// readsOn makes the next read of the memory, and says whether the reader then has all that it goes by.
+	function readsOn(mutates self, mutates memory Memory) returns bool
+	// lets is what the reader says of the thread that it took, from what it read alone.
+	function lets(mutates self) returns SeenThread
+end 'Holder'
+
+// HoldMoment is a place in the runtime at which a reader may say something else of a thread than what the thread runs. At each of
+// them no word of the program leads a reader to the thread's frames.
+export enum HoldMoment
+	stackMoves
+	threadBegins
+	threadEnds
+end 'HoldMoment'
+
+function momentPlace(moment HoldMoment) returns String
+	return match moment 'moment'
+		stackMoves gives "stackMoved with the system record's pc 0"
+		threadBegins gives "rt.threadStart before the new thread's first step"
+		threadEnds gives "rt.threadStart past the worker's end"
+	end 'moment'
+end 'momentPlace'
+
+function timesText(count Count) returns String
+	if count == 0 then return "never"
+	return "once" if count == 1 else "{count} times"
+end 'timesText'
+
+// HoldTally is what the holds of a run, or of many (add), came to: how many were drawn; how many looks at every thread there were; how
+// many threads were held alone, by how many reads, and how many of those the end of the run cut short; how many threads and green threads
+// were judged; and how often a reader was excused, by the moment's place in HoldMoment.
+export type HoldTally
+	export var drawn as Count
+	export var looks as Count
+	export var taken as Count
+	export var reads as Count
+	export var unfinished as Count
+	export var judged as Count
+	var moments as Words
+
+	export static function none() returns HoldTally
+		return HoldTally{drawn: 0, looks: 0, taken: 0, reads: 0, unfinished: 0, judged: 0, moments: Words.filled(HoldMoment.allCases.count(), value: 0)}
+	end 'none'
+
+	export function add(mutates self, other HoldTally)
+		drawn = heldSum(drawn, b: other.drawn)
+		looks = heldSum(looks, b: other.looks)
+		taken = heldSum(taken, b: other.taken)
+		reads = heldSum(reads, b: other.reads)
+		unfinished = heldSum(unfinished, b: other.unfinished)
+		judged = heldSum(judged, b: other.judged)
+		for moment in HoldMoment.allCases 'moments'
+			let at = moment.ordinal as Count
+			table.setItemAt(moments, at: at, value: heldSum(self.metAt(moment), b: other.metAt(moment)))
+		end 'moments'
+	end 'add'
+
+	export function metAt(moment HoldMoment) returns Count
+		return table.itemAt(moments, at: moment.ordinal as Count)
+	end 'metAt'
+
+	function met(mutates self, moment HoldMoment)
+		table.setItemAt(moments, at: moment.ordinal as Count, value: table.successor(self.metAt(moment)))
+	end 'met'
+
+	// text says of each moment how often it was met, or that it never was, and nothing at all of runs that drew no hold.
+	export function text() returns String
+		if drawn == 0 then return ""
+		var excused = ""
+		for moment in HoldMoment.allCases 'moments'
+			let count = self.metAt(moment)
+			excused = "{excused}{", " if excused != "" else ""}{timesText(count)} in {momentPlace(moment)}"
+		end 'moments'
+		return "; holds: {drawn} drawn, {looks} of every thread, {taken} of one by {reads} reads, {unfinished} cut short, {judged} threads judged, excused {excused}"
+	end 'text'
+end 'HoldTally'

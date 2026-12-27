@@ -19,17 +19,19 @@ type HarnessTally
 	var totalNanos as Count
 	var probes as model.ProbeTally
 	var stops as model.StopTally
+	var holds as model.HoldTally
 	var moves as Count
 
 	static function new() returns HarnessTally
-		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), moves: 0}
+		return HarnessTally{runs: 0, failures: 0, gaps: 0, totalSteps: 0, largestSteps: 0, totalNanos: 0, probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), moves: 0}
 	end 'new'
 
-	// add counts a run that took steps steps and nanos nanoseconds, whose probes came to probed and whose stop oracle came to
-	// stopped, and in which a stack moved moved times, a gap apart from a failure.
-	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, moved Count)
+	// add counts a run that took steps steps and nanos nanoseconds, whose probes came to probed, whose stop oracle came to stopped and
+	// whose holds came to held, and in which a stack moved moved times, a gap apart from a failure.
+	function add(mutates self, kind ModelVerdictKind, steps Count, nanos Count, probed model.ProbeTally, stopped model.StopTally, held model.HoldTally, moved Count)
 		probes.add(probed)
 		stops.add(stopped)
+		holds.add(held)
 		moves = target.sum(moves, b: moved)
 		runs = table.successor(runs)
 		totalSteps = try totalSteps + steps otherwise panic("fuzz: more steps than a word counts")
@@ -46,18 +48,22 @@ type HarnessTally
 		return failures > 0 or gaps > 0
 	end 'failed'
 
-	// neverJudged is whether the harness, one that judges stops as judgesStops says, ran and had the stop oracle judge none,
-	// which fails it: its runs passed with nothing held.
-	function neverJudged(judgesStops bool) returns bool
-		return judgesStops and runs > 0 and stops.judged == 0
-	end 'neverJudged'
+	// unjudged is what a harness that judges stops, or whose runs are held, ran for and had judged none of, which fails it: its runs
+	// passed with nothing held to be true.
+	function unjudged(judgesStops bool, holdsRuns bool) returns Option with String
+		if runs == 0 then return Option.none
+		if judgesStops and stops.judged == 0 then return Option.some("the stop oracle")
+		if holdsRuns and holds.judged == 0 then return Option.some("the oracle of what holds a run")
+		return Option.none
+	end 'unjudged'
 
 	// summary is the line of the harness name's counts: its runs, failures and gaps, the mean steps of a run and the most that
 	// one took against the limit of its runs, the mean milliseconds of a run, what the probes of the scheduler's state judged and
-	// skipped, what the stop oracle judged, so that an oracle that never judged shows as one, and how many times a stack moved.
+	// skipped, what the stop oracle judged, so that an oracle that never judged shows as one, how many times a stack moved, and what the
+	// holds of its runs judged, where they are held.
 	function summary(name String, limit Count) returns String
 		if runs == 0 then return "{name}: no runs"
-		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {limit}) and {millisText(totalNanos / runs)} ms per run; {probes.text()}; {stops.text()}; {model.movesText(moves)}"
+		return "{name}: {runs} runs, {failures} failures, {gaps} gaps, mean {totalSteps / runs} steps (largest {largestSteps} of the limit {limit}) and {millisText(totalNanos / runs)} ms per run; {probes.text()}; {stops.text()}; {model.movesText(moves)}{holds.text()}"
 	end 'summary'
 end 'HarnessTally'
 
@@ -77,8 +83,8 @@ function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind,
 	return "seed {seed}: {harness}: {word}: {ended}{separator}{schedule}{runtimeNote}; replay: {replay}"
 end 'schedulerFailureLine'
 
-// SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, how it ended, how many times a stack
-// moved in it, and the races it met.
+// SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, how it ended, what its oracles and
+// its holds judged, how many times a stack moved in it, and the races it met.
 type SeedRun
 	var kind as ModelVerdictKind
 	var steps as Count
@@ -86,15 +92,16 @@ type SeedRun
 	var ended as String
 	var probes as model.ProbeTally
 	var stops as model.StopTally
+	var holds as model.HoldTally
 	var moves as Count
 	var races as model.RaceReports
 
 	static function make(kind ModelVerdictKind, nanos Count, consumes ended String, outcome model.ModelOutcome) returns SeedRun
-		return SeedRun{kind: kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone(), moves: outcome.moves, races: outcome.races.clone()}
+		return SeedRun{kind: kind, steps: outcome.steps, nanos: nanos, ended: ended, probes: outcome.probes.clone(), stops: outcome.stops.clone(), holds: outcome.holds.clone(), moves: outcome.moves, races: outcome.races.clone()}
 	end 'make'
 
 	static function waiting() returns SeedRun
-		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), moves: 0, races: model.RaceReports.create(0)}
+		return SeedRun{kind: ModelVerdictKind.passed, steps: 0, nanos: 0, ended: "", probes: model.ProbeTally.none(), stops: model.StopTally.none(), holds: model.HoldTally.none(), moves: 0, races: model.RaceReports.create(0)}
 	end 'waiting'
 end 'SeedRun'
 
@@ -305,7 +312,7 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		var tallied = 0 as Count
 		for mutates harness in harnesses 'tallies'
 			for (i, run) in runs.enumerated() 'own'
-				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, moved: run.moves)
+				if table.itemAt(drawn, at: i as Count) == tallied then harness.tally.add(run.kind, steps: run.steps, nanos: run.nanos, probed: run.probes, stopped: run.stops, held: run.holds, moved: run.moves)
 			end 'own'
 			tallied = table.successor(tallied)
 		end 'tallies'
@@ -313,6 +320,12 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 	end 'batches'
 	return true
 end 'searchedSeeds'
+
+// printedUnjudged prints that the harness name fails for the oracle it is there for (HarnessTally.unjudged), and is true.
+function printedUnjudged(name String, oracle String) returns bool
+	print("{name}: failure: the harness is there for {oracle}, which judged nothing in any of its runs\n")
+	return true
+end 'printedUnjudged'
 
 // schedulerLane runs each seed on the harness it draws, under the search of the seed, and prints each harness's counts. It fails
 // when any run is a failure or a gap, or lists a race, and with fuzzFailedExitCode where the harnesses cannot be found or one cannot be run at all.
@@ -334,19 +347,21 @@ function schedulerLane(options FuzzOptions) returns ExitCode
 	var failed = not listed.races.isEmpty()
 	var probes = model.ProbeTally.none()
 	var stops = model.StopTally.none()
+	var holds = model.HoldTally.none()
 	var moves = 0 as Count
 	for harness in harnesses 'harnesses'
 		probes.add(harness.tally.probes)
 		stops.add(harness.tally.stops)
+		holds.add(harness.tally.holds)
 		moves = target.sum(moves, b: harness.tally.moves)
 		print("{harness.tally.summary(harness.name, limit: harness.directive.stepLimit())}\n")
 		if harness.tally.failed() then failed = true
-		if harness.tally.neverJudged(harness.directive.judgesStops) 'unjudged'
-			print("{harness.name}: failure: the harness is there for the stop oracle, which judged nothing in any of its runs\n")
-			failed = true
+		match harness.tally.unjudged(harness.directive.judgesStops, holdsRuns: harness.directive.holds.isSome()) 'unjudged'
+			some(oracle) then failed = printedUnjudged(harness.name, oracle: oracle)
+			none then break
 		end 'unjudged'
 	end 'harnesses'
-	print("every harness: {probes.text()}; {stops.text()}; {model.movesText(moves)}\n")
+	print("every harness: {probes.text()}; {stops.text()}; {model.movesText(moves)}{holds.text()}\n")
 	if options.listsRaces then print("{listed.races.count()} races listed\n")
 	if failed then return diagnosticsExitCode
 	return 0

@@ -153,6 +153,18 @@ type ParkedTable
 		return chains.has(sp)
 	end 'holds'
 
+	// on is the place in the table of the chain on the stack that a note names by green and number (StackNote), none where none is.
+	function on(green Count, number Count) returns Option with Count
+		for slot in chains.inKeyOrder() 'slots'
+			if self.chainAt(slot).isOn(green, number: number) then return Option.some(slot)
+		end 'slots'
+		return Option.none
+	end 'on'
+
+	function chainAt(slot Count) returns borrowed FrameChain
+		return chains.valueAt(slot)
+	end 'chainAt'
+
 	function park(mutates self, sp Count, consumes chain FrameChain)
 		if chains.has(sp) then panic("model: two frame chains parked at the stack pointer {sp:x}")
 		chains.insert(sp, value: chain)
@@ -248,8 +260,9 @@ end 'switchIn'
 // own at which the first of the timers of its processor time expires, and the step of its own from which pending signals are
 // delivered (Scheduler.signalDelay), the wait a signal broke off, whose call it stands at, the signal its step raised, when its
 // wait began among the process's waits (Machine.block), the place its call is made from (Races.place), its nice value, and, while the preemption signal's handler runs for an
-// ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise; and the addresses of the green
-// thread's stack that it runs on (Machine.passesLowEnd), none of any while it runs on another.
+// ask that stood as it was entered (Machine.preemptHandlerEntered), the context of its frame, 0 otherwise; the addresses of the green
+// thread's stack that it runs on (Machine.passesLowEnd), none of any while it runs on another; and whether a reader holds it (Holds), and
+// whether it is in rt.moveStack.
 type ModelThread
 	var regs as Registers
 	var pc as Count
@@ -279,9 +292,11 @@ type ModelThread
 	var nice as ir.Word
 	var askedContext as Count
 	var stack as StackSpan
+	var held as bool
+	var movesStack as bool
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, stack: StackSpan.none()}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, kernelSent: 0, timerQueue: Words.create(0), timerBits: 0, cpuDue: noExpiry, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, callPlace: 0, nice: 0, askedContext: 0, stack: StackSpan.none(), held: false, movesStack: false}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -292,7 +307,7 @@ type ModelThread
 
 	function runnable() returns bool
 		return match state 'state'
-			runnable gives true
+			runnable gives not held
 			blocked or
 			exited gives false
 		end 'state'
@@ -488,7 +503,10 @@ extension Machine
 	// it to ask resume when it runs again.
 	function gaveWayAt(mutates self, point SwitchPoint, resume Resume) returns bool
 		if probing then return self.probeMeets(point)
-		if not isTick(point) then switchPoints = try switchPoints + 1 otherwise panic("model: more switch points than a word counts")
+		if not isTick(point) 'counted'
+			switchPoints = try switchPoints + 1 otherwise panic("model: more switch points than a word counts")
+			if switchPoints >= holding.point then holding.passed(retired)
+		end 'counted'
 		scheduler.beforeSwitchPoint(point, running: current)
 		let jump = scheduler.clockJump()
 		if jump != 0 then self.clockMoved(jump)
@@ -797,7 +815,8 @@ extension Machine
 	end 'niceSet'
 end 'Machine'
 
-// rescheduled gives the processor to a thread that can run, where the running one cannot, or ends the run where none can.
+// rescheduled gives the processor to a thread that can run, where the running one cannot, or ends the run where none can. One that a reader
+// holds may be the one that the others wait for: the reader then reads the rest that it goes by before the clock moves.
 function rescheduled(mutates m Machine, lowered opt.LoweredLists)
 	while not m.ended() 'waits'
 		let next = m.picked()
@@ -805,6 +824,10 @@ function rescheduled(mutates m Machine, lowered opt.LoweredLists)
 			m.switchTo(next)
 			return
 		end 'runs'
+		if m.holding.taken.isSome() 'held'
+			readToEnd(m)
+			continue 'waits'
+		end 'held'
 		allBlocked(m, lowered: lowered)
 	end 'waits'
 end 'rescheduled'

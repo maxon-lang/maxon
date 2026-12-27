@@ -83,29 +83,40 @@ let walkHandlerPop = 0x1E as Count
 let walkHandlerRet = 0x1F as Count
 
 function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler String = "", room mxdbg.MxdbgIndex = 0, after String = ir.rtSymbol(ir.Rt.rtAsyncPreempt)) returns mxdbg.MxdbgReader
-	var w = mxdbg.MxdbgWriter.create()
-	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtEntry), origin: mxdbg.MxdbgOrigin.synthesized, start: 0, past: 0x20, prologue: prologue)
-	addWalkFunction(w, name: "main", origin: mxdbg.MxdbgOrigin.authored, start: 0x20, past: 0x40, prologue: prologue)
+	var w = walkStartWriter(0x40, prologue: prologue)
 	addWalkFunction(w, name: "runtime::wait", origin: mxdbg.MxdbgOrigin.runtime, start: 0x40, past: 0x60, prologue: prologue)
-	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtSigreturn), origin: mxdbg.MxdbgOrigin.synthesized, start: walkSigreturnStart as mxdbg.MxdbgIndex, past: 0x80, prologue: macosTrampolinePrologue)
-	addWalkFunction(w, name: "runtime::fault", origin: mxdbg.MxdbgOrigin.runtime, start: walkFaultStart as mxdbg.MxdbgIndex, past: 0xA0, prologue: prologue)
-	addWalkFunction(w, name: "spin", origin: mxdbg.MxdbgOrigin.authored, start: walkSpinStart as mxdbg.MxdbgIndex, past: 0xC0, prologue: 0, frameSize: 0)
-	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtThreadStart), origin: mxdbg.MxdbgOrigin.synthesized, start: walkThreadStartStart as mxdbg.MxdbgIndex, past: 0xE0, prologue: prologue)
+	addWalkStub(w, stub: ir.Rt.rtSigreturn, start: walkSigreturnStart, past: 0x80, prologue: macosTrampolinePrologue)
+	addWalkFunction(w, name: "runtime::fault", origin: mxdbg.MxdbgOrigin.runtime, start: walkFaultStart, past: 0xA0, prologue: prologue)
+	addWalkFunction(w, name: "spin", origin: mxdbg.MxdbgOrigin.authored, start: walkSpinStart, past: 0xC0, prologue: 0, frameSize: 0)
+	addWalkStub(w, stub: ir.Rt.rtThreadStart, start: walkThreadStartStart, past: 0xE0, prologue: prologue)
 	if handler != "" 'handler'
-		addWalkFunction(w, name: handler, origin: mxdbg.MxdbgOrigin.synthesized, start: walkHandlerStart as mxdbg.MxdbgIndex, past: walkPreemptStart as mxdbg.MxdbgIndex, prologue: prologue, frameSize: room)
+		addWalkFunction(w, name: handler, origin: mxdbg.MxdbgOrigin.synthesized, start: walkHandlerStart, past: walkPreemptStart, prologue: prologue, frameSize: room)
 	end 'handler'
-	addWalkFunction(w, name: after, origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
-	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: walkReturnStubStart as mxdbg.MxdbgIndex, prologue: prologue)
-	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtReturnPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkReturnStubStart as mxdbg.MxdbgIndex, past: walkCodeEnd as mxdbg.MxdbgIndex, prologue: 0, frameSize: 0)
+	addWalkFunction(w, name: after, origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
+	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart, past: walkReturnStubStart, prologue: prologue)
+	addWalkStub(w, stub: ir.Rt.rtReturnPreempt, start: walkReturnStubStart, past: walkCodeEnd, prologue: 0, frameSize: 0)
 	w.addGlobal(mainContextGlobal, imageOffset: walkMainContextAt as mxdbg.MxdbgIndex, slotBytes: 8)
 	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
 end 'walkSidecar'
 
 let macosTrampolinePrologue = 12 as mxdbg.MxdbgIndex
 
-function addWalkFunction(mutates w mxdbg.MxdbgWriter, name String, origin mxdbg.MxdbgOrigin, start mxdbg.MxdbgIndex, past mxdbg.MxdbgIndex, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex = walkFrameBytes)
-	w.addFunction(name, displayName: name, origin: origin, codeStart: start, codeEnd: past, prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
+function addWalkFunction(mutates w mxdbg.MxdbgWriter, name String, origin mxdbg.MxdbgOrigin, start Count, past Count, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex = walkFrameBytes)
+	w.addFunction(name, displayName: name, origin: origin, codeStart: mxdbg.mxdbgWord(start), codeEnd: mxdbg.mxdbgWord(past), prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
 end 'addWalkFunction'
+
+// walkStartWriter is a sidecar's writer with rt.entry and main, which it calls and whose code ends at past.
+function walkStartWriter(past Count, prologue mxdbg.MxdbgIndex) returns mxdbg.MxdbgWriter
+	var w = mxdbg.MxdbgWriter.create()
+	addWalkStub(w, stub: ir.Rt.rtEntry, start: 0, past: walkMainStart, prologue: prologue)
+	addWalkFunction(w, name: "main", origin: mxdbg.MxdbgOrigin.authored, start: walkMainStart, past: past, prologue: prologue)
+	return w
+end 'walkStartWriter'
+
+// addWalkStub adds a routine that the backend writes, by its runtime entry.
+function addWalkStub(mutates w mxdbg.MxdbgWriter, stub ir.Rt, start Count, past Count, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex = walkFrameBytes)
+	addWalkFunction(w, name: ir.rtSymbol(stub), origin: mxdbg.MxdbgOrigin.synthesized, start: start, past: past, prologue: prologue, frameSize: frameSize)
+end 'addWalkStub'
 
 function walkText(arch ast.TargetArch) returns ByteArray
 	return match arch 'arch'
@@ -115,19 +126,26 @@ function walkText(arch ast.TargetArch) returns ByteArray
 	end 'arch'
 end 'walkText'
 
+// x64FrameStart is `push rbp; mov rbp, rsp`, which a framed function starts with.
+function x64FrameStart() returns ByteArray
+	return hexCode("554889e5")
+end 'x64FrameStart'
+
+// placeCode puts code in a text at an offset.
+function placeCode(mutates text ByteArray, at Count, code ByteArray)
+	for k in 0 upto code.count() 'code'
+		try text.set(plus(at, by: k), value: code.get(k)) otherwise panic("code past the text")
+	end 'code'
+end 'placeCode'
+
 function x64WalkText() returns ByteArray
-	var text = ByteArray.create(0)
-	for i in 0 upto walkCodeEnd 'bytes'
-		text.push(nop)
-	end 'bytes'
+	var text = ByteArray.filled(walkCodeEnd, value: nop)
 	try text.set(plus(walkHandlerStart, by: x64FramedPrologue - 1), value: firstPush) otherwise panic("the push is past the handler")
 	try text.set(plus(walkHandlerStart, by: walkHandlerPop), value: firstPop) otherwise panic("the pop is past the handler")
 	try text.set(plus(walkHandlerStart, by: walkHandlerRet), value: returnByte) otherwise panic("the return is past the handler")
-	let prologue = [0x55 as Byte, 0x48, 0x89, 0xE5]
+	let prologue = x64FrameStart()
 	for start in [0 as Count, walkMainStart, walkWaitStart, walkFaultStart, walkParkStart] 'functions'
-		for k in 0 upto prologue.count() 'prologue'
-			try text.set(plus(start, by: k), value: prologue.get(k)) otherwise panic("a prologue past the code")
-		end 'prologue'
+		placeCode(text, at: start, code: prologue)
 	end 'functions'
 	return text
 end 'x64WalkText'
@@ -492,6 +510,132 @@ test 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a p
 	expectWalked("a preempted leaf", names: names, wanted: "runtime::park rt.asyncPreempt spin main rt.entry")
 end 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'
 
+// The program of a function that asks for a longer stack: main calls deep, whose entry check calls rt.moreStack, which goes on in
+// rt.moreStackBig, which calls rt.moveStack. deep is entered with its stack pointer at askEntrySp.
+let askStart = 0x40 as Count
+
+let askShortStart = 0x80 as Count
+
+let askBigStart = 0x100 as Count
+
+let askBigPrologue = 0x30 as Count
+
+let askBigCall = 0x40 as Count
+
+let askBigEnd = 0x180 as Count
+
+let askMoveEnd = 0x1C0 as Count
+
+let askEntrySp = 0x2F10 as Count
+
+// askCheckReturn is where the call of the check returns to: the jump over the rest of it.
+function askCheckReturn(arch ast.TargetArch) returns Count
+	return plus(askStart, by: 5 if arch == ast.TargetArch.x64 else 8)
+end 'askCheckReturn'
+
+function askCode(arch ast.TargetArch) returns ImageCode
+	let x64 = arch == ast.TargetArch.x64
+	let framed = x64FramedPrologue if x64 else arm64FramedPrologue
+	var w = walkStartWriter(askStart, prologue: framed)
+	addWalkFunction(w, name: "deep", origin: mxdbg.MxdbgOrigin.authored, start: askStart, past: askShortStart, prologue: 40)
+	addWalkStub(w, stub: ir.Rt.rtMoreStack, start: askShortStart, past: askBigStart, prologue: 0, frameSize: 0)
+	addWalkStub(w, stub: ir.Rt.rtMoreStackBig, start: askBigStart, past: askBigEnd, prologue: askBigPrologue as mxdbg.MxdbgIndex)
+	addWalkStub(w, stub: ir.Rt.rtMoveStack, start: askBigEnd, past: askMoveEnd, prologue: framed)
+	let reader = sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: "x64-linux" if x64 else "arm64-linux")
+	// call rt.moreStack; jmp body; cmp rsp, fs:[-8]; jbe back; and mov x9, x30; bl rt.moreStack; b body; ldr x16, [x28]; cmp sp, x16; b.ls back.
+	let check = hexCode("e811111111eb0b64483b2425f8ffffff76ee" if x64 else "e9031eaa1100009404000014900340f9ff6330eb69ffff54")
+	var text = ByteArray.filled(askMoveEnd, value: nop)
+	placeCode(text, at: askStart, code: check)
+	try text.set(minus(askBigEnd, by: 1), value: returnByte) otherwise panic("the return is past the routine")
+	placeCode(text, at: askBigEnd, code: x64FrameStart())
+	return ImageCode.of(reader, text: text)
+end 'askCode'
+
+// AskStop is where a thread stands in the call of an entry check: its place in the code, its stack and frame pointers, the words of the link
+// register and of the check's own, and whether the frame of rt.moreStackBig is filled.
+type AskStop
+	var pc as Count
+	var sp as Count
+	var fp as Count
+	var link as Count
+	var kept as Count
+	var filled as bool
+	var names as String
+
+	static function make(pc Count, sp Count, fp Count, names String, filled bool = true, link Count = 0, kept Count = 0) returns AskStop
+		return AskStop{pc: pc, sp: sp, fp: fp, link: link, kept: kept, filled: filled, names: names.clone()}
+	end 'make'
+end 'AskStop'
+
+// askMoveFp is where rt.moveStack has its frame record, called with the frame of rt.moreStackBig at bottom: right below it on x64, at the
+// bottom of its own frame on arm64.
+function askMoveFp(arch ast.TargetArch, bottom Count) returns Count
+	return minus(bottom, by: frameRecordBytes if arch == ast.TargetArch.x64 else walkFrameBytes as Count)
+end 'askMoveFp'
+
+typealias AskStops = Array with AskStop
+
+function askStops(arch ast.TargetArch) returns AskStops
+	let check = askCheckReturn(arch)
+	let last = minus(askBigEnd, by: 1 if arch == ast.TargetArch.x64 else 4)
+	let entered = minus(askEntrySp, by: wordBytes if arch == ast.TargetArch.x64 else 0)
+	let bottom = minus(entered, by: walkFrameBytes as Count)
+	let made = plus(bottom, by: frameRecordBytes)
+	let short = ir.rtSymbol(ir.Rt.rtMoreStack)
+	let big = ir.rtSymbol(ir.Rt.rtMoreStackBig)
+	var stops = AskStops.create(0)
+	stops.push(AskStop.make(askShortStart, sp: entered, fp: walkMainFp, names: short, filled: false, link: check, kept: walkMainReturn))
+	stops.push(AskStop.make(plus(askShortStart, by: 4), sp: entered, fp: walkMainFp, names: short, filled: false, link: check, kept: walkMainReturn))
+	stops.push(AskStop.make(askBigStart, sp: entered, fp: walkMainFp, names: big, filled: false, link: check, kept: walkMainReturn))
+	stops.push(AskStop.make(plus(askBigStart, by: 4), sp: bottom, fp: walkMainFp, names: big, filled: false, link: check, kept: walkMainReturn))
+	stops.push(AskStop.make(plus(askBigStart, by: 0x20), sp: bottom, fp: made, names: big, link: check, kept: walkMainReturn))
+	stops.push(AskStop.make(plus(askBigStart, by: askBigPrologue), sp: bottom, fp: bottom, names: big))
+	stops.push(AskStop.make(minus(last, by: 4), sp: bottom, fp: walkMainFp, names: big, link: walkMainReturn, kept: check))
+	stops.push(AskStop.make(last, sp: entered, fp: walkMainFp, names: big, link: walkMainReturn, kept: check))
+	let moveFp = askMoveFp(arch, bottom: bottom)
+	stops.push(AskStop.make(plus(askBigEnd, by: 0x10), sp: moveFp, fp: moveFp, names: "{ir.rtSymbol(ir.Rt.rtMoveStack)} {big}"))
+	return stops
+end 'askStops'
+
+function askMemory(arch ast.TargetArch, filled bool) returns WordMemory
+	let check = askCheckReturn(arch)
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	var entered = askEntrySp
+	if arch == ast.TargetArch.x64 'pushed'
+		placeWalkWord(words, address: askEntrySp, value: walkMainReturn)
+		entered = minus(askEntrySp, by: wordBytes)
+		placeWalkWord(words, address: entered, value: check)
+	end 'pushed'
+	let bottom = minus(entered, by: walkFrameBytes as Count)
+	let made = plus(bottom, by: frameRecordBytes)
+	placeWalkWord(words, address: bottom, value: made if filled else 0)
+	placeWalkWord(words, address: plus(bottom, by: wordBytes), value: check if filled else 0)
+	placeWalkWord(words, address: made, value: walkMainFp if filled else 0)
+	placeWalkWord(words, address: plus(made, by: wordBytes), value: walkMainReturn if filled else 0)
+	// No system record: the door has not left the stack.
+	placeWalkWord(words, address: plus(walkContext, by: plus(contractRecord().at, by: contractRecord().pc)), value: 0)
+	placeRecord(words, at: askMoveFp(arch, bottom: bottom), saved: bottom, returnsTo: plus(askBigStart, by: askBigCall))
+	return WordMemory.of(walkMemoryBase, words: words)
+end 'askMemory'
+
+test 'a walk from any point of the call for a longer stack names the function that asks with the registers it was entered with, and its caller'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let code = askCode(arch)
+		let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+		let callerSp = plus(askEntrySp, by: wordBytes if arch == ast.TargetArch.x64 else 0)
+		for stop in askStops(arch) 'stops'
+			let what = "{arch.name} at 0x{stop.pc:x}"
+			let seed = contextSeed(stoppedRegisters(arch, pc: stop.pc, sp: stop.sp, fp: stop.fp, link: stop.link, kept: stop.kept))
+			let frames = walk.frames(askMemory(arch, filled: stop.filled), code: code, seed: seed, base: Option.some(walkLinuxBase(arch)))
+			expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: "{stop.names} deep main rt.entry")
+			let asks = frames.get(try frames.count() - 3 otherwise panic("a walk of fewer than three frames")).clone()
+			let caller = frames.get(try frames.count() - 2 otherwise panic("a walk of fewer than two frames")).clone()
+			if asks.pc != askCheckReturn(arch) or asks.sp != askEntrySp or asks.fp != walkMainFp then panic("{what}: deep is at 0x{asks.pc:x}, sp 0x{asks.sp:x}, fp 0x{asks.fp:x}")
+			if caller.pc != walkMainReturn or caller.sp != callerSp or caller.fp != walkMainFp then panic("{what}: main is at 0x{caller.pc:x}, sp 0x{caller.sp:x}, fp 0x{caller.fp:x}")
+		end 'stops'
+	end 'arches'
+end 'a walk from any point of the call for a longer stack names the function that asks with the registers it was entered with, and its caller'
+
 // walkWordsChanged are walkWords whose context names the green thread at walkRecordAt, whose changed return had the address
 // original.
 function walkWordsChanged(key Count, slot Count, original Count) returns project.CountList
@@ -701,11 +845,32 @@ function workerDoorCode(triple String, arch ast.TargetArch, door ir.Rt) returns 
 	return ImageCode.of(reader, text: text)
 end 'workerDoorCode'
 
+// placeWorkerFrame has the switch record of the thread's own stack say that a door which leaves a green thread's stack runs with the
+// frame record at fp.
+function placeWorkerFrame(mutates words project.CountList, arch ast.TargetArch, fp Count)
+	let below = figureNamed(mxdbg.WorkerFrameBelowX64FigureName if arch == ast.TargetArch.x64 else mxdbg.WorkerFrameBelowArm64FigureName)
+	placeWalkWord(words, address: plus(walkContext, by: contractRecord().workerSp), value: plus(fp, by: below))
+end 'placeWorkerFrame'
+
+// placeNestedDoor places, under the frame at outer of a door on the worker's stack, the frames of runtime::fault, which that door runs, and
+// of the same door used by it, and gives the inner door's.
+function placeNestedDoor(mutates words project.CountList, outer Count, base Count = walkMemoryBase) returns Count
+	let calls = minus(outer, by: 0x40)
+	let inner = minus(calls, by: 0x40)
+	placeWalkWord(words, address: calls, value: outer, base: base)
+	placeWalkWord(words, address: plus(calls, by: wordBytes), value: walkDoorReturn, base: base)
+	placeWalkWord(words, address: inner, value: calls, base: base)
+	placeWalkWord(words, address: plus(inner, by: wordBytes), value: plus(walkFaultStart, by: 0x0C), base: base)
+	return inner
+end 'placeNestedDoor'
+
 // doorWalk is the walk of a thread stopped at a pc with a frame pointer, whose system record says where runtime::wait called the door from,
-// or, where it is not recorded, is no record.
-function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+// or, where it is not recorded, is no record. nested has it stand in a door that a function on the worker's stack uses.
+function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count, nested bool = false) returns String
 	let code = workerDoorCode("x64-linux" if arch == ast.TargetArch.x64 else "arm64-linux", arch: arch, door: door)
 	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	placeWorkerFrame(words, arch: arch, fp: walkDoorFp)
+	let at = placeNestedDoor(words, outer: walkDoorFp) if nested else fp
 	let record = contractRecord()
 	if not recorded then placeWalkWord(words, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
 	placeWalkWord(words, address: walkRunFp, value: walkDoorFp)
@@ -714,8 +879,25 @@ function doorWalk(arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp C
 	placeWalkWord(words, address: plus(walkDoorFp, by: wordBytes), value: walkEntryReturn)
 	placeWalkWord(words, address: walkDoorCalledFp, value: walkWaitFp)
 	placeWalkWord(words, address: plus(walkDoorCalledFp, by: wordBytes), value: walkWaitReturn)
-	return walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: contextSeed(stoppedRegisters(arch, pc: pc, sp: fp, fp: fp, link: walkOutsideImage)), base: Option.some(walkLinuxBase(arch)))
+	return walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: contextSeed(stoppedRegisters(arch, pc: pc, sp: at, fp: at, link: walkOutsideImage)), base: Option.some(walkLinuxBase(arch)))
 end 'doorWalk'
+
+test 'a thread in a door that a function on the worker\'s stack uses is walked through that function and the outer door to the call that left the stack'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		for door in ir.workerStackDoors 'doors'
+			let name = ir.rtSymbol(door)
+			let names = doorWalk(arch, door: door, recorded: true, pc: walkDoorReturn, fp: 0, nested: true)
+			expectWalked("{arch.name} in {name} used in its own call", names: names, wanted: "{name} runtime::fault {name} runtime::wait main rt.entry")
+		end 'doors'
+	end 'arches'
+end 'a thread in a door that a function on the worker\'s stack uses is walked through that function and the outer door to the call that left the stack'
+
+test 'a door back on the stack that it left, or with its frame pointer not yet moved, is walked from the call that its record names'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let names = doorWalk(arch, door: ir.Rt.rtOnWorkerStack, recorded: true, pc: walkDoorReturn, fp: minus(walkWaitFp, by: frameRecordBytes))
+		expectWalked("{arch.name} with the door's frame pointer on the stack it left", names: names, wanted: "runtime::wait main rt.entry")
+	end 'arches'
+end 'a door back on the stack that it left, or with its frame pointer not yet moved, is walked from the call that its record names'
 
 test 'a thread off its green thread stack is walked on from the call that left it, and one in a door that has not left it by its frame'
 	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
@@ -864,7 +1046,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		expectAltStackWalk("arm64-macos alternate stack callee", code: macCode, arch: ast.TargetArch.arm64, mainWords: macMain, altWords: macAlt, calleePc: plus(walkFaultStart, by: 12), calleeSp: minus(macCalleeFp, by: 0x10), calleeFp: macCalleeFp, base: walkTsd, wanted: "runtime::fault rt.sigreturn runtime::wait main rt.entry")
 	end 'a frozen snapshot of a signal handler or its callee on an alternate stack walks through to the interrupted stack'
 
-	function snapshotDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count) returns String
+	function snapshotDoorWalk(triple String, arch ast.TargetArch, door ir.Rt, recorded bool, pc Count, fp Count, nested bool = false) returns String
 		let code = workerDoorCode(triple, arch: arch, door: door)
 		let windows = triple == "x64-windows"
 		let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
@@ -872,8 +1054,11 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		if not recorded then placeWalkWord(greenWords, address: plus(walkContext, by: plus(contractRecord().at, by: contractRecord().pc)), value: 0)
 		placeWalkWord(greenWords, address: walkDoorCalledFp, value: walkWaitFp)
 		placeWalkWord(greenWords, address: plus(walkDoorCalledFp, by: wordBytes), value: walkWaitReturn)
-		let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: fp, fp: fp, link: walkOutsideImage))
-		return walkFrozenSnapshot("{triple} {ir.rtSymbol(door)}", code: code, bases: [walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(workerStackWords()), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkTeb if windows else walkLinuxBase(arch), expectSignal: false)
+		placeWorkerFrame(greenWords, arch: arch, fp: walkWorkerDoorFp)
+		var workerWords = workerStackWords()
+		let at = placeNestedDoor(workerWords, outer: walkWorkerDoorFp, base: walkWorkerStackBase) if nested else fp
+		let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: at, fp: at, link: walkOutsideImage))
+		return walkFrozenSnapshot("{triple} {ir.rtSymbol(door)}", code: code, bases: [walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(workerWords), wordsToBytes(greenWords)], contextWords: greenWords, seed: seed, base: walkTeb if windows else walkLinuxBase(arch), expectSignal: false)
 	end 'snapshotDoorWalk'
 
 	test 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
@@ -886,6 +1071,8 @@ end 'a thread off its green thread stack is walked on from the call that left it
 				expectWalked("{triple} in {ir.rtSymbol(door)} on the worker's stack", names: off, wanted: "runtime::wait main rt.entry")
 				let on = snapshotDoorWalk(triple, arch: arch, door: door, recorded: false, pc: walkDoorReturn, fp: walkDoorCalledFp)
 				expectWalked("{triple} in {ir.rtSymbol(door)} with no record", names: on, wanted: "{ir.rtSymbol(door)} runtime::wait main rt.entry")
+				let nested = snapshotDoorWalk(triple, arch: arch, door: door, recorded: true, pc: walkDoorReturn, fp: 0, nested: true)
+				expectWalked("{triple} in {ir.rtSymbol(door)} used in its own call", names: nested, wanted: "{ir.rtSymbol(door)} runtime::fault {ir.rtSymbol(door)} runtime::wait main rt.entry")
 			end 'doors'
 		end 'triples'
 	end 'a frozen snapshot of a thread off its green thread stack walks across the worker and green thread stacks'
@@ -895,7 +1082,8 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			let x64 = arch == ast.TargetArch.x64
 			let triple = "x64-linux" if x64 else "arm64-linux"
 			let code = workerDoorCode(triple, arch: arch, door: ir.Rt.rtOnWorkerStack)
-			let greenWords = altStackMainWords(0, entryFp: 0)
+			var greenWords = altStackMainWords(0, entryFp: 0)
+			placeWorkerFrame(greenWords, arch: arch, fp: walkWorkerDoorFp)
 			var altWords = linuxAltStackWords(arch, pc: plus(walkParkStart, by: 8), sp: walkWorkerRunFp, fp: walkWorkerRunFp, link: walkDoorReturn)
 			let handlerFp = minus(walkAltSignalFrame, by: walkX64RecordBytes if x64 else walkFrameBytes as Count)
 			placeWalkWord(altWords, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart, base: walkAltStackBase)

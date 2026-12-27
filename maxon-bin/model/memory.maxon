@@ -141,7 +141,7 @@ end 'pageStart'
 // the arena. The writes that a page's protection allows are held besides to the addresses from writesFrom up to writesTo, which are
 // every address but while a probe runs (confineWrites). Every access of the process goes through touch, which tells the race oracle
 // of it (races), and the calls that take a page's memory through wipe; one of the model's own is a peek, which does neither.
-type Memory
+export type Memory
 	var mapped as Spans
 	var slots as table.IntMap with Count
 	var arena as ByteArray
@@ -155,7 +155,7 @@ type Memory
 	var writesTo as Count
 	var races as Races
 
-	static function new() returns Memory
+	export static function new() returns Memory
 		return Memory{mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress, races: Races.new()}
 	end 'new'
 
@@ -357,6 +357,30 @@ type Memory
 			try arena.set(index, value: byte) otherwise panic("model: a byte past the arena")
 		end 'bytes'
 	end 'writeBytes'
+
+	// peekBytes is the first count bytes from an address as a reader outside of the process has them, none where a page of them is not
+	// mapped or not to be read. A page that the process has not touched holds the zeros that it would find there, and is not made.
+	export function peekBytes(address Count, count Count) returns Option with ByteArray
+		var bytes = ByteArray.create(0)
+		var at = address
+		var left = count
+		while left > 0 'pages'
+			let range = mapped.find(at)
+			if not range.isSome() or not self.allows(mapped.valueAt(range.unwrap()), access: Access.read) then return Option.none
+			let room = bytesToPageEnd(at)
+			let taken = left if left < room else room
+			var slot as Count
+			if slots.find(pageOf(at), slot: slot) 'touched'
+				let from = heldSum(pageStart(slots.valueAt(slot)), b: at and pageMask)
+				bytes.append((try arena.slice(from, endIndex: heldSum(from, b: taken)) otherwise panic("model: a page past the arena")).toArray())
+			end 'touched' else 'untouched'
+				bytes.growFilled(heldSum(bytes.count(), b: taken), value: 0 as Byte)
+			end 'untouched'
+			at = ir.wrapAdd(at, b: taken)
+			left = ir.wrapSub(left, b: taken)
+		end 'pages'
+		return Option.some(bytes)
+	end 'peekBytes'
 
 	function isMapped(address Count, length Count) returns bool
 		var at = address
