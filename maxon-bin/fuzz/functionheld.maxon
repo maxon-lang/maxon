@@ -1,6 +1,7 @@
 // The cases of the ownership generator (ownership.maxon) in which a function value waits, and what it borrows is met beside it:
 // given to a call with the place it reads or changes, to a coroutine that the place is changed or read under, to a coroutine of
-// generic code that clones it, or to the iterations of a parallel loop that change the array it reads.
+// generic code that clones it, or to the iterations of a parallel loop that change the array it reads. And the cases in which a
+// callee gives on a closure that it was only lent, or an argument of the closure's own call replaces what it borrows.
 
 // FunctionForm is how the function value is written where it is given.
 enum FunctionForm
@@ -210,3 +211,381 @@ function functionHeldCase(d CaseDraw, helper String, calm bool) returns CaseText
 	out.judged(c.same, broken: c.same, code: c.code(), shown: shown)
 	return out
 end 'functionHeldCase'
+
+// GivenForm is what a closure is given on through.
+enum GivenForm
+	named = "by its name"
+	conditional = "through a conditional"
+	matched = "through a match"
+	fellBack = "through a try's fallback"
+	member = "as the member of a lent tuple"
+	destructured = "as an item destructured from a lent tuple"
+	clonedTuple = "as the member of a clone of a lent tuple"
+	tupleParameter = "through a tuple parameter"
+	genericTupleParameter = "through a parameter of a tuple over a type parameter"
+	typeParameterCall = "through a call of a function value over a type parameter"
+	awaitedStart = "through an awaited async call"
+	// asCallee gives the closure on to nothing: it is what is called, while an argument of that call replaces a String.
+	asCallee = "as what is called, beside an argument that replaces a String"
+end 'GivenForm'
+
+// GivenEnd is where what was given on ends.
+enum GivenEnd
+	returned = "returned"
+	fieldStored = "stored in a field that is returned"
+	promised = "given to a coroutine whose promise is returned"
+	cloneKept = "cloned, the clone returned"
+	lenderReplaced = "held while its lender is replaced"
+	called = "called and dropped"
+end 'GivenEnd'
+
+type GivenCase
+	var form as GivenForm
+	var ending as GivenEnd
+	// owned is whether the closure owns the String that it reads, and is given away for good where a callee takes it.
+	var owned as bool
+	// bound is whether what was given on is bound to a name before its end.
+	var bound as bool
+	// The three of the closure that is what is called: whether it is taken from a lent tuple rather than written there, whether
+	// the call is started and awaited, and whether the argument replaces a String that the closure does not borrow.
+	var tupled as bool
+	var started as bool
+	var apart as bool
+	var helper as String
+
+	static function draw(mutates rng Rand, helper String) returns GivenCase
+		var form = chosen(rng, from: GivenForm.allCases)
+		let ending = chosen(rng, from: GivenEnd.allCases)
+		var owned = rng.chance(quarterTheTime)
+		var bound = rng.chance(halfTheTime)
+		let tupled = rng.chance(halfTheTime)
+		let started = rng.chance(halfTheTime)
+		let apart = rng.chance(quarterTheTime)
+		if ending == GivenEnd.promised 'promise'
+			// A promise of generic code's result is tied as well as refused where the tuple is given, which is two codes, and
+			// one given a closure that was taken is tied to the parameter in some forms and not in others.
+			if form == GivenForm.genericTupleParameter then form = GivenForm.tupleParameter
+			owned = false
+		end 'promise'
+		var c = GivenCase{form: form, ending: ending, owned: owned, bound: bound, tupled: tupled, started: started, apart: apart, helper: helper.clone()}
+		// What is called is held while the argument runs, and it borrows the String whatever else is drawn.
+		if form == GivenForm.asCallee 'called'
+			c.ending = GivenEnd.lenderReplaced
+			c.owned = false
+		end 'called'
+		if ending == GivenEnd.called and c.refusesLentCall() then c.owned = true
+		// A lender is replaced under what a name already holds. And where the form itself is refused, a name that holds its
+		// result would tie the promise too, a second code.
+		if ending == GivenEnd.lenderReplaced or (ending == GivenEnd.promised and c.refusedWhereGiven()) then c.bound = false
+		return c
+	end 'draw'
+
+	// refusedWhereGiven is whether the refusal is where the closure is given on, whatever becomes of the result: at an argument,
+	// at the clone of a lent tuple, or in the helper that keeps a member of its tuple parameter.
+	function refusedWhereGiven() returns bool
+		return form == GivenForm.tupleParameter or self.refusesLentCall()
+	end 'refusedWhereGiven'
+
+	// refusesLentCall is whether the form refuses a closure that borrows even where what comes of it is only called: it clones it,
+	// or gives it where a type parameter may stand.
+	function refusesLentCall() returns bool
+		return form == GivenForm.clonedTuple or form == GivenForm.genericTupleParameter or form == GivenForm.typeParameterCall
+	end 'refusesLentCall'
+
+	// refuses is whether the case is refused, which is where a borrow gets past the closure's lender.
+	function refuses() returns bool
+		if form == GivenForm.asCallee then return not apart
+		return not owned and ending != GivenEnd.called
+	end 'refuses'
+
+	function code() returns String
+		if self.refusedWhereGiven() then return diag.errClosureBorrow
+		return match ending 'ending'
+			returned or
+			fieldStored or
+			cloneKept or
+			called gives diag.errClosureBorrow
+			promised gives diag.errTiedPromise
+			lenderReplaced gives diag.errExclusivity
+		end 'ending'
+	end 'code'
+
+	// calm is the accepted neighbour of a refused case: the closure owns its String, and where its promise is what leaves, it is
+	// called instead. What is called stays as it is, and its argument replaces another String.
+	function calm(mutates self)
+		if form == GivenForm.asCallee 'called'
+			apart = true
+			return
+		end 'called'
+		if ending == GivenEnd.promised 'promise'
+			ending = GivenEnd.called
+			owned = self.refusesLentCall()
+			return
+		end 'promise'
+		owned = true
+	end 'calm'
+
+	// takes is whether the callee takes the closure for good.
+	function takes() returns bool
+		return owned and ending != GivenEnd.lenderReplaced
+	end 'takes'
+
+	// calledInHelper is whether the helper of a tuple parameter calls the member itself, which gives nothing back.
+	function calledInHelper() returns bool
+		return form == GivenForm.tupleParameter and ending == GivenEnd.called
+	end 'calledInHelper'
+
+	function helpers() returns Blocks
+		if form == GivenForm.asCallee then return self.calleeFormHelpers()
+		var out = self.formHelpers()
+		if ending == GivenEnd.fieldStored then out.push(self.holderType())
+		if ending == GivenEnd.lenderReplaced 'lender'
+			out.push(self.lenderHelper())
+		end 'lender' else 'callee'
+			out.append(self.calleeHelpers())
+		end 'callee'
+		return out
+	end 'helpers'
+
+	function formHelpers() returns Blocks
+		var out = Blocks.create(0)
+		let zero = "{helper}Zero"
+		let fallsBack = block("{kwFunction} {zero}() {kwReturns} Reader", label: zero, body: ["{kwReturn} {kwFunction}() {kwGives} 0"])
+		match form 'form'
+			named then break
+			asCallee then panic("fuzz: what is called has helpers of its own")
+			conditional or
+			matched then out.push(fallsBack)
+			fellBack then out.append(self.failingHelpers(fallsBack))
+			member or
+			destructured or
+			clonedTuple or
+			awaitedStart then out.push(self.pairHelper())
+			tupleParameter then out.append(self.tupleHelpers())
+			genericTupleParameter then out.append(self.genericTupleHelpers())
+			typeParameterCall then out.append(self.cellHelpers(fallsBack))
+		end 'form'
+		return out
+	end 'formHelpers'
+
+	function failingHelpers(fallsBack StringList) returns Blocks
+		let failing = "{helper}Failing"
+		return [fallsBack.clone(), block("{kwFunction} {failing}() {kwReturns} Reader {kwThrows} Boom", label: failing, body: ["{kwIf} formYes() {kwThen} {kwThrow} Boom.bang", "{kwReturn} {helper}Zero()"])]
+	end 'failingHelpers'
+
+	function pairHelper() returns StringList
+		let pair = "{helper}Pair"
+		return block("{kwFunction} {pair}(f Reader, n Tag) {kwReturns} {kwBorrowed} (Reader, Tag)", label: pair, body: ["{kwReturn} (f, n)"])
+	end 'pairHelper'
+
+	// tupleHelpers are the function whose tuple parameter gives back its closure or calls it, and what lends it a tuple. A callee
+	// keeps a member of a tuple that it takes, so the closure that is owned is given in a tuple written there.
+	function tupleHelpers() returns Blocks
+		let taken = "{helper}Taken"
+		let result = "Tag" if self.calledInHelper() else "Reader"
+		let body = "{kwReturn} asking(t.0)" if self.calledInHelper() else "{kwReturn} t.0"
+		var out = Blocks.create(0)
+		if not owned then out.push(self.pairHelper())
+		out.push(block("{kwFunction} {taken}({"{kwConsumes} " if owned else ""}t (Reader, Tag)) {kwReturns} {result}", label: taken, body: [body]))
+		return out
+	end 'tupleHelpers'
+
+	function genericTupleHelpers() returns Blocks
+		let taken = "{helper}Taken"
+		return [self.pairHelper(), block("{kwFunction} {taken}(t (T, Tag)) {kwUses} T {kwReturns} T {kwWhere} T {kwImplements} Copyable", label: taken, body: ["{kwReturn} t.0.clone()"])]
+	end 'genericTupleHelpers'
+
+	// cellHelpers are a generic type whose function value gives back a clone of what it is given.
+	function cellHelpers(fallsBack StringList) returns Blocks
+		let cell = "{helper}Cell"
+		var members = block("{kwStatic} {kwFunction} make({kwConsumes} v T) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("v: v")}"])
+		members.append(block("{kwFunction} echo() {kwReturns} Echo", label: "echo", body: ["{kwReturn} {kwFunction}(x T) {kwGives} x.clone()"]))
+		var body = ["{kwExport} {kwVar} v {kwAs} T", "{kwTypealias} Echo = {kwFunction}(T) {kwReturns} T"]
+		body.append(members)
+		return [fallsBack.clone(), block("{kwType} {cell} {kwUses} T {kwWhere} T {kwImplements} Copyable", label: cell, body: body), ["{kwTypealias} {helper}Readers = {cell} {kwWith} Reader"]]
+	end 'cellHelpers'
+
+	function holderType() returns StringList
+		let holder = "{helper}Holder"
+		var body = ["{kwExport} {kwVar} op {kwAs} Reader"]
+		body.append(block("{kwStatic} {kwFunction} make({kwConsumes} op Reader) {kwReturns} Self", label: "make", body: ["{kwReturn} Self{braced("op: op")}"]))
+		return block("{kwType} {holder}", label: holder, body: body)
+	end 'holderType'
+
+	// given writes what gives source on: the statements before it into lead, and the lines of the expression itself.
+	function given(source String, mutates lead StringList) returns StringList
+		let paired = "{helper}Pair({source}, n: 1)"
+		if form == GivenForm.destructured then lead.push("{kwLet} (d, _) = {paired}")
+		if form == GivenForm.clonedTuple then lead.push("{kwLet} t = {paired}.clone()")
+		if form == GivenForm.typeParameterCall then lead.push("{kwLet} e = {helper}Readers.make({helper}Zero()).echo()")
+		return match form 'form'
+			named gives [source.clone()]
+			conditional gives ["({source} {kwIf} formYes() {kwElse} {helper}Zero())"]
+			matched gives ["({kwMatch} formYes() 'm'", "\t{kwTrue} {kwGives} {source}", "\t{kwFalse} {kwGives} {helper}Zero()", "{kwEnd} 'm')"]
+			fellBack gives ["({kwTry} {helper}Failing() {kwOtherwise} {source})"]
+			member gives ["{paired}.0"]
+			destructured gives ["d"]
+			clonedTuple gives ["t.0"]
+			tupleParameter gives ["{helper}Taken({"({source}, 1)" if owned else paired})"]
+			genericTupleParameter gives ["{helper}Taken({paired})"]
+			typeParameterCall gives ["e({source})"]
+			awaitedStart gives ["({kwAwait} {kwAsync} {paired}).0"]
+			asCallee gives panic("fuzz: what is called is given on to nothing")
+		end 'form'
+	end 'given'
+
+	// calleeHelpers are the function that is given the closure and gives it on, and those that make the closure over a String that
+	// ends before what the callee gives back is used. A String that the closure borrows is a parameter where the closure is made.
+	function calleeHelpers() returns Blocks
+		let kept = "{helper}Kept"
+		let escaped = "{helper}Escaped"
+		var body = StringList.create(0)
+		var value = self.given("f", lead: body)
+		if bound 'name'
+			body.append(spliced("{kwLet} g = ", lines: value, after: ""))
+			value = ["g"]
+		end 'name'
+		body.append(self.ended(value))
+		let result = self.result()
+		var out = [block("{kwFunction} {kept}({"{kwConsumes} " if self.takes() else ""}f Reader) {kwReturns} {result}", label: kept, body: body)]
+		let call = "{kwReturn} {kept}({reading("s")})"
+		var lender = ["{kwLet} s = {made("lent")}"]
+		if owned 'own'
+			lender.push(call)
+		end 'own' else 'borrow'
+			let borrowing = "{helper}Borrowing"
+			out.push(block("{kwFunction} {borrowing}(s String) {kwReturns} {result}", label: borrowing, body: [call]))
+			lender.push("{kwReturn} {borrowing}(s)")
+		end 'borrow'
+		out.push(block("{kwFunction} {escaped}(pick Tag) {kwReturns} {result}", label: escaped, body: lender))
+		return out
+	end 'calleeHelpers'
+
+	function ended(value StringList) returns StringList
+		return match ending 'ending'
+			returned gives spliced("{kwReturn} ", lines: value, after: "")
+			fieldStored gives self.storedInField(value)
+			promised gives spliced("{kwReturn} {kwAsync} asking(", lines: value, after: ")")
+			cloneKept gives spliced("{kwReturn} ", lines: value, after: ".clone()")
+			called gives spliced("{kwReturn} {"" if self.calledInHelper() else "asking("}", lines: value, after: "" if self.calledInHelper() else ")")
+			lenderReplaced gives panic("fuzz: a lender is replaced in a function of its own")
+		end 'ending'
+	end 'ended'
+
+	function storedInField(value StringList) returns StringList
+		var out = ["{kwVar} h = {helper}Holder.make({kwFunction}() {kwGives} 0)"]
+		out.append(spliced("h.op = ", lines: value, after: ""))
+		out.push("{kwReturn} h")
+		return out
+	end 'storedInField'
+
+	function result() returns String
+		return match ending 'ending'
+			returned or
+			cloneKept gives "Reader"
+			fieldStored gives "{helper}Holder"
+			promised gives "Promise {kwWith} Tag"
+			called gives "Tag"
+			lenderReplaced gives panic("fuzz: a lender is replaced in a function of its own")
+		end 'ending'
+	end 'result'
+
+	// lenderHelper holds what was given on while it replaces the String that the closure reads. The closure is written where it
+	// is given on, so that the result alone holds it, but where a destructured item cannot outlive a closure made for the call.
+	function lenderHelper() returns StringList
+		let using = "{helper}Using"
+		var body = StringList.create(0)
+		if owned then body.push("{kwLet} kept = s.clone()")
+		var source = "({reading("kept" if owned else "s")})"
+		if form == GivenForm.destructured 'first'
+			body.push("{kwLet} c = {source} {kwAs} Reader")
+			source = "c"
+		end 'first'
+		let value = self.given(source, lead: body)
+		body.append(spliced("{kwLet} g = ", lines: value, after: ""))
+		body.push("s = {made("replaced")}")
+		body.push(printed("asking(g)"))
+		return block("{kwFunction} {using}({kwMutates} s String, pick Tag)", label: using, body: body)
+	end 'lenderHelper'
+
+	// calleeFormHelpers are the function that calls the closure with what a function returns that replaces a String: the one that
+	// the closure reads, or where apart another. A case taken from a lent tuple has the call that lends it.
+	function calleeFormHelpers() returns Blocks
+		let replace = "{helper}Replace"
+		let using = "{helper}Using"
+		let pair = "{helper}Pair"
+		var out = [block("{kwFunction} {replace}({kwMutates} s String, pick Tag) {kwReturns} Tag", label: replace, body: ["s = {made("replaced")}", "{kwReturn} 1"])]
+		var called = "({kwFunction}(n Tag) {kwGives} digestText(s))"
+		if tupled 'tuple'
+			let asker = "{helper}Asker"
+			out.push(["{kwTypealias} {asker} = {kwFunction}(Tag) {kwReturns} Tag"])
+			out.push(block("{kwFunction} {pair}(f {asker}, n Tag) {kwReturns} {kwBorrowed} ({asker}, Tag)", label: pair, body: ["{kwReturn} (f, n)"]))
+			called = "{pair}({kwFunction}(n Tag) {kwGives} digestText(s), n: 1).0"
+		end 'tuple'
+		var body = StringList.create(0)
+		if apart then body.push("{kwVar} spare = {made("spare")}")
+		let call = "{called}({replace}({"spare" if apart else "s"}, pick: pick))"
+		if started 'start'
+			body.push("{kwLet} q = {kwAsync} {call}")
+			body.push(printed("{kwAwait} q"))
+		end 'start' else 'plain'
+			body.push("{kwLet} got = {call}")
+			body.push(printed("got"))
+		end 'plain'
+		if apart then body.push(readText("spare"))
+		out.push(block("{kwFunction} {using}({kwMutates} s String, pick Tag)", label: using, body: body))
+		return out
+	end 'calleeFormHelpers'
+
+	// lines are the statements of the case's own function.
+	function lines() returns StringList
+		if ending == GivenEnd.lenderReplaced then return ["{kwVar} s = {made("lent")}", "{helper}Using(s, pick: pick)", readText("s")]
+		let used = match ending 'ending'
+			returned or
+			cloneKept gives "r()"
+			fieldStored gives "r.op()"
+			promised gives "{kwAwait} r"
+			called gives "r"
+			lenderReplaced gives panic("fuzz: a lender is replaced in a function of its own")
+		end 'ending'
+		return ["{kwLet} r = {helper}Escaped(pick)", printed(used)]
+	end 'lines'
+end 'GivenCase'
+
+// calleeText is how a closure that is what is called stands and is called.
+function calleeText(tupled bool, started bool) returns String
+	return "{"taken from a lent tuple" if tupled else "written there"}{", started and awaited" if started else ""}"
+end 'calleeText'
+
+// reading is a closure that reads every byte of the String text.
+function reading(text String) returns String
+	return "{kwFunction}() {kwGives} digestText({text})"
+end 'reading'
+
+// spliced is the lines of an expression with before written ahead of its first and after behind its last.
+function spliced(before String, lines StringList, after String) returns StringList
+	var out = StringList.create(0)
+	for (i, line) in lines.enumerated() 'lines'
+		let head = before.clone() if i == 0 else ""
+		let tail = after.clone() if table.successor(i as Count) == lines.count() else ""
+		out.push("{head}{line}{tail}")
+	end 'lines'
+	return out
+end 'spliced'
+
+// functionGivenCase lends a closure that borrows a String to a callee, which gives it on and keeps it past the String: it is
+// refused unless what was given on is only called. A closure that owns its String, taken by the callee, may be kept. One that
+// is what is called is refused where its call's argument replaces what it borrows.
+function functionGivenCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	var c = GivenCase.draw(rng, helper: helper)
+	let refuses = c.refuses()
+	let code = c.code()
+	var facts = "{c.form.rawValue}, {c.ending.rawValue}, {"a closure that owns its String" if c.owned else "a closure that borrows a String"}{", bound to a name" if c.bound else ""}"
+	if c.form == GivenForm.asCallee then facts = "{c.form.rawValue}, {calleeText(c.tupled, started: c.started)}, {"another String" if c.apart else "the one it borrows"}"
+	if calm then c.calm()
+	var out = CaseText.make(c.lines(), facts: facts)
+	out.helpers = c.helpers()
+	out.judged(refuses, broken: refuses, code: code, shown: staleKinds())
+	return out
+end 'functionGivenCase'

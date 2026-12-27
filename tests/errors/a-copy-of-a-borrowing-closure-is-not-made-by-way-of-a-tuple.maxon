@@ -1,0 +1,85 @@
+// A tuple that a call lends keeps what its closure borrows, and no copy of it is made, so nothing reads 'words' after it
+// is replaced.
+// unsupported-targets: wasm32-wasi
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+typealias Pair = (Reader, Count)
+
+typealias Words = Array with String
+
+function zero() returns Reader
+	return function() gives 0
+end 'zero'
+
+function pair(f Reader, n Count) returns borrowed Pair
+	return (f, n)
+end 'pair'
+
+function firstOf(t (T, Count)) uses T returns T where T implements Copyable
+	return t.0.clone()
+end 'firstOf'
+
+type Cell uses T where T implements Copyable
+	export var v as T
+	typealias Echo = function(T) returns T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function echo() returns Echo
+		return function(x T) gives x.clone()
+	end 'echo'
+end 'Cell'
+
+typealias ReaderCell = Cell with Reader
+
+function both(t Pair, mutates words Words) returns Count
+	words = Words.create(0)
+	return t.0()
+end 'both'
+
+function besideWhatItReads(mutates words Words) returns Count
+	return both(pair(function() gives words.count(), n: 1), words: words)
+end 'besideWhatItReads'
+
+function started(mutates words Words) returns Count
+	let p = async asked(pair(function() gives words.count(), n: 1))
+	words = Words.create(0)
+	return await p
+end 'started'
+
+function asked(t Pair) returns Count
+	return t.0()
+end 'asked'
+
+function cloned(mutates words Words) returns Count
+	let t = pair(function() gives words.count(), n: 1).clone()
+	words = Words.create(0)
+	return t.0()
+end 'cloned'
+
+function overTypeParameter(mutates words Words) returns Count
+	let g = firstOf(pair(function() gives words.count(), n: 1))
+	words = Words.create(0)
+	return g()
+end 'overTypeParameter'
+
+function throughFunctionValue(mutates words Words) returns Count
+	let e = ReaderCell.make(zero()).echo()
+	let g = e(function() gives words.count())
+	words = Words.create(0)
+	return g()
+end 'throughFunctionValue'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 45:65 containing 'words' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; replace it after the function value's scope ends
+// expect-error: E3943 at 50:2 containing 'words' is borrowed by the closure, which the coroutine of the `async` call at 49:10 may call until that promise is awaited, so it cannot be changed or moved here; change it after the await, or let the function value capture a copy
+// expect-error: E3925 at 59:10 containing this tuple holds a function value that borrows 'words', which it captured, so it cannot be copied with 'clone()': it could outlive the borrow; clone the value into a local first ('let copy = words.clone()') and capture that, or pass the value to the function value's call as an argument instead
+// expect-error: E3925 at 65:18 containing this tuple holds a function value that borrows 'words', which it captured, so it cannot be passed where the type parameter 'T' stands, whose code may store, clone or return it: it could outlive the borrow; clone the value into a local first ('let copy = words.clone()') and capture that, or pass the value to the function value's call as an argument instead
+// expect-error: E3925 at 72:12 containing this function value borrows 'words', which it captured, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it: it could outlive the borrow; clone the value into a local first ('let copy = words.clone()') and capture that, or pass the value to the function value's call as an argument instead

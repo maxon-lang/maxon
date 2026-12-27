@@ -1439,16 +1439,17 @@ captures as it does for `self.count` written out.
 **A closure that borrows does not escape.** A function value holds a borrow when its closure captured one, when it
 took over a value that holds one, and when it is borrowed itself and its origin is unknown: a `let`, `mutates` or
 `sets` parameter of a function type, or a function value a closure captured. One that is owned (a `consumes`
-parameter, a field, an element, a call's result) holds none. A value that holds a borrow may be called, bound to a
+parameter, a field, an element, the result of a call that lends none back) holds none. A tuple with a function value
+in it holds what that value holds. A value that holds a borrow may be called, bound to a
 local with `let`, `var` or `if let` (which ends with its scope, inside the scope of what it borrows), given on by a
-conditional, a `match`, a `try` or a cast, captured by a closure that does the same, and passed to a parameter that
-borrows it. An arm of a `match` or a side of one of the others gives on none that borrows what ends with it, a binding
-of the arm among them. Storing it in a field, an element or a payload, returning it, assigning it to a variable
-declared before it, passing it to `consumes`, copying it with `clone()`, and passing it where a type parameter stands
-(a parameter whose declared type is a type parameter of the callee, whatever its convention, with `async` or without:
-the generic code, checked once, may store, clone or return what it is given there) are `E3925` at the place it
-escapes, naming the captured borrow and the fix: clone the value into a local first (`let copy = value.clone()`) and
-capture that. `maxon fix` writes it for a borrowed parameter of a type that can be copied, as `let name =
+conditional, a `match`, a `try` or a cast, captured by a closure that does the same, and passed to a parameter of a
+function or a method that borrows it. An arm of a `match` or a side of one of the others gives on none that borrows
+what ends with it, a binding of the arm among them. Storing it in a field, an element or a payload, returning it,
+assigning it to a variable declared before it, passing it to `consumes`, copying it with `clone()`, passing it where a
+type parameter stands (a parameter whose declared type is a type parameter of the callee, or a tuple with one at the
+function's place, whatever the convention, with `async` or without: the generic code, checked once, may store, clone
+or return what it is given there) and passing it to a call of a function value that can keep it or give it out are `E3925` at the place it escapes, naming the captured borrow and the
+fix: clone the value into a local first (`let copy = value.clone()`) and capture that. `maxon fix` writes it for a borrowed parameter of a type that can be copied, as `let name =
 name.clone()` on the line before the closure's statement, which the closure then owns; where the block reads the name
 again after the closure, which the clone moved into it, it writes nothing. A parameter of a function type that
 mentions a type parameter (`map`, `filter`, `sortBy`, `function(T) returns U`) only lends the value, so a closure that
@@ -1456,8 +1457,8 @@ borrows may be passed there. For a borrowed parameter of a function type the fix
 `maxon fix` writes: a `consumes` parameter receives only values that own what they hold, which may be stored and
 shared.
 
-While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call it is an
-argument of), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced
+While a function value that borrows lives (the scope of the local it is bound to, or the rest of the call that it is an
+argument of or that runs it), what it borrows is held as a match subject is (`E3186` otherwise): a variable it reads may not be replaced
 as a whole, or changed by a method or a `mutates` argument that takes the whole, though its parts may change, and what a
 mutating closure changes, a variable or a part of one, may not be read, changed, moved or captured again by anything else,
 `self` among them, named or by a field. What can be replaced is a `mutates` or `sets` parameter, a variable lent a place to
@@ -1465,7 +1466,7 @@ change (a `mutates` match binding, the variable of a `for mutates` or a parallel
 String or an `extension` of an interface (`check.mayBeReplaced`); the `self` of a record or an `Array` stays where it
 is, so its methods may be called.
 
-**What a function value borrows is told part by part, and is the same wherever the value waits** (`check.borrowsOf`):
+**What a function value borrows is told part by part, and is the same wherever the value waits** (`check.lentBorrows`):
 the places that the closure's body names, each to read or to change, by what the body does with that part.
 `self.names` in the body borrows that part and leaves `self.notes` free; `self` alone borrows the whole. A function
 value holds them whether it is written in the call or bound to a name before, chosen by a conditional, a `match` or a
@@ -1499,6 +1500,26 @@ first), and through a capture of a closure whose type does not mutate its captur
 result, may be called where it is made and passed to a `mutates` parameter, which changes it for that call alone. A value
 of a type without the clause fits a mutating type; held there, it follows that type's rules, though the closure it shares
 changes nothing.
+
+**A lent function value does not outlive its call.** A `let` or `mutates` parameter of a function type, or of a tuple
+type with a function type in it, is only borrowed, and so is what is taken from it: an item `t.0`, a destructured item,
+a `clone()`. The same holds of a tuple that a call lends back, as `pair(f, n: 1).0` where `pair` is
+`returns borrowed (Reader, Count)`. None of these is returned, stored, thrown, copied, passed to `consumes`, passed
+where a type parameter stands or passed to a call of a function value that can keep it or give it out (`E3925`), and the promise of an `async` call that
+may call one, chosen by a conditional, a `match` or a `try` among others, stays in its scope (`E3212`). The way out is
+`consumes` on the parameter, which receives only values that own what they hold. A call through an interface or a bound
+is judged by the types that the requirement declares, so a method that only borrows a parameter that it declares with a
+type parameter does not meet a requirement that declares a function type there (`E3016`), as an extension's
+`function take(f E) returns E` does not meet `function take(f Reader) returns Reader`.
+
+The code of a function value may be a closure over a type parameter, which its type does not tell, so a call of one is
+judged by where that code can leave what it is given (`check.wayOut`): its result, a `mutates` or `sets` parameter, and
+what it captured where the type `mutates captures`. A result or a parameter is such a place where its type may hold a
+function value (`ast.mayHoldFunction`): a function type, an interface, a type parameter, a promise of anything, whose
+coroutine holds what its call was given, and a tuple, a record, a union, an array, a frozen value, a view or a cursor with
+one of them in it. So `runner(f, 7)` of a `function(Op, Count) returns Count` takes a lent `f`, and `e(f)` of a
+`function(Reader) returns Reader` does not. An `async` call of a function value is judged the same, and its promise is
+tied to what the call was lent.
 
 The collection methods that take a closure (`map`, `filter`, `sortBy`) take it at a parameter of a function type, which
 lends it, so a closure that borrows may be passed to them. A closure's purity and capabilities are not checked beyond its

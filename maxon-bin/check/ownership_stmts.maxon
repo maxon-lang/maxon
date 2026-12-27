@@ -172,7 +172,7 @@ function letStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	if init == 0 'uninitialised'
 		oblige(o, p: p, ms: ms, l: sym, site: site)
 		// Nothing that borrows may be stored in it later (requireHeldBy), so it holds nothing.
-		if holdsBorrowOf(o, p: p, ms: ms, t: o.c.typing.localAt(sym as Count).ty) then o.holders.push(OwnHolder.make(sym, borrows: OwnBorrows.new()))
+		if holdsBorrowOf(o, p: p, ms: ms, t: o.c.typing.localAt(sym as Count).ty) then o.holders.push(OwnHolder.make(sym, kind: HeldKind.ofType, borrows: OwnBorrows.new()))
 		return withFact(s, fact: OwnFact.make(sym, site: site, kind: OwnFactKind.factUninitialised, dest: OwnDest.of(OwnDestKind.destVariable)))
 	end 'uninitialised'
 	let name = o.c.typing.localAt(sym as Count).name.clone()
@@ -2175,7 +2175,7 @@ function armMovedOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	var bindings = ArmBindings.new()
 	bindings.begin(arm)
 	// A function value reads a binding by its name, which the arm ends, whatever it is lent from.
-	let ends = consuming or isFunctionValue(o, p: p, ms: ms, e: value)
+	let ends = consuming or holdsFunction(o, p: p, ms: ms, e: value)
 	while ends and bindings.next(o, ms: ms) 'bindings'
 		ended.push(bindings.local)
 	end 'bindings'
@@ -2745,14 +2745,14 @@ function noteParallelRead(mutates o Ownership, p ast.Project, ms ast.ModuleState
 end 'noteParallelRead'
 
 // noteParallelCall records, for each parallel loop around the call e, what the function values that it calls or is given reach
-// (borrowsOf), which they may do before the iteration ends.
+// (lentBorrows), which they may do before the iteration ends.
 function noteParallelCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo)
 	if o.parallels.isEmpty() then return
 	for value in functionsOf(o, p: p, ms: ms, e: e, call: call, lazy: true) 'functions'
 		let site = offsetOfOwn(o, p: p, ms: ms, node: value)
 		let written = makesClosure(o, p: p, ms: ms, e: value)
 		let caller = functionText(ms.tree(), e: value, written: written, closure: "this closure")
-		for held in borrowsOf(o, p: p, ms: ms, e: value).places 'places'
+		for held in lentBorrows(o, p: p, ms: ms, e: value).places 'places'
 			noteOutsideRead(o, p: p, ms: ms, path: held.path, site: site, changing: site, call: 0 as ast.NodeID, caller: caller)
 		end 'places'
 	end 'functions'

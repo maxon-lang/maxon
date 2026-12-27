@@ -317,8 +317,15 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	end 'started'
 	o.c.typing.consumed.insert(e as Count, value: true)
 	let t = ownType(o, node: e)
-	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) and not givesOn(dest.kind) and not dest.asked 'escapes'
-		requireNoBorrows(o, p: p, ms: ms, e: e, what: "moved into {dest.text()}")
+	let tuple = ast.isTupleType(ms.types, reads: p.types, t: t)
+	// A tuple is never shared as a function value is, so one that borrows may not go on to a branch or a binding either, and the
+	// refusal of a move out of what lends it would advise a copy, which is refused too.
+	if (tuple or (not givesOn(dest.kind) and not dest.asked)) and ast.carriesFunction(ms.types, reads: p.types, t: t) 'escapes'
+		let b = lentBorrows(o, p: p, ms: ms, e: e)
+		if b.any() 'borrows'
+			failBorrows(o, p: p, ms: ms, e: e, b: b, what: "moved into {dest.text()}")
+			if tuple then return refusedMove(o, e: e, s: out)
+		end 'borrows'
 	end 'escapes'
 	if holdsBorrowOf(o, p: p, ms: ms, t: t) then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	if dest.kind == OwnDestKind.destField or dest.kind == OwnDestKind.destReturn or dest.kind == OwnDestKind.destThrow or dest.kind == OwnDestKind.destLiteral 'kept'
@@ -1321,7 +1328,7 @@ end 'heldText'
 
 // capturedBy is whether the expression e writes a closure (makesClosure) that borrows the let local.
 function capturedBy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, local ast.LocalID) returns bool
-	return makesClosure(o, p: p, ms: ms, e: e) and borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
+	return makesClosure(o, p: p, ms: ms, e: e) and lentBorrows(o, p: p, ms: ms, e: e).roots.contains(local)
 end 'capturedBy'
 
 // passesLent is whether a call takes a borrow of the let local among the arguments args: an argument that is a place of
@@ -1356,7 +1363,7 @@ end 'applyStale'
 function endTemporaries(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, value ast.NodeID, consumes s OwnState) returns OwnState
 	if o.stale.count() <= mark then return s
 	let given = ownType(o, node: value)
-	let borrows = holdsBorrowOf(o, p: p, ms: ms, t: given) or ast.hasTypeKind(ms.types, reads: p.types, t: given, kind: ast.TypeKind.funcTy)
+	let borrows = holdsBorrowOf(o, p: p, ms: ms, t: given) or ast.carriesFunction(ms.types, reads: p.types, t: given)
 	var out = s
 	for change in takeStale(o, mark: mark) 'each'
 		if change.temporary 'ends'
@@ -2078,29 +2085,30 @@ function calleeOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 	let out = expr(o, p: p, ms: ms, e: callee, s: s)
 	requireCallable(o, p: p, ms: ms, callee: callee, s: out)
 	hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
+	holdArgument(o, p: p, ms: ms, e: callee, holder: calledClosure)
 	return out
 end 'calleeOwn'
 
-// requireCopiedOwns refuses a copy of a function value, receiver, that holds a borrow.
+let calledClosure = "the closure that this call runs"
+
+// requireCopiedOwns refuses a copy of the value of receiver where a function value in it holds a borrow.
 function requireCopiedOwns(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, receiver ast.NodeID)
-	if ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: receiver), kind: ast.TypeKind.funcTy) then requireNoBorrows(o, p: p, ms: ms, e: receiver, what: "copied with 'clone()'")
+	if holdsFunction(o, p: p, ms: ms, e: receiver) then requireNoBorrows(o, p: p, ms: ms, e: receiver, what: "copied with 'clone()'")
 end 'requireCopiedOwns'
 
 function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
 	for i in 0 upto call.ordered.count() 'args'
 		let arg = call.ordered.get(i)
-		if arg != 0 and onlyLends(o, p: p, ms: ms, call: call, i: i) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
+		if arg != 0 and onlyLends(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
 	end 'args'
 	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType and not ast.isLentCursorCall(ms.tree(), call: e), s: s)
 end 'userCall'
 
-// onlyLends is whether the parameter at i only borrows a function value given to it: a let parameter whose declared type is
-// no type parameter, which a borrowed function value may not stand for (requireNotKept).
-function onlyLends(o Ownership, p ast.Project, ms ast.ModuleState, call ast.CallInfo, i Count) returns bool
+// onlyLends is whether the parameter at i of the call e only borrows a function value given to it: a let parameter that may not keep
+// it (mayKeep).
+function onlyLends(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns bool
 	if call.paramSpecAt(i).conv != ast.Convention.convLet or call.paramSpecAt(i).has(ast.ParamFlag.lazy) then return false
-	let f = call.signature()
-	if f == ast.noFunc or i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.count() then return true
-	return ast.typeKind(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramAt(i).ty) != ast.TypeKind.typeParam
+	return not mayKeep(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg).isSome()
 end 'onlyLends'
 
 // borrowNestedConstants makes the closure written at e, which is only lent, borrow each constant that it captures from the
@@ -2172,7 +2180,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'omitted'
 		let name = call.paramSpecAt(i).name.clone()
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: name.clone())
-		dest.asked = true
+		dest.asked = not ast.ownsValue(call.paramSpecAt(i).conv)
 		if conv == ast.Convention.convMutates then requireWholeStays(o, p: p, ms: ms, call: call, position: table.successor(i), arg: arg)
 		if conv == ast.Convention.convConsumes and call.intrinsic != ast.Intrinsic.intrNone 'handedOn'
 			noteHandedOn(o, p: p, ms: ms, e: arg)
@@ -2187,7 +2195,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		end 'lazy' else 'eager'
 			out = argument(o, p: p, ms: ms, e: arg, conv: conv, dest: dest, s: out)
 		end 'eager'
-		if not out.dead then requireNotKept(o, p: p, ms: ms, call: call, i: i, arg: arg)
+		if not out.dead then requireNotKept(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg)
 		if table.successor(k as Count) < n 'more'
 			hold(o, p: p, ms: ms, place: arg, kind: OwnProjectionKind.projectArgument, byAddress: ast.isByAddress(conv))
 			holdArgument(o, p: p, ms: ms, e: arg)
@@ -2736,18 +2744,19 @@ function gatherAccesses(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'args'
 end 'gatherAccesses'
 
-// functionsOf are the function values that the call e calls or is given, those of its lazy parameters among them where lazy.
+// functionsOf are the function values, and the tuples that hold one, that the call e calls or is given, those of its lazy
+// parameters among them where lazy.
 function functionsOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, lazy bool) returns ast.NodeIDList
 	var out = ast.NodeIDList.create(0)
 	if call.kind == ast.CallKind.callValue then out.push(ast.callExprCallee(ms.tree(), id: e))
 	for i in 0 upto call.ordered.count() 'args'
-		if isFunctionValue(o, p: p, ms: ms, e: call.ordered.get(i)) and (lazy or not call.paramSpecAt(i).has(ast.ParamFlag.lazy)) then out.push(call.ordered.get(i))
+		if holdsFunction(o, p: p, ms: ms, e: call.ordered.get(i)) and (lazy or not call.paramSpecAt(i).has(ast.ParamFlag.lazy)) then out.push(call.ordered.get(i))
 	end 'args'
 	return out
 end 'functionsOf'
 
 // requireFunctionsApart is the law of exclusivity for what the call e reaches through a function value that it is given or that it
-// calls: a place that one borrows (borrowsOf), however the value is written, must not overlap another that the call is given or
+// calls: a place that one borrows (lentBorrows), however the value is written, must not overlap another that the call is given or
 // reaches, where either is changed.
 function requireFunctionsApart(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID)
 	let functions = functionsOf(o, p: p, ms: ms, e: e, call: call, lazy: false)
@@ -2757,7 +2766,7 @@ function requireFunctionsApart(mutates o Ownership, p ast.Project, mutates ms as
 	for value in functions 'functions'
 		let written = makesClosure(o, p: p, ms: ms, e: value)
 		let caller = functionText(ms.tree(), e: value, written: written, closure: "the closure passed to this call")
-		for held in borrowsOf(o, p: p, ms: ms, e: value).places 'places'
+		for held in lentBorrows(o, p: p, ms: ms, e: value).places 'places'
 			o.accesses.push(CallAccess.reached(value, held: held, caller: caller.clone()))
 		end 'places'
 	end 'functions'
@@ -2786,16 +2795,16 @@ function readsScalar(o Ownership, p ast.Project, mutates ms ast.ModuleState, e a
 	return t != ast.noType and not ast.lendsPlace(ms.types, reads: p.types, t: t)
 end 'readsScalar'
 
-// isFunctionValue is whether e, an argument or 0 for none, is a function value.
-function isFunctionValue(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
-	return e != 0 and ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: e), kind: ast.TypeKind.funcTy)
-end 'isFunctionValue'
+// holdsFunction is whether e, an argument or 0 for none, is a function value or a tuple that holds one (ast.carriesFunction).
+function holdsFunction(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	return e != 0 and ast.carriesFunction(ms.types, reads: p.types, t: ownType(o, node: e))
+end 'holdsFunction'
 
 // functionText is how a message names the function value of e, by its words or, where e writes a closure (written), by closure.
 function functionText(tree ast.Tree, e ast.NodeID, written bool, closure String) returns String
 	if written then return closure.clone()
 	// A match spans lines.
-	return "the function value" if tree.kindOf(ast.through(tree, e: e)) == ast.NodeKind.matchExpr else "'{exprText(tree, e: e)}'"
+	return "the function value" if tree.kindOf(ast.through(tree, e: e)) == ast.NodeKind.matchExpr else "'{writtenText(tree, e: e)}'"
 end 'functionText'
 
 function addAccess(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, conv ast.Convention, receiver bool = false, readFirst bool = false)

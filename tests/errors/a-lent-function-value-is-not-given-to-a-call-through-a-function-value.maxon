@@ -1,0 +1,145 @@
+// The code of a function value may be written over a type parameter, and code over one may store, clone or return what it is
+// given, so a function value that borrows, or one that is only lent, is given to no call through a function value whose result,
+// a 'mutates' argument or captures can hold it.
+// unsupported-targets: wasm32-wasi
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+function zero() returns Reader
+	return function() gives 0
+end 'zero'
+
+type Cell uses T where T implements Copyable
+	export var v as T
+	typealias Echo = function(T) returns T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function echo() returns Echo
+		return function(x T) gives x.clone()
+	end 'echo'
+end 'Cell'
+
+typealias ReaderCell = Cell with Reader
+
+type Funcs uses T
+	export var v as T
+	typealias Swap = function(mutates T, consumes T) returns T
+
+	static function swap() returns Swap
+		return function(mutates x T, consumes y T) gives exchange(x, value: y)
+	end 'swap'
+end 'Funcs'
+
+typealias ReaderFuncs = Funcs with Reader
+
+interface Counted
+	function count() returns Count
+end 'Counted'
+
+type Holder uses T implements Counted
+	export var v as T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function count() returns Count
+		return 1
+	end 'count'
+end 'Holder'
+
+type Ways uses T where T implements Copyable
+	export var v as T
+	typealias List = Array with T
+	typealias Wrap = function(T) returns Counted
+	typealias Put = function(T, mutates List) returns Count
+	typealias Late = function(T) returns Promise with Count
+	typealias Keep = function(T) returns Count mutates captures
+
+	static function wrap() returns Wrap
+		return function(x T) gives Holder.make(x.clone())
+	end 'wrap'
+
+	static function put() returns Put
+		return function(x T, mutates l List) gives Self.pushed(x, l: l)
+	end 'put'
+
+	static function late() returns Late
+		return function(x T) gives async Self.held(x.clone())
+	end 'late'
+
+	static function keep(consumes v T) returns Keep
+		let held = v
+		return function(x T) gives Self.stored(x, held: held)
+	end 'keep'
+
+	static function pushed(x T, mutates l List) returns Count
+		l.push(x.clone())
+		return l.count()
+	end 'pushed'
+
+	static function held(x T) returns Count
+		_ = x.clone()
+		return 1
+	end 'held'
+
+	static function stored(x T, mutates held T) returns Count
+		held = x.clone()
+		return 1
+	end 'stored'
+end 'Ways'
+
+typealias ReaderWays = Ways with Reader
+
+typealias Readers = Array with Reader
+
+function returned(f Reader) returns Reader
+	let e = ReaderCell.make(zero()).echo()
+	return e(f)
+end 'returned'
+
+function givenOut(mutates f Reader) returns Reader
+	let e = ReaderFuncs.swap()
+	return e(f, zero())
+end 'givenOut'
+
+function written(s String) returns Reader
+	let e = ReaderCell.make(zero()).echo()
+	return e(function() gives s.byteLength())
+end 'written'
+
+function wrapped(f Reader) returns Counted
+	let e = ReaderWays.wrap()
+	return e(f)
+end 'wrapped'
+
+function put(f Reader, mutates l Readers) returns Count
+	let e = ReaderWays.put()
+	return e(f, l)
+end 'put'
+
+function late(f Reader) returns Promise with Count
+	let e = ReaderWays.late()
+	return e(f)
+end 'late'
+
+function captured(f Reader) returns Count
+	var e = ReaderWays.keep(zero())
+	return e(f)
+end 'captured'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3925 at 102:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type
+// expect-error: E3925 at 107:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type
+// expect-error: E3925 at 112:11 containing this function value borrows 's', which it captured, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it: it could outlive the borrow; clone the value into a local first ('let copy = s.clone()') and capture that, or pass the value to the function value's call as an argument instead
+// expect-error: E3925 at 117:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type
+// expect-error: E3925 at 122:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and which may leave it in an argument that it changes; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type
+// expect-error: E3925 at 127:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and whose result can hold it; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type
+// expect-error: E3925 at 132:11 containing 'f' is a borrowed function value, which may hold borrows of its caller's values, so it cannot be passed to a call of 'e', a function value whose code may be written over a type parameter, and which may keep it in what it captured; take the parameter with 'consumes f' to own it, or pass it to a named function that declares its parameter with a function type

@@ -327,6 +327,13 @@ export function holdsErased(mutates tt TypeSlot, reads TypeTable, t TypeID) retu
 	return holdsKind(tt, reads: reads, t: t, held: Held.erased)
 end 'holdsErased'
 
+// mayHoldFunction is whether a value of the type t may hold a function value that other code put in it, by the parts holdsReply looks
+// through, or lend one, as a cursor and a view do. An interface value and a type parameter may stand for a type that does, and the
+// coroutine of a promise may hold what its call was given, whatever it gives. No service holds one that was sent to it (E3217).
+export function mayHoldFunction(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return holdsKind(tt, reads: reads, t: t, held: Held.function)
+end 'mayHoldFunction'
+
 // heldServiceState is the state of a service that a value of the type t is or holds, by the parts holdsReply looks through, or
 // none where it holds none.
 function heldServiceState(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with TypeID
@@ -358,7 +365,7 @@ end 'heldStateRefusal'
 
 // Held is what holdsKindWithin looks for: a Reply, the owner of a service, the state of one, a view, a promise, what
 // releasesOnDrop does, what copiesThroughTable does, what dropSettles does, what holdsNesting
-// does or what holdsErased does.
+// does, what holdsErased does or what mayHoldFunction does.
 enum Held
 	reply
 	owner
@@ -370,6 +377,7 @@ enum Held
 	settles
 	nesting
 	erased
+	function
 end 'Held'
 
 // isHeld is whether t, of kind, is itself what held looks for.
@@ -383,6 +391,7 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 		settles gives kind == TypeKind.builtinPromise
 		witness gives kind == TypeKind.interfaceTy
 		erased gives kind == TypeKind.primVoid and typeEntry(tt, reads: reads, t: t).name == erasedTypeName
+		function gives kind == TypeKind.funcTy or kind == TypeKind.interfaceTy or kind == TypeKind.typeParam or kind == TypeKind.builtinPromise or kind == TypeKind.builtinReply
 		nesting gives typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).nestsByPromise
 		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (hasDestructor(tt, reads: reads, t: t) or hasNativeDrop(tt, reads: reads, t: t)))
 	end 'held'
@@ -413,8 +422,8 @@ function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held He
 		builtinFrozen gives held != Held.settles and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 		builtinService gives false
-		builtinCursor gives held == Held.promise and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
-		builtinView gives held == Held.promise and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinCursor gives (held == Held.promise or held == Held.function) and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
+		builtinView gives (held == Held.promise or held == Held.function) and argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting, way: way)
 		builtinSlotKey gives false
 		builtinLogSink gives false
 		builtinVector128 gives false

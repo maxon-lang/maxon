@@ -1,0 +1,84 @@
+// A promise of 'async' leaves a function that owns the function values the coroutine may call, or that chooses only among ones
+// that capture nothing. A lent one is chosen and awaited within its call.
+// unsupported-targets: wasm32-wasi
+//> handed on 53 0 53
+//> captureless 0
+//> awaited 53 53 53
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function text(n Count) returns String
+	return "a text long enough to have a box of its own, number {n}"
+end 'text'
+
+function zero() returns Reader
+	return function() gives 0
+end 'zero'
+
+function lengthOf(consumes s String) returns Reader
+	return function() gives s.byteLength()
+end 'lengthOf'
+
+function find(n Count) returns Reader throws Missing
+	if n > 0 then throw Missing.missing
+	return zero()
+end 'find'
+
+function asked(f Reader) returns Count
+	return f()
+end 'asked'
+
+function conditional(consumes f Reader, consumes g Reader, first bool) returns Promise with Count
+	return async asked(f if first else g)
+end 'conditional'
+
+function matched(consumes f Reader, n Count) returns Promise with Count
+	return async asked(match n 'n'
+		0 gives f
+		default gives zero()
+	end 'n')
+end 'matched'
+
+function tried(consumes f Reader, n Count) returns Promise with Count
+	return async asked(try find(n) otherwise f)
+end 'tried'
+
+function captureless(first bool) returns Promise with Count
+	return async asked(zero() if first else zero())
+end 'captureless'
+
+function awaited(f Reader, n Count)
+	let p = async asked(f if n > 0 else zero())
+	let q = async asked(match n 'n'
+		0 gives zero()
+		default gives f
+	end 'n')
+	let r = async asked(try find(n) otherwise f)
+	let first = await p
+	let second = await q
+	let third = await r
+	print("awaited {first} {second} {third}\n")
+end 'awaited'
+
+function borrowing(s String)
+	awaited(function() gives s.byteLength(), n: 1)
+end 'borrowing'
+
+function main() returns ExitCode
+	let p = conditional(lengthOf(text(5)), g: zero(), first: true)
+	let q = matched(lengthOf(text(5)), n: 1)
+	let r = tried(lengthOf(text(5)), n: 1)
+	let first = await p
+	let second = await q
+	let third = await r
+	print("handed on {first} {second} {third}\n")
+	let s = captureless(true)
+	print("captureless {await s}\n")
+	borrowing(text(5))
+	return 0
+end 'main'

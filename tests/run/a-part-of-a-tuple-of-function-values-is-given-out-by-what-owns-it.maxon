@@ -1,0 +1,121 @@
+// A part of a tuple of function values is given out by a function that owns them, and a lent one is read and called within the
+// call, however the part is taken.
+//> picked 3 53
+//> lent 53 53 53
+//> owned 53 53 53
+//> thrown 53
+//> over a type parameter 3
+//> replaced 1 1
+//> beside a copy 1 0
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+typealias Pair = (Reader, Count)
+
+typealias Words = Array with String
+
+union Held implements Error
+	held(f Reader)
+end 'Held'
+
+function text(n Count) returns String
+	return "a text long enough to have a box of its own, number {n}"
+end 'text'
+
+function lengthOf(consumes s String) returns Reader
+	return function() gives s.byteLength()
+end 'lengthOf'
+
+function pick(f Reader) returns borrowed Reader
+	return f
+end 'pick'
+
+function made(n Count) returns Reader
+	return pick(function() gives n)
+end 'made'
+
+function pair(f Reader, n Count) returns borrowed Pair
+	return (f, n)
+end 'pair'
+
+function first(consumes t Pair) returns Reader
+	return t.0
+end 'first'
+
+function member(consumes f Reader) returns Reader
+	let t = pair(f, n: 1)
+	return t.0
+end 'member'
+
+function destructured(consumes f Reader) returns Reader
+	let (g, _) = pair(f, n: 1)
+	return g
+end 'destructured'
+
+function thrown(consumes f Reader) throws Held
+	let t = pair(f, n: 1)
+	throw Held.held(t.0)
+end 'thrown'
+
+function firstOf(t (T, Count)) uses T returns T where T implements Copyable
+	return t.0.clone()
+end 'firstOf'
+
+function called(t Pair) returns Count
+	return t.0()
+end 'called'
+
+function lent(f Reader)
+	let t = pair(f, n: 1)
+	let (g, _) = pair(f, n: 1)
+	print("lent {t.0()} {g()} {called(pair(f, n: 1))}\n")
+end 'lent'
+
+function borrowing(s String)
+	print("picked {made(3)()} {pick(function() gives s.byteLength())()}\n")
+	lent(function() gives s.byteLength())
+end 'borrowing'
+
+function both(t Pair, mutates words Words) returns Count
+	words = Words.create(0)
+	return t.0()
+end 'both'
+
+function replaced(mutates words Words) returns Count
+	let copy = words.clone()
+	let t = pair(function() gives copy.count(), n: 1).clone()
+	words = Words.create(0)
+	return t.0()
+end 'replaced'
+
+function besideACopy(mutates words Words) returns Count
+	let copy = words.clone()
+	return both(pair(function() gives copy.count(), n: 1), words: words)
+end 'besideACopy'
+
+function main() returns ExitCode
+	borrowing(text(5))
+	let a = first((lengthOf(text(5)), 1))
+	let b = member(lengthOf(text(5)))
+	let c = destructured(lengthOf(text(5)))
+	print("owned {a()} {b()} {c()}\n")
+	try thrown(lengthOf(text(5))) otherwise (e) 'caught'
+		let held = match consumes e 'm'
+			held(f) gives f
+		end 'm'
+		print("thrown {held()}\n")
+	end 'caught'
+	let small = 3
+	let t = (function() gives small, 2 as Count)
+	let g = firstOf(t)
+	print("over a type parameter {g()}\n")
+	var words = ["a"]
+	let counted = replaced(words)
+	var more = ["b"]
+	print("replaced {counted} {replaced(more)}\n")
+	var others = ["c"]
+	let beside = besideACopy(others)
+	print("beside a copy {beside} {others.count()}\n")
+	return 0
+end 'main'

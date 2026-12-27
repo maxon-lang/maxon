@@ -74,7 +74,8 @@ type OwnDest
 	// ownerAsked is whether the move is an owner's `stop()`, which a later use through its handle can be
 	// written around (usedAsHandleAfterEnd).
 	var ownerAsked as bool
-	// asked is whether the call that passes the value asks itself whether its callee may keep it (requireNotKept).
+	// asked is whether the call that passes the value to a parameter that only borrows it asks whether its callee may keep it
+	// (requireNotKept).
 	var asked as bool
 
 	static function make(kind OwnDestKind, consumes name String) returns OwnDest
@@ -952,22 +953,25 @@ end 'HeldPlace'
 
 typealias HeldPlaces = Array with HeldPlace
 
-// OwnBorrows is what a function value borrows, which it may not outlive: the places its closure reaches of the variables it
-// captured as borrows, or, for a borrowed function value of unknown origin, the parameter or the capture
-// it is (param or capture), which is assumed to hold borrows of its own. name is the first borrow it holds and
+// OwnBorrows is what a value borrows, which it may not outlive: for the function values that it is or, for a tuple, holds
+// (lentBorrows), the places their closures reach of the variables they captured as borrows, or, for a borrowed one of unknown
+// origin, the parameter or the capture it is (param or capture), which is assumed to hold borrows of its own; and for a value
+// whose type holds a borrow (valueBorrows), the places it was made from. name is the first borrow it holds and
 // mutableName the first variable it changes, for a message. roots are the variables that places lie in.
 type OwnBorrows
 	var name as String
 	var mutableName as String
 	var param as ast.LocalID
 	var capture as ast.LocalID
+	// lentBy is the call that lends the function value that borrows name, or 0 where none does.
+	var lentBy as ast.NodeID
 	// closure is the closure expression that captured name, or 0 where name is not a capture of a closure written here.
 	var closure as ast.NodeID
 	var roots as ast.LocalIDList
 	var places as HeldPlaces
-	// inherits are, for a value whose type holds a borrow, the parameters and bindings whose values it carries what they
-	// borrow, which is not known here; untracked is whether it borrows what cannot be followed, a temporary among it, and
-	// unfollowed whether it borrows anything of that but temporaries of the statement.
+	// inherits are the parameters and bindings whose values it carries what they borrow, which is not known here;
+	// untracked is whether it borrows what cannot be followed, a temporary among it, and unfollowed whether it borrows
+	// anything of that but temporaries of the statement.
 	var inherits as ast.LocalIDList
 	var untracked as bool
 	var unfollowed as bool
@@ -976,11 +980,11 @@ type OwnBorrows
 	var lasting as bool
 
 	static function new() returns OwnBorrows
-		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
+		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, lentBy: 0 as ast.NodeID, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), places: HeldPlaces.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
 	end 'new'
 
 	function any() returns bool
-		return name != "" or mutableName != ""
+		return name != "" or mutableName != "" or untracked
 	end 'any'
 
 	// add records a place the value borrows, of the variable named borrowed.
@@ -999,6 +1003,7 @@ type OwnBorrows
 			self.name = other.name.clone()
 			self.param = other.param
 			self.capture = other.capture
+			self.lentBy = other.lentBy
 			self.closure = other.closure
 		end 'first'
 		if self.mutableName == "" then self.mutableName = other.mutableName.clone()
@@ -1034,13 +1039,21 @@ type OwnBorrows
 	end 'placeIn'
 end 'OwnBorrows'
 
-// OwnHolder is a local bound to a function value that holds borrows, for as long as its scope lasts.
+// HeldKind is which of the borrows of a local's value a holder says: those of the function values in it (lentBorrows), or those that
+// its type holds (valueBorrows). A tuple may hold both.
+enum HeldKind
+	ofFunctions
+	ofType
+end 'HeldKind'
+
+// OwnHolder is a local bound to a value that holds borrows, for as long as its scope lasts.
 type OwnHolder
 	var local as ast.LocalID
+	var kind as HeldKind
 	var borrows as OwnBorrows
 
-	static function make(local ast.LocalID, consumes borrows OwnBorrows) returns OwnHolder
-		return OwnHolder{local: local, borrows: borrows}
+	static function make(local ast.LocalID, kind HeldKind, consumes borrows OwnBorrows) returns OwnHolder
+		return OwnHolder{local: local, kind: kind, borrows: borrows}
 	end 'make'
 end 'OwnHolder'
 
@@ -1285,7 +1298,7 @@ type Ownership
 	// borrowingMatches are the matches being checked that borrow their subject rather than consume it, innermost last: the
 	// fix of a move out of one of their bindings, or of a change of one, names the match.
 	var borrowingMatches as OwnBorrowingMatches
-	// holders are the locals in scope bound to function values that hold borrows, innermost last, and mutableHeld whether
+	// holders are the locals in scope bound to values that hold borrows, innermost last, and mutableHeld whether
 	// the function has made a hold that refuses reads, which only then are looked at.
 	var holders as OwnHolders
 	var mutableHeld as bool

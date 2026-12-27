@@ -4320,13 +4320,47 @@ conditional, a `match` or a `try`, cast, or captured by another closure:
 - The body of a parallel loop that changes its own element does not call a function value that reads the array, or pass one on
   (**E3962**), as it does not read the array itself: another iteration is changing it.
 
-A parameter whose declared type is a type parameter takes no function value that borrows, with `async` or without, since generic
-code may store, clone or return what it is given (**E3925**).
+A parameter whose declared type is a type parameter takes no function value that borrows, alone or in a tuple, with `async`
+or without, since generic code may store, clone or return what it is given (**E3925**). The code of a function value may be a
+closure over a type parameter, which its type does not tell, so a call through one takes none either where that code can
+keep it or give it out: where the result can hold a function value (one itself, a tuple, a record, a union or a collection
+with one in it, an interface value, a promise of anything), where a `mutates` or `sets` parameter can, or where the type
+`mutates captures`. A call of a `function(Reader) returns Count` takes one.
 
 Where the call must change what the closure reads, let the closure own a copy: `let copy = self.names.clone()` before it, and
 `copy` in its body.
 
-**A closure can go anywhere a value can.** A function value is one reference to a record holding the code
+**A function value that is only lent does not outlive the call.** A `let` or `mutates` parameter of a function type, or of a
+tuple type that holds one, may hold what its caller's closure borrows. It is called, bound to a name, captured by a closure
+that does not escape and passed to a function or a method that borrows it, all within the call. It is not returned, stored,
+thrown, copied, passed to a `consumes` parameter, to a type parameter or to a call through a function value that can keep it
+or give it out (**E3925**), and
+neither is a part taken from it (`t.0`, a destructured item, a `clone()` of the tuple) or a part of a tuple that a call lends
+back:
+
+```maxon error
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+function pair(f Reader, n Count) returns borrowed (Reader, Count)
+	return (f, n)
+end 'pair'
+
+function kept(f Reader) returns Reader
+	return pair(f, n: 1).0 // E3925: 'pair(f, n: 1).0' may be 'f', a borrowed function value that 'pair' lends back
+end 'kept'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+
+A function that keeps the value takes it with `consumes`, which receives only function values that own what they hold. An
+`async` call that may call a lent one, chosen by a conditional, a `match` or a `try` among others, keeps its promise in the
+function: it is awaited or cancelled there (**E3212**).
+
+**A closure that owns what it holds can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A plain function is a record that
 lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a

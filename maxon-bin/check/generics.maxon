@@ -468,7 +468,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let sigResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result
 	var fit = WitnessFit.otherSignature
 	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic == sigStatic and (sigStatic or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv == sigConv) 'alike'
-		fit = witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv)
+		fit = witnessMatches(c, p: p, ms: ms, m: m, sig: sig, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv)
 	end 'alike'
 	if fit == WitnessFit.fits 'matches'
 		noteLendRequired(c, p: p, ms: ms, site: site, own: own, sig: sig, method: m)
@@ -492,7 +492,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	// a body that changes its receiver is: the requirement says the caller lends the receiver to be changed.
 	let mStatic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).isStatic
 	let mConv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).selfConv
-	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv) == WitnessFit.fits 'receiver'
+	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, sig: sig, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv) == WitnessFit.fits 'receiver'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).declNode())
@@ -502,7 +502,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'receiver'
 	// One that gives a value where the requirement lends a place is mended by lending it, which its return checks.
 	let mResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result
-	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, want: want, wantResult: mResult, wantConv: sigConv) == WitnessFit.fits 'lends'
+	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, sig: sig, own: own, at: WitnessAt.declaration, want: want, wantResult: mResult, wantConv: sigConv) == WitnessFit.fits 'lends'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
 			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).declNode())
@@ -514,7 +514,13 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	var mend = ""
 	if fit == WitnessFit.otherBrands and brandedByHead(p, ms: ms, sig: sig, want: want) 'head'
 		mend = ": the brands differ, so declare {sigName}() with the brands expected, or change the brands that 'implements' or 'extends' writes for {ifaceName}"
-	end 'head'
+	end 'head' else if fit == WitnessFit.keepsLent 'keeps'
+		let at = keptLentAt(p, ms: ms, m: m, sig: sig).unwrap()
+		let kept = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).paramAt(at).clone()
+		let lent = nameOfType(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).paramAt(at).ty)
+		let declares = "of the type parameter '{nameOfType(p, ms: ms, t: kept.ty)}'" if ast.hasTypeKind(ms.types, reads: p.types, t: kept.ty, kind: ast.TypeKind.typeParam) else "with a type parameter in '{nameOfType(p, ms: ms, t: kept.ty)}'"
+		mend = ": '{kept.name}' is {declares} there, whose code may store, clone or return it, and '{lent}' in the requirement, which only lends the function value; declare a {sigName}() of its own in '{typeName}' that takes a '{lent}'"
+	end 'keeps'
 	lacks.addWrong("{pair.first} (expected {pair.second}){mend}", fix: diag.Fix.none())
 	return true
 end 'requireImplements'
@@ -667,18 +673,19 @@ function signaturePair(c Checker, p ast.Project, ms ast.ModuleState, actual ast.
 	return ClashNames.make(first, second: second, apart: not q.isEmpty())
 end 'signaturePair'
 
-// WitnessFit is whether a method meets a requirement: it does, it takes or gives something else, or it differs in brands
-// alone.
+// WitnessFit is whether a method meets a requirement: it does, it takes or gives something else, it differs in brands
+// alone, or it may keep a function value that the requirement only lends it (keptLentAt).
 enum WitnessFit
 	fits
 	otherSignature
 	otherBrands
+	keepsLent
 end 'WitnessFit'
 
-// witnessMatches is how the method m, which meets a requirement for the type own, fits want, the requirement as it is there:
+// witnessMatches is how the method m, which meets the requirement sig for the type own, fits want, the requirement as it is there:
 // what it takes and gives. A method that an extension of an interface adds does at its instance for own, and one that an extension of the
 // integers adds at the integer type its `Self` is bound to (selfBinding).
-function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, own ast.TypeID, at WitnessAt, want ast.RequirementAt, wantResult ast.ResultConv, wantConv ast.Convention) returns WitnessFit
+function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncID, sig ast.FuncID, own ast.TypeID, at WitnessAt, want ast.RequirementAt, wantResult ast.ResultConv, wantConv ast.Convention) returns WitnessFit
 	var specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.clone()
 	// A message that defers its reply meets a requirement by what its header declares, which its senders await.
 	var ret = ast.replyTypeOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m))
@@ -701,10 +708,23 @@ function witnessMatches(c Checker, p ast.Project, mutates ms ast.ModuleState, m 
 		err = ast.substituteType(ms.types, reads: p.types, t: err, params: generics, args: args)
 	end 'bound'
 	if not sameSpecs(p, ms: ms, a: specs, b: want.specs) or ret != want.result or err != want.thrown then return WitnessFit.otherSignature
+	if keptLentAt(p, ms: ms, m: m, sig: sig).isSome() then return WitnessFit.keepsLent
 	if not meetsResult(p, ms: ms, have: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).result, want: wantResult, wantConv: wantConv, t: ret) then return WitnessFit.otherSignature
 	if not sameBrands(c, p: p, ms: ms, specs: specs, want: want, m: m) then return WitnessFit.otherBrands
 	return WitnessFit.fits
 end 'witnessMatches'
+
+// keptLentAt is the index of a parameter at which the method m may keep a function value that the requirement sig only lends it: one
+// that m declares by a type parameter where sig declares a function type (standsForFunction). A call through the requirement is judged
+// by what sig declares (requireNotKept), and cannot see which method runs.
+function keptLentAt(p ast.Project, ms ast.ModuleState, m ast.FuncID, sig ast.FuncID) returns Option with Count
+	let required = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params.clone()
+	for (i, spec) in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).params.enumerated() 'specs'
+		let lent = (try required.get(i as Count) otherwise panic("check: a requirement of fewer parameters than its witness")).ty
+		if not ast.ownsValue(spec.conv) and standsForFunction(p, ms: ms, declared: spec.ty, given: lent).isSome() then return Option.some(i as Count)
+	end 'specs'
+	return Option.none
+end 'keptLentAt'
 
 // WitnessAt is where a member of an extension of the integers is judged against a requirement: at the conformance's declaration,
 // which stands for every integer type, or at one integer type that is bound to the interface.
@@ -750,7 +770,7 @@ function instanceWitnessLack(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		let m = uniqueMethod(c, p: p, ms: ms, t: arg, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
 		if m == ast.noFunc or not ast.isIntegerSelf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).ownerTy) then continue 'requirements'
 		let want = ast.requirementAt(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, own: arg, req: req)
-		if witnessMatches(c, p: p, ms: ms, m: m, own: arg, at: WitnessAt.instance, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv) == WitnessFit.fits then continue 'requirements'
+		if witnessMatches(c, p: p, ms: ms, m: m, sig: req.sig, own: arg, at: WitnessAt.instance, want: want, wantResult: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).result, wantConv: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).selfConv) == WitnessFit.fits then continue 'requirements'
 		let pair = witnessSignatures(c, p: p, ms: ms, m: m, sig: req.sig, want: want)
 		return Option.some("its method {pair.first} is generic over its `Self`, which is '{nameOfType(p, ms: ms, t: arg)}' here, and does not meet {pair.second}")
 	end 'requirements'

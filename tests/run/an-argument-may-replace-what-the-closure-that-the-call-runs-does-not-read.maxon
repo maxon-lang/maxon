@@ -1,0 +1,68 @@
+// What a call runs is held for what it borrows alone: an argument may replace another variable, and what a function value in a local or
+// a field owns.
+// unsupported-targets: wasm32-wasi
+//> true true true true
+//> true true
+//> a text long enough to have a box of its own, number 8
+typealias Count = int(0 to u64.max)
+
+typealias Asker = function(Count) returns bool
+
+typealias Pair = (Asker, Count)
+
+type Holder
+	export let ask as Asker
+
+	static function make(consumes ask Asker) returns Self
+		return Self{ask: ask}
+	end 'make'
+end 'Holder'
+
+function text(n Count) returns String
+	return "a text long enough to have a box of its own, number {n}"
+end 'text'
+
+function pair(f Asker, n Count) returns borrowed Pair
+	return (f, n)
+end 'pair'
+
+function replace(mutates s String) returns Count
+	s = text(8)
+	return 7
+end 'replace'
+
+function written(s String, mutates other String) returns bool
+	return (function(n Count) gives s == text(n))(replace(other))
+end 'written'
+
+function ofLentTuple(s String, mutates other String) returns bool
+	return pair(function(n Count) gives s == text(n), n: 1).0(replace(other))
+end 'ofLentTuple'
+
+function started(s String, mutates other String) returns bool
+	let p = async (function(n Count) gives s == text(n))(replace(other))
+	return await p
+end 'started'
+
+function ofLocal(s String, mutates other String) returns bool
+	let ask = function(n Count) gives s == text(n)
+	return ask(replace(other))
+end 'ofLocal'
+
+function ofField(h Holder, mutates other String) returns bool
+	return h.ask(replace(other))
+end 'ofField'
+
+function owned() returns Asker
+	let s = text(7)
+	return function(n Count) gives s == text(n)
+end 'owned'
+
+function main() returns ExitCode
+	let s = text(7)
+	var other = text(1)
+	print("{written(s, other: other)} {ofLentTuple(s, other: other)} {started(s, other: other)} {ofLocal(s, other: other)}\n")
+	print("{ofField(Holder.make(owned()), other: other)} {owned()(replace(other))}\n")
+	print("{other}\n")
+	return 0
+end 'main'

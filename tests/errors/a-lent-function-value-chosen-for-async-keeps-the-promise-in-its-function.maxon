@@ -1,0 +1,45 @@
+// A conditional, a 'match' or a 'try' may give a lent parameter to the coroutine, so the promise is tied to it.
+// unsupported-targets: wasm32-wasi
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+enum Missing implements Error
+	missing
+end 'Missing'
+
+function zero() returns Reader
+	return function() gives 0
+end 'zero'
+
+function find(n Count) returns Reader throws Missing
+	if n > 0 then throw Missing.missing
+	return zero()
+end 'find'
+
+function asked(f Reader) returns Count
+	return f()
+end 'asked'
+
+function conditional(f Reader, g Reader, first bool) returns Promise with Count
+	return async asked(f if first else g)
+end 'conditional'
+
+function matched(f Reader, n Count) returns Promise with Count
+	return async asked(match n 'n'
+		0 gives f
+		default gives zero()
+	end 'n')
+end 'matched'
+
+function tried(f Reader, n Count) returns Promise with Count
+	return async asked(try find(n) otherwise f)
+end 'tried'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3212 at 25:9 containing the coroutine of this `async` call may call 'f if first else g' until it ends, and that may come from 'f', a borrowed parameter, so the promise stays in this scope: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on; to hand the promise on, take the parameter with 'consumes f'
+// expect-error: E3212 at 29:9 containing the coroutine of this `async` call may call the function value until it ends, and that may come from 'f', a borrowed parameter, so the promise stays in this scope: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on; to hand the promise on, take the parameter with 'consumes f'
+// expect-error: E3212 at 36:9 containing the coroutine of this `async` call may call 'try find(n) otherwise f' until it ends, and that may come from 'f', a borrowed parameter, so the promise stays in this scope: it is awaited or cancelled and nothing else, never returned, stored, captured, sent or passed on; to hand the promise on, take the parameter with 'consumes f'

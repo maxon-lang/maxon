@@ -1,0 +1,156 @@
+// A function value that owns what it captured, or captured nothing, is given to a call through a function value over a type
+// parameter, which may keep it. A lent one is given on and dropped within its call, also to a function value that has no place to
+// leave it, and a view of a String stands for a type parameter as a String of its own.
+// unsupported-targets: wasm32-wasi
+//> returned 53 0
+//> swapped 53 0
+//> written 53
+//> replaced 1 1 1
+//> lent 53 53
+//> given on 53 2 106
+//> view a text long enough to have a box of its own, number 5
+//> each a b
+typealias Count = int(0 to u64.max)
+
+typealias Reader = function() returns Count
+
+typealias Words = Array with String
+
+function text(n Count) returns String
+	return "a text long enough to have a box of its own, number {n}"
+end 'text'
+
+function zero() returns Reader
+	return function() gives 0
+end 'zero'
+
+type Cell uses T where T implements Copyable
+	export var v as T
+	typealias Echo = function(T) returns T
+
+	static function make(consumes v T) returns Self
+		return Self{v: v}
+	end 'make'
+
+	function echo() returns Echo
+		return function(x T) gives x.clone()
+	end 'echo'
+end 'Cell'
+
+typealias ReaderCell = Cell with Reader
+
+type Uses uses T where T implements Copyable
+	export var v as T
+	typealias List = Array with T
+	typealias Look = function(T) returns Count
+
+	static function look() returns Look
+		return function(x T) gives Self.copies(x)
+	end 'look'
+
+	static function copies(x T) returns Count
+		var held = List.create(0)
+		held.push(x.clone())
+		held.push(x.clone())
+		return held.count()
+	end 'copies'
+end 'Uses'
+
+typealias ReaderUses = Uses with Reader
+
+typealias Runner = function(Reader) returns Count
+
+typealias TextCell = Cell with String
+
+type Funcs uses T
+	export var v as T
+	typealias Swap = function(mutates T, consumes T) returns T
+
+	static function swap() returns Swap
+		return function(mutates x T, consumes y T) gives exchange(x, value: y)
+	end 'swap'
+end 'Funcs'
+
+typealias ReaderFuncs = Funcs with Reader
+
+function lengthOf(consumes s String) returns Reader
+	return function() gives s.byteLength()
+end 'lengthOf'
+
+function echoed(consumes f Reader) returns Reader
+	let e = ReaderCell.make(zero()).echo()
+	return e(f)
+end 'echoed'
+
+function swapped(consumes f Reader) returns Count
+	var held = f
+	let e = ReaderFuncs.swap()
+	let old = e(held, zero())
+	print("swapped {old()} {held()}\n")
+	return old()
+end 'swapped'
+
+function written(s String) returns Reader
+	let e = ReaderCell.make(zero()).echo()
+	let copy = s.clone()
+	return e(function() gives copy.byteLength())
+end 'written'
+
+function replaced(mutates words Words) returns Count
+	let copy = words.clone()
+	let e = ReaderCell.make(zero()).echo()
+	let g = e(function() gives copy.count())
+	words = Words.create(0)
+	return g()
+end 'replaced'
+
+function called(f Reader) returns Count
+	return f()
+end 'called'
+
+function lent(f Reader)
+	let g = f
+	let again = function() gives called(f)
+	print("lent {called(g)} {again()}\n")
+	print("given on {ran(f, runner: called)} {ran(f, runner: ReaderUses.look())} {late(f, runner: called)}\n")
+end 'lent'
+
+function ran(f Reader, runner Runner) returns Count
+	return runner(f)
+end 'ran'
+
+function late(f Reader, runner Runner) returns Count
+	let p = async runner(f)
+	let q = async runner(f if f() > 0 else zero())
+	let first = await p
+	return try first + await q otherwise 0
+end 'late'
+
+function borrowing(s String)
+	lent(function() gives s.byteLength())
+end 'borrowing'
+
+function trimmed(s String) returns String
+	let e = TextCell.make("x").echo()
+	return e(s.trim())
+end 'trimmed'
+
+function main() returns ExitCode
+	let returned = echoed(lengthOf(text(5)))
+	let empty = echoed(zero())
+	print("returned {returned()} {empty()}\n")
+	_ = swapped(lengthOf(text(5)))
+	let kept = written(text(5))
+	print("written {kept()}\n")
+	var words = ["a"]
+	let counted = replaced(words)
+	var more = ["b"]
+	print("replaced {counted} {more.count()} {replaced(more)}\n")
+	borrowing(text(5))
+	let view = trimmed("  {text(5)}  ")
+	print("view {view}\n")
+	let names = ["a", "b"]
+	let copies = names.map(function(x) gives x.clone())
+	print("each {copies.joined(" ")}\n")
+	return 0
+end 'main'

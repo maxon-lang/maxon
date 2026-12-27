@@ -131,7 +131,7 @@ end 'addValueBorrows'
 // addLocalBorrows adds what the value of a local borrows: what the local was bound to, or, for a parameter, 'self' or a
 // binding of a value it does not own, whatever the caller's or the subject's value borrows.
 function addLocalBorrows(o Ownership, local ast.LocalID, mutates out OwnBorrows)
-	match consumes heldBy(o, local: local) 'holder'
+	match consumes heldBy(o, local: local, kind: HeldKind.ofType) 'holder'
 		some(held) then out.addAll(held)
 		none then out.inherits.push(local)
 	end 'holder'
@@ -355,9 +355,10 @@ function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.M
 	if not addCarriedBorrows(o, p: p, ms: ms, e: arg, fallback: fallback, out: out) then return
 	let t = ownType(o, node: arg)
 	if not lendsArgumentPlace(o, p: p, ms: ms, arg: arg, conv: conv) then return
-	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.funcTy) 'function'
-		if capturesNothing(o, p: p, ms: ms, e: arg) then return
-		out.addAll(borrowsOf(o, p: p, ms: ms, e: arg))
+	if ast.carriesFunction(ms.types, reads: p.types, t: t) 'function'
+		// A tuple holds more than its function value, and a constant one may be made where it is read.
+		if not ast.isTupleType(ms.types, reads: p.types, t: t) and capturesNothing(o, p: p, ms: ms, e: arg) then return
+		out.addAll(lentBorrows(o, p: p, ms: ms, e: arg))
 	end 'function'
 	addPlaceBorrows(o, p: p, ms: ms, place: arg, fallback: fallback, out: out)
 end 'addArgumentBorrows'
@@ -465,21 +466,28 @@ end 'addSubjectBorrows'
 // own, the innermost open, which scope names, and borrows what is made and dropped there, a local of ended or one that the scope
 // ends among it, or what cannot be followed: the value is given on past the scope.
 function requireOutlivesScope(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, scope String, ended ast.LocalIDList = ast.LocalIDList.create(0))
-	let calls = isFunctionValue(o, p: p, ms: ms, e: value)
-	if not calls and not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
-	let b = borrowsOf(o, p: p, ms: ms, e: value) if calls else valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
-	var ends = b.untracked
-	for root in b.roots 'roots'
-		let home = homeDepth(o, local: root)
-		ends = ends or ended.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count())
-	end 'roots'
-	if not ends then return
-	if calls 'function'
-		failBorrows(o, p: p, ms: ms, e: value, b: b, what: "given out of {scope}")
-		return
+	if holdsFunction(o, p: p, ms: ms, e: value) 'function'
+		let b = lentBorrows(o, p: p, ms: ms, e: value)
+		if borrowsEnded(o, b: b, ended: ended) 'ends'
+			failBorrows(o, p: p, ms: ms, e: value, b: b, what: "given out of {scope}")
+			return
+		end 'ends'
 	end 'function'
+	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: value)) then return
+	let b = valueBorrows(o, p: p, ms: ms, e: value, fallback: false)
+	if not borrowsEnded(o, b: b, ended: ended) then return
 	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), code: diag.errBorrowEscapes, msg: "this value borrows what ends with {scope}, or what the compiler cannot follow there, and is used after it; bind what it borrows to a variable before {scope}, and make the value from that variable")
 end 'requireOutlivesScope'
+
+// borrowsEnded is whether b holds a local of ended, one that the innermost open scope ends, or what cannot be followed.
+function borrowsEnded(o Ownership, b OwnBorrows, ended ast.LocalIDList) returns bool
+	if b.untracked then return true
+	for root in b.roots 'roots'
+		let home = homeDepth(o, local: root)
+		if ended.contains(root) or (home.isSome() and table.successor(home.unwrap()) == o.scopes.count()) then return true
+	end 'roots'
+	return false
+end 'borrowsEnded'
 
 // bindBorrowHolder records that a local declared here holds what its value borrows, and holds each place it borrows for as
 // long as the local's scope lasts.
@@ -506,7 +514,7 @@ function bindBorrowSet(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	held.bound = e
 	held.borrower = ty
 	holdBorrowed(o, ms: ms, b: b, by: held)
-	o.holders.push(OwnHolder.make(local, borrows: b))
+	o.holders.push(OwnHolder.make(local, kind: HeldKind.ofType, borrows: b))
 end 'bindBorrowSet'
 
 // holdBorrowed holds, as by says of the value that borrows them, each place that b borrows and each let bound to a borrowed
@@ -607,7 +615,7 @@ function requireHeldBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, b
 		fail(o, p: p, site: site, code: diag.errBorrowEscapes, msg: "this value holds a borrow that the compiler cannot follow, so it cannot be stored in '{entry.name}'; declare a variable with the value instead")
 		return
 	end 'untracked'
-	var held = heldBy(o, local: holder)
+	var held = heldBy(o, local: holder, kind: HeldKind.ofType)
 	if entry.isCapture 'captured'
 		var own = OwnBorrows.new()
 		own.inherits.push(holder)

@@ -285,8 +285,27 @@ release's version as its heading when the release is cut.
   what its function value reads is `E3943`, and any use of what it changes is `E3102`.
   What a call lends back, `pick(f)` where `pick` `returns borrowed`, holds what `f` borrows, bound by `let` or by `if let`, so
   storing it, or passing it where a type parameter stands, is `E3925`.
+  So does a tuple that holds one, as `pair(f, n: 1)` lends it: a change of what its function value reads, beside it in a
+  call, is `E3186`, and a `clone()` of the tuple, or passing it where a type parameter stands, as `T` or in `(T, Count)`, is
+  `E3925`.
   Fix: await the promise before the use; or give the closure a copy, `let copy = self.names.clone()` before it and `copy`
   in its body. A closure that names a part, `self.names`, leaves the others free, so name the part and not the whole.
+- A function value that is only lent, a `let` or `mutates` parameter of function type, outlives no call by way of a tuple or
+  of a call through a function value. 0.7.0 compiled these, and **a program could read freed memory**. A lent function
+  value, a closure that borrows, or a tuple that holds either is `E3925` as an argument of a call through a function value
+  that can keep it or give it out, since its code may be written over a type parameter: where its result can hold a
+  function value (`function(Reader) returns Reader`, an array or a record of them, an interface value, any promise), where a
+  `mutates` parameter of it can, or where its type `mutates captures`. Given to any other, as
+  `function(Reader) returns Count`, it stays legal. `E3925` too is returning, storing, throwing or cloning a part of a tuple that a call lends (`t.0`, `pair(f, n: 1).0`, a destructured item, the
+  tuple's `clone()`) or of a `let` or `mutates` tuple parameter, and passing a lent tuple where a type parameter stands.
+  Fix: take the parameter with `consumes` and pass it a function value that owns what it holds, or keep it no longer than the
+  call: call it, or pass it to a named function that declares its parameter with a function type. For a closure that borrows
+  a local, give it a copy to own, `let copy = s.clone()` before it and `copy` in its body.
+- A method that an extension of an interface adds over a type parameter, `function take(f E) returns E` in `extension Seq`,
+  does not meet a requirement that takes a function type there, `function take(f Reader) returns Reader` with `E` bound to
+  `Reader` (`E3016`). A call through the requirement only lends the function value, and the method's code may keep it. 0.7.0
+  compiled it, and **a program could read freed memory**.
+  Fix: declare a `take` of the type's own that takes a `Reader`.
 - The body of a parallel loop that changes its own element does not read the array, by whichever way it reaches it (`E3962`). 0.7.0
   refused only the name of the variable that the loop walks. It compiled a bare field, `parallel x in names` in a method whose body
   changes `x` and reads `names` or `self.names`; a method that reads it; the array that a closure around the loop captured;
