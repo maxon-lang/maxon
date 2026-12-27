@@ -1,7 +1,8 @@
 // The cases of the ownership generator (ownership.maxon) in which a function value waits, and what it borrows is met beside it:
 // given to a call with the place it reads or changes, to a coroutine that the place is changed or read under, to a coroutine of
 // generic code that clones it, or to the iterations of a parallel loop that change the array it reads. And the cases in which a
-// callee gives on a closure that it was only lent, or an argument of the closure's own call replaces what it borrows.
+// callee gives on a closure that it was only lent, or an argument of the closure's own call replaces what it borrows. And
+// those in which a form that has arms gives what one arm borrowed of a temporary made there.
 
 // FunctionForm is how the function value is written where it is given.
 enum FunctionForm
@@ -589,3 +590,239 @@ function functionGivenCase(d CaseDraw, helper String, calm bool) returns CaseTex
 	out.judged(refuses, broken: refuses, code: code, shown: staleKinds())
 	return out
 end 'functionGivenCase'
+
+// ArmForm is a form whose value is what one of its arms gives.
+enum ArmForm
+	conditional = "a conditional"
+	matched = "a match"
+	tryLent = "a try over a call that lends, with a value on a failure"
+	tryOwned = "a try over a call that makes its result, with a value on a failure"
+	tryHandled = "a try over a call that lends, with a block that leaves"
+end 'ArmForm'
+
+// ArmLent is what borrows the array.
+enum ArmLent
+	cursor = "a cursor of an array"
+	view = "a view of an array"
+end 'ArmLent'
+
+// ArmEnd is how long what the form gave is read for.
+enum ArmEnd
+	kept = "bound and read after the statement"
+	within = "read only within the statement, as an argument"
+end 'ArmEnd'
+
+type ArmCase
+	var form as ArmForm
+	// nested is whether the arm of the temporary is itself the form inner, in whose arm the temporary is.
+	var nested as bool
+	var inner as ArmForm
+	// second is whether that arm is the second: the else, the false arm or the fallback.
+	var second as bool
+	var innerSecond as bool
+	var lent as ArmLent
+	var ending as ArmEnd
+	// through is whether what borrows the array is lent on by a call that returns borrowed.
+	var through as bool
+	// outlives is whether the array lies in a local that outlives all that borrows it.
+	var outlives as bool
+	var helper as String
+
+	static function draw(mutates rng Rand, helper String) returns ArmCase
+		let form = chosen(rng, from: ArmForm.allCases)
+		let inner = chosen(rng, from: [ArmForm.conditional, ArmForm.matched, ArmForm.tryLent, ArmForm.tryOwned])
+		var nested = rng.chance(quarterTheTime)
+		var second = rng.chance(halfTheTime)
+		let innerSecond = rng.chance(halfTheTime)
+		let lent = chosen(rng, from: ArmLent.allCases)
+		let ending = chosen(rng, from: ArmEnd.allCases)
+		var through = rng.chance(halfTheTime)
+		let outlives = rng.chance(quarterTheTime)
+		// A block that leaves gives nothing, so only the success of its try has a value. A form is nested where its arm gives a
+		// value: the success of a try takes an array or a place, which no form gives.
+		if form == ArmForm.tryHandled then second = false
+		if not second and form != ArmForm.conditional and form != ArmForm.matched then nested = false
+		// A cursor that a call lends on is moved out of no form that gives a value of its own (E3901), as a view is, so only tries
+		// that lend give it.
+		let lends = form == ArmForm.tryHandled or (form == ArmForm.tryLent and (not nested or inner == ArmForm.tryLent))
+		if lent == ArmLent.cursor and not lends 'owning'
+			through = false
+			if inner == ArmForm.tryLent then nested = false
+		end 'owning'
+		return ArmCase{form: form, nested: nested, inner: inner, second: second, innerSecond: innerSecond, lent: lent, ending: ending, through: through, outlives: outlives, helper: helper.clone()}
+	end 'draw'
+
+	function facts() returns String
+		let around = ", that arm being {inner.rawValue} with it in {armName(innerSecond)}" if nested else ""
+		return "{form.rawValue} with the temporary in {armName(second)}{around}, {lent.rawValue}{" lent on by a call" if through else ""}, {ending.rawValue}, {"the array outliving it" if outlives else "the array a temporary"}"
+	end 'facts'
+
+	function lentType() returns String
+		return match lent 'lent'
+			cursor gives "ArrayIterator {kwWith} Tag"
+			view gives "ArrayView {kwWith} Tag"
+		end 'lent'
+	end 'lentType'
+
+	// borrowing is the value that borrows the array of the parameter, or where temporary of the array of the arm's own.
+	function borrowing(temporary bool) returns String
+		if temporary and not outlives 'made'
+			let over = "{helper}Over(tagsOf(pick))"
+			return "{helper}Lend({over})" if through else over
+		end 'made'
+		if through then return "{helper}Lend({"spareHeld" if temporary else "held"})"
+		return "{helper}Over({"spare" if temporary else "items"})"
+	end 'borrowing'
+
+	// lendable is what a call that lends its argument is given: what borrows an array, lying in a local where it is not the
+	// temporary, since what the call lends lies in its argument.
+	function lendable(temporary bool) returns String
+		if through or (temporary and not outlives) then return self.borrowing(temporary)
+		return "spareHeld" if temporary else "held"
+	end 'lendable'
+
+	// armed writes a form of the arms of which one gives temporary, and the other what borrows the parameter. A form that is
+	// nested has a label of its own.
+	function armed(written ArmForm, inSecond bool, temporary StringList, label String) returns StringList
+		// A conditional gives its first arm where its condition holds, and a try its fallback where its call is told to fail.
+		let holds = "formNo()" if inSecond else "formYes()"
+		let fails = "formYes()" if inSecond else "formNo()"
+		let other = [self.firstOf(written)]
+		let first = other.clone() if inSecond else temporary.clone()
+		let after = temporary.clone() if inSecond else [self.borrowing(false)]
+		return match written 'written'
+			conditional gives abutted([["("], first, [" {kwIf} {holds} {kwElse} "], after, [")"]])
+			matched gives matchOfArms(holds, label: label, first: first, after: after)
+			tryLent gives abutted([["({kwTry} {helper}Same("], first, [", no: {fails}) {kwOtherwise} "], after, [")"]])
+			tryOwned gives abutted([["({kwTry} {helper}Made("], first, [", no: {fails}) {kwOtherwise} "], after, [")"]])
+			tryHandled gives abutted([["{kwTry} {helper}Same("], temporary.clone(), [", no: formNo()) {kwOtherwise} 'h'", "\tpanic(\"a try that does not fail\")", "{kwEnd} 'h'"]])
+		end 'written'
+	end 'armed'
+
+	// firstOf is what the first arm of a form holds where the temporary is in the second.
+	function firstOf(written ArmForm) returns String
+		return match written 'written'
+			conditional or
+			matched gives self.borrowing(false)
+			tryLent or
+			tryHandled gives self.lendable(false)
+			tryOwned gives "items"
+		end 'written'
+	end 'firstOf'
+
+	// born is what the arm of the temporary holds: what borrows the temporary, or for the success of a try over a call that
+	// makes its result, the array.
+	function born(written ArmForm, inSecond bool) returns StringList
+		return match written 'written'
+			conditional or
+			matched gives [self.borrowing(true)]
+			tryLent or
+			tryHandled gives [self.borrowing(true) if inSecond else self.lendable(true)]
+			tryOwned gives [self.borrowing(true) if inSecond else self.array()]
+		end 'written'
+	end 'born'
+
+	function array() returns String
+		return "spare" if outlives else "tagsOf(pick)"
+	end 'array'
+
+	function value() returns StringList
+		if not nested then return self.armed(form, inSecond: second, temporary: self.born(form, inSecond: second), label: "m")
+		let within = self.armed(inner, inSecond: innerSecond, temporary: self.born(inner, inSecond: innerSecond), label: "n")
+		return self.armed(form, inSecond: second, temporary: within, label: "m")
+	end 'value'
+
+	function lines() returns StringList
+		let value = self.value()
+		var read = StringList.create(0)
+		if ending == ArmEnd.kept 'bound'
+			read.append(spliced("{kwLet} r = ", lines: value, after: ""))
+			read.push("{kwLet} later = tagsOf(pick)")
+			read.push(printed("{helper}Read(r)"))
+			read.push(readTags("later"))
+		end 'bound' else 'argument'
+			read.append(spliced("{kwLet} got = {helper}Read(", lines: value, after: ")"))
+			read.push(printed("got"))
+		end 'argument'
+		// Only what the statement names is declared before it.
+		var out = StringList.create(0)
+		let named = read.joined(separator: " ")
+		if containsText(named, needle: "spare") then out.push("{kwLet} spare = tagsOf(pick)")
+		if containsText(named, needle: "spareHeld") then out.push("{kwLet} spareHeld = {helper}Over(spare)")
+		if containsText(named, needle: "(held") then out.push("{kwLet} held = {helper}Over(items)")
+		out.append(read)
+		return out
+	end 'lines'
+
+	function helpers() returns Blocks
+		let over = "{helper}Over"
+		let lend = "{helper}Lend"
+		let same = "{helper}Same"
+		let make = "{helper}Made"
+		let read = "{helper}Read"
+		let run = "{helper}Run"
+		let given = self.lentType()
+		let borrowed = match lent 'lent'
+			cursor gives tried("items.createIterator()", fallback: panicking("no element"))
+			view gives slice("items", count: 3)
+		end 'lent'
+		var out = [block("{kwFunction} {over}(items Tags) {kwReturns} {given}", label: over, body: ["{kwReturn} {borrowed}"])]
+		if through then out.push(block("{kwFunction} {lend}(v {given}) {kwReturns} {kwBorrowed} {given}", label: lend, body: ["{kwReturn} v"]))
+		if self.writes(ArmForm.tryLent) or self.writes(ArmForm.tryHandled) then out.push(block("{kwFunction} {same}(v {given}, no bool) {kwReturns} {kwBorrowed} {given} {kwThrows} Boom", label: same, body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} v"]))
+		if self.writes(ArmForm.tryOwned) then out.push(block("{kwFunction} {make}(items Tags, no bool) {kwReturns} {given} {kwThrows} Boom", label: make, body: ["{kwIf} no {kwThen} {kwThrow} Boom.bang", "{kwReturn} {over}(items)"]))
+		let element = match lent 'lent'
+			cursor gives "v.current()"
+			view gives "digestTags(v)"
+		end 'lent'
+		out.push(block("{kwFunction} {read}(v {given}) {kwReturns} Tag", label: read, body: ["{kwReturn} {element}"]))
+		out.push(block("{kwFunction} {run}(items Tags, pick Tag)", label: run, body: self.lines()))
+		return out
+	end 'helpers'
+
+	function writes(written ArmForm) returns bool
+		return form == written or (nested and inner == written)
+	end 'writes'
+end 'ArmCase'
+
+function armName(second bool) returns String
+	return "the second arm" if second else "the first arm"
+end 'armName'
+
+// abutted is the lines of the expressions written one after another, the first line of each on the last of the one before.
+function abutted(parts Blocks) returns StringList
+	var out = StringList.create(0)
+	for part in parts 'parts'
+		var rest = part.clone()
+		if out.count() > 0 'joined'
+			let tail = out.pop()
+			rest = spliced(tail, lines: rest, after: "")
+		end 'joined'
+		out.append(rest)
+	end 'parts'
+	return out
+end 'abutted'
+
+// matchOfArms is a match expression that gives first where holds does, and after where it does not.
+function matchOfArms(holds String, label String, first StringList, after StringList) returns StringList
+	var out = ["({kwMatch} {holds} '{label}'"]
+	out.append(indented(spliced("{kwTrue} {kwGives} ", lines: first, after: "")))
+	out.append(indented(spliced("{kwFalse} {kwGives} ", lines: after, after: "")))
+	out.push("{kwEnd} '{label}')")
+	return out
+end 'matchOfArms'
+
+// armTemporaryCase gives what borrows an array through a form that has arms, one of them taken at run time making the array as
+// a temporary of its own. The check refuses such a case or keeps the array for as long as it is read, so either verdict holds
+// and what it accepts runs clean. Where the array lies in a local that outlives the borrow, the case is accepted.
+function armTemporaryCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	var c = ArmCase.draw(rng, helper: helper)
+	let facts = c.facts()
+	let temporary = not c.outlives
+	if calm then c.outlives = true
+	var out = CaseText.make(["{kwLet} items = tagsOf(pick)", "{helper}Run(items, pick: pick)", readTags("items")], facts: facts)
+	out.helpers = c.helpers()
+	out.judged(false, broken: false, code: diag.errBorrowEscapes, shown: project.CountList.create(0))
+	if temporary then out.leaveOpen()
+	return out
+end 'armTemporaryCase'

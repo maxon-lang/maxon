@@ -260,6 +260,11 @@ release's version as its heading when the release is cut.
 
 #### Ownership and borrowing
 
+- A binding to what a `try` lends is refused where the value that its fallback makes borrows what ends with the statement,
+  such as a cursor of an array made there: `let r = try same(w, no: true) otherwise lend(over(numbers()))`, and a `try`
+  nested in the fallback that lends a cursor of such an array on a success, are `E3927`. 0.7.0 compiled them, and `r` read
+  freed memory.
+  Fix: bind the array to a variable first and make the cursor from that variable.
 - A value that is not `Droppable`, given as the fallback of a `try` that lends a place
   (`len((try all.get(8) otherwise Conn.open("x")).name)`), is `E3919`, and a promise given so is `E3213`. 0.7.0
   compiled both, and dropped the value without its destructor or cancelled the promise.

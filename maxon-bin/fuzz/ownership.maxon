@@ -124,6 +124,7 @@ enum OwnershipDoor
 	setGiven
 	functionHeld
 	functionGiven
+	armTemporary
 	walkedRead
 	fieldsDrained
 end 'OwnershipDoor'
@@ -141,6 +142,7 @@ function drawnDoors() returns OwnershipDoors
 		out.push(OwnershipDoor.returnedWords)
 		out.push(OwnershipDoor.functionHeld)
 		out.push(OwnershipDoor.functionGiven)
+		out.push(OwnershipDoor.armTemporary)
 		out.push(OwnershipDoor.lentParameter)
 		out.push(OwnershipDoor.walkedRead)
 	end 'more'
@@ -235,6 +237,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		setGiven gives "a sets parameter of a function that throws"
 		functionHeld gives "a function value that borrows a part, beside a use of the part"
 		functionGiven gives "a lent closure given on"
+		armTemporary gives "what borrows an array through a form that has arms"
 		walkedRead gives "a read of an array in the body of a parallel loop that changes each element"
 		fieldsDrained gives "arrays beside each other, each left empty, with one given a value in between"
 	end 'door'
@@ -328,6 +331,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		setGiven gives "Where the call fails its argument has no value, whatever the function gave it: a path that throws leaves the parameter without one, so a failure that leaves the function drops what the parameter was given"
 		functionHeld gives "A function value borrows what its closure captured, part by part ... wherever it waits, bound to a name or written in the call ... beside an argument that overlaps a part it borrows, where either is changed, it is E3186 ... given to an `async` call it lends its parts until the await: changing one it reads is E3943, and any use of one it changes E3102 ... it is not passed where a type parameter stands, with `async` or without: E3925 ... the body of a parallel loop that changes its element calls none that borrows the array: E3962"
 		functionGiven gives "A value that holds a borrow may be called ... given on by a conditional, a `match`, a `try` or a cast ... and passed to a parameter that borrows it ... Storing it in a field, an element or a payload, returning it ... copying it with `clone()`, and passing it where a type parameter stands ... are E3925 ... the promise is tied to it (E3212) ... what it borrows is held ... a variable it reads may not be replaced as a whole (E3186)"
+		armTemporary gives "A value computed in a scope of its own, a branch of a conditional, an arm of a match, either side of a try that gives a value or the argument of a lazy parameter, ends what it makes there, so it borrows none of it (E3927) ... A binding to a borrowed result keeps instead each value its statement makes that it lends from through a fallback ... the value lives until the binding's block ends"
 		walkedRead gives "While it changes its element, the loop holds the array to be changed ... the body has no read of the array in it, by whichever name it reaches it (E3962) ... no view of it made before the loop is still held, nor a value that holds one (E3186)"
 		fieldsDrained gives "once a walk has run to its end the array holds nothing, so dropping it ... drops nothing, until the array is used again (a push, a read, a call that is given it or what holds it ...). A use of what lies beside it, another field of the same record or another variable, is no use of it ... A record with a destructor is ended by a call of one also where walks left all its arrays empty (E3919)"
 	end 'door'
@@ -427,6 +431,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		unendedDropped or
 		setGiven or
 		functionHeld or
+		armTemporary or
 		walkedRead or
 		fieldsDrained gives false
 	end 'door'
@@ -523,6 +528,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		setGiven or
 		functionHeld or
 		functionGiven or
+		armTemporary or
 		walkedRead or
 		fieldsDrained gives false
 	end 'door'
@@ -774,7 +780,8 @@ end 'RefusalStage'
 
 // CaseText is a case's code and its truth: the declarations before its function, the function's body, whether the rule as
 // SUBSET.md states it refuses the case (ruled) and at which stage of the check, whether it breaks at run time (breaks), the
-// codes the checker must give and the interpreter's violations that may show the break.
+// codes the checker must give and the interpreter's violations that may show the break. A case left open may be refused or
+// accepted: a refusal carries its code, and what is accepted runs clean.
 type CaseText
 	var helpers as Blocks
 	var body as StringList
@@ -784,9 +791,10 @@ type CaseText
 	var codes as StringList
 	var kinds as project.CountList
 	var stage as RefusalStage
+	var open as bool
 
 	static function make(consumes body StringList, consumes facts String) returns CaseText
-		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), stage: RefusalStage.standing}
+		return CaseText{helpers: Blocks.create(0), body: body, facts: facts, ruled: false, breaks: false, codes: StringList.create(0), kinds: project.CountList.create(0), stage: RefusalStage.standing, open: false}
 	end 'make'
 
 	// judged records the truth: refused by the stated rule or not, and broken at run time as one of shown shows. code is the
@@ -797,6 +805,11 @@ type CaseText
 		self.codes = [code.clone()]
 		if broken then self.kinds = shown.clone()
 	end 'judged'
+
+	// leaveOpen records that the rule lets the check refuse the case or accept it.
+	function leaveOpen(mutates self)
+		self.open = true
+	end 'leaveOpen'
 end 'CaseText'
 
 // The interpreter's violations that may show a break: a read through a borrow of a lender that changed or was freed, a read of
@@ -1288,6 +1301,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		setGiven or
 		functionHeld or
 		functionGiven or
+		armTemporary or
 		walkedRead or
 		fieldsDrained gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
@@ -1757,6 +1771,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		setGiven or
 		functionHeld or
 		functionGiven or
+		armTemporary or
 		walkedRead or
 		fieldsDrained gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
@@ -2093,6 +2108,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		setGiven gives setGivenCase(d, helper: helper, calm: calm)
 		functionHeld gives functionHeldCase(d, helper: helper, calm: calm)
 		functionGiven gives functionGivenCase(d, helper: helper, calm: calm)
+		armTemporary gives armTemporaryCase(d, helper: helper, calm: calm)
 		walkedRead gives walkedReadCase(d, helper: helper, calm: calm)
 		fieldsDrained gives fieldsDrainedCase(d, helper: helper, calm: calm)
 	end 'door'
@@ -2115,9 +2131,10 @@ export type OwnershipCase implements TruthUnit
 	var stage as RefusalStage
 	// differences are the codes that the case's awaited form adds to what its direct form gets (FormDifference).
 	var differences as StringList
+	var open as bool
 
 	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
-		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage, differences: StringList.create(0)}
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage, differences: StringList.create(0), open: written.open}
 	end 'make'
 
 	// differ records that the case's awaited form meets difference, which refuses a case that the rule accepts.
@@ -2160,10 +2177,15 @@ export type OwnershipCase implements TruthUnit
 	end 'breaks'
 
 	// seen is whether the check claims to see the case as it runs, so that a refusal of it that does not break is a false
-	// one: a case the stated rule refuses that does not break is the check's stated conservatism, and any other is seen.
+	// one: a case the stated rule refuses that does not break is the check's stated conservatism, as is the refusal of a case
+	// left open, and any other is seen.
 	export function seen() returns bool
-		return not ruled or broken
+		return not open and (not ruled or broken)
 	end 'seen'
+
+	function leftOpen() returns bool
+		return open
+	end 'leftOpen'
 
 	// expects is whether code is the one a refusal of the case carries, as its rule gives it where the rule refuses it.
 	export function expects(code String) returns bool

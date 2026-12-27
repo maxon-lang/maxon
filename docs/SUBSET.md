@@ -1075,8 +1075,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   block or inside it may be given a place in the value (`check.madeWithin`), and the statement's next run ends it there
   (`check.endKept`), so a use after that is `E3186`; one declared outside the block, which outlives the value, is `E3927`,
   and so is the statement's new value where it may lie in the value the run before kept, through what holds it (the var
-  itself passed to a call that may return it). A fallback that is a value made there, such as `"#{i}"`, a call's result or a `try` that lends no
-  place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
+  itself passed to a call that may return it). Only the value itself is kept: where it borrows what ends with the statement,
+  as a cursor of an array made there does, the binding is `E3927`. A fallback that is a value made there, such as
+  `"#{i}"`, a call's result or a `try` that lends no place, moves into a local of the enclosing block that the checker declares for it (`check.holdFallback`,
   `ast.fallbackHold`), which is filled only on a failure and dropped where the block ends. An arm of a `match consumes` is
   such a block, and so is the condition of an `if` or a `while`, whose fallback is dropped where that evaluation of the
   condition ends. Nothing can end the value in that local, so the fallback must be `Droppable` (`E3919`, and `E3213` for a

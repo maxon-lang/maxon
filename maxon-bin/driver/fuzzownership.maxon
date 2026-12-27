@@ -188,14 +188,14 @@ function roundVerdict(options FuzzOptions, seed Count, library String, form fuzz
 	return errorVerdict(checked, units: asWritten)
 end 'roundVerdict'
 
-// RoundCalms are, by check of a program, the numbers of the cases calmed in it.
-typealias RoundCalms = Array with project.CountList
-
-// ownershipRefusals is what the check made of the cases of a program: in one check for each stage that a case is refused at
-// (fuzz.RefusalStage), the cases refused at the others calmed, since an error of one keeps a later one from reporting. said
-// gets the codes of each case (codesSaid).
+// ownershipRefusals is what the check made of the cases of a program: in a check for each stage that a case is refused at
+// (fuzz.RefusalStage), the cases refused at the others calmed, since an error of one keeps a later one from reporting. A case
+// that the check refuses and the rule does not keeps one back alike, so it is calmed in the checks after, and a stage that
+// its error may hide is checked again. said gets the codes of each case (codesSaid).
 function ownershipRefusals(options FuzzOptions, seed Count, library String, form fuzz.OwnershipForm, program fuzz.OwnershipProgram, mutates tally UnitTally, mutates said ast.StringList) returns UnitVerdict
-	var rounds = RoundCalms.create(0)
+	var verdict = UnitVerdict.explainedBy(project.CountList.create(0))
+	var unruled = project.CountList.create(0)
+	var checked = false
 	for stage in fuzz.RefusalStage.allCases 'stages'
 		var others = project.CountList.create(0)
 		var present = false
@@ -207,19 +207,35 @@ function ownershipRefusals(options FuzzOptions, seed Count, library String, form
 				others.push(unit.unitNumber())
 			end 'other'
 		end 'cases'
-		if present then rounds.push(others)
+		if not present then continue 'stages'
+		var hidden = true
+		while hidden 'checking'
+			var calmed = others.clone()
+			calmed.append(unruled.clone())
+			let found = roundVerdict(options, seed: seed, library: library, form: form, calmed: calmed, said: said)
+			checked = true
+			hidden = false
+			for number in found.refused 'refused'
+				if refusedByRule(program.cases, number: number) then continue 'refused'
+				unruled.push(number)
+				// What stands is reported whatever else is refused.
+				hidden = stage != fuzz.RefusalStage.standing
+			end 'refused'
+			verdict.join(found)
+		end 'checking'
 	end 'stages'
-	if rounds.count() <= 1 'once'
-		let checked = unitsRun(options, source: program.source, runs: false)
-		codesSaid(checked, cases: program.cases, said: said)
-		return refusalVerdict(checked, units: program.cases, tally: tally)
-	end 'once'
-	var verdict = UnitVerdict.explainedBy(project.CountList.create(0))
-	for calmed in rounds 'rounds'
-		verdict.join(roundVerdict(options, seed: seed, library: library, form: form, calmed: calmed, said: said))
-	end 'rounds'
+	// A program with no case that the rule refuses is checked once, as written.
+	if not checked then verdict.join(roundVerdict(options, seed: seed, library: library, form: form, calmed: project.CountList.create(0), said: said))
 	return truthVerdict(verdict, units: program.cases, tally: tally)
 end 'ownershipRefusals'
+
+// refusedByRule is whether the rule refuses the case of that number.
+function refusedByRule(cases fuzz.OwnershipCases, number Count) returns bool
+	for unit in cases 'cases'
+		if unit.unitNumber() == number then return unit.refused()
+	end 'cases'
+	panic("fuzz: no case {number}")
+end 'refusedByRule'
 
 // OwnershipJudgement is what the judgement of one form of a seed's program came to: why it fails the run, the codes the
 // check gave its cases, and its run with its refused cases calmed, none where the refusals are not the cases'.
