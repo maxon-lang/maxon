@@ -16,6 +16,8 @@ let CodeMember = "code"
 
 let MessageMember = "message"
 
+let DataMember = "data"
+
 let ParseErrorText = "Parse error - request body is not valid JSON"
 
 let DigitZeroByte = 48 as Byte
@@ -41,6 +43,8 @@ export enum ErrorCode
 	serverNotInitialized = -32002
 	requestCancelled = -32800
 	contentModified = -32801
+	headerMismatch = -32020
+	unsupportedProtocolVersion = -32022
 end 'ErrorCode'
 
 export union RequestId
@@ -135,10 +139,16 @@ end 'requestIdAt'
 export type Failure
 	export var code as JsonInt
 	export var text as String
+	// data is the error's `data` member, the root of its own document.
+	export var data = Option.none as Option with JsonDoc
 
 	export static function of(code ErrorCode, text String) returns Failure
 		return Self{code: code.rawValue as JsonInt, text: text.clone()}
 	end 'of'
+
+	export static function withData(code ErrorCode, text String, consumes data JsonDoc) returns Failure
+		return Self{code: code.rawValue as JsonInt, text: text.clone(), data: Option.some(data)}
+	end 'withData'
 
 	export static function received(code JsonInt, text String) returns Failure
 		return Self{code: code, text: text.clone()}
@@ -361,6 +371,10 @@ export function errorResponseText(id RequestId, failure Failure) returns String
 	var error = ObjectBuilder.create()
 	error.putNumber(doc, key: CodeMember, number: failure.code)
 	error.putText(doc, key: MessageMember, text: failure.text)
+	match failure.data 'data'
+		some(held) then error.putNode(DataMember, node: copyNode(held, node: held.root, into: doc))
+		none then break
+	end 'data'
 	let payload = error.finish(doc)
 	return addressedText(id, members: memberText(doc, key: ErrorMember, value: payload))
 end 'errorResponseText'

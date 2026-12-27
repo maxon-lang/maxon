@@ -8,15 +8,12 @@ let HttpSchemePrefix = "http://"
 
 let EphemeralPort = 0 as NetworkPort
 
-let SessionIdRandomBytes = 16 as RandomByteCount
-
 let UnsupportedMediaTypeStatus = 415 as HttpStatusNumber
 
 let HttpStopDeadlineMs = 1000 as SocketDeadlineMs
 
-let ConnectionsPerSession = 4 as Count
-
-let MinIdleTimerDelayMs = 1 as DurationMs
+// MostConnections bounds the connections that are open at once.
+let MostConnections = 32 as Count
 
 let JsonMediaType = "application/json"
 
@@ -28,29 +25,46 @@ let AsciiDigitNine = 57 as Byte
 
 let DecimalRadix = 10 as Count
 
-let SessionIdFieldName = HttpFieldName from "Mcp-Session-Id"
-
 let ProtocolVersionFieldName = HttpFieldName from "MCP-Protocol-Version"
+
+let McpMethodFieldName = HttpFieldName from "Mcp-Method"
+
+let McpNameFieldName = HttpFieldName from "Mcp-Name"
 
 let AllowFieldName = HttpFieldName from "Allow"
 
-let AllowPostDeleteValue = HttpFieldValue from "POST, DELETE"
+let AllowPostValue = HttpFieldValue from "POST"
+
+// A header value that cannot be written as it is comes as its Base64 between these.
+let Base64HeaderPrefix = "=?base64?"
+
+let Base64HeaderSuffix = "?="
+
+// NamedParameter is the parameter that a method's `Mcp-Name` header repeats, where it has one.
+union NamedParameter
+	named(key String)
+	unnamed
+end 'NamedParameter'
+
+function nameParameterOf(method String) returns NamedParameter
+	if method == MethodToolsCall then return NamedParameter.named(ParamsNameKey)
+	if method == MethodResourcesRead then return NamedParameter.named(UriKey)
+	return NamedParameter.unnamed
+end 'nameParameterOf'
 
 type HttpConfig
 	var port as NetworkPort
-	var idleTimeoutMs as DurationMs
-	var maxSessions as Count
 	var exitOnStdinEof as bool
 
-	static function make(port NetworkPort, idleTimeoutMs DurationMs, maxSessions Count, exitOnStdinEof bool) returns HttpConfig
-		return Self{port: port, idleTimeoutMs: idleTimeoutMs, maxSessions: maxSessions, exitOnStdinEof: exitOnStdinEof}
+	static function make(port NetworkPort, exitOnStdinEof bool) returns HttpConfig
+		return Self{port: port, exitOnStdinEof: exitOnStdinEof}
 	end 'make'
 
 	function serverConfig() returns ServerConfig
 		var config = ServerConfig.create()
 		config.maxBodyBytes = StreamMessageCap as HttpByteCap
 		// A connection waits for its deferred answer before reading again, so its one arrival also bounds the inbox.
-		config.maxConnections = ConnectionCap.atMost(try self.maxSessions * ConnectionsPerSession otherwise panic("mcp: the session limit fits the connection cap"))
+		config.maxConnections = ConnectionCap.atMost(MostConnections)
 		return config
 	end 'serverConfig'
 end 'HttpConfig'
@@ -60,28 +74,6 @@ union McpStart
 	http(config HttpConfig)
 	refused(problem String)
 end 'McpStart'
-
-enum McpOptionKind
-	http
-	idleTimeout
-	maxSessions
-end 'McpOptionKind'
-
-typealias SeenMcpOptions = Array with McpOptionKind
-
-function optionKindOf(word String) returns Option with McpOptionKind
-	if word == commandline.mcpHttpFlag or word.startsWith(commandline.mcpHttpFlagPrefix) then return Option.some(McpOptionKind.http)
-	if word.startsWith(commandline.mcpIdleTimeoutFlagPrefix) then return Option.some(McpOptionKind.idleTimeout)
-	return Option.some(McpOptionKind.maxSessions) if word.startsWith(commandline.mcpMaxSessionsFlagPrefix) else Option.none
-end 'optionKindOf'
-
-function markOptionSeen(mutates seen SeenMcpOptions, kind McpOptionKind) returns bool
-	for existing in seen 'scan'
-		if existing == kind then return false
-	end 'scan'
-	seen.push(kind)
-	return true
-end 'markOptionSeen'
 
 function parseHttpPortWord(word String) returns Option with NetworkPort
 	if word == commandline.mcpHttpFlag then return Option.some(EphemeralPort)
@@ -95,63 +87,18 @@ end 'parseHttpPortWord'
 // parseMcpOptions is how the server starts on words; ordered is whether it was given the order's flag
 // (commandline.exitOnStdinEofFlag), with which an HTTP server, too, ends at the end of its standard input.
 function parseMcpOptions(words StringArray, ordered bool) returns McpStart
-	var httpMode = false
-	var port = EphemeralPort
-	var idleTimeoutSeconds = commandline.mcpDefaultIdleTimeoutSeconds
-	var maxSessions = commandline.mcpDefaultMaxSessions
-	var seen = SeenMcpOptions.create(0)
-	var firstHttpOnly = Option.none as Option with String
+	var port = Option.none as Option with NetworkPort
 	for word in words 'words'
-		let foundKind = optionKindOf(word)
-		if not foundKind.isSome() then return McpStart.refused("unexpected argument: {word}")
-		let kind = foundKind.unwrap()
-		if not markOptionSeen(seen, kind: kind) then return McpStart.refused("{word} was given more than once")
-		if kind == McpOptionKind.http 'httpOpt'
-			let parsedPort = parseHttpPortWord(word)
-			if not parsedPort.isSome() then return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
-			httpMode = true
-			port = parsedPort.unwrap()
-		end 'httpOpt' else 'bounded'
-			noteHttpOnly(firstHttpOnly, word: word)
-			let option = BoundedOption.idleTimeout() if kind == McpOptionKind.idleTimeout else BoundedOption.maxSessions()
-			let parsed = parseBoundedDecimal(try word.cutPrefix(option.prefix) otherwise panic("mcp: the flag begins with its prefix"), low: option.low, high: option.high)
-			if not parsed.isSome() then return McpStart.refused("{word} is invalid: expected a whole number{option.unit} from {option.low} to {option.high}")
-			if kind == McpOptionKind.idleTimeout 'idle'
-				idleTimeoutSeconds = parsed.unwrap()
-			end 'idle' else 'sessions'
-				maxSessions = parsed.unwrap()
-			end 'sessions'
-		end 'bounded'
+		if word != commandline.mcpHttpFlag and not word.startsWith(commandline.mcpHttpFlagPrefix) then return McpStart.refused("unexpected argument: {word}")
+		if port.isSome() then return McpStart.refused("{word} was given more than once")
+		port = parseHttpPortWord(word)
+		if not port.isSome() then return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
 	end 'words'
-	if not httpMode 'stdioMode'
-		return match consumes firstHttpOnly 'httpOnly'
-			some(option) gives McpStart.refused("{option} requires {commandline.mcpHttpFlag}")
-			none gives McpStart.stdio
-		end 'httpOnly'
-	end 'stdioMode'
-	let idleMs = try (idleTimeoutSeconds * (MillisecondsPerSecond as Count)) as DurationMs otherwise panic("parseMcpOptions: idle timeout within DurationMs range")
-	return McpStart.http(HttpConfig.make(port, idleTimeoutMs: idleMs, maxSessions: maxSessions, exitOnStdinEof: ordered))
+	return match port 'port'
+		some(given) gives McpStart.http(HttpConfig.make(given, exitOnStdinEof: ordered))
+		none gives McpStart.stdio
+	end 'port'
 end 'parseMcpOptions'
-
-function noteHttpOnly(mutates first Option with String, word String)
-	if not first.isSome() then first = Option.some(word.clone())
-end 'noteHttpOnly'
-
-// BoundedOption is a flag that states a whole number within bounds; unit is what the refusal says after "a whole number".
-type BoundedOption
-	var prefix as String
-	var low as Count
-	var high as Count
-	var unit as String
-
-	static function idleTimeout() returns BoundedOption
-		return Self{prefix: commandline.mcpIdleTimeoutFlagPrefix.clone(), low: commandline.mcpMinIdleTimeoutSeconds, high: commandline.mcpMaxIdleTimeoutSeconds, unit: " of seconds"}
-	end 'idleTimeout'
-
-	static function maxSessions() returns BoundedOption
-		return Self{prefix: commandline.mcpMaxSessionsFlagPrefix.clone(), low: commandline.mcpMinMaxSessions, high: commandline.mcpMaxMaxSessions, unit: ""}
-	end 'maxSessions'
-end 'BoundedOption'
 
 function looksLikeHostSpelling(raw String) returns bool
 	return raw.contains(":") or raw.contains(".") or raw.contains("/") or raw.toLower() == LocalhostName
@@ -174,36 +121,26 @@ end 'parseBoundedDecimal'
 
 union ExtraAnswerField
 	none
-	allowPostDelete
-	sessionToken(value String)
+	allowPost
 end 'ExtraAnswerField'
 
 function jsonAnswer(status StatusCode, body String, extra ExtraAnswerField = ExtraAnswerField.none) returns HttpAnswer
 	var fields = HttpFields.create()
 	try fields.add(HttpFieldName.contentType, value: HttpFieldValue.json) otherwise panic("http: Content-Type is a valid header")
 	match extra 'extra'
-		allowPostDelete then try fields.add(AllowFieldName, value: AllowPostDeleteValue) otherwise panic("http: Allow is a valid header")
-		sessionToken(value) then try fields.add(SessionIdFieldName, value: try HttpFieldValue.of(value) otherwise panic("http: minted session id is valid header value")) otherwise panic("http: Mcp-Session-Id is a valid header")
+		allowPost then try fields.add(AllowFieldName, value: AllowPostValue) otherwise panic("http: Allow is a valid header")
 		none then break
 	end 'extra'
 	return HttpAnswer.create(status, fields: fields, body: body)
 end 'jsonAnswer'
 
-function httpFailureAnswer(status StatusCode, failure jsonrpc.Failure, extra ExtraAnswerField = ExtraAnswerField.none) returns HttpAnswer
-	return jsonAnswer(status, body: jsonrpc.errorResponseText(jsonrpc.RequestId.unaddressed, failure: failure), extra: extra)
+function httpFailureAnswer(status StatusCode, failure jsonrpc.Failure, id jsonrpc.RequestId = jsonrpc.RequestId.unaddressed, extra ExtraAnswerField = ExtraAnswerField.none) returns HttpAnswer
+	return jsonAnswer(status, body: jsonrpc.errorResponseText(id, failure: failure), extra: extra)
 end 'httpFailureAnswer'
 
 function httpError(status StatusCode, text String, code jsonrpc.ErrorCode = jsonrpc.ErrorCode.invalidRequest, extra ExtraAnswerField = ExtraAnswerField.none) returns HttpAnswer
 	return httpFailureAnswer(status, failure: jsonrpc.Failure.of(code, text: text), extra: extra)
 end 'httpError'
-
-function httpJsonAnswer(body String, sessionToken Option with String) returns HttpAnswer
-	let extra = match sessionToken 'token'
-		some(value) gives ExtraAnswerField.sessionToken(value.clone())
-		none gives ExtraAnswerField.none
-	end 'token'
-	return jsonAnswer(StatusCode.ok, body: body, extra: extra)
-end 'httpJsonAnswer'
 
 function httpEmptyAnswer(status StatusCode) returns HttpAnswer
 	return HttpAnswer.create(status, fields: HttpFields.create(), body: "")
@@ -215,19 +152,21 @@ type RequestFacts
 	var hosts as StringArray
 	var origins as StringArray
 	var contentTypes as StringArray
-	var sessionIds as StringArray
 	var protocolVersions as StringArray
+	var mcpMethods as StringArray
+	var mcpNames as StringArray
 
-	static function make(method HttpMethod, consumes target String, consumes hosts StringArray, consumes origins StringArray, consumes contentTypes StringArray, consumes sessionIds StringArray, consumes protocolVersions StringArray) returns RequestFacts
-		return Self{method: method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions}
+	static function make(method HttpMethod, consumes target String, consumes hosts StringArray, consumes origins StringArray, consumes contentTypes StringArray, consumes protocolVersions StringArray, consumes mcpMethods StringArray, consumes mcpNames StringArray) returns RequestFacts
+		return Self{method: method, target: target, hosts: hosts, origins: origins, contentTypes: contentTypes, protocolVersions: protocolVersions, mcpMethods: mcpMethods, mcpNames: mcpNames}
 	end 'make'
 
 	static function from(head RequestHead) returns RequestFacts
 		var hosts = StringArray.create(0)
 		var origins = StringArray.create(0)
 		var contentTypes = StringArray.create(0)
-		var sessionIds = StringArray.create(0)
 		var protocolVersions = StringArray.create(0)
+		var mcpMethods = StringArray.create(0)
+		var mcpNames = StringArray.create(0)
 		let count = head.fieldCount()
 		for i in 0 upto count 'fields'
 			let name = head.fieldName(i)
@@ -237,20 +176,17 @@ type RequestFacts
 				origins.push(head.fieldValue(i).value())
 			end 'origin' else if name.equals(HttpFieldName.contentType) 'contentType'
 				contentTypes.push(head.fieldValue(i).value())
-			end 'contentType' else if name.equals(SessionIdFieldName) 'sessionId'
-				sessionIds.push(head.fieldValue(i).value())
-			end 'sessionId' else if name.equals(ProtocolVersionFieldName) 'protocolVersion'
+			end 'contentType' else if name.equals(ProtocolVersionFieldName) 'protocolVersion'
 				protocolVersions.push(head.fieldValue(i).value())
-			end 'protocolVersion'
+			end 'protocolVersion' else if name.equals(McpMethodFieldName) 'mcpMethod'
+				mcpMethods.push(head.fieldValue(i).value())
+			end 'mcpMethod' else if name.equals(McpNameFieldName) 'mcpName'
+				mcpNames.push(head.fieldValue(i).value())
+			end 'mcpName'
 		end 'fields'
-		return Self.make(head.method, target: head.target(), hosts: hosts, origins: origins, contentTypes: contentTypes, sessionIds: sessionIds, protocolVersions: protocolVersions)
+		return Self.make(head.method, target: head.target(), hosts: hosts, origins: origins, contentTypes: contentTypes, protocolVersions: protocolVersions, mcpMethods: mcpMethods, mcpNames: mcpNames)
 	end 'from'
 end 'RequestFacts'
-
-function singleField(values StringArray) returns Option with String
-	if values.count() == 0 then return Option.none
-	return Option.some(values.get(0).clone())
-end 'singleField'
 
 function admittedField(head RequestHead, name HttpFieldName) returns Option with String
 	return match consumes head.field(name) 'field'
@@ -259,23 +195,29 @@ function admittedField(head RequestHead, name HttpFieldName) returns Option with
 	end 'field'
 end 'admittedField'
 
-type SessionHeaders
+// McpHeaders are the headers of a POST that say what its body does.
+type McpHeaders
 	let method as HttpMethod
-	let sessionId as Option with String
 	let protocolVersion as Option with String
+	let mcpMethod as Option with String
+	let mcpName as Option with String
+
+	static function make(method HttpMethod, consumes protocolVersion Option with String, consumes mcpMethod Option with String, consumes mcpName Option with String) returns Self
+		return Self{method: method, protocolVersion: protocolVersion, mcpMethod: mcpMethod, mcpName: mcpName}
+	end 'make'
 
 	static function from(head RequestHead) returns Self
-		return Self{method: head.method, sessionId: admittedField(head, name: SessionIdFieldName), protocolVersion: admittedField(head, name: ProtocolVersionFieldName)}
+		return Self.make(head.method, protocolVersion: admittedField(head, name: ProtocolVersionFieldName), mcpMethod: admittedField(head, name: McpMethodFieldName), mcpName: admittedField(head, name: McpNameFieldName))
 	end 'from'
-end 'SessionHeaders'
+end 'McpHeaders'
 
 type HttpArrival
-	var facts as SessionHeaders
+	var headers as McpHeaders
 	var body as String
 	var responder as HttpResponder
 
-	static function make(consumes facts SessionHeaders, consumes body String, consumes responder HttpResponder) returns HttpArrival
-		return Self{facts: facts, body: body, responder: responder}
+	static function make(consumes headers McpHeaders, consumes body String, consumes responder HttpResponder) returns HttpArrival
+		return Self{headers: headers, body: body, responder: responder}
 	end 'make'
 
 	function discard(consumes self)
@@ -283,76 +225,30 @@ type HttpArrival
 	end 'discard'
 end 'HttpArrival'
 
-union HttpEvent
-	request(arrival HttpArrival)
-	idleSweep
-
-	function discard(consumes self)
-		match consumes self 'event'
-			request(arrival) then arrival.discard()
-			idleSweep then return
-		end 'event'
-	end 'discard'
-end 'HttpEvent'
-
-union IdleTimerSlot
-	armed(timer Timer)
-	none
-end 'IdleTimerSlot'
-
-function cancelIdleSlot(consumes slot IdleTimerSlot)
-	match consumes slot 'slot'
-		armed(running) then running.cancel()
-		none then return
-	end 'slot'
-end 'cancelIdleSlot'
-
-typealias HttpEventQueue = jsonrpc.InboxQueue with HttpEvent
+typealias HttpArrivalQueue = jsonrpc.InboxQueue with HttpArrival
 
 service HttpInbox implements Ends has stopPolicy Drain
-	var queue as HttpEventQueue
-	var timer as IdleTimerSlot
+	var queue as HttpArrivalQueue
 
 	static function create() returns Self
-		return Self{queue: HttpEventQueue.create(), timer: IdleTimerSlot.none}
+		return Self{queue: HttpArrivalQueue.create()}
 	end 'create'
 
-	export function armIdle(mutates self, delayMs DurationMs)
-		let post = self.handle.post(HttpInbox.Message.idleElapsed)
-		cancelIdleSlot(exchange(self.timer, value: IdleTimerSlot.armed(Timer.notifyAfter(delayMs, message: post))))
-	end 'armIdle'
-
-	export function disarmIdle(mutates self)
-		cancelIdleSlot(exchange(self.timer, value: IdleTimerSlot.none))
-	end 'disarmIdle'
-
-	export function isIdleArmed() returns bool
-		return match self.timer 'slot'
-			armed(_) gives true
-			none gives false
-		end 'slot'
-	end 'isIdleArmed'
-
-	export function idleElapsed(mutates self)
-		self.queue.put(HttpEvent.idleSweep)
-	end 'idleElapsed'
-
-	export function next(mutates self) returns HttpEvent throws ReplyStopped
+	export function next(mutates self) returns HttpArrival throws ReplyStopped
 		let asked = reply.later()
 		self.queue.takeOrWait(asked)
 		return
 	end 'next'
 
 	export function deliver(mutates self, consumes arrival HttpArrival) has backlogPolicy Keep
-		self.queue.put(HttpEvent.request(arrival))
+		self.queue.put(arrival)
 	end 'deliver'
 
 	function finish(consumes self)
-		cancelIdleSlot(self.timer)
 		let pending = self.queue
 		var drained = pending.drain()
-		for event in drained.drain() 'remaining'
-			event.discard()
+		for arrival in drained.drain() 'remaining'
+			arrival.discard()
 		end 'remaining'
 	end 'finish'
 end 'HttpInbox'
@@ -370,10 +266,10 @@ type McpHttpHandler implements HttpHandler
 	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
-		let facts = SessionHeaders.from(exchange.request)
-		let body = String.from(exchange.requestBody) if facts.method == HttpMethod.post else ""
+		let headers = McpHeaders.from(exchange.request)
+		let body = String.from(exchange.requestBody) if headers.method == HttpMethod.post else ""
 		let (responder, answered) = exchange.respondLater()
-		let arrival = HttpArrival.make(facts, body: body, responder: responder)
+		let arrival = HttpArrival.make(headers, body: body, responder: responder)
 		try self.inbox.deliver(arrival) otherwise (e) 'stopped'
 			match consumes e 'why'
 				serviceStopped(returned) then returned.discard()
@@ -387,15 +283,13 @@ end 'McpHttpHandler'
 type HeldRequest
 	var owner as CallOwner
 	var responder as HttpResponder
-	var mintedToken as Option with String
 
-	static function make(consumes owner CallOwner, consumes responder HttpResponder, consumes mintedToken Option with String) returns HeldRequest
-		return Self{owner: owner, responder: responder, mintedToken: mintedToken}
+	static function make(consumes owner CallOwner, consumes responder HttpResponder) returns HeldRequest
+		return Self{owner: owner, responder: responder}
 	end 'make'
 
 	function answer(consumes self, text String)
-		let response = httpJsonAnswer(text, sessionToken: self.mintedToken)
-		self.responder.respond(response)
+		self.responder.respond(jsonAnswer(StatusCode.ok, body: text))
 	end 'answer'
 
 	function abandon(consumes self)
@@ -409,19 +303,9 @@ typealias OptionalStdinWatch = Option with StdioTransport
 
 function httpEventWait(consumes inbox HttpInbox.handle) returns SessionEvent
 	let asked = try inbox.next() otherwise return SessionEvent.arrival(Arrival.ended)
-	let event = try await asked otherwise return SessionEvent.arrival(Arrival.ended)
-	return match consumes event 'event'
-		request(arrival) gives SessionEvent.arrival(Arrival.http(arrival))
-		idleSweep gives SessionEvent.idleSweep
-	end 'event'
+	let arrival = try await asked otherwise return SessionEvent.arrival(Arrival.ended)
+	return SessionEvent.arrival(Arrival.http(arrival))
 end 'httpEventWait'
-
-function idleTimerDelayMs(session Session, timeoutMs DurationMs, nowMs InstantMs = Clock.nowMs()) returns Option with DurationMs
-	return match session.earliestIdleRemainingMs(timeoutMs, nowMs: nowMs) 'remaining'
-		some(delay) gives Option.some(delay if delay >= MinIdleTimerDelayMs else MinIdleTimerDelayMs)
-		none gives Option.none
-	end 'remaining'
-end 'idleTimerDelayMs'
 
 union HttpStart
 	started(endpoint HttpEndpoint)
@@ -461,18 +345,6 @@ type HttpEndpoint
 		return async httpEventWait(self.inbox.handle)
 	end 'listen'
 
-	function rearmIdle(session Session)
-		match idleTimerDelayMs(session, timeoutMs: self.config.idleTimeoutMs) 'delay'
-			some(ms) then try self.inbox.handle.armIdle(ms) otherwise ignore
-			none then try self.inbox.handle.disarmIdle() otherwise ignore
-		end 'delay'
-	end 'rearmIdle'
-
-	function isIdleArmed() returns bool
-		let asked = try self.inbox.handle.isIdleArmed() otherwise return false
-		return await asked
-	end 'isIdleArmed'
-
 	function closeForShutdown()
 		self.inbox.requestStop()
 		match self.stdinWatch 'watch'
@@ -493,37 +365,12 @@ type HttpEndpoint
 	end 'finish'
 end 'HttpEndpoint'
 
-union IncomingHttpMessage
-	initializeRequest(id jsonrpc.RequestId)
-	initializeNotification
-	request(id jsonrpc.RequestId)
-	noReply
-end 'IncomingHttpMessage'
-
-function classifyHttpMessage(message jsonrpc.Message) returns IncomingHttpMessage
-	return match message 'message'
-		request(id, method, _) gives IncomingHttpMessage.initializeRequest(id.clone()) if method == jsonrpc.InitializeMethod else IncomingHttpMessage.request(id.clone())
-		notification(method, _) gives IncomingHttpMessage.initializeNotification if method == jsonrpc.InitializeMethod else IncomingHttpMessage.noReply
-		result or
-		failure gives IncomingHttpMessage.noReply
-	end 'message'
-end 'classifyHttpMessage'
-
-union PostAdmission
-	ready(doc JsonDoc, message jsonrpc.Message, kind IncomingHttpMessage)
-	refused(answer HttpAnswer)
-end 'PostAdmission'
-
-union SessionLookup
-	found(client ClientId)
-	refused(answer HttpAnswer)
-end 'SessionLookup'
-
 function repeatedHeaderName(facts RequestFacts) returns Option with String
 	if facts.hosts.count() > 1 then return Option.some(HttpFieldName.host.name())
 	if facts.origins.count() > 1 then return Option.some(HttpFieldName.origin.name())
-	if facts.sessionIds.count() > 1 then return Option.some(SessionIdFieldName.name())
 	if facts.protocolVersions.count() > 1 then return Option.some(ProtocolVersionFieldName.name())
+	if facts.mcpMethods.count() > 1 then return Option.some(McpMethodFieldName.name())
+	if facts.mcpNames.count() > 1 then return Option.some(McpNameFieldName.name())
 	return Option.none
 end 'repeatedHeaderName'
 
@@ -539,63 +386,104 @@ function admitHead(facts RequestFacts, port NetworkPort) returns HttpAdmission
 	let repeated = repeatedHeaderName(facts)
 	if repeated.isSome() then return HttpAdmission.refused(httpError(StatusCode.badRequest, text: "Bad Request: repeated {repeated.unwrap()} header"))
 	if facts.target != McpRoutePath then return HttpAdmission.refused(httpError(StatusCode.notFound, text: "Not Found: only {McpRoutePath} is served"))
-	if facts.method != HttpMethod.post and facts.method != HttpMethod.delete then return HttpAdmission.refused(httpError(StatusCode.methodNotAllowed, text: "Method Not Allowed: use POST or DELETE", extra: ExtraAnswerField.allowPostDelete))
-	if facts.method == HttpMethod.delete 'delete'
-		match consumes protocolVersionRefusal(singleField(facts.protocolVersions)) 'version'
-			some(answer) then return HttpAdmission.refused(answer)
-			none then break
-		end 'version'
-		match consumes sessionIdRefusal(singleField(facts.sessionIds)) 'id'
-			some(answer) then return HttpAdmission.refused(answer)
-			none then break
-		end 'id'
-		return HttpAdmission.accepted
-	end 'delete'
+	if facts.method != HttpMethod.post then return HttpAdmission.refused(httpError(StatusCode.methodNotAllowed, text: "Method Not Allowed: use POST", extra: ExtraAnswerField.allowPost))
 	if facts.contentTypes.count() != 1 or not isJsonMediaType(facts.contentTypes.get(0)) then return HttpAdmission.refused(httpError(StatusCode.other(UnsupportedMediaTypeStatus), text: "Unsupported Media Type: {HttpFieldName.contentType.name()} must be {JsonMediaType}"))
 	return HttpAdmission.accepted
 end 'admitHead'
 
-function protocolVersionRefusal(version Option with String) returns Option with HttpAnswer
-	if not version.isSome() or version.holds(ProtocolVersion) then return Option.none
-	return Option.some(httpError(StatusCode.badRequest, text: "Bad Request: unsupported {ProtocolVersionFieldName.name()} (expected {ProtocolVersion})"))
-end 'protocolVersionRefusal'
+// PostAdmission is what a POST asks: a request to serve, a message that takes no answer, or one refused.
+union PostAdmission
+	request(id jsonrpc.RequestId, doc JsonDoc, message jsonrpc.Message)
+	accepted(doc JsonDoc, message jsonrpc.Message)
+	refused(answer HttpAnswer)
+end 'PostAdmission'
 
-// The body must parse first because initialize is exempt from the protocol-version check.
-function admitPost(version Option with String, body String) returns PostAdmission
+function admitPost(headers McpHeaders, methods McpMethods, body String) returns PostAdmission
 	match consumes jsonrpc.parse(body) 'parsed'
 		refused(refusal) then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: failureOfRefusal(refusal)))
-		accepted(doc, message) then return admitParsedPost(version, doc: doc, message: message)
+		accepted(doc, message) then return admitMessage(headers, methods: methods, doc: doc, message: message)
 	end 'parsed'
 end 'admitPost'
 
-function admitParsedPost(version Option with String, consumes doc JsonDoc, consumes message jsonrpc.Message) returns PostAdmission
-	let kind = classifyHttpMessage(message)
-	let isInit = match kind 'kind'
-		initializeRequest gives true
-		initializeNotification or
-		request or
-		noReply gives false
-	end 'kind'
-	if not isInit 'checkVersion'
-		match consumes protocolVersionRefusal(version) 'ver'
-			some(answer) then return PostAdmission.refused(answer)
-			none then break
-		end 'ver'
-	end 'checkVersion'
-	return PostAdmission.ready(doc, message: message, kind: kind)
-end 'admitParsedPost'
+function admitMessage(headers McpHeaders, methods McpMethods, consumes doc JsonDoc, consumes message jsonrpc.Message) returns PostAdmission
+	return match message 'message'
+		request(id, method, params) gives admitRequest(headers, methods: methods, id: id.clone(), method: method.clone(), params: params, doc: doc, message: message.clone())
+		notification or
+		result or
+		failure gives PostAdmission.accepted(doc, message: message)
+	end 'message'
+end 'admitMessage'
 
-function sessionIdRefusal(id Option with String) returns Option with HttpAnswer
-	if id.isSome() and not id.holds("") then return Option.none
-	return Option.some(httpError(StatusCode.badRequest, text: "Bad Request: missing {SessionIdFieldName.name()} header"))
-end 'sessionIdRefusal'
+// admitRequest checks a request in the order that decides its refusal: the handshake's `initialize`, the headers beside what
+// the body names, the revision the body names, and the method.
+function admitRequest(headers McpHeaders, methods McpMethods, consumes id jsonrpc.RequestId, consumes method String, params JsonNodeId, consumes doc JsonDoc, consumes message jsonrpc.Message) returns PostAdmission
+	let read = revisionOf(doc, params: params)
+	if method == jsonrpc.InitializeMethod 'opening'
+		match read 'named'
+			handshake then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: handshakeRefusal(doc, params: params), id: id))
+			stateless or
+			refused then break
+		end 'named'
+	end 'opening'
+	let mismatch = headerMismatch(headers, method: method, doc: doc, params: params)
+	if mismatch.isSome() then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.headerMismatch, text: "Header mismatch: {mismatch.unwrap()}"), id: id))
+	match consumes read 'revision'
+		handshake then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.invalidParams, text: "Invalid params: {namesNoRevisionText()}"), id: id))
+		refused(failure) then return PostAdmission.refused(httpFailureAnswer(StatusCode.badRequest, failure: failure, id: id))
+		stateless then break
+	end 'revision'
+	if not methods.stateless.has(method) then return PostAdmission.refused(httpFailureAnswer(StatusCode.notFound, failure: jsonrpc.Failure.of(jsonrpc.ErrorCode.methodNotFound, text: "Method not found - {method}"), id: id))
+	return PostAdmission.request(id, doc: doc, message: message)
+end 'admitRequest'
 
-function resolveHttpClient(session Session, token String) returns SessionLookup
-	return match session.clientByToken(token) 'client'
-		some(id) gives SessionLookup.found(id)
-		none gives SessionLookup.refused(httpError(StatusCode.notFound, text: "Not Found: unknown or expired {SessionIdFieldName.name()}"))
-	end 'client'
-end 'resolveHttpClient'
+// handshakeRefusal is the answer of an `initialize`, which opens a revision that is served over stdio alone.
+function handshakeRefusal(doc JsonDoc, params JsonNodeId) returns jsonrpc.Failure
+	let requested = try doc.getString(params, key: "protocolVersion") otherwise ""
+	return unsupportedRevision("Unsupported protocol version: `{jsonrpc.InitializeMethod}` opens revision {ProtocolVersion}, which is served over stdio alone; over HTTP the server serves revision {StatelessVersion}, which needs no handshake", requested: requested)
+end 'handshakeRefusal'
+
+// headerMismatch is why the headers of a request do not say what its body does.
+function headerMismatch(headers McpHeaders, method String, doc JsonDoc, params JsonNodeId) returns Option with String
+	if not headers.protocolVersion.isSome() then return Option.some(missingHeaderText(ProtocolVersionFieldName))
+	let version = bodyRevision(doc, params: params)
+	if version.isSome() and not headers.protocolVersion.holds(version.unwrap()) then return Option.some("{ProtocolVersionFieldName.name()} is not the revision that `params._meta` names")
+	if not headers.mcpMethod.isSome() then return Option.some(missingHeaderText(McpMethodFieldName))
+	if not headers.mcpMethod.holds(method) then return Option.some("{McpMethodFieldName.name()} is not the body's method, `{method}`")
+	return match nameParameterOf(method) 'parameter'
+		named(key) gives nameMismatch(headers.mcpName, doc: doc, params: params, key: key)
+		unnamed gives Option.none
+	end 'parameter'
+end 'headerMismatch'
+
+function missingHeaderText(name HttpFieldName) returns String
+	return "the {name.name()} header is missing"
+end 'missingHeaderText'
+
+// nameMismatch is why `Mcp-Name` does not repeat the parameter `key`. A body without that parameter is refused by its method.
+function nameMismatch(sent Option with String, doc JsonDoc, params JsonNodeId, key String) returns Option with String
+	if not sent.isSome() then return Option.some(missingHeaderText(McpNameFieldName))
+	let named = try doc.getString(params, key: key) otherwise return Option.none
+	let decoded = decodedHeader(sent.clone().unwrap())
+	if decoded.holds(named) then return Option.none
+	return Option.some("{McpNameFieldName.name()} is not `params.{key}`, `{named}`")
+end 'nameMismatch'
+
+// decodedHeader is the value that a header carries, none where it is Base64 that does not decode.
+function decodedHeader(value String) returns Option with String
+	if not value.startsWith(Base64HeaderPrefix) or not value.endsWith(Base64HeaderSuffix) then return Option.some(value.clone())
+	let start = Base64HeaderPrefix.byteLength()
+	if value.byteLength() < start + Base64HeaderSuffix.byteLength() then return Option.some(value.clone())
+	let endAt = try value.byteLength() - Base64HeaderSuffix.byteLength() otherwise panic("decodedHeader: the value holds its suffix")
+	let bytes = try Base64.decode(value.sliceBytes(start, endPos: endAt)) otherwise return Option.none
+	return Option.some(String.from(bytes))
+end 'decodedHeader'
+
+// bodyRevision is the revision that a request's body names, none where it names none as text.
+function bodyRevision(doc JsonDoc, params JsonNodeId) returns Option with String
+	let meta = try doc.getChild(params, key: MetaKey) otherwise return Option.none
+	let version = try doc.getString(meta, key: VersionMetaKey) otherwise return Option.none
+	return Option.some(version)
+end 'bodyRevision'
 
 function isAllowedHost(value String, port NetworkPort) returns bool
 	let lower = value.toLower()
@@ -618,137 +506,37 @@ function isJsonMediaType(value String) returns bool
 	return value.sliceBytes(0, endPos: endAt).trim().toLower() == JsonMediaType
 end 'isJsonMediaType'
 
-function mintSessionId() returns String
-	#if bootstrap(true)
-		return Hex.encode(try Random.bytes(SessionIdRandomBytes) otherwise panic("mcp: the system gave no random bytes for a session id"))
-	#else
-		var source = Random.create()
-		return Hex.encode(source.bytes(SessionIdRandomBytes))
-	#endif
-end 'mintSessionId'
-
 function failureOfRefusal(refusal jsonrpc.Refusal) returns jsonrpc.Failure
 	return match refusal 'refusal'
 		refused(_, failure) gives failure.clone()
 	end 'refusal'
 end 'failureOfRefusal'
 
-function handleHttpArrival(mutates session Session, mutates transport Transport, methods SessionMethods, consumes arrival HttpArrival)
-	transport.sweepIdle(session)
-	if arrival.facts.method == HttpMethod.delete 'delete'
-		match consumes resolveHttpClient(session, token: arrival.facts.sessionId.unwrap()) 'deleted'
-			found(clientId) then endDeletedClient(session, transport: transport, clientId: clientId, responder: arrival.responder)
-			refused(answer) then arrival.responder.respond(answer)
-		end 'deleted'
-		transport.rearmIdle(session)
-		return
-	end 'delete'
-	match consumes admitPost(arrival.facts.protocolVersion, body: arrival.body) 'admitted'
+function handleHttpArrival(mutates session Session, mutates transport Transport, methods McpMethods, consumes arrival HttpArrival)
+	match consumes admitPost(arrival.headers, methods: methods, body: arrival.body) 'admitted'
 		refused(answer) then arrival.responder.respond(answer)
-		ready(doc, message, kind) then handleAdmittedPost(session, transport: transport, methods: methods, sessionId: arrival.facts.sessionId, responder: arrival.responder, doc: doc, message: message, kind: kind)
+		accepted(doc, message) then acceptHttpMessage(session, transport: transport, methods: methods, responder: arrival.responder, doc: doc, message: message)
+		request(id, doc, message) then dispatchHttpRequest(session, transport: transport, methods: methods, id: id, responder: arrival.responder, doc: doc, message: message)
 	end 'admitted'
-	transport.rearmIdle(session)
 end 'handleHttpArrival'
 
-function endDeletedClient(mutates session Session, mutates transport Transport, clientId ClientId, consumes responder HttpResponder)
-	session.endClient(clientId)
-	transport.abandonClient(clientId)
-	responder.respond(httpEmptyAnswer(StatusCode.noContent))
-end 'endDeletedClient'
-
-function handleAdmittedPost(mutates session Session, mutates transport Transport, methods SessionMethods, consumes sessionId Option with String, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message, consumes kind IncomingHttpMessage)
-	match consumes kind 'kind'
-		initializeRequest(reqId) then handleHttpInitialize(session, transport: transport, methods: methods, sessionId: sessionId, reqId: reqId, responder: responder, doc: doc, message: message)
-		initializeNotification then handleInitNotification(sessionId, responder: responder)
-		request(reqId) then handleSessionMessage(session, transport: transport, methods: methods, sessionId: sessionId, reqId: Option.some(reqId), responder: responder, doc: doc, message: message)
-		noReply then handleSessionMessage(session, transport: transport, methods: methods, sessionId: sessionId, reqId: Option.none, responder: responder, doc: doc, message: message)
-	end 'kind'
-end 'handleAdmittedPost'
-
-function handleInitNotification(sessionId Option with String, consumes responder HttpResponder)
-	if sessionId.isSome() 'unexpectedId'
-		responder.respond(httpError(StatusCode.badRequest, text: "Bad Request: initialize must not carry {SessionIdFieldName.name()}"))
-		return
-	end 'unexpectedId'
-	responder.respond(httpEmptyAnswer(StatusCode.accepted))
-end 'handleInitNotification'
-
-function handleSessionMessage(mutates session Session, mutates transport Transport, methods SessionMethods, consumes sessionId Option with String, consumes reqId Option with jsonrpc.RequestId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
-	let refused = sessionIdRefusal(sessionId)
-	if refused.isSome() 'missing'
-		responder.respond(refused.unwrap())
-		return
-	end 'missing'
-	match consumes resolveHttpClient(session, token: sessionId.unwrap()) 'client'
-		refused(answer) then responder.respond(answer)
-		found(clientId) then dispatchSessionMessage(session, transport: transport, methods: methods, client: clientId, reqId: reqId, responder: responder, doc: doc, message: message)
-	end 'client'
-end 'handleSessionMessage'
-
-function dispatchSessionMessage(mutates session Session, mutates transport Transport, methods SessionMethods, client ClientId, consumes reqId Option with jsonrpc.RequestId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
-	match consumes reqId 'id'
-		some(id) then dispatchHttpRequest(session, transport: transport, methods: methods, client: client, id: id, mintedToken: Option.none, responder: responder, doc: doc, message: message)
-		none then dispatchHttpNoReply(session, transport: transport, methods: methods, client: client, responder: responder, doc: doc, message: message)
-	end 'id'
-end 'dispatchSessionMessage'
-
-function handleHttpInitialize(mutates session Session, mutates transport Transport, methods SessionMethods, sessionId Option with String, consumes reqId jsonrpc.RequestId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
-	if sessionId.isSome() 'hasId'
-		responder.respond(httpError(StatusCode.badRequest, text: "Bad Request: initialize must not carry {SessionIdFieldName.name()}"))
-		return
-	end 'hasId'
-	let maxSessions = transport.httpMaxSessions()
-	if session.clients.count() >= maxSessions 'full'
-		responder.respond(httpError(StatusCode.tooManyRequests, text: "Too Many Requests: maximum number of sessions ({maxSessions}) reached", code: jsonrpc.ErrorCode.internalError))
-		return
-	end 'full'
-	let token = mintSessionId()
-	let clientId = transport.allocateClientId()
-	session.openHttpClient(clientId, token: token.clone())
-	dispatchHttpRequest(session, transport: transport, methods: methods, client: clientId, id: reqId, mintedToken: Option.some(token), responder: responder, doc: doc, message: message)
-end 'handleHttpInitialize'
-
-function dispatchHttpRequest(mutates session Session, mutates transport Transport, methods SessionMethods, client ClientId, consumes id jsonrpc.RequestId, consumes mintedToken Option with String, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
-	let owner = CallOwner.of(client, id: id.clone())
-	if transport.hasHeld(owner) 'duplicate'
-		responder.respond(httpError(StatusCode.badRequest, text: "Bad Request: a request with this id is already in flight"))
-		return
-	end 'duplicate'
-	session.updateClient(client, action: ClientUpdate.beginRequest)
+// Each POST owns its call, under a client of its own.
+function dispatchHttpRequest(mutates session Session, mutates transport Transport, methods McpMethods, consumes id jsonrpc.RequestId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
+	let client = transport.allocateClientId()
+	transport.holdResponder(CallOwner.of(client, id: id.clone()), responder: responder)
 	match consumes receiveParsed(session, methods: methods, client: client, doc: doc, message: message) 'handled'
-		reply(answer) then answerImmediateHttp(session, transport: transport, owner: owner, mintedToken: mintedToken, responder: responder, answer: answer)
-		deferred(deferredId) then transport.holdResponder(CallOwner.of(client, id: deferredId), responder: responder, mintedToken: mintedToken)
+		reply(answer) then transport.deliver(client, id: Option.some(id), text: answer)
+		deferred then break
 		silent or
-		peerResponse then abandonAndPanic(responder, reason: "dispatchHttpRequest: a JSON-RPC request produced no reply or deferral")
+		peerResponse then panic("dispatchHttpRequest: a JSON-RPC request produced no reply or deferral")
 	end 'handled'
 end 'dispatchHttpRequest'
 
-function answerImmediateHttp(mutates session Session, mutates transport Transport, consumes owner CallOwner, consumes mintedToken Option with String, consumes responder HttpResponder, answer String)
-	let client = owner.client
-	let id = owner.id.clone()
-	transport.holdResponder(owner, responder: responder, mintedToken: mintedToken)
-	transport.deliver(client, id: Option.some(id), text: answer)
-	session.updateClient(client, action: ClientUpdate.endRequest, mustExist: false)
-end 'answerImmediateHttp'
-
-function abandonAndPanic(consumes responder HttpResponder, reason String)
-	responder.abandon()
-	panic("{reason}")
-end 'abandonAndPanic'
-
-function dispatchHttpNoReply(mutates session Session, mutates transport Transport, methods SessionMethods, client ClientId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
-	match consumes receiveParsed(session, methods: methods, client: client, doc: doc, message: message) 'handled'
+function acceptHttpMessage(mutates session Session, mutates transport Transport, methods McpMethods, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
+	match consumes receiveParsed(session, methods: methods, client: transport.allocateClientId(), doc: doc, message: message) 'handled'
 		silent or
-		peerResponse then finishHttpNoReply(session, transport: transport, client: client, responder: responder)
+		peerResponse then responder.respond(httpEmptyAnswer(StatusCode.accepted))
 		reply or
-		deferred then abandonAndPanic(responder, reason: "dispatchHttpNoReply: a notification or peer response produced a request reply")
+		deferred then panic("acceptHttpMessage: a notification or peer response produced a request reply")
 	end 'handled'
-end 'dispatchHttpNoReply'
-
-function finishHttpNoReply(mutates session Session, mutates transport Transport, client ClientId, consumes responder HttpResponder)
-	for owner in session.takeCancelled() 'cancelled'
-		if transport.abandonCall(owner) then session.updateClient(owner.client, action: ClientUpdate.endRequest, mustExist: false)
-	end 'cancelled'
-	session.updateClient(client, action: ClientUpdate.touch)
-	responder.respond(httpEmptyAnswer(StatusCode.accepted))
-end 'finishHttpNoReply'
+end 'acceptHttpMessage'

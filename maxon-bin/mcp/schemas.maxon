@@ -1,0 +1,171 @@
+// What `tools/list` says of a tool besides its arguments: its annotations and the schema of its structured answer. A schema
+// requires `tool` alone and restricts no further properties, so that a failure's answer and another compiler's conform.
+
+// Hints are a tool's annotations. All four are listed, since MCP takes `destructiveHint` and `openWorldHint` as true when
+// they are not.
+type Hints
+	var readOnly as bool
+	var destructive as bool
+	var idempotent as bool
+	var openWorld as bool
+
+	// reading is a tool that changes nothing and runs none of the user's code.
+	static function reading(openWorld bool) returns Hints
+		return Self{readOnly: true, destructive: false, idempotent: false, openWorld: openWorld}
+	end 'reading'
+
+	// repeatable is a tool that destroys nothing and that changes nothing more when called again.
+	static function repeatable(openWorld bool) returns Hints
+		return Self{readOnly: false, destructive: false, idempotent: true, openWorld: openWorld}
+	end 'repeatable'
+
+	// acting is a tool that changes state and destroys nothing.
+	static function acting(openWorld bool) returns Hints
+		return Self{readOnly: false, destructive: false, idempotent: false, openWorld: openWorld}
+	end 'acting'
+
+	// destroying is a tool that may change or remove what was there.
+	static function destroying(openWorld bool) returns Hints
+		return Self{readOnly: false, destructive: true, idempotent: false, openWorld: openWorld}
+	end 'destroying'
+
+	function node(mutates doc JsonDoc) returns JsonNodeId
+		var annotations = jsonrpc.ObjectBuilder.create()
+		annotations.putBool(doc, key: "readOnlyHint", flag: self.readOnly)
+		annotations.putBool(doc, key: "destructiveHint", flag: self.destructive)
+		annotations.putBool(doc, key: "idempotentHint", flag: self.idempotent)
+		annotations.putBool(doc, key: "openWorldHint", flag: self.openWorld)
+		return annotations.finish(doc)
+	end 'node'
+end 'Hints'
+
+enum OutputShape
+	text
+	wholeNumber
+	object
+	textList
+	objectList
+
+	function schemaType() returns String
+		return match self 'shape'
+			text gives "string"
+			wholeNumber gives "integer"
+			object gives ObjectType
+			textList or
+			objectList gives "array"
+		end 'shape'
+	end 'schemaType'
+end 'OutputShape'
+
+// OutputProperty is a member of a tool's structured answer.
+type OutputProperty
+	var name as String
+	var shape as OutputShape
+	var description as String
+
+	static function make(consumes name String, shape OutputShape, consumes description String) returns OutputProperty
+		return Self{name: name, shape: shape, description: description}
+	end 'make'
+
+	function schema(mutates doc JsonDoc) returns JsonNodeId
+		var schema = jsonrpc.ObjectBuilder.create()
+		schema.putText(doc, key: SchemaKey.valueType.rawValue, text: self.shape.schemaType())
+		match self.shape 'shape'
+			textList then schema.putNode(SchemaKey.items.rawValue, node: typedSchema(OutputShape.text, doc: doc))
+			objectList then schema.putNode(SchemaKey.items.rawValue, node: typedSchema(OutputShape.object, doc: doc))
+			text or
+			wholeNumber or
+			object then break
+		end 'shape'
+		schema.putText(doc, key: SchemaKey.description.rawValue, text: self.description)
+		return schema.finish(doc)
+	end 'schema'
+end 'OutputProperty'
+
+typealias OutputProperties = Array with OutputProperty
+
+function typedSchema(shape OutputShape, mutates doc JsonDoc) returns JsonNodeId
+	var schema = jsonrpc.ObjectBuilder.create()
+	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: shape.schemaType())
+	return schema.finish(doc)
+end 'typedSchema'
+
+// outputSchema is the schema of an answer whose members are `tool`, `error` and those of output.
+function outputSchema(output OutputProperties, mutates doc JsonDoc) returns JsonNodeId
+	var properties = jsonrpc.ObjectBuilder.create()
+	for property in [OutputProperty.make(ToolKey, shape: OutputShape.text, description: "The tool that answered."), OutputProperty.make(ErrorKey, shape: OutputShape.text, description: "Why the call failed, when it did.")] 'common'
+		properties.putNode(property.name, node: property.schema(doc))
+	end 'common'
+	for property in output 'output'
+		properties.putNode(property.name, node: property.schema(doc))
+	end 'output'
+	var required = JsonNodeIdArray.create(0)
+	required.push(doc.add(jsonrpc.textNode(ToolKey)))
+	var schema = objectSchema(properties, required: required, doc: doc)
+	return schema.finish(doc)
+end 'outputSchema'
+
+// objectSchema is the schema of an object, for its caller to finish.
+function objectSchema(mutates properties jsonrpc.ObjectBuilder, consumes required JsonNodeIdArray, mutates doc JsonDoc) returns jsonrpc.ObjectBuilder
+	var schema = jsonrpc.ObjectBuilder.create()
+	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: ObjectType)
+	schema.putNode(SchemaKey.properties.rawValue, node: properties.finish(doc))
+	schema.putNode(SchemaKey.required.rawValue, node: doc.add(JsonNode.arrayNode(required)))
+	return schema
+end 'objectSchema'
+
+// compilerOutput is the member that names the compiler a call ran.
+function compilerOutput() returns OutputProperty
+	return OutputProperty.make(CompilerKey, shape: OutputShape.text, description: "The path of the compiler that answered.")
+end 'compilerOutput'
+
+// childOutput are the members that every tool which runs a compiler answers, and those of added.
+function childOutput(consumes added OutputProperties = OutputProperties.create(0)) returns OutputProperties
+	var output = [compilerOutput(), OutputProperty.make(ExitCodeKey, shape: OutputShape.wholeNumber, description: "The compiler's exit code."), OutputProperty.make(StdoutKey, shape: OutputShape.text, description: "What the compiler wrote to standard output."), OutputProperty.make(StderrKey, shape: OutputShape.text, description: "What the compiler wrote to standard error.")]
+	output.append(added)
+	return output
+end 'childOutput'
+
+// reportOutput is the output of a tool whose compiler prints a JSON report.
+function reportOutput(consumes what String) returns OutputProperties
+	return childOutput([OutputProperty.make("report", shape: OutputShape.object, description: what)])
+end 'reportOutput'
+
+function specTestOutput() returns OutputProperties
+	return childOutput([OutputProperty.make("passed", shape: OutputShape.wholeNumber, description: "The cases that passed."), OutputProperty.make("failed", shape: OutputShape.wholeNumber, description: "The cases that failed."), OutputProperty.make("skipped", shape: OutputShape.wholeNumber, description: "The cases that were skipped."), OutputProperty.make("manual", shape: OutputShape.wholeNumber, description: "The cases left to be run by hand."), OutputProperty.make("total", shape: OutputShape.wholeNumber, description: "The cases the run covered."), OutputProperty.make("failures", shape: OutputShape.objectList, description: "Each failed case, as `spec`, `test` and `message`."), OutputProperty.make("cases", shape: OutputShape.objectList, description: "Every case the run covered, as `spec`, `test` and `status`, when `cases` was asked for.")])
+end 'specTestOutput'
+
+// questionOutput are the members of a question's answer: those of answered, and the modules that may hide more.
+function questionOutput(consumes answered OutputProperties) returns OutputProperties
+	var output = childOutput([OutputProperty.make("incompleteModules", shape: OutputShape.objectList, description: "The modules that may hide more, each as `module` and `cause`.")])
+	output.append(answered)
+	return output
+end 'questionOutput'
+
+function lookupOutput() returns OutputProperties
+	return [OutputProperty.make(CodeArgument, shape: OutputShape.text, description: "The diagnostic code."), OutputProperty.make(DescriptionKey, shape: OutputShape.text, description: "What the compiler refuses by it.")]
+end 'lookupOutput'
+
+function specSearchOutput() returns OutputProperties
+	return [OutputProperty.make(QueryArgument, shape: OutputShape.text, description: "The words searched for."), OutputProperty.make(PageArgument, shape: OutputShape.wholeNumber, description: "The page answered."), OutputProperty.make("pages", shape: OutputShape.wholeNumber, description: "How many pages the matches are."), OutputProperty.make("total", shape: OutputShape.wholeNumber, description: "How many specs match."), OutputProperty.make("specs", shape: OutputShape.objectList, description: "The page's matches, each as `owner`, `name`, `version` and `quarantined`.")]
+end 'specSearchOutput'
+
+function specAddOutput() returns OutputProperties
+	return [OutputProperty.make("outcome", shape: OutputShape.text, description: "`saved`, `unchanged` or `replaced`."), OutputProperty.make(SpecArgument, shape: OutputShape.text, description: "The spec, `<owner>/<name>`."), OutputProperty.make(VersionArgument, shape: OutputShape.text, description: "The version saved."), OutputProperty.make("replacedVersion", shape: OutputShape.text, description: "The version that the saved one replaced."), OutputProperty.make(PathArgument, shape: OutputShape.text, description: "The saved file."), OutputProperty.make("contentHash", shape: OutputShape.text, description: "The hash that proves the file is unchanged."), OutputProperty.make("vectors", shape: OutputShape.wholeNumber, description: "How many test vectors the spec holds."), OutputProperty.make("functions", shape: OutputShape.textList, description: "The functions the spec states."), OutputProperty.make("functionsOmitted", shape: OutputShape.wholeNumber, description: "How many functions are left out of `functions`."), OutputProperty.make("headings", shape: OutputShape.objectList, description: "The spec's headings, each as `line`, `level` and `text`."), OutputProperty.make("headingsOmitted", shape: OutputShape.wholeNumber, description: "How many headings are left out of `headings`."), OutputProperty.make(PageArgument, shape: OutputShape.text, description: "The spec's page on canra.dev."), OutputProperty.make("notice", shape: OutputShape.text, description: "What to know before trusting the spec.")]
+end 'specAddOutput'
+
+// specRowsOutput is the output of `spec_outdated` and `spec_update`.
+function specRowsOutput() returns OutputProperties
+	return [OutputProperty.make("root", shape: OutputShape.text, description: "The root of the project."), OutputProperty.make("specs", shape: OutputShape.objectList, description: "A row for each saved spec, saying where it stands as `status`."), OutputProperty.make("stopped", shape: OutputShape.text, description: "Why the rows are not whole.")]
+end 'specRowsOutput'
+
+// debugOutput is the output of every debug tool; added are those of one tool.
+function debugOutput(consumes added OutputProperties = OutputProperties.create(0)) returns OutputProperties
+	var output = [compilerOutput(), OutputProperty.make(StateKey, shape: OutputShape.text, description: "The program's state."), OutputProperty.make(EventsKey, shape: OutputShape.objectList, description: "The debugger's events since the session's previous answer."), OutputProperty.make(ProgramOutputKey, shape: OutputShape.textList, description: "The program's output since the session's previous answer."), OutputProperty.make(ExitCodeKey, shape: OutputShape.wholeNumber, description: "The debugger's exit code, once it has ended."), OutputProperty.make(StdoutKey, shape: OutputShape.text, description: "What the build wrote to standard output, when it failed."), OutputProperty.make(StderrKey, shape: OutputShape.text, description: "What the debugger or the build wrote to standard error.")]
+	output.append(added)
+	return output
+end 'debugOutput'
+
+function debugStartOutput() returns OutputProperties
+	return debugOutput([OutputProperty.make(SessionArgument, shape: OutputShape.text, description: "The handle of the session, which every other debug tool takes.")])
+end 'debugStartOutput'

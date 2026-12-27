@@ -23,7 +23,21 @@ let ErrorEvent = "error"
 
 let EndedState = "ended"
 
-let NoSessionProblem = "no debug session is open: `debug_start` opens one"
+// MostDebugSessions bounds the debug sessions that a server holds at once.
+let MostDebugSessions = 8 as Count
+
+// DebugIdleMs is how long a debug session lasts with no call in flight.
+let DebugIdleMs = 1800000 as DurationMs
+
+let MillisecondsPerMinute = 60000 as DurationMs
+
+// DebugGateName names the gate that stands for DebugIdleMs where a test holds it (project.WorkGate).
+let DebugGateName = "debug"
+
+// QuietGatePollMs is how often a held gate is looked at.
+let QuietGatePollMs = 10 as Milliseconds
+
+let SessionHandleBytes = 16 as RandomByteCount
 
 let InFlightProblem = "a call of this debug session is still in flight: send the next once it is answered"
 
@@ -76,28 +90,40 @@ type DebugLaunch
 	end 'make'
 end 'DebugLaunch'
 
-// DebugAsk is what a debug call asks of the client's session: a new session, one command line, or its end.
+// DebugAsk is what a debug call asks: a new session, or of the session its handle names one command line, or its end.
 union DebugAsk
 	start(launch DebugLaunch)
 	command(line String)
 	stop
-
-	function needsSession() returns bool
-		return match self 'ask'
-			start gives false
-			command or
-			stop gives true
-		end 'ask'
-	end 'needsSession'
 end 'DebugAsk'
 
-// Awaited is what answers the request in flight of a debug session: the debugger's next ready line, or the child's end, which
-// for a debug_start over a live session launches the new one.
+// Awaited is what answers the request in flight of a debug session: the debugger's next ready line, or the child's end.
 union Awaited
 	nextReady
 	childEnd
-	restart(launch DebugLaunch)
 end 'Awaited'
+
+function idleSessionMinutes() returns DurationMs
+	return DebugIdleMs / MillisecondsPerMinute
+end 'idleSessionMinutes'
+
+function unknownSessionProblem() returns String
+	return "no debug session is open under that `{SessionArgument}`: `{DebugStartToolName}` opens one, and a session ends after {idleSessionMinutes()} minutes with no call"
+end 'unknownSessionProblem'
+
+function tooManySessionsProblem() returns String
+	return "{MostDebugSessions} debug sessions are open, the most a server holds: end one with `debug_stop`"
+end 'tooManySessionsProblem'
+
+// mintSessionHandle is a handle that names a debug session and that no one can guess.
+function mintSessionHandle() returns String
+	#if bootstrap(true)
+		return Hex.encode(try Random.bytes(SessionHandleBytes) otherwise panic("mcp: the system gave no random bytes for a session handle"))
+	#else
+		var source = Random.create()
+		return Hex.encode(source.bytes(SessionHandleBytes))
+	#endif
+end 'mintSessionHandle'
 
 // debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem found none in, or the problem
 // that refuses it.
@@ -331,16 +357,17 @@ type DebugState
 	// state is the program's state as the debugger's last ready line named it, which a refused call answers. Before the
 	// first ready (the build or the launch) the session is not yet live, so it is `ended`, as with no session.
 	var state as String
+	// idleSince is when the last request was answered.
+	var idleSince as InstantMs
 
 	static function fresh() returns DebugState
-		return Self{awaits: Awaited.nextReady, events: StringArray.create(0), failure: Option.none, output: OutputLines.create(), problem: Option.none, state: EndedState}
+		return Self{awaits: Awaited.nextReady, events: StringArray.create(0), failure: Option.none, output: OutputLines.create(), problem: Option.none, state: EndedState, idleSince: 0}
 	end 'fresh'
 
 	function awaitsReady() returns bool
 		return match self.awaits 'awaits'
 			nextReady gives true
-			childEnd or
-			restart gives false
+			childEnd gives false
 		end 'awaits'
 	end 'awaitsReady'
 
@@ -402,25 +429,24 @@ type DebugAnswer
 	var exitCode as Option with ExitInt
 	var stdout as Option with String
 	var stderr as Option with String
+	// session is the handle that a debug_start which succeeded answers.
+	var session as Option with String
 
 	static function make(consumes tool String, consumes compiler Option with String, consumes state String, consumes events StringArray, consumes output StringArray, consumes error Option with String) returns DebugAnswer
-		return Self{tool: tool, compiler: compiler, state: state, events: events, output: output, error: error, exitCode: Option.none, stdout: Option.none, stderr: Option.none}
+		return Self{tool: tool, compiler: compiler, state: state, events: events, output: output, error: error, exitCode: Option.none, stdout: Option.none, stderr: Option.none, session: Option.none}
 	end 'make'
 end 'DebugAnswer'
 
 function debugReplyOf(request CallRequest, answer DebugAnswer) returns OutgoingReply
-	return OutgoingReply.make(request.owner.clone(), text: debugAnswerText(request.owner.id, answer: answer))
-end 'debugReplyOf'
-
-function debugAnswerText(id jsonrpc.RequestId, answer DebugAnswer) returns String
 	var doc = JsonDoc.create()
 	let root = debugAnswerResult(answer, doc: doc)
-	return jsonrpc.resultResponseText(id, doc: doc, result: root)
-end 'debugAnswerText'
+	return outgoingAnswer(request, doc: doc, result: root)
+end 'debugReplyOf'
 
 function debugAnswerResult(answer DebugAnswer, mutates doc JsonDoc) returns JsonNodeId
 	var structured = answerOf(answer.tool, doc: doc)
 	structured.putOptionalText(doc, key: CompilerKey, text: answer.compiler)
+	structured.putOptionalText(doc, key: SessionArgument, text: answer.session)
 	structured.putText(doc, key: StateKey, text: answer.state)
 	var events = JsonNodeIdArray.create(0)
 	for line in answer.events 'events'

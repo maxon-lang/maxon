@@ -1,0 +1,214 @@
+// The links of a document as a file of a skill holds them: a section of the skill by the relative path of its file, another
+// document by its name in an install.
+
+let codeByte = 96 as Byte
+
+let linkOpening = 91 as Byte
+
+let linkClosing = 93 as Byte
+
+let targetOpening = 40 as Byte
+
+let targetClosing = 41 as Byte
+
+let spaceByte = 32 as Byte
+
+let hyphenByte = 45 as Byte
+
+let underscoreByte = 95 as Byte
+
+let lowerCaseOffset = 32 as Byte
+
+let firstOutsideAscii = 128 as Byte
+
+let webSchemes = ["http://", "https://"]
+
+let anchorMark = "#"
+
+let documentsDirectory = "docs/"
+
+let documentExtension = ".md"
+
+let parentFolder = "../"
+
+let pathSeparator = "/"
+
+// Anchor is a heading of a skill: the name a link calls it by and the file that holds it.
+type Anchor
+	var slug as String
+	var path as String
+
+	static function make(consumes slug String, consumes path String) returns Self
+		return Anchor{slug: slug, path: path}
+	end 'make'
+end 'Anchor'
+
+typealias Anchors = Array with Anchor
+
+// slugOf is the name that a link calls a heading by: its letters and digits in lower case, a space a hyphen, every other mark
+// left out.
+function slugOf(title String) returns String
+	var out = ByteArray.create(0)
+	for byte in title.toByteArray() 'bytes'
+		if ascii.isUpper(byte) 'upper'
+			out.push(try (byte + lowerCaseOffset) as Byte otherwise panic("skills: an upper case letter has a lower case"))
+		end 'upper' else if isKept(byte) 'kept'
+			out.push(byte)
+		end 'kept' else if byte == spaceByte 'space'
+			out.push(hyphenByte)
+		end 'space'
+	end 'bytes'
+	return String.from(out)
+end 'slugOf'
+
+// isKept is whether an anchor holds the byte as it is written: a lower case letter, a digit, a hyphen, an underscore or a
+// byte of a character outside ASCII.
+function isKept(byte Byte) returns bool
+	return ascii.isLower(byte) or ascii.isDigit(byte) or byte == hyphenByte or byte == underscoreByte or byte >= firstOutsideAscii
+end 'isKept'
+
+// Link is a link found on a line: where its text and its target lie, and where the line goes on after it.
+type Link
+	var textStart as Count
+	var textEnd as Count
+	var targetStart as Count
+	var targetEnd as Count
+	var after as Count
+
+	static function make(textStart Count, textEnd Count, targetStart Count, targetEnd Count, after Count) returns Self
+		return Link{textStart: textStart, textEnd: textEnd, targetStart: targetStart, targetEnd: targetEnd, after: after}
+	end 'make'
+end 'Link'
+
+// Links rewrites the links of the lines of the document at source, whose headings are anchors.
+type Links
+	var root as String
+	var source as String
+	var anchors as Anchors
+
+	static function make(consumes root String, source String, consumes anchors Anchors) returns Self
+		return Links{root: root, source: source.clone(), anchors: anchors}
+	end 'make'
+
+	// rewritten is line, the line numbered line of the source, as the file of the skill at from holds it.
+	function rewritten(text String, from String, line Count) returns String throws SkillsError
+		var out = ""
+		var plain = 0 as Count
+		var at = 0 as Count
+		let length = text.byteLength()
+		while at < length 'scan'
+			let byte = text.byteAt(at)
+			if byte == codeByte 'code'
+				at = codeSpanEnd(text, at: at)
+				continue 'scan'
+			end 'code'
+			if byte == linkOpening 'open'
+				let found = linkAt(text, at: at)
+				if found.isSome() 'link'
+					let link = found.unwrap()
+					out = "{out}{text.sliceBytes(plain, endPos: at)}{try self.renderedLink(text, link: link, from: from, line: line)}"
+					at = link.after
+					plain = at
+					continue 'scan'
+				end 'link'
+			end 'open'
+			if byte == linkClosing and byteIs(text, at: successor(at), byte: targetOpening) then throw SkillsError.brokenLink(source.clone(), line: line)
+			at = successor(at)
+		end 'scan'
+		return "{out}{text.sliceBytes(plain, endPos: length)}"
+	end 'rewritten'
+
+	function renderedLink(text String, link Link, from String, line Count) returns String throws SkillsError
+		let shown = text.sliceBytes(link.textStart, endPos: link.textEnd).clone()
+		let target = text.sliceBytes(link.targetStart, endPos: link.targetEnd).clone()
+		for scheme in webSchemes 'schemes'
+			if target.startsWith(scheme) then return "[{shown}]({target})"
+		end 'schemes'
+		if target.startsWith(anchorMark) then return try self.anchorLink(shown, anchor: target, from: from, line: line)
+		let document = (try target.split(anchorMark).get(0) otherwise panic("skills: a split target has a part")).clone()
+		if not document.endsWith(documentExtension) or document.contains(pathSeparator) then throw SkillsError.danglingLink(source.clone(), line: line, target: target)
+		_ = try output.readText(root, path: "{documentsDirectory}{document}") otherwise throw SkillsError.danglingLink(source.clone(), line: line, target: target)
+		let installed = "`{documentsDirectory}{document}` of the install"
+		if shown.replace("`", with: "") == document then return installed
+		return "{shown} ({installed})"
+	end 'renderedLink'
+
+	function anchorLink(shown String, anchor String, from String, line Count) returns String throws SkillsError
+		let slug = anchor.sliceBytes(anchorMark.byteLength(), endPos: anchor.byteLength())
+		for each in anchors 'anchors'
+			if each.slug != slug then continue 'anchors'
+			if each.path == from then return shown.clone()
+			return "[{shown}]({relativePath(each.path, from: from)})"
+		end 'anchors'
+		throw SkillsError.danglingLink(source.clone(), line: line, target: anchor.clone())
+	end 'anchorLink'
+end 'Links'
+
+// relativePath is the path to the file of a skill at to, from the file at from.
+function relativePath(to String, from String) returns String
+	var folders = from.split(pathSeparator)
+	_ = try folders.pop() otherwise panic("skills: a path has a file name")
+	var up = ""
+	var held = ""
+	for folder in folders 'folders'
+		up = "{up}{parentFolder}"
+		held = "{held}{folder}{pathSeparator}"
+	end 'folders'
+	if to.startsWith(held) then return to.sliceBytes(held.byteLength(), endPos: to.byteLength()).clone()
+	return "{up}{to}"
+end 'relativePath'
+
+function byteIs(text String, at Count, byte Byte) returns bool
+	return at < text.byteLength() and text.byteAt(at) == byte
+end 'byteIs'
+
+// runOf is how many bytes of byte start at at.
+function runOf(text String, at Count, byte Byte) returns Count
+	var after = at
+	while byteIs(text, at: after, byte: byte) 'run'
+		after = successor(after)
+	end 'run'
+	return try after - at otherwise panic("skills: a run ends before it begins")
+end 'runOf'
+
+// codeSpanEnd is where the code span that the backticks at at open ends: after the next run of as many, or after these where no
+// run closes it.
+function codeSpanEnd(text String, at Count) returns Count
+	let ticks = runOf(text, at: at, byte: codeByte)
+	let opened = try at + ticks otherwise panic("skills: a run ends past the line")
+	var next = opened
+	while next < text.byteLength() 'scan'
+		if text.byteAt(next) != codeByte 'other'
+			next = successor(next)
+			continue 'scan'
+		end 'other'
+		let closing = runOf(text, at: next, byte: codeByte)
+		let after = try next + closing otherwise panic("skills: a run ends past the line")
+		if closing == ticks then return after
+		next = after
+	end 'scan'
+	return opened
+end 'codeSpanEnd'
+
+// linkAt is the link that the bracket at at opens, none where it opens none on this line.
+function linkAt(text String, at Count) returns Option with Link
+	var close = successor(at)
+	while close < text.byteLength() 'label'
+		let byte = text.byteAt(close)
+		if byte == codeByte 'code'
+			close = codeSpanEnd(text, at: close)
+			continue 'label'
+		end 'code'
+		if byte == linkOpening then return Option.none
+		if byte == linkClosing then break 'label'
+		close = successor(close)
+	end 'label'
+	if not byteIs(text, at: successor(close), byte: targetOpening) then return Option.none
+	let targetStart = try close + 2 otherwise panic("skills: a target starts past the line")
+	var targetEnd = targetStart
+	while targetEnd < text.byteLength() and text.byteAt(targetEnd) != targetClosing 'target'
+		targetEnd = successor(targetEnd)
+	end 'target'
+	if targetEnd >= text.byteLength() then return Option.none
+	return Option.some(Link.make(successor(at), textEnd: close, targetStart: targetStart, targetEnd: targetEnd, after: successor(targetEnd)))
+end 'linkAt'

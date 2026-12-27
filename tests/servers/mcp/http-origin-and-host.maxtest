@@ -2,32 +2,36 @@ let ForeignOrigin = "http://evil.example"
 
 let ForeignHost = "evil.example"
 
+// listedFrom is a `tools/list` POST with the Host, Origin and target given.
+function listedFrom(address HttpMcpAddress, host String, origin String = "", target String = McpRoutePath) returns HttpWireAnswer throws McpClientError
+	let body = modernRequest(2, method: ToolsListMethod)
+	return try address.request("POST", target: target, host: host, origin: origin, extraHeaders: modernHeaders(body), body: body)
+end 'listedFrom'
+
 function runOriginPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let foreign = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: ForeignOrigin, sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
-	let loopback = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: server.address.loopbackOrigin(), sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	let own = server.address.authority()
+	let foreign = try listedFrom(server.address, host: own, origin: ForeignOrigin)
+	let loopback = try listedFrom(server.address, host: own, origin: server.address.loopbackOrigin())
 	return (foreign, loopback)
 end 'runOriginPair'
 
 function runPortlessOriginChecks(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer, HttpWireAnswer) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let portlessLocalhost = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LocalhostName}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
-	let portlessLoopback = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LoopbackAddress}", sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
-	let ownPort = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), origin: "http://{LocalhostName}:{server.address.port}", sessionId: sessionId, body: methodRequest(4, method: ToolsListMethod))
+	let own = server.address.authority()
+	let portlessLocalhost = try listedFrom(server.address, host: own, origin: "http://{LocalhostName}")
+	let portlessLoopback = try listedFrom(server.address, host: own, origin: "http://{LoopbackAddress}")
+	let ownPort = try listedFrom(server.address, host: own, origin: "http://{LocalhostName}:{server.address.port}")
 	return (portlessLocalhost, portlessLoopback, ownPort)
 end 'runPortlessOriginChecks'
 
 function runHostPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let foreign = try server.address.request("POST", target: McpRoutePath, host: "{ForeignHost}:{server.address.port}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
-	let named = try server.address.request("POST", target: McpRoutePath, host: "{LocalhostName}:{server.address.port}", sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	let foreign = try listedFrom(server.address, host: "{ForeignHost}:{server.address.port}")
+	let named = try listedFrom(server.address, host: "{LocalhostName}:{server.address.port}")
 	return (foreign, named)
 end 'runHostPair'
 
 function runSmuggledTargetPair(mutates server HttpMcpServer) returns (HttpWireAnswer, HttpWireAnswer) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let smuggled = try server.address.request("POST", target: "@{server.address.authority()}{McpRoutePath}", host: "{ForeignHost}:{server.address.port}", sessionId: sessionId, body: methodRequest(2, method: ToolsListMethod))
-	let control = try server.address.request("POST", target: McpRoutePath, host: server.address.authority(), sessionId: sessionId, body: methodRequest(3, method: ToolsListMethod))
+	let smuggled = try listedFrom(server.address, host: "{ForeignHost}:{server.address.port}", target: "@{server.address.authority()}{McpRoutePath}")
+	let control = try listedFrom(server.address, host: server.address.authority())
 	return (smuggled, control)
 end 'runSmuggledTargetPair'
 

@@ -1,9 +1,5 @@
 public let McpHttpOption = "--http"
 
-public let McpIdleTimeoutOptionPrefix = "--idle-timeout="
-
-public let McpMaxSessionsOptionPrefix = "--max-sessions="
-
 public let McpRoutePath = "/mcp"
 
 public let LoopbackAddress = "127.0.0.1"
@@ -13,8 +9,6 @@ public let LocalhostName = "localhost"
 public let HttpOkStatus = 200 as Count
 
 public let HttpAcceptedStatus = 202 as Count
-
-public let HttpNoContentStatus = 204 as Count
 
 public let HttpBadRequestStatus = 400 as Count
 
@@ -28,11 +22,7 @@ public let HttpPayloadTooLargeStatus = 413 as Count
 
 public let HttpUnsupportedMediaTypeStatus = 415 as Count
 
-public let HttpTooManyRequestsStatus = 429 as Count
-
 public let HttpMessageCapBytes = 67108864 as Count
-
-public let HttpIdleTimeoutSeconds = 1 as Count
 
 public let HttpConnectDeadlineMs = 10000 as SocketDeadlineMs
 
@@ -75,10 +65,6 @@ public type HttpWireAnswer
 		end 'headers'
 		return Option.none
 	end 'header'
-
-	public function sessionId() returns Option with String
-		return self.header("Mcp-Session-Id")
-	end 'sessionId'
 
 	public function bodyDoc() returns JsonDoc throws McpClientError
 		return try Json.parse(self.body) otherwise throw McpClientError.failed("HttpWireAnswer: response body is not JSON (status {self.statusCode}): {self.body}")
@@ -157,8 +143,8 @@ public type HttpMcpAddress
 		return client
 	end 'sendRaw'
 
-	function sendPost(body String, sessionId Option with String) returns TcpClient throws McpClientError
-		let raw = self.rawRequestText("POST", target: McpRoutePath, host: self.authority(), origin: "", sessionId: sessionId, contentType: Option.some("application/json"), protocolVersion: Option.none, extraHeaders: HttpHeaderPairs.create(0), body: body)
+	function sendPost(body String) returns TcpClient throws McpClientError
+		let raw = self.rawRequestText("POST", target: McpRoutePath, host: self.authority(), origin: "", contentType: Option.some("application/json"), extraHeaders: modernHeaders(body), body: body)
 		return try self.sendRaw(raw)
 	end 'sendPost'
 
@@ -182,22 +168,14 @@ public type HttpMcpAddress
 		return HttpRawOutcome.answered(try parseRawHttpAnswer(String.from(raw)))
 	end 'readRaw'
 
-	function rawRequestText(method String, target String, host String, origin String, sessionId Option with String, contentType Option with String, protocolVersion Option with String, extraHeaders HttpHeaderPairs, body String) returns String
+	function rawRequestText(method String, target String, host String, origin String, contentType Option with String, extraHeaders HttpHeaderPairs, body String) returns String
 		var raw = "{method} {target} HTTP/1.1{HttpLineBreak}"
 		if not host.isEmpty() then raw = "{raw}Host: {host}{HttpLineBreak}"
 		if not origin.isEmpty() then raw = "{raw}Origin: {origin}{HttpLineBreak}"
-		match sessionId 'sid'
-			some(id) then raw = "{raw}Mcp-Session-Id: {id}{HttpLineBreak}"
-			none then break
-		end 'sid'
 		match contentType 'ct'
 			some(value) then raw = "{raw}Content-Type: {value}{HttpLineBreak}"
 			none then break
 		end 'ct'
-		match protocolVersion 'pv'
-			some(value) then raw = "{raw}MCP-Protocol-Version: {value}{HttpLineBreak}"
-			none then break
-		end 'pv'
 		for extra in extraHeaders 'extras'
 			raw = "{raw}{extra.name}: {extra.value}{HttpLineBreak}"
 		end 'extras'
@@ -206,28 +184,21 @@ public type HttpMcpAddress
 		return "{raw}{HttpLineBreak}{body}"
 	end 'rawRequestText'
 
-	public function requestOutcome(method String, target String, host String, origin String = "", sessionId Option with String = Option.none, contentType Option with String = Option.some("application/json"), protocolVersion Option with String = Option.none, extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "", readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
-		return try self.trySendRaw(self.rawRequestText(method, target: target, host: host, origin: origin, sessionId: sessionId, contentType: contentType, protocolVersion: protocolVersion, extraHeaders: extraHeaders, body: body), readDeadlineMs: readDeadlineMs)
+	public function requestOutcome(method String, target String, host String, origin String = "", contentType Option with String = Option.some("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "", readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
+		return try self.trySendRaw(self.rawRequestText(method, target: target, host: host, origin: origin, contentType: contentType, extraHeaders: extraHeaders, body: body), readDeadlineMs: readDeadlineMs)
 	end 'requestOutcome'
 
-	public function request(method String, target String, host String, origin String = "", sessionId Option with String = Option.none, contentType Option with String = Option.some("application/json"), protocolVersion Option with String = Option.none, extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "") returns HttpWireAnswer throws McpClientError
-		return match consumes try self.requestOutcome(method, target: target, host: host, origin: origin, sessionId: sessionId, contentType: contentType, protocolVersion: protocolVersion, extraHeaders: extraHeaders, body: body) 'outcome'
+	public function request(method String, target String, host String, origin String = "", contentType Option with String = Option.some("application/json"), extraHeaders HttpHeaderPairs = HttpHeaderPairs.create(0), body String = "") returns HttpWireAnswer throws McpClientError
+		return match consumes try self.requestOutcome(method, target: target, host: host, origin: origin, contentType: contentType, extraHeaders: extraHeaders, body: body) 'outcome'
 			answered(answer) gives answer
 			closedWithoutResponse throws McpClientError.failed("HttpMcpAddress: server closed connection with no answer for {method} {target}")
 		end 'outcome'
 	end 'request'
 
-	public function post(body String, sessionId Option with String = Option.none) returns HttpWireAnswer throws McpClientError
-		return try self.request("POST", target: McpRoutePath, host: self.authority(), sessionId: sessionId, body: body)
+	// post is a POST of body with none of the headers that name what a body does.
+	public function post(body String) returns HttpWireAnswer throws McpClientError
+		return try self.request("POST", target: McpRoutePath, host: self.authority(), body: body)
 	end 'post'
-
-	public function postOutcome(body String, sessionId Option with String = Option.none, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpRawOutcome throws McpClientError
-		return try self.requestOutcome("POST", target: McpRoutePath, host: self.authority(), sessionId: sessionId, body: body, readDeadlineMs: readDeadlineMs)
-	end 'postOutcome'
-
-	public function delete(sessionId Option with String) returns HttpWireAnswer throws McpClientError
-		return try self.request("DELETE", target: McpRoutePath, host: self.authority(), sessionId: sessionId, contentType: Option.none, body: "")
-	end 'delete'
 end 'HttpMcpAddress'
 
 function parseRawHttpAnswer(text String) returns HttpWireAnswer throws McpClientError
@@ -321,18 +292,6 @@ public type HttpMcpServer
 		end 'badEndpoint'
 		return Self{managed: managed, endpoint: endpoint, address: address}
 	end 'start'
-
-	public function initializeSession() returns (HttpWireAnswer, Option with String) throws McpClientError
-		let answer = try self.address.post(initializeRequest(1))
-		return (answer.clone(), answer.sessionId())
-	end 'initializeSession'
-
-	public function initializeOk() returns Option with String throws McpClientError
-		let (answer, sessionId) = try self.initializeSession()
-		if answer.statusCode != HttpOkStatus then throw McpClientError.failed("HttpMcpServer: `initialize` answered {answer.statusCode}: {answer.body}")
-		if not sessionId.isSome() then throw McpClientError.failed("HttpMcpServer: `initialize` answered 200 without `Mcp-Session-Id`: {answer.body}")
-		return sessionId
-	end 'initializeOk'
 end 'HttpMcpServer'
 
 public function startHttpServer(extraOptions StringArray = StringArray.create(0), environment Environment = Environment.inherit, endsWithItsStdin bool = true) returns HttpMcpServer throws TestFailure
@@ -350,21 +309,15 @@ public function stopHttpServer(mutates server HttpMcpServer, cleanupDirs FilePat
 	return code
 end 'stopHttpServer'
 
-public function httpToolCall(address HttpMcpAddress, sessionId Option with String, id RequestId, tool String, argumentsJson String) returns JsonDoc throws McpClientError
-	let answer = try address.post(toolCallRequest(id, tool: tool, argumentsJson: argumentsJson), sessionId: sessionId)
-	if answer.statusCode != HttpOkStatus then throw McpClientError.failed("httpToolCall: `{tool}` answered {answer.statusCode}: {answer.body}")
-	return try answer.bodyDoc()
-end 'httpToolCall'
-
-public function runHttpExecuteAsync(consumes address HttpMcpAddress, consumes sessionId Option with String, id RequestId, consumes argumentsJson String) returns HttpAsyncDoc
-	let doc = try httpToolCall(address, sessionId: sessionId, id: id, tool: ExecuteTool, argumentsJson: argumentsJson) otherwise (e) 'failed'
+public function runHttpExecuteAsync(consumes address HttpMcpAddress, id RequestId, consumes argumentsJson String) returns HttpAsyncDoc
+	let doc = try modernHttpCall(address, id: id, tool: ExecuteTool, argumentsJson: argumentsJson) otherwise (e) 'failed'
 		return HttpAsyncDoc.failed(e.message())
 	end 'failed'
 	return HttpAsyncDoc.ok(doc)
 end 'runHttpExecuteAsync'
 
-public function postOutcomeAsync(consumes address HttpMcpAddress, consumes body String, consumes sessionId Option with String, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpAsyncOutcome
-	let outcome = try address.postOutcome(body, sessionId: sessionId, readDeadlineMs: readDeadlineMs) otherwise (e) 'failed'
+public function postOutcomeAsync(consumes address HttpMcpAddress, consumes body String, readDeadlineMs SocketDeadlineMs = HttpReadDeadlineMs) returns HttpAsyncOutcome
+	let outcome = try address.requestOutcome("POST", target: McpRoutePath, host: address.authority(), extraHeaders: modernHeaders(body), body: body, readDeadlineMs: readDeadlineMs) otherwise (e) 'failed'
 		return HttpAsyncOutcome.failed(e.message())
 	end 'failed'
 	return HttpAsyncOutcome.ok(outcome)

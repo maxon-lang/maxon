@@ -10,12 +10,6 @@ let specDeadlineMs = 60000 as DurationMs
 // Below the 30 seconds that a flow gives a request, so a wait that ends within it was stopped.
 let mostStopMs = 20000 as DurationMs
 
-function specSession() returns Session
-	var session = unitSession()
-	session.openClient(specClient)
-	return session
-end 'specSession'
-
 function specScratch(name String) returns FilePath
 	let area = try TestScratch.outsideCheckout() otherwise panic("spec test: the test runs under no maxon test")
 	let dir = area.join(name)
@@ -89,7 +83,7 @@ function takeSpecEvent(mutates session Session)
 		arrival(given) then given.discard()
 		output or
 		debugLine or
-		idleSweep or
+		debugIdle or
 		stdinEnded or
 		signalled or
 		signalEnded then panic("spec test: an event of no spec call")
@@ -112,9 +106,9 @@ end 'endSpecSession'
 
 // The text of the answer of a `tools/call`, whether it comes at once or from a flow.
 function answerOfCall(tool String, arguments String) returns String
-	var session = specSession()
+	var session = unitSession()
 	var answer = ""
-	match consumes receive(session, methods: sessionMethods(), client: specClient, text: callText(tool, arguments: arguments)) 'handled'
+	match consumes receive(session, methods: McpMethods.make(), client: specClient, text: callText(tool, arguments: arguments)) 'handled'
 		reply(answered) then answer = answered
 		deferred then answer = joinedReplies(specReplies(session))
 		silent or
@@ -270,7 +264,7 @@ end 'plannedSpec'
 
 // A session whose one call, of id 1, waits for the answer of a registry that takes the connection and says nothing.
 function waitingSession(listener TcpListener, deadlineMs DurationMs = specDeadlineMs) returns Session
-	var session = specSession()
+	var session = unitSession()
 	session.activeClient = Option.some(specClient)
 	let reply = session.startSpec(callId("1"), tool: "spec_search", ask: SpecAsk.search("words", page: 1), deadlineMs: deadlineMs, registry: specRegistry(listener))
 	session.activeClient = Option.none
@@ -288,7 +282,7 @@ test 'the session answers another call while a spec call waits, and a cancel sto
 	var asked = try listener.accept() otherwise (failure) 'nobody'
 		panic("spec test: the flow does not connect: {failure.name}")
 	end 'nobody'
-	let other = match consumes receive(session, methods: sessionMethods(), client: specClient, text: callText("lookup_error_code", arguments: "\{\"code\":\"E3014\"\}", id: "2")) 'handled'
+	let other = match consumes receive(session, methods: McpMethods.make(), client: specClient, text: callText("lookup_error_code", arguments: "\{\"code\":\"E3014\"\}", id: "2")) 'handled'
 		reply(answer) gives answer
 		deferred or
 		silent or
@@ -298,7 +292,6 @@ test 'the session answers another call while a spec call waits, and a cancel sto
 	try Expect.equal(session.specCalls.count() as Count, expected: 1)
 	let started = Clock.nowMs()
 	session.cancel(CallOwner.of(specClient, id: callId("1")))
-	try Expect.equal(session.takeCancelled().count() as Count, expected: 1)
 	try Expect.equal(specReplies(session).count() as Count, expected: 0)
 	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the cancel did not stop the request")
 	try asked.close() otherwise ignore
@@ -314,7 +307,6 @@ test 'a spec call past its deadline answers that its requests were stopped, also
 		takeSpecEvent(session)
 	end 'untilLate'
 	session.cancel(CallOwner.of(specClient, id: callId("1")))
-	try Expect.equal(session.takeCancelled().count() as Count, expected: 0)
 	let answer = joinedReplies(specReplies(session))
 	try Expect.contains(answer, needle: "\"structuredContent\":\{\"tool\":\"spec_search\",\"error\":\"the call ran past its deadline of 1 ms, and its requests to canra.dev were stopped\"\},\"isError\":true")
 	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the deadline did not stop the request")
@@ -340,7 +332,7 @@ test 'an update that its deadline stops answers the rows of what it replaced'
 	specregistry.saveCopy(project, spec: "own/a", version: "1", text: specTextOfVector("old"))
 	specregistry.saveCopy(project, spec: "own/b", version: "1", text: specTextOfVector("old"))
 	var listener = specregistry.scriptedListener()
-	var session = specSession()
+	var session = unitSession()
 	session.activeClient = Option.some(specClient)
 	_ = session.startSpec(callId("1"), tool: "spec_update", ask: SpecAsk.update(project.clone(), only: Option.none), deadlineMs: specDeadlineMs, registry: specregistry.Registry.at(specregistry.scriptedBase(listener), agent: "maxon/test"))
 	session.activeClient = Option.none
@@ -357,13 +349,9 @@ test 'an update that its deadline stops answers the rows of what it replaced'
 	removeSpecScratch(project)
 end 'an update that its deadline stops answers the rows of what it replaced'
 
-test 'the end of the client and the end of the server stop a spec call with no answer'
+test 'the end of the server stops a spec call with no answer'
 	let listener = specListener()
 	let started = Clock.nowMs()
-	var left = waitingSession(listener)
-	left.endClient(specClient)
-	try Expect.equal(specReplies(left).count() as Count, expected: 0)
-	endSpecSession(left)
 	var closing = waitingSession(listener)
 	closing.abandonAll()
 	try Expect.equal(closing.specCalls.count() as Count, expected: 0)
@@ -371,4 +359,4 @@ test 'the end of the client and the end of the server stop a spec call with no a
 	closing.events.dropEmpty()
 	try Expect.isTrue(Clock.elapsedMs(started) < mostStopMs, message: "the end did not stop the request")
 	try listener.close() otherwise ignore
-end 'the end of the client and the end of the server stop a spec call with no answer'
+end 'the end of the server stops a spec call with no answer'

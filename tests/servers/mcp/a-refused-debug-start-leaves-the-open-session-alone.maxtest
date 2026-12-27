@@ -1,8 +1,8 @@
-let LiveCaseDirName = "mcp-refused-start-live-session"
+let LiveCaseDirName = "mcp-refused-start-beside-a-session"
 
 let UnusableCaseDirName = "mcp-refused-start-unusable-image"
 
-test 'a refused debug_start over a live session answers the lines the session it ended had written'
+test 'a refused debug_start leaves no session and answers no handle, and the open one goes on'
 	let liveExecutable = harness.debuggeeIn(LiveCaseDirName, source: lateLineSource(NothingBeforeLine))
 	let unusableDir = harness.freshCaseDir(UnusableCaseDirName)
 	let unusable = unusableDir.join(UnloadableImageName)
@@ -10,16 +10,17 @@ test 'a refused debug_start over a live session answers the lines the session it
 	var session = McpSession.start()
 	let late = try lateLineSession(session, executable: liveExecutable, caseDir: harness.testScratchDir().join(LiveCaseDirName), cleanupDirs: [harness.testScratchDir().join(LiveCaseDirName), unusableDir.clone()])
 	if not late.isSome() then return
-	let continued = late.unwrap()
+	let open = late.unwrap()
 	let refused = session.call(4, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(unusable)]))
-	let afterwards = session.call(5, tool: DebugContinueTool)
+	let ended = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(open.handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(LiveCaseDirName))
 	harness.discardStagedDir(unusableDir)
-	try Expect.isFalse(debugOutputLines(continued).contains(LateLine), message: "the control: `{DebugContinueTool}` was answered before the program wrote its line: {toolCallText(continued)}")
+	try Expect.isFalse(debugOutputLines(open.continued).contains(LateLine), message: "the control: `{DebugContinueTool}` was answered before the program wrote its line: {toolCallText(open.continued)}")
 	try Expect.isTrue(toolCallIsError(refused), message: "the control: {UnloadableImageName} carries no debug info, so the second `{DebugStartTool}` must be refused: {toolCallText(refused)}")
-	try Expect.isTrue(debugOutputLines(refused).contains(LateLine), message: "⛔ A REFUSED `{DebugStartTool}` HAS ALREADY ENDED THE LIVE SESSION, AND WHAT THAT PROGRAM WROTE IS ANSWERED IN THE REFUSAL OR NOWHERE: {toolCallText(refused)}")
-	try Expect.isTrue(toolCallIsError(afterwards), message: "the refused `{DebugStartTool}` ended the live session, so no session is left: {toolCallText(afterwards)}")
-	try Expect.contains(toolRefusal(afterwards), needle: DebugStartTool, message: "a call with no session names the tool that opens one")
+	try Expect.isFalse(structuredHas(refused, key: "session"), message: "a refused `{DebugStartTool}` answers no handle: {toolCallText(refused)}")
+	try Expect.isFalse(debugOutputLines(refused).contains(LateLine), message: "the open session's lines are not the refusal's: {toolCallText(refused)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "the open session is still there to stop: {toolCallText(ended)}")
+	try Expect.isTrue(debugOutputLines(ended).contains(LateLine), message: "what its program wrote comes with its own next call: {toolCallText(ended)}")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'a refused debug_start over a live session answers the lines the session it ended had written'
+end 'a refused debug_start leaves no session and answers no handle, and the open one goes on'

@@ -1,0 +1,81 @@
+// What the generators read of a Markdown document: its lines, each with whether a fenced block holds it and the heading it is.
+
+export let lineFeed = "\n"
+
+let carriageReturnLineFeed = "\r\n"
+
+let headingMark = 35 as Byte
+
+let headingSpace = 32 as Byte
+
+let closingBreak = "---"
+
+// Heading is the heading that a line is: how many `#` open it and the text after them.
+export type Heading
+	export var level as Count
+	export var title as String
+
+	static function make(level Count, consumes title String) returns Self
+		return Heading{level: level, title: title}
+	end 'make'
+end 'Heading'
+
+// DocumentLine is a line of a document, without its end. A line of a fenced block, its fences included, is no heading.
+export type DocumentLine
+	export var text as String
+	export var fenced as bool
+	export var heading as Option with Heading
+
+	static function make(consumes text String, fenced bool, consumes heading Option with Heading) returns Self
+		return DocumentLine{text: text, fenced: fenced, heading: heading}
+	end 'make'
+
+	export function isHeading(level Count) returns bool
+		return match heading 'kind'
+			some(found) gives found.level == level
+			none gives false
+		end 'kind'
+	end 'isHeading'
+end 'DocumentLine'
+
+export typealias DocumentLines = Array with DocumentLine
+
+// linesOf are the lines of src, a carriage return before a line feed left out.
+export function linesOf(src String) returns DocumentLines
+	let text = src.replace(carriageReturnLineFeed, with: lineFeed)
+	let structure = MarkdownDocument.scan(text)
+	var lines = DocumentLines.create(0)
+	var lineStart = 0 as Count
+	for line in text.split(lineFeed) 'lines'
+		let fenced = insideBlock(structure.blocks, at: lineStart)
+		lineStart = try lineStart + line.byteLength() + lineFeed.byteLength() otherwise panic("a line ends past the text")
+		var heading = Option.none as Option with Heading
+		if not fenced then heading = headingOf(line)
+		lines.push(DocumentLine.make(line.clone(), fenced: fenced, heading: heading))
+	end 'lines'
+	return lines
+end 'linesOf'
+
+// insideBlock is whether the line that starts at byte at is a line of a fenced block, its fences included.
+function insideBlock(blocks Array with FencedBlock, at Count) returns bool
+	for block in blocks 'blocks'
+		if block.open <= at and at < block.after then return true
+	end 'blocks'
+	return false
+end 'insideBlock'
+
+function headingOf(line String) returns Option with Heading
+	var level = 0 as Count
+	while level < line.byteLength() and line.byteAt(level) == headingMark 'marks'
+		level = level + 1
+	end 'marks'
+	if level == 0 or level >= line.byteLength() or line.byteAt(level) != headingSpace then return Option.none
+	return Option.some(Heading.make(level, title: line.sliceBytes(level, endPos: line.byteLength()).trim().clone()))
+end 'headingOf'
+
+// withoutClosingBreak is text without the line of three hyphens that ends it, and the white space before it.
+export function withoutClosingBreak(text String) returns String
+	if text == closingBreak then return ""
+	if not text.endsWith("{lineFeed}{closingBreak}") then return text.clone()
+	return (try text.cutSuffix(closingBreak) otherwise text).trim().clone()
+end 'withoutClosingBreak'

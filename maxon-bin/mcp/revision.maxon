@@ -1,0 +1,133 @@
+// The revision of the Model Context Protocol that a request is of. One whose `params._meta` names a protocol version is of the
+// stateless revision, answered with no handshake; any other is of ProtocolVersion, which opens with `initialize`.
+
+export let StatelessVersion = "2026-07-28"
+
+let MetaKey = "_meta"
+
+let VersionMetaKey = "io.modelcontextprotocol/protocolVersion"
+
+let CapabilitiesMetaKey = "io.modelcontextprotocol/clientCapabilities"
+
+let ServerInfoMetaKey = "io.modelcontextprotocol/serverInfo"
+
+let ResultTypeKey = "resultType"
+
+let CompleteResult = "complete"
+
+let TimeToLiveKey = "ttlMs"
+
+// What the server answers of itself is fixed for its life.
+let CachedForMs = 300000 as JsonInt
+
+let CacheScopeKey = "cacheScope"
+
+let PublicCacheScope = "public"
+
+let SupportedKey = "supported"
+
+let RequestedKey = "requested"
+
+enum Revision
+	handshake
+	stateless
+end 'Revision'
+
+// RevisionRead is the revision a request is of, or why one that names a revision is refused.
+union RevisionRead
+	handshake
+	stateless
+	refused(failure jsonrpc.Failure)
+end 'RevisionRead'
+
+function revisionOf(doc JsonDoc, params JsonNodeId) returns RevisionRead
+	if not doc.hasChild(params, key: MetaKey) then return RevisionRead.handshake
+	let meta = try doc.getChild(params, key: MetaKey) otherwise panic("revisionOf: `_meta` was just found")
+	if not doc.hasChild(meta, key: VersionMetaKey) then return RevisionRead.handshake
+	let requested = try doc.getString(meta, key: VersionMetaKey) otherwise return refusedParams("`params._meta.{VersionMetaKey}` must be text")
+	if requested != StatelessVersion then return RevisionRead.refused(unsupportedRevision("Unsupported protocol version: {requested}", requested: requested))
+	let capabilities = try doc.getChild(meta, key: CapabilitiesMetaKey) otherwise return refusedParams(missingCapabilitiesText())
+	if doc.get(capabilities).kind != JsonKind.jsonObject then return refusedParams(missingCapabilitiesText())
+	return RevisionRead.stateless
+end 'revisionOf'
+
+function missingCapabilitiesText() returns String
+	return "`params._meta` must hold the object `{CapabilitiesMetaKey}`"
+end 'missingCapabilitiesText'
+
+function namesNoRevisionText() returns String
+	return "`params._meta` must name the protocol version as `{VersionMetaKey}`"
+end 'namesNoRevisionText'
+
+function refusedParams(problem String) returns RevisionRead
+	return RevisionRead.refused(jsonrpc.Failure.of(jsonrpc.ErrorCode.invalidParams, text: "Invalid params: {problem}"))
+end 'refusedParams'
+
+// unsupportedRevision is the refusal of a request of a revision that is not served; requested is the one it asked for, empty
+// where it named none.
+function unsupportedRevision(text String, requested String) returns jsonrpc.Failure
+	var doc = JsonDoc.create()
+	var data = jsonrpc.ObjectBuilder.create()
+	data.putNode(SupportedKey, node: servedVersions(doc))
+	data.putText(doc, key: RequestedKey, text: requested)
+	let root = data.finish(doc)
+	doc.root = root
+	return jsonrpc.Failure.withData(jsonrpc.ErrorCode.unsupportedProtocolVersion, text: text, data: doc)
+end 'unsupportedRevision'
+
+// servedVersions are the revisions that a request may name.
+function servedVersions(mutates doc JsonDoc) returns JsonNodeId
+	var versions = JsonNodeIdArray.create(0)
+	versions.push(doc.add(jsonrpc.textNode(StatelessVersion)))
+	return doc.add(JsonNode.arrayNode(versions))
+end 'servedVersions'
+
+// serverInfo names this server, as `initialize` and every result of the stateless revision do.
+function serverInfo(mutates doc JsonDoc) returns JsonNodeId
+	var info = jsonrpc.ObjectBuilder.create()
+	info.putText(doc, key: "name", text: commandline.programName)
+	info.putText(doc, key: "version", text: commandline.compilerVersion)
+	return info.finish(doc)
+end 'serverInfo'
+
+// resultOfRevision is a result as the revision of its request has it: the stateless revision's says that it is complete and
+// names the server.
+function resultOfRevision(mutates doc JsonDoc, result JsonNodeId, revision Revision) returns JsonNodeId
+	match revision 'revision'
+		handshake then return result
+		stateless then break
+	end 'revision'
+	var object = jsonrpc.ObjectBuilder.create()
+	for key in doc.get(result).keys 'members'
+		object.putNode(key, node: try doc.getChild(result, key: key) otherwise panic("resultOfRevision: a key of the result names no member"))
+	end 'members'
+	object.putText(doc, key: ResultTypeKey, text: CompleteResult)
+	var meta = jsonrpc.ObjectBuilder.create()
+	meta.putNode(ServerInfoMetaKey, node: serverInfo(doc))
+	object.putNode(MetaKey, node: meta.finish(doc))
+	return object.finish(doc)
+end 'resultOfRevision'
+
+// statelessReply is the reply of a handler that both revisions share, as the stateless revision has it.
+function statelessReply(consumes reply jsonrpc.Reply) returns jsonrpc.Reply
+	return match consumes reply 'reply'
+		answered(doc, result) gives statelessAnswer(doc, result: result)
+		failed(failure) gives jsonrpc.Reply.failed(failure)
+		deferred gives jsonrpc.Reply.deferred
+	end 'reply'
+end 'statelessReply'
+
+function statelessAnswer(consumes doc JsonDoc, result JsonNodeId) returns jsonrpc.Reply
+	var held = doc
+	let shaped = resultOfRevision(held, result: result, revision: Revision.stateless)
+	return jsonrpc.Reply.answered(held, result: shaped)
+end 'statelessAnswer'
+
+// keptReply answers a list or a read of the stateless revision, which says how long it may be kept, and by whom.
+function keptReply(mutates object jsonrpc.ObjectBuilder, consumes doc JsonDoc) returns jsonrpc.Reply
+	var held = doc
+	object.putNumber(held, key: TimeToLiveKey, number: CachedForMs)
+	object.putText(held, key: CacheScopeKey, text: PublicCacheScope)
+	let result = object.finish(held)
+	return statelessAnswer(held, result: result)
+end 'keptReply'

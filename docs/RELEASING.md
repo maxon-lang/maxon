@@ -371,10 +371,12 @@ described together rather than as one bullet each.
 never ships a deprecation period: an agent applies the fix the release notes give, and the compiler shows
 each project the fixes it owes on its first build with the new release.
 
-⛔ **Every breaking change carries its fix.** A change that can break an existing project, script or
-workflow — a removed or renamed spelling, command, flag, file name, syntax or standard-library API, or a
-program the compiler accepted that it now refuses or runs differently — is a bullet under
-`### Breaking changes`: the change, then an indented `Fix:` line saying how to put the project right.
+⛔ **Every breaking change carries its fix.** A change that breaks what the latest release shipped — Maxon
+source that release compiled now fails to compile or runs differently: a removed or renamed spelling,
+syntax or standard-library API, or a program the compiler accepted that it now refuses or runs
+differently — is a bullet under `### Breaking changes`: the change, then an indented `Fix:` line saying
+how to put the project right. A change to a command, flag, tool output or event stream is not such an
+entry: its source under `docs/` says what is.
 
 ```markdown
 ### Breaking changes

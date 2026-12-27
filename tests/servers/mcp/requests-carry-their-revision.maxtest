@@ -1,0 +1,96 @@
+// A request of stdio is served by the revision its `_meta` names, and one that names none by 2025-11-25.
+
+let UnsupportedVersion = "1900-01-01"
+
+let LegacyPingId = 4
+
+let SpecRevisionCaseDirName = "mcp-a-spec-tool-answers-by-the-revision"
+
+let DiscoverRefusedId = 5
+
+test 'a request that names its revision needs no handshake and is answered by it'
+	var session = McpSession.start()
+	session.send(modernRequest(1, method: ToolsListMethod))
+	let listed = session.response()
+	let called = callOn(session, id: 2, tool: LookupTool)
+	let code = session.close()
+	try expectCompleteResult(listed)
+	try expectCacheFields(listed)
+	try Expect.isTrue(toolNames(listed).contains(BuildTool), message: "the tools are listed: {harness.jsonText(listed)}")
+	try expectCompleteResult(called)
+	try Expect.isFalse(resultHas(called, key: "ttlMs"), message: "a call's answer is not one to keep: {harness.jsonText(called)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a request that names its revision needs no handshake and is answered by it'
+
+test 'a spec tool answers by the revision of its request'
+	let project = harness.freshCaseDir(SpecRevisionCaseDirName)
+	var session = McpSession.start()
+	session.send(modernToolCall(1, tool: SpecOutdatedTool, argumentsJson: argumentsOf([pathMember(project)])))
+	let answered = session.response()
+	let code = session.close()
+	harness.discardStagedDir(project)
+	try expectCompleteResult(answered)
+	try Expect.equal(structuredText(answered, key: "tool"), expected: SpecOutdatedTool)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a spec tool answers by the revision of its request'
+
+test 'a request that lacks its client capabilities is refused as invalid params'
+	let doc = answerOf(requestWithParams(1, method: ToolsListMethod, params: ["\"_meta\":\{\"{ProtocolVersionMetaKey}\":\"{ModernProtocolVersion}\"\}"]))
+	try Expect.equal(rpcErrorCode(doc), expected: RpcInvalidParamsCode, message: harness.jsonText(doc))
+	try Expect.contains(rpcErrorMessage(doc), needle: ClientCapabilitiesMetaKey, message: "the refusal names the missing field: {harness.jsonText(doc)}")
+end 'a request that lacks its client capabilities is refused as invalid params'
+
+test 'a request that names a revision the server does not serve is told the ones it does'
+	let doc = answerOf(modernRequest(1, method: ToolsListMethod, version: UnsupportedVersion))
+	try Expect.equal(rpcErrorCode(doc), expected: RpcUnsupportedVersionCode, message: harness.jsonText(doc))
+	let data = errorDataNode(doc)
+	try Expect.equal(harness.joined(textListAt(doc, node: data, key: "supported"), separator: ","), expected: ModernProtocolVersion, message: harness.jsonText(doc))
+	try Expect.equal(try doc.getString(data, key: "requested") otherwise "", expected: UnsupportedVersion, message: harness.jsonText(doc))
+end 'a request that names a revision the server does not serve is told the ones it does'
+
+test 'ping and initialize are not methods of the revision a request names'
+	for method in [PingMethod, InitializeMethodName] 'legacyOnly'
+		let doc = answerOf(modernRequest(1, method: method))
+		try Expect.equal(rpcErrorCode(doc), expected: RpcMethodNotFoundCode, message: "`{method}`: {harness.jsonText(doc)}")
+	end 'legacyOnly'
+end 'ping and initialize are not methods of the revision a request names'
+
+test 'server/discover that names no revision is refused as invalid params'
+	let doc = answerOf(methodRequest(DiscoverRefusedId, method: DiscoverMethod))
+	try Expect.equal(rpcErrorCode(doc), expected: RpcInvalidParamsCode, message: harness.jsonText(doc))
+end 'server/discover that names no revision is refused as invalid params'
+
+test 'a client that opens with initialize is served as before, beside requests that name their revision'
+	var session = McpSession.start()
+	session.send(initializeRequest(1))
+	let initialized = session.response()
+	session.send(methodRequest(2, method: ToolsListMethod))
+	let listed = session.response()
+	session.send(modernRequest(3, method: ToolsListMethod))
+	let modern = session.response()
+	session.send(methodRequest(LegacyPingId, method: PingMethod))
+	let pinged = session.response()
+	session.send(methodRequest(DiscoverRefusedId, method: SkillsListMethod))
+	let skills = session.response()
+	let code = session.close()
+	try expectNoRevisionFields(initialized)
+	try Expect.equal(try initialized.getString(resultNode(initialized), key: "protocolVersion") otherwise "", expected: McpProtocolVersion)
+	let capabilities = try initialized.getChild(resultNode(initialized), key: "capabilities") otherwise throw failTest("no capabilities: {harness.jsonText(initialized)}")
+	for key in ["extensions", "resources"] 'unadvertised'
+		try Expect.isFalse(initialized.hasChild(capabilities, key: key), message: "the older revision is told of no `{key}`: {harness.jsonText(initialized)}")
+	end 'unadvertised'
+	try expectNoRevisionFields(listed)
+	try expectCompleteResult(modern)
+	try expectNoRevisionFields(pinged)
+	try Expect.equal(rpcErrorCode(skills), expected: RpcMethodNotFoundCode, message: harness.jsonText(skills))
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a client that opens with initialize is served as before, beside requests that name their revision'
+
+function callOn(mutates session McpSession, id RequestId, tool String) returns JsonDoc
+	session.send(modernToolCall(id, tool: tool, argumentsJson: argumentsOf([textMember("code", value: "E2012")])))
+	return session.response()
+end 'callOn'
+
+function resultHas(doc JsonDoc, key String) returns bool
+	return doc.hasChild(resultNode(doc), key: key)
+end 'resultHas'

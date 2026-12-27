@@ -22,6 +22,10 @@ convert is REMOVED below with its reason, or is COVERED by a case that holds its
   because every answer already carries the run's full `stdout`.
 - `run-spec-test-counts-a-case-this-host-cannot-run`: `spec_test` takes no `target` argument and the saved results file has no
   `notRun` outcome (#407's ruling).
+- The cases of HTTP sessions (`http-a-long-call-keeps-its-session`, `http-session-lifecycle`): HTTP serves revision 2026-07-28,
+  which has no sessions, so there is no `Mcp-Session-Id`, `DELETE`, `--idle-timeout` or `--max-sessions` to hold. The idle
+  end and the limit of debug sessions are in `debug-sessions-are-named`, `http-idle-sweep-needs-no-traffic` and
+  `http-a-call-in-flight-keeps-its-debug-session`.
 
 ## COVERED
 
@@ -69,10 +73,9 @@ Forms the server answers another way:
 - `breaking-changes-answers-the-changes-since-a-release`: the tool runs `maxon breaking-changes --json`, whose document is the
   answer's `report` where maxon's fields stood at the top of the answer, and `path` may be left out; the case holds too that no
   records directory is made, and its second test reads a record the case planted.
-- `http-a-long-call-does-not-block-another-session` (replaces `http-a-request-queued-behind-a-long-call-keeps-its-session` and
-  `http-every-request-queued-behind-a-long-call-keeps-its-session`): calls run concurrently rather than queuing behind one another,
-  so another session's `tools/list` is answered while a long `execute` runs and both sessions survive.
-- `http-session-lifecycle`: a missing `Mcp-Session-Id` is refused 400 (not 404), per #407's HTTP transport ruling.
+- `http-a-long-call-does-not-block-another-post` (replaces `http-a-request-queued-behind-a-long-call-keeps-its-session` and
+  `http-every-request-queued-behind-a-long-call-keeps-its-session`): calls run concurrently rather than queuing behind one
+  another, so a `tools/list` POST is answered while a long `execute` runs.
 
 The debug cases, per #407's ruling on the debug tools (comment "Task 6 (debug tools), ruling"). A program whose timing the case
 cannot control is held, never slept past: it waits for a file the case writes, or never stops under a `continue` whose stop
@@ -85,17 +88,17 @@ wait outlasts the case (`holdSession`):
 - `debug-start-stops-a-source-build-at-its-bound`: `timeoutSeconds` is whole seconds, so the build is held by a stand-in compiler
   in a checkout's slot that never ends, not by a bound of 0.001 s, and the build's tree is checked gone.
 - `debug-builds-are-swept`: a debug build lies in the session's scratch directory in the server's, not in a cache directory
-  with names minted per owner; the case holds that it is there while its session lives and gone once a new `debug_start` or
-  `debug_stop` is answered.
+  with names minted per owner; the case holds that it is there while its session lives, kept by another `debug_start`, and gone
+  once its `debug_stop` is answered.
 - `two-sessions-debug-one-source`: two stdio servers sharing one temporary area, each with its own build of one path.
-- `debug-start-over-a-live-session-answers-its-final-lines` and `a-refused-debug-start-over-a-live-session-answers-its-final-lines`:
-  the program writes its line only after the `continue` was answered, once the case lets it, so the line can come only with
-  the next `debug_start`; the new start's output opens with it.
+- `a-refused-debug-start-over-a-live-session-answers-its-final-lines` is
+  `a-refused-debug-start-leaves-the-open-session-alone`: a start ends no other session, so the open session's lines come with
+  its own `debug_stop`. `debug-start-over-a-live-session-answers-its-final-lines` has no counterpart for the same reason.
 - `debug-start-refuses-a-test-file-by-name`: the file is given as `executable` and as `path`, and the refusal in `stderr` names
   `maxon test <file>`.
 - `http-debug-session`: the old case's two tests are its first, one session across POSTs, which a launch answers `parked`, and
-  whose executable can be removed once `debug_stop` is answered; its other two hold that `DELETE` ends the session's tree with
-  no request in flight and during a held `continue`, whose POST is then closed unanswered.
+  whose executable can be removed once `debug_stop` is answered; its other two hold that the end of the server ends the
+  session's tree with no request in flight, and that a `debug_stop` POSTed during a held `continue` answers both.
 - `debug-step-until-and-debug-pause` has no old counterpart: the old cases did not ask `debug_step`'s `until` or
   `debug_pause`. Its program is not held for the pause: it sleeps once it has written its process id, and the case reads that
   first, so a pause stops it where it stands, wherever that is.
@@ -109,5 +112,5 @@ wait outlasts the case (`holdSession`):
   coroutines wait in their sleeps; the case tells them apart by their backtraces, not by their ids. A held coroutine never runs,
   so its line coming after the stop that the other one's end lets main reach is deterministic. Its second test holds a program
   that starts no scheduler to `scheduler:false` and the refusal `no-scheduler`.
-- The debuggee half of `http-idle-sweep-needs-no-traffic`: the client's session is stopped at the program's sleep with no request
-  in flight, and the idle sweep ends its tree.
+- The debuggee half of `http-idle-sweep-needs-no-traffic`: a debug session is stopped at the program's sleep with no request in
+  flight, and once the idle gate opens its tree is ended.

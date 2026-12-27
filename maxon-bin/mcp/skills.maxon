@@ -1,0 +1,105 @@
+// The skills the compiler holds, served as MCP's skills extension has them: each is listed with the digests of its files, and
+// each file is a resource.
+
+let SkillScheme = "skill://"
+
+let SkillDocumentName = "SKILL.md"
+
+let SkillMimeType = "text/markdown"
+
+let UriKey = "uri"
+
+let NameKey = "name"
+
+let MimeTypeKey = "mimeType"
+
+let SizeKey = "size"
+
+function skillUri(name String, path String) returns String
+	return "{SkillScheme}{name}/{path}"
+end 'skillUri'
+
+// skillNode is a skill as `skills/list` and `skills/get` answer it.
+function skillNode(mutates doc JsonDoc, skill Skill) returns JsonNodeId
+	var frontmatter = jsonrpc.ObjectBuilder.create()
+	frontmatter.putText(doc, key: NameKey, text: skill.name)
+	frontmatter.putText(doc, key: DescriptionKey, text: skill.description)
+	var files = JsonNodeIdArray.create(0)
+	for file in skill.files 'files'
+		var entry = jsonrpc.ObjectBuilder.create()
+		entry.putText(doc, key: UriKey, text: skillUri(skill.name, path: file.path))
+		entry.putText(doc, key: "digest", text: file.digest)
+		entry.putNumber(doc, key: SizeKey, number: file.size as JsonInt)
+		files.push(entry.finish(doc))
+	end 'files'
+	var node = jsonrpc.ObjectBuilder.create()
+	node.putText(doc, key: UriKey, text: skillUri(skill.name, path: SkillDocumentName))
+	node.putNode("frontmatter", node: frontmatter.finish(doc))
+	node.putNode("resources", node: doc.add(JsonNode.arrayNode(files)))
+	return node.finish(doc)
+end 'skillNode'
+
+function answerSkillsList(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var listed = JsonNodeIdArray.create(0)
+	for skill in embeddedSkills() 'skills'
+		listed.push(skillNode(doc, skill: skill))
+	end 'skills'
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode("skills", node: doc.add(JsonNode.arrayNode(listed)))
+	return keptReply(result, doc: doc)
+end 'answerSkillsList'
+
+function answerSkillsGet(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	let uri = try call.doc.getString(call.params, key: UriKey) otherwise return jsonrpc.Reply.invalidParams(call)
+	for skill in embeddedSkills() 'skills'
+		if uri != skillUri(skill.name, path: SkillDocumentName) then continue 'skills'
+		var doc = JsonDoc.create()
+		var result = jsonrpc.ObjectBuilder.create()
+		result.putNode("skill", node: skillNode(doc, skill: skill))
+		return keptReply(result, doc: doc)
+	end 'skills'
+	return jsonrpc.Reply.refused(jsonrpc.ErrorCode.invalidParams, text: "No skill is served at {uri}")
+end 'answerSkillsGet'
+
+function answerResourcesList(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	var doc = JsonDoc.create()
+	var listed = JsonNodeIdArray.create(0)
+	for skill in embeddedSkills() 'skills'
+		for file in skill.files 'files'
+			var entry = jsonrpc.ObjectBuilder.create()
+			entry.putText(doc, key: UriKey, text: skillUri(skill.name, path: file.path))
+			if file.path == SkillDocumentName 'document'
+				entry.putText(doc, key: NameKey, text: skill.name)
+				entry.putText(doc, key: DescriptionKey, text: skill.description)
+			end 'document' else 'part'
+				entry.putText(doc, key: NameKey, text: "{skill.name}/{file.path}")
+			end 'part'
+			entry.putText(doc, key: MimeTypeKey, text: SkillMimeType)
+			entry.putNumber(doc, key: SizeKey, number: file.size as JsonInt)
+			listed.push(entry.finish(doc))
+		end 'files'
+	end 'skills'
+	var result = jsonrpc.ObjectBuilder.create()
+	result.putNode("resources", node: doc.add(JsonNode.arrayNode(listed)))
+	return keptReply(result, doc: doc)
+end 'answerResourcesList'
+
+function answerResourcesRead(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
+	let uri = try call.doc.getString(call.params, key: UriKey) otherwise return jsonrpc.Reply.invalidParams(call)
+	for skill in embeddedSkills() 'skills'
+		for file in skill.files 'files'
+			if uri != skillUri(skill.name, path: file.path) then continue 'files'
+			var doc = JsonDoc.create()
+			var content = jsonrpc.ObjectBuilder.create()
+			content.putText(doc, key: UriKey, text: uri)
+			content.putText(doc, key: MimeTypeKey, text: SkillMimeType)
+			content.putText(doc, key: TextKey, text: file.text)
+			let read = content.finish(doc)
+			var result = jsonrpc.ObjectBuilder.create()
+			result.putNode("contents", node: doc.add(JsonNode.arrayNode([read])))
+			return keptReply(result, doc: doc)
+		end 'files'
+	end 'skills'
+	return jsonrpc.Reply.refused(jsonrpc.ErrorCode.invalidParams, text: "No resource is served at {uri}")
+end 'answerResourcesRead'

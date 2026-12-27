@@ -6,21 +6,22 @@ let ProgramTotalLine = "total 6"
 
 let NextStepKind = "next"
 
-test 'the stdio transport holds one debug session across tool calls'
+test 'the stdio transport holds a debug session across tool calls'
 	let executable = harness.debuggeeIn(ExecutableCaseDirName, source: LoopProgramSource)
 	var session = McpSession.start()
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(ExecutableCaseDirName)])) then return
-	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
-	let stopped = session.call(4, tool: DebugContinueTool)
-	let locals = session.call(5, tool: DebugLocalsTool)
-	let evaluated = session.call(6, tool: DebugEvalTool, argumentsJson: expressionArgument(LoopLocalName))
-	let stepped = session.call(7, tool: DebugStepTool, argumentsJson: stepArgument(NextStepKind))
-	let frames = session.call(8, tool: DebugBacktraceTool)
-	let cleared = session.call(9, tool: DebugClearTool, argumentsJson: targetArgument(anchorTarget()))
-	let finished = session.call(10, tool: DebugContinueTool)
-	let ended = session.call(11, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let locals = session.call(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	let evaluated = session.call(6, tool: DebugEvalTool, argumentsJson: sessionArguments(handle, members: [expressionMember(LoopLocalName)]))
+	let stepped = session.call(7, tool: DebugStepTool, argumentsJson: sessionArguments(handle, members: [stepMember(NextStepKind)]))
+	let frames = session.call(8, tool: DebugBacktraceTool, argumentsJson: sessionArguments(handle))
+	let cleared = session.call(9, tool: DebugClearTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let finished = session.call(10, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let ended = session.call(11, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(ExecutableCaseDirName))
 	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` refused a freshly built executable: {toolCallText(started)}")
@@ -39,12 +40,12 @@ test 'the stdio transport holds one debug session across tool calls'
 	try Expect.equal(debugState(ended), expected: EndedState, message: "`{DebugStopTool}` answers the ended session")
 	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "`{DebugStopTool}` answers the debugger's exit code")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'the stdio transport holds one debug session across tool calls'
+end 'the stdio transport holds a debug session across tool calls'
 
 test 'a debug tool called before debug_start is an error naming debug_start'
 	var session = McpSession.start()
 	session.handshake()
-	let premature = session.call(2, tool: DebugContinueTool)
+	let premature = session.call(2, tool: DebugContinueTool, argumentsJson: sessionArguments(UnknownSessionHandle))
 	let code = session.close()
 	try Expect.isTrue(toolCallIsError(premature), message: "`{DebugContinueTool}` with no session must be an error: {toolCallText(premature)}")
 	try Expect.contains(toolRefusal(premature), needle: DebugStartTool, message: "the refusal must name the tool that opens a session")
@@ -58,9 +59,10 @@ test 'debug_start builds a path and stops in the program it built'
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), stopTimeoutMember(LongestStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(PathCaseDirName)])) then return
-	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
-	let stopped = session.call(4, tool: DebugContinueTool)
-	let ended = session.call(5, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let ended = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(PathCaseDirName))
 	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` must build a path with debug info and launch what it built: {toolCallText(started)}")
@@ -76,9 +78,10 @@ test 'debug_start builds an inline source and stops at a bare line of it'
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([sourceMember(LoopProgramSource), stopTimeoutMember(LongestStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: FilePaths.create(0))) then return
-	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument("{anchorLine()}"))
-	let stopped = session.call(4, tool: DebugContinueTool)
-	let ended = session.call(5, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember("{anchorLine()}")]))
+	let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let ended = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	try Expect.isFalse(toolCallIsError(started), message: "`{DebugStartTool}` must build an inline source and launch it: {toolCallText(started)}")
 	try Expect.isFalse(toolCallIsError(armed), message: "a bare line names a line of main's file: {toolCallText(armed)}")

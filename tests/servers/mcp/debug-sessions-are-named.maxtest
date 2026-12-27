@@ -1,0 +1,138 @@
+// Each debug session is named by the handle that its debug_start answered, which every other debug tool takes.
+
+let SideBySideCaseDirName = "mcp-debug-sessions-side-by-side"
+
+let LimitCaseDirName = "mcp-debug-sessions-limit"
+
+let IdleCaseDirName = "mcp-debug-session-idle"
+
+let IdleTempDirName = "mcp-debug-session-idle-temp"
+
+let IdleGatesDirName = "mcp-debug-session-idle-gates"
+
+// IdleGate stands for the time that a session is left with no call: it has passed once the gate's file is gone.
+let IdleGate = "debug.quiet"
+
+let SessionHandleLength = 32
+
+let OpenSessionLimit = 8
+
+let QuotedSessionArgument = "'session'"
+
+test 'two debug sessions stand side by side, each acted on by its own handle'
+	let executable = harness.debuggeeIn(SideBySideCaseDirName, source: LoopProgramSource)
+	let caseDir = harness.testScratchDir().join(SideBySideCaseDirName)
+	var session = McpSession.start()
+	session.handshake()
+	let launch = argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)])
+	let startedA = session.call(2, tool: DebugStartTool, argumentsJson: launch)
+	if (try endsAtStart(session, started: startedA, cleanupDirs: [caseDir.clone()])) then return
+	let startedB = session.call(3, tool: DebugStartTool, argumentsJson: launch)
+	let first = sessionHandle(startedA)
+	let second = sessionHandle(startedB)
+	_ = session.call(4, tool: DebugBreakTool, argumentsJson: sessionArguments(first, members: [targetMember(anchorTarget())]))
+	let stoppedA = session.call(5, tool: DebugContinueTool, argumentsJson: sessionArguments(first))
+	let finishedB = session.call(6, tool: DebugContinueTool, argumentsJson: sessionArguments(second))
+	let localsA = session.call(7, tool: DebugLocalsTool, argumentsJson: sessionArguments(first))
+	let endedA = session.call(8, tool: DebugStopTool, argumentsJson: sessionArguments(first))
+	let afterA = session.call(9, tool: DebugLocalsTool, argumentsJson: sessionArguments(first))
+	let endedB = session.call(10, tool: DebugStopTool, argumentsJson: sessionArguments(second))
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(first.byteLength(), expected: SessionHandleLength, message: "the handle is 128 bits in hexadecimal: {first}")
+	try Expect.notEqual(first, expected: second, message: "each session has a handle of its own")
+	try Expect.equal(debugState(stoppedA), expected: StoppedState, message: "the breakpoint of the first stops it: {toolCallText(stoppedA)}")
+	try Expect.equal(debugState(finishedB), expected: EndedState, message: "the second has no breakpoint and runs to its end: {toolCallText(finishedB)}")
+	try Expect.isTrue(localNames(localsA).contains(LoopLocalName), message: "the first stays stopped where it was: {toolCallText(localsA)}")
+	try Expect.isFalse(toolCallIsError(endedA), message: toolCallText(endedA))
+	try Expect.isTrue(toolCallIsError(afterA), message: "a stopped session's handle names none: {toolCallText(afterA)}")
+	try Expect.contains(toolRefusal(afterA), needle: DebugStartTool, message: "the refusal names the tool that opens one")
+	try Expect.isFalse(toolCallIsError(endedB), message: "stopping the first leaves the second: {toolCallText(endedB)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'two debug sessions stand side by side, each acted on by its own handle'
+
+test 'a debug tool given no handle is refused by the argument, and one given an unknown handle names debug_start'
+	var session = McpSession.start()
+	session.handshake()
+	let missing = session.call(2, tool: DebugLocalsTool)
+	let unknown = session.call(3, tool: DebugContinueTool, argumentsJson: sessionArguments(UnknownSessionHandle))
+	let code = session.close()
+	try Expect.isTrue(toolCallIsError(missing), message: toolCallText(missing))
+	try Expect.contains(toolRefusal(missing), needle: QuotedSessionArgument, message: "the refusal names the missing argument: {toolCallText(missing)}")
+	try Expect.isTrue(toolCallIsError(unknown), message: toolCallText(unknown))
+	try Expect.contains(toolRefusal(unknown), needle: DebugStartTool, message: "the refusal names the tool that opens a session: {toolCallText(unknown)}")
+	expectDebugRefusal(unknown, state: EndedState, hasCompiler: false)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a debug tool given no handle is refused by the argument, and one given an unknown handle names debug_start'
+
+test 'a server holds no more open debug sessions than its limit, and a stop makes room'
+	let executable = harness.debuggeeIn(LimitCaseDirName, source: LoopProgramSource)
+	let caseDir = harness.testScratchDir().join(LimitCaseDirName)
+	var session = McpSession.start()
+	session.handshake()
+	let launch = argumentsOf([executableMember(executable)])
+	let first = session.call(2, tool: DebugStartTool, argumentsJson: launch)
+	if (try endsAtStart(session, started: first, cleanupDirs: [caseDir.clone()])) then return
+	var opened = McpResponses.create(0)
+	for id in 3 upto 2 + OpenSessionLimit 'open'
+		opened.push(session.call(id, tool: DebugStartTool, argumentsJson: launch))
+	end 'open'
+	let refused = session.call(20, tool: DebugStartTool, argumentsJson: launch)
+	let kept = session.call(21, tool: DebugStopTool, argumentsJson: sessionArguments(sessionHandle(first)))
+	let again = session.call(22, tool: DebugStartTool, argumentsJson: launch)
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	for started in opened 'within'
+		try Expect.isFalse(toolCallIsError(started), message: "a start within the limit: {toolCallText(started)}")
+	end 'within'
+	try Expect.isTrue(toolCallIsError(refused), message: "a start past {OpenSessionLimit} open sessions is refused: {toolCallText(refused)}")
+	try Expect.contains(toolRefusal(refused), needle: DebugStopTool, message: "the refusal says how to make room")
+	try Expect.isFalse(structuredHas(refused, key: "session"), message: "a refused start answers no handle: {toolCallText(refused)}")
+	try Expect.isFalse(toolCallIsError(kept), message: "the sessions that are open stay so: {toolCallText(kept)}")
+	try Expect.isFalse(toolCallIsError(again), message: "a stopped session makes room: {toolCallText(again)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a server holds no more open debug sessions than its limit, and a stop makes room'
+
+function idleEnvironment(temp FilePath, gates FilePath) returns Environment
+	var environment = EnvMap.create()
+	harness.nameTemporaryArea(environment, dir: temp)
+	environment.upsert(McpGatesVariable, value: "{gates.path}")
+	return Environment.inheritUpdating(environment)
+end 'idleEnvironment'
+
+test 'a session left with no call past its idle bound ends with its program and build, though no request comes'
+	let program = harness.stagedProgram(IdleCaseDirName, source: sleeperSource())
+	let temp = harness.freshCaseDir(IdleTempDirName)
+	let gates = harness.freshCaseDir(IdleGatesDirName)
+	harness.writeCorpusFile(gates, fileName: IdleGate, content: "held")
+	let dirs = [harness.testScratchDir().join(IdleCaseDirName), temp.clone(), gates.clone()]
+	var meeting = harness.Rendezvous.open()
+	var session = McpSession.start(environment: idleEnvironment(temp, gates: gates))
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), argumentsMember([portText(meeting)]), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: dirs)) 'endedAtStart'
+		meeting.close()
+		return
+	end 'endedAtStart'
+	let handle = sessionHandle(started)
+	_ = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(sleeperSleepTarget())]))
+	_ = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'noPid'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'noPid'
+	meeting.close()
+	let builtWhileOpen = sidecarsUnder(temp)
+	harness.removeFile(gates.join(IdleGate))
+	let gone = treeEnded(identity)
+	let after = session.call(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	let builtAfter = sidecarsUnder(temp)
+	let code = session.close()
+	discardStagedDirs(dirs)
+	try Expect.equal(builtWhileOpen, expected: 1, message: "the control: a session built from a path holds its build")
+	try Expect.isTrue(gone, message: "the program {identity} of an idle session is still alive")
+	try Expect.equal(builtAfter, expected: 0, message: "an idle session's build is removed")
+	try Expect.isTrue(toolCallIsError(after), message: toolCallText(after))
+	try Expect.contains(toolRefusal(after), needle: DebugStartTool, message: "the refusal names the tool that opens a session")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a session left with no call past its idle bound ends with its program and build, though no request comes'

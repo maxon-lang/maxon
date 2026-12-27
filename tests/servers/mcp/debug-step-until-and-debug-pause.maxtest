@@ -19,23 +19,20 @@ function returnLine() returns Count
 	return lineStartingWith(LoopProgramSource, text: "return 0")
 end 'returnLine'
 
-function stepToward(kind String, target String) returns String
-	return argumentsOf(["\"kind\":{harness.quotedText(kind)}", "\"target\":{harness.quotedText(target)}"])
-end 'stepToward'
-
 test 'debug_step runs until a later line of the stopped function, or to a target, and takes a target for until alone'
 	let executable = harness.debuggeeIn(UntilCaseDirName, source: LoopProgramSource)
 	var session = McpSession.start()
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(UntilCaseDirName)])) then return
-	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
-	let stopped = session.call(4, tool: DebugContinueTool)
-	let cleared = session.call(5, tool: DebugClearTool, argumentsJson: targetArgument(anchorTarget()))
-	let ranOut = session.call(6, tool: DebugStepTool, argumentsJson: stepArgument(UntilStepKind))
-	let misplaced = session.call(7, tool: DebugStepTool, argumentsJson: stepToward(OverStepKind, target: "{returnLine()}"))
-	let reached = session.call(8, tool: DebugStepTool, argumentsJson: stepToward(UntilStepKind, target: "{returnLine()}"))
-	let ended = session.call(9, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let cleared = session.call(5, tool: DebugClearTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let ranOut = session.call(6, tool: DebugStepTool, argumentsJson: sessionArguments(handle, members: [stepMember(UntilStepKind)]))
+	let misplaced = session.call(7, tool: DebugStepTool, argumentsJson: sessionArguments(handle, members: [stepMember(OverStepKind), targetMember("{returnLine()}")]))
+	let reached = session.call(8, tool: DebugStepTool, argumentsJson: sessionArguments(handle, members: [stepMember(UntilStepKind), targetMember("{returnLine()}")]))
+	let ended = session.call(9, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(UntilCaseDirName))
 	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{anchorTarget()}`: {toolCallText(armed)}")
@@ -54,17 +51,17 @@ test 'debug_pause stops a running program, and the session it leaves stopped end
 	let executable = harness.debuggeeIn(PauseCaseDirName, source: sleeperSource())
 	var session = McpSession.start()
 	match consumes try sleeperStart(session, executable: executable, caseDirName: PauseCaseDirName, stopTimeout: ShortStopWaitSeconds) 'start'
-		started(_, meeting) then try expectPaused(session, meeting: meeting)
+		started(answer, meeting) then try expectPaused(session, handle: sessionHandle(answer), meeting: meeting)
 		endedAtStart then return
 	end 'start'
 end 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
 
-function expectPaused(mutates session McpSession, consumes meeting harness.Rendezvous) throws TestFailure
-	let ran = session.call(3, tool: DebugContinueTool)
+function expectPaused(mutates session McpSession, handle String, consumes meeting harness.Rendezvous) throws TestFailure
+	let ran = session.call(3, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
 	let identity = toldIdentity(meeting, launchedBy: ran)
-	let paused = session.call(4, tool: DebugPauseTool)
-	let again = session.call(5, tool: DebugPauseTool)
-	let ended = session.call(6, tool: DebugStopTool)
+	let paused = session.call(4, tool: DebugPauseTool, argumentsJson: sessionArguments(handle))
+	let again = session.call(5, tool: DebugPauseTool, argumentsJson: sessionArguments(handle))
+	let ended = session.call(6, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	let gone = treeEnded(identity)
 	harness.discardStagedDir(harness.testScratchDir().join(PauseCaseDirName))

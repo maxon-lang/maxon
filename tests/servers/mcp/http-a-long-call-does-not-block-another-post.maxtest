@@ -1,0 +1,48 @@
+let ConcurrentPostStagingDir = "mcp-http-concurrent-posts"
+
+let ConcurrentSleepMs = 1500
+
+function concurrentSleeperSource() returns String
+	return tellerSource(["sleep({ConcurrentSleepMs})", "return 0"])
+end 'concurrentSleeperSource'
+
+function runConcurrentPosts(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, bool, JsonDoc) throws McpClientError
+	let longCall = async runHttpExecuteAsync(server.address.clone(), id: 2, argumentsJson: sleeperArguments(program, meeting: meeting))
+	let (duringCall, stillAliveDuringList) = try listWhileSleeping(server, meeting: meeting) otherwise (e) 'err'
+		longCall.cancel()
+		throw e
+	end 'err'
+	let ran = try (await longCall).unwrap()
+	return (duringCall, stillAliveDuringList, ran)
+end 'runConcurrentPosts'
+
+// listWhileSleeping lists the tools once the long call's program runs.
+function listWhileSleeping(server HttpMcpServer, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, bool) throws McpClientError
+	let identity = try tryToldIdentity(meeting)
+	let sleeper = try tryOpenedSleeper(identity)
+	let duringCall = try modernPost(server.address, body: modernRequest(3, method: ToolsListMethod)) otherwise (e) 'err'
+		sleeper.close()
+		throw e
+	end 'err'
+	let running = isRunning(sleeper, identity: identity)
+	sleeper.close()
+	return (duringCall, running)
+end 'listWhileSleeping'
+
+test 'a tools/list POST is answered while a long execute runs'
+	let program = harness.stagedProgram(ConcurrentPostStagingDir, source: concurrentSleeperSource())
+	let caseDir = harness.testScratchDir().join(ConcurrentPostStagingDir)
+	let dirs = [caseDir.clone()]
+	var server = try startHttpServer()
+	var meeting = harness.Rendezvous.open()
+	let (duringCall, stillAliveDuringList, ran) = try runConcurrentPosts(server, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	meeting.close()
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.equal(duringCall.statusCode, expected: HttpOkStatus, message: "a `tools/list` must be answered while a long call runs; it answered {duringCall.statusCode}")
+	try Expect.isTrue(stillAliveDuringList, message: "the `tools/list` must finish BEFORE the long call ends, not wait behind it")
+	try Expect.isFalse(toolCallIsError(ran), message: "the long `execute` call must succeed: {toolCallText(ran)}")
+end 'a tools/list POST is answered while a long execute runs'

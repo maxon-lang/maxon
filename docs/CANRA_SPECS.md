@@ -1,7 +1,8 @@
 # Canra Specs in a Maxon Program
 
-This guide is for whoever writes a Maxon program, a person or an agent. Read [WRITING_MAXON_CODE.md](WRITING_MAXON_CODE.md)
-before you write Maxon. For each function the program needs, take the steps below in order.
+This guide is for whoever writes a Maxon program, a person or an agent. Before you write Maxon, load the `writing-maxon`
+skill of the `maxon` MCP server where your client lists it, and read [WRITING_MAXON_CODE.md](WRITING_MAXON_CODE.md)
+otherwise. For each function the program needs, take the steps below in order.
 
 ## Use the standard library first
 

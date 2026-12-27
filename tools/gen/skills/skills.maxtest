@@ -1,0 +1,231 @@
+// The skills generated from the documents, held to the documents of the repository itself.
+
+// repositoryRoot is the root of the repository from the directory of this module's tests, which run in it.
+let repositoryRoot = "../../.."
+
+let nameBytesAllowed = "abcdefghijklmnopqrstuvwxyz0123456789-"
+
+let nameByteLimit = 64 as Count
+
+let descriptionByteLimit = 1024 as Count
+
+function documentText(path String) returns String
+	return try output.readText(repositoryRoot, path: path) otherwise panic("a document of the test is not read")
+end 'documentText'
+
+function writingSource() returns String
+	return documentText(writingPath)
+end 'writingSource'
+
+function built(writing String) returns BuiltSkills
+	return try skillsOf(repositoryRoot, writing: writing, canra: documentText(canraPath)) otherwise (error) 'refused'
+		panic("the documents are refused: {error.text()}")
+	end 'refused'
+end 'built'
+
+// expectRefused holds the writing rules writing to a refusal that names each of naming.
+function expectRefused(writing String, naming StringArray)
+	let taken = try skillsOf(repositoryRoot, writing: writing, canra: documentText(canraPath)) otherwise (error) 'refused'
+		for part in naming 'parts'
+			if not error.text().contains(part) then panic("refused for {output.quoted(error.text())}, not for {output.quoted(part)}")
+		end 'parts'
+		return
+	end 'refused'
+	panic("{taken.count()} skills were made of a document that is to be refused for {output.joined(naming, separator: ", ")}")
+end 'expectRefused'
+
+// headingTitles are the titles of the headings of text below its title level.
+function headingTitles(text String) returns StringArray
+	var titles = StringArray.create(0)
+	for line in markdown.linesOf(text) 'lines'
+		if not line.heading.isSome() or line.isHeading(1) then continue 'lines'
+		titles.push(line.heading.clone().unwrap().title.clone())
+	end 'lines'
+	return titles
+end 'headingTitles'
+
+function occurrences(of String, among StringArray) returns Count
+	var found = 0 as Count
+	for each in among 'each'
+		if each == of then found = try found + 1 otherwise panic("more headings than a Count holds")
+	end 'each'
+	return found
+end 'occurrences'
+
+// linkTargets are the targets of the links of text that stand outside fenced blocks and code spans.
+function linkTargets(text String) returns StringArray
+	var targets = StringArray.create(0)
+	for line in markdown.linesOf(text) 'lines'
+		if line.fenced then continue 'lines'
+		let pieces = line.text.split("`")
+		for (at, piece) in pieces.enumerated() 'pieces'
+			if at mod 2 == 1 then continue 'pieces'
+			let afterOpening = piece.split("](")
+			for (part, target) in afterOpening.enumerated() 'targets'
+				if part > 0 then targets.push((try target.split(")").get(0) otherwise panic("a split text has a part")).clone())
+			end 'targets'
+		end 'pieces'
+	end 'lines'
+	return targets
+end 'linkTargets'
+
+// resolved is the path from the skill's folder that the link target of the file at from names.
+function resolved(target String, from String) returns String
+	var folder = from.split("/")
+	_ = try folder.pop() otherwise panic("a path has a part")
+	for part in target.split("/") 'parts'
+		if part == ".." 'up'
+			_ = try folder.pop() otherwise panic("{target} of {from} leaves the skill's folder")
+		end 'up' else 'down'
+			folder.push(part.clone())
+		end 'down'
+	end 'parts'
+	return output.joined(folder, separator: "/")
+end 'resolved'
+
+function fileOf(skill BuiltSkill, path String) returns String
+	for file in skill.files 'files'
+		if file.path == path then return file.text.clone()
+	end 'files'
+	panic("the skill {skill.name} has no file {path}")
+end 'fileOf'
+
+function skillNamed(skills BuiltSkills, name String) returns BuiltSkill
+	for skill in skills 'skills'
+		if skill.name == name then return skill.clone()
+	end 'skills'
+	panic("no skill {name}")
+end 'skillNamed'
+
+test 'each heading of the writing rules lands in exactly one file of the writing-maxon skill'
+	let source = writingSource()
+	let writing = skillNamed(built(source), name: "writing-maxon")
+	var expected = StringArray.create(0)
+	for title in headingTitles(source) 'source'
+		// The heading of the section that is split among the files holds no text of its own, and no file holds it.
+		if title != otherFeatures then expected.push(title.clone())
+	end 'source'
+	var landed = StringArray.create(0)
+	for file in writing.files 'files'
+		for title in headingTitles(file.text) 'titles'
+			if title != closingChecksTitle then landed.push(title.clone())
+		end 'titles'
+	end 'files'
+	for title in expected 'document'
+		if occurrences(title, among: landed) != occurrences(title, among: expected) then panic("the heading {output.quoted(title)} of the document is in {occurrences(title, among: landed)} places of the skill")
+	end 'document'
+	Expect.equal(landed.count(), expected: expected.count())
+end 'each heading of the writing rules lands in exactly one file of the writing-maxon skill'
+
+test 'the skill holds SKILL.md first and the seven reference files after it by path'
+	let writing = skillNamed(built(writingSource()), name: "writing-maxon")
+	var paths = StringArray.create(0)
+	for file in writing.files 'files'
+		paths.push(file.path.clone())
+	end 'files'
+	let expected = ["SKILL.md", "references/collections.md", "references/concurrency.md", "references/control-flow.md", "references/declarations.md", "references/errors-and-arithmetic.md", "references/ownership.md", "references/projects-and-tests.md"]
+	Expect.equal(output.joined(paths, separator: " "), expected: expected.joined(separator: " "))
+	let main = fileOf(writing, path: "SKILL.md")
+	for held in ["## Syntax that DOES NOT EXIST in Maxon", "## Mandatory Rules", "Before handing code back, run `maxon lint"] 'held'
+		Expect.contains(main, needle: held)
+	end 'held'
+	for path in expected 'named'
+		if path != "SKILL.md" then Expect.contains(main, needle: "]({path})")
+	end 'named'
+end 'the skill holds SKILL.md first and the seven reference files after it by path'
+
+test 'the canra-specs skill is the guide whole'
+	let skills = built(writingSource())
+	let canra = skillNamed(skills, name: "canra-specs")
+	Expect.equal(canra.files.count(), expected: 1)
+	let main = fileOf(canra, path: "SKILL.md")
+	Expect.equal(output.joined(headingTitles(main), separator: "|"), expected: output.joined(headingTitles(documentText(canraPath)), separator: "|"))
+	Expect.contains(main, needle: "$ maxon spec add canra/base64")
+end 'the canra-specs skill is the guide whole'
+
+test 'a heading that no row of the table names is refused with the heading and the table'
+	let source = writingSource()
+	expectRefused(fixture.replacedOnce(source, old: "\n## Operators", new: "\n## Extra Section\n\ntext\n\n## Operators"), naming: ["`## Extra Section`", tableName])
+	expectRefused(fixture.replacedOnce(source, old: "\n### Closures", new: "\n### Extra Part\n\ntext\n\n### Closures"), naming: ["`### Extra Part` under `## Other Features`", tableName])
+	expectRefused(fixture.replacedOnce(source, old: "\n## Operators", new: "\n# Second Title\n\n## Operators"), naming: ["`# Second Title`", tableName])
+end 'a heading that no row of the table names is refused with the heading and the table'
+
+test 'a row of the table whose heading is gone is refused with the heading and the table'
+	let source = writingSource()
+	expectRefused(fixture.replacedOnce(source, old: "\n## Checked arithmetic", new: "\n#### Checked arithmetic"), naming: ["`## Checked arithmetic`", tableName])
+	expectRefused(fixture.replacedOnce(source, old: "\n### Closures", new: "\n#### Closures"), naming: ["`### Closures` under `## Other Features`", tableName])
+end 'a row of the table whose heading is gone is refused with the heading and the table'
+
+test 'text under a split heading before its first part is refused'
+	expectRefused(fixture.replacedOnce(writingSource(), old: "\n## Other Features\n", new: "\n## Other Features\n\nloose text\n"), naming: ["`## Other Features`", "before its first"])
+end 'text under a split heading before its first part is refused'
+
+test 'no file of a skill holds a link that dangles, an anchor or a comment of the samples'
+	let skills = built(writingSource())
+	Expect.equal(skills.count(), expected: 2)
+	var relative = 0 as Count
+	for skill in skills 'skills'
+		for file in skill.files 'files'
+			for target in linkTargets(file.text) 'targets'
+				if target.startsWith("https://") then continue 'targets'
+				if target.contains("#") then panic("{skill.name}/{file.path} links the anchor {target}")
+				let named = resolved(target, from: file.path)
+				_ = fileOf(skill, path: named)
+				relative = try relative + 1 otherwise panic("more links than a Count holds")
+			end 'targets'
+			if file.text.contains("<!-- within") then panic("{skill.name}/{file.path} holds a comment of the samples")
+		end 'files'
+	end 'skills'
+	Expect.greaterThan(relative, than: 0)
+end 'no file of a skill holds a link that dangles, an anchor or a comment of the samples'
+
+test 'a link names a section of the skill by its file and another document by its installed name'
+	let writing = skillNamed(built(writingSource()), name: "writing-maxon")
+	let main = fileOf(writing, path: "SKILL.md")
+	Expect.contains(main, needle: "[Control Flow](references/control-flow.md)")
+	Expect.contains(main, needle: "Constant Data (`docs/LANGUAGE_REFERENCE.md` of the install)")
+	Expect.contains(main, needle: "See `docs/STYLE_GUIDE.md` of the install.")
+	Expect.contains(main, needle: "[Tests](references/projects-and-tests.md)")
+	// A section in the same file is named without a link.
+	Expect.contains(fileOf(writing, path: "references/errors-and-arithmetic.md"), needle: "(see Checked arithmetic)")
+end 'a link names a section of the skill by its file and another document by its installed name'
+
+test 'a link to an anchor or a document that is not there is refused'
+	let source = writingSource()
+	expectRefused(fixture.replacedOnce(source, old: "(#control-flow)", new: "(#no-such-section)"), naming: ["#no-such-section", writingPath])
+	expectRefused(fixture.replacedOnce(source, old: "(CANRA_SPECS.md)", new: "(NO_SUCH_GUIDE.md)"), naming: ["NO_SUCH_GUIDE.md"])
+	expectRefused(fixture.replacedOnce(source, old: "[Control Flow](#control-flow)", new: "[Control\nFlow](#control-flow)"), naming: ["one line"])
+end 'a link to an anchor or a document that is not there is refused'
+
+test 'a skill is named as its folder is and its frontmatter is its name and description'
+	let skills = built(writingSource())
+	var names = StringArray.create(0)
+	for skill in skills 'skills'
+		names.push(skill.name.clone())
+		if skill.name.byteLength() == 0 or skill.name.byteLength() > nameByteLimit then panic("the name {skill.name} has a length no client takes")
+		for i in 0 upto skill.name.byteLength() 'bytes'
+			if not nameBytesAllowed.contains(skill.name.sliceBytes(i, endPos: i + 1)) then panic("the name {skill.name} has a byte no name takes")
+		end 'bytes'
+		if skill.name.startsWith("-") or skill.name.endsWith("-") or skill.name.contains("--") then panic("the name {skill.name} has a hyphen no name takes")
+		if skill.description.byteLength() == 0 or skill.description.byteLength() > descriptionByteLimit then panic("the description of {skill.name} has a length no client takes")
+		if skill.description.contains("---") or skill.description.contains("\n") then panic("the description of {skill.name} holds what a frontmatter value does not")
+		let opening = "---\nname: {skill.name}\ndescription: {output.quoted(skill.description)}\n---\n\n"
+		let main = fileOf(skill, path: "SKILL.md")
+		if not main.startsWith(opening) then panic("{skill.name}/SKILL.md does not open with its frontmatter: {output.quoted(main.sliceBytes(0, endPos: opening.byteLength()))}")
+	end 'skills'
+	Expect.equal(output.joined(names, separator: " "), expected: "writing-maxon canra-specs")
+end 'a skill is named as its folder is and its frontmatter is its name and description'
+
+test 'a digest is the SHA-256 of the bytes in lowercase hex, and each file is generated with its own and its size'
+	Expect.equal(digestOf("abc"), expected: "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+	let skills = built(writingSource())
+	Expect.equal(skills.count(), expected: 2)
+	let code = emitSkills(skills)
+	Expect.isTrue(code.startsWith("// Code generated by tools/gen/skills from docs/WRITING_MAXON_CODE.md and docs/CANRA_SPECS.md; DO NOT EDIT.\n"), message: "the header of the generated file")
+	for skill in skills 'skills'
+		for file in skill.files 'files'
+			let made = "SkillFile.make({output.literal(file.path)}, digest: {output.literal(digestOf(file.text))}, size: {file.text.byteLength()}, text: {output.literal(file.text)}))"
+			if not code.contains(made) then panic("{skill.name}/{file.path} is not generated with its digest, size and text")
+		end 'files'
+	end 'skills'
+end 'a digest is the SHA-256 of the bytes in lowercase hex, and each file is generated with its own and its size'

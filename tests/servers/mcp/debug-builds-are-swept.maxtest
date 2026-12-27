@@ -1,6 +1,6 @@
 let DebugSweepCaseDirName = "mcp-debug-builds-are-swept"
 
-test 'a debug session keeps its build in the servers scratch until it ends, and a new start removes the old ones'
+test 'a debug session keeps its build in the servers scratch until it ends, and another start leaves it'
 	let tempArea = harness.freshCaseDir(DebugSweepCaseDirName)
 	var session = McpSession.start(environment: tempAreaAt(tempArea))
 	session.handshake()
@@ -8,16 +8,20 @@ test 'a debug session keeps its build in the servers scratch until it ends, and 
 	if (try endsAtStart(session, started: first, cleanupDirs: [tempArea.clone()])) then return
 	let whileFirst = sidecarsUnder(tempArea)
 	let second = session.call(3, tool: DebugStartTool, argumentsJson: sourceArgument(LoopProgramSource))
-	let whileSecond = sidecarsUnder(tempArea)
-	let ended = session.call(4, tool: DebugStopTool)
-	let afterStop = sidecarsUnder(tempArea)
+	let whileBoth = sidecarsUnder(tempArea)
+	let endedSecond = session.call(4, tool: DebugStopTool, argumentsJson: sessionArguments(sessionHandle(second)))
+	let afterSecond = sidecarsUnder(tempArea)
+	let endedFirst = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(sessionHandle(first)))
+	let afterBoth = sidecarsUnder(tempArea)
 	let code = session.close()
 	harness.discardStagedDir(tempArea)
 	try Expect.isFalse(toolCallIsError(first), message: "the first `{DebugStartTool}` must build and launch: {toolCallText(first)}")
 	try Expect.equal(whileFirst, expected: 1, message: "a live session's build lies in the server's scratch")
 	try Expect.isFalse(toolCallIsError(second), message: "the second `{DebugStartTool}` must build and launch: {toolCallText(second)}")
-	try Expect.equal(whileSecond, expected: 1, message: "the session a new start ended takes its build with it, and the new one has its own")
-	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
-	try Expect.equal(afterStop, expected: 0, message: "once `{DebugStopTool}` is answered nothing the session built is left")
+	try Expect.equal(whileBoth, expected: 2, message: "each session has a build of its own, and a new start takes none away")
+	try Expect.isFalse(toolCallIsError(endedSecond), message: "`{DebugStopTool}` refused to end the second session: {toolCallText(endedSecond)}")
+	try Expect.equal(afterSecond, expected: 1, message: "a stopped session takes its own build with it")
+	try Expect.isFalse(toolCallIsError(endedFirst), message: "`{DebugStopTool}` refused to end the first session: {toolCallText(endedFirst)}")
+	try Expect.equal(afterBoth, expected: 0, message: "once every `{DebugStopTool}` is answered nothing the sessions built is left")
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-end 'a debug session keeps its build in the servers scratch until it ends, and a new start removes the old ones'
+end 'a debug session keeps its build in the servers scratch until it ends, and another start leaves it'

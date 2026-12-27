@@ -1,0 +1,144 @@
+// A real success and a real failure of each kind of tool conform to the schema that `tools/list` gives the tool.
+
+let GoodCaseDirName = "mcp-schema-good"
+
+let BadCaseDirName = "mcp-schema-bad"
+
+let DebugCaseDirName = "mcp-schema-debug"
+
+let SpecsCaseDirName = "mcp-schema-specs"
+
+let ProjectCaseDirName = "mcp-schema-saved-specs"
+
+let EmptyProjectCaseDirName = "mcp-schema-no-saved-specs"
+
+let BadSource = "function main() returns ExitCode\n\treturn missing\nend 'main'\n"
+
+let GoodSource = "function main() returns ExitCode\n\tprint(\"ran\\n\")\n\treturn 3\nend 'main'\n"
+
+let SchemaListId = 2
+
+let KnownErrorCode = "E2012"
+
+let UnknownErrorCode = "E9999"
+
+let UnsavedSpecName = "own/absent"
+
+let AbsentSessionHandle = "00000000000000000000000000000000"
+
+// AnsweredCall is a tool, what it was asked, and whether the answer is meant to be an error.
+type AnsweredCall
+	export var tool as String
+	export var argumentsJson as String
+	export var fails as bool
+
+	static function make(consumes tool String, consumes argumentsJson String, fails bool) returns Self
+		return Self{tool: tool, argumentsJson: argumentsJson, fails: fails}
+	end 'make'
+end 'AnsweredCall'
+
+typealias AnsweredCalls = Array with AnsweredCall
+
+function listTheTools(mutates session McpSession) returns JsonDoc
+	session.send(methodRequest(SchemaListId, method: ToolsListMethod))
+	return session.response()
+end 'listTheTools'
+
+function expectAnswer(listed JsonDoc, call AnsweredCall, answer JsonDoc) throws TestFailure
+	try Expect.equal(toolCallIsError(answer), expected: call.fails, message: "`{call.tool}` of {call.argumentsJson} was meant to {"fail" if call.fails else "succeed"}: {toolCallText(answer)}")
+	try expectConforms(listed, tool: call.tool, answer: answer)
+end 'expectAnswer'
+
+function compilerCalls(good FilePath, bad FilePath, specs FilePath) returns AnsweredCalls
+	var calls = AnsweredCalls.create(0)
+	calls.push(AnsweredCall.make(VersionTool, argumentsJson: "\{\}", fails: false))
+	calls.push(AnsweredCall.make(BuildTool, argumentsJson: pathArgument(good), fails: false))
+	calls.push(AnsweredCall.make(BuildTool, argumentsJson: pathArgument(bad), fails: true))
+	calls.push(AnsweredCall.make(ExecuteTool, argumentsJson: sourceArgument(GoodSource), fails: true))
+	calls.push(AnsweredCall.make(CheckTool, argumentsJson: pathArgument(good), fails: false))
+	calls.push(AnsweredCall.make(CheckTool, argumentsJson: pathArgument(bad), fails: true))
+	calls.push(AnsweredCall.make(CheckTool, argumentsJson: "\{\}", fails: true))
+	calls.push(AnsweredCall.make(FmtTool, argumentsJson: sourceArgument(GoodSource), fails: false))
+	calls.push(AnsweredCall.make(DumpIrTool, argumentsJson: pathArgument(good), fails: false))
+	calls.push(AnsweredCall.make(SpecTestTool, argumentsJson: specTestArguments(specs), fails: true))
+	calls.push(AnsweredCall.make(WorkspaceSymbolsTool, argumentsJson: argumentsOf([pathMember(good), "\"query\":\"main\""]), fails: false))
+	calls.push(AnsweredCall.make(ReferencesTool, argumentsJson: argumentsOf([pathMember(bad.join("absent.maxon")), "\"line\":0", "\"character\":0"]), fails: true))
+	calls.push(AnsweredCall.make(BreakingChangesTool, argumentsJson: argumentsOf([textMember("since", value: "0.1.0")]), fails: false))
+	calls.push(AnsweredCall.make(LookupTool, argumentsJson: argumentsOf([textMember("code", value: KnownErrorCode)]), fails: false))
+	calls.push(AnsweredCall.make(LookupTool, argumentsJson: argumentsOf([textMember("code", value: UnknownErrorCode)]), fails: true))
+	return calls
+end 'compilerCalls'
+
+test 'the answers of the compiler\'s tools, those that succeed and those that fail, conform to their schemas'
+	let good = harness.stagedProgram(GoodCaseDirName, source: GoodSource)
+	let bad = harness.stagedProgram(BadCaseDirName, source: BadSource)
+	let specs = harness.freshOutsideCheckoutDir(SpecsCaseDirName)
+	_ = harness.stageSpecFile(specs, specName: "answers", cases: harness.failingSpecCases(["first"]))
+	var session = McpSession.start()
+	session.handshake()
+	let listed = listTheTools(session)
+	var answers = McpResponses.create(0)
+	let calls = compilerCalls(good, bad: bad, specs: specs)
+	for (at, call) in calls.enumerated() 'calls'
+		answers.push(session.call(3 + at, tool: call.tool, argumentsJson: call.argumentsJson))
+	end 'calls'
+	let code = session.close()
+	discardStagedDirs([harness.testScratchDir().join(GoodCaseDirName), harness.testScratchDir().join(BadCaseDirName), specs.clone()])
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	for (at, call) in calls.enumerated() 'answered'
+		let answer = try answers.get(at) otherwise throw failTest("no answer to `{call.tool}`")
+		try expectAnswer(listed, call: call, answer: answer)
+	end 'answered'
+end 'the answers of the compiler\'s tools, those that succeed and those that fail, conform to their schemas'
+
+test 'the answers of the saved spec tools conform to their schemas'
+	let staged = savedSpecProject(ProjectCaseDirName)
+	let empty = harness.freshOutsideCheckoutDir(EmptyProjectCaseDirName)
+	harness.writeCorpusFile(empty, fileName: "app.maxproj", content: "")
+	var proxy = harness.proxyListener()
+	var session = proxiedSession(staged, port: proxy.port())
+	let listed = listTheTools(session)
+	// Canra is not reached: each request of the compiler goes to the proxy, which answers none.
+	let calls = [AnsweredCall.make(SpecOutdatedTool, argumentsJson: pathArgument(empty), fails: false), AnsweredCall.make(SpecUpdateTool, argumentsJson: argumentsOf([textMember("spec", value: UnsavedSpecName), pathMember(staged.tree)]), fails: true), AnsweredCall.make(SpecSearchTool, argumentsJson: "\{\}", fails: true), AnsweredCall.make(SpecAddTool, argumentsJson: "\{\}", fails: true)]
+	var answers = McpResponses.create(0)
+	for (at, call) in calls.enumerated() 'calls'
+		answers.push(session.call(3 + at, tool: call.tool, argumentsJson: call.argumentsJson))
+	end 'calls'
+	let code = session.close()
+	try proxy.close() otherwise ignore
+	staged.discard()
+	harness.discardStagedDir(empty)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	for (at, call) in calls.enumerated() 'answered'
+		let answer = try answers.get(at) otherwise throw failTest("no answer to `{call.tool}`")
+		try expectAnswer(listed, call: call, answer: answer)
+	end 'answered'
+end 'the answers of the saved spec tools conform to their schemas'
+
+test 'the answers of the debug tools conform to their schemas'
+	let executable = harness.debuggeeIn(DebugCaseDirName, source: LoopProgramSource)
+	let caseDir = harness.testScratchDir().join(DebugCaseDirName)
+	var session = McpSession.start()
+	session.handshake()
+	let listed = listTheTools(session)
+	let unknown = session.call(3, tool: DebugLocalsTool, argumentsJson: sessionArguments(AbsentSessionHandle))
+	try expectAnswer(listed, call: AnsweredCall.make(DebugLocalsTool, argumentsJson: "an unknown session", fails: true), answer: unknown)
+	let started = session.call(4, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [caseDir.clone()])) then return
+	let handle = sessionHandle(started)
+	_ = session.call(5, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let stopped = session.call(6, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let locals = session.call(7, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	let traced = session.call(8, tool: DebugBacktraceTool, argumentsJson: sessionArguments(handle))
+	let threads = session.call(9, tool: DebugThreadsTool, argumentsJson: sessionArguments(handle))
+	let ended = session.call(10, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugStartTool, argumentsJson: "an executable", fails: false), answer: started)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugContinueTool, argumentsJson: "a breakpoint", fails: false), answer: stopped)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugLocalsTool, argumentsJson: "stopped", fails: false), answer: locals)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugBacktraceTool, argumentsJson: "stopped", fails: false), answer: traced)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugThreadsTool, argumentsJson: "stopped", fails: false), answer: threads)
+	try expectAnswer(listed, call: AnsweredCall.make(DebugStopTool, argumentsJson: "stopped", fails: false), answer: ended)
+end 'the answers of the debug tools conform to their schemas'

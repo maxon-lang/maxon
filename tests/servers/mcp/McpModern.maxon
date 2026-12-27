@@ -1,0 +1,138 @@
+// Requests of MCP revision 2026-07-28, each of which names its revision in `_meta`, and the checks of what answers them.
+
+public let ModernProtocolVersion = "2026-07-28"
+
+public let DiscoverMethod = "server/discover"
+
+public let ToolsCallMethod = "tools/call"
+
+public let ResourcesListMethod = "resources/list"
+
+public let ResourcesReadMethod = "resources/read"
+
+public let SkillsListMethod = "skills/list"
+
+public let SkillsGetMethod = "skills/get"
+
+public let InitializeMethodName = "initialize"
+
+public let SessionIdHeader = "Mcp-Session-Id"
+
+public let ProtocolVersionMetaKey = "io.modelcontextprotocol/protocolVersion"
+
+public let ClientCapabilitiesMetaKey = "io.modelcontextprotocol/clientCapabilities"
+
+public let ServerInfoMetaKey = "io.modelcontextprotocol/serverInfo"
+
+public let SkillsExtensionKey = "io.modelcontextprotocol/skills"
+
+public let CacheTtlMs = 300000
+
+public let CacheScopePublic = "public"
+
+public let RpcHeaderMismatchCode = -32020
+
+public let RpcUnsupportedVersionCode = -32022
+
+public let ProtocolVersionHeader = "MCP-Protocol-Version"
+
+public let McpMethodHeader = "Mcp-Method"
+
+public let McpNameHeader = "Mcp-Name"
+
+let ServedName = "maxon"
+
+public function revisionMeta(version String = ModernProtocolVersion) returns String
+	return "\"_meta\":\{\"{ProtocolVersionMetaKey}\":{harness.quotedText(version)},\"{ClientCapabilitiesMetaKey}\":\{\}\}"
+end 'revisionMeta'
+
+public function requestWithParams(id RequestId, method String, params StringArray) returns String
+	return "\{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{argumentsOf(params)}\}"
+end 'requestWithParams'
+
+public function modernRequest(id RequestId, method String, members StringArray = StringArray.create(0), version String = ModernProtocolVersion) returns String
+	var params = members.clone()
+	params.push(revisionMeta(version))
+	return requestWithParams(id, method: method, params: params)
+end 'modernRequest'
+
+public function modernToolCall(id RequestId, tool String, argumentsJson String = "\{\}") returns String
+	return modernRequest(id, method: ToolsCallMethod, members: [textMember("name", value: tool), "\"arguments\":{argumentsJson}"])
+end 'modernToolCall'
+
+// modernHeaders are the headers that revision 2026-07-28 requires beside a POST of `body`, read from the body.
+public function modernHeaders(body String) returns HttpHeaderPairs
+	let doc = try Json.parse(body) otherwise panic("modernHeaders: the body is not JSON: {body}")
+	let method = try doc.getString(doc.root, key: "method") otherwise panic("modernHeaders: the body names no method: {body}")
+	let params = try doc.getChild(doc.root, key: "params") otherwise panic("modernHeaders: the body has no params: {body}")
+	let meta = try doc.getChild(params, key: "_meta") otherwise panic("modernHeaders: the body names no revision: {body}")
+	let version = try doc.getString(meta, key: ProtocolVersionMetaKey) otherwise panic("modernHeaders: the body names no revision: {body}")
+	var headers = [HttpHeaderPair.of(ProtocolVersionHeader, value: version), HttpHeaderPair.of(McpMethodHeader, value: method)]
+	if method == ToolsCallMethod then headers.push(HttpHeaderPair.of(McpNameHeader, value: try doc.getString(params, key: "name") otherwise panic("modernHeaders: a call names no tool: {body}")))
+	if method == ResourcesReadMethod then headers.push(HttpHeaderPair.of(McpNameHeader, value: try doc.getString(params, key: "uri") otherwise panic("modernHeaders: a read names no uri: {body}")))
+	return headers
+end 'modernHeaders'
+
+public function postWithHeaders(address HttpMcpAddress, body String, headers HttpHeaderPairs) returns HttpWireAnswer throws McpClientError
+	return try address.request("POST", target: McpRoutePath, host: address.authority(), extraHeaders: headers, body: body)
+end 'postWithHeaders'
+
+public function modernPost(address HttpMcpAddress, body String) returns HttpWireAnswer throws McpClientError
+	return try postWithHeaders(address, body: body, headers: modernHeaders(body))
+end 'modernPost'
+
+// modernHttpCall is the answer of one tool call of revision 2026-07-28 over HTTP, which must be 200.
+public function modernHttpCall(address HttpMcpAddress, id RequestId, tool String, argumentsJson String) returns JsonDoc throws McpClientError
+	let answer = try modernPost(address, body: modernToolCall(id, tool: tool, argumentsJson: argumentsJson))
+	if answer.statusCode != HttpOkStatus then throw McpClientError.failed("modernHttpCall: `{tool}` answered {answer.statusCode}: {answer.body}")
+	return try answer.bodyDoc()
+end 'modernHttpCall'
+
+public function errorNode(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: "error") otherwise panic("an answer has no `error`: {harness.jsonText(doc)}")
+end 'errorNode'
+
+public function errorDataNode(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(errorNode(doc), key: "data") otherwise panic("an error has no `data`: {harness.jsonText(doc)}")
+end 'errorDataNode'
+
+public function textListAt(doc JsonDoc, node JsonNodeId, key String) returns StringArray
+	let array = try doc.getChild(node, key: key) otherwise panic("no `{key}`: {harness.jsonText(doc)}")
+	let count = try doc.arrayLength(array) otherwise panic("`{key}` is not an array: {harness.jsonText(doc)}")
+	var texts = StringArray.create(0)
+	for at in 0 upto count 'entries'
+		let entry = try doc.arrayAt(array, index: at) otherwise panic("`{key}` has no entry {at}: {harness.jsonText(doc)}")
+		let value = doc.get(entry)
+		if value.kind != JsonKind.jsonString then panic("`{key}` holds what is not text: {harness.jsonText(doc)}")
+		texts.push(value.stringValue.clone())
+	end 'entries'
+	return texts
+end 'textListAt'
+
+// expectCompleteResult holds a result to what revision 2026-07-28 puts on every one.
+public function expectCompleteResult(doc JsonDoc) throws TestFailure
+	let result = resultNode(doc)
+	let resultType = try doc.getString(result, key: "resultType") otherwise ""
+	try Expect.equal(resultType, expected: "complete", message: "a result of revision {ModernProtocolVersion} names `resultType`: {harness.jsonText(doc)}")
+	let meta = try doc.getChild(result, key: "_meta") otherwise throw failTest("a result of revision {ModernProtocolVersion} carries `_meta`: {harness.jsonText(doc)}")
+	let info = try doc.getChild(meta, key: ServerInfoMetaKey) otherwise throw failTest("`_meta` names no server: {harness.jsonText(doc)}")
+	let name = try doc.getString(info, key: "name") otherwise ""
+	try Expect.equal(name, expected: ServedName, message: "`{ServerInfoMetaKey}` names this server: {harness.jsonText(doc)}")
+end 'expectCompleteResult'
+
+// expectCacheFields holds a result of a list or a read to how long it may be kept, and by whom.
+public function expectCacheFields(doc JsonDoc) throws TestFailure
+	let result = resultNode(doc)
+	let ttl = try doc.getInt(result, key: "ttlMs") otherwise throw failTest("no `ttlMs`: {harness.jsonText(doc)}")
+	try Expect.equal(ttl, expected: CacheTtlMs, message: "`ttlMs`: {harness.jsonText(doc)}")
+	let scope = try doc.getString(result, key: "cacheScope") otherwise ""
+	try Expect.equal(scope, expected: CacheScopePublic, message: "`cacheScope`: {harness.jsonText(doc)}")
+end 'expectCacheFields'
+
+// expectNoRevisionFields holds a result of revision 2025-11-25 to none of what 2026-07-28 adds.
+public function expectNoRevisionFields(doc JsonDoc) throws TestFailure
+	let result = resultNode(doc)
+	for key in ["resultType", "_meta", "ttlMs", "cacheScope"] 'added'
+		try Expect.isFalse(doc.hasChild(result, key: key), message: "a result of the older revision carries no `{key}`: {harness.jsonText(doc)}")
+	end 'added'
+end 'expectNoRevisionFields'

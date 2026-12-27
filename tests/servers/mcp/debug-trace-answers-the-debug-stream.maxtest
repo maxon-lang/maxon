@@ -27,9 +27,9 @@ function tracedMember() returns String
 	return "\"{TraceArgument}\":true"
 end 'tracedMember'
 
-function linesArgument(count String) returns String
-	return argumentsOf(["\"{LinesArgument}\":{count}"])
-end 'linesArgument'
+function linesMember(count String) returns String
+	return "\"{LinesArgument}\":{count}"
+end 'linesMember'
 
 // traceLines are the lines of the trace event of an answer, which must hold one.
 function traceLines(doc JsonDoc) returns StringArray
@@ -51,13 +51,15 @@ test 'debug_trace answers the latest lines of the debug stream of a session star
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds), tracedMember()]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(TracedCaseDirName)])) then return
-	let ran = session.call(3, tool: DebugContinueTool)
-	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: linesArgument("2"))
-	let past = session.call(5, tool: DebugTraceTool, argumentsJson: linesArgument("5000"))
-	let ended = session.call(6, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let ran = session.call(3, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: sessionArguments(handle, members: [linesMember("2")]))
+	let past = session.call(5, tool: DebugTraceTool, argumentsJson: sessionArguments(handle, members: [linesMember("5000")]))
+	let ended = session.call(6, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let untraced = session.call(7, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
-	let refused = session.call(8, tool: DebugTraceTool, argumentsJson: NoArguments)
-	let closed = session.call(9, tool: DebugStopTool)
+	let untracedHandle = sessionHandle(untraced)
+	let refused = session.call(8, tool: DebugTraceTool, argumentsJson: sessionArguments(untracedHandle))
+	let closed = session.call(9, tool: DebugStopTool, argumentsJson: sessionArguments(untracedHandle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(TracedCaseDirName))
 	try Expect.equal(debugState(ran), expected: EndedState, message: "the traced program runs to its end: {toolCallText(ran)}")
@@ -82,9 +84,10 @@ test 'debug_start with trace builds a path with the debug stream, and debug_trac
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), stopTimeoutMember(LongestStopWaitSeconds), tracedMember()]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(TracedPathCaseDirName)])) then return
-	let ran = session.call(3, tool: DebugContinueTool)
-	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: linesArgument("2"))
-	let ended = session.call(5, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	let ran = session.call(3, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: sessionArguments(handle, members: [linesMember("2")]))
+	let ended = session.call(5, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(TracedPathCaseDirName))
 	try Expect.equal(debugState(ran), expected: EndedState, message: "the traced program runs to its end: {toolCallText(ran)}")

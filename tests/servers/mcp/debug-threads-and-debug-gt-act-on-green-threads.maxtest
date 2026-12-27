@@ -88,13 +88,13 @@ function idAt(ids ThreadIds, at Count) returns JsonInt
 	return try ids.get(at) otherwise panic("no thread id at {at}")
 end 'idAt'
 
-function greenArgument(action String, id JsonInt) returns String
-	return argumentsOf(["\"action\":{harness.quotedText(action)}", "\"id\":{id}"])
-end 'greenArgument'
+function actionMember(action String) returns String
+	return textMember("action", value: action)
+end 'actionMember'
 
-function actionArgument(action String) returns String
-	return argumentsOf(["\"action\":{harness.quotedText(action)}"])
-end 'actionArgument'
+function idMember(id JsonInt) returns String
+	return "\"id\":{id}"
+end 'idMember'
 
 function heldIn(listed ListedThreads, id JsonInt) returns bool
 	for thread in listed 'threads'
@@ -130,39 +130,40 @@ test 'debug_threads lists the green threads by id, and debug_gt walks, selects, 
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds), maxProcsMember(OneProcessor)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(GreenCaseDirName)])) then return
-	_ = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(lineTarget(mainPrint)))
-	let stopped = session.call(4, tool: DebugContinueTool)
-	let listedAnswer = session.call(5, tool: DebugThreadsTool)
+	let handle = sessionHandle(started)
+	_ = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(lineTarget(mainPrint))]))
+	let stopped = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let listedAnswer = session.call(5, tool: DebugThreadsTool, argumentsJson: sessionArguments(handle))
 	let listed = greenThreads(listedAnswer)
 	let runningIds = idsWith(listed, status: RunningState)
 	let waitingIds = idsWith(listed, status: WaitingStatus)
 	if listed.count() != 3 or runningIds.count() != 1 or waitingIds.count() != 2 'unlisted'
-		_ = session.call(6, tool: DebugStopTool)
+		_ = session.call(6, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 		_ = session.close()
 		harness.discardStagedDir(harness.testScratchDir().join(GreenCaseDirName))
 		try Expect.fail("main, running, and its two sleeping coroutines, waiting, must be the green threads: {toolCallText(listedAnswer)}")
 		return
 	end 'unlisted'
-	let walkedA = session.call(6, tool: DebugGtTool, argumentsJson: greenArgument(BacktraceAction, id: idAt(waitingIds, at: 0)))
-	let walkedB = session.call(7, tool: DebugGtTool, argumentsJson: greenArgument(BacktraceAction, id: idAt(waitingIds, at: 1)))
+	let walkedA = session.call(6, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(BacktraceAction), idMember(idAt(waitingIds, at: 0))]))
+	let walkedB = session.call(7, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(BacktraceAction), idMember(idAt(waitingIds, at: 1))]))
 	let aIsFirst = frameFunctions(walkedA).contains(FirstFunction)
 	let firstId = idAt(waitingIds, at: 0 if aIsFirst else 1)
 	let secondId = idAt(waitingIds, at: 1 if aIsFirst else 0)
-	let running = session.call(8, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: idAt(runningIds, at: 0)))
-	let selected = session.call(9, tool: DebugGtTool, argumentsJson: greenArgument(SelectAction, id: firstId))
-	let selectedFrames = session.call(10, tool: DebugBacktraceTool)
-	let refusedStep = session.call(11, tool: DebugStepTool, argumentsJson: stepArgument("next"))
-	let cleared = session.call(12, tool: DebugGtTool, argumentsJson: actionArgument(SelectAction))
-	let parked = session.call(13, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: firstId))
-	let notHeld = session.call(14, tool: DebugGtTool, argumentsJson: greenArgument(ResumeAction, id: secondId))
-	let noId = session.call(15, tool: DebugGtTool, argumentsJson: actionArgument(ParkAction))
-	let unknown = session.call(16, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: UnknownId))
-	let heldList = greenThreads(session.call(17, tool: DebugThreadsTool))
-	_ = session.call(18, tool: DebugBreakTool, argumentsJson: targetArgument(lineTarget(secondAwaited)))
-	let awaited = session.call(19, tool: DebugContinueTool)
-	let released = session.call(20, tool: DebugGtTool, argumentsJson: greenArgument(ResumeAction, id: firstId))
-	let finished = session.call(21, tool: DebugContinueTool)
-	_ = session.call(22, tool: DebugStopTool)
+	let running = session.call(8, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ParkAction), idMember(idAt(runningIds, at: 0))]))
+	let selected = session.call(9, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(SelectAction), idMember(firstId)]))
+	let selectedFrames = session.call(10, tool: DebugBacktraceTool, argumentsJson: sessionArguments(handle))
+	let refusedStep = session.call(11, tool: DebugStepTool, argumentsJson: sessionArguments(handle, members: [stepMember("next")]))
+	let cleared = session.call(12, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(SelectAction)]))
+	let parked = session.call(13, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ParkAction), idMember(firstId)]))
+	let notHeld = session.call(14, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ResumeAction), idMember(secondId)]))
+	let noId = session.call(15, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ParkAction)]))
+	let unknown = session.call(16, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ParkAction), idMember(UnknownId)]))
+	let heldList = greenThreads(session.call(17, tool: DebugThreadsTool, argumentsJson: sessionArguments(handle)))
+	_ = session.call(18, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(lineTarget(secondAwaited))]))
+	let awaited = session.call(19, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let released = session.call(20, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ResumeAction), idMember(firstId)]))
+	let finished = session.call(21, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	_ = session.call(22, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(GreenCaseDirName))
 	try Expect.isTrue(stopLines(stopped).contains("{mainPrint}"), message: "the stop must be at main's print, line {mainPrint}: {toolCallText(stopped)}")
@@ -195,11 +196,12 @@ test 'a program with no green thread lists none, and debug_gt park is refused as
 	session.handshake()
 	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(NoSchedulerCaseDirName)])) then return
-	_ = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
-	_ = session.call(4, tool: DebugContinueTool)
-	let listedAnswer = session.call(5, tool: DebugThreadsTool)
-	let parked = session.call(6, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: 1 as JsonInt))
-	_ = session.call(7, tool: DebugStopTool)
+	let handle = sessionHandle(started)
+	_ = session.call(3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	_ = session.call(4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let listedAnswer = session.call(5, tool: DebugThreadsTool, argumentsJson: sessionArguments(handle))
+	let parked = session.call(6, tool: DebugGtTool, argumentsJson: sessionArguments(handle, members: [actionMember(ParkAction), idMember(1 as JsonInt)]))
+	_ = session.call(7, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	let code = session.close()
 	harness.discardStagedDir(harness.testScratchDir().join(NoSchedulerCaseDirName))
 	let events = eventsNamed(listedAnswer, kind: ThreadsEvent)

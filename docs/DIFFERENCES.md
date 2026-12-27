@@ -2272,15 +2272,16 @@
   `maxon <command>`, `check` and `dump_ir` included, so a panic or a deadline answers an error and the server keeps
   serving, and a deadline or `notifications/cancelled` ends the child's whole process tree. `lookup_error_code` and the spec
   tools are answered by the server's own code, so a panic in one ends the server; a spec tool's requests run while other calls
-  are answered, and a deadline or `notifications/cancelled` stops them. Calls run at once. Over `--http`
-  (loopback Streamable HTTP on `127.0.0.1` at `/mcp`), calls across all sessions run concurrently rather than one at a time, a
-  missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
-  `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
-  `400`, and session ids are 32 lowercase hex characters minted from 16 bytes of `Random`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code`,
-  `version` (maxon's `info`), `breaking_changes`, the four spec tools, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
-  process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
-  `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
-  in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;
+  are answered, and a deadline or `notifications/cancelled` stops them. Calls run at once. It serves protocol revision
+  2026-07-28, and 2025-11-25 too over standard input and output, the skills `writing-maxon` and `canra-specs` as MCP's skills
+  extension has them, and each tool with a title, annotations and an output schema. Over `--http` (loopback Streamable HTTP on
+  `127.0.0.1` at `/mcp`) it serves 2026-07-28 alone, with no session, calls run concurrently rather than one at a time, and `POST`
+  requires `Content-Type: application/json` (`415`). The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `references`, `incoming_calls`, `outgoing_calls`, `implementations`, `workspace_symbols`, `lookup_error_code`,
+  `version` (maxon's `info`), `breaking_changes`, the four spec tools, and fourteen `debug_*` tools that drive the debugger of `maxon debug --batch`. A debug session, which `debug_start` answers a `session` handle
+  for and every other debug tool takes, is a child
+  process `maxon debug --batch --commands=-`, kept between calls and ended by a deadline, a cancel, 30 minutes with no call of it,
+  `debug_stop` or the end of the server, where maxon ran its debugger inside the server; a server holds up to 8, one command of a
+  session is in flight at a time, and a second is refused at once rather than queued, `debug_stop` ending the one in flight;
   the tools are served on every target, and answer the debugger's refusal where it does not run. `debug_start` takes `env` and `maxProcs`. Not served:
   `rebuild` (#419).
 - **scriptlib and `check-scriptlib`.** The scriptlib is the `scriptlib/` directory beside the compiler's library, and a program that is one

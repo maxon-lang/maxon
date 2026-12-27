@@ -6,16 +6,19 @@ let HostSpelledOption = "--http=0.0.0.0:80"
 
 let LoopbackWord = "loopback"
 
+let RemovedOptionsCaseDirName = "mcp-http-removed-options"
+
 function invalidHttpPortOptions() returns StringArray
 	return ["{McpHttpOption}=0", "{McpHttpOption}=70000", "{McpHttpOption}=abc"]
 end 'invalidHttpPortOptions'
 
-function httpOnlyOptions() returns StringArray
-	return ["{McpIdleTimeoutOptionPrefix}5", "{McpMaxSessionsOptionPrefix}2"]
-end 'httpOnlyOptions'
+// The options of the sessions that HTTP does not have.
+function removedSessionOptions() returns StringArray
+	return ["--idle-timeout=5", "--max-sessions=2"]
+end 'removedSessionOptions'
 
 function repeatedHttpOptions() returns Array with StringArray
-	return [[McpHttpOption, "{McpHttpOption}=8080"], ["{McpHttpOption}=8080", McpHttpOption], [McpHttpOption, "{McpIdleTimeoutOptionPrefix}5", "{McpIdleTimeoutOptionPrefix}10"], [McpHttpOption, "{McpMaxSessionsOptionPrefix}2", "{McpMaxSessionsOptionPrefix}3"]]
+	return [[McpHttpOption, "{McpHttpOption}=8080"], ["{McpHttpOption}=8080", McpHttpOption]]
 end 'repeatedHttpOptions'
 
 test 'a port that is not one is refused by name with exit 1'
@@ -27,15 +30,17 @@ test 'a port that is not one is refused by name with exit 1'
 	end 'eachOption'
 end 'a port that is not one is refused by name with exit 1'
 
-test 'an http-only option without --http is refused naming the option and --http with exit 1'
-	for option in httpOnlyOptions() 'eachOption'
-		let run = harness.spawnCompiler([harness.McpCommandWord, option.clone()], staged: harness.noCheckoutDirectory(), what: "`{harness.McpCommandWord} {option}`", deadline: OptionCliDeadlineMs)
-		try Expect.isTrue(run.status.exitCode().holds(OptionsRefusedExit), message: "`{option}` governs HTTP sessions and must be refused without `{McpHttpOption}`; it {run.status.description()}. Stderr: {run.stderr}")
-		try Expect.isEmpty(run.stdout, message: "a refused `{harness.McpCommandWord} {option}` prints nothing on stdout: {run.stdout}")
-		try Expect.contains(run.stderr, needle: option, message: "the refusal of `{harness.McpCommandWord} {option}` must name the option: {run.stderr}")
-		try Expect.contains(run.stderr, needle: McpHttpOption, message: "the refusal of `{harness.McpCommandWord} {option}` must name `{McpHttpOption}`: {run.stderr}")
+test 'the options of HTTP sessions are refused by name, with and without --http'
+	let staged = harness.CommandCase.stagedIn(RemovedOptionsCaseDirName, files: harness.TreeFileArray.create(0))
+	var rows = harness.CommandRows.create(0)
+	for option in removedSessionOptions() 'eachOption'
+		for argv in [[harness.McpCommandWord, option.clone()], [harness.McpCommandWord, McpHttpOption, option.clone()]] 'bothForms'
+			rows.push(harness.CommandRow.refused(argv.clone(), stderr: "error: unknown option: {option}\n", stdout: harness.shortCommandList()))
+		end 'bothForms'
 	end 'eachOption'
-end 'an http-only option without --http is refused naming the option and --http with exit 1'
+	try harness.expectRows(staged, rows: rows)
+	staged.discard()
+end 'the options of HTTP sessions are refused by name, with and without --http'
 
 test 'a host spelling given to --http is refused by the CLI naming loopback'
 	let out = harness.spawnCompiler([harness.McpCommandWord, HostSpelledOption], staged: harness.noCheckoutDirectory(), what: "`{harness.McpCommandWord} {HostSpelledOption}`", deadline: OptionCliDeadlineMs)

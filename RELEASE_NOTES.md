@@ -6,8 +6,9 @@ Maxon breaks compatibility whenever a change makes the language better ([why](ht
 The first build of a project with a new release lists the breaking changes since the release that last
 built it, and the MCP `breaking_changes` tool answers the same.
 
-A change that can break an existing project, script or workflow is listed under `### Breaking changes`,
-one `- ` bullet each: the change, then an indented `Fix:` line saying how to put the project right.
+A change after which Maxon source that the release before compiled fails to compile or runs differently is
+listed under `### Breaking changes`, one `- ` bullet each: the change, then an indented `Fix:` line saying
+how to put the project right.
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 

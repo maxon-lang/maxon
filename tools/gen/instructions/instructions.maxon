@@ -11,22 +11,25 @@ let titlePrefix = "# "
 
 let sectionPrefix = "## "
 
-let closingBreak = "---"
+let titleLevel = 1 as Count
 
-let carriageReturnLineFeed = "\r\n"
+let sectionLevel = 2 as Count
 
-let lineFeed = "\n"
+// The preamble stays under this many bytes, since Claude Code cuts longer instructions.
+let instructionsLimit = 4096 as Count
 
 // InstructionsError is what stopped the generator.
 export union InstructionsError implements Error
 	noTitle
 	noPreamble
+	tooLong(bytes Count)
 	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			noTitle gives "{sourcePath} has no line that starts with {output.quoted(titlePrefix)}, its title"
 			noPreamble gives "{sourcePath} has no text between its title and its first line that starts with {output.quoted(sectionPrefix)}"
+			tooLong(bytes) gives "the preamble of {sourcePath} is {bytes} bytes, and instructions stay under {instructionsLimit}"
 			file(error) gives error.text()
 		end 'error'
 	end 'text'
@@ -38,48 +41,33 @@ export function run(root String) returns output.Outputs throws InstructionsError
 		throw InstructionsError.file(error)
 	end 'unread'
 	var outs = output.Outputs.create(0)
-	outs.push(output.Output.make(instructionsOutput.clone(), code: emitInstructions(try preambleOf(src))))
+	outs.push(output.Output.make(instructionsOutput.clone(), code: emitInstructions(try withinLimit(try preambleOf(src)))))
 	return outs
 end 'run'
 
-// preambleOf is the text of the document after its title and before its first section heading, a line of a fenced block
-// being no heading, without the white space at its ends and the break that closes it.
-function preambleOf(src String) returns String throws InstructionsError
+// preambleOf is the text of the document after its title and before its first section heading, without the white space at
+// its ends and the break that closes it.
+export function preambleOf(src String) returns String throws InstructionsError
 	var titled = false
 	var body = StringArray.create(0)
-	let lines = src.replace(carriageReturnLineFeed, with: lineFeed)
-	let structure = MarkdownDocument.scan(lines)
-	var lineStart = 0 as Count
-	for line in lines.split(lineFeed) 'lines'
-		let fenced = insideBlock(structure.blocks, at: lineStart)
-		lineStart = try lineStart + line.byteLength() + lineFeed.byteLength() otherwise panic("a line ends past the text")
+	for line in markdown.linesOf(src) 'lines'
 		if not titled 'untitled'
-			if line.startsWith(titlePrefix) then titled = true
+			titled = line.isHeading(titleLevel)
 			continue 'lines'
 		end 'untitled'
-		if not fenced and line.startsWith(sectionPrefix) then break 'lines'
-		body.push(line.clone())
+		if line.isHeading(sectionLevel) then break 'lines'
+		body.push(line.text.clone())
 	end 'lines'
 	if not titled then throw InstructionsError.noTitle
-	let text = withoutClosingBreak(output.joined(body, separator: lineFeed).trim())
+	let text = markdown.withoutClosingBreak(output.joined(body, separator: markdown.lineFeed).trim().clone())
 	if text == "" then throw InstructionsError.noPreamble
 	return text
 end 'preambleOf'
 
-// insideBlock is whether the line that starts at byte at is a line of a fenced block, its fences included.
-function insideBlock(blocks Array with FencedBlock, at Count) returns bool
-	for block in blocks 'blocks'
-		if block.open <= at and at < block.after then return true
-	end 'blocks'
-	return false
-end 'insideBlock'
-
-// withoutClosingBreak is text without the line of three hyphens that ends it, and the white space before it.
-function withoutClosingBreak(text String) returns String
-	if text == closingBreak then return ""
-	if not text.endsWith("{lineFeed}{closingBreak}") then return text.clone()
-	return (try text.cutSuffix(closingBreak) otherwise text).trim().clone()
-end 'withoutClosingBreak'
+function withinLimit(preamble String) returns String throws InstructionsError
+	if preamble.byteLength() >= instructionsLimit then throw InstructionsError.tooLong(preamble.byteLength())
+	return preamble.clone()
+end 'withinLimit'
 
 function emitInstructions(preamble String) returns String
 	return "// {instructionsNote}\n\n// AgentInstructions is what `initialize` answers as its instructions: the preamble of {sourcePath}.\nlet AgentInstructions = {output.literal(preamble)}\n"

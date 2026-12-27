@@ -2,14 +2,8 @@ typealias ClientId = int(0 to u64.max)
 
 let StdioClientId = 1 as ClientId
 
-// CallScope selects which running calls an operation applies to: one call, or every call of one client.
-union CallScope
-	one(owner CallOwner)
-	client(id ClientId)
-end 'CallScope'
-
 // CallOwner identifies who owns a running call: the client that asked for it and the JSON-RPC id of that request.
-// Cancel, reply delivery and the end of a client all match through it.
+// Cancel and reply delivery match through it.
 type CallOwner
 	var client as ClientId
 	var id as jsonrpc.RequestId
@@ -21,70 +15,4 @@ type CallOwner
 	function sameAs(other CallOwner) returns bool
 		return self.client == other.client and self.id.sameAs(other.id)
 	end 'sameAs'
-
-	function belongsTo(given ClientId) returns bool
-		return self.client == given
-	end 'belongsTo'
-
-	function matches(scope CallScope) returns bool
-		return match scope 'scope'
-			one(owner) gives self.sameAs(owner)
-			client(given) gives self.belongsTo(given)
-		end 'scope'
-	end 'matches'
 end 'CallOwner'
-
-typealias CallOwners = Array with CallOwner
-
-enum ClientUpdate
-	beginRequest
-	endRequest
-	touch
-end 'ClientUpdate'
-
-// Client is the state that belongs to one connected MCP client, separate from the server process's scratch and running calls.
-// For HTTP sessions it holds the minted Mcp-Session-Id token, the count of in-flight requests and when idleness began.
-type Client
-	var id as ClientId
-	var sessionToken as Option with String
-	var outstanding as Count
-	var idleSince as InstantMs
-
-	static function open(id ClientId, consumes sessionToken Option with String = Option.none, nowMs InstantMs = Clock.nowMs()) returns Client
-		return Self{id: id, sessionToken: sessionToken, outstanding: 0, idleSince: nowMs}
-	end 'open'
-
-	function apply(mutates self, action ClientUpdate)
-		match action 'action'
-			beginRequest then self.beginRequest()
-			endRequest then self.endRequest()
-			touch then self.touch()
-		end 'action'
-	end 'apply'
-
-	function beginRequest(mutates self)
-		self.outstanding = table.successor(self.outstanding)
-	end 'beginRequest'
-
-	function endRequest(mutates self)
-		if self.outstanding == 0 then panic("Client.endRequest: no request is outstanding for client {self.id}")
-		self.outstanding = self.outstanding - 1
-		if self.outstanding == 0 then self.idleSince = Clock.nowMs()
-	end 'endRequest'
-
-	function touch(mutates self)
-		if self.outstanding == 0 then self.idleSince = Clock.nowMs()
-	end 'touch'
-
-	function isIdle() returns bool
-		return self.outstanding == 0
-	end 'isIdle'
-
-	function idleRemainingMs(idleTimeoutMs DurationMs, nowMs InstantMs) returns Option with DurationMs
-		if self.outstanding != 0 then return Option.none
-		let elapsed = 0 as DurationMs if nowMs < self.idleSince else nowMs - self.idleSince
-		return Option.some(try idleTimeoutMs - elapsed otherwise 0 as DurationMs)
-	end 'idleRemainingMs'
-end 'Client'
-
-typealias Clients = Array with Client

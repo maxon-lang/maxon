@@ -1,219 +1,70 @@
-let SameIdStagingDir = "mcp-http-same-id"
+// Each POST owns its call: a request id names nothing of another POST's call, so a cancel that a POST sends ends none.
 
-let DuplicateIdStagingDir = "mcp-http-duplicate-id"
-
-let CancelIsolationStagingDir = "mcp-http-cancel-isolation"
-
-let DeleteRunningStagingDir = "mcp-http-delete-running"
+let SharedIdStagingDir = "mcp-http-shared-id"
 
 let SharedRequestId = 2
 
-let EchoPauseMs = 400
+function heldEchoSource() returns String
+	var statements = ["let given = CommandLine.args()", "let port = try given.get(1) otherwise panic(\"name the port to tell the process id at\")", "let tag = try given.get(2) otherwise panic(\"pass a tag\")"]
+	for statement in harness.OwnIdentityStatements 'identity'
+		statements.push(statement.clone())
+	end 'identity'
+	statements.push("if not cameTo(port, said: ownIdentity, held: true) then panic(\"nobody came for the process id\")")
+	statements.push("print(\"\{tag\}\")")
+	statements.push("return 0")
+	return "{harness.functionSource("main", statements: statements)}\n\n{harness.cameToSource()}"
+end 'heldEchoSource'
 
-function taggedEchoSource() returns String
-	return "function main() returns ExitCode\n\tlet given = CommandLine.args()\n\tlet tag = try given.get(1) otherwise panic(\"pass a tag\")\n\tsleep({EchoPauseMs})\n\tprint(\"\{tag\}\")\n\treturn 0\nend 'main'\n"
-end 'taggedEchoSource'
+function heldEchoBody(program FilePath, meeting harness.Rendezvous, tag String) returns String
+	return modernToolCall(SharedRequestId, tool: ExecuteTool, argumentsJson: argumentsOf([pathMember(program), argumentsMember([portText(meeting), tag.clone()])]))
+end 'heldEchoBody'
 
-function taggedEchoArguments(program FilePath, tag String) returns String
-	return argumentsOf([pathMember(program), "\"arguments\":[{harness.quotedText(tag)}]"])
-end 'taggedEchoArguments'
+function answeredOver(consumes address HttpMcpAddress, consumes body String) returns HttpAsyncDoc
+	let answer = try modernPost(address, body: body) otherwise (e) 'failed'
+		return HttpAsyncDoc.failed(e.message())
+	end 'failed'
+	let doc = try answer.bodyDoc() otherwise (e) 'unread'
+		return HttpAsyncDoc.failed(e.message())
+	end 'unread'
+	return HttpAsyncDoc.ok(doc)
+end 'answeredOver'
 
-function runSameIdTwoSessions(mutates server HttpMcpServer, program FilePath) returns (JsonDoc, JsonDoc) throws McpClientError
-	let sessionA = try server.initializeOk()
-	let sessionB = try server.initializeOk()
-	let callA = async runHttpExecuteAsync(server.address.clone(), sessionId: sessionA.clone(), id: SharedRequestId, argumentsJson: taggedEchoArguments(program, tag: "alpha"))
-	let callB = async runHttpExecuteAsync(server.address.clone(), sessionId: sessionB.clone(), id: SharedRequestId, argumentsJson: taggedEchoArguments(program, tag: "beta"))
-	let resA = await callA
-	let resB = await callB
-	return (try resA.unwrap(), try resB.unwrap())
-end 'runSameIdTwoSessions'
+function runHeldPosts(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (JsonDoc, JsonDoc, HttpWireAnswer) throws McpClientError
+	let first = async answeredOver(server.address.clone(), body: heldEchoBody(program, meeting: meeting, tag: "alpha"))
+	let second = async answeredOver(server.address.clone(), body: heldEchoBody(program, meeting: meeting, tag: "beta"))
+	for _ in 0 upto 2 'bothRunning'
+		_ = try tryToldIdentity(meeting) otherwise (e) 'untold'
+			first.cancel()
+			second.cancel()
+			throw e
+		end 'untold'
+	end 'bothRunning'
+	let cancelled = try modernPost(server.address, body: "\{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":\{\"requestId\":{SharedRequestId},{revisionMeta()}\}\}") otherwise (e) 'unsent'
+		first.cancel()
+		second.cancel()
+		throw e
+	end 'unsent'
+	meeting.letAllGo()
+	let resA = await first
+	let resB = await second
+	return (try resA.unwrap(), try resB.unwrap(), cancelled)
+end 'runHeldPosts'
 
-function sendDupAndCancel(address HttpMcpAddress, sessionId Option with String, sleeper ProcessHandle, identity ProcessIdentity) returns (HttpWireAnswer, bool, HttpWireAnswer) throws McpClientError
-	let duplicate = try address.post(methodRequest(SharedRequestId, method: PingMethod), sessionId: sessionId)
-	let aliveAfterDup = isRunning(sleeper, identity: identity)
-	let cancelled = try address.post(cancelledNotification(SharedRequestId), sessionId: sessionId)
-	return (duplicate, aliveAfterDup, cancelled)
-end 'sendDupAndCancel'
-
-function runDuplicateInFlightId(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
-	let firstPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let identity = try tryToldIdentity(meeting) otherwise (e) 'noPid'
-		firstPost.cancel()
-		throw e
-	end 'noPid'
-	let sleeper = try tryOpenedSleeper(identity) otherwise (e) 'unopened'
-		firstPost.cancel()
-		throw e
-	end 'unopened'
-	let (duplicate, aliveAfterDup, cancelled) = try sendDupAndCancel(server.address, sessionId: sessionId, sleeper: sleeper, identity: identity) otherwise (e) 'err'
-		firstPost.cancel()
-		sleeper.close()
-		throw e
-	end 'err'
-	let firstOutcome = try (await firstPost).unwrap() otherwise (e) 'noOutcome'
-		sleeper.close()
-		throw e
-	end 'noOutcome'
-	_ = handleEnded(sleeper, identity: identity)
-	sleeper.close()
-	return (duplicate, cancelled, firstOutcome, aliveAfterDup)
-end 'runDuplicateInFlightId'
-
-function waitIdentities(mutates meetingA harness.Rendezvous, mutates meetingB harness.Rendezvous) returns (ProcessIdentity, ProcessIdentity) throws McpClientError
-	let identityA = try tryToldIdentity(meetingA)
-	let identityB = try tryToldIdentity(meetingB)
-	return (identityA, identityB)
-end 'waitIdentities'
-
-function runCancelIsolation(mutates server HttpMcpServer, program FilePath, mutates meetingA harness.Rendezvous, mutates meetingB harness.Rendezvous) returns (HttpWireAnswer, HttpRawOutcome, bool, bool, HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
-	let sessionA = try server.initializeOk()
-	let sessionB = try server.initializeOk()
-	let bodyA = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meetingA))
-	let bodyB = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meetingB))
-	let postA = async postOutcomeAsync(server.address.clone(), body: bodyA, sessionId: sessionA.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let postB = async postOutcomeAsync(server.address.clone(), body: bodyB, sessionId: sessionB.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (identityA, identityB) = try waitIdentities(meetingA, meetingB: meetingB) otherwise (e) 'err'
-		postA.cancel()
-		postB.cancel()
-		throw e
-	end 'err'
-	let sleeperA = try tryOpenedSleeper(identityA) otherwise (e) 'unopenedA'
-		postA.cancel()
-		postB.cancel()
-		throw e
-	end 'unopenedA'
-	let sleeperB = try tryOpenedSleeper(identityB) otherwise (e) 'unopenedB'
-		postA.cancel()
-		postB.cancel()
-		sleeperA.close()
-		throw e
-	end 'unopenedB'
-	let cancelA = try server.address.post(cancelledNotification(SharedRequestId), sessionId: sessionA) otherwise (e) 'errCancelA'
-		postA.cancel()
-		postB.cancel()
-		sleeperA.close()
-		sleeperB.close()
-		throw e
-	end 'errCancelA'
-	let resA = await postA
-	let outcomeA = try resA.unwrap() otherwise (e) 'errA'
-		postB.cancel()
-		sleeperA.close()
-		sleeperB.close()
-		throw e
-	end 'errA'
-	let endedA = handleEnded(sleeperA, identity: identityA)
-	sleeperA.close()
-	let aliveB = isRunning(sleeperB, identity: identityB)
-	let cancelB = try server.address.post(cancelledNotification(SharedRequestId), sessionId: sessionB) otherwise (e) 'errB'
-		postB.cancel()
-		sleeperB.close()
-		throw e
-	end 'errB'
-	let outcomeB = try (await postB).unwrap() otherwise (e) 'errOutcomeB'
-		sleeperB.close()
-		throw e
-	end 'errOutcomeB'
-	let endedB = handleEnded(sleeperB, identity: identityB)
-	sleeperB.close()
-	return (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB)
-end 'runCancelIsolation'
-
-function waitIdentityAndDelete(address HttpMcpAddress, sessionId Option with String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, HttpWireAnswer) throws McpClientError
-	let identity = try tryToldIdentity(meeting)
-	let deleted = try address.delete(sessionId)
-	return (identity, deleted)
-end 'waitIdentityAndDelete'
-
-function runDeleteDuringCall(mutates server HttpMcpServer, program FilePath, mutates meeting harness.Rendezvous) returns (HttpWireAnswer, HttpRawOutcome, bool) throws McpClientError
-	let sessionId = try server.initializeOk()
-	let body = toolCallRequest(SharedRequestId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
-	let runningPost = async postOutcomeAsync(server.address.clone(), body: body, sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
-	let (identity, deleted) = try waitIdentityAndDelete(server.address, sessionId: sessionId, meeting: meeting) otherwise (e) 'err'
-		runningPost.cancel()
-		throw e
-	end 'err'
-	let outcome = try (await runningPost).unwrap()
-	let ended = treeEnded(identity)
-	return (deleted, outcome, ended)
-end 'runDeleteDuringCall'
-
-test 'the same request id in two sessions is answered on each sessions own POST'
-	let program = harness.stagedProgram(SameIdStagingDir, source: taggedEchoSource())
-	let dirs = [harness.testScratchDir().join(SameIdStagingDir)]
+test 'two POSTs that use one request id are each answered their own call, which a cancel POSTed beside them does not end'
+	let program = harness.stagedProgram(SharedIdStagingDir, source: heldEchoSource())
+	let dirs = [harness.testScratchDir().join(SharedIdStagingDir)]
 	var server = try startHttpServer()
-	let (docA, docB) = try runSameIdTwoSessions(server, program: program) otherwise (e) 'failed'
+	var meeting = harness.Rendezvous.open()
+	let (docA, docB, cancelled) = try runHeldPosts(server, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
+	meeting.close()
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
+	try Expect.equal(cancelled.statusCode, expected: HttpAcceptedStatus, message: cancelled.body)
 	try Expect.equal(responseId(docA), expected: SharedRequestId)
 	try Expect.equal(responseId(docB), expected: SharedRequestId)
-	try Expect.equal(structuredText(docA, key: StdoutKey), expected: "alpha", message: "session A's POST must receive session A's answer")
-	try Expect.equal(structuredText(docB, key: StdoutKey), expected: "beta", message: "session B's POST must receive session B's answer")
-end 'the same request id in two sessions is answered on each sessions own POST'
-
-test 'a duplicate in-flight request id in the same session is refused 400 while the running call survives'
-	let program = harness.stagedProgram(DuplicateIdStagingDir, source: sleeperSource())
-	let caseDir = harness.testScratchDir().join(DuplicateIdStagingDir)
-	let dirs = [caseDir.clone()]
-	var server = try startHttpServer()
-	var meeting = harness.Rendezvous.open()
-	let (duplicate, cancelled, firstOutcome, aliveAfterDup) = try runDuplicateInFlightId(server, program: program, meeting: meeting) otherwise (e) 'failed'
-		meeting.close()
-		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
-	end 'failed'
-	meeting.close()
-	let code = try stopHttpServer(server, cleanupDirs: dirs)
-	try Expect.equal(code, expected: 0)
-	try Expect.equal(duplicate.statusCode, expected: HttpBadRequestStatus, message: "a duplicate in-flight request id in the same session must be refused 400; got {duplicate.statusCode} with {duplicate.body}")
-	try duplicate.expectJsonRpcNullIdError()
-	try Expect.isTrue(aliveAfterDup, message: "refusing a duplicate in-flight request id must leave the already-running call alive")
-	try Expect.equal(cancelled.statusCode, expected: HttpAcceptedStatus)
-	try Expect.isTrue(isClosedWithoutResponse(firstOutcome), message: "cancelling the running call afterwards must close its POST unanswered")
-end 'a duplicate in-flight request id in the same session is refused 400 while the running call survives'
-
-test 'notifications/cancelled in one session closes its POST unanswered and does not end another sessions call with the same id'
-	let program = harness.stagedProgram(CancelIsolationStagingDir, source: sleeperSource())
-	let caseDir = harness.testScratchDir().join(CancelIsolationStagingDir)
-	let dirs = [caseDir.clone()]
-	var server = try startHttpServer()
-	var meetingA = harness.Rendezvous.open()
-	var meetingB = harness.Rendezvous.open()
-	let (cancelA, outcomeA, endedA, aliveB, cancelB, outcomeB, endedB) = try runCancelIsolation(server, program: program, meetingA: meetingA, meetingB: meetingB) otherwise (e) 'failed'
-		meetingA.close()
-		meetingB.close()
-		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
-	end 'failed'
-	meetingA.close()
-	meetingB.close()
-	let code = try stopHttpServer(server, cleanupDirs: dirs)
-	try Expect.equal(code, expected: 0)
-	try Expect.equal(cancelA.statusCode, expected: HttpAcceptedStatus)
-	try Expect.isTrue(isClosedWithoutResponse(outcomeA), message: "a cancelled call's POST must be closed with no answer")
-	try Expect.isTrue(endedA, message: "session A's cancelled sleeper survived")
-	try Expect.isTrue(aliveB, message: "cancelling id {SharedRequestId} in session A must NOT end session B's call with the same id")
-	try Expect.equal(cancelB.statusCode, expected: HttpAcceptedStatus)
-	try Expect.isTrue(isClosedWithoutResponse(outcomeB), message: "session B's cancelled POST must also close with no answer")
-	try Expect.isTrue(endedB, message: "session B's sleeper survived its cancel")
-end 'notifications/cancelled in one session closes its POST unanswered and does not end another sessions call with the same id'
-
-test 'DELETE during a running call ends its tree and closes its held POST unanswered'
-	let program = harness.stagedProgram(DeleteRunningStagingDir, source: sleeperSource())
-	let caseDir = harness.testScratchDir().join(DeleteRunningStagingDir)
-	let dirs = [caseDir.clone()]
-	var server = try startHttpServer()
-	var meeting = harness.Rendezvous.open()
-	let (deleted, outcome, ended) = try runDeleteDuringCall(server, program: program, meeting: meeting) otherwise (e) 'failed'
-		meeting.close()
-		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
-	end 'failed'
-	meeting.close()
-	let code = try stopHttpServer(server, cleanupDirs: dirs)
-	try Expect.equal(code, expected: 0)
-	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` during a running call must answer 204; got {deleted.statusCode}")
-	try Expect.isTrue(isClosedWithoutResponse(outcome), message: "a DELETE ending a session must close its held POST with no answer")
-	try Expect.isTrue(ended, message: "the child of a DELETEd session survived")
-end 'DELETE during a running call ends its tree and closes its held POST unanswered'
+	try Expect.equal(structuredText(docA, key: StdoutKey), expected: "alpha", message: "each POST receives its own answer")
+	try Expect.equal(structuredText(docB, key: StdoutKey), expected: "beta", message: "each POST receives its own answer")
+end 'two POSTs that use one request id are each answered their own call, which a cancel POSTed beside them does not end'

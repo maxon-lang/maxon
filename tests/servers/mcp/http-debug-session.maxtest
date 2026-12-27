@@ -1,41 +1,35 @@
 let HttpDebugCaseDirName = "mcp-http-debug-session"
 
-let HttpDebugDeleteCaseDirName = "mcp-http-debug-delete"
+let HttpDebugShutdownCaseDirName = "mcp-http-debug-shutdown"
 
-let HttpDebugDeleteHeldCaseDirName = "mcp-http-debug-delete-held"
+let HttpDebugStopHeldCaseDirName = "mcp-http-debug-stop-held"
 
 let HeldContinueId = 3
 
-function runHttpDebugSession(address HttpMcpAddress, sessionId Option with String) returns (JsonDoc, JsonDoc, JsonDoc, JsonDoc) throws McpClientError
-	let armed = try httpToolCall(address, sessionId: sessionId, id: 3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
-	let stopped = try httpToolCall(address, sessionId: sessionId, id: 4, tool: DebugContinueTool, argumentsJson: NoArguments)
-	let locals = try httpToolCall(address, sessionId: sessionId, id: 5, tool: DebugLocalsTool, argumentsJson: NoArguments)
-	let ended = try httpToolCall(address, sessionId: sessionId, id: 6, tool: DebugStopTool, argumentsJson: NoArguments)
+function runHttpDebugSession(address HttpMcpAddress, handle String) returns (JsonDoc, JsonDoc, JsonDoc, JsonDoc) throws McpClientError
+	let armed = try modernHttpCall(address, id: 3, tool: DebugBreakTool, argumentsJson: sessionArguments(handle, members: [targetMember(anchorTarget())]))
+	let stopped = try modernHttpCall(address, id: 4, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let locals = try modernHttpCall(address, id: 5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	let ended = try modernHttpCall(address, id: 6, tool: DebugStopTool, argumentsJson: sessionArguments(handle))
 	return (armed, stopped, locals, ended)
 end 'runHttpDebugSession'
 
-function runDeleteOfAStoppedSession(address HttpMcpAddress, sessionId Option with String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, HttpWireAnswer, HttpWireAnswer) throws McpClientError
-	let identity = try httpStoppedSleeper(address, sessionId: sessionId, meeting: meeting)
-	let deleted = try address.delete(sessionId)
-	let after = try address.post(toolCallRequest(5, tool: DebugLocalsTool, argumentsJson: NoArguments), sessionId: sessionId)
-	return (identity, deleted, after)
-end 'runDeleteOfAStoppedSession'
-
-// runDeleteDuringAContinue DELETEs the client while the `continue` of its sleeperSource(), which never stops, waits for a stop
+// runStopDuringAContinue POSTs `debug_stop` while the `continue` of a sleeperSource(), which never stops, waits for a stop
 // under a stop wait far past the case.
-function runDeleteDuringAContinue(address HttpMcpAddress, sessionId Option with String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, HttpWireAnswer, HttpRawOutcome) throws McpClientError
-	let held = async postOutcomeAsync(address.clone(), body: toolCallRequest(HeldContinueId, tool: DebugContinueTool, argumentsJson: NoArguments), sessionId: sessionId.clone(), readDeadlineMs: HttpAbandonedReadDeadlineMs)
+function runStopDuringAContinue(address HttpMcpAddress, handle String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, JsonDoc, HttpAsyncOutcome) throws McpClientError
+	let body = modernToolCall(HeldContinueId, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let held = async postOutcomeAsync(address.clone(), body: body, readDeadlineMs: HttpAbandonedReadDeadlineMs)
 	let identity = try tryToldIdentity(meeting) otherwise (e) 'noPid'
 		held.cancel()
 		throw e
 	end 'noPid'
-	let deleted = try address.delete(sessionId) otherwise (e) 'undeleted'
+	let stopped = try modernHttpCall(address, id: 4, tool: DebugStopTool, argumentsJson: sessionArguments(handle)) otherwise (e) 'unstopped'
 		held.cancel()
 		throw e
-	end 'undeleted'
-	let outcome = try (await held).unwrap()
-	return (identity, deleted, outcome)
-end 'runDeleteDuringAContinue'
+	end 'unstopped'
+	let outcome = await held
+	return (identity, stopped, outcome)
+end 'runStopDuringAContinue'
 
 test 'a debug session over http lives from one request to the next, and debug_stop ends its program'
 	let executable = harness.debuggeeIn(HttpDebugCaseDirName, source: LoopProgramSource)
@@ -43,14 +37,14 @@ test 'a debug session over http lives from one request to the next, and debug_st
 	var server = try startHttpServer()
 	let start = try httpDebugStart(server, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]), cleanupDirs: dirs)
 	if not start.isSome() then return
-	let client = start.unwrap()
-	let (armed, stopped, locals, ended) = try runHttpDebugSession(server.address, sessionId: client.sessionId) otherwise (e) 'failed'
+	let started = start.unwrap()
+	let (armed, stopped, locals, ended) = try runHttpDebugSession(server.address, handle: sessionHandle(started)) otherwise (e) 'failed'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
 	let deletable = harness.imageIsDeletable(executable)
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
-	try Expect.equal(debugState(client.started), expected: ParkedState, message: "a session launches parked before its first line: {toolCallText(client.started)}")
+	try Expect.equal(debugState(started), expected: ParkedState, message: "a session launches parked before its first line: {toolCallText(started)}")
 	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{anchorTarget()}`: {toolCallText(armed)}")
 	try Expect.equal(debugState(stopped), expected: StoppedState, message: "`{DebugContinueTool}` on a later POST must run the same program into the breakpoint: {toolCallText(stopped)}")
 	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
@@ -60,19 +54,41 @@ test 'a debug session over http lives from one request to the next, and debug_st
 	try Expect.isTrue(deletable, message: "`{DebugStopTool}` must end the program it debugged: its image {executable.path} is still held")
 end 'a debug session over http lives from one request to the next, and debug_stop ends its program'
 
-test 'a DELETE ends the tree of a debug session with no request in flight'
-	let executable = harness.debuggeeIn(HttpDebugDeleteCaseDirName, source: sleeperSource())
-	let dirs = [harness.testScratchDir().join(HttpDebugDeleteCaseDirName)]
+test 'the end of the server ends the tree of an http debug session with no request in flight'
+	let executable = harness.debuggeeIn(HttpDebugShutdownCaseDirName, source: sleeperSource())
+	let dirs = [harness.testScratchDir().join(HttpDebugShutdownCaseDirName)]
 	var server = try startHttpServer()
 	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
-		started(client, meeting) then try expectDeletedWhileStopped(server, client: client, meeting: meeting, dirs: dirs)
+		started(answer, meeting) then try expectEndedWithTheServer(server, handle: sessionHandle(answer), meeting: meeting, dirs: dirs)
 		endedAtStart then return
 	end 'start'
-end 'a DELETE ends the tree of a debug session with no request in flight'
+end 'the end of the server ends the tree of an http debug session with no request in flight'
 
-function expectDeletedWhileStopped(mutates server HttpMcpServer, client HttpDebugClient, consumes meeting harness.Rendezvous, dirs FilePaths) throws TestFailure
+function expectEndedWithTheServer(mutates server HttpMcpServer, handle String, consumes meeting harness.Rendezvous, dirs FilePaths) throws TestFailure
 	var met = meeting
-	let (identity, deleted, after) = try runDeleteOfAStoppedSession(server.address, sessionId: client.sessionId, meeting: met) otherwise (e) 'failed'
+	let identity = try httpStoppedSleeper(server.address, handle: handle, meeting: met) otherwise (e) 'failed'
+		met.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	met.close()
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0)
+	try Expect.isTrue(treeEnded(identity), message: "the program {identity} of a debug session outlived its server")
+end 'expectEndedWithTheServer'
+
+test 'debug_stop POSTed during a held continue answers both and ends the sessions tree'
+	let executable = harness.debuggeeIn(HttpDebugStopHeldCaseDirName, source: sleeperSource())
+	let dirs = [harness.testScratchDir().join(HttpDebugStopHeldCaseDirName)]
+	var server = try startHttpServer()
+	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
+		started(answer, meeting) then try expectStoppedDuringAContinue(server, handle: sessionHandle(answer), meeting: meeting, dirs: dirs)
+		endedAtStart then return
+	end 'start'
+end 'debug_stop POSTed during a held continue answers both and ends the sessions tree'
+
+function expectStoppedDuringAContinue(mutates server HttpMcpServer, handle String, consumes meeting harness.Rendezvous, dirs FilePaths) throws TestFailure
+	var met = meeting
+	let (identity, stopped, outcome) = try runStopDuringAContinue(server.address, handle: handle, meeting: met) otherwise (e) 'failed'
 		met.close()
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
@@ -80,32 +96,15 @@ function expectDeletedWhileStopped(mutates server HttpMcpServer, client HttpDebu
 	let gone = treeEnded(identity)
 	let code = try stopHttpServer(server, cleanupDirs: dirs)
 	try Expect.equal(code, expected: 0)
-	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` must answer 204; it answered {deleted.statusCode}")
-	try Expect.equal(after.statusCode, expected: HttpNotFoundStatus, message: "a deleted client must be 404; it answered {after.statusCode}")
-	try Expect.isTrue(gone, message: "the program {identity} of a DELETEd client's debug session is still alive")
-end 'expectDeletedWhileStopped'
-
-test 'a DELETE during a debug call ends the sessions tree and closes the held POST unanswered'
-	let executable = harness.debuggeeIn(HttpDebugDeleteHeldCaseDirName, source: sleeperSource())
-	let dirs = [harness.testScratchDir().join(HttpDebugDeleteHeldCaseDirName)]
-	var server = try startHttpServer()
-	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
-		started(client, meeting) then try expectDeletedDuringAContinue(server, client: client, meeting: meeting, dirs: dirs)
-		endedAtStart then return
-	end 'start'
-end 'a DELETE during a debug call ends the sessions tree and closes the held POST unanswered'
-
-function expectDeletedDuringAContinue(mutates server HttpMcpServer, client HttpDebugClient, consumes meeting harness.Rendezvous, dirs FilePaths) throws TestFailure
-	var met = meeting
-	let (identity, deleted, outcome) = try runDeleteDuringAContinue(server.address, sessionId: client.sessionId, meeting: met) otherwise (e) 'failed'
-		met.close()
-		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
-	end 'failed'
-	met.close()
-	let gone = treeEnded(identity)
-	let code = try stopHttpServer(server, cleanupDirs: dirs)
-	try Expect.equal(code, expected: 0)
-	try Expect.equal(deleted.statusCode, expected: HttpNoContentStatus, message: "`DELETE /mcp` during a debug call must answer 204; it answered {deleted.statusCode}")
-	try Expect.isTrue(isClosedWithoutResponse(outcome), message: "a DELETE must close the held `{DebugContinueTool}` POST with no answer")
-	try Expect.isTrue(gone, message: "the program {identity} of a DELETEd client's debug session is still alive")
-end 'expectDeletedDuringAContinue'
+	try Expect.isFalse(toolCallIsError(stopped), message: "`{DebugStopTool}` is not an error: {toolCallText(stopped)}")
+	let continued = match consumes try (try outcome.unwrap() otherwise throw failTest("the held POST failed")) 'post'
+		answered(given) gives given
+		closedWithoutResponse throws failTest("the held `{DebugContinueTool}` POST was closed unanswered")
+	end 'post'
+	let doc = try continued.bodyDoc() otherwise (e) 'badBody'
+		throw failTest(e.message())
+	end 'badBody'
+	try Expect.isTrue(toolCallIsError(doc), message: "the continue that `{DebugStopTool}` ended is an error: {continued.body}")
+	try Expect.contains(toolCallText(doc), needle: DebugStopTool, message: "it names what ended it: {continued.body}")
+	try Expect.isTrue(gone, message: "the program {identity} of a stopped session is still alive")
+end 'expectStoppedDuringAContinue'

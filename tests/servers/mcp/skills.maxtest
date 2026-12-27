@@ -1,0 +1,122 @@
+// The skills that the server serves: what `skills/list`, `skills/get`, `resources/list` and `resources/read` say of one skill
+// agrees, and each file read is the bytes that its digest and size are of.
+
+let SkillNames = ["writing-maxon", "canra-specs"]
+
+let SkillScheme = "skill://"
+
+let SkillDocumentName = "SKILL.md"
+
+let DigestPrefix = "sha256:"
+
+let SkillMimeType = "text/markdown"
+
+let FrontmatterFence = "---\n"
+
+let UnknownUri = "skill://writing-maxon/references/absent.md"
+
+let UnknownSkillUri = "skill://absent/SKILL.md"
+
+function ask(mutates session McpSession, id RequestId, method String, members StringArray = StringArray.create(0)) returns JsonDoc
+	session.send(modernRequest(id, method: method, members: members))
+	return session.response()
+end 'ask'
+
+function objectsAt(doc JsonDoc, node JsonNodeId, key String) returns JsonNodeIdArray throws TestFailure
+	let array = try doc.getChild(node, key: key) otherwise throw failTest("no `{key}`: {harness.jsonText(doc)}")
+	let count = try doc.arrayLength(array) otherwise throw failTest("`{key}` is not an array: {harness.jsonText(doc)}")
+	var entries = JsonNodeIdArray.create(0)
+	for at in 0 upto count 'entries'
+		entries.push(try doc.arrayAt(array, index: at) otherwise throw failTest("no entry {at} of `{key}`"))
+	end 'entries'
+	return entries
+end 'objectsAt'
+
+function textAt(doc JsonDoc, node JsonNodeId, key String) returns String throws TestFailure
+	return try doc.getString(node, key: key) otherwise throw failTest("no text `{key}`: {harness.jsonText(doc)}")
+end 'textAt'
+
+// expectReadable holds one file of a skill, as `listed` describes it, to the bytes that `read` answers for it.
+function expectReadable(listed JsonDoc, file JsonNodeId, read JsonDoc) throws TestFailure
+	let uri = try textAt(listed, node: file, key: "uri")
+	try expectCompleteResult(read)
+	try expectCacheFields(read)
+	let contents = try objectsAt(read, node: resultNode(read), key: "contents")
+	try Expect.equal(contents.count(), expected: 1, message: "one content of {uri}")
+	let content = try contents.get(0) otherwise throw failTest("no content of {uri}")
+	try Expect.equal(try textAt(read, node: content, key: "uri"), expected: uri)
+	try Expect.equal(try textAt(read, node: content, key: "mimeType"), expected: SkillMimeType, message: uri)
+	let bytes = try textAt(read, node: content, key: "text").toByteArray()
+	let size = try listed.getInt(file, key: "size") otherwise throw failTest("no `size` of {uri}")
+	try Expect.equal(size, expected: bytes.count() as JsonInt, message: "the size of {uri}")
+	try Expect.equal(try textAt(listed, node: file, key: "digest"), expected: "{DigestPrefix}{Hex.encode(sha256(bytes))}", message: "the digest of {uri}")
+end 'expectReadable'
+
+test 'every file of every skill reads back as the bytes its digest and size are of, and SKILL.md carries the frontmatter listed'
+	var session = McpSession.start()
+	let listed = ask(session, id: 1, method: SkillsListMethod)
+	let resources = ask(session, id: 2, method: ResourcesListMethod)
+	try expectCompleteResult(listed)
+	try expectCacheFields(listed)
+	try expectCompleteResult(resources)
+	try expectCacheFields(resources)
+	var resourceUris = StringArray.create(0)
+	for resource in try objectsAt(resources, node: resultNode(resources), key: "resources") 'resources'
+		resourceUris.push(try textAt(resources, node: resource, key: "uri"))
+		try Expect.equal(try textAt(resources, node: resource, key: "mimeType"), expected: SkillMimeType)
+	end 'resources'
+	var names = StringArray.create(0)
+	var fileUris = StringArray.create(0)
+	var nextId = 3 as RequestId
+	for skill in try objectsAt(listed, node: resultNode(listed), key: "skills") 'skills'
+		let uri = try textAt(listed, node: skill, key: "uri")
+		let frontmatter = try listed.getChild(skill, key: "frontmatter") otherwise throw failTest("no frontmatter of {uri}")
+		let name = try textAt(listed, node: frontmatter, key: "name")
+		let description = try textAt(listed, node: frontmatter, key: "description")
+		names.push(name.clone())
+		try Expect.equal(listed.get(frontmatter).keys.count(), expected: 2, message: "the frontmatter is `name` and `description`: {uri}")
+		try Expect.isFalse(description.isEmpty(), message: "a description of {name}")
+		try Expect.equal(uri, expected: "{SkillScheme}{name}/{SkillDocumentName}", message: "the folder of a skill is its name")
+		let got = ask(session, id: nextId, method: SkillsGetMethod, members: [textMember("uri", value: uri)])
+		nextId = try nextId + 1 otherwise panic("too many requests")
+		try expectCompleteResult(got)
+		try expectCacheFields(got)
+		let entry = try got.getChild(resultNode(got), key: "skill") otherwise throw failTest("no `skill`: {harness.jsonText(got)}")
+		try Expect.equal(harness.prettyJsonText(got, root: entry), expected: harness.prettyJsonText(listed, root: skill), message: "`{SkillsGetMethod}` answers the entry that is listed")
+		let files = try objectsAt(listed, node: skill, key: "resources")
+		let first = try files.get(0) otherwise throw failTest("{name} has no files")
+		try Expect.equal(try textAt(listed, node: first, key: "uri"), expected: uri, message: "SKILL.md is listed first")
+		for file in files 'files'
+			let fileUri = try textAt(listed, node: file, key: "uri")
+			try Expect.isTrue(fileUri.startsWith("{SkillScheme}{name}/"), message: "{fileUri} is below its skill")
+			fileUris.push(fileUri.clone())
+			let read = ask(session, id: nextId, method: ResourcesReadMethod, members: [textMember("uri", value: fileUri)])
+			nextId = try nextId + 1 otherwise panic("too many requests")
+			try expectReadable(listed, file: file, read: read)
+			if fileUri == uri 'document'
+				let contents = try objectsAt(read, node: resultNode(read), key: "contents")
+				let content = try contents.get(0) otherwise throw failTest("no content")
+				let text = try textAt(read, node: content, key: "text")
+				try Expect.isTrue(text.startsWith(FrontmatterFence), message: "{fileUri} starts with its frontmatter")
+				try Expect.contains(text, needle: "\nname: {name}\n", message: fileUri)
+				try Expect.contains(text, needle: "\ndescription: ", message: fileUri)
+			end 'document'
+		end 'files'
+	end 'skills'
+	let code = session.close()
+	try Expect.equal(harness.joined(names, separator: ","), expected: harness.joined(SkillNames, separator: ","))
+	try Expect.equal(harness.joined(resourceUris, separator: ","), expected: harness.joined(fileUris, separator: ","), message: "`{ResourcesListMethod}` lists the files of the skills")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'every file of every skill reads back as the bytes its digest and size are of, and SKILL.md carries the frontmatter listed'
+
+test 'a skill or a file that is not served is refused as invalid params'
+	var session = McpSession.start()
+	let got = ask(session, id: 1, method: SkillsGetMethod, members: [textMember("uri", value: UnknownSkillUri)])
+	let read = ask(session, id: 2, method: ResourcesReadMethod, members: [textMember("uri", value: UnknownUri)])
+	let bare = ask(session, id: 3, method: ResourcesReadMethod)
+	let code = session.close()
+	try Expect.equal(rpcErrorCode(got), expected: RpcInvalidParamsCode, message: harness.jsonText(got))
+	try Expect.equal(rpcErrorCode(read), expected: RpcInvalidParamsCode, message: harness.jsonText(read))
+	try Expect.equal(rpcErrorCode(bare), expected: RpcInvalidParamsCode, message: harness.jsonText(bare))
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a skill or a file that is not served is refused as invalid params'

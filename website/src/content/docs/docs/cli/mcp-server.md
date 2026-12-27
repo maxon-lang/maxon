@@ -7,9 +7,12 @@ sidebar:
 
 `maxon mcp` is the compiler's Model Context Protocol server. An agent starts it and calls its tools instead of running the
 compiler's commands itself. Most tools run a command of the compiler and answer what it printed and its exit code; the lookup of an
-error code, the spec tools, the questions about a program's symbols and the debug tools work otherwise. The
-server speaks protocol revision 2025-11-25 on standard input and standard output (one JSON message per line) or over MCP Streamable
-HTTP on `127.0.0.1` (`--http`), and it answers a client that asks for another revision with that one.
+error code, the spec tools, the questions about a program's symbols and the debug tools work otherwise. The server also serves
+the [skills](#skills) `writing-maxon` and `canra-specs`.
+
+The server speaks protocol revision 2026-07-28, which each request names in its `_meta` and which needs no handshake, over standard
+input and standard output (one JSON message per line) or MCP Streamable HTTP on `127.0.0.1` (`--http`). Over standard input it also
+speaks 2025-11-25 to a client that opens with `initialize`.
 
 ## Starting the server
 
@@ -30,9 +33,21 @@ By default `maxon mcp` serves on standard input and standard output. Claude Code
 `maxon` must be on the `PATH` of the agent. The compiler repository's own `.mcp.json` is this file, so that no agent session holds
 a checkout's compiler open while it is rebuilt.
 
-On `initialize` the server sends, as its instructions, the opening of
-[Writing Maxon Code](/docs/best-practices/writing-maxon-code/): which document to read before writing Maxon, where an install
-holds it, the commands that check the code, and where to look for a function before writing one.
+In answer to `server/discover`, and to `initialize`, the server sends as its instructions the opening of
+[Writing Maxon Code](/docs/best-practices/writing-maxon-code/): which skill and document to read before writing Maxon, where an
+install holds it, the commands that check the code, and where to look for a function before writing one.
+
+## Skills
+
+A skill is a folder of Markdown files that an agent loads when its task calls for it, as the `io.modelcontextprotocol/skills`
+extension has it:
+
+- `writing-maxon`: the syntax that does not exist, the mandatory rules and the checks before handing code back, with reference
+  files on each part of the language.
+- `canra-specs`: how to find, save and use Canra specs.
+
+A client lists them with `skills/list` or `resources/list` and reads a file with `resources/read` at its URI,
+`skill://<name>/<path>`.
 
 ## HTTP transport
 
@@ -43,18 +58,14 @@ a fixed loopback port. After binding, the server writes one flushed line on stdo
 {"endpoint":"http://127.0.0.1:<port>/mcp"}
 ```
 
-Options for `--http` (refused without it):
+With `--exit-on-stdin-eof` the server exits 0 when standard input closes; without it, the HTTP server outlives its stdin.
 
-- `--idle-timeout=<seconds>` — reap idle sessions after `<seconds>` (`1` to `86400`, default `300`). A session with a request in
-  flight is never idle; an open debug session is not a request in flight.
-- `--max-sessions=<n>` — cap concurrent sessions (`1` to `4096`, default `8`; `429` past the cap).
-- `--exit-on-stdin-eof` — exit 0 cleanly when standard input closes (without it, the HTTP server outlives its stdin).
-
-Every request must carry a loopback `Host` (`127.0.0.1:<port>` or `localhost:<port>`) and, when present, a matching `Origin`
-(`403` otherwise). `POST /mcp` requires `Content-Type: application/json` (`415` otherwise) and holds the request open until its
-answer is ready; notifications and client responses return `202`. `initialize` mints a 32-hex `Mcp-Session-Id` header, which
-subsequent requests must send (`400` if missing, `404` if unknown or expired), and `DELETE /mcp` ends a session and its running
-calls (`204`). Calls across all sessions run concurrently.
+HTTP serves revision 2026-07-28 alone. Every request must carry a loopback `Host` (`127.0.0.1:<port>` or `localhost:<port>`) and,
+when present, a matching `Origin` (`403` otherwise). `POST /mcp` requires `Content-Type: application/json` (`415` otherwise), an
+`MCP-Protocol-Version` and an `Mcp-Method` that repeat what the body says, and for `tools/call` and `resources/read` an `Mcp-Name`
+that repeats `params.name` or `params.uri` (`400` otherwise). There are no sessions: each `POST` is held open until its answer is
+ready, and calls run concurrently. A notification returns `202`. A call over HTTP cannot be cancelled: it runs to its end or its
+deadline.
 
 ## The tools
 
@@ -79,7 +90,7 @@ calls (`204`). Calls across all sessions run concurrently.
 | `spec_update` | `maxon spec update`: replaces each outdated saved spec, or `spec` alone, and answers the ids of the vectors added, removed and changed |
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
-| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments`, a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop, `trace` to run the program with its debug stream on (a `path` or `source` is built with `--debugstream`, and an `executable` must have been), `env` (an object of text) for variables the program starts with besides those the debugger inherits, and `maxProcs` (`1` to `2147483647`) for the processors its runtime runs green threads on |
+| `debug_start` | opens a debug session, and answers its `session` handle, on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments`, a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop, `trace` to run the program with its debug stream on (a `path` or `source` is built with `--debugstream`, and an `executable` must have been), `env` (an object of text) for variables the program starts with besides those the debugger inherits, and `maxProcs` (`1` to `2147483647`) for the processors its runtime runs green threads on |
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>`; with a `condition` (`<path> <op> <literal>`, such as `i == 3` or `p.on != false`), `break <target> if <condition>`, which stops only at a hit where it holds, or where its value cannot be read |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
@@ -94,9 +105,12 @@ calls (`204`). Calls across all sessions run concurrently.
 | `debug_gt` | `action` `backtrace` (`gt-backtrace`: the frames of a green thread), `select` (`gt`: `debug_backtrace`, `debug_locals` and `debug_eval` answer about it until the program runs; no `id` clears it), `park` (`gt-park`: the scheduler never runs it until it is let go) or `resume` (`gt-resume`), of the green thread `id` that `debug_threads` lists; every hold is let go when the session detaches or ends |
 | `debug_stop` | ends the session: the program is ended and the answer holds its last output and the debugger's `exitCode` |
 
+Every `debug_*` tool but `debug_start` takes the `session` that `debug_start` answered.
+
 `lint`, `fix`, `init`, `coverage`, `profile` and `heap` have no tool: run those commands in a shell.
 
-Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
+Each tool is listed with a title, the schema of its structured answer and the annotations of the protocol (whether it only reads,
+repeats safely, may destroy, or reaches past the server). Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
 a missing required one is refused by name before anything runs. The answer of a tool carries the same JSON as `structuredContent`
 and as text. That of a tool that runs a command holds the `tool`, the `compiler` that ran it, its `exitCode`, `stdout` and
 `stderr`, and the call is an error when the exit code is not 0.
@@ -125,26 +139,24 @@ search words, and the compiler's name and version, and nothing about the project
 
 ## Debug sessions
 
-The `debug_*` tools drive one debugger for each client, kept running between calls (`maxon debug --batch --commands=-`, on the
-compiler the call's `path` chooses, or the server's own for a `source`), and a client has one session at a time. `debug_start` opens
-it, with the program parked before its first line, and the other tools each send the debugger one command; a call is answered when
-the debugger says it is ready for the next. The tools are served on every target; where the debugger does not run, `debug_start` is
-answered an error whose `stderr` holds its refusal.
+The `debug_*` tools drive debuggers that the server keeps running between calls (`maxon debug --batch --commands=-`, on the
+compiler the `debug_start`'s `path` chooses, or the server's own for a `source`). `debug_start` opens a session, with the program
+parked before its first line, and answers its `session`, which every other debug tool takes; a call is answered when the debugger
+says it is ready for the next command. A server holds up to 8 sessions at once, over either transport. The tools are served on
+every target; where the debugger does not run, `debug_start` is answered an error whose `stderr` holds its refusal.
 
 Every answer of a debug tool, a refusal included, holds the `tool`, the `state` of the program (`parked`, `stopped`, `running` or
 `ended`), the debugger's `events` for the call and the program's `output` lines since the previous answer (an answer holds at most
 4 MiB of them, the oldest dropped behind a notice), and, once the session's compiler is chosen, the `compiler`. A failed call adds an
 `error`, and a debugger that ended without answering adds its `exitCode` and `stderr`.
 
-- One command is in flight at a time. A second is refused at once, except `debug_stop` and `debug_start`, which end the session's
-  process tree and answer the call in flight as an error that names them.
+- One command of a session is in flight at a time. A second is refused at once, except `debug_stop`, which ends the session's
+  process tree and answers the call in flight as an error that names it.
 - `timeoutSeconds` bounds one call: for `debug_start`, the build and the launch up to the debugger's first answer. A call past it
-  ends the session's process tree and is answered as an error with `state` `ended`; so does `notifications/cancelled`, which answers
-  nothing.
-- A `debug_start` over an open session ends it first, and the old program's last output leads the new answer's `output`.
-  `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
-- Over stdio a session lasts until `debug_stop`, a new `debug_start` or the end of the server. Over HTTP it also ends on `DELETE`
-  and when its client expires, which an open debug session does not prevent.
+  ends the session's process tree and is answered as an error with `state` `ended`; so, over standard input, does
+  `notifications/cancelled`, which answers nothing.
+- A session ends at `debug_stop`, when the server ends, or after 30 minutes with no call of it in flight, with its program and its
+  build. `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
 - At a stop inside a function the build inlined, `debug_locals` and `debug_eval` read the inlined function's own parameters and
   locals, which the debug info records at each copy of it; `debug_frame` selects the function it was inlined into to read that one's.
 
@@ -159,7 +171,7 @@ again once the build is done.
 ## Calls, deadlines and cancelling
 
 Calls run at once, and each is answered when it ends. A call that runs past its `timeoutSeconds` has its whole process tree ended
-and is answered as an error with what it had printed; the same ends a call that the client cancels with
+and is answered as an error with what it had printed; over standard input the same ends a call that the client cancels with
 `notifications/cancelled`, which is not answered. A compiler that panics or crashes answers an error and the server keeps
 serving. A spec tool has no process: past its `timeoutSeconds`, or cancelled, its requests to canra.dev are stopped. A
 `spec_add` stopped so has written nothing or the whole copy. A call that needs the server's working directory after it is
