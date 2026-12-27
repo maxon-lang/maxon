@@ -763,10 +763,11 @@ end 'a thread off its green thread stack is walked on from the call that left it
 	type MultiStackReader implements HeldReader
 		var bases as project.CountList
 		var spans as Array with ByteArray
+		var records as WordMemory
 		var buffered as ByteArray
 
-		static function of(consumes bases project.CountList, consumes spans Array with ByteArray) returns MultiStackReader
-			return MultiStackReader{bases: bases, spans: spans, buffered: ByteArray.create(0)}
+		static function of(consumes bases project.CountList, consumes spans Array with ByteArray, consumes records WordMemory) returns MultiStackReader
+			return MultiStackReader{bases: bases, spans: spans, records: records, buffered: ByteArray.create(0)}
 		end 'of'
 
 		function copyPrefix(mutates self, address Count, count Count) returns Count
@@ -786,52 +787,18 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			return 0x4000
 		end 'readLimit'
 
-		function readKept(mutates self, address Count) returns Option with Count
-			return Option.none
-		end 'readKept'
+		function readWord(mutates self, address Count) returns Option with Count
+			return records.readWord(address)
+		end 'readWord'
 	end 'MultiStackReader'
-
-	type ContextRecorder implements WordRecorder
-		var memory as WordMemory
-		var words as CachedWords
-
-		static function of(consumes memory WordMemory) returns ContextRecorder
-			return ContextRecorder{memory: memory, words: CachedWords.create(0)}
-		end 'of'
-
-		function recordWord(mutates self, address Count) returns Count
-			let value = self.memory.knownWord(address)
-			words.push(CachedWord.of(address, value: value))
-			return value
-		end 'recordWord'
-	end 'ContextRecorder'
 
 	function walkFrozenSnapshot(what String, code ImageCode, consumes bases project.CountList, consumes spans Array with ByteArray, consumes contextWords project.CountList, seed PhysicalFrame, base Count, expectSignal bool) returns String
 		var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-		var recorder = ContextRecorder.of(WordMemory.of(walkMemoryBase, words: contextWords))
-		let baseInfo = walk.snapshotStackBase(recorder, code: code, pc: seed.pc, sp: seed.sp, base: Option.some(base))
-		if expectSignal and not baseInfo.onSignalStack then panic("{what}: onSignalStack was false")
-		var reader = MultiStackReader.of(bases, spans: spans)
-		var window = reader.copiedWindow(baseInfo.sp)
-		window.words = recorder.words.clone()
-		if baseInfo.onSignalStack 'signal'
-			let probe = FrozenWindow.of(window)
-			let otherSp = walk.interruptedStackPointer(probe, code: code, seed: seed, base: Option.some(base))
-			if not otherSp.isSome() then panic("{what}: interruptedStackPointer gave none")
-			let secondSp = otherSp.unwrap()
-			if probe.window.holds(secondSp, count: wordBytes) then panic("{what}: secondSp lay inside first stack")
-			let extraCopy = reader.copyWindow(secondSp)
-			window = probe.window
-			window.withExtra(extraCopy.start, extra: reader.copiedBytes(extraCopy.copied))
-		end 'signal'
-		if baseInfo.recordedSp.isSome() 'recorded'
-			let greenSp = baseInfo.recordedSp.clone().unwrap()
-			if not window.holds(greenSp, count: wordBytes) 'extra'
-				let extraCopy = reader.copyWindow(greenSp)
-				window.withExtra(extraCopy.start, extra: reader.copiedBytes(extraCopy.copied))
-			end 'extra'
-		end 'recorded'
-		let frames = walk.frames(FrozenWindow.of(window), code: code, seed: seed, base: Option.some(base))
+		let reader = MultiStackReader.of(bases, spans: spans, records: WordMemory.of(walkMemoryBase, words: contextWords))
+		var capture = HeldCapture.begun(reader, walk: walk, code: code, seed: seed.clone(), base: Option.some(base))
+		if capture.stands.onSignalStack != expectSignal then panic("{what}: onSignalStack was {capture.stands.onSignalStack}")
+		copyFurther(capture, walk: walk, code: code)
+		let frames = walk.frames(FrozenWindow.of(capture.takeWindow()), code: code, seed: seed, base: Option.some(base))
 		return walkedNames(code.sidecar(), frames: frames)
 	end 'walkFrozenSnapshot'
 
@@ -956,4 +923,41 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			expectWalked("{triple} page-aligned rt.asyncPreempt", names: names, wanted: "rt.asyncPreempt runtime::wait main rt.entry")
 		end 'triples'
 	end 'a frozen snapshot at rt.asyncPreempt entry with a page-aligned sp keeps the word below sp'
+
+	// The stacks of the case, outside the records' page. The green thread's has the size of its span's low bit.
+	let walkGreenHigh = 0x90000 as Count
+
+	let walkGreenSpan = 0x90001 as Count
+
+	let walkGreenNumber = 7 as Count
+
+	let walkOwnLow = 0xA0000 as Count
+
+	let walkOwnHigh = 0xA8000 as Count
+
+	let walkStacksThread = 1 as Count
+
+	// No copy holds a record of the program here, so each word that the ends are found by is one that the capture recorded.
+	test 'a frozen snapshot of a thread on any of its stacks finds whose it is in the words it recorded'
+		for triple in ["x64-linux", "arm64-linux", "arm64-macos"] 'triples'
+			let arch = ast.TargetArch.x64 if triple == "x64-linux" else ast.TargetArch.arm64
+			let macos = triple == "arm64-macos"
+			let code = walkCode(triple, arch: arch)
+			var words = altStackMainWords(walkMacosKey if macos else 0, entryFp: 0)
+			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: walkRecordAt)
+			placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenIdOffsetFigureName)), value: walkGreenNumber)
+			placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: walkGreenSpan)
+			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: walkOwnLow)
+			placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: walkOwnHigh)
+			let base = Option.some(walkTsd if macos else walkLinuxBase(arch))
+			for (sp, stack) in [(walkGreenHigh, StackName.green(walkGreenNumber)), (walkAltStackBase, StackName.signal(walkStacksThread)), (walkOwnHigh, StackName.own(walkStacksThread)), (walkGreenHigh + wordBytes, StackName.unrecorded)] 'stacks'
+				var walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+				let seed = contextSeed(stoppedRegisters(arch, pc: walkSpinStart, sp: sp, fp: 0, link: walkOutsideImage))
+				let reader = MultiStackReader.of(project.CountList.create(0), spans: Array.create(0), records: WordMemory.of(walkMemoryBase, words: words.clone()))
+				var capture = HeldCapture.begun(reader, walk: walk, code: code, seed: seed, base: base.clone())
+				let found = walk.placeOf(FrozenWindow.of(capture.takeWindow()), base: base, thread: walkStacksThread, sp: sp).stack.key()
+				if found != stack.key() then panic("{triple}: the stack of {hexWord(sp)} is {found}, not {stack.key()}")
+			end 'stacks'
+		end 'triples'
+	end 'a frozen snapshot of a thread on any of its stacks finds whose it is in the words it recorded'
 #endif

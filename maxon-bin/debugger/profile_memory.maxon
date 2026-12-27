@@ -48,8 +48,9 @@
 		function copyPrefix(mutates self, address Count, count Count) returns Count
 		function copiedBytes(count Count) returns ByteArray
 		function readLimit() returns Count
-		// readKept reads a word that another thread of the process may write while this one is held, without touching the copy buffer.
-		function readKept(mutates self, address Count) returns Option with Count
+		// readWord reads a word as it is now, which another thread of the process may write while this one is held, and leaves the
+		// copy buffer as it is.
+		function readWord(mutates self, address Count) returns Option with Count
 	end 'HeldReader'
 
 	extension HeldReader
@@ -66,10 +67,10 @@
 
 		// steadyCopy copies the stack again until the word at keptAt reads the same before and after the copy.
 		function steadyCopy(mutates self, sp Count, keptAt Count) returns StackCopy
-			var before = self.readKept(keptAt)
+			var before = self.readWord(keptAt)
 			while true 'copies'
 				var copy = self.copyWindow(sp)
-				let after = self.readKept(keptAt)
+				let after = self.readWord(keptAt)
 				if sameOptionWord(after, other: before) 'steady'
 					copy.pinnedAt = Option.some(keptAt)
 					copy.pinned = after
@@ -201,6 +202,121 @@
 		end 'readSystem'
 	end 'FallbackMemory'
 
+	// HeldCapture is what the walk of a held thread reads, taken from its memory while the thread is held: the words of the runtime's
+	// records, the stack that it stands on and the stacks that the walk goes on to from there. takeWindow is all of it, and asks
+	// nothing of the thread, which may run by then.
+	type HeldCapture uses M implements WordRecorder where M implements HeldReader
+		var memory as M
+		// seed is the frame that the thread's registers give.
+		var seed as PhysicalFrame
+		var base as Option with Count
+		var words as CachedWords
+		var stands as StackSnapshotBase
+		var copy as StackCopy
+		// made is the window of every copy but further, whose bytes the memory's buffer still holds: each copy takes the buffer from
+		// the one before it.
+		var made as Option with HeldWindow
+		var further as Option with StackCopy
+
+		// begun records the words and copies the stack that the thread stands on.
+		static function begun(consumes memory M, mutates walk FrameWalk, code C, consumes seed PhysicalFrame, consumes base Option with Count) uses C returns Self where C implements CodeSource
+			let pc = seed.pc
+			let sp = seed.sp
+			let context = base.clone()
+			var capture = Self{memory: memory, seed: seed, base: base, words: CachedWords.create(0), stands: StackSnapshotBase.of(sp, keptAt: Option.none), copy: StackCopy.of(sp, copied: 0), made: Option.none, further: Option.none}
+			let stands = walk.snapshotStackBase(capture, code: code, pc: pc, sp: sp, base: context)
+			let from = stands.sp
+			capture.stands = stands
+			let copy = capture.copyStack(from)
+			capture.copy = copy
+			return capture
+		end 'begun'
+
+		// recordWord reads a word once, so that the walk finds the value that the capture went by.
+		function recordWord(mutates self, address Count) returns Count
+			if reachesPastAddressSpace(address, count: wordBytes) then return 0
+			for entry in words 'cached'
+				if entry.address == address then return entry.value
+			end 'cached'
+			return match consumes memory.readWord(address) 'read'
+				some(value) gives self.storedWord(address, value: value)
+				none gives 0
+			end 'read'
+		end 'recordWord'
+
+		function storedWord(mutates self, address Count, value Count) returns Count
+			words.push(CachedWord.of(address, value: value))
+			return value
+		end 'storedWord'
+
+		function copyStack(mutates self, sp Count) returns StackCopy
+			return match stands.keptAt 'kept'
+				some(at) gives memory.steadyCopy(sp, keptAt: at)
+				none gives memory.copyWindow(sp)
+			end 'kept'
+		end 'copyStack'
+
+		// copyAlso copies the stack above sp where no copy so far holds the word there.
+		function copyAlso(mutates self, sp Count)
+			if self.holds(sp) then return
+			made = Option.some(self.takeWindow())
+			further = Option.some(self.copyStack(sp))
+		end 'copyAlso'
+
+		function holds(address Count) returns bool
+			if further.isSome() and further.clone().unwrap().holds(address, count: wordBytes) then return true
+			return match made 'made'
+				some(window) gives window.holds(address, count: wordBytes)
+				none gives copy.holds(address, count: wordBytes)
+			end 'made'
+		end 'holds'
+
+		// takeWindow is every copy made so far with the recorded words.
+		function takeWindow(mutates self) returns HeldWindow
+			var window = match consumes exchange(made, value: Option.none as Option with HeldWindow) 'made'
+				some(before) gives before
+				none gives self.firstWindow()
+			end 'made'
+			match consumes exchange(further, value: Option.none as Option with StackCopy) 'further'
+				some(last) then window.withExtra(last.start, extra: memory.copiedBytes(last.copied), extraPinnedAt: last.pinnedAt, extraPinned: last.pinned)
+				none then break
+			end 'further'
+			return window
+		end 'takeWindow'
+
+		function firstWindow() returns HeldWindow
+			var window = HeldWindow.fromCopy(copy.clone(), bytes: memory.copiedBytes(copy.copied))
+			window.words = words.clone()
+			return window
+		end 'firstWindow'
+	end 'HeldCapture'
+
+	// copyFurther copies the stacks that the walk goes on to: from the signal stack, the one that the signal interrupted, and from the
+	// stack that the runtime's own code runs on, the one it was called from.
+	function copyFurther(mutates capture HeldCapture with M, walk FrameWalk, code C) uses M, C where M implements HeldReader, C implements CodeSource
+		if capture.stands.onSignalStack 'signalStack'
+			let probe = FrozenWindow.of(capture.takeWindow())
+			let interrupted = walk.interruptedStackPointer(probe, code: code, seed: capture.seed, base: capture.base)
+			capture.made = Option.some(probe.window)
+			if interrupted.isSome() then capture.copyAlso(interrupted.unwrap())
+		end 'signalStack'
+		if capture.stands.recordedSp.isSome() then capture.copyAlso(capture.stands.recordedSp.clone().unwrap())
+	end 'copyFurther'
+
+	// HeldWalk is the walk of a held thread from the registers it was held with.
+	type HeldWalk
+		var pc as Count
+		var physical as PhysicalFrames
+		// outermost is where the outermost frame stands, none for a walk of no frame.
+		var outermost as Option with StackPlace
+
+		static function of(frozen FrozenWindow, walk FrameWalk, code C, seed PhysicalFrame, base Option with Count, thread Count) uses C returns HeldWalk where C implements CodeSource
+			let physical = walk.frames(frozen, code: code, seed: seed, base: base)
+			let outermost = walk.outermostPlace(frozen, base: base, thread: thread, physical: physical)
+			return HeldWalk{pc: seed.pc, physical: physical, outermost: outermost}
+		end 'of'
+	end 'HeldWalk'
+
 	// missedSnapshot is whether a walk over frozen stopped early because a read missed the snapshot.
 	function missedSnapshot(consumes frozen FrozenWindow, walk FrameWalk, code C, physical PhysicalFrames, base Option with Count) uses C returns bool where C implements CodeSource
 		if physical.count() == 0 or physical.count() >= mostFrames then return false
@@ -226,54 +342,22 @@
 	end 'bytesOfWord'
 
 	// HeldMemory is the memory of the process while a thread is held to build its snapshot.
-	type HeldMemory implements HeldReader, WordRecorder
+	type HeldMemory implements HeldReader
 		var process as SampledProcess
 		var held as HeldThread
-		var words as CachedWords
 		#if bootstrap(true)
 			var buffered as ByteArray
 		#endif
 
 		static function over(consumes process SampledProcess, consumes held HeldThread) returns HeldMemory
 			#if bootstrap(true)
-				return HeldMemory{process: process, held: held, words: CachedWords.create(0), buffered: ByteArray.create(0)}
+				return HeldMemory{process: process, held: held, buffered: ByteArray.create(0)}
 			#else
-				return HeldMemory{process: process, held: held, words: CachedWords.create(0)}
+				return HeldMemory{process: process, held: held}
 			#endif
 		end 'over'
 
-		// recordWord reads a runtime word while held and caches it for the post-resume walk.
-		function recordWord(mutates self, address Count) returns Count
-			if reachesPastAddressSpace(address, count: wordBytes) then return 0
-			for entry in words 'cached'
-				if entry.address == address then return entry.value
-			end 'cached'
-			return match consumes self.readWordHeld(address) 'read'
-				some(value) gives self.storedWord(address, value: value)
-				none gives 0
-			end 'read'
-		end 'recordWord'
-
-		function storedWord(mutates self, address Count, value Count) returns Count
-			words.push(CachedWord.of(address, value: value))
-			return value
-		end 'storedWord'
-
-		// copyStack copies the stack above sp into the process window while held without allocating a ByteArray.
-		function copyStack(mutates self, sp Count, keptAt Option with Count) returns StackCopy
-			if keptAt.isSome() then return self.steadyCopy(sp, keptAt: keptAt.clone().unwrap())
-			return self.copyWindow(sp)
-		end 'copyStack'
-
-		// finishWindow materializes the copied stack bytes into a HeldWindow after the thread resumes.
-		function finishWindow(consumes copy StackCopy) returns HeldWindow
-			let bytes = self.copiedBytes(copy.copied)
-			var window = HeldWindow.fromCopy(copy, bytes: bytes)
-			window.words = words.clone()
-			return window
-		end 'finishWindow'
-
-		function readWordHeld(address Count) returns Option with Count
+		function readWord(mutates self, address Count) returns Option with Count
 			if reachesPastAddressSpace(address, count: wordBytes) then return Option.none
 			#if bootstrap(true)
 				let read = try process.read(held, address: registerWordOf(address), count: registerWordOf(wordBytes)) otherwise (e) 'read'
@@ -292,7 +376,7 @@
 					none gives Option.none
 				end 'w'
 			#endif
-		end 'readWordHeld'
+		end 'readWord'
 
 		function copyPrefix(mutates self, address Count, count Count) returns Count
 			if reachesPastAddressSpace(address, count: count) then return 0
@@ -333,9 +417,5 @@
 		function readLimit() returns Count
 			return countOf(SampledProcess.readLimit())
 		end 'readLimit'
-
-		function readKept(mutates self, address Count) returns Option with Count
-			return self.readWordHeld(address)
-		end 'readKept'
 	end 'HeldMemory'
 #endif
