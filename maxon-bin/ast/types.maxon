@@ -1532,19 +1532,39 @@ export type TypeSlot implements SealedSlot
 	// its declaration. Every task starts with none (beginTypeSegment): a type it asked of is one no write changes while it runs.
 	export var recordWords as LayoutWordsByType
 	export var caseWords as LayoutWordsByType
+	// scratchCleared is whether this slot's dead scratch maps were cleared before freezing into a shared prefix.
+	var scratchCleared as bool
 
 	static function make(slot Count) returns TypeSlot
 		var lists = TypeEntryLists.create(0)
 		lists.push(TypeEntryList.create(0))
 		lists.push(TypeEntryList.create(0))
-		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
+		return TypeSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.new(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
 	end 'make'
 
 	// none is the slot of no module: what the project's table holds in place of a slot that a task holds, and what work that
 	// makes no type holds, which reads every slot in the project's table.
 	export static function none() returns TypeSlot
-		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
+		return TypeSlot{slot: noneSlot, sealed: Array.create(0), lists: TypeEntryLists.create(0), phase: Phase.builtins.ordinal, shapeIndex: ShapeIndex.empty(), reads: SlotList.create(0), imported: SlotList.create(0), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
 	end 'none'
+
+	function clearScratch(mutates self)
+		shapeIndex = ShapeIndex.empty()
+		reads = SlotList.create(0)
+		imported = SlotList.create(0)
+		shells = ShellList.create(0)
+		recordWords = LayoutWordsByType.new()
+		caseWords = LayoutWordsByType.new()
+		scratchCleared = true
+	end 'clearScratch'
+
+	export function scratchRefusal(what String) returns Option with String
+		return clearedScratchRefusal(scratchCleared, what: what, holder: "TypeSlot {slot}")
+	end 'scratchRefusal'
+
+	export function requireScratch(what String)
+		requireScratchHeld(scratchRefusal(what))
+	end 'requireScratch'
 
 	// scratch is a slot of its holder's own, for work outside the compile that needs an instance no module made of a finished
 	// program: the project never holds it, and it reads every slot in the project's table.
@@ -1563,12 +1583,14 @@ export type TypeSlot implements SealedSlot
 	// beside is the slot as a worker that shares the work of the task holding it has it (stateBeside): it finds what the slot finds, and
 	// what it makes and measures is its own.
 	function beside() returns TypeSlot
-		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new()}
+		requireScratch("shapeIndex")
+		return TypeSlot{slot: slot, sealed: sealed.clone(), lists: lists.clone(), phase: phase, shapeIndex: shapeIndex.clone(), reads: reads.clone(), imported: imported.clone(), shells: ShellList.create(0), recordWords: LayoutWordsByType.new(), caseWords: LayoutWordsByType.new(), scratchCleared: false}
 	end 'beside'
 
 	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
 	// were read past those places is found again, since the places name other slots now (importShapes).
 	function readFrom(mutates self, consumes slots SlotList)
+		requireScratch("reads")
 		reads = slots
 		while imported.count() > leadingReads 'past'
 			_ = imported.pop()
@@ -1637,10 +1659,12 @@ export type TypeSlot implements SealedSlot
 	end 'listAt'
 
 	function readAt(at Count) returns borrowed Count
+		requireScratch("reads")
 		return try reads.get(at) otherwise panic("TypeSlot.reads: an index past the end")
 	end 'readAt'
 
 	function shellAt(at Count) returns borrowed Shell
+		requireScratch("shells")
 		return try shells.get(at) otherwise panic("TypeSlot.shells: an index past the end")
 	end 'shellAt'
 end 'TypeSlot'
@@ -1668,9 +1692,9 @@ end 'Shell'
 typealias ShellList = Array with Shell
 
 export type TypeTable
-	// slots are the slots by number. While a compile's tasks run, the project holds none of the slots of the modules they
-	// compile (ModuleHome), and the table a task reads is its view (views, one TaskView or none), which answers each slot
-	// where placeOf finds it.
+	// prefix holds the frozen read-only slots 1 ..< 1 + prefix.count() of kept modules.
+	var prefix as frozen with TypeSlots
+	// slots holds sharedSlot at 0, followed by the mutable suffix slots for modules past prefix.
 	var slots as TypeSlots
 	// kinds are the kinds by their ordinal, which a structural handle holds.
 	var kinds as Array with TypeKind
@@ -1681,11 +1705,11 @@ export type TypeTable
 		shared.listAt(nominalTypes).push(TypeEntry.make(TypeKind.invalid, name: "<invalid>"))
 		var slots = TypeSlots.create(0)
 		slots.push(shared)
-		return TypeTable{slots: slots, kinds: TypeKind.allCases, views: TaskViews.create(0)}
+		return TypeTable{prefix: freeze(TypeSlots.create(0)), slots: slots, kinds: TypeKind.allCases, views: TaskViews.create(0)}
 	end 'new'
 
 	static function view(consumes slots TypeSlots, consumes views TaskViews) returns TypeTable
-		return TypeTable{slots: slots, kinds: TypeKind.allCases, views: views}
+		return TypeTable{prefix: freeze(TypeSlots.create(0)), slots: slots, kinds: TypeKind.allCases, views: views}
 	end 'view'
 
 	function kindAt(at Count) returns borrowed TypeKind
@@ -1694,18 +1718,35 @@ export type TypeTable
 
 	function slotAt(at Count) returns borrowed TypeSlot
 		if views.count() > 0 then return views.get(0).typeSlotAt(at)
-		return try slots.get(at) otherwise panic("TypeTable.slots: an index past the end")
+		if at == sharedSlot then return try slots.get(0) otherwise panic("TypeTable.slots: an index past the end")
+		let n = prefix.count()
+		if at <= n then return prefix.get(at - 1)
+		return try slots.get(at - n) otherwise panic("TypeTable.slots: an index past the end")
 	end 'slotAt'
 
 	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
 	function slotToChange(mutates self, at Count) returns borrowed TypeSlot
 		if views.count() > 0 then panic("TypeTable.slotToChange: a task's view of the tables was asked to change slot {at}")
-		return try slots.get(at) otherwise panic("TypeTable.slots: an index past the end")
+		if at == sharedSlot then return try slots.get(0) otherwise panic("TypeTable.slots: an index past the end")
+		let n = prefix.count()
+		if at <= n then panic("TypeTable.slotToChange: slot {at} is in the frozen prefix")
+		return try slots.get(at - n) otherwise panic("TypeTable.slots: an index past the end")
 	end 'slotToChange'
+
+	function setSlot(mutates self, at Count, consumes slot TypeSlot)
+		if views.count() > 0 then panic("TypeTable.setSlot: a task's view of the tables was asked to change slot {at}")
+		if at == sharedSlot 'shared'
+			try slots.set(0, value: slot) otherwise panic("TypeTable.slots: an index past the end")
+			return
+		end 'shared'
+		let n = prefix.count()
+		if at <= n then panic("TypeTable.setSlot: slot {at} is in the frozen prefix")
+		try slots.set(at - n, value: slot) otherwise panic("TypeTable.slots: an index past the end")
+	end 'setSlot'
 
 	function slotCount() returns Count
 		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
-		return slots.count()
+		return slots.count() + prefix.count()
 	end 'slotCount'
 end 'TypeTable'
 
@@ -1859,6 +1900,7 @@ end 'handleKind'
 
 // heldShapePlace is where the entry of the structural type of handle word is among the shapes of the slot tt, which holds it.
 function heldShapePlace(tt TypeSlot, word Count) returns Count
+	tt.requireScratch("shapeIndex")
 	let at = tt.shapeIndex.probe(word)
 	if not tt.shapeIndex.holds(at, word: word) 'absent'
 		panic("the structural type {word} is written by a task whose slot {tt.slot} does not hold it")
@@ -1918,6 +1960,7 @@ let leadingReads = 2 as Count
 // sharedSlot, whose stages are those of the project, and otherwise its own, sharedSlot and the slots it reads.
 function readCount(tt TypeSlot, reads TypeTable) returns Count
 	if tt.slot == sharedSlot then return reads.slotCount()
+	tt.requireScratch("reads")
 	return tt.reads.count() + leadingReads
 end 'readCount'
 
@@ -1933,19 +1976,21 @@ end 'readAt'
 // findShape finds the entry of the structure under word in a slot the running task reads, and sets place to its slot and
 // position, as the bits of a nominal handle are.
 function findShape(tt TypeSlot, reads TypeTable, word Count, sets place Count) returns bool
+	tt.requireScratch("shapeIndex")
 	let at = tt.shapeIndex.probe(word)
 	if tt.shapeIndex.holds(at, word: word) 'own'
 		place = tt.shapeIndex.placeAt(at)
 		return true
 	end 'own'
-	// A task of a module took in at its start every shape it may read. A stage of the project, and work that holds no slot,
-	// read every slot as it stands.
-	if tt.slot != sharedSlot and tt.slot != noneSlot and tt.slot != scratchSlot 'frozen'
+	// A task of a module and sharedSlot took in at their start every shape they may read. Work that holds no slot or a
+	// scratch slot reads every slot as it stands.
+	if tt.slot != noneSlot and tt.slot != scratchSlot 'frozen'
 		place = 0 as Count
 		return false
 	end 'frozen'
 	for s in 0 upto reads.slotCount() 'slots'
 		if s != tt.slot 'other'
+			reads.slotAt(s).requireScratch("shapeIndex")
 			let other = reads.slotAt(s).shapeIndex.probe(word)
 			if reads.slotAt(s).shapeIndex.holds(other, word: word) 'hit'
 				place = reads.slotAt(s).shapeIndex.placeAt(other)
@@ -1961,6 +2006,7 @@ end 'findShape'
 // stages or from a module it waited on, so one of the slots it reads holds it. The task's own index finds nearly every
 // one, which it probes in place as findShape does.
 function shapePlace(tt TypeSlot, reads TypeTable, word Count) returns Count
+	tt.requireScratch("shapeIndex")
 	let mask = tt.shapeIndex.mask
 	var at = word and mask
 	while tt.shapeIndex.cellAt(at) != emptyWord 'probe'
@@ -2021,6 +2067,7 @@ end 'pushEntry'
 
 // allocShape makes the structural type of word in the shapes of the slot tt, which no slot it reads holds.
 function allocShape(mutates tt TypeSlot, consumes e TypeEntry, word Count) returns TypeID
+	tt.requireScratch("shapeIndex")
 	requireSharedBounds(tt, e: e)
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
@@ -2041,6 +2088,7 @@ end 'adoptShape'
 
 // holdShape puts e, the entry of the structure of word that a slot other than tt holds, among the task's own shapes.
 function holdShape(mutates tt TypeSlot, consumes e TypeEntry, word Count)
+	tt.requireScratch("shapeIndex")
 	requireSharedBounds(tt, e: e)
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
@@ -2078,6 +2126,7 @@ end 'ShapesMade'
 // takeShapes gives tt the types that a slot beside it made and that it has not itself: those of several such slots, taken in
 // the order of their work, leave tt as that work would have, one after another, since a handle is the hash of its structure.
 function takeShapes(mutates tt TypeSlot, consumes made ShapesMade)
+	tt.requireScratch("shapeIndex")
 	var taken = made
 	for e in taken.entries.drain() 'made'
 		let word = e.id as Count
@@ -2097,6 +2146,7 @@ end 'requireSharedBounds'
 // indexOwnShapes makes the index of the slot tt find the shapes its own segments from first on hold, which the build cache
 // restored, at the place their stages left them, as those stages' own made or adopted them (allocShape, adoptShape).
 function indexOwnShapes(mutates tt TypeSlot, first Count)
+	tt.requireScratch("shapeIndex")
 	for g in first upto tt.segments() 'segments'
 		let list = segmentList(g, kind: shapeTypes)
 		for i in 0 upto tt.listLength(list) 'shapes'
@@ -2119,6 +2169,7 @@ end 'importShapes'
 
 // importSegments is importShapes of the segments before upTo.
 function importSegments(mutates tt TypeSlot, reads TypeTable, inputs Inputs, upTo Count)
+	tt.requireScratch("imported")
 	let n = readCount(tt, reads: reads)
 	for k in 1 upto n 'slots'
 		let r = readAt(tt, k: k)
@@ -2142,7 +2193,7 @@ end 'importSegments'
 
 // addSlots makes the slots of a module added to the project, which come after those of the modules before it.
 function addSlots(mutates tt TypeTable, mutates ft FuncTable)
-	let slot = tt.slots.count()
+	let slot = tt.slotCount()
 	tt.slots.push(TypeSlot.make(slot))
 	ft.slots.push(FuncSlot.make(slot))
 end 'addSlots'
@@ -2170,13 +2221,14 @@ function returnTypeSlot(mutates tt TypeTable, consumes held TypeSlot)
 	var back = held
 	endTypeSegment(back)
 	let s = back.slot
-	try tt.slots.set(s, value: back) otherwise panic("TypeTable.slots: an index past the end")
+	tt.setSlot(s, slot: back)
 end 'returnTypeSlot'
 
 // endTypeSegment completes the segment that the task holding the slot wrote, once its stage ended, so the slot seals it, with
 // the shells its task made or wrote: the lists of later segments as the task left them, which a task that waits on its stage
 // and not on theirs reads.
 function endTypeSegment(mutates back TypeSlot)
+	back.requireScratch("shells")
 	let phase = back.phase
 	let later = segmentList(table.successor(phase), kind: nominalTypes)
 	let n = back.sealed.count()
@@ -2193,15 +2245,15 @@ end 'endTypeSegment'
 // (outsideSegment), so it stays open.
 export function keepTypeSlot(mutates tt TypeTable, consumes held TypeSlot)
 	let s = held.slot
-	try tt.slots.set(s, value: held) otherwise panic("TypeTable.slots: an index past the end")
+	tt.setSlot(s, slot: held)
 end 'keepTypeSlot'
 
 // sealTables seals every list of sharedSlot and of the slots of the kept modules, which a compile of the modules compiled
 // begins: what work outside its tasks made there is complete, so that its tasks share it. The tasks of a compiled module
 // seal its slot's segments as their stages end, and those of the stages still to come are open.
 function sealTables(mutates tt TypeTable, mutates ft FuncTable, compiled CompiledSet)
-	sealKept(tt.slots, compiled: compiled)
-	sealKept(ft.slots, compiled: compiled)
+	sealKept(tt.slots, prefixCount: tt.prefix.count(), compiled: compiled)
+	sealKept(ft.slots, prefixCount: ft.prefix.count(), compiled: compiled)
 end 'sealTables'
 
 // SealedSlot is a slot of a table whose lists are sealed as the stages that write them end.
@@ -2211,11 +2263,12 @@ export interface SealedSlot
 end 'SealedSlot'
 
 // sealKept seals every list of the kept slots among slots, as sealTables does.
-function sealKept(mutates slots Array with S, compiled CompiledSet) uses S where S implements SealedSlot
-	for s in 0 upto slots.count() 'slots'
+function sealKept(mutates slots Array with S, prefixCount Count, compiled CompiledSet) uses S where S implements SealedSlot
+	for i in 0 upto slots.count() 'slots'
+		let s = sharedSlot if i == 0 else try prefixCount + i otherwise panic("a slot past memory")
 		if keptSlot(compiled, slot: s) 'done'
-			let n = slots.get(s).listCount()
-			slots.get(s).seal(n)
+			let n = slots.get(i).listCount()
+			slots.get(i).seal(n)
 		end 'done'
 	end 'slots'
 end 'sealKept'
@@ -2266,6 +2319,7 @@ end 'typeListsSeen'
 
 // latestShell finds the shell of list of slot that the last stage before segment before left, and sets at to its place.
 function latestShell(slot TypeSlot, list Count, before Count, sets at Count) returns bool
+	slot.requireScratch("shells")
 	at = 0 as Count
 	var found = false
 	for k in 0 upto slot.shells.count() 'shells'
@@ -2298,8 +2352,9 @@ end 'funcListsSeen'
 // compile reads whole: the kept slots, sealed when the compile began (sealTables), shared, at their places (baseSlot).
 function baseTypes(tt TypeTable, compiled CompiledSet, waited Count) returns TypeTable
 	var slots = TypeSlots.create(0)
+	let frozenCount = tt.prefix.count()
 	for s in 0 upto viewSlots(compiled) 'slots'
-		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment if s == sharedSlot else waited)))
+		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment if s == sharedSlot or s <= frozenCount else waited)))
 	end 'slots'
 	return TypeTable.view(slots, views: TaskViews.create(0))
 end 'baseTypes'
@@ -2307,8 +2362,9 @@ end 'baseTypes'
 // baseFuncs is the function table of the work that ran before a compile, as baseTypes is the type table.
 function baseFuncs(ft FuncTable, compiled CompiledSet, waited Count) returns FuncTable
 	var slots = FuncSlots.create(0)
+	let frozenCount = ft.prefix.count()
 	for s in 0 upto viewSlots(compiled) 'slots'
-		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment if s == sharedSlot else waited)))
+		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment if s == sharedSlot or s <= frozenCount else waited)))
 	end 'slots'
 	return FuncTable.view(slots, views: TaskViews.create(0))
 end 'baseFuncs'
@@ -4135,17 +4191,32 @@ export type FuncSlot implements SealedSlot
 	// compared is how many bounds and conformances the stages of the slot's module looked at to find the ones that a question of a
 	// type parameter's bounds names (FuncTable.boundsCompared).
 	var compared as Count
+	// scratchCleared is whether this slot's dead scratch maps were cleared before freezing into a shared prefix.
+	var scratchCleared as bool
 
 	static function make(slot Count) returns FuncSlot
 		var lists = FuncEntryLists.create(0)
 		lists.push(FuncEntryList.create(0))
-		return FuncSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0}
+		return FuncSlot{slot: slot, sealed: Array.create(0), lists: lists, phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0, scratchCleared: false}
 	end 'make'
 
 	// none is the slot of no module, as TypeSlot.none is.
 	export static function none() returns FuncSlot
-		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0}
+		return FuncSlot{slot: noneSlot, sealed: Array.create(0), lists: FuncEntryLists.create(0), phase: Phase.builtins.ordinal, instCache: FuncInternMap.new(), compared: 0, scratchCleared: false}
 	end 'none'
+
+	function clearScratch(mutates self)
+		instCache = FuncInternMap.new()
+		scratchCleared = true
+	end 'clearScratch'
+
+	export function scratchRefusal(what String) returns Option with String
+		return clearedScratchRefusal(scratchCleared, what: what, holder: "FuncSlot {slot}")
+	end 'scratchRefusal'
+
+	export function requireScratch(what String)
+		requireScratchHeld(scratchRefusal(what))
+	end 'requireScratch'
 
 	// beside is the slot as a worker that shares the work of the task holding it reads it (stateBeside), which makes no function.
 	function beside() returns FuncSlot
@@ -4225,8 +4296,9 @@ end 'FuncSlot'
 typealias FuncSlots = Array with FuncSlot
 
 export type FuncTable
-	// slots are the slots by number, each of them here but the one a running task holds; a task of a module reads its view,
-	// as it reads the type table.
+	// prefix holds the frozen read-only slots 1 ..< 1 + prefix.count() of kept modules.
+	var prefix as frozen with FuncSlots
+	// slots holds sharedSlot at 0, followed by the mutable suffix slots for modules past prefix.
 	var slots as FuncSlots
 	var views as TaskViews
 
@@ -4235,11 +4307,11 @@ export type FuncTable
 		shared.listAt(0).push(FuncEntry.make("<invalid>", visibility: "", module: 0 as diag.ModuleID, nodeID: 0 as NodeID))
 		var slots = FuncSlots.create(0)
 		slots.push(shared)
-		return FuncTable{slots: slots, views: TaskViews.create(0)}
+		return FuncTable{prefix: freeze(FuncSlots.create(0)), slots: slots, views: TaskViews.create(0)}
 	end 'new'
 
 	static function view(consumes slots FuncSlots, consumes views TaskViews) returns FuncTable
-		return FuncTable{slots: slots, views: views}
+		return FuncTable{prefix: freeze(FuncSlots.create(0)), slots: slots, views: views}
 	end 'view'
 
 	// boundsCompared is how many bounds and conformances the stages of the modules looked at (FuncSlot.noteCompared), for the
@@ -4267,18 +4339,35 @@ export type FuncTable
 
 	function slotAt(at Count) returns borrowed FuncSlot
 		if views.count() > 0 then return views.get(0).funcSlotAt(at)
-		return try slots.get(at) otherwise panic("FuncTable.slots: an index past the end")
+		if at == sharedSlot then return try slots.get(0) otherwise panic("FuncTable.slots: an index past the end")
+		let n = prefix.count()
+		if at <= n then return prefix.get(at - 1)
+		return try slots.get(at - n) otherwise panic("FuncTable.slots: an index past the end")
 	end 'slotAt'
 
 	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
 	function slotToChange(mutates self, at Count) returns borrowed FuncSlot
 		if views.count() > 0 then panic("FuncTable.slotToChange: a task's view of the tables was asked to change slot {at}")
-		return try slots.get(at) otherwise panic("FuncTable.slots: an index past the end")
+		if at == sharedSlot then return try slots.get(0) otherwise panic("FuncTable.slots: an index past the end")
+		let n = prefix.count()
+		if at <= n then panic("FuncTable.slotToChange: slot {at} is in the frozen prefix")
+		return try slots.get(at - n) otherwise panic("FuncTable.slots: an index past the end")
 	end 'slotToChange'
+
+	function setSlot(mutates self, at Count, consumes slot FuncSlot)
+		if views.count() > 0 then panic("FuncTable.setSlot: a task's view of the tables was asked to change slot {at}")
+		if at == sharedSlot 'shared'
+			try slots.set(0, value: slot) otherwise panic("FuncTable.slots: an index past the end")
+			return
+		end 'shared'
+		let n = prefix.count()
+		if at <= n then panic("FuncTable.setSlot: slot {at} is in the frozen prefix")
+		try slots.set(at - n, value: slot) otherwise panic("FuncTable.slots: an index past the end")
+	end 'setSlot'
 
 	function slotCount() returns Count
 		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
-		return slots.count()
+		return slots.count() + prefix.count()
 	end 'slotCount'
 end 'FuncTable'
 
@@ -4439,7 +4528,7 @@ function returnFuncSlot(mutates ft FuncTable, consumes held FuncSlot)
 	var back = held
 	endFuncSegment(back)
 	let s = back.slot
-	try ft.slots.set(s, value: back) otherwise panic("FuncTable.slots: an index past the end")
+	ft.setSlot(s, slot: back)
 end 'returnFuncSlot'
 
 // endFuncSegment seals the segment that the task holding the slot wrote, once its stage ended.
@@ -4451,7 +4540,7 @@ end 'endFuncSegment'
 // keepFuncSlot puts back a slot that work outside the tasks lent, which stays open, as keepTypeSlot does.
 function keepFuncSlot(mutates ft FuncTable, consumes held FuncSlot)
 	let s = held.slot
-	try ft.slots.set(s, value: held) otherwise panic("FuncTable.slots: an index past the end")
+	ft.setSlot(s, slot: held)
 end 'keepFuncSlot'
 
 // A bound has a declaring type or function. A synthesized parameter in a signature need not have either.
@@ -4547,6 +4636,7 @@ end 'defaultOf'
 // modules compare their instances and the link keeps one definition of each link name.
 export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, origin FuncID, args TypeIDList, witnesses WitnessList) returns FuncID
 	if args.count() == 0 then return origin
+	ft.requireScratch("instCache")
 	let key = funcInstanceKey(origin, args: args, witnesses: witnesses)
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
@@ -5449,6 +5539,7 @@ end 'sendStubKey'
 // nothing where the message does not reply, and failing with sendError, what a send of the requirement fails with. One for
 // each in the slot of the module whose stage asks for it, as an instance is.
 export function sendStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, module diag.ModuleID, handler FuncID, sendTy TypeID, ifaceHandle TypeID, reply TypeID, sendError TypeID, consumes name String) returns FuncID
+	ft.requireScratch("instCache")
 	let key = sendStubKey(handler, sendTy: sendTy, ifaceHandle: ifaceHandle, reply: reply)
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
@@ -5512,6 +5603,7 @@ end 'loadStub'
 // definition of its name, so the name says all that tells two stubs apart and nothing of who makes it: method's whole link name,
 // since extensions of two modules may each give one type a method of one name, and method's module as the stub's.
 function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, method FuncID, owner TypeID, does String) returns FuncID
+	ft.requireScratch("instCache")
 	let key = "adapt;{method};{owner};{does}"
 	var slot as Count
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
@@ -5540,6 +5632,7 @@ end 'adapterStub'
 // and witnesses are what its type parameters are bound to and given. There is one
 // for each in the slot of the module whose stage asks for it, as an instance is.
 export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder HeldValue, name String, t TypeID) returns FuncID
+	ft.requireScratch("instCache")
 	var stub = FuncEntry.make("{name} value", visibility: "export", module: code.module, nodeID: 0 as NodeID)
 	stub.holds = holder.clone()
 	stub.heldParams = code.params.clone()
@@ -5554,6 +5647,7 @@ end 'valueStub'
 
 // madeValueStub is the stub of code, given witnesses, that the slot's module made (valueStub).
 export function madeValueStub(ft FuncSlot, code StoredCode, witnesses WitnessList) returns Option with FuncID
+	ft.requireScratch("instCache")
 	return ft.instCache.copied(valueStubKey(code, witnesses: witnesses))
 end 'madeValueStub'
 

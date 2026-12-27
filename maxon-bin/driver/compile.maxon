@@ -444,6 +444,7 @@ type SharedRuntime
 		end 'shares'
 		reportTimings(timed, errs: errs)
 		let shares = library.compiled
+		ast.freezePrefix(p)
 		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, verifiesIr: options.verifyIr, scratches: options.scratches.clone(), store: options.store.clone()}
 	end 'prepare'
 
@@ -564,6 +565,7 @@ type LibraryBuild
 		for unit in made 'units'
 			ready.push(unit.clone())
 		end 'units'
+		ast.freezePrefix(p)
 		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: backend.freezeUnits(ready), effects: freeze(opt.SettledEffects.of(run.effects)), compiled: true})
 	end 'prepare'
 end 'LibraryBuild'
@@ -611,6 +613,7 @@ type SharedLibrary
 			none then break
 		end 'found'
 		if errs.count() > 0 then return Option.none
+		ast.freezePrefix(p)
 		return Option.some(SharedLibrary{p: freeze(p)})
 	end 'prepare'
 
@@ -1268,18 +1271,25 @@ function appendErrors(mutates errs diag.ErrorList, found diag.ErrorList)
 end 'appendErrors'
 
 // verifyIr stops the compile at the first function whose IR breaks a rule of the verifier, which is a fault of the compiler.
-function verifyIr(p ast.Project, lowered opt.LoweredLists)
-	let ms = ast.ModuleState.ofProject()
+function verifyIr(p ast.Project, compiled ast.CompiledSet, lowered opt.LoweredLists)
 	for m in 0 upto lowered.count() 'modules'
-		verifyFunctions(p, ms: ms, fns: lowered.get(m), optimized: true)
+		if m < compiled.count() 'compiled'
+			verifyFunctionsIn(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m)), ft: ast.FuncSlot.none(), fns: lowered.get(m), optimized: true)
+		end 'compiled' else 'project'
+			verifyFunctionsIn(p, tt: ast.TypeSlot.none(), ft: ast.FuncSlot.none(), fns: lowered.get(m), optimized: true)
+		end 'project'
 	end 'modules'
 end 'verifyIr'
 
 // verifyFunctions is verifyIr for the functions of one module, which a task that holds ms reads in p; optimized is as ir.verifyIr takes it.
 // Functions as lowered are held to who owns their values too, which the optimizer holds them to after each of its passes.
 function verifyFunctions(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, optimized bool)
+	verifyFunctionsIn(p, tt: ms.types, ft: ms.funcs, fns: fns, optimized: optimized)
+end 'verifyFunctions'
+
+function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns ir.IrFunctionList, optimized bool)
 	for i in 0 upto fns.count() 'functions'
-		let problems = ir.verifyIr(p, tt: ms.types, reads: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs, f: fns.get(i), optimized: optimized)
+		let problems = ir.verifyIr(p, tt: tt, reads: p.types, b: p.builtins, ft: ft, funcReads: p.funcs, f: fns.get(i), optimized: optimized)
 		if problems.count() > 0 'broken'
 			var text = ByteArray.create(0)
 			for k in 0 upto problems.count() 'each'
@@ -1289,17 +1299,21 @@ function verifyFunctions(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionLis
 		end 'broken'
 	end 'functions'
 	if optimized then return
-	match consumes opt.loweredFault(fns, tt: ms.types, types: p.types, b: p.builtins, ft: ms.funcs, funcReads: p.funcs) 'fault'
+	match consumes opt.loweredFault(fns, tt: tt, types: p.types, b: p.builtins, ft: ft, funcReads: p.funcs) 'fault'
 		some(text) then panic("driver: {text}")
 		none then break
 	end 'fault'
-end 'verifyFunctions'
+end 'verifyFunctionsIn'
 
 // programIrText is the text of the IR of every module's functions, in module order, as --emit-ir writes it.
-function programIrText(p ast.Project, lowered opt.LoweredLists) returns String
+function programIrText(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists) returns String
 	var text = ByteArray.create(0)
 	for m in 0 upto lowered.count() 'modules'
-		text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+		if m >= leading and m - leading < compiled.count() 'compiled'
+			text.append(ir.moduleIrText(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m - leading)), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+		end 'compiled' else 'project'
+			text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: lowered.get(m)).toByteArray())
+		end 'project'
 	end 'modules'
 	return String.from(text)
 end 'programIrText'
@@ -1311,9 +1325,9 @@ end 'namesNoIrFunction'
 // writeIr writes the IR of every module's functions, in module order, as --emit-ir asks, or of the functions that names holds
 // the symbols of (--emit-ir-function=). A name that no function has is an error of errs, one for each such name, and the file is not
 // written.
-function writeIr(p ast.Project, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
+function writeIr(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
 	if names.isEmpty() 'every'
-		writeCompileOutput(path, content: programIrText(p, lowered: lowered), errs: errs)
+		writeCompileOutput(path, content: programIrText(p, compiled: compiled, leading: leading, lowered: lowered), errs: errs)
 		return
 	end 'every'
 	var found = Array.create(names.count()) as Array with bool
@@ -1324,7 +1338,11 @@ function writeIr(p ast.Project, lowered opt.LoweredLists, path String, names ast
 	for m in 0 upto lowered.count() 'modules'
 		let functions = lowered.get(m)
 		for i in 0 upto functions.count() 'functions'
-			namedIr(p, f: functions.get(i), printed: false, names: names, found: found, out: text)
+			if m >= leading and m - leading < compiled.count() 'compiled'
+				namedIr(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(m - leading)), f: functions.get(i), printed: false, names: names, found: found, out: text)
+			end 'compiled' else 'project'
+				namedIr(p, tt: ast.TypeSlot.none(), f: functions.get(i), printed: false, names: names, found: found, out: text)
+			end 'project'
 		end 'functions'
 	end 'modules'
 	let mark = errs.count()
@@ -1345,17 +1363,17 @@ end 'writeCompileOutput'
 // namedIr adds the text of f to out where the symbol of its IR header is one of names, and marks the names it finds in found, by
 // their place. A function inside f, a behaviour's or a closure's body, is named on its own too; it is printed with f where f is
 // printed (printed), and by itself otherwise.
-function namedIr(p ast.Project, f ir.IrFunction, printed bool, names ast.StringList, mutates found Array with bool, mutates out ByteArray)
-	let symbol = ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+function namedIr(p ast.Project, tt ast.TypeSlot, f ir.IrFunction, printed bool, names ast.StringList, mutates found Array with bool, mutates out ByteArray)
+	let symbol = ir.irSymbol(p, tt: tt, reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
 	var named = false
 	for i in 0 upto names.count() 'names'
 		if names.get(i) != symbol then continue 'names'
 		named = true
 		try found.set(i, value: true) otherwise panic("driver: a name past the names")
 	end 'names'
-	if named and not printed then out.append(ir.irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f).toByteArray())
+	if named and not printed then out.append(ir.irText(p, tt: tt, reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f).toByteArray())
 	for b in 0 upto f.bodies.count() 'bodies'
-		namedIr(p, f: f.bodies.get(b), printed: printed or named, names: names, found: found, out: out)
+		namedIr(p, tt: tt, f: f.bodies.get(b), printed: printed or named, names: names, found: found, out: out)
 	end 'bodies'
 end 'namedIr'
 

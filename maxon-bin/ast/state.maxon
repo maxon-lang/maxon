@@ -290,6 +290,7 @@ export type ModuleHome
 	// later stage of it reads that of its bodies.
 	export function holdShapes(mutates self, entries TypeEntryList)
 		if entries.isEmpty() then return
+		types.requireScratch("shapeIndex")
 		let list = segmentList(basisEnd.ordinal, kind: shapeTypes)
 		if list >= types.sealed.count() then panic("ast: module {module} takes types of other modules before its bodies ended")
 		var grown = thaw(share(types.sealed.get(list)))
@@ -366,6 +367,7 @@ typealias SealedTablesParts = Array with frozen with TablesPart
 
 // instancesOf are the instances of funcs whose functions are in its lists before first, by their keys in order.
 function instancesOf(funcs FuncSlot, first Count) returns FuncInstances
+	funcs.requireScratch("instCache")
 	var instances = FuncInstances.create(0)
 	for i in funcs.instCache.inKeyOrder() 'slots'
 		if handleList(funcs.instCache.valueAt(i) as Count) < first then instances.push(FuncInstance.make(funcs.instCache.keyAt(i), fid: funcs.instCache.valueAt(i)))
@@ -387,6 +389,7 @@ type ModuleBasis
 
 	static function of(home ModuleHome) returns ModuleBasis
 		holdToBasisEnd(home)
+		home.types.requireScratch("shells")
 		var shells = ShellList.create(0)
 		for shell in home.types.shells 'shells'
 			if shell.stage < basisEnd.ordinal then shells.push(shell.clone())
@@ -427,6 +430,7 @@ export type ModuleLater
 	// of is what the module's stages after its constants made of home, as its lower left it, made on the basis whose digest is
 	// basis (basisDigest). reads are the types its stages read.
 	export static function of(home ModuleHome, basis table.Digest, reads TypeTable) returns ModuleLater
+		home.types.requireScratch("shells")
 		let typeLists = segmentList(basisEnd.ordinal, kind: nominalTypes)
 		var typeSealed = SealedTypeLists.create(0)
 		for l in typeLists upto home.types.sealed.count() 'typeSealed'
@@ -466,6 +470,7 @@ type WholeHome
 	var causes as PartyCauses
 
 	static function of(home ModuleHome) returns WholeHome
+		home.types.requireScratch("shells")
 		return WholeHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: Phase.project.ordinal), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), resolution: share(home.resolution), tree: share(home.record.tree), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
 	end 'of'
 end 'WholeHome'
@@ -483,6 +488,7 @@ type TypedHome
 	var causes as PartyCauses
 
 	static function of(home ModuleHome) returns TypedHome
+		home.types.requireScratch("shells")
 		return TypedHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
 	end 'of'
 end 'TypedHome'
@@ -501,8 +507,8 @@ export function takeHome(mutates p Project, module diag.ModuleID) returns Module
 	let tables = exchange(record.tables, value: ModuleTables.lentOut())
 	let types = exchange(p.types.slotToChange(slot), value: TypeSlot.none())
 	let funcs = exchange(p.funcs.slotToChange(slot), value: FuncSlot.none())
-	let resolution = exchange(try p.resolutions.get(m) otherwise panic("Project.resolutions: an index past the end"), value: freeze(Resolution.new(module)))
-	let typing = exchange(try p.typings.get(m) otherwise panic("Project.typings: an index past the end"), value: freeze(Typing.new(module)))
+	let resolution = p.exchangeResolution(m, replacement: freeze(Resolution.new(module)))
+	let typing = p.exchangeTyping(m, replacement: freeze(Typing.new(module)))
 	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: record, resolution: resolution, typing: typing)
 end 'takeHome'
 
@@ -523,11 +529,11 @@ export function putHome(mutates p Project, consumes home ModuleHome)
 	let slot = moduleSlot(held.module)
 	var record = exchange(held.record, value: Module.new(held.module, path: "", files: FileSpanList.create(0)))
 	record.tables = exchange(held.tables, value: ModuleTables.lentOut())
-	try p.modules.set(m, value: record) otherwise panic("Project.modules: an index past the end")
-	try p.types.slots.set(slot, value: exchange(held.types, value: TypeSlot.none())) otherwise panic("TypeTable.slots: an index past the end")
-	try p.funcs.slots.set(slot, value: exchange(held.funcs, value: FuncSlot.none())) otherwise panic("FuncTable.slots: an index past the end")
-	try p.resolutions.set(m, value: exchange(held.resolution, value: freeze(Resolution.new(held.module)))) otherwise panic("Project.resolutions: an index past the end")
-	try p.typings.set(m, value: exchange(held.typing, value: freeze(Typing.new(held.module)))) otherwise panic("Project.typings: an index past the end")
+	p.setModule(m, record: record)
+	p.types.setSlot(slot, slot: exchange(held.types, value: TypeSlot.none()))
+	p.funcs.setSlot(slot, slot: exchange(held.funcs, value: FuncSlot.none()))
+	p.setResolution(m, resolution: exchange(held.resolution, value: freeze(Resolution.new(held.module))))
+	p.placeTyping(m, typing: exchange(held.typing, value: freeze(Typing.new(held.module))))
 end 'putHome'
 
 // lendHome lends the task of the stage of phase of the module the module's slots of the tables, in which it writes the
@@ -703,8 +709,8 @@ export function placeProducts(mutates p Project, products ModuleProducts)
 	let m = modIndex(products.record.id)
 	var record = products.record.clone()
 	record.tables = ModuleTables.new()
-	try p.modules.set(m, value: record) otherwise panic("Project.modules: an index past the end")
-	try p.resolutions.set(m, value: share(products.resolution)) otherwise panic("Project.resolutions: an index past the end")
+	p.setModule(m, record: record)
+	p.setResolution(m, resolution: share(products.resolution))
 end 'placeProducts'
 
 // CompileBase is what every task of a compile reads of the work before it (baseOf) and which modules the compile compiles,
@@ -1090,7 +1096,7 @@ export function viewFrom(consumes base frozen with CompileBase, consumes models 
 	let view = freeze(TaskView.of(base, models: models, held: held, rule: rule, reader: reader, names: names))
 	var views = TaskViews.create(0)
 	views.push(share(view))
-	return Project.view(view.base.project.root.clone(), home: view.base.project.home.clone(), minted: view.base.project.minted.clone(), stagedFrom: view.base.project.stagedFrom.clone(), target: view.base.project.target.clone(), entry: view.base.project.entry.clone(), checksStrings: view.base.project.checksStrings, countsBoundsTests: view.base.project.countsBoundsTests, coverage: view.base.project.coverage, switches: view.base.project.switches.clone(), debugStream: view.base.project.debugStream, bootstrap: view.base.project.bootstrap, sourceOrder: view.base.project.sourceOrder, keepsSpans: view.base.project.keepsSpans, reportsReach: view.base.project.reportsReach, missesLetFields: view.base.project.missesLetFields, refusesForeignLentParts: view.base.project.refusesForeignLentParts, judgesClosureWaits: view.base.project.judgesClosureWaits, rootModule: view.base.project.rootModule, library: view.base.project.library.clone(), scriptlib: view.base.project.scriptlib.clone(), stdlib: view.base.project.stdlib.clone(), types: TypeTable.view(TypeSlots.create(0), views: views.clone()), funcs: FuncTable.view(FuncSlots.create(0), views: views.clone()), builtins: share(view.base.project.builtins), views: views)
+	return Project.view(view.base.project.root.clone(), home: view.base.project.home.clone(), minted: view.base.project.minted.clone(), stagedFrom: view.base.project.stagedFrom.clone(), target: view.base.project.target.clone(), entry: view.base.project.entry.clone(), checksStrings: view.base.project.checksStrings, countsBoundsTests: view.base.project.countsBoundsTests, coverage: view.base.project.coverage, switches: view.base.project.switches.clone(), debugStream: view.base.project.debugStream, bootstrap: view.base.project.bootstrap, sourceOrder: view.base.project.sourceOrder, keepsSpans: view.base.project.keepsSpans, reportsReach: view.base.project.reportsReach, missesLetFields: view.base.project.missesLetFields, refusesForeignLentParts: view.base.project.refusesForeignLentParts, judgesClosureWaits: view.base.project.judgesClosureWaits, rootModule: view.base.project.rootModule, library: view.base.project.library.clone(), scriptlib: view.base.project.scriptlib.clone(), stdlib: share(view.base.project.stdlib), types: TypeTable.view(TypeSlots.create(0), views: views.clone()), funcs: FuncTable.view(FuncSlots.create(0), views: views.clone()), builtins: share(view.base.project.builtins), views: views)
 end 'viewFrom'
 
 // viewInputs are what of each slot the task whose view is p waited on.
@@ -1179,11 +1185,130 @@ export function makeFunc(mutates p Project, module diag.ModuleID, consumes f Fun
 end 'makeFunc'
 
 // sealProject seals what work outside the tasks made, which a compile of the modules compiled begins with: the tables of the
-// standard library and of the kept modules, and their slots and sharedSlot's (sealTables).
+// kept modules, and their slots and sharedSlot's (sealTables). Modules already in the frozen prefix are sealed when frozen.
 export function sealProject(mutates p Project, compiled CompiledSet)
 	sealTables(p.types, ft: p.funcs, compiled: compiled)
-	p.stdlib.tables.sealAll()
-	for m in 0 upto p.moduleCount() 'kept'
+	for m in p.prefixCount() upto p.moduleCount() 'kept'
 		if not compiled.compiles(m) then p.moduleToChange(m).tables.sealAll()
 	end 'kept'
 end 'sealProject'
+
+// freezePrefix seals every module currently in p, clears their dead scratch maps, and freezes them into p's read-only prefix
+// so that copies of p share them in O(1) while leaving sharedSlot and future program modules mutable.
+export function freezePrefix(mutates p Project)
+	if p.views.count() > 0 then panic("ast.freezePrefix: cannot freeze a task's view of the project")
+	let total = p.moduleCount()
+	if total == p.prefixCount() then return
+	var modules = ModuleList.create(0)
+	var resolutions as Array with frozen with Resolution
+	resolutions = Array.create(0)
+	var typings as Array with frozen with Typing
+	typings = Array.create(0)
+	if p.prefixCount() > 0 'existing'
+		var old = thaw(exchange(p.prefix, value: freeze(ProjectPrefix.empty())))
+		modules = exchange(old.modules, value: ModuleList.create(0))
+		resolutions = exchange(old.resolutions, value: Array.create(0))
+		typings = exchange(old.typings, value: Array.create(0))
+	end 'existing'
+	for m in p.modules.drain() 'modules'
+		var module = m
+		module.tables.sealAll()
+		module.tables.clearScratch()
+		modules.push(module)
+	end 'modules'
+	for r in p.resolutions.drain() 'resolutions'
+		resolutions.push(r)
+	end 'resolutions'
+	for t in p.typings.drain() 'typings'
+		typings.push(t)
+	end 'typings'
+	p.prefix = freeze(ProjectPrefix.make(modules, resolutions: resolutions, typings: typings))
+	freezeTypePrefix(p.types)
+	freezeFuncPrefix(p.funcs)
+end 'freezePrefix'
+
+function freezeTypePrefix(mutates tt TypeTable)
+	var kept = TypeSlots.create(0)
+	if tt.prefix.count() > 0 then kept = thaw(exchange(tt.prefix, value: freeze(TypeSlots.create(0))))
+	var shared = exchange(try tt.slots.get(0) otherwise panic("TypeTable.slots: sharedSlot missing"), value: TypeSlot.none())
+	shared.seal(shared.listCount())
+	for i in 1 upto tt.slots.count() 'slots'
+		var s = exchange(tt.slots.get(i), value: TypeSlot.none())
+		s.seal(s.listCount())
+		s.clearScratch()
+		kept.push(s)
+	end 'slots'
+	var next = TypeSlots.create(0)
+	next.push(shared)
+	tt.slots = next
+	tt.prefix = freeze(kept)
+end 'freezeTypePrefix'
+
+function freezeFuncPrefix(mutates ft FuncTable)
+	var kept = FuncSlots.create(0)
+	if ft.prefix.count() > 0 then kept = thaw(exchange(ft.prefix, value: freeze(FuncSlots.create(0))))
+	var shared = exchange(try ft.slots.get(0) otherwise panic("FuncTable.slots: sharedSlot missing"), value: FuncSlot.none())
+	shared.seal(shared.listCount())
+	for i in 1 upto ft.slots.count() 'slots'
+		var s = exchange(ft.slots.get(i), value: FuncSlot.none())
+		s.seal(s.listCount())
+		s.clearScratch()
+		kept.push(s)
+	end 'slots'
+	var next = FuncSlots.create(0)
+	next.push(shared)
+	ft.slots = next
+	ft.prefix = freeze(kept)
+end 'freezeFuncPrefix'
+
+// mergePrefix replaces each module in p's frozen prefix where keeps holds true with the matching module from from, leaving
+// the combined prefix frozen. Used when a later target's check keeps target-invariant shared library modules from the first target.
+export function mergePrefix(mutates p Project, from Project, keeps Array with bool)
+	let n = p.prefixCount()
+	if n == 0 then return
+	var modules = ModuleList.create(0)
+	var resolutions as Array with frozen with Resolution
+	resolutions = Array.create(0)
+	var typings as Array with frozen with Typing
+	typings = Array.create(0)
+	var typeSlots = TypeSlots.create(0)
+	var funcSlots = FuncSlots.create(0)
+	for m in 0 upto n 'prefix'
+		let takeFrom = m < keeps.count() and keeps.get(m)
+		let slot = m + 1
+		if takeFrom 'from'
+			modules.push(from.moduleAt(m).clone())
+			resolutions.push(share(from.resolutionAt(m)))
+			typings.push(share(from.typingAt(m)))
+			typeSlots.push(from.types.slotAt(slot).clone())
+			funcSlots.push(from.funcs.slotAt(slot).clone())
+		end 'from' else 'own'
+			modules.push(p.moduleAt(m).clone())
+			resolutions.push(share(p.resolutionAt(m)))
+			typings.push(share(p.typingAt(m)))
+			typeSlots.push(p.types.slotAt(slot).clone())
+			funcSlots.push(p.funcs.slotAt(slot).clone())
+		end 'own'
+	end 'prefix'
+	p.prefix = freeze(ProjectPrefix.make(modules, resolutions: resolutions, typings: typings))
+	p.types.prefix = freeze(typeSlots)
+	p.funcs.prefix = freeze(funcSlots)
+end 'mergePrefix'
+
+// moduleTypeSlot lends the TypeSlot of module in p, for read-only passes over a compiled module's IR that look up shapes
+// in the module's own index without scanning kept slots whose scratch maps were cleared.
+export function moduleTypeSlot(p Project, module diag.ModuleID) returns borrowed TypeSlot
+	return p.types.slotAt(moduleSlot(module))
+end 'moduleTypeSlot'
+
+export function typeScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
+	return p.types.slotAt(moduleSlot(module)).scratchRefusal(what)
+end 'typeScratchRefusal'
+
+export function funcScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
+	return p.funcs.slotAt(moduleSlot(module)).scratchRefusal(what)
+end 'funcScratchRefusal'
+
+export function tablesScratchRefusal(p Project, module diag.ModuleID, what String) returns Option with String
+	return p.moduleAt(modIndex(module)).tables.scratchRefusal(what)
+end 'tablesScratchRefusal'

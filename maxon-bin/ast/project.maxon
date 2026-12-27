@@ -221,10 +221,25 @@ export type ModuleTables
 	// composedAt finds the number of the composed parts that the module's own stages made (composeParts), by the hash of their
 	// brands or the next one free. A view and a checked state hold none, as nothing composes in them.
 	var composedAt as table.IntMap with Count
+	// scratchCleared is whether this table's dead scratch maps were cleared before freezing into a shared prefix.
+	var scratchCleared as bool
 
 	export static function new() returns Self
-		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new()}
+		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new(), scratchCleared: false}
 	end 'new'
+
+	function clearScratch(mutates self)
+		composedAt = table.IntMap.new()
+		scratchCleared = true
+	end 'clearScratch'
+
+	export function scratchRefusal(what String) returns Option with String
+		return clearedScratchRefusal(scratchCleared, what: what, holder: "ModuleTables")
+	end 'scratchRefusal'
+
+	export function requireScratch(what String)
+		requireScratchHeld(scratchRefusal(what))
+	end 'requireScratch'
 
 	export static function lentOut() returns Self
 		var t = Self.new()
@@ -578,6 +593,7 @@ export type ModuleTables
 	// composeParts is the node number of the composed parts whose brands are parts, adding them where the tables hold none
 	// alike (composedIndex).
 	export function composeParts(mutates self, consumes parts BrandColumn) returns NodeID
+		requireScratch("composedAt")
 		var hash = brandsHash(parts)
 		var slot as Count
 		while composedAt.find(hash, slot: slot) 'probe'
@@ -776,6 +792,19 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).genericSends.insert(genericSendKey(service, message: message), value: true)
 	end 'noteGenericSend'
 end 'ModuleTables'
+
+// clearedScratchRefusal is the refusal message when a reader touches a dead scratch map that was cleared before freezing.
+function clearedScratchRefusal(cleared bool, what String, holder String) returns Option with String
+	if not cleared then return Option.none
+	return Option.some("ast: read cleared scratch '{what}' of kept {holder}")
+end 'clearedScratchRefusal'
+
+function requireScratchHeld(consumes refusal Option with String)
+	match consumes refusal 'refused'
+		some(why) then panic("{why}")
+		none then break
+	end 'refused'
+end 'requireScratchHeld'
 
 function genericSendKey(service DeclOrdinal, message String) returns String
 	return "{service}.{message}"
@@ -1436,6 +1465,22 @@ export type RuntimeSwitches
 	end 'text'
 end 'RuntimeSwitches'
 
+// ProjectPrefix holds the read-only kept-module prefix of a Project, frozen so that copies share it in O(1) while module
+// indices remain unchanged across the frozen prefix and mutable program suffix.
+type ProjectPrefix
+	var modules as ModuleList
+	var resolutions as Array with frozen with Resolution
+	var typings as Array with frozen with Typing
+
+	static function empty() returns ProjectPrefix
+		return ProjectPrefix{modules: ModuleList.create(0), resolutions: Array.create(0), typings: Array.create(0)}
+	end 'empty'
+
+	static function make(consumes modules ModuleList, consumes resolutions Array with frozen with Resolution, consumes typings Array with frozen with Typing) returns ProjectPrefix
+		return ProjectPrefix{modules: modules, resolutions: resolutions, typings: typings}
+	end 'make'
+end 'ProjectPrefix'
+
 export type Project
 	export var root as String
 	// home is where the compiler that loads the project found its runtime and library (Home).
@@ -1485,8 +1530,9 @@ export type Project
 	// scriptlib is the root module of the scriptlib packages when the project holds them (project.seesScriptlib). It holds no
 	// file: each package is a module below it.
 	export var scriptlib as Option with diag.ModuleID
+	var prefix as frozen with ProjectPrefix
 	var modules as ModuleList
-	export var stdlib as Module
+	export var stdlib as frozen with Module
 	export var types as TypeTable
 	export var funcs as FuncTable
 	export var builtins as frozen with Builtins
@@ -1510,26 +1556,26 @@ export type Project
 		std.takeParsed(built)
 		returnTypeSlot(tt, held: shared)
 		returnFuncSlot(ft, held: sharedFuncs)
-		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: target, entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, switches: RuntimeSwitches.none(), debugStream: false, bootstrap: false, sourceOrder: SourceOrder.forward, keepsSpans: false, reportsReach: false, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, rootModule: 0 as diag.ModuleID, library: Option.none, scriptlib: Option.none, modules: ModuleList.create(0), stdlib: std, types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0), views: TaskViews.create(0), ownedNames: freeze(ProjectNames.unbuilt())}
-		for i in 0 upto p.stdlib.decls.count() 'stdReg'
+		for i in 0 upto std.decls.count() 'stdReg'
 			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
-			let name = p.stdlib.decls.get(i).name()
+			let name = std.decls.get(i).name()
 			var tmSlot as Count
-			if p.builtins.stdlibTypeMap.find(name, slot: tmSlot) 'foundTm'
-				let tid = p.builtins.stdlibTypeMap.valueAt(tmSlot)
-				p.stdlib.tables.setDeclType(ord, t: tid)
+			if bs.stdlibTypeMap.find(name, slot: tmSlot) 'foundTm'
+				let tid = bs.stdlibTypeMap.valueAt(tmSlot)
+				std.tables.setDeclType(ord, t: tid)
 			end 'foundTm'
 			var fmSlot as Count
-			if p.builtins.stdlibFuncMap.find(name, slot: fmSlot) 'foundFm'
-				let fid = p.builtins.stdlibFuncMap.valueAt(fmSlot)
-				p.stdlib.tables.setDeclFunc(ord, f: fid)
+			if bs.stdlibFuncMap.find(name, slot: fmSlot) 'foundFm'
+				let fid = bs.stdlibFuncMap.valueAt(fmSlot)
+				std.tables.setDeclFunc(ord, f: fid)
 			end 'foundFm'
 		end 'stdReg'
-		return p
+		std.tables.sealAll()
+		return Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: target, entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, switches: RuntimeSwitches.none(), debugStream: false, bootstrap: false, sourceOrder: SourceOrder.forward, keepsSpans: false, reportsReach: false, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, rootModule: 0 as diag.ModuleID, library: Option.none, scriptlib: Option.none, prefix: freeze(ProjectPrefix.empty()), modules: ModuleList.create(0), stdlib: freeze(std), types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0), views: TaskViews.create(0), ownedNames: freeze(ProjectNames.unbuilt())}
 	end 'new'
 
-	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, consumes switches RuntimeSwitches, debugStream bool, bootstrap bool, sourceOrder SourceOrder, keepsSpans bool, reportsReach bool, missesLetFields bool, refusesForeignLentParts bool, judgesClosureWaits bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes scriptlib Option with diag.ModuleID, consumes stdlib Module, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes views TaskViews) returns Project
-		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, switches: switches, debugStream: debugStream, bootstrap: bootstrap, sourceOrder: sourceOrder, keepsSpans: keepsSpans, reportsReach: reportsReach, missesLetFields: missesLetFields, refusesForeignLentParts: refusesForeignLentParts, judgesClosureWaits: judgesClosureWaits, rootModule: rootModule, library: library, scriptlib: scriptlib, modules: ModuleList.create(0), stdlib: stdlib, types: types, funcs: funcs, builtins: builtins, resolutions: Array.create(0), typings: Array.create(0), views: views, ownedNames: freeze(ProjectNames.unbuilt())}
+	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, consumes switches RuntimeSwitches, debugStream bool, bootstrap bool, sourceOrder SourceOrder, keepsSpans bool, reportsReach bool, missesLetFields bool, refusesForeignLentParts bool, judgesClosureWaits bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes scriptlib Option with diag.ModuleID, consumes stdlib frozen with Module, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes views TaskViews) returns Project
+		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, switches: switches, debugStream: debugStream, bootstrap: bootstrap, sourceOrder: sourceOrder, keepsSpans: keepsSpans, reportsReach: reportsReach, missesLetFields: missesLetFields, refusesForeignLentParts: refusesForeignLentParts, judgesClosureWaits: judgesClosureWaits, rootModule: rootModule, library: library, scriptlib: scriptlib, prefix: freeze(ProjectPrefix.empty()), modules: ModuleList.create(0), stdlib: stdlib, types: types, funcs: funcs, builtins: builtins, resolutions: Array.create(0), typings: Array.create(0), views: views, ownedNames: freeze(ProjectNames.unbuilt())}
 	end 'view'
 
 	// compilerWrote is whether the declaration at an anchor of module m is one the compiler wrote into the source (minted),
@@ -1572,24 +1618,47 @@ export type Project
 		return answer
 	end 'targetAnswerBy'
 
+	export function prefixCount() returns Count
+		if views.count() > 0 then return 0 as Count
+		return prefix.modules.count()
+	end 'prefixCount'
+
+	export function prefixMutationRefusal(at Count) returns Option with String
+		if views.count() == 0 and at < prefix.modules.count() then return Option.some("Project: module {at} is in the frozen prefix")
+		return Option.none
+	end 'prefixMutationRefusal'
+
+	function requireMutableModule(at Count) returns Count
+		match consumes prefixMutationRefusal(at) 'refused'
+			some(why) then panic("{why}")
+			none then return try at - prefix.modules.count() otherwise panic("Project.modules: an index past the end")
+		end 'refused'
+	end 'requireMutableModule'
+
 	export function moduleAt(at Count) returns borrowed Module
 		if views.count() > 0 then return views.get(0).moduleAt(at)
-		return try modules.get(at) otherwise panic("Project.modules: an index past the end")
+		let n = prefix.modules.count()
+		if at < n then return prefix.modules.get(at)
+		return try modules.get(at - n) otherwise panic("Project.modules: an index past the end")
 	end 'moduleAt'
 
 	export function typingAt(at Count) returns borrowed frozen with Typing
 		if views.count() > 0 then return views.get(0).typingAt(at)
-		return try typings.get(at) otherwise panic("Project.typings: an index past the end")
+		let n = prefix.typings.count()
+		if at < n then return prefix.typings.get(at)
+		return try typings.get(at - n) otherwise panic("Project.typings: an index past the end")
 	end 'typingAt'
 
 	export function resolutionAt(at Count) returns borrowed frozen with Resolution
 		if views.count() > 0 then return views.get(0).resolutionAt(at)
-		return try resolutions.get(at) otherwise panic("Project.resolutions: an index past the end")
+		let n = prefix.resolutions.count()
+		if at < n then return prefix.resolutions.get(at)
+		return try resolutions.get(at - n) otherwise panic("Project.resolutions: an index past the end")
 	end 'resolutionAt'
 
 	export function moduleCount() returns Count
 		if views.count() > 0 then return views.get(0).base.compiled.moduleCount()
-		return modules.count()
+		return prefix.modules.count() + modules.count()
 	end 'moduleCount'
 
 	// names is the index of what the modules declare (ProjectNames), which the resolve looks names up in (requireNaming).
@@ -1621,13 +1690,35 @@ export type Project
 	// so only a project that owns its records may be changed.
 	export function moduleToChange(mutates self, at Count) returns borrowed Module
 		if views.count() > 0 then panic("Project.moduleToChange: a task's view of the project was asked to change module {at}; only the project that owns its modules changes one")
-		return try modules.get(at) otherwise panic("Project.modules: an index past the end")
+		let idx = requireMutableModule(at)
+		return try modules.get(idx) otherwise panic("Project.modules: an index past the end")
 	end 'moduleToChange'
 
 	// placeTyping makes typing the module's at at, which the module's check made.
 	export function placeTyping(mutates self, at Count, consumes typing frozen with Typing)
-		try typings.set(at, value: typing) otherwise panic("Project.typings: an index past the end")
+		let idx = requireMutableModule(at)
+		try typings.set(idx, value: typing) otherwise panic("Project.typings: an index past the end")
 	end 'placeTyping'
+
+	function setModule(mutates self, at Count, consumes record Module)
+		let idx = requireMutableModule(at)
+		try modules.set(idx, value: record) otherwise panic("Project.modules: an index past the end")
+	end 'setModule'
+
+	function setResolution(mutates self, at Count, consumes resolution frozen with Resolution)
+		let idx = requireMutableModule(at)
+		try resolutions.set(idx, value: resolution) otherwise panic("Project.resolutions: an index past the end")
+	end 'setResolution'
+
+	function exchangeResolution(mutates self, at Count, consumes replacement frozen with Resolution) returns frozen with Resolution
+		let idx = requireMutableModule(at)
+		return exchange(try resolutions.get(idx) otherwise panic("Project.resolutions: an index past the end"), value: replacement)
+	end 'exchangeResolution'
+
+	function exchangeTyping(mutates self, at Count, consumes replacement frozen with Typing) returns frozen with Typing
+		let idx = requireMutableModule(at)
+		return exchange(try typings.get(idx) otherwise panic("Project.typings: an index past the end"), value: replacement)
+	end 'exchangeTyping'
 end 'Project'
 
 // baseOf is what every task of a compile of the modules compiled reads of the work that ran before it, which nothing writes
@@ -1637,17 +1728,19 @@ end 'Project'
 // their bodies left, whatever waited is: no other is kept. A task's view of the project is made of it and of the products of the
 // stages it waited on (viewFrom), which puts each back at its module's place.
 function baseOf(p Project, compiled CompiledSet, waited Count) returns Project
-	let stdlib = p.stdlib.viewOf(share(p.stdlib.tree), parsed: true, viewTables: p.stdlib.tables.viewOf(everySegment))
+	let stdlib = share(p.stdlib)
 	var modules = ModuleList.create(0)
 	var resolutions as Array with frozen with Resolution
 	resolutions = Array.create(0)
 	var typings as Array with frozen with Typing
 	typings = Array.create(0)
+	let frozenCount = p.prefixCount()
 	for a in 0 upto p.moduleCount() 'kept'
 		if not compiled.compiles(a) 'read'
-			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: showsParse(waited), viewTables: p.moduleAt(a).tables.viewOf(waited)))
-			resolutions.push(share(p.resolutionAt(a)) if showsResolution(waited) else freeze(Resolution.new(p.moduleAt(a).id)))
-			typings.push(share(p.typingAt(a)) if showsTyping(waited) else freeze(Typing.new(p.moduleAt(a).id)))
+			let modWaited = everySegment if a < frozenCount else waited
+			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: showsParse(modWaited), viewTables: p.moduleAt(a).tables.viewOf(modWaited)))
+			resolutions.push(share(p.resolutionAt(a)) if showsResolution(modWaited) else freeze(Resolution.new(p.moduleAt(a).id)))
+			typings.push(share(p.typingAt(a)) if showsTyping(modWaited) else freeze(Typing.new(p.moduleAt(a).id)))
 		end 'read'
 	end 'kept'
 	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, switches: p.switches.clone(), debugStream: p.debugStream, bootstrap: p.bootstrap, sourceOrder: p.sourceOrder, keepsSpans: p.keepsSpans, reportsReach: p.reportsReach, missesLetFields: p.missesLetFields, refusesForeignLentParts: p.refusesForeignLentParts, judgesClosureWaits: p.judgesClosureWaits, rootModule: p.rootModule, library: p.library.clone(), scriptlib: p.scriptlib.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled, waited: waited), funcs: baseFuncs(p.funcs, compiled: compiled, waited: waited), builtins: share(p.builtins), views: TaskViews.create(0))
@@ -1689,8 +1782,8 @@ export function dropBody(mutates p Project, module diag.ModuleID)
 	p.moduleToChange(m).tree = freeze(Tree.new(module, text: "", lineTable: LineTable.empty()))
 	p.moduleToChange(m).decls = freeze(DeclList.create(0))
 	p.moduleToChange(m).names = freeze(DeclIndex.new())
-	try p.resolutions.set(m, value: freeze(Resolution.new(module))) otherwise panic("Project.resolutions: an index past the end")
-	try p.typings.set(m, value: freeze(Typing.new(module))) otherwise panic("Project.typings: an index past the end")
+	p.setResolution(m, resolution: freeze(Resolution.new(module)))
+	p.placeTyping(m, typing: freeze(Typing.new(module)))
 end 'dropBody'
 
 // rootQualifier, stdlibQualifier and scriptlibQualifier start a qualified name of the root module's, of the standard
