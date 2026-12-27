@@ -33,10 +33,12 @@ union PathProject
 end 'PathProject'
 
 // ProjectRoots is what a project file decides for every path below it: the roots its targets describe, in the order they are
-// declared (its own directory where it declares no target), or its refusal.
+// declared (its own directory where it declares no target), its refusal, or for the file that `build` or `execute` asks about
+// inside a run of one of its targets the line that says that it is built as it is (projectfile.answerInside).
 union ProjectRoots
 	described(projectFile String, roots projectfile.DescribedRoots)
 	refused(refusal projectfile.Refusal, dir String)
+	asItIs(line String)
 end 'ProjectRoots'
 
 typealias ProjectRootsList = Array with ProjectRoots
@@ -45,13 +47,13 @@ typealias ProjectRootsList = Array with ProjectRoots
 // directory, with the options of the command that asks, whose home and build cache its runners take (describedThroughSteps).
 type RootDecisions
 	var options as Options
-	// builtFolder is the directory that `build` or `execute` asks about (programSettings), none for any other command.
-	var builtFolder as Option with String
+	// builtPath is the file or directory that `build` or `execute` asks about (programSettings), none for any other command.
+	var builtPath as Option with String
 	var decided as ProjectRootsList
 	var byDir as table.StringMap with Count
 
 	static function make(options Options) returns RootDecisions
-		return RootDecisions{options: options.clone(), builtFolder: Option.none, decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
+		return RootDecisions{options: options.clone(), builtPath: Option.none, decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
 	end 'make'
 
 	// projectOf is the one decision of the project a path is part of (statementOf). In a tier of the home it is the tier's root.
@@ -99,7 +101,7 @@ type RootDecisions
 	function decisionIn(mutates self, dir String) returns Option with Count
 		var at as Count
 		if byDir.find(dir, slot: at) then return Option.some(byDir.valueAt(at))
-		let roots = projectRootsIn(dir, builtFolder: builtFolder, options: options)
+		let roots = projectRootsIn(dir, builtPath: builtPath, options: options)
 		if not roots.isSome() then return Option.none
 		let index = decided.count()
 		decided.push(roots.unwrap())
@@ -145,20 +147,20 @@ function projectOfPath(path String, options Options) returns PathProject
 end 'projectOfPath'
 
 // projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
-function projectRootsIn(dir String, builtFolder Option with String, options Options) returns Option with ProjectRoots
+function projectRootsIn(dir String, builtPath Option with String, options Options) returns Option with ProjectRoots
 	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension, conditions: projectfile.runnerConditions(), climbing: true) 'roster'
-		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, builtFolder: builtFolder, options: options))
+		declared(projectFile, targets) gives Option.some(describedRoots(projectFile, targets: targets, builtPath: builtPath, options: options))
 		refused(refusal) gives Option.some(ProjectRoots.refused(refusal, dir: dir.clone()))
 		noProjectFile gives Option.none
 	end 'roster'
 end 'projectRootsIn'
 
-function describedRoots(projectFile String, targets projectfile.DeclaredTargets, builtFolder Option with String, options Options) returns ProjectRoots
+function describedRoots(projectFile String, targets projectfile.DeclaredTargets, builtPath Option with String, options Options) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
-	match consumes projectfile.refusedAmong(projectFile, targets: targets, builtFolder: builtFolder) 'again'
-		some(refusal) then return ProjectRoots.refused(refusal, dir: dir)
+	match consumes projectfile.answerInside(projectFile, targets: targets, builtPath: builtPath) 'inside'
+		some(answer) then return rootsInside(answer, dir: dir)
 		none then break
-	end 'again'
+	end 'inside'
 	var roots = projectfile.DescribedRoots.new()
 	var places = project.Places.new()
 	if targets.isEmpty() then roots.add(dir, read: projectfile.Settings.undescribed(), places: places)
@@ -173,6 +175,14 @@ function describedRoots(projectFile String, targets projectfile.DeclaredTargets,
 	end 'targets'
 	return ProjectRoots.described(projectFile.clone(), roots: roots)
 end 'describedRoots'
+
+// rootsInside is what the project file of dir decides where no target of it may run (projectfile.answerInside).
+function rootsInside(consumes answer projectfile.AnswerInside, dir String) returns ProjectRoots
+	return match consumes answer 'answer'
+		refused(refusal) gives ProjectRoots.refused(refusal, dir: dir.clone())
+		asItIs(line) gives ProjectRoots.asItIs(line)
+	end 'answer'
+end 'rootsInside'
 
 // TargetSources is what a command that reads the sources of a project's target reads in a directory (sourcesOf): the directory as
 // its path names it, the source root that the target's build describes with the settings it is compiled with, a root that no
@@ -210,6 +220,7 @@ function rootOfPath(path String, roots ProjectRoots) returns PathProject
 	return match roots 'roots'
 		described(projectFile, held) gives rootAmong(path, projectFile: projectFile, roots: held, dir: project.parentDir(projectFile))
 		refused(refusal, dir) gives PathProject.refused(refusal.clone(), dir: dir.clone())
+		asItIs(_) panic("projectOfPath: only the file that `build` or `execute` asks about is built as it is, and those ask programSettings")
 	end 'roots'
 end 'rootOfPath'
 
@@ -225,8 +236,9 @@ end 'rootAmong'
 
 // programSettings is the settings that a program read from path is compiled with: those of the root that the project file above
 // it describes where path is that root, and none for any other path, a project file or a file of tasks, which is checked alone,
-// among them. `check` asks it of its path. `build` and `execute` ask it of a directory and state compiles, which words their
-// refusal inside a run of a target.
+// among them. `check` asks it of its path. `build` and `execute` ask it of the file or directory that they compile and state
+// compiles, which decides what they are answered inside a run of a target (projectfile.answerInside): the line of a file that is
+// built as it is is printed here.
 function programSettings(path String, compiles bool, options Options) returns ProgramSettings
 	if project.isDriverFilePath(path) then return ProgramSettings.read(projectfile.Settings.undescribed())
 	let full = project.absolutePath(path)
@@ -238,13 +250,15 @@ function programSettings(path String, compiles bool, options Options) returns Pr
 	end 'stated'
 	var places = project.Places.new()
 	var decisions = RootDecisions.make(options)
-	if compiles then decisions.builtFolder = Option.some(full.clone())
+	if compiles then decisions.builtPath = Option.some(full.clone())
 	let index = decisions.decisionFor(full, dir: project.parentDir(file))
 	if not index.isSome() then return ProgramSettings.read(projectfile.Settings.undescribed())
-	return match decisions.atIndex(index.unwrap()) 'roots'
-		described(_, roots) gives ProgramSettings.read(roots.settingsOfRoot(full, places: places))
-		refused(refusal, _) gives ProgramSettings.refused(refusal.clone())
+	match decisions.atIndex(index.unwrap()) 'roots'
+		described(_, roots) then return ProgramSettings.read(roots.settingsOfRoot(full, places: places))
+		refused(refusal, _) then return ProgramSettings.refused(refusal.clone())
+		asItIs(line) then printError(line)
 	end 'roots'
+	return ProgramSettings.read(projectfile.Settings.undescribed())
 end 'programSettings'
 
 // ProgramSettings is what a program read from a path is compiled with, or the refusal of the project file that describes it.

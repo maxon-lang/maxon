@@ -131,6 +131,21 @@ public function foreignProject(entries String) returns String
 	return "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", foreignLibraries: [{entries}])\n\treturn 0\nend 'build'\n"
 end 'foreignProject'
 
+// OneFileName is the program of a project whose one target builds one file, which holds its own declarations.
+public let OneFileName = "app/main.maxon"
+
+// oneFileProgram is that program: `Total` with rows as its functions, and a `main` that prints what it gives of two and three.
+public function oneFileProgram(rows String) returns String
+	return "{declaredTotals(rows)}\nfunction main() returns ExitCode\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(2, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\tprint(\"\{made\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'oneFileProgram'
+
+// oneFileBuild stages the project of that program.
+public function oneFileBuild(name String, header String, rows String) returns ForeignBuild
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{HostTotalLibrary}\", output: \"{OneFileName}\")"
+	let project = "export function build() returns ExitCode\n\tBuild.build(\"{OneFileName}\", output: \"program\", foreignLibraries: [{entry}])\n\treturn 0\nend 'build'\n"
+	return ForeignBuild.stagedIn(name, header: header, project: project, more: [harness.TreeFile.make(OneFileName, content: oneFileProgram(rows))])
+end 'oneFileBuild'
+
 // ForeignBuild is such a project in the tree of a case.
 public type ForeignBuild
 	public let staged as harness.CommandCase
@@ -217,13 +232,13 @@ public type ForeignBuild
 	end 'expectAgreementOf'
 
 	// built is the standard error of a build that compiled.
-	public function built(what String) returns String throws TestFailure
-		return try compiledSaying(self.build(), what: what)
+	public function built(what String, more StringArray = StringArray.create(0)) returns String throws TestFailure
+		return try compiledSaying(self.build(more), what: what)
 	end 'built'
 
 	// expectSkipped holds the next build to compile and to leave the comparison out, saying so once.
-	function expectSkipped(what String) returns String throws TestFailure
-		let said = try self.built(what)
+	function expectSkipped(what String, more StringArray = StringArray.create(0)) returns String throws TestFailure
+		let said = try self.built(what, more: more)
 		try expectOnce(said, needle: NoCReading, what: what)
 		try Expect.isFalse(said.contains(CReading), message: "{what} read the header:\n{said}")
 		return said

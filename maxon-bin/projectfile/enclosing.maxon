@@ -202,20 +202,44 @@ export function refusedAgain(request RunRequest) returns Option with Step
 	return Option.some(Step.refused(runAgainRefusal(request.manifest, entry: request.entry), basis: request.basis.clone()))
 end 'refusedAgain'
 
-// refusedAmong is the refusal of a command that runs every one of targets where this process is part of a run of one of them. It is
-// asked before the first of them runs, since the command ends in that refusal whatever the others describe. builtFolder is the
-// directory that `build` or `execute` asks them about, none for any other command.
-export function refusedAmong(projectFile String, targets DeclaredTargets, builtFolder Option with String) returns Option with Refusal
+// AnswerInside is what comes of a command that asks the targets of a project file where this process is part of a run of one of
+// them: its refusal, or the line that says that the file it builds is built as it is.
+export union AnswerInside
+	refused(refusal Refusal)
+	asItIs(line String)
+end 'AnswerInside'
+
+// answerInside is that answer for a command that runs every one of targets, or none where this process is part of a run of none
+// of them. It is asked before the first of them runs, since the answer is the same whatever the others describe. builtPath is the
+// file or directory that `build` or `execute` asks them about, none for any other command.
+export function answerInside(projectFile String, targets DeclaredTargets, builtPath Option with String) returns Option with AnswerInside
 	let runs = enclosingRuns()
 	for target in targets 'targets'
 		if not isInside(runs, manifest: projectFile, entry: target.name, arguments: StringArray.create(0)) then continue 'targets'
-		match builtFolder 'asked'
-			some(folder) then return Option.some(folderAskedRefusal(projectFile, entry: target.name, folder: folder))
-			none then return Option.some(runAgainRefusal(projectFile, entry: target.name))
-		end 'asked'
+		return Option.some(answerInsideRunOf(projectFile, entry: target.name, builtPath: builtPath))
 	end 'targets'
 	return Option.none
-end 'refusedAmong'
+end 'answerInside'
+
+// answerInsideRunOf is the one choice of what a command does that would have to run the target entry inside its own run.
+function answerInsideRunOf(projectFile String, entry String, builtPath Option with String) returns AnswerInside
+	var built as String
+	match builtPath 'asked'
+		some(path) then built = path.clone()
+		none then return AnswerInside.refused(runAgainRefusal(projectFile, entry: entry))
+	end 'asked'
+	if project.isDirectoryPath(built) 'folder'
+		return AnswerInside.refused(folderAskedRefusal(projectFile, entry: entry, folder: built))
+	end 'folder'
+	return AnswerInside.asItIs(asItIsLine(projectFile, entry: entry, file: built))
+end 'answerInsideRunOf'
+
+// asItIsLine is the line of `build` or `execute` of file that the target entry of projectFile started.
+function asItIsLine(projectFile String, entry String, file String) returns String
+	let word = entryWordOf(entry)
+	let name = ast.lastComponent(project.absolutePath(projectFile)).clone()
+	return "note: {file}: built as it is, and no settings of {name} were looked for: the target `{word}` started this command. Run it from a task that no target starts, or outside `{word}`, to have them.\n"
+end 'asItIsLine'
 
 function isInside(runs EnclosingRuns, manifest String, entry String, arguments StringArray) returns bool
 	if runs.isEmpty() then return false

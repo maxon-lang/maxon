@@ -8211,7 +8211,10 @@ A Maxon project is a directory of `.maxon` files marked by a **`<name>.maxproj`*
 root. `maxon build` with no path builds a target the project file describes, and so does `maxon build <directory>` of the
 directory that holds it; `maxon build <directory>` of a directory with no project file compiles every source file beneath it,
 with the settings of the target of a project file above it that builds exactly that directory, as `maxon check` and
-`maxon execute` of it do ([The settings of a directory](CLI_REFERENCE.md#the-settings-of-a-directory)).
+`maxon execute` of it do, and `maxon build <file>` compiles that file alone, with the settings of the target that builds
+exactly that file. Inside a run of one of the project's targets, `build <file>` and `execute <file>` compile the file as
+it is, look for no settings and say so in one line on standard error
+([The settings of a file or a directory](CLI_REFERENCE.md#the-settings-of-a-file-or-a-directory)).
 
 ```text
 myproject/

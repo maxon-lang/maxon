@@ -1,0 +1,136 @@
+// What `build` and `execute` of one file take from the project file above it: the settings of the target whose source is that
+// file, which `check` of it takes too, its C libraries among them. A command that a target of that project started is given none:
+// it says so in one line and builds the file as it is.
+
+let AppFile = "app/main.maxon"
+
+let ToolFile = "tool/main.maxon"
+
+let UndescribedFile = "other/main.maxon"
+
+let ToolExit = 7
+
+let TwoFilesProject = "export function app() returns ExitCode\n\tBuild.build(\"app/main.maxon\", output: \"program\", defines: [\"Greeting=app\"])\n\treturn 0\nend 'app'\n\nexport function tool() returns ExitCode\n\tBuild.build(\"tool/main.maxon\", output: \"toolprogram\", defines: [\"Greeting=tool\"], debugInfo: false)\n\treturn 0\nend 'tool'\n"
+
+let UnboundFileProject = "export function app() returns ExitCode\n\tBuild.build(\"app/main.maxon\", output: \"program\", defines: [\"NoSuchConstant=x\"])\n\treturn 0\nend 'app'\n"
+
+// KeepingHelper runs the compiler with words in the project file's directory and keeps in `<name>.txt` how it ended, what it
+// wrote on standard output and, after a line `---`, what it wrote on standard error.
+let KeepingHelper = "function kept(name String, words StringArray)\n\tlet compiler = try Process.environmentVariable(\"MAXON_COMPILER\") otherwise panic(\"no compiler is named\")\n\tlet at = try FilePath.from(compiler) otherwise panic(\"the compiler's path is none\")\n\tvar command = Configuration.create(Executable.path(at), deadline: 50000)\n\tcommand.arguments = words.clone()\n\tlet ran = try command.run() otherwise panic(\"the compiler did not run\")\n\tlet report = try FilePath.from(\"\{name\}.txt\") otherwise panic(\"the name is no path\")\n\ttry File.writeText(report, content: \"\{ran.status.description()\}\\n\{ran.stdout\}---\\n\{ran.stderr\}\") otherwise panic(\"the report is not written\")\nend 'kept'\n"
+
+function greetingFiles(projectFile String) returns harness.TreeFileArray
+	var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: projectFile)]
+	for file in [AppFile, ToolFile, UndescribedFile] 'files'
+		files.push(harness.TreeFile.make(file.clone(), content: harness.greetingSource(harness.DefaultGreeting)))
+	end 'files'
+	return files
+end 'greetingFiles'
+
+// exitingSource is greetingSource(harness.DefaultGreeting) ending in ToolExit.
+function exitingSource() returns String
+	return harness.greetingSource(harness.DefaultGreeting).replace("return 0", with: "return {ToolExit}")
+end 'exitingSource'
+
+function expectNestedReport(staged harness.CommandCase, name String, ended String, stdout String, stderr String) throws TestFailure
+	let report = harness.fileText(staged.tree.join("{name}.txt"))
+	try Expect.equal(harness.normalizedOutput(report, staged: staged.tree), expected: "{ended}\n{stdout}---\n{stderr}", message: "the command '{name}' of the target ended otherwise.")
+end 'expectNestedReport'
+
+test 'build and execute of a described file take the defines of the target that describes it, and the command line wins over them'
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-defines", files: greetingFiles(TwoFilesProject))
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppFile], printed: "app")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, ToolFile], printed: "tool")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppFile, "{harness.DefineFlagPrefix}{harness.GreetingConstantName}=line"], printed: "line")
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, AppFile], printed: "app")
+	try expectPrinted(staged, words: [harness.ExecuteCommandName, ToolFile], printed: "tool")
+	staged.discard()
+end 'build and execute of a described file take the defines of the target that describes it, and the command line wins over them'
+
+test 'check, build and execute of a described file refuse the same define that names no constant'
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-unbound", files: greetingFiles(UnboundFileProject))
+	for command in [harness.CheckCommandName, harness.BuildCommandName, harness.ExecuteCommandName] 'commands'
+		let ran = staged.run([command.clone(), AppFile])
+		try Expect.isTrue(ran.status.exitCode().holds(1) and ran.stderr.contains("error E3149: "), message: "`maxon {command} {AppFile}` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	end 'commands'
+	staged.discard()
+end 'check, build and execute of a described file refuse the same define that names no constant'
+
+test 'build of a described file writes no debug info where its target turns it off'
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-debug-info", files: greetingFiles(TwoFilesProject))
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, ToolFile], printed: "tool")
+	let program = harness.executableIn(staged.tree, stem: "program")
+	try Expect.isFalse(File.exists(harness.debugInfoBeside(program)), message: "`maxon build {ToolFile}` wrote debug info that the target turns off")
+	try expectBuiltPrinting(staged, words: [harness.BuildCommandName, AppFile], printed: "app")
+	try Expect.isTrue(File.exists(harness.debugInfoBeside(program)), message: "`maxon build {AppFile}` wrote no debug info")
+	staged.discard()
+end 'build of a described file writes no debug info where its target turns it off'
+
+test 'a file that no target describes is built with no settings and no line'
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-none", files: greetingFiles(TwoFilesProject))
+	let executed = staged.run([harness.ExecuteCommandName, UndescribedFile])
+	try staged.expectRun(executed, exitCode: 0, stdout: "{harness.DefaultGreeting}\n", stderr: "", what: "`maxon execute {UndescribedFile}`")
+	let built = staged.run([harness.BuildCommandName, UndescribedFile, "--output=program"])
+	try Expect.isTrue(built.succeeded(), message: "`maxon build {UndescribedFile}` {built.status.description()}:\n{built.stdout}{built.stderr}")
+	try Expect.equal(built.stderr, expected: "", message: "`maxon build {UndescribedFile}` wrote on standard error")
+	staged.discard()
+end 'a file that no target describes is built with no settings and no line'
+
+test 'check, build and execute of a described file refuse a declaration that differs from its header'
+	let project = oneFileBuild("file-differs", header: "int total(int a, long long b);\n", rows: TotalRow)
+	for command in [harness.CheckCommandName, harness.BuildCommandName, harness.ExecuteCommandName] 'commands'
+		let what = "`maxon {command} {AppFile}` of a declaration that differs"
+		_ = try project.expectRefused(project.command([command.clone(), AppFile]), code: "E3937", wanted: ["'total' differs from {ForeignHeaderName}:1: parameter 2 'b'", "`Total`"], what: what)
+	end 'commands'
+	project.discard()
+end 'check, build and execute of a described file refuse a declaration that differs from its header'
+
+test 'declarations that a described file holds itself are named by check and lint, written by execute and build, and agreed on next'
+	let project = oneFileBuild("file-writes", header: BothTotalsHeader, rows: TotalRow)
+	var libraries = EnvMap.create()
+	libraries.upsert("LD_LIBRARY_PATH", value: project.staged.tree.path.clone())
+	for words in [[harness.CheckCommandName, OneFileName], [LintCommandName, OneFileName], ["safeffi", "check", OneFileName]] 'commands'
+		_ = try project.expectReported(words.clone(), code: "E3938", wanted: ["total_of_every_row"], what: "`maxon {harness.joined(words, separator: " ")}` of declarations that lack a function")
+	end 'commands'
+	let executed = project.staged.runWithEnvironment([harness.ExecuteCommandName, OneFileName], overrides: libraries)
+	try Expect.isTrue(executed.succeeded(), message: "`maxon execute {OneFileName}` {executed.status.description()}:\n{executed.stdout}{executed.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(executed.stdout), expected: "5\n", message: "`maxon execute {OneFileName}` ran another program")
+	let written = project.text(OneFileName)
+	try Expect.isTrue(written.contains("total_of_every_row"), message: "`maxon execute {OneFileName}` wrote:\n{written}")
+	project.write(OneFileName, content: oneFileProgram(TotalRow))
+	_ = try project.built("`maxon build {OneFileName}`", more: [OneFileName])
+	try Expect.equal(project.text(OneFileName), expected: written, message: "`maxon build {OneFileName}` wrote other declarations")
+	project.write(OneFileName, content: "{written}\n// Later.\n")
+	_ = try project.expectSkipped("the next `maxon build {OneFileName}`", more: [OneFileName])
+	let ran = harness.spawnIn(Executable.path(harness.executableIn(project.staged.tree.join("app"), stem: "main")), arguments: StringArray.create(0), staged: project.staged.tree, what: "the program of `maxon build {OneFileName}`", environment: project.staged.environmentWith(libraries))
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "5\n", message: "`maxon build {OneFileName}` built another program")
+	project.discard()
+end 'declarations that a described file holds itself are named by check and lint, written by execute and build, and agreed on next'
+
+test 'a target executes and builds files of its own project, described or not, each with one line, and ends well'
+	let target = "\nexport function app() returns ExitCode\n\tkept(\"described\", words: [\"execute\", \"{ToolFile}\"])\n\tkept(\"undescribed\", words: [\"execute\", \"{UndescribedFile}\"])\n\tkept(\"built\", words: [\"build\", \"{ToolFile}\", \"--output=built\"])\n\tBuild.build(\"{AppFile}\", output: \"program\")\n\treturn 0\nend 'app'\n\nexport function tool() returns ExitCode\n\tBuild.build(\"{ToolFile}\", output: \"toolprogram\", defines: [\"Greeting=tool\"])\n\treturn 0\nend 'tool'\n"
+	let files = [harness.TreeFile.make(harness.StagedProjectFileName, content: "{KeepingHelper}{target}"), harness.TreeFile.make(AppFile, content: harness.greetingSource(harness.DefaultGreeting)), harness.TreeFile.make(ToolFile, content: exitingSource()), harness.TreeFile.make(UndescribedFile, content: harness.greetingSource(harness.DefaultGreeting))]
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-inside", files: files)
+	let ran = staged.run([harness.BuildCommandName, "app"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon build app` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try expectNestedReport(staged, name: "described", ended: "exited with {ToolExit}", stdout: "{harness.DefaultGreeting}\n", stderr: asItIsNote(ToolFile, projectFile: harness.StagedProjectFileName, target: "app"))
+	try expectNestedReport(staged, name: "undescribed", ended: "exited with 0", stdout: "{harness.DefaultGreeting}\n", stderr: asItIsNote(UndescribedFile, projectFile: harness.StagedProjectFileName, target: "app"))
+	let built = harness.normalizedOutput(harness.fileText(staged.tree.join("built.txt")), staged: staged.tree)
+	try Expect.isTrue(built.startsWith("exited with 0\n"), message: "`maxon build {ToolFile}` of the target failed:\n{built}")
+	try Expect.isTrue(built.endsWith("---\n{asItIsNote(ToolFile, projectFile: harness.StagedProjectFileName, target: "app")}"), message: "`maxon build {ToolFile}` of the target wrote:\n{built}")
+	let program = harness.executableIn(staged.tree, stem: "built")
+	let greeted = harness.spawnIn(Executable.path(program), arguments: StringArray.create(0), staged: staged.tree, what: "the program that the target built")
+	try Expect.equal(harness.withoutCarriageReturns(greeted.stdout), expected: "{harness.DefaultGreeting}\n", message: "`maxon build {ToolFile}` of the target built the file with settings")
+	staged.discard()
+end 'a target executes and builds files of its own project, described or not, each with one line, and ends well'
+
+test 'a file of another project takes its settings, and one of a project whose target runs takes none'
+	let first = "\nexport function app() returns ExitCode\n\tkept(\"other\", words: [\"execute\", \"../b/{ToolFile}\"])\n\tBuild.build(\"{AppFile}\", output: \"program\")\n\treturn 0\nend 'app'\n"
+	let second = "\nexport function build() returns ExitCode\n\tkept(\"back\", words: [\"execute\", \"../a/{AppFile}\"])\n\tBuild.build(\"{ToolFile}\", output: \"program\", defines: [\"Greeting=taken\"])\n\treturn 0\nend 'build'\n"
+	let files = [harness.TreeFile.make("a/{harness.StagedProjectFileName}", content: "{KeepingHelper}{first}"), harness.TreeFile.make("a/{AppFile}", content: harness.greetingSource(harness.DefaultGreeting)), harness.TreeFile.make("b/{harness.StagedProjectFileName}", content: "{KeepingHelper}{second}"), harness.TreeFile.make("b/{ToolFile}", content: harness.greetingSource(harness.DefaultGreeting))]
+	let staged = harness.CommandCase.stagedIn("cli-file-settings-other-project", files: files)
+	let ran = staged.runWithEnvironment([harness.BuildCommandName, "a"], overrides: EnvMap.create())
+	try Expect.isTrue(ran.succeeded(), message: "`maxon build a` {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	try expectNestedReport(staged, name: "a/other", ended: "exited with 0", stdout: "taken\n", stderr: "")
+	try expectNestedReport(staged, name: "b/back", ended: "exited with 0", stdout: "{harness.DefaultGreeting}\n", stderr: asItIsNote("a/{AppFile}", projectFile: harness.StagedProjectFileName, target: "app"))
+	staged.discard()
+end 'a file of another project takes its settings, and one of a project whose target runs takes none'
