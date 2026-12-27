@@ -2,16 +2,13 @@
 // mexit wedges m0, until the drain's end is decided. The green threads that main started and that outlast it read the nice value of their
 // threads once main has returned, which main raised on its own.
 // with: runtime/drains
-// with: runtime/looks
 // with: runtime/nice
 // with: runtime/watches
 //> 6 of 6 green threads that outlast main read the nice value the program started with
-// model-harness: processors 1 2, steps 175870
+// model-harness: processors 1 2, steps 142418
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 
 let testReaders = 6 as Count
-
-let testMainWithinNanos = 5000 * nanosPerMilli
 
 // The words the readers share: main's nice value as the program started, how many of them read it, and how many have read.
 let testStartOffset = 0 as Count
@@ -26,6 +23,7 @@ function main() returns ExitCode
 	let start = osPriority()
 	_ = schedPin()
 	_ = raiseThreadNice(start)
+	testHoldsChange(schedulerOfThread(), clear: 0, add: testWatch)
 	let shared = alloc(testRecordBytes)
 	__Raw.storeWord(shared, offset: testStartOffset, value: start)
 	__Raw.storeWord(shared, offset: testSameOffset, value: 0)
@@ -40,9 +38,9 @@ end 'main'
 
 function testReader(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
-	// Its look sleeps in between: a yield would take the scheduler's lock each time, for as long as main waits for that lock to start the
-	// next reader.
-	if not lookUntil(UnsignalledState.mainReturned, withinNanos: testMainWithinNanos) then panic("main did not return")
+	// A blocking call, which keeps the drain from its end: a reader that slept parked would let the last processor idle. The watch looks
+	// again as each thread stops running, main's as it retires among them.
+	watchUntil(__Raw.codeAddress("mainHasReturned"), argument: schedulerOfThread())
 	if osPriority() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
 	if __Raw.atomicAdd(shared, offset: testReadOffset, value: 1) != testReaders - 1 then return 0
 	let same = __Raw.loadAcquire(shared, offset: testSameOffset)
@@ -50,3 +48,7 @@ function testReader(g Count) returns Count
 	print("{same} of {testReaders} green threads that outlast main read the nice value the program started with\n")
 	return 0
 end 'testReader'
+
+function mainHasReturned(scheduler Count) returns Count
+	return set if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset else unset
+end 'mainHasReturned'
