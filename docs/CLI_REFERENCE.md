@@ -2496,8 +2496,11 @@ own, with `target:` and the same `output:`.
 branches of the file that hold for it. Its E3937 never says to delete the file. Where the file lacks the target's library
 name, or holds a type, a constant or a function that `safeffi generate` writes otherwise for this target or not at all,
 one E3937 names lines of the file and gives the lines to paste over them, which keep what the other targets have and add
-the target's own under `#if`; `check`, `lint`, `safeffi check` and the language server give the same lines. Where no lines can be given, an E3937 says what to
-change by hand. Each declaration that differs has an E3937 of its own beside it.
+the target's own under `#if`; `check`, `lint`, `safeffi check` and the language server give the same lines. A declaration
+under a `#if` that holds for the target already, or that takes no further arm, cannot be pasted over: one E3937 names every
+such declaration and gives each as the target is to have it, to be changed by hand. Each declaration that differs has an
+E3937 of its own beside these. The program is compared again with all that they ask done: where that settles a declaration's
+difference its E3937 says so, and otherwise it says to correct the declaration.
 
 A constant or an enumerator of such a file that this target's header does not have differs: its E3937 comes with the lines
 that put it under `#if` for the targets that have it. One of your own, which no header has, is refused the same way, so

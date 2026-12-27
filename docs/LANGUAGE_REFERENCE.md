@@ -8493,7 +8493,9 @@ again: every command that compares says so, with the file and the condition to c
 an enumerator that one header lacks are written as the writing target has them, and the build of the other target fails with
 [E3937](../maxon-bin/diag/codes.tsv#e3937). Where the declaration would be written otherwise for that target, or that
 target's header does not have it, one error gives the lines of the file to replace and the lines to paste there, which give
-each target its own under `#if`. Paste them as they are.
+each target its own under `#if`. Paste them as they are. Each declaration that differs has an error of its own too: where
+the paste settles its difference it says so, and nothing else is to be done about it, and where it does not, it says to
+correct the declaration.
 
 **A constant of your own** in such a file, which no header has, is refused the same way: move it to another file of the
 directory. A constant under another target's `#if` is not judged, and the names that `has library` reads are no constants
@@ -8510,8 +8512,9 @@ it takes have their arms, is not written twice.
 the target, or in a file whose library constant already names that target's library.
 
 **A second target of one system**, such as `arm64-linux` listed beside `x64-linux`, may stand in an `os(...)` arm that holds
-for both. Where it needs another declaration than the first, the lines are a condition to change by hand: the error names
-the declaration, and `arch(...)` tells the two apart.
+for both. Where it needs another declaration than the first, nothing can be pasted over that arm: one error names every
+such declaration and gives each as the target is to have it, to put in an arm of its own, where `arch(...)` tells the two
+apart.
 
 **An entry with no `target:`** whose library the project file works out for the host writes and reads one file on every
 host. Where the header has a `typedef` of its own over `long`, give each target an entry of its own.

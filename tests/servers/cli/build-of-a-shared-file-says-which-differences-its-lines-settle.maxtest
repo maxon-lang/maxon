@@ -1,0 +1,66 @@
+// Where the lines that a build gives to paste mend a difference, its error says so, and no error beside them asks for the same
+// to be mended by hand. A difference that is still there with the lines pasted is said with what to correct.
+
+// A record and a typedef that arm64 Linux has otherwise than x64 Linux. Each function differs through one of them alone.
+let ArchHeader = "#ifdef __aarch64__\nstruct row \{ int a; short b; \};\ntypedef unsigned short wide_t;\n#else\nstruct row \{ int a; long long b; \};\ntypedef int wide_t;\n#endif\nint total(wide_t a, int b);\nint total_of_every_row(struct row r);\n"
+
+// A function of the module that reads a field of the record, which the lines give another type on arm64.
+let WidenedName = "src/clib/Widened.maxon"
+
+let Widened = "export function widened() returns CInt64\n\treturn row.create().b\nend 'widened'\n"
+
+let RowName = "src/clib/row.maxon"
+
+let RowEnd = "end 'row'\n"
+
+function bothLinux() returns String
+	return "{sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary)}, {sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)}"
+end 'bothLinux'
+
+function writtenForLinux(name String) returns ForeignBuild throws TestFailure
+	let project = sharedBuild(name, header: ArchHeader, entries: bothLinux(), libraries: [SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
+	return project
+end 'writtenForLinux'
+
+test 'a difference that the lines to paste settle is not said as one to correct'
+	let project = try writtenForLinux("shared-settled")
+	let said = try project.expectOnePaste(SharedLinuxTarget, reader: SharedArmLinuxTarget, wanted: [LinesMarker])
+	try expectSettled(said, name: "total")
+	try expectSettled(said, name: "total_of_every_row")
+	project.discard()
+end 'a difference that the lines to paste settle is not said as one to correct'
+
+test 'the lines settle a difference although the code that calls the declaration then does not compile'
+	let project = try writtenForLinux("shared-settled-caller")
+	project.write(WidenedName, content: Widened)
+	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for arm64 Linux")
+	try expectSettled(said, name: "total")
+	try expectSettled(said, name: "total_of_every_row")
+	let checked = try project.expectReported([harness.CheckCommandName, "--target={SharedArmLinuxTarget}", "src"], code: "E3937", wanted: [LinesMarker], what: "the check for arm64 Linux")
+	try expectSettled(checked, name: "total_of_every_row")
+	let asked = try project.expectReported([SafeffiCommandWord, SafeffiVerb, "--target={SharedArmLinuxTarget}", "src"], code: "E3937", wanted: [LinesMarker], what: "safeffi check for arm64 Linux")
+	try expectSettled(asked, name: "total_of_every_row")
+	project.discard()
+end 'the lines settle a difference although the code that calls the declaration then does not compile'
+
+test 'a function that differs also with the lines pasted is said with what to correct'
+	let project = try writtenForLinux("shared-still-differs")
+	// The record moves to a file of a person, which no line is given for.
+	let written = project.declarations()
+	let start = (try written.split("// struct row").get(0) otherwise panic("the gate could not run — a split of no parts")).clone()
+	let rest = written.sliceBytes(start.byteLength(), endPos: written.byteLength())
+	let parts = rest.split(RowEnd)
+	try Expect.equal(parts.count(), expected: PiecesAroundOneMention, message: "the file holds no record `row`:\n{written}")
+	let record = "{(try parts.get(0) otherwise panic("the gate could not run — a split of no parts"))}{RowEnd}"
+	project.write(RowName, content: record)
+	project.write(ForeignDeclarationsName, content: written.replace(record, with: ""))
+	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for arm64 Linux")
+	try expectSettled(said, name: "total")
+	try expectToCorrect(said, name: "total_of_every_row")
+	try project.expectPasted(said)
+	let after = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: ["'total_of_every_row' differs"], what: "the build for arm64 Linux after the paste")
+	try expectToCorrect(after, name: "total_of_every_row")
+	try Expect.isFalse(after.contains("'total' differs"), message: "what the lines settle still differs:\n{after}")
+	project.discard()
+end 'a function that differs also with the lines pasted is said with what to correct'

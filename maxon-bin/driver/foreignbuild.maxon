@@ -343,26 +343,19 @@ function sharingLines(output String, options Options) returns GenerationLines
 	return sharers
 end 'sharingLines'
 
-// NamesOfPlans are, for each plan in their order, the names of what its comparison refutes.
-typealias NamesOfPlans = Array with safeffigen.RefutedNames
-
 // requireComparedAdditions requires that the program at path compiles with what plans add held in memory, and that nothing which it
 // then declares differs. What it finds stands at the lines of the files as they are on disk.
 function requireComparedAdditions(plans DeclarationsPlans, entries projectfile.ForeignEntries, path String, options Options, mutates errs diag.ErrorList)
-	var checking = options.checking()
-	checking.debugStream = options.debugStream
-	checking.bootstrap = options.bootstrap
 	let place = ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed())
-	var refuted = NamesOfPlans.create(0)
-	match consumes comparedAdditions(plans, place: place, options: checking) 'checked'
+	var refutations = EntryRefutationList.create(0)
+	match consumes comparedAdditions(plans, place: place, options: options.comparing()) 'checked'
 		uncompiled(errors) then errs.append(errors)
-		compared(found) then refuted = addAllDifferences(errs, found: found, plans: plans, entries: entries, options: options)
+		compared(found) then refutations = addAllDifferences(errs, found: found, plans: plans, entries: entries, options: options)
 	end 'checked'
+	let changes = sharedChangesOf(errs, refutations: refutations, root: path, files: project.SourceFiles.overDisk(heldTexts(plans, place: place)), options: options)
 	placeAllOnDisk(errs, plans: plans)
 	// After the places are those of the disk, which what is added here is written for.
-	for (at, names) in refuted.enumerated() 'refuted'
-		addRefutedLines(errs, entry: table.itemAt(entries, at: at as Count), plan: table.itemAt(plans, at: at as Count), names: names, options: options)
-	end 'refuted'
+	errs.append(changes)
 end 'requireComparedAdditions'
 
 // placeAllOnDisk moves each error of errs that stands in a text of plans that is not written to its line on disk. One of the lint
@@ -396,39 +389,16 @@ function isAdded(line Count, plan DeclarationsPlan) returns bool
 	end 'lack'
 end 'isAdded'
 
-function addAllDifferences(mutates errs diag.ErrorList, found CheckedDirectories, plans DeclarationsPlans, entries projectfile.ForeignEntries, options Options) returns NamesOfPlans
-	var refuted = NamesOfPlans.create(0)
+function addAllDifferences(mutates errs diag.ErrorList, found CheckedDirectories, plans DeclarationsPlans, entries projectfile.ForeignEntries, options Options) returns EntryRefutationList
+	var refutations = EntryRefutationList.create(0)
 	for (at, checked) in found.enumerated() 'entries'
-		refuted.push(addDifferences(errs, entry: table.itemAt(entries, at: at as Count), checked: checked, plan: table.itemAt(plans, at: at as Count), options: options))
+		let entry = table.itemAt(entries, at: at as Count).clone()
+		let plan = table.itemAt(plans, at: at as Count).clone()
+		let refuted = addDifferences(errs, entry: entry, checked: checked, plan: plan, options: options)
+		refutations.push(EntryRefutations.make(entry, plan: plan, refuted: refuted))
 	end 'entries'
-	return refuted
+	return refutations
 end 'addAllDifferences'
-
-// addRefutedLines adds to errs the lines that give the target of options its own of what a comparison refutes, by the names, of
-// a file that plan's entry shares. over and kept are as plannedFrom takes them.
-function addRefutedLines(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, plan DeclarationsPlan, names safeffigen.RefutedNames, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none)
-	if plan.sharers.isEmpty() or names.isEmpty() then return
-	addSharedLines(errs, entry: entry, target: options.target.name(), lines: refutedLines(plan, names: names, options: options, over: over, kept: kept))
-end 'addRefutedLines'
-
-// addSharedLines adds to errs the lines that make entry's file of declarations hold for target, or why none can be given. It
-// stands at the start of the file, whose lines the message names as the check read them.
-function addSharedLines(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, target String, consumes lines safeffigen.LinesForTarget)
-	match consumes lines 'lines'
-		holds then return
-		paste(pasted) then errs.push(atDeclarations(entry, message: diag.foreignSharedLines(entry.output, entry: entry.name, projectFile: entry.projectFileName(), target: target, lines: linesNamed(pasted), text: "\n{pasted.text.trimEnd()}")))
-		refused(why) then errs.push(atDeclarations(entry, message: diag.foreignSharedByHand(why, entry: entry.name, projectFile: entry.projectFileName())))
-	end 'lines'
-end 'addSharedLines'
-
-function atDeclarations(entry projectfile.ForeignEntry, consumes message String) returns diag.CompileError
-	let path = try FilePath.from(entry.output) otherwise panic("driver: {entry.output}, which was read, is no path")
-	return diag.CompileError.at(diag.errForeignDiffers, message: message, file: path.path.clone(), line: 1, col: 1)
-end 'atDeclarations'
-
-function linesNamed(lines safeffigen.PastedLines) returns String
-	return "line {lines.firstLine}" if lines.firstLine == lines.lastLine else "lines {lines.firstLine} to {lines.lastLine}"
-end 'linesNamed'
 
 // placeOnDisk moves the error at at of errs to its line on disk (lineOnDisk).
 function placeOnDisk(mutates errs diag.ErrorList, at Count, plans DeclarationsPlans)
@@ -499,14 +469,17 @@ function comparedDeclarations(p ast.Project, options Options, known Known, mutat
 	var asked = cheader.AskedRecord.new()
 	var said = NoticeLines.create(0)
 	var isTold = true
+	var refutations = EntryRefutationList.create(0)
 	for look in options.foreignLooks 'looks'
-		let compared = comparedLook(look, p: p, options: options, said: said, errs: errs)
+		let compared = comparedLook(look, p: p, options: options, said: said, refutations: refutations, errs: errs)
 		match compared 'compared'
 			some(paths) then asked.append(paths)
 			none then isTold = false
 		end 'compared'
 		isTold = isTold and isOfTheCompile(look.found.seen(), output: look.entry.output, known: known)
 	end 'looks'
+	let changes = sharedChangesOf(errs, refutations: refutations, root: p.root, files: project.SourceFiles.overDisk(thaw(options.heldSources)), options: options)
+	errs.append(changes)
 	warnOfNotices(said, plans: heldPlans(options))
 	return ForeignInputs.read(asked.paths.clone()) if isTold else ForeignInputs.untold
 end 'comparedDeclarations'
@@ -537,16 +510,16 @@ function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
 end 'warnOfNotices'
 
 // comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
-// could not hold it to them. said takes what the comparison says and refutes nothing.
-function comparedLook(look ForeignLook, p ast.Project, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+// could not hold it to them. said takes what the comparison says and refutes nothing, and refutations what it does.
+function comparedLook(look ForeignLook, p ast.Project, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output, options: options)
 	return match look.found 'found'
-		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, errs: errs)
-		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, said: said, errs: errs)
+		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
+		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
 	end 'found'
 end 'comparedLook'
 
-function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	match asked.atComparison(program) 'agreement'
 		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options, said: said)
 		reads(reason) then logReading(options, entry: entry, reason: reason)
@@ -556,7 +529,7 @@ function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntr
 		return Option.none
 	end 'unwritable'
 	return match consumes planned 'planned'
-		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, said: said, errs: errs)
+		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
 		refused(refusal) gives refusedLook(refusal, entry: entry, options: options, errs: errs)
 	end 'planned'
 end 'comparedByAgreement'
@@ -572,11 +545,11 @@ function refusedLook(consumes refusal PlanRefusal, entry projectfile.ForeignEntr
 	return Option.none
 end 'refusedLook'
 
-function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	let compared = plan.comparedAnew(program, options: options)
 	said.append(compared.notices)
 	let refuted = addDifferences(errs, entry: entry, checked: compared.checked, plan: plan.plan, options: options)
-	addRefutedLines(errs, entry: entry, plan: plan.plan, names: refuted, options: options)
+	refutations.push(EntryRefutations.make(entry.clone(), plan: plan.plan.clone(), refuted: refuted))
 	return compared.asked.clone()
 end 'comparedByPlan'
 
@@ -756,9 +729,9 @@ function unreadHeader(entry projectfile.ForeignEntry, target String, refusal che
 end 'unreadHeader'
 
 // addDifferences adds to errs, each at its declaration, what checked, the comparison of entry with its library file and with the
-// header of plan, refutes of the declarations, and is the names of what it refutes.
-function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, checked CheckedDirectory, plan DeclarationsPlan, options Options) returns safeffigen.RefutedNames
-	var refuted = safeffigen.RefutedNames.create(0)
+// header of plan, refutes of the declarations, and is what it refutes.
+function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, checked CheckedDirectory, plan DeclarationsPlan, options Options) returns Refutations
+	var refuted = Refutations.create(0)
 	if checked.acceptsEntry() then return refuted
 	let header = plan.reading.header.clone()
 	let before = errs.count()
@@ -771,7 +744,7 @@ function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEn
 	return refuted
 end 'addDifferences'
 
-function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, header String, plan DeclarationsPlan, options Options, mutates refuted safeffigen.RefutedNames)
+function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, header String, plan DeclarationsPlan, options Options, mutates refuted Refutations)
 	addLibraryDifferences(errs, entry: entry, findings: findings, headers: headers, isShared: not plan.sharers.isEmpty(), refuted: refuted)
 	match headers.reading 'reading'
 		compared(answers) then addHeaderDifferences(errs, entry: entry, answers: answers, header: header, plan: plan, options: options, refuted: refuted)
@@ -781,14 +754,14 @@ function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry,
 	end 'reading'
 end 'addRefuted'
 
-function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, isShared bool, mutates refuted safeffigen.RefutedNames)
+function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, isShared bool, mutates refuted Refutations)
 	for (t, declaredType) in findings.types.enumerated() 'types'
 		for error in findings.optionErrors 'unfitting'
 			errs.push(differenceAt(declaredType.at, message: unfitMessage(error, declaredType: declaredType, entry: entry)))
 		end 'unfitting'
 		for (f, finding) in declaredType.functions.enumerated() 'functions'
 			match finding.verdict 'verdict'
-				missing(nearest) then addRefutedAt(errs, name: finding.declared, isFunction: true, message: missingMessage(findings.missingSaid(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)), entry: entry, isShared: isShared), refuted: refuted)
+				missing(nearest) then addMissing(errs, name: finding.declared, said: findings.missingSaid(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)), entry: entry, target: findings.target.name(), isShared: isShared, refuted: refuted)
 				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, declaredType: declaredType, entry: entry, isSaid: not findings.optionErrors.isEmpty())
 				found or
 				foundNeeded or
@@ -798,6 +771,12 @@ function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.Fo
 	end 'types'
 end 'addLibraryDifferences'
 
+// addMissing adds what is said of the function name, which the library of target lacks.
+function addMissing(mutates errs diag.ErrorList, name PlacedName, said MissingSaid, entry projectfile.ForeignEntry, target String, isShared bool, mutates refuted Refutations)
+	let settled = missingSettled(said, entry: entry, target: target) if isShared else Option.none as Option with String
+	addRefutedAt(errs, name: name, isFunction: true, message: missingMessage(said, entry: entry, isShared: isShared), settled: settled, refuted: refuted)
+end 'addMissing'
+
 // missingMessage says of a function that its library lacks what to do: a function of the C library under another library's type is
 // declared apart, and any other is removed or looked for in another file.
 function missingMessage(said MissingSaid, entry projectfile.ForeignEntry, isShared bool) returns String
@@ -806,6 +785,14 @@ function missingMessage(said MissingSaid, entry projectfile.ForeignEntry, isShar
 		ofCLibrary(text) gives diag.foreignOfCLibrary(text, entry: entry.name, projectFile: entry.projectFileName())
 	end 'said'
 end 'missingMessage'
+
+// missingSettled is what is said of such a function of a shared file where the changes to the file settle it.
+function missingSettled(said MissingSaid, entry projectfile.ForeignEntry, target String) returns Option with String
+	return match said 'said'
+		ofLibrary(text) gives Option.some(diag.foreignSettledShared(text, output: entry.output))
+		ofCLibrary(text) gives Option.some(diag.foreignOfCLibrarySettled(text, output: entry.output, target: target))
+	end 'said'
+end 'missingSettled'
 
 // targetAdvice ends what is said against a declaration of an entry for every target: a header that differs between two targets
 // is not mended by an edit of the one declaration, nor by writing it anew.
@@ -869,7 +856,7 @@ function unfitMessage(said String, declaredType TypeFinding, entry projectfile.F
 	return diag.foreignLibraryDefined(said, which: "the {word} {quoted.joined(separator: " and ")}", entry: entry.name, projectFile: entry.projectFileName())
 end 'unfitMessage'
 
-function addHeaderDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answers HeaderAnswers, header String, plan DeclarationsPlan, options Options, mutates refuted safeffigen.RefutedNames)
+function addHeaderDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answers HeaderAnswers, header String, plan DeclarationsPlan, options Options, mutates refuted Refutations)
 	for held in answers.types 'types'
 		if not held.isCompared then errs.push(differenceAt(held.declared.at, message: "{diag.foreignNotInHeader("{header} declares no function of '{held.declared.name}'", entry: entry.name, projectFile: entry.projectFileName())}{targetAdvice(entry)}"))
 		for answer in held.functions 'functions'
@@ -881,7 +868,7 @@ function addHeaderDifferences(mutates errs diag.ErrorList, entry projectfile.For
 	end 'constants'
 end 'addHeaderDifferences'
 
-function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answer HeaderAnswer, isFunction bool, plan DeclarationsPlan, options Options, mutates refuted safeffigen.RefutedNames)
+function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answer HeaderAnswer, isFunction bool, plan DeclarationsPlan, options Options, mutates refuted Refutations)
 	let isShared = not plan.sharers.isEmpty()
 	let neighbours = neighboursOf(entry, options: options)
 	for finding in answer.findings 'findings'
@@ -901,28 +888,32 @@ function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.For
 			continue 'findings'
 		end 'neighbours'
 		var message as String
+		var settled = Option.none as Option with String
 		if not isDifference 'gone'
 			if isShared 'shared'
 				message = diag.foreignNotInHeaderShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName()) if isFunction else diag.foreignConstantNotInHeaderShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName())
+				settled = Option.some(diag.foreignSettledShared(said, output: entry.output) if isFunction else diag.foreignConstantSettledShared(said, output: entry.output))
 			end 'shared' else 'one'
 				message = "{diag.foreignNotInHeader(said, entry: entry.name, projectFile: entry.projectFileName())}{targetAdvice(entry)}"
 			end 'one'
 		end 'gone' else if isShared 'shared'
 			message = diag.foreignDiffersShared(said, output: entry.output, entry: entry.name, projectFile: entry.projectFileName())
+			settled = Option.some(diag.foreignSettledShared(said, output: entry.output))
 		end 'shared' else if isAdded(subject.at.line, plan: plan) and project.samePlace(subject.at.file, b: entry.output) 'unwritten'
 			// Nothing of it is on disk to correct or to delete: what it takes from its directory is what differs.
 			message = unwrittenDifference(said, entry: entry, neighbours: neighbours)
 		end 'unwritten' else 'written'
 			message = "{diag.foreignDiffers(said, entry: entry.name, projectFile: entry.projectFileName())}{targetAdvice(entry)}"
 		end 'written'
-		addRefutedAt(errs, name: subject, isFunction: isFunction, message: message, refuted: refuted)
+		addRefutedAt(errs, name: subject, isFunction: isFunction, message: message, settled: settled, refuted: refuted)
 	end 'findings'
 end 'addAnswerDifferences'
 
-// addRefutedAt adds that message refutes the declaration name, which refuted takes.
-function addRefutedAt(mutates errs diag.ErrorList, name PlacedName, isFunction bool, consumes message String, mutates refuted safeffigen.RefutedNames)
+// addRefutedAt adds that message refutes the declaration name, which refuted takes with what is said of it where it is
+// settled.
+function addRefutedAt(mutates errs diag.ErrorList, name PlacedName, isFunction bool, consumes message String, consumes settled Option with String, mutates refuted Refutations)
+	refuted.push(Refutation.make(safeffigen.RefutedName.make(name.name.clone(), isFunction: isFunction), at: errs.count(), settled: settled))
 	errs.push(differenceAt(name.at, message: message))
-	refuted.push(safeffigen.RefutedName.make(name.name.clone(), isFunction: isFunction))
 end 'addRefutedAt'
 
 function differenceAt(at ast.ErrorLocation, consumes message String) returns diag.CompileError

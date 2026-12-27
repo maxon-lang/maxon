@@ -11,12 +11,39 @@ export type PastedLines
 	static function make(firstLine Count, lastLine Count, consumes text String) returns PastedLines
 		return PastedLines{firstLine: firstLine, lastLine: lastLine, text: text}
 	end 'make'
+
+	// appliedTo is declarations with these lines in the place of those that they name.
+	export function appliedTo(declarations String) returns String
+		var made = StringArray.create(0)
+		for (at, line) in declarations.split("\n").enumerated() 'lines'
+			let number = table.successor(at as Count)
+			if number == firstLine then made.push((try text.cutSuffix("\n") otherwise panic("safeffigen: lines to paste that end no line")).clone())
+			if number < firstLine or number > lastLine then made.push(line.clone())
+		end 'lines'
+		return made.joined(separator: "\n")
+	end 'appliedTo'
 end 'PastedLines'
+
+// HandChange is a declaration under a `#if` that takes no line to paste for the target, which a person changes. lines are the
+// declaration as the target is to have it, and none where it is to have no such declaration.
+export type HandChange implements Cloneable
+	export let name as String
+	export let lines as Option with String
+
+	static function make(consumes name String, consumes lines Option with String) returns HandChange
+		return HandChange{name: name, lines: lines}
+	end 'make'
+end 'HandChange'
+
+export typealias HandChanges = Array with HandChange
 
 export union LinesForTarget
 	// holds is that no line of the declarations stands against the target.
 	holds
 	paste(lines PastedLines)
+	// byHand names every declaration that takes no line to paste, with the lines to paste for the others, none where there
+	// are no others. changed is the declarations as the target reads them once all of that is done.
+	byHand(changes HandChanges, pasted Option with PastedLines, changed String)
 	refused(why String)
 end 'LinesForTarget'
 
@@ -87,7 +114,7 @@ function pasteFor(declarations DirectorySource, listing cheader.HeaderWithMacros
 	end 'functions'
 	var pasting = Pasting.of(declarations, request: request, cTarget: cTarget, found: found, names: names, own: own)
 	try pasting.judge(refuted)
-	return try pasting.pasted()
+	return pasting.pasted()
 end 'pasteFor'
 
 // SymbolNames are what the header calls each function, by what the library does.
@@ -195,17 +222,35 @@ end 'Occurrence'
 
 typealias Occurrences = Array with Occurrence
 
-// Arm is a declaration that goes into a new arm of the block that it stands in, as own says it for the target.
+// Arm is a declaration that goes into a new arm of the block that it stands in, whose `#endif` is at closing, as own says it
+// for the target.
 type Arm
 	let written as Written
 	let own as String
+	let closing as Count
 
-	static function make(consumes written Written, consumes own String) returns Arm
-		return Arm{written: written, own: own}
+	static function make(consumes written Written, consumes own String, closing Count) returns Arm
+		return Arm{written: written, own: own, closing: closing}
 	end 'make'
 end 'Arm'
 
 typealias ArmList = Array with Arm
+
+// Hand is a HandChange by where it stands, in lines from 0: own takes the place of those from first to last, or, where
+// isAdded, follows the line first.
+type Hand
+	let name as String
+	let own as Option with String
+	let first as Count
+	let last as Count
+	let isAdded as bool
+
+	static function make(consumes name String, consumes own Option with String, first Count, last Count, isAdded bool = false) returns Hand
+		return Hand{name: name, own: own, first: first, last: last, isAdded: isAdded}
+	end 'make'
+end 'Hand'
+
+typealias Hands = Array with Hand
 
 // Wrap is a run of lines that goes under a `#if`: what the other targets keep, and what the new one has in its place, or none.
 type Wrap
@@ -309,6 +354,8 @@ type Pasting
 	// declare.
 	var arms as LineTexts
 	var armed as ArmList
+	// hands are the declarations that take neither.
+	var hands as Hands
 	// own is the file that is written for the target alone, ownTexts its declarations by their keys, occurrences every place
 	// of the declarations, and types what they declare for the target once the lines are pasted. isNamedForTarget is whether
 	// they name the target's library as they are.
@@ -321,7 +368,7 @@ type Pasting
 	static function of(declarations DirectorySource, request GenerationRequest, cTarget cheader.CTarget, consumes found FoundLibrary, consumes names SymbolNames, consumes own ForeignFile) returns Pasting
 		let source = SourceLines.of(declarations.text)
 		let closings = closingsOf(source.lines)
-		return Pasting{path: declarations.path.clone(), source: source, closings: closings, constant: Option.none, typeName: request.typeName.clone(), cTarget: cTarget, targets: fileTargets(request, own: cTarget), found: found, names: names, request: request.clone(), wraps: Wraps.create(0), arms: LineTexts.new(), armed: ArmList.create(0), ownFile: own, ownTexts: NamedTexts.new(), occurrences: Occurrences.create(0), types: FileTypes.new(), isNamedForTarget: false}
+		return Pasting{path: declarations.path.clone(), source: source, closings: closings, constant: Option.none, typeName: request.typeName.clone(), cTarget: cTarget, targets: fileTargets(request, own: cTarget), found: found, names: names, request: request.clone(), wraps: Wraps.create(0), arms: LineTexts.new(), armed: ArmList.create(0), hands: Hands.create(0), ownFile: own, ownTexts: NamedTexts.new(), occurrences: Occurrences.create(0), types: FileTypes.new(), isNamedForTarget: false}
 	end 'of'
 
 	// judge finds the lines that do not hold for the target.
@@ -345,8 +392,8 @@ type Pasting
 		isNamedForTarget = self.namesLibrary(value)
 		let standings = standingsOf(occurrences)
 		match consumes refuted 'refuted'
-			none then try self.judgeNewTarget(standings, value: value)
-			some(refutedNames) then try self.judgeRefuted(refutedNames, standings: standings, value: value)
+			none then self.judgeNewTarget(standings, value: value)
+			some(refutedNames) then self.judgeRefuted(refutedNames, standings: standings, value: value)
 		end 'refuted'
 	end 'judge'
 
@@ -373,19 +420,19 @@ type Pasting
 	end 'namesLibrary'
 
 	// judgeNewTarget judges the library's name and the aliases over `long`, and with one of those to change the functions too.
-	function judgeNewTarget(mutates self, standings Occurrences, value String) throws NoLines
+	function judgeNewTarget(mutates self, standings Occurrences, value String)
 		for standing in standings 'names'
 			match standing.written.kind 'kind'
 				libraryName or
-				longAlias then try self.judgeOne(standing, own: self.spelledText(standing, value: value))
+				longAlias then self.judgeOne(standing, own: self.spelledText(standing, value: value))
 				foreignFunction or
 				declaration then continue 'names'
 			end 'kind'
 		end 'names'
-		if wraps.isEmpty() and armed.isEmpty() then return
+		if wraps.isEmpty() and armed.isEmpty() and hands.isEmpty() then return
 		for standing in standings 'functions'
 			match standing.written.kind 'kind'
-				foreignFunction then try self.judgeOne(standing, own: self.keptFunction(standing))
+				foreignFunction then self.judgeOne(standing, own: self.keptFunction(standing))
 				libraryName or
 				longAlias or
 				declaration then continue 'functions'
@@ -394,7 +441,7 @@ type Pasting
 	end 'judgeNewTarget'
 
 	// judgeRefuted gives each refuted declaration, and each type that one is written with, what the target's own file has.
-	function judgeRefuted(mutates self, refutedNames RefutedNames, standings Occurrences, value String) throws NoLines
+	function judgeRefuted(mutates self, refutedNames RefutedNames, standings Occurrences, value String)
 		var refuted = KeySet.new()
 		var queue = StringArray.create(0)
 		for name in refutedNames 'refuted'
@@ -409,9 +456,9 @@ type Pasting
 			if not judged.has(key) then continue 'standings'
 			match standing.written.kind 'kind'
 				libraryName or
-				longAlias then try self.judgeOne(standing, own: self.spelledText(standing, value: value))
+				longAlias then self.judgeOne(standing, own: self.spelledText(standing, value: value))
 				foreignFunction or
-				declaration then try self.judgeOne(standing, own: self.generatedText(standing, isRefuted: refuted.has(key)))
+				declaration then self.judgeOne(standing, own: self.generatedText(standing, isRefuted: refuted.has(key)))
 			end 'kind'
 		end 'standings'
 	end 'judgeRefuted'
@@ -525,19 +572,23 @@ type Pasting
 		throw NoLines.because("`has library` of '{typeName}' in {path} names no constant: give it `let {libraryConstant(typeName)} = {value}` of its own under `#if`")
 	end 'judgeClause'
 
-	// judgeOne decides what one declaration needs: nothing, a `#if` round its lines, or an arm of the block that it stands in.
-	function judgeOne(mutates self, standing Occurrence, own Option with String) throws NoLines
+	// judgeOne decides what one declaration needs: nothing, a `#if` round its lines, an arm of the block that it stands in, or
+	// a change by hand.
+	function judgeOne(mutates self, standing Occurrence, own Option with String)
 		let kept = source.textOf(standing)
 		if not standing.isCompiled 'elsewhere'
 			if not own.isSome() then return
 			if not closings.has(standing.first) then panic("safeffigen: a declaration that {cTarget.rawValue} leaves out stands under no `#if`")
 			let line = closings.getOr(standing.first, fallback: 0)
 			arms.insert(line, value: "{arms.getOr(line, fallback: "")}{own.clone().unwrap()}")
-			armed.push(Arm.make(standing.written.clone(), own: own.clone().unwrap()))
+			armed.push(Arm.make(standing.written.clone(), own: own.clone().unwrap(), closing: line))
 			return
 		end 'elsewhere'
 		if own.isSome() and codeOf(own.clone().unwrap()) == codeOf(kept) then return
-		if closings.has(standing.first) then throw NoLines.because(self.conditionalText(standing.written, own: own))
+		if closings.has(standing.first) 'conditional'
+			hands.push(Hand.make(standing.written.name.clone(), own: own.clone(), first: standing.first, last: standing.last))
+			return
+		end 'conditional'
 		if not own.isSome() and not wraps.isEmpty() 'joined'
 			var before = table.itemAt(wraps, at: table.predecessor(wraps.count())).clone()
 			if not before.own.isSome() and table.successor(before.last) == standing.first 'next'
@@ -585,16 +636,10 @@ type Pasting
 		return kept.replace("int({rangeText(otherBits, isSigned: isSigned)})", with: "int({rangeText(bits, isSigned: isSigned)})")
 	end 'ownAlias'
 
-	function conditionalText(written Written, own Option with String) returns String
-		let start = "'{written.name}' of {path} stands under a condition that holds for {cTarget.rawValue}"
-		return match own 'own'
-			some(wanted) gives "{start}: change its `#if` by hand, so that {cTarget.rawValue} has `{declarationOf(wanted)}`"
-			none gives "{start}, which has no such declaration: change its `#if` by hand"
-		end 'own'
-	end 'conditionalText'
-
-	// pasted is the one run of lines that holds all that changes.
-	function pasted() returns LinesForTarget throws NoLines
+	// pasted is the one run of lines that holds all that changes, with every change that a person is to make where a
+	// declaration takes none.
+	function pasted(mutates self) returns LinesForTarget
+		self.handDeadArms()
 		var from = source.lines.count()
 		var to = 0 as Count
 		var starts = LineNumbers.new()
@@ -608,7 +653,32 @@ type Pasting
 			from = min(from, closing)
 			to = max(to, closing)
 		end 'arms'
-		if from > to then return LinesForTarget.holds
+		let eol = lineEndBefore(source.text, at: source.text.byteLength())
+		var run = Option.none as Option with PastedLines
+		if from <= to 'lines'
+			let written = self.rewritten(from, to: to, starts: starts, changes: Hands.create(0))
+			run = Option.some(PastedLines.make(table.successor(from), lastLine: table.successor(to), text: written.replace("\n", with: eol)))
+		end 'lines'
+		if hands.isEmpty() 'whole'
+			return match consumes run 'run'
+				some(lines) gives LinesForTarget.paste(lines)
+				none gives LinesForTarget.holds
+			end 'run'
+		end 'whole'
+		var changes = HandChanges.create(0)
+		for at in 0 upto source.lines.count() 'order'
+			for hand in hands 'hands'
+				if hand.first == at then changes.push(HandChange.make(hand.name.clone(), lines: hand.own.clone()))
+			end 'hands'
+		end 'order'
+		// Every line is given an end, and the text had none after its last.
+		let made = self.rewritten(0, to: table.predecessor(source.lines.count()), starts: starts, changes: hands)
+		let changed = (try made.cutSuffix("\n") otherwise panic("safeffigen: rewritten declarations that end no line")).clone()
+		return LinesForTarget.byHand(changes, pasted: run, changed: changed.replace("\n", with: eol))
+	end 'pasted'
+
+	// rewritten is the lines from from to to with each wrap and new arm that stands among them, and each of changes made.
+	function rewritten(from Count, to Count, starts LineNumbers, changes Hands) returns String
 		var written = ""
 		var at = from
 		while at <= to 'lines'
@@ -619,32 +689,58 @@ type Pasting
 				at = table.successor(wrap.last)
 				continue 'lines'
 			end 'wrapped'
-			if arms.has(at) then written = "{written}{indentationAt(line, at: line.byteLength())}#elseif {conditionText([cTarget.rawValue], among: targets)}\n{arms.getOr(at, fallback: "")}"
-			written = "{written}{line}\n"
-			at = table.successor(at)
+			if arms.has(at) then written = "{written}{self.armAt(at)}"
+			var next = table.successor(at)
+			var held = "{line}\n"
+			var added = ""
+			for change in changes 'changes'
+				if change.first != at then continue 'changes'
+				let own = change.own.clone().unwrap() if change.own.isSome() else ""
+				if change.isAdded 'added'
+					added = "{added}{indentedAs(own, like: line)}"
+				end 'added' else 'replaced'
+					held = own
+					next = table.successor(change.last)
+				end 'replaced'
+			end 'changes'
+			written = "{written}{held}{added}"
+			at = next
 		end 'lines'
-		try self.requireArmsTaken(written, from: from, to: to)
-		let eol = lineEndBefore(source.text, at: source.text.byteLength())
-		return LinesForTarget.paste(PastedLines.make(table.successor(from), lastLine: table.successor(to), text: written.replace("\n", with: eol)))
-	end 'pasted'
+		return written
+	end 'rewritten'
 
-	// requireArmsTaken refuses where the target does not compile what a new arm declares: the block holds for it in an arm that
-	// is there, or ends in `#else`, after which no arm is read.
-	function requireArmsTaken(written String, from Count, to Count) throws NoLines
-		if armed.isEmpty() then return
-		var made = StringArray.create(0)
-		for (at, line) in source.lines.enumerated() 'lines'
-			if at as Count == from then made.push(written.clone())
-			if (at as Count) < from or at as Count > to then made.push("{line}\n")
-		end 'lines'
-		let taken = match consumes parsedSource(DirectorySource.make(path, text: made.joined()), target: targetOf(cTarget)) 'parsed'
-			parsed(m) gives keysOf(writtenIn(m, typeName: typeName, constant: constant))
-			refused(_) gives KeySet.new()
-		end 'parsed'
-		for arm in armed 'armed'
-			if not taken.has(arm.written.key()) then throw NoLines.because("'{arm.written.name}' of {path} is left out by a `#if` that can take no arm for {cTarget.rawValue}: change it by hand, so that {cTarget.rawValue} has `{declarationOf(arm.own)}`")
-		end 'armed'
-	end 'requireArmsTaken'
+	// armAt is the new arm of the block whose `#endif` is at closing.
+	function armAt(closing Count) returns String
+		let line = table.itemAt(source.lines, at: closing)
+		return "{indentationAt(line, at: line.byteLength())}#elseif {conditionText([cTarget.rawValue], among: targets)}\n{arms.getOr(closing, fallback: "")}"
+	end 'armAt'
+
+	// handDeadArms leaves to a person each new arm whose declaration the target would not compile: the block holds for it in
+	// an arm that is there, or ends in `#else`, after which no arm is read.
+	function handDeadArms(mutates self)
+		var live = LineTexts.new()
+		for entry in arms.inKeyOrder() 'arms'
+			let closing = arms.keyAt(entry)
+			var made = StringArray.create(0)
+			for (at, line) in source.lines.enumerated() 'lines'
+				if at as Count == closing then made.push(self.armAt(closing))
+				made.push("{line}\n")
+			end 'lines'
+			let taken = match consumes parsedSource(DirectorySource.make(path, text: made.joined()), target: targetOf(cTarget)) 'parsed'
+				parsed(m) gives keysOf(writtenIn(m, typeName: typeName, constant: constant))
+				refused(_) gives KeySet.new()
+			end 'parsed'
+			for arm in armed 'armed'
+				if arm.closing != closing then continue 'armed'
+				if taken.has(arm.written.key()) 'taken'
+					live.insert(closing, value: arms.getOr(closing, fallback: "").clone())
+				end 'taken' else 'dead'
+					hands.push(Hand.make(arm.written.name.clone(), own: Option.some(arm.own.clone()), first: closing, last: closing, isAdded: true))
+				end 'dead'
+			end 'armed'
+		end 'arms'
+		arms = live
+	end 'handDeadArms'
 
 	function wrapped(wrap Wrap, indent String) returns String
 		var texts = TargetTexts.create(0)
@@ -682,16 +778,6 @@ function keysOf(written WrittenList) returns KeySet
 	end 'written'
 	return keys
 end 'keysOf'
-
-// declarationOf is a declaration on one line, without the comments above it.
-function declarationOf(written String) returns String
-	var held = StringArray.create(0)
-	for line in written.split("\n") 'lines'
-		let code = line.trim().clone()
-		if not code.isEmpty() and not code.startsWith("//") then held.push(code)
-	end 'lines'
-	return held.joined(separator: " ")
-end 'declarationOf'
 
 // firstIndentation is what the first line of lines starts with.
 function firstIndentation(lines String) returns String

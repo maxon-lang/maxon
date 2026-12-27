@@ -1,0 +1,213 @@
+// What a build or a check says of a file of declarations that several targets share and that does not hold for its target: the
+// lines to paste or the changes to make by hand, and of each declaration that a comparison refutes whether those settle it.
+// Whether they do is asked of the program with every change made, compiled and compared as the program itself was.
+
+// Refutation is a declaration that a comparison refutes, by the error that says so, which is the one at index at of the run's.
+// settled is what that error says instead where the changes to a shared file settle it, none where the file is of one target.
+type Refutation
+	let declared as safeffigen.RefutedName
+	let at as Count
+	let settled as Option with String
+
+	static function make(consumes declared safeffigen.RefutedName, at Count, consumes settled Option with String) returns Self
+		return Self{declared: declared, at: at, settled: settled}
+	end 'make'
+end 'Refutation'
+
+typealias Refutations = Array with Refutation
+
+// EntryRefutations are what the comparison of an entry with what its plan read refutes.
+type EntryRefutations
+	let entry as projectfile.ForeignEntry
+	let plan as DeclarationsPlan
+	let refuted as Refutations
+
+	static function make(consumes entry projectfile.ForeignEntry, consumes plan DeclarationsPlan, consumes refuted Refutations) returns Self
+		return Self{entry: entry, plan: plan, refuted: refuted}
+	end 'make'
+end 'EntryRefutations'
+
+typealias EntryRefutationList = Array with EntryRefutations
+
+// ChangedFile is an entry whose shared file is to change, with the text that its target reads once it has.
+type ChangedFile
+	let refutations as EntryRefutations
+	let text as String
+
+	static function make(consumes refutations EntryRefutations, consumes text String) returns Self
+		return Self{refutations: refutations, text: text}
+	end 'make'
+end 'ChangedFile'
+
+typealias ChangedFiles = Array with ChangedFile
+
+// sharedChangesOf is what each shared file of refutations is to change, and each error of errs that those changes settle says
+// so from here on. root is that of the program and files what the compile that was compared read, and over and kept are as
+// plannedFrom takes them.
+function sharedChangesOf(mutates errs diag.ErrorList, refutations EntryRefutationList, root String, consumes files project.SourceFiles, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none) returns diag.ErrorList
+	var changes = diag.ErrorList.create(0)
+	var changed = ChangedFiles.create(0)
+	for each in refutations 'entries'
+		if each.plan.sharers.isEmpty() or each.refuted.isEmpty() then continue 'entries'
+		let path = each.plan.line.output.clone()
+		let held = textOver(over, path: path)
+		if not held.isSome() 'gone'
+			addSharedLines(changes, entry: each.entry, target: options.target.name(), lines: safeffigen.LinesForTarget.refused("{path} cannot be read"))
+			continue 'entries'
+		end 'gone'
+		let declarations = held.unwrap()
+		var names = safeffigen.RefutedNames.create(0)
+		for refutation in each.refuted 'refuted'
+			names.push(refutation.declared.clone())
+		end 'refuted'
+		let lines = refutedLines(each.plan, declarations: declarations, names: names, options: options, kept: kept)
+		match lines 'lines'
+			paste(pasted) then changed.push(ChangedFile.make(each.clone(), text: pasted.appliedTo(declarations)))
+			byHand(_, _, text) then changed.push(ChangedFile.make(each.clone(), text: text.clone()))
+			holds or
+			refused then break
+		end 'lines'
+		addSharedLines(changes, entry: each.entry, target: options.target.name(), lines: lines)
+	end 'entries'
+	if not changed.isEmpty() then addSettled(errs, changed: changed, root: root, files: files, options: options, kept: kept)
+	return changes
+end 'sharedChangesOf'
+
+// addSettled puts in errs what is said of each difference that is gone once every file of changed reads as it says, and what
+// the next build then adds to it is added. Where that program does not compile, each stays as it is said.
+function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root String, consumes files project.SourceFiles, options Options, kept KeptBare)
+	var texts = project.SourceFileList.create(0)
+	for each in changed 'texts'
+		texts.push(project.SourceFile.make(each.refutations.plan.line.output.clone(), text: each.text.clone()))
+	end 'texts'
+	var pasted = files.clone()
+	let changedFiles = project.SourceFiles.overDisk(heldOver(pasted.take(), held: freeze(texts)))
+	let place = ProgramPlace.make(root.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed())
+	var held = project.SourceFileList.create(0)
+	for each in changed 'planned'
+		let path = pathInProgram(place, path: each.refutations.plan.line.output)
+		held.push(project.SourceFile.make(path, text: textPlannedAfter(each, over: changedFiles, options: options, kept: kept)))
+	end 'planned'
+	var p as ast.Project
+	match consumes changedProgram(place, files: files, held: held, options: options) 'compiled'
+		some(compiled) then p = compiled
+		none then return
+	end 'compiled'
+	for each in changed 'compared'
+		let plan = each.refutations.plan.clone()
+		let checked = comparedInProgram(p, plan: plan, options: options, kept: kept)
+		match checked 'checked'
+			compared then break
+			uncompiled or
+			noForeignType then continue 'compared'
+		end 'checked'
+		var unsaid = diag.ErrorList.create(0)
+		let still = addDifferences(unsaid, entry: each.refutations.entry, checked: checked, plan: plan, options: options)
+		for refutation in each.refutations.refuted 'refuted'
+			if still.containsWhere(function(other Refutation) gives isSameDeclaration(other.declared, b: refutation.declared)) then continue 'refuted'
+			if not refutation.settled.isSome() then panic("driver: a declaration of a shared file that is refuted has nothing to say once it is settled")
+			var said = table.itemAt(errs, at: refutation.at).clone()
+			said.message = refutation.settled.clone().unwrap()
+			try errs.set(refutation.at, value: said) otherwise panic("driver: a refutation past the errors")
+		end 'refuted'
+	end 'compared'
+end 'addSettled'
+
+// comparedInProgram is the comparison of the declarations that p holds with what plan read.
+function comparedInProgram(p ast.Project, plan DeclarationsPlan, options Options, kept KeptBare) returns CheckedDirectory
+	let program = ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options)
+	return comparedEntry(program, line: plan.line, reading: plan.reading, options: options, bare: kept)
+end 'comparedInProgram'
+
+function isSameDeclaration(a safeffigen.RefutedName, b safeffigen.RefutedName) returns bool
+	return a.isFunction == b.isFunction and a.name == b.name
+end 'isSameDeclaration'
+
+// textPlannedAfter is the text of the file of changed with what the next build adds to it.
+function textPlannedAfter(changed ChangedFile, over project.SourceFiles, options Options, kept KeptBare) returns String
+	let plan = changed.refutations.plan.clone()
+	let planned = try plannedFrom(plan.line, sharers: plan.sharers, reading: plan.reading.clone(), options: options, over: over, kept: kept) otherwise return changed.text.clone()
+	var added = Option.none as Option with String
+	match consumes planned 'planned'
+		planned(next) then added = next.written()
+		refused then break
+	end 'planned'
+	return match consumes added 'added'
+		some(text) gives text
+		none gives changed.text.clone()
+	end 'added'
+end 'textPlannedAfter'
+
+// changedProgram is the program at place that files give with held over them, with each other file that then does not compile
+// left empty: the code that calls a declaration says nothing of what it is. None where it does not compile so either.
+function changedProgram(place ProgramPlace, consumes files project.SourceFiles, held project.SourceFileList, options Options) returns Option with ast.Project
+	let compiling = declarationsOptions(place, options: options.comparing())
+	var texts = held.clone()
+	while true 'attempts'
+		var errs = diag.ErrorList.create(0)
+		var over = files.clone()
+		let p = compiledDeclarations(place, files: project.SourceFiles.overDisk(heldOver(over.take(), held: freeze(texts.clone()))), options: compiling, errs: errs, settles: waitsForNone)
+		if errs.isEmpty() then return Option.some(p)
+		var isNarrowed = false
+		for error in errs 'errors'
+			if error.file == "" or holdsText(held, path: error.file) then return Option.none
+			if holdsText(texts, path: error.file) then continue 'errors'
+			texts.push(project.SourceFile.make(error.file.clone(), text: ""))
+			isNarrowed = true
+		end 'errors'
+		if not isNarrowed then return Option.none
+	end 'attempts'
+end 'changedProgram'
+
+function holdsText(texts project.SourceFileList, path String) returns bool
+	return texts.containsWhere(function(text project.SourceFile) gives project.samePlace(text.path, b: path))
+end 'holdsText'
+
+// addSharedLines adds to errs what makes entry's file of declarations hold for target, or why that cannot be said. It stands
+// at the start of the file, whose lines the message names as the check read them.
+function addSharedLines(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, target String, consumes lines safeffigen.LinesForTarget)
+	match consumes lines 'lines'
+		holds then return
+		paste(pasted) then addPasted(errs, pasted: pasted, entry: entry, target: target)
+		byHand(changes, pasted, _) then addByHand(errs, changes: changes, pasted: pasted, entry: entry, target: target)
+		refused(why) then errs.push(atDeclarations(entry, message: diag.foreignSharedByHand(why, entry: entry.name, projectFile: entry.projectFileName())))
+	end 'lines'
+end 'addSharedLines'
+
+function addPasted(mutates errs diag.ErrorList, pasted safeffigen.PastedLines, entry projectfile.ForeignEntry, target String)
+	errs.push(atDeclarations(entry, message: diag.foreignSharedLines(entry.output, entry: entry.name, projectFile: entry.projectFileName(), target: target, lines: linesNamed(pasted), text: "\n{pasted.text.trimEnd()}")))
+end 'addPasted'
+
+// addByHand adds the lines to paste, where there are any, and what is to be changed by hand.
+function addByHand(mutates errs diag.ErrorList, changes safeffigen.HandChanges, pasted Option with safeffigen.PastedLines, entry projectfile.ForeignEntry, target String)
+	if pasted.isSome() then addPasted(errs, pasted: pasted.clone().unwrap(), entry: entry, target: target)
+	errs.push(atDeclarations(entry, message: handMessage(changes, entry: entry, target: target)))
+end 'addByHand'
+
+// handMessage names every declaration of changes, and ends with the lines of each that the target is to have.
+function handMessage(changes safeffigen.HandChanges, entry projectfile.ForeignEntry, target String) returns String
+	var given = StringArray.create(0)
+	var gone = StringArray.create(0)
+	var texts = StringArray.create(0)
+	for change in changes 'changes'
+		let name = "`{change.name}`"
+		if change.lines.isSome() 'given'
+			given.push(name)
+			texts.push(change.lines.clone().unwrap().trimEnd().clone())
+		end 'given' else 'absent'
+			gone.push(name)
+		end 'absent'
+	end 'changes'
+	if given.isEmpty() then return diag.foreignSharedByHandGone(entry.output, entry: entry.name, projectFile: entry.projectFileName(), names: gone.joined(separator: ", "), target: target)
+	let without = "" if gone.isEmpty() else " and not {gone.joined(separator: ", ")}"
+	return diag.foreignSharedByHandLines(entry.output, entry: entry.name, projectFile: entry.projectFileName(), names: given.joined(separator: ", "), target: target, without: without, text: "\n{texts.joined(separator: "\n\n")}")
+end 'handMessage'
+
+function atDeclarations(entry projectfile.ForeignEntry, consumes message String) returns diag.CompileError
+	let path = try FilePath.from(entry.output) otherwise panic("driver: {entry.output}, which was read, is no path")
+	return diag.CompileError.at(diag.errForeignDiffers, message: message, file: path.path.clone(), line: 1, col: 1)
+end 'atDeclarations'
+
+function linesNamed(lines safeffigen.PastedLines) returns String
+	return "line {lines.firstLine}" if lines.firstLine == lines.lastLine else "lines {lines.firstLine} to {lines.lastLine}"
+end 'linesNamed'

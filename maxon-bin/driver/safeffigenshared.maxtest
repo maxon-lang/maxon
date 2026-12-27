@@ -209,29 +209,18 @@ end 'linesFor'
 // pastedInto is declarations with the lines that own's build gives put in place of those that it names.
 function pastedInto(declarations String, name String, own SharedTarget, others SharedTargets) returns String
 	return match consumes linesFor(declarations, name: name, own: own, others: others) 'answer'
-		paste(lines) gives withLines(declarations, lines: lines)
+		paste(lines) gives lines.appliedTo(declarations)
+		byHand(_, _, _) gives panic("{own.cTarget.rawValue} is to change by hand:\n{declarations}")
 		holds gives panic("{own.cTarget.rawValue} has nothing to paste into:\n{declarations}")
 		refused(why) gives panic("nothing to paste: {why}")
 	end 'answer'
 end 'pastedInto'
 
-function withLines(declarations String, lines safeffigen.PastedLines) returns String
-	var made = StringArray.create(0)
-	for (at, line) in declarations.split("\n").enumerated() 'lines'
-		let number = table.successor(at as Count)
-		if number == lines.firstLine 'first'
-			let text = try lines.text.cutSuffix("\n") otherwise panic("lines to paste that do not end a line:\n{lines.text}")
-			made.push(text.clone())
-		end 'first'
-		if number < lines.firstLine or number > lines.lastLine then made.push(line.clone())
-	end 'lines'
-	return made.joined(separator: "\n")
-end 'withLines'
-
 function expectNoLines(declarations String, name String, own SharedTarget, others SharedTargets)
 	match consumes linesFor(declarations, name: name, own: own, others: others) 'answer'
 		holds then return
 		paste(lines) then panic("{own.cTarget.rawValue} is told to paste from line {lines.firstLine}:\n{lines.text}")
+		byHand(_, _, changed) then panic("{own.cTarget.rawValue} is to change by hand, into:\n{changed}")
 		refused(why) then panic("{own.cTarget.rawValue} is refused: {why}")
 	end 'answer'
 end 'expectNoLines'
@@ -285,28 +274,84 @@ function expectRefusedLines(declarations String, own SharedTarget, others Shared
 		refused(said) then expectLines(said, expected: why, label: "why no lines are given")
 		holds then panic("nothing stands against {own.cTarget.rawValue}:\n{declarations}")
 		paste(lines) then panic("lines are given:\n{lines.text}")
+		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
 	end 'answer'
 end 'expectRefusedLines'
 
-test 'where no lines can be given, that is said with what to change'
+// ByHand is what own's build says where declarations take no line to paste: each change as its name and its lines, apart by a
+// space, and the declarations once all is done.
+type ByHand
+	let changes as String
+	let changed as String
+	// hasLines is whether lines to paste come with the changes.
+	let hasLines as bool
+
+	static function of(declarations String, own SharedTarget, others SharedTargets) returns ByHand
+		return match consumes linesFor(declarations, name: "paste", own: own, others: others) 'answer'
+			byHand(changes, pasted, changed) gives ByHand{changes: changesSaid(changes), changed: changed.clone(), hasLines: pasted.isSome()}
+			holds gives panic("nothing stands against {own.cTarget.rawValue}:\n{declarations}")
+			paste(lines) gives panic("lines are given:\n{lines.text}")
+			refused(why) gives panic("refused: {why}")
+		end 'answer'
+	end 'of'
+end 'ByHand'
+
+// expectByHand holds own's build to give changes to make by hand, after which the declarations agree with its header.
+function expectByHand(declarations String, own SharedTarget, others SharedTargets, changes String) returns ByHand throws TestFailure
+	let byHand = ByHand.of(declarations, own: own, others: others)
+	try Expect.equal(byHand.changes, expected: changes)
+	expectAgrees(byHand.changed, header: headerFixture("paste.h"), targets: [own.clone()])
+	return byHand
+end 'expectByHand'
+
+function changesSaid(changes safeffigen.HandChanges) returns String
+	var said = StringArray.create(0)
+	for change in changes 'changes'
+		let lines = change.lines.clone().unwrap().trim().clone() if change.lines.isSome() else "none"
+		said.push("{change.name} {lines}")
+	end 'changes'
+	return said.joined(separator: "\n")
+end 'changesSaid'
+
+test 'where no lines can be given, that is said'
 	let written = sharedText("paste", own: windowsShared(), others: SharedTargets.create(0))
 	let literal = replacedIn(written, old: "has library libLibrary", made: "has library \"lib.dll\"")
 	expectRefusedLines(literal, own: pasteLinux(), others: [windowsShared()], why: "`has library` of 'Lib' in held.maxon names no constant: give it `let libLibrary = \"liblib.so\"` of its own under `#if`")
 	// A literal that says the target's library already stands, wherever its clause is written.
 	let same = replacedIn(written, old: " has library libLibrary\n", made: "\n\thas library \"liblib.so\"\n\n")
 	try Expect.contains(pastedInto(same, name: "paste", own: pasteLinux(), others: [windowsShared()]), needle: "\thas library \"liblib.so\"\n")
-	let held = replacedIn(written, old: "let libLibrary = \"lib.dll\"\n", made: "#if os(Windows) or os(Linux)\n\tlet libLibrary = \"lib.dll\"\n#endif\n")
-	expectRefusedLines(held, own: pasteLinux(), others: [windowsShared()], why: "'libLibrary' of held.maxon stands under a condition that holds for x64-linux: change its `#if` by hand, so that x64-linux has `let libLibrary = \"liblib.so\"`")
 	expectRefusedLines("foreign function\n", own: pasteLinux(), others: [windowsShared()], why: "held.maxon does not parse")
+end 'where no lines can be given, that is said'
+
+test 'every declaration that takes no line to paste is given to change by hand, at once'
+	let written = sharedText("paste", own: windowsShared(), others: SharedTargets.create(0))
+	let held = replacedIn(written, old: "let libLibrary = \"lib.dll\"\n", made: "#if os(Windows) or os(Linux)\n\tlet libLibrary = \"lib.dll\"\n#endif\n")
+	let byHand = try expectByHand(held, own: pasteLinux(), others: [windowsShared()], changes: "libLibrary let libLibrary = \"liblib.so\"")
+	try Expect.contains(byHand.changed, needle: "#if os(Windows) or os(Linux)\n\tlet libLibrary = \"liblib.so\"\n#endif\n")
 	// A new arm would be dead after one that holds for Linux already, and is no syntax after `#else`.
 	let run = "\t// int lib_run(row_id row, enum mode m);\n\tforeign function lib_run(row row_id, m mode) returns CInt\n"
-	let dead = "'lib_run' of held.maxon is left out by a `#if` that can take no arm for x64-linux: change it by hand, so that x64-linux has `foreign function lib_run(row row_id, m mode) returns CInt`"
 	let other = "\t// int lib_other(long a);\n\tforeign function lib_other(a CLong) returns CInt\n"
 	for word in ["#elseif os(Linux)", "#else"] 'words'
 		let chained = replacedIn(replacedIn(written, old: other, made: ""), old: run, made: "\t#if os(Windows)\n{indentedMore(run)}\t{word}\n{indentedMore(other)}\t#endif\n")
-		expectRefusedLines(chained, own: pasteLinux(), others: [windowsShared()], why: dead)
+		_ = try expectByHand(chained, own: pasteLinux(), others: [windowsShared()], changes: "lib_run // int lib_run(row_id row, enum mode m);\n\t\tforeign function lib_run(row row_id, m mode) returns CInt")
 	end 'words'
-end 'where no lines can be given, that is said with what to change'
+	// A block that takes no arm keeps no other block from its own.
+	let macos = SharedTarget.of(cheader.CTarget.arm64Macos, only: ["lib_*"])
+	let two = headerFixture("paste.x64-windows+x64-linux.txt")
+	let mixed = replacedIn(replacedIn(two, old: other, made: ""), old: run, made: "\t#if os(Windows)\n{indentedMore(run)}\t#else\n{indentedMore(other)}\t#endif\n")
+	let third = try expectByHand(mixed, own: macos, others: [windowsShared(), pasteLinux()], changes: "lib_run // int lib_run(row_id row, enum mode m);\n\t\tforeign function lib_run(row row_id, m mode) returns CInt")
+	try Expect.isTrue(third.hasLines, message: "no lines to paste are given:\n{third.changed}")
+	try Expect.contains(third.changed, needle: "#elseif os(macOS)\n\tlet libLibrary = \"/usr/lib/liblib.dylib\"\n#endif\n")
+end 'every declaration that takes no line to paste is given to change by hand, at once'
+
+test 'a function that a target lacks under a `#if` that holds for it is named with the lines to paste for the rest'
+	let written = sharedText("paste", own: pasteLinux(), others: SharedTargets.create(0))
+	let posix = "\t// int posix_call(int a);\n\tforeign function posix_call(a CInt) returns CInt\n"
+	let held = replacedIn(written, old: posix, made: "\t#if os(Windows) or os(Linux)\n{indentedMore(posix)}\t#endif\n")
+	let byHand = try expectByHand(held, own: windowsShared(), others: [pasteLinux()], changes: "posix_call none")
+	try Expect.isTrue(byHand.hasLines, message: "no lines to paste are given:\n{byHand.changed}")
+	try Expect.isFalse(byHand.changed.contains("posix_call"), message: "the function is left in:\n{byHand.changed}")
+end 'a function that a target lacks under a `#if` that holds for it is named with the lines to paste for the rest'
 
 test 'a library constant that another file declares is not asked of the declarations'
 	let written = sharedText("paste", own: windowsShared(), others: [pasteLinux()])
@@ -315,5 +360,6 @@ test 'a library constant that another file declares is not asked of the declarat
 		holds then return
 		refused(why) then panic("refused: {why}")
 		paste(lines) then panic("lines are given:\n{lines.text}")
+		byHand(_, _, changed) then panic("changes by hand are given, into:\n{changed}")
 	end 'answer'
 end 'a library constant that another file declares is not asked of the declarations'
