@@ -14,8 +14,11 @@ let gatePortSuffix = ".port"
 
 let gateLoopback = "127.0.0.1"
 
-// gateTellMs bounds the connection that tells a test of a piece of work, so that a test that no longer listens holds up nothing.
+// gateTellMs bounds each step of telling a test of a piece of work, so that a test that no longer listens holds up nothing.
 let gateTellMs = 1000
+
+// quietGatePollMs is how often a held quiet gate is looked at.
+export let quietGatePollMs = 10 as Milliseconds
 
 // WorkGate is a kind of work that a server test holds, by the suffix that ends its gate file's name after a
 // place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
@@ -86,6 +89,12 @@ export type WorkGates
 		return self.holds(WorkGate.build, name: name) and self.told(WorkGate.build, name: name)
 	end 'holdsBuildOf'
 
+	// holdsQuietOf is whether the quiet gate named for name holds its time. Each look that finds it held tells of it (told) and stands
+	// until the test has let the connection go, so that a test can open the gate right after a look.
+	export function holdsQuietOf(name String) returns bool
+		return self.holds(WorkGate.quiet, name: name) and self.told(WorkGate.quiet, name: name, stands: true)
+	end 'holdsQuietOf'
+
 	export function holdsTimeout(first bool) returns bool
 		return self.holds(WorkGate.timeout, name: callGateName) and (not first or self.told(WorkGate.timeout, name: callGateName))
 	end 'holdsTimeout'
@@ -100,8 +109,9 @@ export type WorkGates
 	end 'awaitSessionEnd'
 
 	// told comes to the test that listens for the work of the gate of the kind gate named for the place name, where one does, so that
-	// the test waits for the work it means to watch and never for a time to pass. It is whether there are gates.
-	function told(gate WorkGate, name String) returns bool
+	// the test waits for the work it means to watch and never for a time to pass, and where it stands, goes on once the test has ended
+	// the connection. It is whether there are gates.
+	function told(gate WorkGate, name String, stands bool = false) returns bool
 		var file as FilePath
 		match self.fileNamed("{name}{gate.suffix()}{gatePortSuffix}") 'portFile'
 			some(path) then file = path.clone()
@@ -111,6 +121,10 @@ export type WorkGates
 		let port = try (try int.fromString(written) otherwise return true) as NetworkPort otherwise return true
 		var test = try TcpClient.connect(gateLoopback, port: port, deadlineMs: gateTellMs) otherwise return true
 		_ = try test.send("{name}\n") otherwise 0
+		if stands 'stands'
+			try test.setReadDeadline(gateTellMs) otherwise ignore
+			_ = try test.readSome(1) otherwise ByteArray.create(0)
+		end 'stands'
 		try test.close() otherwise ignore
 		return true
 	end 'told'

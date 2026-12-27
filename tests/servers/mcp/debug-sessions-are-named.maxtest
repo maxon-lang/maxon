@@ -10,9 +10,6 @@ let IdleTempDirName = "mcp-debug-session-idle-temp"
 
 let IdleGatesDirName = "mcp-debug-session-idle-gates"
 
-// IdleGate stands for the time that a session is left with no call: it has passed once the gate's file is gone.
-let IdleGate = "debug.quiet"
-
 let SessionHandleLength = 32
 
 let OpenSessionLimit = 8
@@ -104,7 +101,7 @@ test 'a session left with no call past its idle bound ends with its program and 
 	let program = harness.stagedProgram(IdleCaseDirName, source: sleeperSource())
 	let temp = harness.freshCaseDir(IdleTempDirName)
 	let gates = harness.freshCaseDir(IdleGatesDirName)
-	harness.writeCorpusFile(gates, fileName: IdleGate, content: "held")
+	closeIdleGate(gates)
 	let dirs = [harness.testScratchDir().join(IdleCaseDirName), temp.clone(), gates.clone()]
 	var meeting = harness.Rendezvous.open()
 	var session = McpSession.start(environment: idleEnvironment(temp, gates: gates))
@@ -123,7 +120,9 @@ test 'a session left with no call past its idle bound ends with its program and 
 	end 'noPid'
 	meeting.close()
 	let builtWhileOpen = sidecarsUnder(temp)
-	harness.removeFile(gates.join(IdleGate))
+	try letIdleTimePass(gates) otherwise (e) 'unlooked'
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'unlooked'
 	let gone = harness.endOf(identity)
 	let found = "The program {identity} of the idle session: {gone}. The builds left: {sidecarsUnder(temp)}. The server: {session.managed.standing()}"
 	let (asked, after) = callReporting(session, request: toolCallRequest(5, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle)), found: found)

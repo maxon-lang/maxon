@@ -2,13 +2,10 @@ let IdleDebugCaseDirName = "mcp-http-idle-debug"
 
 let IdleDebugGatesDirName = "mcp-http-idle-debug-gates"
 
-// The gate stands for the time that a session is left with no call: it has passed once the gate's file is gone.
-let IdleDebugGate = "debug.quiet"
-
 test 'an idle debug session over http is ended with no request arriving'
 	let executable = harness.debuggeeIn(IdleDebugCaseDirName, source: sleeperSource())
 	let gates = harness.freshCaseDir(IdleDebugGatesDirName)
-	harness.writeCorpusFile(gates, fileName: IdleDebugGate, content: "held")
+	closeIdleGate(gates)
 	let dirs = [harness.testScratchDir().join(IdleDebugCaseDirName), gates.clone()]
 	var server = try startHttpServer(environment: Environment.inheritUpdating([McpGatesVariable: "{gates.path}"]))
 	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
@@ -24,7 +21,9 @@ function expectIdled(mutates server HttpMcpServer, handle String, executable Fil
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
 	end 'failed'
 	met.close()
-	harness.removeFile(gates.join(IdleDebugGate))
+	try letIdleTimePass(gates) otherwise (e) 'unlooked'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'unlooked'
 	let gone = harness.endOf(identity)
 	let standing = server.managed.standing()
 	let answered = answeredAfterIdling(server.address, handle: handle)

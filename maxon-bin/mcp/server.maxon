@@ -733,23 +733,23 @@ type Session
 		return earliest
 	end 'earliestIdleMs'
 
-	// armDebugIdle waits for the first of the idle sessions to have been idle long enough, where no wait is on already: a
-	// session that falls idle later than another has longer left, so the wait that is on ends no later than a new one would.
-	function armDebugIdle(mutates self)
-		if self.idleWaiting then return
+	// armDebugIdle waits for the first of the idle sessions to have been idle long enough, or, where a gate stands for that time
+	// (gated), for the next look at it.
+	function armDebugIdle(mutates self, gated bool)
 		let earliest = self.earliestIdleMs(Clock.nowMs())
 		if not earliest.isSome() then return
 		self.idleWaiting = true
-		let gated = self.gates.holds(project.WorkGate.quiet, name: DebugGateName)
 		self.events.push(async debugIdleEvent(gated, waitMs: earliest.unwrap()), source: EventSource.debugIdle)
 	end 'armDebugIdle'
 
 	// debugIdled ends the sessions that have been idle long enough. Where a gate stands for that time (gated), all idle ones
-	// once it opens.
+	// once it opens. The one look at the gate also arms the next wait: a second would take a gate that opened since for one that
+	// never was, and wait the whole of DebugIdleMs.
 	function debugIdled(mutates self, gated bool)
 		self.idleWaiting = false
-		if not gated or not self.gates.holds(project.WorkGate.quiet, name: DebugGateName) then self.endIdleSessions(Clock.nowMs(), all: gated)
-		self.armDebugIdle()
+		let held = gated and self.gates.holdsQuietOf(DebugGateName)
+		if not held then self.endIdleSessions(Clock.nowMs(), all: gated)
+		self.armDebugIdle(held)
 	end 'debugIdled'
 
 	// endIdleSessions ends each session idle for DebugIdleMs at nowMs, every idle one where all is set, with its program and its
@@ -849,7 +849,8 @@ type Session
 			some(reply) then self.replies.push(reply)
 			none then return
 		end 'answer'
-		self.armDebugIdle()
+		// A session that falls idle later than another has longer left, so a wait that is on ends no later than a new one would.
+		if not self.idleWaiting then self.armDebugIdle(self.gates.holdsQuietOf(DebugGateName))
 	end 'takeDebugLine'
 
 	function debugOutputEnded(mutates self, at Count, consumes problem Option with String)
@@ -1086,7 +1087,7 @@ end 'tickEvent'
 // debugIdleEvent ends the wait for an idle time, or, where a gate is gated and stands for that time, one pause between two
 // looks at it.
 function debugIdleEvent(gated bool, waitMs DurationMs) returns SessionEvent
-	sleep(QuietGatePollMs if gated else waitMs as Milliseconds)
+	sleep(project.quietGatePollMs if gated else waitMs as Milliseconds)
 	return SessionEvent.debugIdle(gated)
 end 'debugIdleEvent'
 
