@@ -1996,6 +1996,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 16:21:56 | 15ba6b28 | Debug Test is judged by the code that judges maxon test | 517951 | 9312 | 9161 | 9128 | 25798912 | 1965.6 | 2066.7 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5146 | 119995 | 2.0 | 1.5 | 0.3 | 29565 | — | 260021430914 (index 97.780038, 96c80f2d) |
 | 2026-12-27 16:24:20 | d7b0b345 | The list of a spent stack has the recursion with both its ends, wherever the stack pointer is | 518002 | 9343 | 9233 | 9020 | 25813824 | 1961.3 | 2065.8 | eric-pc x64-windows | Lint +34.6% since 04ea43cf | 5212 | 120010 | 1.2 | 1.8 | 2.1 | 29911 | — | 259953714127 (index 97.855374, 15ba6b28) |
 | 2026-12-27 16:32:27 | bd5057f4 | The reference's example of a run through WSL gives each run a token of its own | 518002 | 9325 | 9679 | 8999 | 25813824 | 1969.8 | 2068.5 | eric-pc x64-windows | Lint +34.2% since 04ea43cf | 5159 | 120012 | 1.7 | 1.8 | 1.4 | 29839 | — | 260115757595 (index 97.997241, d7b0b345) |
+| 2026-12-27 16:37:32 | eb7852b3 | An unknown name of a built-in type is refused with its diagnostic again | 518000 | 9374 | 8970 | 8939 | 25813632 | 1973.0 | 2070.1 | eric-pc x64-windows | Lint +33.5% since 04ea43cf | 5199 | 120012 | 4.3 | 0.1 | 1.2 | 29676 | — | 259950084342 (index 97.953207, bd5057f4) |
 
 ## Accepted rises
 
@@ -3151,6 +3152,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 16:21:56 | 15ba6b28 | eric-pc x64-windows | 6 | 49408517 | 11037.2 | 15625 | 1130.8 | 1.998 | 2.28 | 1.87 | — | 31543906 | 2.000 |
 | 2026-12-27 16:24:20 | d7b0b345 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15734 | 1140.2 | 1.998 | 2.50 | 1.92 | — | 31543906 | 2.000 |
 | 2026-12-27 16:32:27 | bd5057f4 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15671 | 1138.6 | 1.998 | 2.23 | 1.85 | — | 31543906 | 2.000 |
+| 2026-12-27 16:37:32 | eb7852b3 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15656 | 1135.6 | 1.998 | 1.85 | 1.79 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
