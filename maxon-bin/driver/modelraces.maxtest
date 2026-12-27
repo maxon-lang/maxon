@@ -17,10 +17,11 @@ end 'AccessCase'
 
 typealias AccessCases = Array with AccessCase
 
-// The record of a case holds its datum at 0, its flag at 8 and its own words from 16 on.
+// The record of a case holds its datum at 0, its flag at 8 and its own words from 16 on, and in its last two what the signal's handler and
+// the case's code read: the optimizer removes a plain load whose value nothing reads.
 let datumStored = "__Raw.storeWord(at, offset: 0, value: 1)"
 
-let datumLoaded = "_ = __Raw.loadWord(at, offset: 0)"
+let datumLoaded = "__Raw.storeWord(at, offset: 248, value: __Raw.loadWord(at, offset: 0))"
 
 let flagAwaited = "while __Raw.loadAcquire(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"
 
@@ -34,9 +35,9 @@ function accessCases() returns AccessCases
 	cases.push(AccessCase.ordered("Swapped", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 0, desired: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 1, desired: 2) != 1 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
 	cases.push(AccessCase.racing("UnswappedGives", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6)", second: "_ = __Raw.loadAcquire(at, offset: 8)\n\t{datumLoaded}"))
 	cases.push(AccessCase.ordered("UnswappedTakes", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
-	cases.push(AccessCase.racing("Overlapping", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "_ = __Raw.loadWord32(at, offset: 0)"))
-	cases.push(AccessCase.ordered("Neighbours", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "_ = __Raw.loadByte(at, offset: 4)"))
-	cases.push(AccessCase.racing("Copied", first: "__Raw.copyBytes(__Raw.wrappingAdd(at, right: 128), target: at, count: 40)", second: "_ = __Raw.loadByte(at, offset: 39)"))
+	cases.push(AccessCase.racing("Overlapping", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadWord32(at, offset: 0))"))
+	cases.push(AccessCase.ordered("Neighbours", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 4) as Count)"))
+	cases.push(AccessCase.racing("Copied", first: "__Raw.copyBytes(__Raw.wrappingAdd(at, right: 128), target: at, count: 40)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 39) as Count)"))
 	cases.push(AccessCase.racing("KernelBuffer", first: datumStored.clone(), second: "_ = __Raw.syscall2(linuxSysClockGettime, arg1: linuxClockMonotonic, arg2: at)"))
 	cases.push(AccessCase.ordered("Woken", first: "{datumStored}\n\twhile __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(at, right: 8), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1) == 0 'asleep'\n\t\t__Raw.spinPause()\n\tend 'asleep'", second: "futexWait(__Raw.wrappingAdd(at, right: 8), value: 0)\n\t{datumLoaded}"))
 	cases.push(AccessCase.racing("TimedOut", first: datumStored.clone(), second: "futexWaitFor(__Raw.wrappingAdd(at, right: 8), value: 0, nanos: 1000, time: __Raw.wrappingAdd(at, right: 128))\n\t{datumLoaded}"))
@@ -47,7 +48,7 @@ end 'accessCases'
 
 // twoThreads is what every program of the cases holds: the start of the second thread, whose context's scheduler word names the records
 // of the cases as its code reads no scheduler, and whose green thread's word is the record that its handler reads the datum of.
-let twoThreads = "let recordBytes = 256 as Count\n\nlet handlerFlags = 0x04000004 as Count\n\nfunction handle(signal Count, action Count)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: handlerFlags)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)\nend 'handle'\n\nfunction handlerOf(signal Count, action Count) returns Count\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: 0, arg3: action, arg4: linuxSignalMaskBytes)\n\treturn __Raw.loadWord(action, offset: linuxSigactionHandlerOffset)\nend 'handlerOf'\n\nfunction onSignal(signal Count, context Count, third Count)\n\tlet at = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\t_ = __Raw.loadWord(at, offset: 0)\n\t__Raw.storeWord(at, offset: 16, value: 1)\nend 'onSignal'\n"
+let twoThreads = "let recordBytes = 256 as Count\n\nlet handlerFlags = 0x04000004 as Count\n\nfunction handle(signal Count, action Count)\n\t__Raw.storeWord(action, offset: linuxSigactionHandlerOffset, value: __Raw.codeAddress(\"onSignal\"))\n\t__Raw.storeWord(action, offset: linuxSigactionFlagsOffset, value: handlerFlags)\n\t__Raw.storeWord(action, offset: linuxSigactionRestorerOffset, value: __Raw.signalReturnAddress())\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: 0, arg4: linuxSignalMaskBytes)\nend 'handle'\n\nfunction handlerOf(signal Count, action Count) returns Count\n\t_ = __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: 0, arg3: action, arg4: linuxSignalMaskBytes)\n\treturn __Raw.loadWord(action, offset: linuxSigactionHandlerOffset)\nend 'handlerOf'\n\nfunction onSignal(signal Count, context Count, third Count)\n\tlet at = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\t__Raw.storeWord(at, offset: 240, value: __Raw.loadWord(at, offset: 0))\n\t__Raw.storeWord(at, offset: 16, value: 1)\nend 'onSignal'\n"
 
 // threadsSource is the program of the cases: main does the first part of each, in order, and the thread it starts the second. Every edge but
 // the tid of the last case goes from main to the thread, so that a case with no edge has none from the cases before it.
