@@ -757,19 +757,26 @@ function hiddenLibraryText(of String, value String) returns String
 	return "{stagedLibraryText}\nfunction hidden() returns {of}\n\treturn {value}\nend 'hidden'\n"
 end 'hiddenLibraryText'
 
+// builtAroundStagedEdit are the builds, before and after the file edited holds after, of a program of the text main with the
+// lint tier judged, on the library that options were made with in made.
+function builtAroundStagedEdit(made TestDirectory, consumes options Options, main String, edited FilePath, after String) returns (PathBuild, PathBuild)
+	var judged = options
+	let program = made.madeBelow("program")
+	try File.writeText(made.root.join("program").join("main.maxon"), content: main) otherwise panic("the program cannot be written")
+	judged.checkedTier = diag.CodeTier.lint
+	let exe = stagedExecutable(made.path, name: "staged", target: hostTarget())
+	let before = settledBuild(program, output: exe, options: judged)
+	try File.writeText(edited, content: after) otherwise panic("{edited.path} cannot be written")
+	return (before, settledBuild(program, output: exe, options: judged))
+end 'builtAroundStagedEdit'
+
 test 'a spec case staged in a module of the library is checked again after an edit of an unexported function that it calls'
 	var made = TestDirectory.make("cache-staged-hidden", of: "staged")
-	var options = linkOnlyOptions(made, name: "cache")
+	let options = linkOnlyOptions(made, name: "cache")
 	let library = made.root.join("stdlib").join("core").join("Core.maxon")
 	try File.writeText(made.root.join("specs").join("first.md"), content: stagedSpecText("first").replace("one()", with: "hidden()")) otherwise panic("the spec file cannot be written")
 	try File.writeText(library, content: hiddenLibraryText("Count", value: "1")) otherwise panic("the library cannot be written")
-	let program = made.madeBelow("program")
-	try File.writeText(made.root.join("program").join("main.maxon"), content: returnsZero) otherwise panic("the program cannot be written")
-	options.checkedTier = diag.CodeTier.lint
-	let exe = stagedExecutable(made.path, name: "staged", target: hostTarget())
-	let sound = settledBuild(program, output: exe, options: options)
-	try File.writeText(library, content: hiddenLibraryText("bool", value: "true")) otherwise panic("the library cannot be written")
-	let broken = settledBuild(program, output: exe, options: options)
+	let (sound, broken) = builtAroundStagedEdit(made, options: options, main: returnsZero, edited: library, after: hiddenLibraryText("bool", value: "true"))
 	made.ended()
 	if sound.errors.count() > 0 then panic("the build of a program on a library whose staged case is sound reports {joinErrors(sound.errors)}")
 	if broken.errors.isEmpty() then panic("the build after the unexported function that the staged case compares with 1 was made to answer a bool reports nothing: it reused the case's stale entry")

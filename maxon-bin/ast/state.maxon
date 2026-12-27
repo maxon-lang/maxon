@@ -38,7 +38,7 @@ export type ModuleState
 	// makes of its source, which becomes the module's products when the task ends (Module.takeParsed).
 	export var source as Module
 	export var parsed as ParsedModule
-	// seen is what the extensions of the modules the module names add, which its task's lookups read (extensionsSeen).
+	// seen is what the extensions that the module sees add, which its task's lookups read (extensionsSeen).
 	var seen as ExtensionsSeen
 	// targetReads are what the task's stage read whose answer another target may give otherwise, which returnHome adds to the
 	// module's record (Module.targetReads).
@@ -547,24 +547,39 @@ export function lendHome(mutates home ModuleHome, reads Project, lent Lent, phas
 	beginTypeSegment(ms.types, segment: phase.ordinal, reads: reads.types, inputs: inputs)
 	ms.funcs = exchange(home.funcs, value: FuncSlot.none())
 	beginFuncSegment(ms.funcs, segment: phase.ordinal)
-	// The products in reads are frozen, so what it shows of the extensions of the modules the module names holds for the whole
-	// task. The stages before the aliases look none up.
+	match lent 'lent'
+		none then break
+		tables then lendTables(ms, home: home, phase: phase)
+		tree then lendTreeAndTables(ms, home: home, phase: phase)
+		resolution then lendTreeAndTables(ms, home: home, phase: phase)
+		source then lendSourceAndTables(ms, home: home, phase: phase)
+	end 'lent'
+	if lent == Lent.resolution then ms.resolution = thaw(home.resolution)
+	// The products in reads are frozen, so what it shows of the extensions that the module sees holds for the whole task. The
+	// stages before the aliases look none up, and the aliases stage first makes the module's homes.
 	if phase.ordinal >= Phase.aliases.ordinal 'extensions'
+		if phase == Phase.aliases then ms.tables.setHomes(extensionHomes(reads, ms: ms))
 		let seen = extensionsSeen(reads, ms: ms, from: module, filter: SeenFilter.every)
 		ms.seen = seen
 	end 'extensions'
-	match lent 'lent'
-		none then return ms
-		tables then break
-		tree then lendTree(ms, home: home, phase: phase)
-		resolution then lendTree(ms, home: home, phase: phase)
-		source then ms.source = exchange(home.record, value: Module.new(module, path: "", files: FileSpanList.create(0)))
-	end 'lent'
-	ms.tables = exchange(home.tables, value: ModuleTables.lentOut())
-	ms.tables.phase = phase.ordinal
-	if lent == Lent.resolution then ms.resolution = thaw(home.resolution)
 	return ms
 end 'lendHome'
+
+function lendTables(mutates ms ModuleState, mutates home ModuleHome, phase Phase)
+	ms.tables = exchange(home.tables, value: ModuleTables.lentOut())
+	ms.tables.phase = phase.ordinal
+end 'lendTables'
+
+function lendTreeAndTables(mutates ms ModuleState, mutates home ModuleHome, phase Phase)
+	lendTree(ms, home: home, phase: phase)
+	lendTables(ms, home: home, phase: phase)
+end 'lendTreeAndTables'
+
+// lendSourceAndTables gives the task of the parse the module's record, which it makes, and its tables.
+function lendSourceAndTables(mutates ms ModuleState, mutates home ModuleHome, phase Phase)
+	ms.source = exchange(home.record, value: Module.new(ms.module, path: "", files: FileSpanList.create(0)))
+	lendTables(ms, home: home, phase: phase)
+end 'lendSourceAndTables'
 
 // returnHome gives the module's home back what lendHome lent, once the task's stage ended, which completes the segment it
 // wrote and the part of the tables it wrote, and makes what it made of the module's source, its tree and its resolution

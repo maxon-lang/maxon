@@ -1,14 +1,14 @@
-// What a module sees of the modules that its files of tests alone name (ast.Resolution.isNamedByTestsAlone). A module sees the
-// members and the conformances that an extension adds only of the modules it names, and code uses them without naming the module,
-// so a build, which reads no file of tests, may lack one that the check found for what the build reads: the resolve cannot tell,
-// since no name leads there. noteUnbuiltMembers notes where one may have been (ast.TestsMet), so that the module is checked
-// without its files of tests too.
+// What a module sees of the extensions that only files of tests bring it (ast.ExtensionSource.lackedByBuild): of a module
+// that they alone name, or of one that only a way through such a naming reaches. Code uses the members and the conformances
+// that an extension adds without naming its module, so a build, which reads no file of tests, may lack one that the check found
+// for what the build reads: the resolve cannot tell, since no name leads there. noteUnbuiltMembers notes where one may have
+// been (ast.TestsMet), so that the module is checked without its files of tests too.
 
 typealias FuncMarks = table.IntMap with bool
 
 typealias DeclMarks = table.IntMap with bool
 
-// UnbuiltMembers are the members and the conformances that the extensions of the modules that files of tests alone name add.
+// UnbuiltMembers are the members and the conformances that extensions add which the module sees and a build of it does not.
 type UnbuiltMembers
 	var methods as ast.ExtMethodList
 	var conforms as ast.ExtConformList
@@ -18,24 +18,24 @@ type UnbuiltMembers
 
 	static function of(p ast.Project, ms ast.ModuleState) returns UnbuiltMembers
 		var found = UnbuiltMembers{methods: ast.ExtMethodList.create(0), conforms: ast.ExtConformList.create(0), functions: FuncMarks.new(), decls: DeclMarks.new()}
-		let own = ast.resolutionOf(p, ms: ms)
-		for dep in own.deps 'deps'
-			if own.isNamedByTestsAlone(dep.module) then found.add(p.moduleAt(ast.modIndex(dep.module)).tables, module: dep.module)
-		end 'deps'
+		for source in ast.extensionSources(p, ms: ms, from: ms.module) 'sources'
+			found.add(p.moduleAt(ast.modIndex(source.module)).tables, source: source)
+		end 'sources'
 		return found
 	end 'of'
 
-	function add(mutates self, tables ast.ModuleTables, module diag.ModuleID)
+	function add(mutates self, tables ast.ModuleTables, source ast.ExtensionSource)
 		for k in 0 upto tables.partCount() 'parts'
 			for m in tables.extMethodsAt(k) 'methods'
+				if not source.lackedByBuild(m.atHome) then continue 'methods'
 				methods.push(m.clone())
 				functions.insert(m.func as Count, value: true)
 			end 'methods'
 			for a in tables.extAliasesAt(k) 'aliases'
-				decls.insert(ast.declKey(ast.DeclRef.make(module, ordinal: a.ordinal)), value: true)
+				if source.lackedByBuild(a.atHome) then decls.insert(ast.declKey(ast.DeclRef.make(source.module, ordinal: a.ordinal)), value: true)
 			end 'aliases'
 			for c in tables.extConformsAt(k) 'conforms'
-				conforms.push(c.clone())
+				if source.lackedByBuild(c.atHome) then conforms.push(c.clone())
 			end 'conforms'
 		end 'parts'
 	end 'add'
@@ -60,7 +60,8 @@ end 'UnbuiltMembers'
 // noteUnbuiltMembers notes in ms that the module met something of files of tests, where what a build reads of it used, or may have
 // used, what an extension of a module that they alone name adds. Its last stage asks it, once every use is bound.
 function noteUnbuiltMembers(c Checker, p ast.Project, mutates ms ast.ModuleState)
-	if not ast.holdsTests(p.moduleAt(c.modIdx)) then return
+	// Files of tests bring an extension here only by what the module's own name, or by the way to one of its homes.
+	if not ast.holdsTests(p.moduleAt(c.modIdx)) and not ast.hasHomeByTestsAlone(ms) then return
 	let added = UnbuiltMembers.of(p, ms: ms)
 	if added.isEmpty() then return
 	if usesMember(c, p: p, ms: ms, added: added) or meetsRequirementByName(p, ms: ms, added: added) or readsConformance(p, ms: ms, added: added) then ms.testsMet = ms.testsMet.with(ast.TestsMet.here)
@@ -150,10 +151,10 @@ function readsConformance(p ast.Project, ms ast.ModuleState, added UnbuiltMember
 	for conform in added.conforms 'conforms'
 		let name = ast.typeEntry(ms.types, reads: p.types, t: conform.iface).name.clone()
 		if name == stringLiteralInterface or name == arrayLiteralInterface then return true
-		if extendsType(ms.tables, owner: conform.owner) or reachesExtended(p, ms: ms, tables: ms.tables, iface: conform.iface) then return true
-		for dep in ast.resolutionOf(p, ms: ms).deps 'deps'
-			if reachesExtended(p, ms: ms, tables: p.moduleAt(ast.modIndex(dep.module)).tables, iface: conform.iface) then return true
-		end 'deps'
+		if extendsType(ms.tables, owner: conform.owner) or reachesExtended(p, ms: ms, tables: ms.tables, whole: true, iface: conform.iface) then return true
+		for source in ast.extensionSources(p, ms: ms, from: ms.module) 'sources'
+			if reachesExtended(p, ms: ms, tables: p.moduleAt(ast.modIndex(source.module)).tables, whole: source.whole, iface: conform.iface) then return true
+		end 'sources'
 	end 'conforms'
 	return false
 end 'readsConformance'
@@ -168,14 +169,15 @@ function extendsType(tables ast.ModuleTables, owner ast.TypeID) returns bool
 	return false
 end 'extendsType'
 
-// reachesExtended is whether an extension whose members tables hold extends iface or an interface that iface extends.
-function reachesExtended(p ast.Project, ms ast.ModuleState, tables ast.ModuleTables, iface ast.TypeID) returns bool
+// reachesExtended is whether an extension whose members tables hold, one at home alone where not whole, extends iface or an
+// interface that iface extends.
+function reachesExtended(p ast.Project, ms ast.ModuleState, tables ast.ModuleTables, whole bool, iface ast.TypeID) returns bool
 	for k in 0 upto tables.partCount() 'parts'
 		for m in tables.extMethodsAt(k) 'methods'
-			if isInterfaceReached(p, ms: ms, owner: m.owner, iface: iface) then return true
+			if (whole or m.atHome) and isInterfaceReached(p, ms: ms, owner: m.owner, iface: iface) then return true
 		end 'methods'
 		for a in tables.extAliasesAt(k) 'aliases'
-			if isInterfaceReached(p, ms: ms, owner: a.owner, iface: iface) then return true
+			if (whole or a.atHome) and isInterfaceReached(p, ms: ms, owner: a.owner, iface: iface) then return true
 		end 'aliases'
 	end 'parts'
 	return false

@@ -96,7 +96,14 @@ let MetTestsTouch = "\nexport function touch() returns Count\n\treturn 1\nend 't
 
 let MetTestsTouching = "test 'one'\n\tif n.touch() != 1 then panic(\"one\")\nend 'one'\n"
 
+let MetTestsReaching = "test 'one'\n\tif n.touch() != 1 then panic(\"one\")\n\tif zero() != 0 then panic(\"two\")\nend 'one'\n"
+
 let MetTestsNamingBox = "export interface Named\n\tfunction name() returns String\nend 'Named'\n\nexport extension k.Box implements Named\n\texport function name() returns String\n\t\treturn \"box\"\n\tend 'name'\nend 'Box'\n"
+
+// Its interface requires nothing, so that no requirement's name brings a module that only reaches it to be checked again.
+let MetTestsHomeBox = "export interface Marked\nend 'Marked'\n\nexport extension k.Box implements Marked\n\texport function tally() returns k.Num\n\t\treturn self.n\n\tend 'tally'\nend 'Box'\n"
+
+let MetTestsLoudBox = "export interface Named extends k.Loud\nend 'Named'\n\nexport extension k.Box implements Named\n\texport function shout() returns k.Num\n\t\treturn self.n\n\tend 'shout'\nend 'Box'\n"
 
 // MetTestsCase is a program that `check --tests` compiles compiles times, once more than once where what a build reads of it meets
 // something of its files of tests, and that `check`, which does not read them, refuses with errors, in the directory name.
@@ -117,6 +124,13 @@ type MetTestsCase
 		return MetTestsCase.make(name, says: says, files: files, errors: errors)
 	end 'depending'
 
+	// reaching is a case whose module n adds to a type of module k in an extension at home, and whose module m, which names w
+	// alone of the two, sees it as w, of the text source, brings n there: by its file of tests, or by its own.
+	static function reaching(consumes name String, consumes says String, source String, consumes errors String, answered String = "k.make().tally()") returns MetTestsCase
+		let files = [harness.TreeFile.make("{name}/k/k.maxon", content: MetTestsNamed), harness.TreeFile.make("{name}/n/n.maxon", content: "{MetTestsHomeBox}{MetTestsTouch}"), harness.TreeFile.make("{name}/w/w.maxon", content: source), harness.TreeFile.make("{name}/w/w.maxtest", content: MetTestsReaching), harness.TreeFile.make("{name}/m/m.maxon", content: "export function shown() returns k.Num\n\t_ = w.zero()\n\treturn {answered}\nend 'shown'\n"), harness.TreeFile.make("{name}/main.maxon", content: MetTestsMain)]
+		return MetTestsCase.make(name, says: says, files: files, errors: errors)
+	end 'reaching'
+
 	function compiles() returns Count
 		return 1 if errors == "" else 2
 	end 'compiles'
@@ -132,16 +146,27 @@ function metTestsCases() returns MetTestsCases
 	cases.push(MetTestsCase.make("constant", says: "a constant names one of the tests", files: [harness.TreeFile.make("constant/main.maxon", content: "let twice = limit + limit\n\nfunction main() returns ExitCode\n\tprint(\"\{twice\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("constant/main.maxtest", content: "let limit = 2 as Count\n\ntest 'one'\n\tif twice != 4 then panic(\"one\")\nend 'one'\n")], errors: "error E2004: constant/main.maxon:1:13: Undefined variable 'limit'\n"))
 	cases.push(MetTestsCase.make("type", says: "a signature names a typealias of the tests", files: [harness.TreeFile.make("type/main.maxon", content: "function given(n Small) returns Small\n\treturn n\nend 'given'\n\nfunction main() returns ExitCode\n\tprint(\"\{given(1)\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("type/main.maxtest", content: "typealias Small = int(0 to 9)\n\ntest 'one'\n\tif given(2) != 2 then panic(\"one\")\nend 'one'\n")], errors: "error E3011: type/main.maxon:1:18: Unknown type 'Small'\nerror E3011: type/main.maxon:1:33: Unknown type 'Small'\n"))
 	cases.push(MetTestsCase.make("exported", says: "another module names what the tests export", files: [harness.TreeFile.make("exported/main.maxon", content: "function main() returns ExitCode\n\tprint(\"\{a.helped()\}\\n\")\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("exported/a/a.maxon", content: "export function one() returns Count\n\treturn 1\nend 'one'\n"), harness.TreeFile.make("exported/a/a.maxtest", content: "export function helped() returns Count\n\treturn 1\nend 'helped'\n\ntest 'one'\n\tif helped() != 1 then panic(\"one\")\nend 'one'\n")], errors: "error E2073: exported/main.maxon:2:12: module a declares no 'helped'\n"))
-	cases.push(MetTestsCase.depending("method", says: "a method is of an extension of a module that the tests alone name", source: "export function shown() returns k.Num\n\treturn k.make().shout()\nend 'shown'\n", added: "export extension k.Box\n\texport function shout() returns k.Num\n\t\treturn self.n\n\tend 'shout'\nend 'Box'\n", errors: "error E4006: method/m/m.maxon:2:18: Type 'Box' has no method named 'shout'\n"))
+	cases.push(MetTestsCase.depending("method", says: "a method is of an extension of a module that the tests alone name", source: "export function shown() returns k.Num\n\treturn k.make().shout()\nend 'shown'\n", added: "export extension k.Box\n\texport function shout() returns k.Num\n\t\treturn self.n\n\tend 'shout'\nend 'Box'\n", errors: "error E4006: method/m/m.maxon:2:18: Type 'Box' has no method named 'shout': the extension in module n adds it, and is seen only in modules that name n; move it to module k, which declares 'Box', or name n here\n"))
 	cases.push(MetTestsCase.depending("typealias", says: "a typealias is of such an extension", source: "export function shown() returns Count\n\tvar all = k.Box.List.create(0)\n\tall.push(k.make())\n\treturn all.count()\nend 'shown'\n", added: "export extension k.Box\n\texport typealias List = Array with k.Box\nend 'Box'\n", errors: "error E2073: typealias/m/m.maxon:2:18: type 'Box' has no static member named 'List'\n"))
-	cases.push(MetTestsCase.depending("static", says: "a static let is of such an extension", source: "export function shown() returns Count\n\treturn k.Box.limit\nend 'shown'\n", added: "export extension k.Box\n\texport static let limit = 3 as Count\nend 'Box'\n", errors: "error E2073: static/m/m.maxon:2:15: type 'Box' has no static member named 'limit'\n"))
+	cases.push(MetTestsCase.depending("static", says: "a static let is of such an extension", source: "export function shown() returns Count\n\treturn k.Box.limit\nend 'shown'\n", added: "export extension k.Box\n\texport static let limit = 3 as Count\nend 'Box'\n", errors: "error E2073: static/m/m.maxon:2:15: type 'Box' has no static member named 'limit': the extension in module n adds it, and is seen only in modules that name n; move it to module k, which declares 'Box', or name n here\n"))
 	cases.push(MetTestsCase.depending("interpolated", says: "an interpolation calls a method of such an extension", source: "export function shown() returns String\n\treturn \"\{k.make()\}\"\nend 'shown'\n", added: "export extension k.Box\n\texport function toString() returns String\n\t\treturn \"box\"\n\tend 'toString'\nend 'Box'\n", errors: "error E3016: interpolated/m/m.maxon:2:13: Type 'Box' used in string interpolation must have a toString method\n"))
-	var boxed = MetTestsCase.depending("boxed", says: "a conformance is of such an extension", source: "export function shown() returns String\n\treturn q.described(k.make())\nend 'shown'\n", added: MetTestsNamingBox, errors: "error E3005: boxed/m/m.maxon:2:11: argument type mismatch for 'x': type 'Box' does not implement interface 'Named'\n")
-	boxed.files.push(harness.TreeFile.make("boxed/q/q.maxon", content: "export function described(x n.Named) returns String\n\treturn x.name()\nend 'described'\n"))
+	// A conformance that reaches no module but n's own unless n is reached: of an interface of n's, which extends k's.
+	var boxed = MetTestsCase.depending("boxed", says: "a conformance is of such an extension", source: "export function shown() returns k.Num\n\treturn q.described(k.make())\nend 'shown'\n", added: MetTestsLoudBox, errors: "error E3005: boxed/m/m.maxon:2:11: argument type mismatch for 'x': type 'Box' does not implement interface 'Loud'\n")
+	boxed.files.push(harness.TreeFile.make("boxed/q/q.maxon", content: "export function described(x k.Loud) returns k.Num\n\treturn x.shout()\nend 'described'\n"))
 	cases.push(boxed)
-	var inherited = MetTestsCase.depending("inherited", says: "a method that an extension adds to an interface is reached through such a conformance", source: "export function shown() returns String\n\treturn \"\{k.make().label()\}\{q.one()\}\"\nend 'shown'\n", added: MetTestsNamingBox, errors: "error E4006: inherited/m/m.maxon:2:20: Type 'Box' has no method named 'label'\n")
-	inherited.files.push(harness.TreeFile.make("inherited/q/q.maxon", content: "export extension n.Named\n\texport function label() returns String\n\t\treturn self.name()\n\tend 'label'\nend 'Named'\n\nexport function one() returns Count\n\treturn 1\nend 'one'\n"))
+	var inherited = MetTestsCase.depending("inherited", says: "a method that an extension adds to an interface is reached through such a conformance", source: "export function shown() returns String\n\treturn \"\{k.make().label()\}\{q.one()\}\"\nend 'shown'\n", added: MetTestsLoudBox, errors: "error E4006: inherited/m/m.maxon:2:20: Type 'Box' has no method named 'label'\n")
+	inherited.files.push(harness.TreeFile.make("inherited/q/q.maxon", content: "export extension k.Loud\n\texport function label() returns k.Num\n\t\treturn self.shout()\n\tend 'label'\nend 'Loud'\n\nexport function one() returns Count\n\treturn 1\nend 'one'\n"))
 	cases.push(inherited)
+	// Where a module that the source names names n, its extension of its own interface is seen, and a build sees it too.
+	var boxedAtHome = MetTestsCase.depending("boxed-at-home", says: "a conformance is of an extension at home of a module that a named one names", source: "export function shown() returns String\n\treturn q.described(k.make())\nend 'shown'\n", added: MetTestsNamingBox, errors: "")
+	boxedAtHome.files.push(harness.TreeFile.make("boxed-at-home/q/q.maxon", content: "export function described(x n.Named) returns String\n\treturn x.name()\nend 'described'\n"))
+	cases.push(boxedAtHome)
+	var inheritedAtHome = MetTestsCase.depending("inherited-at-home", says: "a method that an extension adds to an interface is reached through a conformance that is at home", source: "export function shown() returns String\n\treturn \"\{k.make().label()\}\{q.one()\}\"\nend 'shown'\n", added: MetTestsNamingBox, errors: "")
+	inheritedAtHome.files.push(harness.TreeFile.make("inherited-at-home/q/q.maxon", content: "export extension n.Named\n\texport function label() returns String\n\t\treturn self.name()\n\tend 'label'\nend 'Named'\n\nexport function one() returns Count\n\treturn 1\nend 'one'\n"))
+	cases.push(inheritedAtHome)
+	cases.push(MetTestsCase.reaching("reached-by-tests", says: "an extension at home is reached by way of another module's file of tests alone", source: "export function zero() returns Count\n\treturn 0\nend 'zero'\n", errors: "error E4006: reached-by-tests/m/m.maxon:3:18: Type 'Box' has no method named 'tally': the extension in module n adds it, and is seen only in modules that reach n; name n here\n"))
+	cases.push(MetTestsCase.reaching("reached-unused", says: "such an extension that the source has no use of", source: "export function zero() returns Count\n\treturn 0\nend 'zero'\n", errors: "", answered: "k.make().n"))
+	cases.push(MetTestsCase.reaching("reached-by-source", says: "an extension at home is reached by way of another module's source", source: "export function zero() returns Count\n\treturn n.touch()\nend 'zero'\n", errors: ""))
 	cases.push(MetTestsCase.depending("required", says: "a method that such an extension adds to an interface meets a requirement of another", source: "type Thing implements k.Loud, k.Quiet\n\tvar n as k.Num\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\texport function hush() returns k.Num\n\t\treturn n\n\tend 'hush'\nend 'Thing'\n\nexport function shown() returns k.Num\n\treturn Thing.create().hush()\nend 'shown'\n", added: "export extension k.Quiet\n\texport function shout() returns k.Num\n\t\treturn self.hush()\n\tend 'shout'\nend 'Quiet'\n", errors: "error E3016: required/m/m.maxon:1:6: Partial interface implementation: type 'Thing' is missing 1 method(s):\n  - shout() returns Num\n"))
 	return cases
 end 'metTestsCases'

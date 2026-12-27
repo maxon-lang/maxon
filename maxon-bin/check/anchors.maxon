@@ -1,5 +1,6 @@
-// A module of the library sees the extensions of the modules it names alone (resolve.noteLibraryMember), and its code names
-// one by writing a declaration of it. An anchor is a function that does no more: its parameter is of a type of that module.
+// A module of the library depends on the modules it names alone (resolve.noteLibraryMember), and its code names one by writing
+// a declaration of it, so an extension of one that it neither names nor reaches is not seen. An anchor is a function that does no
+// more: its parameter is of a type of that module.
 
 // An UnnamedHost is a module of the library whose extensions add a member that another module lacks, which does not name it, with
 // the type that a declaration of that module writes to name it (ast.namedTypeOf), or none.
@@ -42,7 +43,7 @@ export function nameUnnamed(p ast.Project, mutates e diag.CompileError, lacked d
 		end 'unnameable'
 	end 'hosts'
 	let lacks = "`{lacked.typeName}` member '{lacked.name}' is an extension's of"
-	let rule = "a module of the library sees the extensions only of the modules it names, so"
+	let rule = "a module of the library sees the extensions of a module it names, so"
 	let place = "this file of tests" if inTests else "this module"
 	var words = "{lacks} module {listed(modules, last: andWord)}, which this module does not name: {rule} name it by declaring {listed(anchors, last: orWord)} in {place}"
 	if hosts.count() > 1 'several'
@@ -53,13 +54,42 @@ export function nameUnnamed(p ast.Project, mutates e diag.CompileError, lacked d
 	e.unqualified = ""
 end 'nameUnnamed'
 
+// nameUnseen adds to e, which refuses a member that a module of the program lacks, the extensions hosts that add it and that the
+// module does not see, with the ways to have one seen. One at home is seen by naming or reaching its module; another also where
+// it is moved to the module that declares what it extends, which the library's types have none of that a program may write.
+export function nameUnseen(p ast.Project, mutates e diag.CompileError, hosts ast.UnseenExtensions)
+	var words = ""
+	if hosts.count() == 1 'one'
+		let host = hosts.get(0)
+		let module = ast.describeModule(p, modID: host.module)
+		let qualifier = ast.qualifierOf(p, m: ast.moduleWithId(p, modID: host.module))
+		let seen = "reach" if host.atHome else "name"
+		var ways = "name {qualifier} here"
+		let home = host.owner.declaredIn
+		if not host.atHome and home != diag.stdlibID and not ast.isLibraryModule(p, modID: home) then ways = "move it to {ast.describeModule(p, modID: home)}, which declares '{host.owner.name}', or {ways}"
+		words = "the extension in {module} adds it, and is seen only in modules that {seen} {qualifier}; {ways}"
+	end 'one' else 'several'
+		var modules = ast.StringList.create(0)
+		var qualifiers = ast.StringList.create(0)
+		for host in hosts 'hosts'
+			modules.push(ast.describeModule(p, modID: host.module))
+			qualifiers.push(ast.qualifierOf(p, m: ast.moduleWithId(p, modID: host.module)))
+		end 'hosts'
+		words = "the extensions in {listed(modules, last: andWord)} add it, and this module sees none of them; name {listed(qualifiers, last: orWord)} here, for the one whose member is meant"
+	end 'several'
+	e.message = "{e.message}: {words}"
+	e.fix = diag.Fix.none()
+	e.unqualified = ""
+end 'nameUnseen'
+
 typealias LackedByUse = Option with diag.LackedMember
 
-// lackedMember is the member that the type t lacks for the module of c, which an extension of a module that it does not name may
-// add: none outside the library, whose modules alone name one another to see their extensions, and where an error refused what may
-// have given the member (refusalMayGive).
+// lackedMember is the member that the type t lacks for the module of c, which an extension that the module does not see may
+// add: none outside the program and the library, whose modules alone write extensions for one another, and where an error refused
+// what may have given the member (refusalMayGive).
 function lackedMember(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, member String, onValue bool, onType bool) returns LackedByUse
-	if not ast.isLibraryModule(p, modID: c.modID) or refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) then return LackedByUse.none
+	let layer = p.moduleAt(c.modIdx).tier.layer()
+	if (layer != ast.ModuleLayer.program and layer != ast.ModuleLayer.library) or refusalMayGive(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(member.clone())) then return LackedByUse.none
 	return LackedByUse.some(diag.LackedMember.make(member.clone(), typeName: memberTypeName(c, p: p, ms: ms, t: t), owners: extendedOwners(c, p: p, ms: ms, t: t), onValue: onValue, onType: onType))
 end 'lackedMember'
 
@@ -72,7 +102,7 @@ function lackedSibling(c Checker, p ast.Project, ms ast.ModuleState, name String
 end 'lackedSibling'
 
 // noteLacked marks the last of errs, which refuses the use of the member lacked, as an error whose message names the modules that
-// add it (nameUnnamed).
+// add it (nameUnnamed, nameUnseen).
 function noteLacked(mutates errs diag.ErrorList, consumes lacked LackedByUse)
 	let last = table.predecessor(errs.count())
 	(try errs.get(last) otherwise panic("check: no element {last} in errs")).lacked = lacked
@@ -83,8 +113,8 @@ function noteLacking(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID,
 	noteLacked(errs, lacked: lackedMember(c, p: p, ms: ms, t: t, member: member, onValue: not isStatic, onType: isStatic))
 end 'noteLacking'
 
-// addedUnnamed is whether a module that the compile parsed adds the member lacked: the use of it is then refused for that, and
-// never as a name that a syntax error or a halted body may have left unknown.
+// addedUnnamed is whether, for a module of the library, a module that the compile parsed adds the member lacked: the use of it is
+// then refused for that, and never as a name that a syntax error or a halted body may have left unknown.
 function addedUnnamed(c Checker, p ast.Project, lacked LackedByUse) returns bool
 	return match lacked 'lacked'
 		some(member) gives ast.isAddedUnnamed(p, from: c.modID, lacked: member)

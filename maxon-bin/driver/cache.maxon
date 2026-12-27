@@ -46,7 +46,7 @@ let compilersFolder = "compilers"
 let entryMagic = "maxon module cache entry"
 
 // The format covers the digest stored with a lowered definition as well as the layout of the entry.
-let entryFormat = 18 as Count
+let entryFormat = 19 as Count
 
 // A segment's time on the file system says when a compile last wrote it: a compile that hits a record only in segments
 // older than usedRefreshSeconds copies it forward into its own segment (a file outside the store is written again), so
@@ -924,10 +924,8 @@ end 'unitNaming'
 // its function table leaves out: it is whether that key is known.
 function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m Count, kind UnitKeyKind, digests D) uses D returns bool where D implements NamedDigests
 	var whole = true
-	var reads = ast.ModuleIndexes.create(0)
-	var alone = ast.ModuleIndexes.create(0)
-	ast.stageReads(p, m: m, reads: reads, shown: alone)
-	for d in reads 'deps'
+	let stage = ast.stageReads(p, m: m)
+	for d in stage.reads 'deps'
 		if c.compiled.compiles(d) and d != m 'compiled'
 			h.addText(p.moduleAt(d).path)
 			h.addDigest(digests.summaryAt(c.compiled.slotOf(d)))
@@ -938,9 +936,9 @@ function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m C
 			end 'seen'
 		end 'compiled'
 	end 'deps'
-	if alone.isEmpty() then return whole
+	if stage.shown.isEmpty() then return whole
 	h.addText(aliasedModulesMark)
-	for d in alone 'aliased'
+	for d in stage.shown 'aliased'
 		if c.compiled.compiles(d) then h.addDigest(digests.shownAt(c.compiled.slotOf(d)))
 	end 'aliased'
 	return whole
@@ -1354,11 +1352,8 @@ end 'namedSettled'
 // namedCompiled are the modules other than m that module m of p names, directly, and the compile compiles: those whose summaries
 // m's keys are made of (addNamedSummaries).
 function namedCompiled(c Compile, p ast.Project, m Count) returns ast.ModuleIndexes
-	var reads = ast.ModuleIndexes.create(0)
-	var alone = ast.ModuleIndexes.create(0)
-	ast.stageReads(p, m: m, reads: reads, shown: alone)
 	var named = ast.ModuleIndexes.create(0)
-	for d in reads 'deps'
+	for d in ast.stageReads(p, m: m).reads 'deps'
 		if c.compiled.compiles(d) and d != m then named.push(d)
 	end 'deps'
 	return named
@@ -2474,7 +2469,7 @@ end 'cacheRootCure'
 // the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 14 as Count
+let checkedFormat = 15 as Count
 
 // CheckedKeyBase is what the checked keys of the modules of one compile are made of beside their units' keys, made once for the
 // compile: the places of the kept modules, by their paths, which the base holds, and what each module publishes, by module, as far

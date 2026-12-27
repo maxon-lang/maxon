@@ -1841,9 +1841,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   name that two modules have is `E3970` where it is written, which lists the whole paths, and only the whole path names one
   of them. The library's modules are named the way they were when the directory was flat, so moving a module into a group
   rewrote no reference: `fix` writes the last name, or the whole path where the last name is ambiguous, and the function that
-  names a module for a call of a method of its extension is `<last name>Anchor`, never dotted. A use of a member that only the
-  extensions of modules the user does not name add is refused, under the code of a missing member, naming those modules and the
-  function to declare (`check.nameUnnamed`). The check marks the refusal with the member and the types an extension of which would
+  names a module for a call of a method of its extension is `<last name>Anchor`, never dotted. A use of a member that only
+  extensions the user does not see add is refused, under the code of a missing member, naming their modules and the
+  function to declare (`check.nameUnnamed`); in a module of the program the refusal names the extension's module and the ways to
+  see it (`check.nameUnseen`). The check marks the refusal with the member and the types an extension of which would
   add it (`diag.CompileError.lacked`), and the end of the failed compile finds the modules, `driver.nameUnnamedModules`: those that
   it parsed by their declarations, and those that the program does not reach by the scan of their text (`project.LibraryScan.addsMember`).
   So the message is the same whatever the program reaches, nothing more is parsed for it, no error of a module that nothing reaches is told
@@ -2038,9 +2039,9 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   later one). A library module names the library's other modules qualified from the library's root (`_helpers.X`, `core.X`),
   as any module names another, and its `export` reaches the tree rooted at its parent within the library, which for a
   top-level module is the whole library and never a program. A program sees nothing of the library short of `public`. A
-  module is the unit that a program reaches and pays for whole (its check and its lower), and an extension or a conformance is
-  seen only from the modules that name the one that declares it, so a library module that calls a member of another module's
-  extension names that module. Each helper directory under `stdlib/_helpers/` is a module of the library
+  module is the unit that a program reaches and pays for whole (its check and its lower), and an extension or a conformance that
+  is not at home is seen only from the modules that name the one that declares it, so a library module that calls a member of
+  such an extension, or of one in a module it does not reach, names that module. Each helper directory under `stdlib/_helpers/` is a module of the library
   (`files.txt` maps each file to it) and a helper's `public` is `export` (the conversion made it so, before the helper files
   graduated), so a helper is the whole library's and no program's, but for the names that a program calls (the HTTP codec's,
   in `stdlib/net/http/httpHelpers.maxon`), and but for maxon's `helpers/tls`, whose record layer and codecs keep maxon's
@@ -3177,8 +3178,8 @@ reads (`ast.TestsMet`, `ast.Module.testsMet`), and no note means no second check
   name looks nothing up, and a call of a method of the enclosing type is of the method whatever else has the name.
 - **A declaration that others see.** One that a file of tests exports, and an extension in one, whose members and conformances code finds
   without a name of it, may change what any module means: the second check is of the whole program.
-- **A module that files of tests alone name.** A module sees the extensions of the modules it names, and the resolve keeps apart those that no file
-  a build reads names (`ast.Resolution.isNamedByTestsAlone`). The module is noted where what a build reads of it is bound to a member that such an
+- **A module that files of tests alone bring.** A module sees the extensions of the modules it names, and those at home of the modules it reaches, and it keeps apart what a build does not see, which only files of tests bring there
+  (`ast.ExtensionSource.lackedByBuild`). The module is noted where what a build reads of it is bound to a member that such an
   extension adds, or where one may meet a requirement of an interface, which is looked up by the requirement's name (`check.noteUnbuiltMembers`); and
   where anything of it is found to implement an interface by such an extension (`ast.meetGiver`).
 

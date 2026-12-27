@@ -230,7 +230,10 @@ function pushTypedMembers(p ast.Project, module Count, functions ModuleFunctions
 	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
 	let isHandle = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinService)
 	let isOwner = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinOwner)
-	if not isHandle then pushDeclaredMembers(p, module: module, origin: origin, through: through, into: into)
+	if not isHandle 'declared'
+		pushDeclaredMembers(p, module: module, origin: origin, through: through, into: into)
+		pushReachedMethods(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+	end 'declared'
 	// A call through an owner that names no method of the owner's own is made through a handle of the service.
 	if isHandle or isOwner then pushHandleMembers(p, handle: content, through: through, from: p.moduleAt(module).id, into: into)
 	pushSupplied(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
@@ -241,8 +244,7 @@ function pushTypedMembers(p ast.Project, module Count, functions ModuleFunctions
 	end 'type'
 end 'pushTypedMembers'
 
-// pushDeclaredMembers pushes what the declaration of the type origin, and the extensions that the module sees, give the
-// receiver.
+// pushDeclaredMembers pushes what the declaration of the type origin gives the receiver.
 function pushDeclaredMembers(p ast.Project, module Count, origin ast.TypeID, through Receiver, mutates into OfferedList)
 	let from = p.moduleAt(module).id
 	let library = p.moduleAt(module).tier.inLibraryTier()
@@ -262,11 +264,27 @@ function pushDeclaredMembers(p ast.Project, module Count, origin ast.TypeID, thr
 		pushMethod(p, func: method.func, through: through, from: from, into: into)
 	end 'methods'
 	pushPrimitiveMethods(p, through: through, from: from, into: into)
-	pushExtensionMethods(p, m: p.moduleAt(module), owner: origin, through: through, from: from, into: into)
-	for dep in p.resolutionAt(module).deps 'deps'
-		pushExtensionMethods(p, m: moduleOf(p, id: dep.module), owner: origin, through: through, from: from, into: into)
-	end 'deps'
 end 'pushDeclaredMembers'
+
+// pushReachedMethods pushes the methods that a call on the receiver finds beside those that the declaration of its type
+// writes (check.methodsReached).
+function pushReachedMethods(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, mutates into OfferedList)
+	let from = p.moduleAt(module).id
+	var ms = ast.ModuleState.ofFinished()
+	let content = ast.concreteType(p.builtins, tt: ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: through.ty))
+	var boundedFn = ast.noFunc
+	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
+		some(func) then boundedFn = func
+		none then break
+	end 'held'
+	let reached = check.methodsReached(p, ms: ms, from: from, boundedFn: boundedFn, content: content, onValue: through.isValue)
+	for requirement in reached.requirements 'requirements'
+		pushCallable(p, func: requirement, through: through, from: from, into: into)
+	end 'requirements'
+	for method in reached.added 'added'
+		pushMethod(p, func: method, through: through, from: from, into: into)
+	end 'added'
+end 'pushReachedMethods'
 
 function pushField(name String, level ast.Visibility, owner diag.ModuleID, p ast.Project, from diag.ModuleID, library bool, mutates into OfferedList)
 	if (library or not ast.keptFromPrograms(name)) and ast.isVisibleFrom(p, v: level, owner: owner, from: from) then pushOffered(name, kind: CompletionKind.field, into: into)
@@ -420,7 +438,7 @@ function pushHandleMembers(p ast.Project, handle ast.TypeID, through Receiver, f
 	end 'own'
 	if throughInterface 'interface'
 		for requirement in ast.requirementsOf(ast.TypeSlot.none(), reads: p.types, iface: state) 'requirements'
-			pushMethod(p, func: requirement.sig, through: through, from: from, into: into)
+			pushCallable(p, func: requirement.sig, through: through, from: from, into: into)
 		end 'requirements'
 		return
 	end 'interface'
@@ -477,15 +495,6 @@ function receiverType(p ast.Project, module Count, functions ModuleFunctions, re
 	end 'named'
 end 'receiverType'
 
-// pushExtensionMethods pushes the methods that the extensions of the module m add to owner.
-function pushExtensionMethods(p ast.Project, m ast.Module, owner ast.TypeID, through Receiver, from diag.ModuleID, mutates into OfferedList)
-	for k in 0 upto m.tables.partCount() 'parts'
-		for method in m.tables.extMethodsAt(k) 'methods'
-			if method.owner == owner then pushMethod(p, func: method.func, through: through, from: from, into: into)
-		end 'methods'
-	end 'parts'
-end 'pushExtensionMethods'
-
 // pushPrimitiveMethods pushes the built-in methods of a primitive that has no declaration to hold them.
 function pushPrimitiveMethods(p ast.Project, through Receiver, from diag.ModuleID, mutates into OfferedList)
 	match ast.primitiveMethodsOf(p.builtins, t: through.ty) 'primitive'
@@ -502,11 +511,19 @@ end 'pushMappedMethods'
 
 function pushMethod(p ast.Project, func ast.FuncID, through Receiver, from diag.ModuleID, mutates into OfferedList)
 	let entry = funcEntryOf(p, func: func)
+	if not ast.isVisibleFrom(p, v: ast.visibilityOf(entry.visibility), owner: entry.module, from: from) then return
+	pushCallable(p, func: func, through: through, from: from, into: into)
+end 'pushMethod'
+
+// pushCallable is pushMethod but for the visibility, which a requirement of an interface declares none of: whoever names the
+// interface calls it.
+function pushCallable(p ast.Project, func ast.FuncID, through Receiver, from diag.ModuleID, mutates into OfferedList)
+	let entry = funcEntryOf(p, func: func)
 	// No source can name an unrun body, which only the compiler calls.
-	if not through.reaches(entry) or ast.unrunMessageName(entry.name).isSome() or not ast.isVisibleFrom(p, v: ast.visibilityOf(entry.visibility), owner: entry.module, from: from) then return
+	if not through.reaches(entry) or ast.unrunMessageName(entry.name).isSome() then return
 	if not moduleOf(p, id: from).tier.inLibraryTier() and methodKeptFromPrograms(p, func: func) then return
 	pushOffered(entry.name, kind: CompletionKind.method, into: into)
-end 'pushMethod'
+end 'pushCallable'
 
 function pushOffered(label String, kind CompletionKind, mutates into OfferedList)
 	for each in into 'offered'

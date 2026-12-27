@@ -972,48 +972,49 @@ function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'requireRegionBound'
 
 // publishAssociatedBound judges an instance over an interface's associated types at the conformers the module sees, and
-// keeps it in the module's tables for the modules that name the module, where other conformers meet the extension
+// keeps it in the module's tables for the modules that see the extension, where other conformers meet it
 // (judgeNamedAssociatedBounds).
 function publishAssociatedBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes written ast.AssociatedRegionBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	let conformers = conformerCandidates(c, p: p, ms: ms, ext: c.modID)
+	let conformers = conformerCandidates(c, p: p, ms: ms, ext: c.modID, atHome: boundAtHome(p, ms: ms, iface: written.instance.iface, writer: c.modID))
 	requireConformerRegionBounds(c, p: p, ms: ms, bound: written, at: c.modID, conformers: conformers, judged: judged, errs: errs)
 	ms.tables.pushAssociatedBound(written)
 end 'publishAssociatedBound'
 
-// judgeNamedAssociatedBounds judges the instances over associated types that the extensions of each module the module names
-// wrote (ast.AssociatedRegionBound) at the conformers that meet the extension here and in no verify that the extension's module
-// waits on or that waits on it: those the module and its extensions give, and those of a named module that neither names the
-// extension's module nor is named by it. Two modules that both name such a pair report it alike, which the sorted list says once.
+// judgeNamedAssociatedBounds judges the instances over associated types that each extension the module sees of another wrote
+// (ast.AssociatedRegionBound) at the conformers that meet the extension here and in no verify that the extension's module
+// waits on or that waits on it: those the module and its extensions give, and those of a named module that neither sees the
+// extension nor is named by its module. Two modules that both see such a pair report it alike, which the sorted list says once.
 function judgeNamedAssociatedBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates judged ast.StringList, mutates errs diag.ErrorList)
-	for ext in heldNamedModules(c, p: p, ms: ms) 'named'
-		if not p.moduleAt(ast.modIndex(ext)).tables.holdsAssociatedBounds() then continue 'named'
-		let conformers = conformerCandidates(c, p: p, ms: ms, ext: ext)
-		for k in 0 upto p.moduleAt(ast.modIndex(ext)).tables.partCount() 'parts'
-			for written in p.moduleAt(ast.modIndex(ext)).tables.associatedBoundsAt(k) 'bounds'
-				requireConformerRegionBounds(c, p: p, ms: ms, bound: written, at: ext, conformers: conformers, judged: judged, errs: errs)
-			end 'bounds'
-		end 'parts'
-	end 'named'
+	for source in ast.extensionSources(p, ms: ms, from: c.modID) 'sources'
+		let ext = source.module
+		ast.requireReadable(p, module: ext)
+		if not p.moduleAt(ast.modIndex(ext)).tables.holdsAssociatedBounds() then continue 'sources'
+		if source.sees(true) then judgeAssociatedBoundsOf(c, p: p, ms: ms, ext: ext, atHome: true, judged: judged, errs: errs)
+		if source.sees(false) then judgeAssociatedBoundsOf(c, p: p, ms: ms, ext: ext, atHome: false, judged: judged, errs: errs)
+	end 'sources'
 end 'judgeNamedAssociatedBounds'
 
-// heldNamedModules are the modules the module names but itself, whose tables its stage reads in the project.
-function heldNamedModules(c Checker, p ast.Project, ms ast.ModuleState) returns ast.ModuleIDList
-	var out = ast.ModuleIDList.create(0)
-	for i in 0 upto ast.namedCount(p, ms: ms, module: c.modID) 'named'
-		let dep = ast.namedModule(p, ms: ms, module: c.modID, index: i)
-		if dep == c.modID then continue 'named'
-		ast.requireReadable(p, module: dep)
-		out.push(dep)
-	end 'named'
-	return out
-end 'heldNamedModules'
+// judgeAssociatedBoundsOf is judgeNamedAssociatedBounds of the instances that the extensions of the module ext wrote, those at
+// home where atHome and the others otherwise, which have other conformers.
+function judgeAssociatedBoundsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ext diag.ModuleID, atHome bool, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	var bounds = ast.AssociatedRegionBoundList.create(0)
+	for k in 0 upto p.moduleAt(ast.modIndex(ext)).tables.partCount() 'parts'
+		for written in p.moduleAt(ast.modIndex(ext)).tables.associatedBoundsAt(k) 'bounds'
+			if boundAtHome(p, ms: ms, iface: written.instance.iface, writer: ext) == atHome then bounds.push(written.clone())
+		end 'bounds'
+	end 'parts'
+	if bounds.isEmpty() then return
+	let conformers = conformerCandidates(c, p: p, ms: ms, ext: ext, atHome: atHome)
+	for written in bounds 'judged'
+		requireConformerRegionBounds(c, p: p, ms: ms, bound: written, at: ext, conformers: conformers, judged: judged, errs: errs)
+	end 'judged'
+end 'judgeAssociatedBoundsOf'
 
-function namesModule(p ast.Project, ms ast.ModuleState, module diag.ModuleID, named diag.ModuleID) returns bool
-	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
-		if ast.namedModule(p, ms: ms, module: module, index: i) == named then return true
-	end 'named'
-	return false
-end 'namesModule'
+// boundAtHome is whether an instance over the associated types of iface that the module writer writes is of an extension at
+// home: an extension of an interface says no `implements`, so it is at home where its module declares the interface.
+function boundAtHome(p ast.Project, ms ast.ModuleState, iface ast.TypeID, writer diag.ModuleID) returns bool
+	return ast.declaringModuleIn(ms.types, reads: p.types, t: iface) == writer
+end 'boundAtHome'
 
 // judgeRegionArgument reports, at off of the module at, why arg cannot be the type parameter param, which its 'where' bounds
 // by word. An argument over type parameters reads the same wherever it is written, so it is judged once, at the first site
@@ -1074,21 +1075,25 @@ function conformerSite(p ast.Project, ms ast.ModuleState, bound ast.AssociatedRe
 	end 'alias'
 end 'conformerSite'
 
-// conformerCandidates are the types that a conformance seen from the module may be of, for an extension of the module ext, each
-// once: those that the module and the modules it names declare, and those that their extensions give a conformance. Where ext is
-// another module, a named module that names ext or that ext names is left out: it judges its own, and ext those of the modules
-// it names.
-function conformerCandidates(c Checker, p ast.Project, ms ast.ModuleState, ext diag.ModuleID) returns ast.TypeIDList
+// conformerCandidates are the types that a conformance seen from the module may be of, for an extension of the module ext, one
+// at home where atHome, each once: those that the module and the modules it names declare, those that their extensions give a
+// conformance, and those that a module it only reaches gives one in an extension at home. Where ext is another module, one that
+// sees the extension or that ext names is left out: it judges its own, and ext those of the modules it names.
+function conformerCandidates(c Checker, p ast.Project, ms ast.ModuleState, ext diag.ModuleID, atHome bool) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)
-	appendDeclaredTypes(p, ms: ms, module: c.modID, tables: ms.tables, out: out)
-	for dep in heldNamedModules(c, p: p, ms: ms) 'named'
-		if ext != c.modID and (dep == ext or namesModule(p, ms: ms, module: dep, named: ext) or namesModule(p, ms: ms, module: ext, named: dep)) then continue 'named'
-		appendDeclaredTypes(p, ms: ms, module: dep, tables: p.moduleAt(ast.modIndex(dep)).tables, out: out)
-	end 'named'
+	appendDeclaredTypes(p, ms: ms, module: c.modID, out: out)
+	appendConformers(ms.tables, whole: true, out: out)
+	for source in ast.extensionSources(p, ms: ms, from: c.modID) 'sources'
+		let dep = source.module
+		ast.requireReadable(p, module: dep)
+		if ext != c.modID and (dep == ext or ast.seesExtensionsOf(p, ms: ms, from: dep, module: ext, atHome: atHome) or ast.namesDirectly(p, ms: ms, from: ext, named: dep)) then continue 'sources'
+		if source.whole then appendDeclaredTypes(p, ms: ms, module: dep, out: out)
+		appendConformers(p.moduleAt(ast.modIndex(dep)).tables, whole: source.whole, out: out)
+	end 'sources'
 	return out
 end 'conformerCandidates'
 
-function appendDeclaredTypes(p ast.Project, ms ast.ModuleState, module diag.ModuleID, tables ast.ModuleTables, mutates out ast.TypeIDList)
+function appendDeclaredTypes(p ast.Project, ms ast.ModuleState, module diag.ModuleID, mutates out ast.TypeIDList)
 	for i in 0 upto p.moduleAt(ast.modIndex(module)).decls.count() 'decls'
 		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
 		let kind = ast.declKindOf(p, ref: ref)
@@ -1098,12 +1103,17 @@ function appendDeclaredTypes(p ast.Project, ms ast.ModuleState, module diag.Modu
 			none then continue 'decls'
 		end 'typed'
 	end 'decls'
+end 'appendDeclaredTypes'
+
+// appendConformers appends the types that the extensions whose conformances tables hold give one, those at home alone where
+// not whole.
+function appendConformers(tables ast.ModuleTables, whole bool, mutates out ast.TypeIDList)
 	for k in 0 upto tables.partCount() 'parts'
 		for conform in tables.extConformsAt(k) 'conforms'
-			appendOnce(out, t: conform.owner)
+			if whole or conform.atHome then appendOnce(out, t: conform.owner)
 		end 'conforms'
 	end 'parts'
-end 'appendDeclaredTypes'
+end 'appendConformers'
 
 function appendOnce(mutates out ast.TypeIDList, t ast.TypeID)
 	if not out.contains(t) then out.push(t)
@@ -1557,8 +1567,8 @@ function unseenConformanceText(c Checker, p ast.Project, ms ast.ModuleState, arg
 	return "{head}, and {ast.describeModule(p, modID: c.modID)}, which decides it, sees no declaration that says so: declare 'extension {qualifiedName(c, p: p, ms: ms, t: orig)} implements {spelled(c, p: p, ms: ms, iface: iface, asSource: true)}' there{missing}{elsewhere}{orphanClauses(c, p: p, ms: ms, arg: arg, iface: iface)}"
 end 'unseenConformanceText'
 
-// orphanClauses name each extension that says arg implements iface in a module the deciding module names, which holds in that
-// module alone: an orphan's conformance is its module's, since it declares neither the type nor the interface.
+// orphanClauses name each extension that says arg implements iface that the deciding module sees of another, which holds in that
+// one's module alone: an orphan's conformance is its module's, since it declares neither the type nor the interface.
 function orphanClauses(c Checker, p ast.Project, ms ast.ModuleState, arg ast.TypeID, iface ast.TypeID) returns String
 	var out = ""
 	for orphan in ast.conformsSeen(p, ms: ms, from: c.modID, t: arg, orphans: true) 'orphans'

@@ -1770,7 +1770,7 @@ A runtime entry can leave key material behind: the function of an entry that max
 
 ### E4006 — `invalidFieldAccess`
 
-A member is used that its type does not have: allCases on a union, a method of a conditional extension on a value whose type arguments do not meet its 'where', or a typealias or a static let of one that needs the 'where', named at such type arguments.
+A member is used that its type does not have: allCases on a union, a method of a conditional extension on a value whose type arguments do not meet its 'where', or a typealias or a static let of one that needs the 'where', named at such type arguments. A member that an extension adds is one the type does not have where the module of the use does not see the extension: one at home, whose module declares the type or an interface, is seen in every module that reaches its module, and any other only in the modules that name its module. The message then names that module and how to have the extension seen.
 
 The compiler reports it as:
 

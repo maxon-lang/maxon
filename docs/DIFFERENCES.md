@@ -830,8 +830,10 @@
   enum, a union or an integer type too, where maxon expands them onto `type` conformers alone and refuses one on a
   primitive (`E2015`). A conditional extension's message says `where Item implements Sizer` for maxon's `where Item is
   Sizer`. Extensions and the conformances they
-  declare are scoped as Hylo scopes them, where maxon sees every extension from every directory of the program: an
-  extension is seen only from its own module and the modules that name it, a bound is met by the conformance seen from
+  declare are scoped, where maxon sees every extension from every directory of the program: an extension at home, whose
+  module declares the type or the interface it extends, or an interface it says the type implements, is seen in every
+  module that reaches its module, and any other only from its own module and the modules that name it. Hylo scopes them by
+  its `import` lines; a module here has none, so an extension at home needs no mention. A bound is met by the conformance seen from
   the module that instantiates the generic and passes it on with the instance, two extensions seen at one call that add
   one method name, or one typealias name, are `E3942`, and two conformances of one type to one interface seen at one place are `E3941`. A module
   that declares neither the type nor the interface gives its conformance to no other module (Hylo's orphan rule). A method

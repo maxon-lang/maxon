@@ -142,9 +142,9 @@ type EditSequence
 		return checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
 	end 'checkTexts'
 
-	// step checks the texts, and holds the store's diagnostics to a fresh check's, its version to the step's, and the modules of
-	// the program it checked again to rechecked, by their paths, in module order.
-	function step(mutates self, what String, rechecked StringArray)
+	// checkedAsFresh is the snapshot of the store's check of the texts, held to a fresh check's: its version, its diagnostics,
+	// its fixes and its locals.
+	function checkedAsFresh(mutates self, what String) returns frozen with lsp.Snapshot
 		let snapshot = self.checkTexts()
 		var fresh = editStore(process, home: home, tier: tier)
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
@@ -156,7 +156,14 @@ type EditSequence
 		let wantFixes = writtenFixes(expected.errors)
 		if gotFixes != wantFixes then panic("{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}")
 		if not refusesBuild(snapshot.errors) and localsText(snapshot) != localsText(expected) then panic("{what}: the store holds the locals\n{localsText(snapshot)}\nwhere a fresh check holds\n{localsText(expected)}")
-		said = FilePath.toSlash(got)
+		return snapshot
+	end 'checkedAsFresh'
+
+	// step checks the texts as checkedAsFresh does, and holds the modules of the program that the store checked again to
+	// rechecked, by their paths, in module order.
+	function step(mutates self, what String, rechecked StringArray)
+		let snapshot = self.checkedAsFresh(what)
+		said = FilePath.toSlash(formattedErrors(snapshot.errors))
 		let checked = programModules(snapshot)
 		if checked != listed(rechecked) then panic("{what}: the store checked again [{checked}], not [{listed(rechecked)}]")
 	end 'step'

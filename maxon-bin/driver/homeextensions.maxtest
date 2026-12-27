@@ -1,0 +1,148 @@
+// An extension at home is seen in every module that reaches its module, so what a module answers turns on the extensions of
+// modules that it does not name. Each case here runs main, which names mk, which names west, and edits west's extension of
+// its own type alone, or what has a later target reach it: a build from the cache, a check by the store, as the language
+// server makes one, and the check of a later target in one process each give what a compile that keeps nothing gives.
+
+let homeMain = "function main() returns ExitCode\n\tlet f = mk.make()\n\tprint(\"\{f.tap()\} \{f.tag()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let homeBase = "export interface Holder\nend 'Holder'\n\nextension Holder\n\texport function tap() returns ExitCode\n\t\treturn 1\n\tend 'tap'\nend 'Holder'\n"
+
+let homeType = "export type Fin implements base.Holder\n\texport var n as ExitCode\n\n\texport static function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\nend 'Fin'\n"
+
+let homeMk = "export function make() returns west.Fin\n\treturn west.Fin.make()\nend 'make'\n"
+
+// homeExtension is west's extension of its type, of the methods.
+function homeExtension(methods ast.StringList) returns String
+	return "\nextension Fin\n\t{methods.joined(separator: "\n\t")}end 'Fin'\n"
+end 'homeExtension'
+
+function homeWest(methods ast.StringList) returns String
+	return "{homeType}{"" if methods.isEmpty() else homeExtension(methods)}"
+end 'homeWest'
+
+// HomeStep is west's text after an edit, what the edit does, what a compile of the program then answers: the output of its
+// run, or the code of its error where refused says so.
+type HomeStep
+	let what as String
+	let west as String
+	let answers as String
+
+	static function make(what String, west String, answers String) returns HomeStep
+		return HomeStep{what: what.clone(), west: west.clone(), answers: answers.clone()}
+	end 'make'
+end 'HomeStep'
+
+typealias HomeSteps = Array with HomeStep
+
+let tagTwo = "function tag() returns ExitCode\n\t\treturn 2\n\tend 'tag'\n"
+
+let tagThree = "function tag() returns ExitCode\n\t\treturn 3\n\tend 'tag'\n"
+
+let tagGiven = "function tag(by ExitCode) returns ExitCode\n\t\treturn by\n\tend 'tag'\n"
+
+let tapFour = "function tap() returns ExitCode\n\t\treturn 4\n\tend 'tap'\n"
+
+// homeSteps are the edits, each after the one before, of the extension of west, which first gives `tag` alone.
+function homeSteps() returns HomeSteps
+	let exported = "export {tagThree}"
+	let tap = "export {tapFour}"
+	return [HomeStep.make("an edit of the body of a method of the extension", west: homeWest([exported.clone()]), answers: "1 3"), HomeStep.make("an edit of the signature of a method of the extension", west: homeWest(["export {tagGiven}"]), answers: "E3036"), HomeStep.make("the signature put back", west: homeWest([exported.clone()]), answers: "1 3"), HomeStep.make("a method added to the extension, which the call finds before the interface's", west: homeWest([tap.clone(), exported.clone()]), answers: "4 3"), HomeStep.make("the method added made unmarked", west: homeWest([tapFour.clone(), exported.clone()]), answers: "E3008"), HomeStep.make("the method removed", west: homeWest([exported.clone()]), answers: "1 3"), HomeStep.make("the extension removed", west: homeWest(ast.StringList.create(0)), answers: "E4006"), HomeStep.make("the module's first extension added again", west: homeWest([exported.clone()]), answers: "1 3"), HomeStep.make("an unmarked method added to the extension", west: homeWest([tapFour.clone(), exported.clone()]), answers: "E3008")]
+end 'homeSteps'
+
+test 'a build from the cache after an edit of an extension at home of a module it does not name is a clean build'
+	var made = TestDirectory.make("home-cache", of: "layered")
+	let program = LayeredProgram.of(made, modules: [BesideModule.make("base", text: homeBase), BesideModule.make("west", text: homeWest(["export {tagTwo}"])), BesideModule.make("mk", text: homeMk), BesideModule.make(layeredMain, text: homeMain)])
+	let anew = uncachedOptions(made)
+	let runtime = editRuntime(anew)
+	let options = spanOptions(made)
+	var faults = ast.StringList.create(0)
+	let cold = program.answerOf(buildCacheEdit(program, runtime: runtime, options: options))
+	if not cold.contains("1 2") then faults.push("the cold build answers {cold}")
+	for step in homeSteps() 'steps'
+		program.write("west", text: step.west)
+		let kept = program.answerOf(buildCacheEdit(program, runtime: runtime, options: options))
+		let clean = program.answerOf(buildCacheEdit(program, runtime: runtime, options: anew))
+		if not clean.contains(step.answers) then faults.push("after {step.what}, a build from nothing answers\n{clean}\nand not {step.answers}")
+		if kept != clean then faults.push("after {step.what}, the build from the cache answers\n{kept}\nand one from nothing\n{clean}")
+	end 'steps'
+	made.ended()
+	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}")
+end 'a build from the cache after an edit of an extension at home of a module it does not name is a clean build'
+
+test 'the store checks again what an edit of an extension at home changes in a module that does not name it'
+	var s = EditSequence.ofModules(homeMain, modules: [("base", homeBase), ("mk", homeMk), ("west", homeWest(["export {tagTwo}"]))])
+	for step in homeSteps() 'steps'
+		s.put("west", file: "west.maxon", text: step.west)
+		requireStepAnswers(s, what: step.what, answers: step.answers)
+	end 'steps'
+	s.ended()
+end 'the store checks again what an edit of an extension at home changes in a module that does not name it'
+
+// requireStepAnswers checks the texts of s as checkedAsFresh does, and holds what both report to answers: the code of an error, or
+// the output of a program that is not refused.
+function requireStepAnswers(mutates s EditSequence, what String, answers String)
+	let snapshot = s.checkedAsFresh("after {what}")
+	let found = formattedErrors(snapshot.errors)
+	if answers.startsWith("E") and not found.contains(answers) then panic("after {what}, a check reports\n{found}\nand no {answers}")
+	if not answers.startsWith("E") and refusesBuild(snapshot.errors) then panic("after {what}, a check refuses the program:\n{found}")
+end 'requireStepAnswers'
+
+// requireHomeLater is requireLater of main, mk, base and west, where west's extension is lines on Linux and other on every
+// other target.
+function requireHomeLater(of String, linux ast.StringList, other ast.StringList, remade String, codes ast.StringList)
+	let west = "{homeType}{onLinux("{"" if linux.isEmpty() else homeExtension(linux)}", other: "{"" if other.isEmpty() else homeExtension(other)}")}"
+	requireLater(of, files: [LaterFile.of("base", text: homeBase), LaterFile.of("west", text: west), LaterFile.of("mk", text: homeMk), LaterFile.of("", text: homeMain)], remade: remade, codes: codes)
+end 'requireHomeLater'
+
+test 'a later target gives an extension at home that differs on it what a compile of it alone gives'
+	let both = ["export {tagTwo}"]
+	let withTap = ["export {tapFour}", "export {tagTwo}"]
+	requireHomeLater("home-body", linux: ["export {tagThree}"], other: both, remade: "x64-linux: west", codes: noCodes())
+	requireHomeLater("home-signature", linux: ["export {tagGiven}"], other: both, remade: wholeAgain, codes: ["E3036"])
+	requireHomeLater("home-added", linux: withTap, other: both, remade: "x64-linux: main, mk, west", codes: ["E3092"])
+	requireHomeLater("home-removed", linux: both, other: withTap, remade: "x64-linux: main, mk, west", codes: ["E3092"])
+	requireHomeLater("home-unmarked", linux: [tapFour.clone(), "export {tagTwo}"], other: both, remade: wholeAgain, codes: ["E3008"])
+	requireHomeLater("home-gone", linux: ast.StringList.create(0), other: both, remade: wholeAgain, codes: ["E4006"])
+end 'a later target gives an extension at home that differs on it what a compile of it alone gives'
+
+// mid names west in a body, on Linux alone: what main reaches, and so the extensions it sees, differs on that target, though
+// neither mid nor main shows anything else there.
+test 'a later target sees an extension at home of a module that a body names on it alone'
+	let west = "interface Marker\n\tfunction marked() returns ExitCode\nend 'Marker'\n\nextension base.Fin implements Marker\n\tfunction marked() returns ExitCode\n\t\treturn 5\n\tend 'marked'\n\n\t{tapFour}end 'Fin'\n\nexport function word() returns ExitCode\n\treturn 5\nend 'word'\n"
+	let base = "{homeType.replace("base.Holder", with: "Holder")}\n{homeBase}"
+	let mid = "export function word() returns ExitCode\n{indented(onLinux("return west.word()\n", other: "return 0\n"))}end 'word'\n"
+	let main = "function main() returns ExitCode\n\tprint(\"\{base.Fin.make().tap()\} \{mid.word()\}\\n\")\n\treturn 0\nend 'main'\n"
+	requireLater("home-reached", files: [LaterFile.of("base", text: base), LaterFile.of("west", text: west), LaterFile.of("mid", text: mid), LaterFile.of("", text: main)], remade: wholeAgain, codes: ["E3008"])
+	requireLater("home-reached-exported", files: [LaterFile.of("base", text: base), LaterFile.of("west", text: west.replace("\t{tapFour}", with: "\texport {tapFour}")), LaterFile.of("mid", text: mid), LaterFile.of("", text: main)], remade: "x64-linux: main, mid", codes: ["E3092"])
+end 'a later target sees an extension at home of a module that a body names on it alone'
+
+// stagedMath is a module of a staged library whose extension at home of its type adds the method named.
+function stagedMath(named String) returns String
+	return "public type Fin\n\tpublic var n as Count\n\n\tpublic static function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\nend 'Fin'\n\nextension Fin\n\tpublic function {named}() returns Count\n\t\treturn self.n\n\tend '{named}'\nend 'Fin'\n"
+end 'stagedMath'
+
+// stageThroughText adds to the library of stagedHome its modules text, which names math, and math, and makes first.md, a case
+// staged in core, call what math's extension adds through text; it is the path of math's file.
+function stageThroughText(made TestDirectory) returns FilePath
+	let library = made.root.join("stdlib")
+	table.madeDirectory(library.join("text"))
+	table.madeDirectory(library.join("math"))
+	try File.writeText(library.join("text").join("Mk.maxon"), content: "public function mkFin() returns math.Fin\n\treturn math.Fin.make()\nend 'mkFin'\n") otherwise panic("the library's module text cannot be written")
+	let spec = stagedSpecText("first").replace("one()", with: "mkFin().tap()")
+	try File.writeText(made.root.join("specs").join("first.md"), content: spec) otherwise panic("the spec file cannot be written")
+	let math = library.join("math").join("Math.maxon")
+	try File.writeText(math, content: stagedMath("tap")) otherwise panic("the library's module math cannot be written")
+	return math
+end 'stageThroughText'
+
+test 'a spec case staged in the library is checked again after an edit of an extension at home of a module it does not name'
+	var made = TestDirectory.make("home-staged", of: "staged")
+	let options = linkOnlyOptions(made, name: "cache")
+	let math = stageThroughText(made)
+	// The program reaches text, without which the staged case would find no mkFin.
+	let main = "function main() returns ExitCode\n\tlet f = mkFin()\n\treturn 0 if f.n == 1 else 1\nend 'main'\n"
+	let (sound, broken) = builtAroundStagedEdit(made, options: options, main: main, edited: math, after: stagedMath("pat"))
+	made.ended()
+	if sound.errors.count() > 0 then panic("the build of a program on a library whose staged case is sound reports {joinErrors(sound.errors)}")
+	if not joinErrors(broken.errors).contains(diag.errInvalidFieldAccess) then panic("the build after the method that the staged case calls was renamed reports\n{joinErrors(broken.errors)}\nand no {diag.errInvalidFieldAccess}: it reused the case's stale entry")
+end 'a spec case staged in the library is checked again after an edit of an extension at home of a module it does not name'

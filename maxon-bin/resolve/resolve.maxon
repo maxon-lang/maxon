@@ -2119,7 +2119,7 @@ end 'refuseCollision'
 // A module of the library reaches another one's static members of a type that neither declares (`Clock.elapsedNanos`,
 // `Process.namespace`) the same way, after the type's name written bare, typealias or not, as maxon's library, one program, does
 // and as the scan of its text reaches them (project.staticWord): the name of the type is no name of the module that declares
-// the member, which nothing else names. Its methods are seen only through the modules it names (check.nameUnnamed), so
+// the member, which nothing else names. A method of an extension that is not at home is seen only through the modules it names (check.nameUnnamed), so
 // that a method name any type has does not make the library's modules a cycle.
 function noteLibraryMember(mutates r Resolver, p ast.Project, ms ast.ModuleState, name String, receiver ast.NodeID)
 	let own = ast.modIndex(r.modID)
@@ -2433,11 +2433,12 @@ end 'noteNeed'
 
 // noteReadByOthers records what a module that names this one by its typealiases of instances alone reads of it through the
 // declaration d at ordinal (ast.stageReads): what the target of such a typealias names, and whether an extension extends a
-// type or an interface this module declares.
+// type or an interface this module declares. And it records that the module writes an extension, which a module that reaches
+// it asks (ast.ExtensionHome).
 function noteReadByOthers(mutates r Resolver, p ast.Project, d ast.Decl, ordinal ast.DeclOrdinal)
 	match d 'k'
 		aliasDecl(ad) then noteAliasReach(r, p: p, ad: ad, ordinal: ordinal)
-		extensionDecl(xd) then r.res.extendsOwnTypes = r.res.extendsOwnTypes and extendsOwnType(r, p: p, xd: xd)
+		extensionDecl(xd) then noteExtensionWritten(r, p: p, xd: xd)
 		funcDecl(_) then break
 		constDecl(_) then break
 		typeDecl(_) then break
@@ -2446,6 +2447,11 @@ function noteReadByOthers(mutates r Resolver, p ast.Project, d ast.Decl, ordinal
 		interfaceDecl(_) then break
 	end 'k'
 end 'noteReadByOthers'
+
+function noteExtensionWritten(mutates r Resolver, p ast.Project, xd ast.ExtensionDecl)
+	r.res.writesExtensions = true
+	r.res.extendsOwnTypes = r.res.extendsOwnTypes and extendsOwnType(r, p: p, xd: xd)
+end 'noteExtensionWritten'
 
 // noteAliasReach records what the target of a typealias of an instance at the top of the module names. A function type is
 // held to name the module's own declarations, as its parts are not all resolved here.
@@ -2524,6 +2530,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 		resolveTopDecl(r, p: p, ms: ms, d: d, errs: errs)
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
 	end 'eachD'
+	if not r.tree.lostExtensions.isEmpty() then r.res.writesExtensions = true
 	r.surfaces.holdTargets(p, tree: r.tree, resolution: r.res, errs: errs)
 	r.res.surfaceMembers = r.surfaces.takeMembers()
 	if p.moduleAt(modIdx).tier.isLibrary then refuseLayerCollisions(r, p: p, layer: libraryLayerWord, errs: errs)

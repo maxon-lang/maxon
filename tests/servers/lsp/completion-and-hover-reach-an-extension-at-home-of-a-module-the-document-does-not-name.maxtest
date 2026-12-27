@@ -1,0 +1,72 @@
+// An extension written in the module of the type or of the interface it extends is seen in every module that reaches its module,
+// so completion offers its methods and hover shows them in a document that names neither. One that a third module writes is
+// offered and shown only where that module is named.
+
+let HomeExtensionBase = "export interface Holder\n\tfunction weigh() returns ExitCode\nend 'Holder'\n\nextension Holder\n\texport function held() returns ExitCode\n\t\treturn self.weigh()\n\tend 'held'\nend 'Holder'\n"
+
+let HomeExtensionWest = "export type Fin implements base.Holder\n\texport var n as ExitCode\n\n\texport static function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\n\n\texport function weigh() returns ExitCode\n\t\treturn self.n\n\tend 'weigh'\nend 'Fin'\n\nextension Fin\n\texport function tap() returns ExitCode\n\t\treturn self.n\n\tend 'tap'\nend 'Fin'\n"
+
+let HomeExtensionThird = "extension west.Fin\n\texport function stray() returns ExitCode\n\t\treturn 3\n\tend 'stray'\nend 'Fin'\n\nexport function unused() returns ExitCode\n\treturn 0\nend 'unused'\n"
+
+let HomeExtensionMaker = "export function make() returns west.Fin\n\treturn west.Fin.make()\nend 'make'\n\nexport function touched() returns ExitCode\n\treturn east.unused()\nend 'touched'\n"
+
+// The document names mk alone, and reaches west, base and east through it.
+let HomeExtensionMain = "function main() returns ExitCode\n\tlet f = mk.make()\n\tprint(\"\{f.tap()\} \{f.held()\}\\n\")\n\treturn mk.touched()\nend 'main'\n"
+
+let HomeExtensionStray = "function main() returns ExitCode\n\tlet f = mk.make()\n\tprint(\"\{f.stray()\}\\n\")\n\treturn mk.touched()\nend 'main'\n"
+
+let HomeExtensionCallLine = 2
+
+// The document names base, for a value whose methods it reaches through a bound and through the interface.
+let HomeExtensionBounds = "function main() returns ExitCode\n\tlet f = mk.make()\n\tif bounded(f) != 1 then return 1\n\treturn boxed(f)\nend 'main'\n\nfunction bounded(x T) uses T returns ExitCode where T implements base.Holder\n\treturn x.held()\nend 'bounded'\n\nfunction boxed(h base.Holder) returns ExitCode\n\treturn h.held()\nend 'boxed'\n"
+
+let HomeExtensionBoundedLine = 7
+
+let HomeExtensionBoxedLine = 11
+
+// stagedHomeExtensions is the project of dirName whose main file is main.
+function stagedHomeExtensions(dirName String, main String) returns FilePath
+	let directory = stagedBesideMain(dirName, helperFileName: "base/base.maxon", helperSource: HomeExtensionBase, mainSource: main)
+	harness.writeCorpusFile(directory, fileName: "west/west.maxon", content: HomeExtensionWest)
+	harness.writeCorpusFile(directory, fileName: "east/east.maxon", content: HomeExtensionThird)
+	harness.writeCorpusFile(directory, fileName: "mk/mk.maxon", content: HomeExtensionMaker)
+	return directory
+end 'stagedHomeExtensions'
+
+function labelsOn(directory FilePath, source String, line LspCoordinate, word String) returns StringArray throws TestFailure
+	return try completionLabelsForAtUri(corpusMainUri(directory), source: source, line: line, character: columnOn(source, line: line as Count, word: word), after: "the dot before `{word}` on line {line}")
+end 'labelsOn'
+
+function hoverOn(directory FilePath, source String, line LspCoordinate, word String) returns String throws TestFailure
+	return try hoverRenderingAtUri(corpusMainUri(directory), source: source, line: line, character: columnOn(source, line: line as Count, word: word))
+end 'hoverOn'
+
+test 'completion offers what extensions at home add, of a type and of its interface, and nothing of a third module'
+	let directory = stagedHomeExtensions("completion-home-extension", main: HomeExtensionMain)
+	let labels = try labelsOn(directory, source: HomeExtensionMain, line: HomeExtensionCallLine, word: "tap")
+	assertCompletionOffersEach(labels, wanted: ["tap", "held", "weigh", "n"], after: "`f.`, a `west.Fin` that `mk.make()` answers")
+	Expect.isFalse(completionOffersLabel(labels, label: "stray"), message: "completion offered `stray`, which an extension of a third module adds, that the document does not name: a call of it is refused. It offered {labels.joined(separator: " ")}")
+	harness.discardStagedDir(directory)
+end 'completion offers what extensions at home add, of a type and of its interface, and nothing of a third module'
+
+test 'completion through a bound and through an interface offers the requirement and what the interface extension adds'
+	let directory = stagedHomeExtensions("completion-home-extension-bounds", main: HomeExtensionBounds)
+	let bounded = try labelsOn(directory, source: HomeExtensionBounds, line: HomeExtensionBoundedLine, word: "held")
+	assertCompletionOffersEach(bounded, wanted: ["held", "weigh"], after: "`x.`, of a type parameter bounded by `base.Holder`")
+	let boxed = try labelsOn(directory, source: HomeExtensionBounds, line: HomeExtensionBoxedLine, word: "held")
+	assertCompletionOffersEach(boxed, wanted: ["held", "weigh"], after: "`h.`, a value of the interface `base.Holder`")
+	Expect.isFalse(completionOffersLabel(bounded, label: "tap"), message: "completion through a bound offered `tap`, a method of `west.Fin`: {bounded.joined(separator: " ")}")
+	harness.discardStagedDir(directory)
+end 'completion through a bound and through an interface offers the requirement and what the interface extension adds'
+
+test 'hover shows a method that an extension at home adds, and none that a third module adds'
+	let directory = stagedHomeExtensions("hover-home-extension", main: HomeExtensionMain)
+	let tapped = try hoverOn(directory, source: HomeExtensionMain, line: HomeExtensionCallLine, word: "tap")
+	try Expect.contains(tapped, needle: "function tap() returns ExitCode", message: "hover on `f.tap()` is to show the method of `west`'s extension. It rendered: {tapped}")
+	let held = try hoverOn(directory, source: HomeExtensionMain, line: HomeExtensionCallLine, word: "held")
+	try Expect.contains(held, needle: "function held() returns ExitCode", message: "hover on `f.held()` is to show the method of `base`'s extension. It rendered: {held}")
+	harness.discardStagedDir(directory)
+	let refused = stagedHomeExtensions("hover-home-extension-third", main: HomeExtensionStray)
+	try expectNoHoverAtUri(corpusMainUri(refused), source: HomeExtensionStray, line: HomeExtensionCallLine, character: columnOn(HomeExtensionStray, line: HomeExtensionCallLine as Count, word: "stray"), note: "`stray` is added by a third module's extension, which the document does not name, so the call of it has nothing to show.")
+	harness.discardStagedDir(refused)
+end 'hover shows a method that an extension at home adds, and none that a third module adds'

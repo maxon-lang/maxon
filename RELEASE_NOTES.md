@@ -483,6 +483,17 @@ release's version as its heading when the release is cut.
 
 #### Generics and bounds
 
+- An extension is seen in every module that reaches the module that writes it, where that module declares the type or the
+  interface the extension extends, or an interface it says the type implements. 0.7.0 saw it only in modules that name
+  that module, so a program could be refused (`E3005`, `E3011`, `E3016`, `E3017`, `E4006`) until another line mentioned
+  the module, and now compiles. A module that reaches such a module and did not name it now sees its members and
+  conformances, so it can be refused: two members of one name (`E3942`), two conformances to one interface (`E3941`,
+  `E3995`), a region bound that is now judged at a conformer (`E3215`), or an unmarked method of the extension that now
+  comes before the one the call ran (`E3008`). A call can also run another method: the type's own extension comes before
+  an extension of an interface, and an extension of a derived interface before one of its base.
+  Fix: rename or remove one of the two members or conformances, meet the region bound at the conformer, or mark the
+  method `export`. Where the method the call ran before was meant, call it through a bound of its interface, or rename the
+  new one.
 - A type parameter that a literal and a value of an alias both name is of that alias whichever is written first, where a literal
   written first could make it the type that its own numbers have: a float beside a `Price`, or an integer in a literal in
   another beside an `Amount`. So with `lastOf(a Array with T, b T)`, `lastOf([2.5], b: price())` is a `Price` where it was a

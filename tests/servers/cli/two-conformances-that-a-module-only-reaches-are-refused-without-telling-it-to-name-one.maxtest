@@ -1,0 +1,23 @@
+let TwoReachedCaseDirName = "cli-two-conformances-that-a-module-only-reaches"
+
+let TwoReachedBase = "export typealias Tag = int(0 to 100)\n\nexport interface Loud\n\tfunction tap() returns Tag\nend 'Loud'\n\nexport function use(x T) uses T returns Tag where T implements Loud\n\treturn x.tap()\nend 'use'\n"
+
+let TwoReachedType = "export type Fin\n\texport var n as base.Tag\n\n\texport static function make() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'make'\nend 'Fin'\n"
+
+// Each of the modules dm and dn declares an interface of its own over base.Loud, so that its extension is at home.
+let TwoReachedExtension = "export interface Deep extends base.Loud\nend 'Deep'\n\nextension west.Fin implements Deep\n\texport function tap() returns base.Tag\n\t\treturn 8\n\tend 'tap'\nend 'Fin'\n\nexport function make() returns west.Fin\n\treturn west.Fin.make()\nend 'make'\n"
+
+let TwoReachedMain = "function main() returns ExitCode\n\tprint(\"\{base.use(mid.make())\} \{base.use(mie.make())\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// refusedUse is the refusal of the use of base.Loud at the place at.
+function refusedUse(at String) returns String
+	return "error E3941: two/main.maxon:{at}: 'Fin' implements base.Loud twice where the project root sees it: by an extension in module dm and by an extension in module dn, and a generic is given one conformance; remove one of them"
+end 'refusedUse'
+
+test 'two conformances that a module only reaches are refused without telling it to name one'
+	let files = [harness.TreeFile.make("two/base/base.maxon", content: TwoReachedBase), harness.TreeFile.make("two/west/west.maxon", content: TwoReachedType), harness.TreeFile.make("two/dm/dm.maxon", content: TwoReachedExtension), harness.TreeFile.make("two/dn/dn.maxon", content: TwoReachedExtension), harness.TreeFile.make("two/mid/mid.maxon", content: "export function make() returns west.Fin\n\treturn dm.make()\nend 'make'\n"), harness.TreeFile.make("two/mie/mie.maxon", content: "export function make() returns west.Fin\n\treturn dn.make()\nend 'make'\n"), harness.TreeFile.make("two/main.maxon", content: TwoReachedMain)]
+	let treeCase = harness.TreeCase.staged(TwoReachedCaseDirName, files: files)
+	let refusals = harness.sourceText([refusedUse("2:15"), refusedUse("2:38"), ""])
+	treeCase.expectRun([harness.CheckCommandName, "two"], exitCode: 1, stdout: "", stderr: refusals, left: files, what: "`maxon check two`, whose module reaches two extensions at home that give one conformance")
+	treeCase.discard()
+end 'two conformances that a module only reaches are refused without telling it to name one'

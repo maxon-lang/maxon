@@ -1,7 +1,9 @@
 // An extension adds methods, and conformances, to a type that another declaration names. They belong to the module that
-// writes the extension: a module's declare stage never writes into another module's types. As Hylo scopes them, what an
-// extension adds is seen from its own module and from the modules that name it, which are the ones whose check can have
-// waited for it. Two declarations seen at one place that give a type one method, or one conformance, are ambiguous: no
+// writes the extension: a module's declare stage never writes into another module's types. What an extension adds is seen
+// from its own module and from the modules that name it, and, where it is at home, from every module that reaches it: at home
+// is one whose module declares the type it extends, or an interface that it says the type implements. Each of those is one
+// whose check can have waited for it. Which modules' extensions a module sees is asked of extensionSources, and never of the
+// modules it names. Two declarations seen at one place that give a type one method, or one conformance, are ambiguous: no
 // order of search settles between them.
 
 // extensionKey is the key under which the extensions of the type t are filed, or none for a type no extension can name:
@@ -105,6 +107,16 @@ export function isRefusedExtensionAlias(tables ModuleTables, ordinal DeclOrdinal
 	end 'extended'
 end 'isRefusedExtensionAlias'
 
+// isHomeExtensionAlias is whether an extension at home declares the typealias, or the static let, at the ordinal.
+export function isHomeExtensionAlias(tables ModuleTables, ordinal DeclOrdinal) returns bool
+	for k in 0 upto tables.partCount() 'parts'
+		for a in tables.extAliasesAt(k) 'each'
+			if a.ordinal == ordinal then return a.atHome
+		end 'each'
+	end 'parts'
+	return false
+end 'isHomeExtensionAlias'
+
 // extendedAt is the type that the extension declaring the typealias or the static let at the ordinal extends, noType where it
 // was refused, or none where no extension of the module declares it.
 function extendedAt(tables ModuleTables, ordinal DeclOrdinal) returns Option with TypeID
@@ -173,6 +185,137 @@ function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t Type
 	return substituteType(ms.types, reads: p.types, t: written, params: params, args: typeArgsOf(ms.types, reads: p.types, t: t))
 end 'conformanceAt'
 
+// An ExtensionSource is a module whose extensions code of another sees: every one where that other names it (whole), and
+// those at home alone where it only reaches it. builtWhole and builtHome say the same of a build, which reads no file of
+// tests.
+export type ExtensionSource
+	export var module as diag.ModuleID
+	export var whole as bool
+	var builtWhole as bool
+	var builtHome as bool
+
+	static function make(module diag.ModuleID, whole bool, builtWhole bool, builtHome bool) returns ExtensionSource
+		return ExtensionSource{module: module, whole: whole, builtWhole: builtWhole, builtHome: builtHome}
+	end 'make'
+
+	// sees is whether an extension of the module is seen, at home where atHome.
+	export function sees(atHome bool) returns bool
+		return whole or atHome
+	end 'sees'
+
+	// buildSees is whether a build sees it.
+	export function buildSees(atHome bool) returns bool
+		return builtWhole or atHome and builtHome
+	end 'buildSees'
+
+	// lackedByBuild is whether it is seen and no build sees it: only files of tests bring it there.
+	export function lackedByBuild(atHome bool) returns bool
+		return self.sees(atHome) and not self.buildSees(atHome)
+	end 'lackedByBuild'
+end 'ExtensionSource'
+
+export typealias ExtensionSources = Array with ExtensionSource
+
+// extensionSources are the modules whose extensions code in the module from sees, its own left out, in the order of the
+// modules, each once: those it names, and those that write an extension and that it reaches (ModuleTables.homes). The standard
+// library sees none.
+export function extensionSources(p Project, ms ModuleState, from diag.ModuleID) returns ExtensionSources
+	var sources = ExtensionSources.create(0)
+	if from == diag.stdlibID then return sources
+	let resolved = resolutionIn(p, ms: ms, module: from)
+	let tables = tablesOf(p, ms: ms, module: from)
+	var named = 0 as Count
+	var reached = 0 as Count
+	while named < resolved.deps.count() or reached < tables.homeCount() 'merge'
+		let dep = Option.some(resolved.depAt(named).module) if named < resolved.deps.count() else Option.none as Option with diag.ModuleID
+		let home = Option.some(tables.homeAt(reached).module) if reached < tables.homeCount() else Option.none as Option with diag.ModuleID
+		let whole = dep.isSome() and (not home.isSome() or dep.clone().unwrap() <= home.clone().unwrap())
+		let atHome = home.isSome() and (not dep.isSome() or home.clone().unwrap() <= dep.clone().unwrap())
+		let module = dep.unwrap() if whole else home.unwrap()
+		sources.push(sourceOf(resolved, tables: tables, module: module, whole: whole, home: Option.some(reached) if atHome else Option.none))
+		if whole then named = table.successor(named)
+		if atHome then reached = table.successor(reached)
+	end 'merge'
+	return sources
+end 'extensionSources'
+
+// extensionSource is the one of extensionSources that is of module, or none where from sees none of its extensions.
+function extensionSource(p Project, ms ModuleState, from diag.ModuleID, module diag.ModuleID) returns Option with ExtensionSource
+	if from == diag.stdlibID then return Option.none
+	let tables = tablesOf(p, ms: ms, module: from)
+	let home = tables.homeIndex(module)
+	let whole = namesDirectly(p, ms: ms, from: from, named: module)
+	if not whole and not home.isSome() then return Option.none
+	return Option.some(sourceOf(resolutionIn(p, ms: ms, module: from), tables: tables, module: module, whole: whole, home: home))
+end 'extensionSource'
+
+// sourceOf is the ExtensionSource of module for the module whose resolution is resolved and whose tables are tables: whole where
+// that one names it, and at the place home of its homes where it is one.
+function sourceOf(resolved Resolution, tables ModuleTables, module diag.ModuleID, whole bool, home Option with Count) returns ExtensionSource
+	let builtHome = home.isSome() and tables.homeAt(home.clone().unwrap()).built
+	return ExtensionSource.make(module, whole: whole, builtWhole: whole and not resolved.isNamedByTestsAlone(module), builtHome: builtHome)
+end 'sourceOf'
+
+// seesExtensionsOf is whether code in the module from sees what an extension of module adds, one at home where atHome.
+export function seesExtensionsOf(p Project, ms ModuleState, from diag.ModuleID, module diag.ModuleID, atHome bool) returns bool
+	return match consumes extensionSource(p, ms: ms, from: from, module: module) 'source'
+		some(source) gives source.sees(atHome)
+		none gives false
+	end 'source'
+end 'seesExtensionsOf'
+
+// namesDirectly is whether the module from names the module named. It says nothing of which extensions from sees
+// (seesExtensionsOf), only whose declarations its code writes.
+export function namesDirectly(p Project, ms ModuleState, from diag.ModuleID, named diag.ModuleID) returns bool
+	for dep in resolutionIn(p, ms: ms, module: from).deps 'named'
+		if dep.module == named then return true
+	end 'named'
+	return false
+end 'namesDirectly'
+
+// hasHomeByTestsAlone is whether only files of tests reach one of the homes of the module of ms.
+export function hasHomeByTestsAlone(ms ModuleState) returns bool
+	for i in 0 upto ms.tables.homeCount() 'homes'
+		if not ms.tables.homeAt(i).built then return true
+	end 'homes'
+	return false
+end 'hasHomeByTestsAlone'
+
+// extensionHomes are the homes of the module of ms (ModuleTables.homes): the modules that it reaches that write an extension,
+// read from those whose stages it waits on (stageReads) and from their homes, which their aliases stages made, so that no
+// search goes past them.
+function extensionHomes(p Project, ms ModuleState) returns ExtensionHomeList
+	let stage = stageReads(p, m: modIndex(ms.module))
+	var homes = ExtensionHomeList.create(0)
+	for d in stage.reads 'reads'
+		let read = try d as diag.ModuleID otherwise panic("a module past the handles")
+		let builtRead = stage.built.contains(d)
+		if p.resolutionAt(d).writesExtensions then noteHome(homes, module: read, built: builtRead)
+		let tables = tablesOf(p, ms: ms, module: read)
+		for i in 0 upto tables.homeCount() 'theirs'
+			noteHome(homes, module: tables.homeAt(i).module, built: builtRead and tables.homeAt(i).built)
+		end 'theirs'
+	end 'reads'
+	return homes
+end 'extensionHomes'
+
+// noteHome adds module to homes, which are in the order of the modules, each once: built where some way to it that a build
+// reads is.
+function noteHome(mutates homes ExtensionHomeList, module diag.ModuleID, built bool)
+	var at = homes.count()
+	while at > 0 'after'
+		let before = at - 1
+		let held = table.itemAt(homes, at: before).module
+		if held == module 'held'
+			if built then try homes.set(before, value: ExtensionHome.make(module, built: true)) otherwise panic("a home past the homes")
+			return
+		end 'held'
+		if held < module then break 'after'
+		at = before
+	end 'after'
+	homes.insert(at, value: ExtensionHome.make(module, built: built))
+end 'noteHome'
+
 // givesConformance is whether the conformance that an extension of the module m declares is one of the type owner that code
 // sees: everywhere in m, and outside it only one of a type or to an interface that m declares (Hylo's rule for orphans), so a
 // module cannot change what a type it does not own means to an interface it does not own anywhere but in itself.
@@ -182,8 +325,8 @@ function givesConformance(p Project, ms ModuleState, module diag.ModuleID, confo
 end 'givesConformance'
 
 // seenInterfaces are the interfaces that the declarations code in the module from sees say t implements, as they are
-// written, over the parameters of t's declaration: its own declaration's, then those of the extensions of from and of the
-// modules from names that give it one.
+// written, over the parameters of t's declaration: its own declaration's, then those of the extensions that from sees that
+// give it one.
 export function seenInterfaces(p Project, ms ModuleState, from diag.ModuleID, t TypeID) returns TypeIDList
 	var out = declaredInterfaces(p, ms: ms, t: t)
 	for seen in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
@@ -228,7 +371,7 @@ end 'SeenConform'
 export typealias SeenConforms = Array with SeenConform
 
 // conformsSeen are the conformances that the extensions code in the module from sees give t, as they are written: from's own,
-// then those of the modules it names, in their order. The standard library sees none. With orphans it is the conformances that
+// then those of the other modules whose extensions it sees (extensionSources), in their order. The standard library sees none. With orphans it is the conformances that
 // those modules write for t and code in from does not see, since neither they declare t nor the interface: an orphan's holds
 // in the module that writes it alone.
 export function conformsSeen(p Project, ms ModuleState, from diag.ModuleID, t TypeID, orphans bool) returns SeenConforms
@@ -493,15 +636,15 @@ export enum MethodAsker
 end 'MethodAsker'
 
 // extensionMethod is what the name finds among the methods that extensions add to the type owner where code in the module
-// from sees them: its own module's, and the modules it names. The standard library sees none. staticsOnly looks among the static
-// functions alone that the module can name.
+// from sees them (extensionSources). The standard library sees none. staticsOnly looks among the static functions alone that
+// the module can name.
 export function extensionMethod(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, asker MethodAsker, staticsOnly bool = false) returns MethodLookup
 	if from == diag.stdlibID then return MethodLookup.absent
 	if from == ms.module then return methodAmong(p, ms: ms, from: from, owner: owner, name: name, asker: asker, staticsOnly: staticsOnly, deps: ms.seen)
 	return methodAmong(p, ms: ms, from: from, owner: owner, name: name, asker: asker, staticsOnly: staticsOnly, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'extensionMethod'
 
-// methodAmong is extensionMethod where deps is what the modules from names add. Each module gives the first method it adds to
+// methodAmong is extensionMethod where deps is what the other modules that from sees add. Each module gives the first method it adds to
 // owner under the name. A method the module cannot name is no candidate beside one it can: it is found only where no other is,
 // for the call to be refused (E3008), and one that does not exist for from (isConcealed) is not found.
 function methodAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, asker MethodAsker, staticsOnly bool, deps ExtensionsSeen) returns MethodLookup
@@ -543,8 +686,8 @@ end 'methodAmong'
 
 // methodLookup is what the name finds among the methods of a value of type t for code of the module from: the method the
 // declaration of the type has (for String, Character or a word, its built-in one), else what the extensions of the type that
-// the module sees add, which are its own and those of the modules it names, else what the extensions it sees add to the
-// interfaces that the type implements there. Each outranks the next, so a type's own method is the one called wherever the
+// the module sees add (extensionSources), else what the extensions it sees add to the interfaces that the type implements
+// there. Each outranks the next, so a type's own method is the one called wherever the
 // type is known, and an enum's granted hash and equals are among its own. One that does not exist for from (isConcealed)
 // outranks nothing and is never found, so a program and the library each reach their own under one name. The check of a call
 // and the IR's witness of a conformance both ask it, so the two reach one method.
@@ -713,7 +856,8 @@ function namesCandidate(p Project, ms ModuleState, m ExtMethod, key Option with 
 	return typeKind(ms.types, reads: p.types, t: m.owner) == TypeKind.interfaceTy
 end 'namesCandidate'
 
-// extendedMethod is what methodLookup finds among the methods that extensions add, where deps is what the modules from names add.
+// extendedMethod is what methodLookup finds among the methods that extensions add, where deps is what the other modules that
+// from sees add.
 function extendedMethod(p Project, ms ModuleState, from diag.ModuleID, t TypeID, name String, deps ExtensionsSeen) returns MethodLookup
 	let key = extensionKey(p, ms: ms, t: t)
 	if key.isSome() 'extensions'
@@ -747,7 +891,7 @@ export union AliasLookup
 end 'AliasLookup'
 
 // extensionAlias is what the name finds among the typealiases that extensions add to the type owner where code in the module
-// from sees them, by the rule of their methods: its own module's, and the modules it names. The standard library sees none.
+// from sees them, by the rule of their methods (extensionSources). The standard library sees none.
 export function extensionAlias(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String) returns AliasLookup
 	return extensionNested(p, ms: ms, from: from, owner: owner, name: name, isStatic: false)
 end 'extensionAlias'
@@ -767,7 +911,7 @@ function extensionNested(p Project, ms ModuleState, from diag.ModuleID, owner Ty
 	return extensionNestedAmong(p, ms: ms, from: from, owner: owner, name: name, isStatic: isStatic, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.named(name.clone())))
 end 'extensionNested'
 
-// extensionNestedAmong is extensionNested where deps is what the modules from names add. Each module gives the first member it
+// extensionNestedAmong is extensionNested where deps is what the other modules that from sees add. Each module gives the first member it
 // adds to owner under the name.
 function extensionNestedAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, name String, isStatic bool, deps ExtensionsSeen) returns AliasLookup
 	var seen = Option.none as Option with DeclRef
@@ -945,7 +1089,7 @@ export function conformancesSeen(p Project, mutates ms ModuleState, from diag.Mo
 	end 'body'
 	for entry in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
 		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
-		meetGiver(p, ms: ms, from: from, giver: entry.module)
+		meetGiver(p, ms: ms, from: from, giver: entry.module, atHome: entry.conform.atHome)
 		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface), head: entry.conform.iface, headBrand: entry.conform.brand))
 	end 'extensions'
 	return seen
@@ -1023,10 +1167,14 @@ function isKnownToImplement(p Project, mutates ms ModuleState, from diag.ModuleI
 	return asked.answered(AskedFor.known, t: t, iface: iface, isKept: isApplied(ms.types, reads: p.types, t: t), answer: meets)
 end 'isKnownToImplement'
 
-// meetGiver notes in ms (TestsMet) that a conformance that an extension of giver gives was asked for where files of tests alone
-// have the module from name giver: a build does not see it there. It asks nothing of who asked, a test or not.
-function meetGiver(p Project, mutates ms ModuleState, from diag.ModuleID, giver diag.ModuleID)
-	if giver != from and resolutionIn(p, ms: ms, module: from).isNamedByTestsAlone(giver) then ms.testsMet = ms.testsMet.with(TestsMet.here)
+// meetGiver notes in ms (TestsMet) that a conformance that an extension of giver gives, one at home where atHome, was asked for
+// where files of tests alone have the module from see it: a build does not see it there. It asks nothing of who asked, a test
+// or not.
+function meetGiver(p Project, mutates ms ModuleState, from diag.ModuleID, giver diag.ModuleID, atHome bool)
+	if giver == from then return
+	let source = extensionSource(p, ms: ms, from: from, module: giver)
+	if not source.isSome() then panic("ast: a conformance is of an extension of module {giver}, which module {from} does not see")
+	if source.unwrap().lackedByBuild(atHome) then ms.testsMet = ms.testsMet.with(TestsMet.here)
 end 'meetGiver'
 
 // lastGivenBy is whether the last of the conformances seen is one that an extension of the module gives: the extensions of one
@@ -1081,7 +1229,7 @@ function seenBindingsAsking(p Project, mutates ms ModuleState, from diag.ModuleI
 		if not conditionsMet(p, ms: ms, from: from, conditions: seen.conform.conditions, t: t, asked: asked) then continue 'extensions'
 		let before = out.count()
 		appendBindings(p, ms: ms, recv: t, written: oneType(seen.conform.iface), origin: origin, source: Conformance.make(seen.module, inBody: false, conditions: seen.conform.conditions.clone(), reached: noType), out: out)
-		if out.count() > before then meetGiver(p, ms: ms, from: from, giver: seen.module)
+		if out.count() > before then meetGiver(p, ms: ms, from: from, giver: seen.module, atHome: seen.conform.atHome)
 	end 'extensions'
 	return out
 end 'seenBindingsAsking'
@@ -1461,11 +1609,8 @@ export function ambiguousConformanceText(p Project, ms ModuleState, from diag.Mo
 		let secondName = typeName(ms.types, reads: p.types, t: second.reached, q: q)
 		return "'{subject}' implements '{ifaceName}' at two bindings where {describeModule(p, modID: from)} sees it: as '{firstName}' by {firstText} and as '{secondName}' by {secondText}, and {what} names neither, and no order of modules chooses between them: {fix}"
 	end 'bindings'
-	let text = "'{subject}' implements {ifaceName} twice where {describeModule(p, modID: from)} sees it: by {firstText} and by {secondText}, and a generic is given one conformance; remove one of them"
-	if first.module != from and second.module != from 'elsewhere'
-		return "{text}, or let this module name only one of the modules that declare them"
-	end 'elsewhere'
-	return text
+	// A conformance of another module is seen wherever its module is reached, so what this module names decides none.
+	return "'{subject}' implements {ifaceName} twice where {describeModule(p, modID: from)} sees it: by {firstText} and by {secondText}, and a generic is given one conformance; remove one of them"
 end 'ambiguousConformanceText'
 
 // boundSlots are the bounds of a generic function that an instance is given a conformance for: those of each of its type
@@ -1830,16 +1975,6 @@ function inheritedBindings(tt TypeSlot, reads TypeTable, child TypeID, bindings 
 	return out
 end 'inheritedBindings'
 
-// namedCount is how many modules the module names, and namedModule the one at index: the module's own resolution is read
-// in the task's state, another's in the project.
-export function namedCount(p Project, ms ModuleState, module diag.ModuleID) returns Count
-	return resolutionIn(p, ms: ms, module: module).deps.count()
-end 'namedCount'
-
-export function namedModule(p Project, ms ModuleState, module diag.ModuleID, index Count) returns diag.ModuleID
-	return resolutionIn(p, ms: ms, module: module).depAt(index).module
-end 'namedModule'
-
 // extensionAliasAt is the name of the typealias that an extension of the module adds to the type owner and whose name a report
 // at off points at, or none.
 export function extensionAliasAt(p Project, ms ModuleState, module diag.ModuleID, owner TypeID, off diag.U32) returns Option with String
@@ -1897,7 +2032,7 @@ function implementsAsking(p Project, mutates ms ModuleState, from diag.ModuleID,
 	return asked.answered(AskedFor.implements, t: t, iface: iface, isKept: isApplied(ms.types, reads: p.types, t: t), answer: implemented)
 end 'implementsAsking'
 
-// ExtensionsSeen are what the extensions of the modules that a module names add, by key: the methods and the typealiases by
+// ExtensionsSeen are what the extensions that a module sees of the other modules add (extensionSources), by key: the methods and the typealiases by
 // name, the conformances by the type they are of. Each key's entries keep the order of a walk of those modules in the order of
 // the modules, each one's parts in order and each part's lists in order, so a lookup meets them, and reports two of them, as
 // such a walk would. A task holds those of its module in its state (ModuleState.seen), made once from its view, whose products
@@ -1941,22 +2076,24 @@ type ExtensionsSeen
 		if not built then panic("ast: an extension is looked up in a task of a stage before the aliases, which sees none")
 	end 'requireBuilt'
 
-	// fileModule files what the extensions of module, whose tables are tables, add, where filter admits it.
-	function fileModule(mutates self, module diag.ModuleID, tables ModuleTables, filter SeenFilter)
+	// fileModule files what the extensions of the module source, whose tables are tables, add, where the source sees it and
+	// filter admits it.
+	function fileModule(mutates self, source ExtensionSource, tables ModuleTables, filter SeenFilter)
+		let module = source.module
 		for k in 0 upto tables.partCount() 'parts'
 			var at = 0 as Count
 			for m in tables.extMethodsAt(k) 'methods'
-				if filter.admitsName(m.name) then methods.file(bucketNamed(methodNames, name: m.name), module: module, part: k, at: at)
+				if source.sees(m.atHome) and filter.admitsName(m.name) then methods.file(bucketNamed(methodNames, name: m.name), module: module, part: k, at: at)
 				at = table.successor(at)
 			end 'methods'
 			at = 0
 			for a in tables.extAliasesAt(k) 'aliases'
-				if filter.admitsName(a.name) then aliases.file(bucketNamed(aliasNames, name: a.name), module: module, part: k, at: at)
+				if source.sees(a.atHome) and filter.admitsName(a.name) then aliases.file(bucketNamed(aliasNames, name: a.name), module: module, part: k, at: at)
 				at = table.successor(at)
 			end 'aliases'
 			at = 0
 			for c in tables.extConformsAt(k) 'conforms'
-				if filter.admitsOwner(c.owner) then conforms.file(bucketOwned(conformOwners, owner: c.owner), module: module, part: k, at: at)
+				if source.sees(c.atHome) and filter.admitsOwner(c.owner) then conforms.file(bucketOwned(conformOwners, owner: c.owner), module: module, part: k, at: at)
 				at = table.successor(at)
 			end 'conforms'
 		end 'parts'
@@ -2012,17 +2149,13 @@ union SeenFilter
 	end 'admitsOwner'
 end 'SeenFilter'
 
-// extensionsSeen is what the extensions of the modules that from names add, as filter admits them. The standard library sees
-// none. A lookup reads from's own extensions in its tables, and Resolution.deps never holds the module itself, so the two never
-// meet.
+// extensionsSeen is what the extensions that from sees of the other modules add, as filter admits them. A lookup reads from's
+// own extensions in its tables, and extensionSources never holds the module itself, so the two never meet.
 function extensionsSeen(p Project, ms ModuleState, from diag.ModuleID, filter SeenFilter) returns ExtensionsSeen
 	var seen = ExtensionsSeen.unbuilt()
-	if from != diag.stdlibID 'named'
-		for i in 0 upto namedCount(p, ms: ms, module: from) 'deps'
-			let dep = namedModule(p, ms: ms, module: from, index: i)
-			seen.fileModule(dep, tables: tablesOf(p, ms: ms, module: dep), filter: filter)
-		end 'deps'
-	end 'named'
+	for source in extensionSources(p, ms: ms, from: from) 'sources'
+		seen.fileModule(source, tables: tablesOf(p, ms: ms, module: source.module), filter: filter)
+	end 'sources'
 	seen.close()
 	return seen
 end 'extensionsSeen'

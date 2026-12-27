@@ -258,7 +258,8 @@ function conformerReports(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if kind == ast.TypeKind.typeParam or kind == ast.TypeKind.interfaceTy then return false
 	if not regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: arg).isSome() then return false
 	let conformer = ast.originOf(ms.types, reads: p.types, t: receiver)
-	for judge in conformerJudges(c, p: p, ms: ms, writer: held.module, conformer: conformer) 'judges'
+	let atHome = boundAtHome(p, ms: ms, iface: held.written.iface, writer: held.module)
+	for judge in conformerJudges(c, p: p, ms: ms, writer: held.module, atHome: atHome, conformer: conformer) 'judges'
 		for open in conformerArgs(p, ms: ms, from: judge, conformer: conformer, instance: held.written) 'bindings'
 			let bound = ast.atInstance(ms.types, reads: p.types, instance: receiver, t: open)
 			if not ast.sameType(ms.types, reads: p.types, a: bound, b: arg) then continue 'bindings'
@@ -268,36 +269,41 @@ function conformerReports(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return false
 end 'conformerReports'
 
-// conformerJudges are the modules known here that judge what the module writer writes over an interface's associated types for
-// the type conformer: those that see both (conformerCandidates).
-function conformerJudges(c Checker, p ast.Project, ms ast.ModuleState, writer diag.ModuleID, conformer ast.TypeID) returns ast.ModuleIDList
+// conformerJudges are the modules known here that judge what the module writer writes over an interface's associated types, in
+// an extension at home where atHome, for the type conformer: those that see both (conformerCandidates).
+function conformerJudges(c Checker, p ast.Project, ms ast.ModuleState, writer diag.ModuleID, atHome bool, conformer ast.TypeID) returns ast.ModuleIDList
 	let home = ast.declaringModuleIn(ms.types, reads: p.types, t: conformer)
-	var known = heldNamedModules(c, p: p, ms: ms)
+	var known = ast.ModuleIDList.create(0)
+	for source in ast.extensionSources(p, ms: ms, from: c.modID) 'sources'
+		ast.requireReadable(p, module: source.module)
+		known.push(source.module)
+	end 'sources'
 	known.push(c.modID)
 	known.push(writer)
 	if home != diag.stdlibID then known.push(home)
 	var out = ast.ModuleIDList.create(0)
 	for judge in known 'known'
 		if judge == diag.stdlibID or out.contains(judge) then continue 'known'
-		if judge != writer and not namesModule(p, ms: ms, module: judge, named: writer) then continue 'known'
+		if judge != writer and not ast.seesExtensionsOf(p, ms: ms, from: judge, module: writer, atHome: atHome) then continue 'known'
 		if meetsConformer(p, ms: ms, module: judge, home: home, conformer: conformer) then out.push(judge)
 	end 'known'
 	return out
 end 'conformerJudges'
 
-// meetsConformer is whether the module, or one that it names, declares conformer, whose module is home, or gives it a conformance.
+// meetsConformer is whether the module, or one that it names, declares conformer, whose module is home, or the module or one
+// whose extensions it sees gives it a conformance.
 function meetsConformer(p ast.Project, ms ast.ModuleState, module diag.ModuleID, home diag.ModuleID, conformer ast.TypeID) returns bool
-	if module == home or namesModule(p, ms: ms, module: module, named: home) or givesConformance(p, ms: ms, module: module, conformer: conformer) then return true
-	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
-		if givesConformance(p, ms: ms, module: ast.namedModule(p, ms: ms, module: module, index: i), conformer: conformer) then return true
-	end 'named'
+	if module == home or ast.namesDirectly(p, ms: ms, from: module, named: home) or givesConformance(p, ms: ms, module: module, whole: true, conformer: conformer) then return true
+	for source in ast.extensionSources(p, ms: ms, from: module) 'sources'
+		if givesConformance(p, ms: ms, module: source.module, whole: source.whole, conformer: conformer) then return true
+	end 'sources'
 	return false
 end 'meetsConformer'
 
-function givesConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, conformer ast.TypeID) returns bool
+function givesConformance(p ast.Project, ms ast.ModuleState, module diag.ModuleID, whole bool, conformer ast.TypeID) returns bool
 	for k in 0 upto ast.tablesOf(p, ms: ms, module: module).partCount() 'parts'
 		for conform in ast.tablesOf(p, ms: ms, module: module).extConformsAt(k) 'conforms'
-			if conform.owner == conformer then return true
+			if (whole or conform.atHome) and conform.owner == conformer then return true
 		end 'conforms'
 	end 'parts'
 	return false

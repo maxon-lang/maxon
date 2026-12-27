@@ -742,6 +742,47 @@ function isFamilyType(p ast.Project, t ast.TypeID) returns bool
 	return t == p.builtins.anon64Ty or t == p.builtins.anonFloatTy or t == p.builtins.boolTy
 end 'isFamilyType'
 
+// ReachedMethods are the methods that a call on a value finds beside those that the declaration of its type writes: the
+// requirements that a bound or an interface value gives it, which have no visibility of their own, and the methods that
+// extensions add, where the module sees them.
+export type ReachedMethods
+	export var requirements as ast.FuncIDList
+	export var added as ast.FuncIDList
+
+	static function none() returns ReachedMethods
+		return ReachedMethods{requirements: ast.FuncIDList.create(0), added: ast.FuncIDList.create(0)}
+	end 'none'
+end 'ReachedMethods'
+
+// methodsReached are the ReachedMethods of a value of the type content where onValue, and of its name otherwise, written in the
+// module from inside the function boundedFn: the name of an interface reaches none, since no call dispatches through it. Each added one is what the lookup of the call answers for its name, so none is one that a call would refuse as
+// ambiguous.
+export function methodsReached(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, boundedFn ast.FuncID, content ast.TypeID, onValue bool) returns ReachedMethods
+	var reached = ReachedMethods.none()
+	let holder = memberHolder(p, ms: ms, t: content)
+	let kind = ast.typeKind(ms.types, reads: p.types, t: content)
+	var have = ast.TypeIDList.create(0)
+	if holder == content and kind == ast.TypeKind.typeParam 'parameter'
+		have = ast.boundsOfParam(p, ms: ms, boundedFn: boundedFn, paramTy: content)
+	end 'parameter' else if kind == ast.TypeKind.interfaceTy and onValue 'interface'
+		have.push(content)
+	end 'interface'
+	for iface in have 'requirements'
+		for requirement in ast.requirementsOf(ms.types, reads: p.types, iface: iface) 'each'
+			reached.requirements.push(requirement.sig)
+		end 'each'
+	end 'requirements'
+	let throughInterfaces = not have.isEmpty()
+	for name in ast.methodNameCandidates(p, ms: ms, from: from, t: holder) 'names'
+		let own = ast.bodyMethod(p, ms: ms, t: holder, name: name)
+		if own.isSome() and not ast.methodConcealed(p, ms: ms, f: own.unwrap(), from: from) then continue 'names'
+		let lookup = ast.interfaceExtensionMethod(p, ms: ms, from: from, have: have, name: name) if throughInterfaces else ast.methodLookup(p, ms: ms, from: from, t: holder, name: name)
+		let fid = onlyFound(lookup)
+		if fid != ast.noFunc then reached.added.push(fid)
+	end 'names'
+	return reached
+end 'methodsReached'
+
 // memberHolder is the type whose extensions declare the members that a qualifier or a value of type t reaches: the family,
 // where t is the `Self` of a member of an extension of one, and t itself otherwise.
 function memberHolder(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID

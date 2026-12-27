@@ -1982,18 +1982,24 @@ end 'typeReachesRefused'
 
 // refusedFrom is whether code of module sees the type origin refused (ast.Typing.refusedTypes): by its declaration, which its
 // declaring module records, or by an extension of it, which the module that writes the extension records, and which code sees
-// in its own module and in the modules it names.
+// by the rule of the extension's members (ast.extensionSources).
 function refusedFrom(p ast.Project, ms ast.ModuleState, module diag.ModuleID, origin ast.TypeID) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin) then return true
-	if refusedIn(p, module: module, origin: origin) then return true
-	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
-		if refusedIn(p, module: ast.namedModule(p, ms: ms, module: module, index: i), origin: origin) then return true
-	end 'named'
+	if ast.typeEntry(ms.types, reads: p.types, t: origin).hasDecl and refusedIn(p, module: ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module, origin: origin).isSome() then return true
+	if refusedIn(p, module: module, origin: origin).isSome() then return true
+	for source in ast.extensionSources(p, ms: ms, from: module) 'sources'
+		let refused = refusedIn(p, module: source.module, origin: origin)
+		if refused.isSome() and source.sees(refused.clone().unwrap()) then return true
+	end 'sources'
 	return false
 end 'refusedFrom'
 
-function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns bool
-	return module != diag.stdlibID and p.typingAt(ast.modIndex(module)).refusedTypes.has(origin as Count)
+// refusedIn is, where module notes the type origin refused, whether what it refused is seen wherever the module is reached:
+// an extension at home.
+function refusedIn(p ast.Project, module diag.ModuleID, origin ast.TypeID) returns Option with bool
+	if module == diag.stdlibID then return Option.none
+	var slot as Count
+	if not p.typingAt(ast.modIndex(module)).refusedTypes.find(origin as Count, slot: slot) then return Option.none
+	return Option.some(p.typingAt(ast.modIndex(module)).refusedTypes.valueAt(slot))
 end 'refusedIn'
 
 // Implicit calls found by the instance search need the same signature or body as a written call.

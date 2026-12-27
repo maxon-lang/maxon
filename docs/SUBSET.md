@@ -1703,8 +1703,8 @@ end 'wrap'
   the extensions of the type that its module writes, and the type's own body where its module declares the type (as in maxon), spell one by its bare name, and those of any module's extensions spell the typealiases that
   the type's own body declares as well. It is named from anywhere as `Type.Level` (`shapes.Counter.Level` for another module's type),
   in the places that take a type, and is a declaration of the extension's module, named `Counter.Level` in messages
-  (`Array.Level` for an extension of the built-in `Array`): its own visibility, never the extension's. It is scoped as the
-  extension's methods are: seen from the module that writes the extension and from the modules that name it, and two
+  (`Array.Level` for an extension of the built-in `Array`): its own visibility, never the extension's. It is seen where the
+  extension's methods are (see "Extensions"), and two
   extensions seen from one module that add one name to a type are ambiguous at the use, `E3942`, whichever modules they are in.
   One the module cannot name (its visibility does not reach the module) is no candidate beside one it can, and is refused as
   hidden, `E3008`, only where it alone has the name.
@@ -2558,9 +2558,12 @@ members are not reported again.
 An extension's declarations belong to the module that writes it, never to the extended type's module, so each module's
 stages stay independent. A module of a program that writes a member which a module of the library declares, by an extension, or on one of its types where an extension of that module gives a conformance
 (`arr.sort()`, `5.hash()`, `m.contains(k)`: its resolve reads the names of those methods), names each library module that declares one from there on, so the extensions of `Array`, `String`
-and the integers are the program's without naming anything of the library, and a module pays for the library modules whose members it writes and for no other. A method is named by its name after any receiver; a static member of a type that another module declares only after a name of that type (`Array.ofCount(n)` names the modules that give `Array` a static `ofCount`; a qualified name, `lib.Peer`, is a name of the type it finds, and a typealias is a name of the type each target along its chain names, so `ByteArray.create(0)` names the modules that give `Array` a static `create`), or after a receiver the resolve cannot tell is a value or such a type (`Self`, a type parameter, a name qualified by a type, a typealias whose target is one of them), which takes every static member of the name; and a static member of a type that its own module declares is named by the type's name, which names the module (`ast.memberReach`, the rule the library's scan goes by too). A method of a type of a module whose extensions give no conformance names nothing: a value of that type comes from a declaration that names its module, which the module that writes the method reaches through it, and it sees nothing more by naming it. As in Hylo, an extension and the conformances it declares are scoped: they are seen from the
-module that writes the extension and from the modules that name it (the ones its resolve recorded as dependencies), and
-the standard library sees none. A call `x.m()` finds the type's own method, then the methods that the extensions seen
+and the integers are the program's without naming anything of the library, and a module pays for the library modules whose members it writes and for no other. A method is named by its name after any receiver; a static member of a type that another module declares only after a name of that type (`Array.ofCount(n)` names the modules that give `Array` a static `ofCount`; a qualified name, `lib.Peer`, is a name of the type it finds, and a typealias is a name of the type each target along its chain names, so `ByteArray.create(0)` names the modules that give `Array` a static `create`), or after a receiver the resolve cannot tell is a value or such a type (`Self`, a type parameter, a name qualified by a type, a typealias whose target is one of them), which takes every static member of the name; and a static member of a type that its own module declares is named by the type's name, which names the module (`ast.memberReach`, the rule the library's scan goes by too). A method of a type of a module whose extensions give no conformance names nothing: a value of that type comes from a declaration that names its module, which the module that writes the method reaches through it, and what an extension of that module adds is seen through that reach.
+
+An extension is at home where its module declares the type or the interface it extends, or an interface it says the type
+implements. One at home is seen, with the conformances it declares, in every module that reaches its module: that names
+it, or names one that reaches it. Any other is seen from the module that writes it and from the modules that name it (the
+ones its resolve recorded as dependencies). The standard library sees none. A call `x.m()` finds the type's own method, then the methods that the extensions seen
 from the module of the call add. Two of those that add one name are ambiguous, `E3942` at the call, whichever module
 they are in: no order of search chooses, and since a call cannot name a method through its module, one of them has to be
 removed or renamed. A static function and a static let of one name that the extensions of two modules add are ambiguous too,
@@ -2578,7 +2581,8 @@ conformance it was given, not one its own module sees. So a module may give a ge
 extension the type that the extension makes conform. Two conformances of one type to one interface seen at one place
 are `E3941`: at an extension whose module sees another (the type's body among them), at the second of two extensions of
 one module that say it, and at a call that instantiates a generic where the module sees two. As in Hylo, a module gives a
-conformance to other modules only if it declares the type or the interface: one of a type of another module to an
+conformance to other modules only if it declares the type or the interface, and a module that receives one need not name
+it: one of a type of another module to an
 interface of another module (an orphan) holds in the module that writes it alone, so it cannot change what a type means
 to an interface where neither is its own. A built-in type and a built-in interface are declared by no module of the
 program, so a conformance of one to the other never leaves its module. Two bounds of one type parameter that both

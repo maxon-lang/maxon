@@ -484,15 +484,23 @@ function noteUnsoundExtension(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	if not xd.isInt 'named'
 		let bound = ast.nodeDecl(p, ms: ms, node: xd.target as Count)
 		if bound.isSome() 'declared'
-			noteRefusedType(c, p: p, ms: ms, ref: bound.unwrap())
+			match consumes ast.declType(p, ms: ms, ref: bound.unwrap()) 'typed'
+				some(t) then noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: ast.originOf(ms.types, reads: p.types, t: t))
+				none then break
+			end 'typed'
 			return
 		end 'declared'
 	end 'named'
 	match consumes extendedPrimitive(ms.tree(), xd: xd) 'primitive'
-		some(primitive) then c.typing.refusedTypes.insert(primitive.familyIn(p.builtins) as Count, value: true)
+		some(primitive) then noteRefusedExtended(c, p: p, ms: ms, xd: xd, t: primitive.familyIn(p.builtins))
 		none then break
 	end 'primitive'
 end 'noteUnsoundExtension'
+
+// noteRefusedExtended files the type t, which the extension xd extends, as refused where the extension is seen.
+function noteRefusedExtended(mutates c Checker, p ast.Project, ms ast.ModuleState, xd ast.ExtensionDecl, t ast.TypeID)
+	fileRefusedType(c, t: t, atHome: extensionAtHome(p, ms: ms, xd: xd, key: t))
+end 'noteRefusedExtended'
 
 // bodyHoldsOffset is whether the body of the function f, from its first `requires` clause or statement to its `end`, holds
 // the offset at.
@@ -505,10 +513,16 @@ end 'bodyHoldsOffset'
 // noteRefusedType adds the type declared at ref to ast.Typing.refusedTypes, so that no body that reaches it is lowered.
 function noteRefusedType(mutates c Checker, p ast.Project, ms ast.ModuleState, ref ast.DeclRef)
 	match consumes ast.declType(p, ms: ms, ref: ref) 'declared'
-		some(t) then c.typing.refusedTypes.insert(ast.originOf(ms.types, reads: p.types, t: t) as Count, value: true)
+		some(t) then fileRefusedType(c, t: ast.originOf(ms.types, reads: p.types, t: t), atHome: true)
 		none then break
 	end 'declared'
 end 'noteRefusedType'
+
+// fileRefusedType files the type t in ast.Typing.refusedTypes, seen wherever the module is reached where atHome, as any error
+// that filed it before may have said.
+function fileRefusedType(mutates c Checker, t ast.TypeID, atHome bool)
+	if atHome or not c.typing.refusedTypes.has(t as Count) then c.typing.refusedTypes.insert(t as Count, value: atHome)
+end 'fileRefusedType'
 
 // noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its `end`,
 // holds the offset at, and says whether it did.

@@ -400,6 +400,27 @@ function loadArrayOfExtMethod(mutates r table.CacheReader) returns Array with Ex
 	return a
 end 'loadArrayOfExtMethod'
 
+function storeArrayOfExtensionHome(mutates w table.CacheWriter, v Array with ExtensionHome)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeExtensionHome(w, v: item)
+	end 'items'
+end 'storeArrayOfExtensionHome'
+
+function loadArrayOfExtensionHome(mutates r table.CacheReader) returns Array with ExtensionHome
+	let n = r.items()
+	var a as Array with ExtensionHome
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(9, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 9 otherwise panic("cache: a place past memory")
+		a.push(ExtensionHome.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfExtensionHome'
+
 function storeArrayOfFieldInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with FieldInfo)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -1652,6 +1673,7 @@ function storeExtAlias(mutates w table.CacheWriter, mutates held HeldPlaces, v E
 	w.flag(v.isStatic)
 	storePlace(w, held: held, v: v.site as Count, field: "ast.ExtAlias.site")
 	w.flag(v.conditional)
+	w.flag(v.atHome)
 end 'storeExtAlias'
 
 extension ExtAlias
@@ -1663,7 +1685,8 @@ extension ExtAlias
 		let theIsStatic = r.flag()
 		let theSite = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theConditional = r.flag()
-		return ExtAlias{owner: theOwner, name: theName, ordinal: theOrdinal, extended: theExtended, isStatic: theIsStatic, site: theSite, conditional: theConditional}
+		let theAtHome = r.flag()
+		return ExtAlias{owner: theOwner, name: theName, ordinal: theOrdinal, extended: theExtended, isStatic: theIsStatic, site: theSite, conditional: theConditional, atHome: theAtHome}
 	end 'cacheLoad'
 end 'ExtAlias'
 
@@ -1673,6 +1696,7 @@ function storeExtConform(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storePlace(w, held: held, v: v.site as Count, field: "ast.ExtConform.site")
 	storeArrayOfParamBound(w, held: held, v: v.conditions)
 	storeBrandPlace(w, held: held, v: v.brand, field: "ast.ExtConform.brand")
+	w.flag(v.atHome)
 end 'storeExtConform'
 
 extension ExtConform
@@ -1682,7 +1706,8 @@ extension ExtConform
 		let theSite = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theConditions = loadArrayOfParamBound(r)
 		let theBrand = r.word64() as Brand
-		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions, brand: theBrand}
+		let theAtHome = r.flag()
+		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions, brand: theBrand, atHome: theAtHome}
 	end 'cacheLoad'
 end 'ExtConform'
 
@@ -1703,6 +1728,7 @@ function storeExtMethod(mutates w table.CacheWriter, mutates held HeldPlaces, v 
 	storeTypePlace(w, held: held, v: v.owner, field: "ast.ExtMethod.owner")
 	w.text(v.name)
 	storeFuncPlace(w, held: held, v: v.func, field: "ast.ExtMethod.func")
+	w.flag(v.atHome)
 end 'storeExtMethod'
 
 extension ExtMethod
@@ -1710,9 +1736,23 @@ extension ExtMethod
 		let theOwner = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theName = r.text()
 		let theFunc = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
-		return ExtMethod{owner: theOwner, name: theName, func: theFunc}
+		let theAtHome = r.flag()
+		return ExtMethod{owner: theOwner, name: theName, func: theFunc, atHome: theAtHome}
 	end 'cacheLoad'
 end 'ExtMethod'
+
+function storeExtensionHome(mutates w table.CacheWriter, v ExtensionHome)
+	w.word64(v.module as Word64)
+	w.flag(v.built)
+end 'storeExtensionHome'
+
+extension ExtensionHome
+	static function cacheLoadAt(r table.CacheReader, at Count) returns ExtensionHome
+		let theModule = try (r.int64At(at, offset: 0) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let theBuilt = r.flagAt(at, offset: 8)
+		return ExtensionHome{module: theModule, built: theBuilt}
+	end 'cacheLoadAt'
+end 'ExtensionHome'
 
 function storeFieldInfo(mutates w table.CacheWriter, mutates held HeldPlaces, v FieldInfo)
 	w.text(v.name)
@@ -4707,6 +4747,7 @@ function storeRefusedExtension(mutates w table.CacheWriter, mutates held HeldPla
 	w.flag(v.anyType)
 	storeTypePlace(w, held: held, v: v.key, field: "ast.RefusedExtension.key")
 	storeRefusedParts(w, held: held, v: v.parts)
+	w.flag(v.atHome)
 end 'storeRefusedExtension'
 
 extension RefusedExtension
@@ -4714,7 +4755,8 @@ extension RefusedExtension
 		let theAnyType = r.flag()
 		let theKey = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theParts = RefusedParts.cacheLoad(r)
-		return RefusedExtension{anyType: theAnyType, key: theKey, parts: theParts}
+		let theAtHome = r.flag()
+		return RefusedExtension{anyType: theAnyType, key: theKey, parts: theParts, atHome: theAtHome}
 	end 'cacheLoad'
 end 'RefusedExtension'
 
@@ -4802,6 +4844,7 @@ function storeResolution(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeIntMapOfArrayOfDeclOrdinal(w, v: v.aliasDeps)
 	storeIntMapOfAliasReach(w, v: v.aliasReaches)
 	w.flag(v.extendsOwnTypes)
+	w.flag(v.writesExtensions)
 	storeIntMapOfArrayOfString(w, v: v.captures)
 	storeIntMapOfArrayOfString(w, v: v.hiddenPolicyNames)
 	storeArrayOfUnboundName(w, held: held, v: v.unbound)
@@ -4972,6 +5015,7 @@ function storeTablesPart(mutates w table.CacheWriter, mutates held HeldPlaces, v
 	storeArrayOfTypeID(w, held: held, v: v.refusedRaws, field: "ast.TablesPart.refusedRaws")
 	storeArrayOfNodeID(w, held: held, v: v.refusedMembers, field: "ast.TablesPart.refusedMembers")
 	storeArrayOfRefusedExtension(w, held: held, v: v.refusedExtensions)
+	storeArrayOfExtensionHome(w, v: v.homes)
 end 'storeTablesPart'
 
 extension TablesPart
@@ -5001,7 +5045,8 @@ extension TablesPart
 		let theRefusedRaws = loadArrayOfTypeID(r)
 		let theRefusedMembers = loadArrayOfNodeID(r)
 		let theRefusedExtensions = loadArrayOfRefusedExtension(r)
-		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, partBrands: thePartBrands, composedParts: theComposedParts, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions}
+		let theHomes = loadArrayOfExtensionHome(r)
+		return TablesPart{declTypes: theDeclTypes, paramTypes: theParamTypes, declFuncs: theDeclFuncs, nodeFuncs: theNodeFuncs, declConsts: theDeclConsts, rawTypes: theRawTypes, rawFolds: theRawFolds, localsAt: theLocalsAt, funcLocals: theFuncLocals, extMethods: theExtMethods, extAliases: theExtAliases, extConforms: theExtConforms, extGuards: theExtGuards, membersNeedingWhere: theMembersNeedingWhere, associatedBounds: theAssociatedBounds, memberBounds: theMemberBounds, heads: theHeads, genericSends: theGenericSends, memberDecls: theMemberDecls, partBrands: thePartBrands, composedParts: theComposedParts, refusedDecls: theRefusedDecls, refusedRaws: theRefusedRaws, refusedMembers: theRefusedMembers, refusedExtensions: theRefusedExtensions, homes: theHomes}
 	end 'cacheLoad'
 end 'TablesPart'
 

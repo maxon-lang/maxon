@@ -750,7 +750,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E4006: <fragment>:30:30: Type 'Counter' has no method named 'label'
+error E4006: specs/extension-publication/error.an-extension-of-a-module-named-only-through-another-is-not-seen.maxon:30:30: Type 'Counter' has no method named 'label': the extension in module far adds it, and is seen only in modules that name far; move it to module shapes, which declares 'Counter', or name far here
 ```
 
 <!-- test: error.a-hidden-extension-method-of-a-named-module-is-refused-as-not-exported -->

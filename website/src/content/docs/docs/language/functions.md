@@ -287,8 +287,10 @@ end 'main'
 - The body takes precedence over an extension, even in another file or module. Two extensions in one
   module follow the same rule as two declarations in the body. An extension cannot take a name the
   compiler reserves for the type. A [hidden library member](/docs/language/namespaces/#visibility) is absent for a program.
-- Extensions in different modules are scoped. A use that sees two competing declarations of the name
-  is ambiguous (**E3942**). The [layer rules](/docs/language/namespaces/#bare-names-and-ambiguity) for extension typealiases apply.
+- An extension whose module declares the type or the interface it extends, or an interface it says the
+  type implements, is seen, with the conformances it declares, in every module that reaches its module:
+  that names it, or names one that reaches it. Any other extension is seen in its own module and in the
+  modules that name it. A use that sees two competing declarations of the name is ambiguous (**E3942**). The [layer rules](/docs/language/namespaces/#bare-names-and-ambiguity) for extension typealiases apply.
 - A requirement belongs to its interface. An implementation on a conforming type can have the same
   name and takes precedence over a default from an interface extension.
 - A standard-library operation that varies by argument type has one name per form: `Array.containsSequence`,
