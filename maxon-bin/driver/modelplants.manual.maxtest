@@ -44,26 +44,55 @@ function plantStage(harness String, row Count) returns String
 	let program = "{project.testsDirName}/{project.runtimeDirName}/{harness}{sourceExtension}"
 	let copy = FilePath.joinedSpelling(stage, name: program)
 	try Directory.createAll(FilePath.init(project.parentDir(copy))) otherwise panic("modelplants: the directory of {copy} cannot be made")
-	try File.writeText(FilePath.init(copy), content: readText(FilePath.joinedSpelling(root, name: program))) otherwise panic("modelplants: {copy} cannot be written")
+	try File.writeText(FilePath.init(copy), content: withoutShare(readText(FilePath.joinedSpelling(root, name: program)))) otherwise panic("modelplants: {copy} cannot be written")
 	return stage
 end 'plantStage'
 
-// stageCompiler is a compiler in the stage for the fault of row: built from the stage's compiler where the row changes it, and
-// otherwise a copy of the compiler under test, which compiles the runtime and library that it finds in the stage.
+// withoutShare is the text of a harness without the share clause of its model-harness line: the lane refuses a set whose
+// shares do not fill it (harnessSetFault), and a staged harness is a set of one.
+function withoutShare(program String) returns String
+	var lines = ast.StringList.create(0)
+	for line in program.split("\n") 'lines'
+		if not line.startsWith(modelHarnessPrefix) 'other'
+			lines.push(line.clone())
+			continue 'lines'
+		end 'other'
+		var clauses = ast.StringList.create(0)
+		for clause in line.split(commaText) 'clauses'
+			let words = clauseWords(clause)
+			if words.isEmpty() or words.get(0) != harnessShareWord then clauses.push(clause.clone())
+		end 'clauses'
+		lines.push(clauses.joined(separator: commaText))
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'withoutShare'
+
+// stageCompiler is a compiler in the stage for the fault of row, which compiles the runtime and library that it finds in the
+// stage: a copy of the compiler under test, or, where the row changes the compiler's source, one that such a copy builds from
+// the stage's. The copy builds it, not the compiler under test, since a compiler takes the library tiers' names only in the
+// maxon-bin/ of the checkout that it stands in.
 function stageCompiler(stage String, row PlantRow) returns String
-	let running = try TestCompiler.path() otherwise panic("modelplants: the test runs under no maxon test")
 	let bin = FilePath.joinedSpelling(stage, name: "bin")
 	try Directory.createAll(FilePath.init(bin)) otherwise panic("modelplants: {bin} cannot be made")
-	let compiler = FilePath.joinedSpelling(bin, name: "maxon{ast.executableSuffix(ast.Target.host().system)}")
-	if row.file.startsWith("{project.compilerDirName}/") 'built'
-		let built = stageRun(running.path, stage: stage, arguments: [commandline.buildCommandName.clone(), FilePath.joinedSpelling(stage, name: project.compilerDirName), "{commandline.outputFlag}{compiler}"])
-		if not built.status.isSuccess() then panic("modelplants: the compiler with the fault of `{row.name}` does not build:\n{built.stdout}{built.stderr}")
-	end 'built' else 'copied'
-		let image = try File.readBinary(running) otherwise panic("modelplants: the compiler under test cannot be read")
-		try File.writeBinary(FilePath.init(compiler), content: image, mode: FilePermission.executable) otherwise panic("modelplants: {compiler} cannot be written")
+	let suffix = ast.executableSuffix(ast.Target.host().system)
+	let compiler = FilePath.joinedSpelling(bin, name: "maxon{suffix}")
+	if not row.file.startsWith("{project.compilerDirName}/") 'copied'
+		copyCompiler(compiler)
+		return compiler
 	end 'copied'
+	let builder = FilePath.joinedSpelling(bin, name: "builder{suffix}")
+	copyCompiler(builder)
+	let built = stageRun(builder, stage: stage, arguments: [commandline.buildCommandName.clone(), FilePath.joinedSpelling(stage, name: project.compilerDirName), "{commandline.outputFlag}{compiler}"])
+	if not built.status.isSuccess() then panic("modelplants: the compiler with the fault of `{row.name}` does not build:\n{built.stdout}{built.stderr}")
 	return compiler
 end 'stageCompiler'
+
+// copyCompiler writes the compiler under test to path.
+function copyCompiler(path String)
+	let running = try TestCompiler.path() otherwise panic("modelplants: the test runs under no maxon test")
+	let image = try File.readBinary(running) otherwise panic("modelplants: the compiler under test cannot be read")
+	try File.writeBinary(FilePath.init(path), content: image, mode: FilePermission.executable) otherwise panic("modelplants: {path} cannot be written")
+end 'copyCompiler'
 
 // firstRedLine is the line of the report of the first seed from 1 to seeds that the lane of the stage's one harness finds red,
 // none where each of them passes. A run of the lane runs a whole batch, so the seeds come in batches that double.
@@ -186,13 +215,57 @@ test 'the rows of green-timers turn it red'
 	requirePlantsTurnRed("green-timers")
 end 'the rows of green-timers turn it red'
 
+test 'the rows of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turn it red'
+	requirePlantsTurnRed("model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once")
+end 'the rows of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turn it red'
+
 test 'the rows of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turn it red'
 	requirePlantsTurnRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it")
 end 'the rows of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turn it red'
 
+test 'the rows of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turn it red'
+	requirePlantsTurnRed("model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it")
+end 'the rows of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turn it red'
+
+test 'the rows of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turn it red'
+	requirePlantsTurnRed("model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread")
+end 'the rows of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turn it red'
+
+test 'the rows of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turn it red'
+	requirePlantsTurnRed("model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped")
+end 'the rows of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turn it red'
+
+test 'the rows of model/a-long-compare-gives-way-to-a-ready-green-thread turn it red'
+	requirePlantsTurnRed("model/a-long-compare-gives-way-to-a-ready-green-thread")
+end 'the rows of model/a-long-compare-gives-way-to-a-ready-green-thread turn it red'
+
+test 'the rows of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turn it red'
+	requirePlantsTurnRed("model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread")
+end 'the rows of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turn it red'
+
+test 'the rows of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turn it red'
+	requirePlantsTurnRed("model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return")
+end 'the rows of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turn it red'
+
+test 'the rows of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turn it red'
+	requirePlantsTurnRed("model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call")
+end 'the rows of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turn it red'
+
 test 'the rows of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turn it red'
 	requirePlantsTurnRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread")
 end 'the rows of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turn it red'
+
+test 'the rows of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turn it red'
+	requirePlantsTurnRed("model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop")
+end 'the rows of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turn it red'
+
+test 'the rows of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turn it red'
+	requirePlantsTurnRed("model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go")
+end 'the rows of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turn it red'
+
+test 'the rows of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turn it red'
+	requirePlantsTurnRed("model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread")
+end 'the rows of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turn it red'
 
 test 'the rows of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turn it red'
 	requirePlantsTurnRed("model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model")
@@ -201,6 +274,30 @@ end 'the rows of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for
 test 'the rows of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turn it red'
 	requirePlantsTurnRed("model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for")
 end 'the rows of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turn it red'
+
+test 'the rows of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turn it red'
+	requirePlantsTurnRed("model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message")
+end 'the rows of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turn it red'
+
+test 'the rows of model/stacks-that-one-processor-gives-away-are-taken-by-another turn it red'
+	requirePlantsTurnRed("model/stacks-that-one-processor-gives-away-are-taken-by-another")
+end 'the rows of model/stacks-that-one-processor-gives-away-are-taken-by-another turn it red'
+
+test 'the rows of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turn it red'
+	requirePlantsTurnRed("model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message")
+end 'the rows of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turn it red'
+
+test 'the rows of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turn it red'
+	requirePlantsTurnRed("model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine")
+end 'the rows of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turn it red'
+
+test 'the rows of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turn it red'
+	requirePlantsTurnRed("model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once")
+end 'the rows of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turn it red'
+
+test 'the rows of scheduler turn it red'
+	requirePlantsTurnRed("scheduler")
+end 'the rows of scheduler turn it red'
 
 test 'the rows of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turn it red'
 	requirePlantsTurnRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back")
@@ -213,3 +310,7 @@ end 'the rows of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go
 test 'the rows of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turn it red'
 	requirePlantsTurnRed("the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again")
 end 'the rows of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turn it red'
+
+test 'the rows of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turn it red'
+	requirePlantsTurnRed("two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back")
+end 'the rows of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turn it red'

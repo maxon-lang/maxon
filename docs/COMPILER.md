@@ -8328,10 +8328,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     2000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where no test of
-    `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (building a
-    compiler there first where the row changes `maxon-bin/`), runs the lane on the one harness from seed 1, and fails where the
-    harness stays green to the row's bound or turns red with another report than the row names. It writes the seed that found
-    each fault and the time to its error stream, which the report of a passed test shows with `--json`:
+    `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (where the
+    row changes `maxon-bin/`, a copy of the compiler under test that stands in the tree builds the planted one first), runs the
+    lane from seed 1 on the one harness, without the `share` of its line, which the lane refuses of a set of one, and fails
+    where the harness stays green to the row's bound or turns red with another report than the row names. It writes the seed
+    that found each fault and the time to its error stream, which the report of a passed test shows with `--json`:
 
     ```text
     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
