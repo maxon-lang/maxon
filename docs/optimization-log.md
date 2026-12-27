@@ -3361,3 +3361,19 @@ Hello with a scheduler moves by −384 to 0 bytes of text and the small server o
 A self compile of the base's sources on arm64-macos retires 292.57 G instructions with the change's compiler against 294.22 G with the base's (−0.56%), and its link stage takes 785.0 ms against 761.5 (+3.1%), medians of three runs a side by turns.
 
 On arm64-macos with the scheduler linked, a call of `free` of a small box runs 30 instructions where it ran 33, a call of `alloc` 46 as before, and a call of `allocUnzeroed` 37 where it ran 34: the check moved there from `free`. A loop that drops records, one that makes them and one that makes and drops a String that does not fit in its words with a record retire 1.83%, 1.83% and 0.87% fewer instructions in whole (the last by the check of `runtime::concat`), one of boxes past the largest size class 0.01% and one whose boxes services drop on other threads 1.08% fewer. The first three, each in six programs that differ only in runtime code that they link and never run, run side by side with the base's, on the sources of d590637f6d, and the base's against itself: `free` is 0.7% (best runs) to 2.1% (medians) quicker, `alloc` within 0.1%, the String and record within 0.3%, against a base that differs from itself by up to 0.6%.
+
+### Result — 2026-12-27, hardware CRC-32 (PCLMULQDQ on x64, CRC32 instructions on arm64)
+
+`Crc32.update` now dispatches to hardware IEEE 802.3 CRC-32 routines (`rtCrc32Update`) when the processor supports them and the input meets the architecture threshold, falling back to slicing-by-8 tables for short inputs and targets without hardware CRC-32. Long inputs are chunked at 1 MiB so scheduler safepoints remain bounded.
+
+- **x64** (PCLMULQDQ, threshold 16 B):
+  - 64 B: 5.76 GB/s (2.23x)
+  - 256 B: 12.35 GB/s (5.03x)
+  - 4 KiB: 17.32 GB/s (7.26x, 98.2% of Go)
+  - 64 KiB: 18.17 GB/s (7.64x, 101.0% of Go)
+  - 4 MiB: 18.07 GB/s (7.63x, 99.8% of Go)
+  - 4 MiB gzip decompression: 1,326.1 -> 2,543.1 MB/s (1.92x)
+  - Binary size: +0 B when `Crc32` is unused, +1,536 B when used.
+- **arm64-macos** (Apple M3, CRC32 instructions, threshold 12 B):
+  - 4 KiB: 10.28 GB/s (5.53x `main`'s 1.86 GB/s, 93.2% of Go's 11.03 GB/s)
+  - 4 MiB: 10.06 GB/s (5.44x `main`'s 1.85 GB/s, 93.3% of Go's 10.78 GB/s)

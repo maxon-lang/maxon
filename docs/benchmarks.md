@@ -212,8 +212,9 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   the signatures differ and the checksum counts those that verify (with, for P-256, the first bytes of the ECDH shared
   secrets); Go hashes the message with `sha256.Sum256` or `sha512.Sum384` before each call, where Maxon's `sign` and
   `verify` hash it themselves.
-- `deflate-inflate-and-crc32`: Go's `hash/crc32` uses the processor's carry-less multiply or CRC instructions, where
-  Maxon's `Crc32` takes eight bytes a step from tables. The efforts `quick`, `normal` and `smallest` are timed against
+- `deflate-inflate-and-crc32`: both Go's `hash/crc32` and Maxon's `Crc32` use the processor's carry-less multiply or
+  CRC instructions when available, with Maxon falling back to slicing-by-8 tables for short inputs and targets without
+  hardware CRC-32. The efforts `quick`, `normal` and `smallest` are timed against
   `compress/flate`'s levels 1, 6 and 9, whose outputs differ in size: each run writes its sizes to standard error, and
   neither the results file nor the report holds them. Both inflate one stream, which each program makes byte for byte
   with a small compressor of its own.

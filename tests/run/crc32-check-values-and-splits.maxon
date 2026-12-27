@@ -1,0 +1,84 @@
+// IEEE 802.3 CRC-32 check values, lengths 0..512, and random streaming splits match bit-by-bit polynomial division.
+//> check values ok
+//> lengths 0..512 ok
+//> random splits seed=0x9E3779B97F4A7C15 ok
+
+let crcPolyReflected = 0xEDB88320 as Count
+
+let crcWordMask = 0xFFFFFFFF as Count
+
+let crcSeed = 0x9E3779B97F4A7C15 as Word64
+
+function referenceCrc32(data ByteArray, len Count) returns Word32
+	var rem = crcWordMask
+	for i in 0 upto len 'bytes'
+		let b = try data.get(i as ElementIndex) otherwise panic("index")
+		rem = rem xor (b as Count)
+		for _ in 0 upto 8 'bits'
+			if (rem and 1) != 0 'odd'
+				rem = (rem shr 1) xor crcPolyReflected
+			end 'odd' else 'even'
+				rem = rem shr 1
+			end 'even'
+		end 'bits'
+	end 'bytes'
+	return ((rem xor crcWordMask) and crcWordMask) as Word32
+end 'referenceCrc32'
+
+function makePattern(len Count) returns ByteArray
+	var data = ByteArray.create(0)
+	var rng = crcSeed
+	for _ in 0 upto len 'fill'
+		data.push((nextRand(rng) and 0xFF) as Byte)
+	end 'fill'
+	return data
+end 'makePattern'
+
+function crc32Of(data ByteArray, len Count) returns Word32
+	let view = try data.slice(0, endIndex: len as ElementIndex) otherwise panic("slice")
+	var crc = Crc32.create()
+	crc.update(view)
+	return crc.value()
+end 'crc32Of'
+
+function nextRand(mutates state Word64) returns Count
+	state = state xor (state shl 13)
+	state = state xor (state shr 7)
+	state = state xor (state shl 17)
+	return state as Count
+end 'nextRand'
+
+function main() returns ExitCode
+	let empty = ByteArray.create(0)
+	if crc32Of(empty, len: 0) != 0x00000000 then panic("empty")
+	var digits = ByteArray.create(0)
+	for d in 0 upto 9 'digits'
+		digits.push((49 + d) as Byte)
+	end 'digits'
+	if crc32Of(digits, len: 9) != 0xCBF43926 then panic("123456789")
+	print("check values ok\n")
+	let buf = makePattern(512)
+	for len in 0 upto 513 'lengths'
+		if crc32Of(buf, len: len) != referenceCrc32(buf, len: len) then panic("length mismatch")
+	end 'lengths'
+	print("lengths 0..512 ok\n")
+	let splitBuf = makePattern(1024)
+	var rng = crcSeed
+	for _ in 0 upto 50 'trials'
+		let total = (nextRand(rng) mod 1024) + 1
+		let expected = crc32Of(splitBuf, len: total)
+		var crc = Crc32.create()
+		var pos = 0 as Count
+		while pos < total 'pieces'
+			let rem = total - pos
+			var piece = (nextRand(rng) mod 128) + 1
+			if piece > rem then piece = rem
+			let view = try splitBuf.slice(pos as ElementIndex, endIndex: (pos + piece) as ElementIndex) otherwise panic("slice")
+			crc.update(view)
+			pos = pos + piece
+		end 'pieces'
+		if crc.value() != expected then panic("split mismatch")
+	end 'trials'
+	print("random splits seed=0x9E3779B97F4A7C15 ok\n")
+	return 0
+end 'main'

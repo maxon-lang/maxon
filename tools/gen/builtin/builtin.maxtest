@@ -948,18 +948,22 @@ end 'every row but a runtimeOnly one says what its calls wait for'
 test 'a row whose let arrays take a view names a span entry that takes them'
 	let b = Tables.read().loaded()
 	let want = [["Builtins.aesGcmInit", "AesGcmInitSpans", "1"], ["Builtins.aesGcmSeal", "AesGcmSealSpans", "3"], ["Builtins.aesGcmOpen", "AesGcmOpenSpans", "3"], ["Builtins.aesGcmSealRange", "AesGcmSealRangeSpans", "2"], ["Builtins.aesGcmOpenRange", "AesGcmOpenRangeSpans", "2"], ["Builtins.chacha20Xor", "ChaCha20XorSpans", "3"], ["Builtins.chacha20XorRange", "ChaCha20XorRangeSpans", "2"], ["String.from", "BytesToStringSpan", "1"], ["Builtins.fileWriteBinary", "OsWriteBinaryModeSpan", "1"], ["Builtins.readBigEndian", "inline", "1"], ["Builtins.readLittleEndian", "inline", "1"]]
-	var spanned = 0 as Count
-	for f in b.fns 'fns'
-		if not f.row.spans.isSome() then continue 'fns'
-		let spans = f.row.spans.clone().unwrap()
-		spanned = spanned + 1
+	for w in want 'want'
+		let key = try w.get(0) otherwise panic("want row lacks key")
+		let wantSpan = try w.get(1) otherwise panic("want row lacks span")
+		let wantCount = try w.get(2) otherwise panic("want row lacks count")
 		var found = false
-		for w in want 'want'
-			if output.joined(w, separator: " ") == "{f.row.key()} {spans} {viewIndices(f).count()}" then found = true
-		end 'want'
-		if not found then panic("{f.row.key()} has the span entry {spans} over {viewIndices(f).count()} parameters")
-	end 'fns'
-	if spanned != want.count() then panic("{spanned} rows have a span entry, want {want.count()}")
+		for f in b.fns 'fns'
+			if f.row.key() != key then continue 'fns'
+			found = true
+			if not f.row.spans.isSome() then panic("{key} has no span entry, want {wantSpan}")
+			let spans = f.row.spans.clone().unwrap()
+			let views = "{viewIndices(f).count()}"
+			if spans != wantSpan or views != wantCount then panic("{key} has the span entry {spans} over {views} parameters, want {wantSpan} over {wantCount}")
+			break 'fns'
+		end 'fns'
+		if not found then panic("{key} is not in the table")
+	end 'want'
 	changed("Builtins", name: "cpuHasAes", column: "spans", value: "AesGcmSealSpans").expectRefused("no let array parameter")
 	changed("Builtins", name: "aesGcmSeal", column: "spans", value: "AesGcmSealTwin").expectRefused("no entry the IR calls")
 	changed("Builtins", name: "aesGcmSeal", column: "spans", value: "BytesToStringSpan").expectRefused("fewer words than three")

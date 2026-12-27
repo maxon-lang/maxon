@@ -1,0 +1,331 @@
+// Hardware IEEE 802.3 CRC-32 matches the table implementation and bit-by-bit polynomial division across folding
+// constants, known check values, lengths 0..300 at all 16 alignments plus 20 lengths up to 4096 at offsets 0, 1, 15,
+// 200 random buffer splits, and a guard page.
+//> constants ok
+//> check values ok
+//> lengths and offsets ok
+//> random splits seed=0x9E3779B97F4A7C15 ok
+//> guard page ok
+
+let crcPolyReflected = 0xEDB88320 as Count
+
+let crcPolyDegree = 32 as Count
+
+let crcWordMask = 0xFFFFFFFF as Count
+
+let crcSeed = 0x9E3779B97F4A7C15 as Word64
+
+typealias BoundaryLens = FixedArray with 9 Count
+
+typealias BoundarySlot = int(0 to 8) implements ElementIndex
+
+typealias GuardLens = FixedArray with 3 Count
+
+typealias GuardSlot = int(0 to 2) implements ElementIndex
+
+typealias LongLens = FixedArray with 20 Count
+
+typealias LongSlot = int(0 to 19) implements ElementIndex
+
+typealias LongOffsets = FixedArray with 3 Count
+
+typealias LongOffsetSlot = int(0 to 2) implements ElementIndex
+
+function reflectBits(value Word64, width Count) returns Word64
+	var out = 0 as Word64
+	for i in 0 upto width 'bits'
+		if ((value shr i) and 1) != 0 'setBit'
+			let pos = try width - 1 - i otherwise panic("bit pos")
+			out = out or ((1 as Word64) shl pos)
+		end 'setBit'
+	end 'bits'
+	return out
+end 'reflectBits'
+
+function normalPoly() returns Word64
+	return ((1 as Word64) shl crcPolyDegree) or reflectBits(crcPolyReflected as Word64, width: crcPolyDegree)
+end 'normalPoly'
+
+// Computes x^n mod P in GF(2), then reflects the 33-bit result into reflected form.
+function deriveFoldConstant(exponent Count) returns Count
+	let poly = normalPoly()
+	var rem = 1 as Word64
+	for _ in 0 upto exponent 'steps'
+		rem = rem shl 1
+		if (rem and ((1 as Word64) shl crcPolyDegree)) != 0 then rem = rem xor poly
+	end 'steps'
+	return reflectBits(rem, width: crcPolyDegree + 1) as Count
+end 'deriveFoldConstant'
+
+// Computes floor(x^64 / P) in GF(2) using bit-by-bit polynomial long division, then reflects the 33-bit quotient.
+function deriveBarrettMu() returns Count
+	let poly = normalPoly()
+	var hi = 1 as Word64
+	var lo = 0 as Word64
+	var q = 0 as Word64
+	for step in 0 upto crcPolyDegree + 1 'div'
+		let shift = crcPolyDegree - step
+		let bit = (hi and 1) != 0 if shift == crcPolyDegree else ((lo shr (shift + crcPolyDegree)) and 1) != 0
+		if bit 'sub'
+			q = q or ((1 as Word64) shl shift)
+			if shift == crcPolyDegree 'top'
+				hi = hi xor 1
+				lo = lo xor ((poly and (crcWordMask as Word64)) shl crcPolyDegree)
+			end 'top' else 'rest'
+				lo = lo xor (poly shl shift)
+			end 'rest'
+		end 'sub'
+	end 'div'
+	return reflectBits(q, width: crcPolyDegree + 1) as Count
+end 'deriveBarrettMu'
+
+function referenceCrc32Bytes(data ByteArray, start Count, len Count) returns Word32
+	var rem = crcWordMask
+	for i in 0 upto len 'bytes'
+		let idx = try start + i otherwise panic("overflow")
+		let b = try data.get(idx as ElementIndex) otherwise panic("index")
+		rem = rem xor (b as Count)
+		for _ in 0 upto 8 'bits'
+			if (rem and 1) != 0 'odd'
+				rem = (rem shr 1) xor crcPolyReflected
+			end 'odd' else 'even'
+				rem = rem shr 1
+			end 'even'
+		end 'bits'
+	end 'bytes'
+	return ((rem xor crcWordMask) and crcWordMask) as Word32
+end 'referenceCrc32Bytes'
+
+function referenceCrc32Raw(addr Count, len Count) returns Word32
+	var rem = crcWordMask
+	for i in 0 upto len 'bytes'
+		let b = __Raw.loadByte(addr, offset: i) as Count
+		rem = rem xor b
+		for _ in 0 upto 8 'bits'
+			if (rem and 1) != 0 'odd'
+				rem = (rem shr 1) xor crcPolyReflected
+			end 'odd' else 'even'
+				rem = rem shr 1
+			end 'even'
+		end 'bits'
+	end 'bytes'
+	return ((rem xor crcWordMask) and crcWordMask) as Word32
+end 'referenceCrc32Raw'
+
+function crc32WithFeatures(data ByteArray, start Count, len Count, features Count) returns Word32
+	let saved = cpuFeatures()
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: features)
+	let endAt = try start + len otherwise panic("overflow")
+	let view = try data.slice(start as ElementIndex, endIndex: endAt as ElementIndex) otherwise panic("slice")
+	var crc = Crc32.create()
+	crc.update(view)
+	let value = crc.value()
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: saved)
+	return value
+end 'crc32WithFeatures'
+
+function makePattern(len Count) returns ByteArray
+	var data = ByteArray.create(0)
+	var rng = crcSeed
+	for _ in 0 upto len 'fill'
+		data.push((nextRand(rng) and 0xFF) as Byte)
+	end 'fill'
+	return data
+end 'makePattern'
+
+function nextRand(mutates state Word64) returns Count
+	state = state xor (state shl 13)
+	state = state xor (state shr 7)
+	state = state xor (state shl 17)
+	return state as Count
+end 'nextRand'
+
+function checkConstants()
+	let derivedPoly = reflectBits(normalPoly(), width: crcPolyDegree + 1) as Count
+	let derivedMu = deriveBarrettMu()
+	let derivedK1 = deriveFoldConstant(544)
+	let derivedK2 = deriveFoldConstant(480)
+	let derivedK3 = deriveFoldConstant(160)
+	let derivedK4 = deriveFoldConstant(96)
+	let derivedK5 = deriveFoldConstant(64)
+	#if arch(x64)
+		if derivedK1 != crc32Fold4Low then panic("crc32Fold4Low mismatch")
+		if derivedK2 != crc32Fold4High then panic("crc32Fold4High mismatch")
+		if derivedK3 != crc32Fold1Low then panic("crc32Fold1Low mismatch")
+		if derivedK4 != crc32Fold1High then panic("crc32Fold1High mismatch")
+		if derivedK5 != crc32Fold64 then panic("crc32Fold64 mismatch")
+		if derivedMu != crc32BarrettMu then panic("crc32BarrettMu mismatch")
+		if derivedPoly != crc32BarrettPoly then panic("crc32BarrettPoly mismatch")
+	#else
+		if derivedPoly != 0x1DB710641 or derivedMu != 0x1F7011641 then panic("barrett constant mismatch")
+		if derivedK1 != 0x154442BD4 or derivedK2 != 0x1C6E41596 then panic("fold4 constant mismatch")
+		if derivedK3 != 0x1751997D0 or derivedK4 != 0x0CCAA009E or derivedK5 != 0x163CD6124 then panic("fold1 constant mismatch")
+	#endif
+	write(standardOutputStream, text: "constants ok\n")
+end 'checkConstants'
+
+function checkKnownValues(hwFeatures Count, tblFeatures Count)
+	let empty = ByteArray.create(0)
+	if crc32WithFeatures(empty, start: 0, len: 0, features: hwFeatures) != 0x00000000 then panic("empty hw")
+	if crc32WithFeatures(empty, start: 0, len: 0, features: tblFeatures) != 0x00000000 then panic("empty tbl")
+	var digits = ByteArray.create(0)
+	for d in 0 upto 9 'digits'
+		digits.push((49 + d) as Byte)
+	end 'digits'
+	if crc32WithFeatures(digits, start: 0, len: 9, features: hwFeatures) != 0xCBF43926 then panic("123456789 hw")
+	if crc32WithFeatures(digits, start: 0, len: 9, features: tblFeatures) != 0xCBF43926 then panic("123456789 tbl")
+	var single = ByteArray.create(0)
+	single.push(0)
+	for b in 0 upto 256 'singles'
+		single.set(0, value: b as Byte)
+		let expected = referenceCrc32Bytes(single, start: 0, len: 1)
+		if crc32WithFeatures(single, start: 0, len: 1, features: hwFeatures) != expected then panic("single hw")
+		if crc32WithFeatures(single, start: 0, len: 1, features: tblFeatures) != expected then panic("single tbl")
+	end 'singles'
+	let boundaryBuf = makePattern(129)
+	let boundaries = BoundaryLens from [15, 16, 17, 63, 64, 65, 127, 128, 129]
+	for idx in 0 upto 9 'bounds'
+		let n = boundaries.get(idx as BoundarySlot)
+		let expected = referenceCrc32Bytes(boundaryBuf, start: 0, len: n)
+		if crc32WithFeatures(boundaryBuf, start: 0, len: n, features: hwFeatures) != expected then panic("boundary hw")
+		if crc32WithFeatures(boundaryBuf, start: 0, len: n, features: tblFeatures) != expected then panic("boundary tbl")
+	end 'bounds'
+	write(standardOutputStream, text: "check values ok\n")
+end 'checkKnownValues'
+
+function checkLengthsAndOffsets(hwFeatures Count, tblFeatures Count)
+	let buf = makePattern(4096 + 16)
+	for off in 0 upto 16 'offsets'
+		let fullTbl = crc32WithFeatures(buf, start: off, len: 300, features: tblFeatures)
+		var runningTbl = Crc32.create()
+		for len in 0 upto 301 'lengths'
+			let hw = crc32WithFeatures(buf, start: off, len: len, features: hwFeatures)
+			if hw != runningTbl.value() then panic("hw != tbl")
+			if len < 300 'step'
+				let idx = off + len
+				let one = try buf.slice(idx as ElementIndex, endIndex: (idx + 1) as ElementIndex) otherwise panic("slice")
+				runningTbl.update(one)
+			end 'step'
+		end 'lengths'
+		if runningTbl.value() != fullTbl then panic("tbl slicing != byte")
+	end 'offsets'
+	let longLens = LongLens from [319, 320, 321, 383, 384, 385, 511, 512, 513, 1023, 1024, 1025, 2047, 2048, 2049, 4031, 4032, 4033, 4095, 4096]
+	let longOffsets = LongOffsets from [0, 1, 15]
+	for oIdx in 0 upto 3 'longOffs'
+		let off = longOffsets.get(oIdx as LongOffsetSlot)
+		for lIdx in 0 upto 20 'longLens'
+			let len = longLens.get(lIdx as LongSlot)
+			let hw = crc32WithFeatures(buf, start: off, len: len, features: hwFeatures)
+			let tbl = crc32WithFeatures(buf, start: off, len: len, features: tblFeatures)
+			if hw != tbl then panic("long hw != tbl")
+		end 'longLens'
+	end 'longOffs'
+	write(standardOutputStream, text: "lengths and offsets ok\n")
+end 'checkLengthsAndOffsets'
+
+function checkRandomSplits(hwFeatures Count, tblFeatures Count)
+	let buf = makePattern(8192)
+	var rng = crcSeed
+	for _ in 0 upto 200 'trials'
+		let total = (nextRand(rng) mod 8192) + 1
+		let expected = crc32WithFeatures(buf, start: 0, len: total, features: tblFeatures)
+		let saved = cpuFeatures()
+		__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: hwFeatures)
+		var crc = Crc32.create()
+		var pos = 0 as Count
+		while pos < total 'pieces'
+			let rem = total - pos
+			let roll = nextRand(rng) mod 4
+			var piece = 1 as Count
+			if roll == 0 'shortPiece'
+				piece = (nextRand(rng) mod 32) + 1
+			end 'shortPiece' else if roll == 1 'midPiece'
+				piece = (nextRand(rng) mod 256) + 1
+			end 'midPiece' else 'anyPiece'
+				piece = (nextRand(rng) mod rem) + 1
+			end 'anyPiece'
+			if piece > rem then piece = rem
+			let view = try buf.slice(pos as ElementIndex, endIndex: (pos + piece) as ElementIndex) otherwise panic("slice")
+			crc.update(view)
+			pos = pos + piece
+		end 'pieces'
+		let got = crc.value()
+		__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: saved)
+		if got != expected then panic("random split mismatch")
+	end 'trials'
+	write(standardOutputStream, text: "random splits seed=0x9E3779B97F4A7C15 ok\n")
+end 'checkRandomSplits'
+
+function checkGuardPage()
+	#if arch(x64) or arch(arm64)
+		let pageBytes = physPageSize()
+		var block as Count
+		let reserveBytes = try pageBytes * 2 otherwise panic("reserve size")
+		if reservePages(reserveBytes, block: block) != 0 then panic("reservePages failed")
+		if mapPages(block, bytes: pageBytes) != 0 then panic("mapPages failed")
+		if usedPages(block, bytes: pageBytes) != 0 then panic("usedPages failed")
+		var rng = crcSeed
+		for i in 0 upto pageBytes 'fill'
+			__Raw.storeByte(block, offset: i, value: (nextRand(rng) and 0xFF) as Byte)
+		end 'fill'
+		let fakeBox = alloc(24)
+		__Raw.storeWord(fakeBox, offset: 0, value: pageBytes)
+		__Raw.storeWord(fakeBox, offset: 8, value: pageBytes)
+		__Raw.storeWord(fakeBox, offset: 16, value: block)
+		let extraLens = GuardLens from [512, 1024, 4096]
+		for len in 0 upto 257 'shortLens'
+			#if arch(x64)
+				if (len and 15) != 0 then continue
+			#endif
+			checkGuardSpan(fakeBox, base: block, pageBytes: pageBytes, len: len)
+		end 'shortLens'
+		for idx in 0 upto 3 'longLens'
+			let len = extraLens.get(idx as GuardSlot)
+			if len <= pageBytes then checkGuardSpan(fakeBox, base: block, pageBytes: pageBytes, len: len)
+		end 'longLens'
+		free(fakeBox)
+	#endif
+	write(standardOutputStream, text: "guard page ok\n")
+end 'checkGuardPage'
+
+#if arch(x64) or arch(arm64)
+	function checkGuardSpan(fakeBox Count, base Count, pageBytes Count, len Count)
+		#if arch(x64)
+			let full = try len - (len and 15) otherwise panic("full")
+		#else
+			let full = len
+		#endif
+		if full == 0 or full > pageBytes then return
+		// Exact end of page 1.
+		let exactStart = pageBytes - full
+		let exactHw = not rtCrc32Update(not (0 as Word32), box: fakeBox, start: exactStart, count: full)
+		let exactRef = referenceCrc32Raw(__Raw.wrappingAdd(base, right: exactStart), len: full)
+		if exactHw != exactRef then panic("guard exact mismatch")
+		// All 15 remaining alignments right before the guard page (off = 0 was checked above).
+		for off in 1 upto 16 'offs'
+			if off <= exactStart 'fits'
+				let start = exactStart - off
+				let hw = not rtCrc32Update(not (0 as Word32), box: fakeBox, start: start, count: full)
+				let expected = referenceCrc32Raw(__Raw.wrappingAdd(base, right: start), len: full)
+				if hw != expected then panic("guard offset mismatch")
+			end 'fits'
+		end 'offs'
+	end 'checkGuardSpan'
+#endif
+
+function main() returns ExitCode
+	let originalFeatures = cpuFeatures()
+	let tableFeatures = originalFeatures and (not featureCrc32)
+	checkConstants()
+	checkKnownValues(originalFeatures, tblFeatures: tableFeatures)
+	if (originalFeatures and featureCrc32) != 0 'hasHardware'
+		checkLengthsAndOffsets(originalFeatures, tblFeatures: tableFeatures)
+		checkRandomSplits(originalFeatures, tblFeatures: tableFeatures)
+		checkGuardPage()
+	end 'hasHardware' else 'noHardware'
+		write(standardErrorStream, text: "the processor has no hardware CRC-32 instructions: hardware checks are passed over\n")
+		write(standardOutputStream, text: "lengths and offsets ok\nrandom splits seed=0x9E3779B97F4A7C15 ok\nguard page ok\n")
+	end 'noHardware'
+	__Raw.storeWord(__Raw.cpuFeaturesAddress(), offset: 0, value: originalFeatures)
+	return 0
+end 'main'

@@ -23,6 +23,9 @@ let featureSha512 = 64 as Count
 // bits). arm64 has none.
 let featureAvx2 = 256 as Count
 
+// That the processor can run hardware CRC-32: PCLMULQDQ, SSSE3 and SSE4.1 on x64, or the CRC32 instructions on arm64.
+let featureCrc32 = 1024 as Count
+
 #if arch(x64)
 	// cpuid's leaf 1 says in ecx (its register 2, written as a literal, which the lowering reads from the call) whether
 	// AES-NI, PCLMULQDQ, SSSE3 and SSE4.1 are there, and leaf 7 in ebx (its register 1) whether SHA is.
@@ -33,6 +36,8 @@ let featureAvx2 = 256 as Count
 	let cpuidAesBits = 0x2080202 as Count
 
 	let cpuidVectorBaseline = 0x80200 as Count
+
+	let cpuidCrc32Bits = 0x80202 as Count
 
 	let cpuidShaBit = 0x20000000 as Count
 
@@ -57,6 +62,8 @@ let featureAvx2 = 256 as Count
 	let hwcapSha1 = 0x20 as Count
 
 	let hwcapSha2 = 0x40 as Count
+
+	let hwcapCrc32 = 0x80 as Count
 
 	let hwcapSha512 = 0x200000 as Count
 
@@ -204,6 +211,7 @@ end 'cpuHasAvx2'
 		let ecx = __Raw.cpuid(cpuidFeatureLeaf, subleaf: 0, register: 2)
 		if (ecx and cpuidAesBits) == cpuidAesBits then found = found or featureAes
 		if (ecx and cpuidVectorBaseline) == cpuidVectorBaseline then found = found or featureVectors
+		if (ecx and cpuidCrc32Bits) == cpuidCrc32Bits then found = found or featureCrc32
 		if highest >= cpuidStructuredLeaf 'structured'
 			let ebx = __Raw.cpuid(cpuidStructuredLeaf, subleaf: 0, register: 1)
 			if (ecx and cpuidVectorBaseline) == cpuidVectorBaseline and (ebx and cpuidShaBit) != 0 then found = found or featureSha
@@ -221,13 +229,14 @@ end 'cpuHasAvx2'
 		if (hwcap and hwcapAes) == hwcapAes then found = found or featureAes
 		if (hwcap and hwcapSha1) != 0 then found = found or featureSha1
 		if (hwcap and hwcapSha2) != 0 then found = found or featureSha
+		if (hwcap and hwcapCrc32) != 0 then found = found or featureCrc32
 		if (hwcap and hwcapSha512) != 0 then found = found or featureSha512
 		return found
 	end 'probeCpu'
 #elseif os(macOS)
 	// Every arm64 Mac has the cryptographic extension; the SHA-512 instructions are asked of sysctl (probeSha512).
 	function probeCpu() returns Count
-		return featureAes or featureSha or featureSha1 or featureVectors or probeSha512()
+		return featureAes or featureSha or featureSha1 or featureVectors or featureCrc32 or probeSha512()
 	end 'probeCpu'
 
 	// The name ends in its own NUL, so sysctl reads it where the literal lies: the start allocates nothing, and an idle
