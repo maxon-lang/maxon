@@ -12,7 +12,7 @@ test 'project diagnostics: an untrusted workspace never runs the project file an
 	harness.makeDirectory(project)
 	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: UntrustedManifestSource)
 	var client = LspClient.start()
-	if let items = try openedManifestDiagnostics(client, project: project, trusted: false, content: UntrustedManifestSource) 'answered'
+	if let items = try openedUntrusted(client, project: project) 'answered'
 		client.release()
 		let ran = File.exists(project.join(UntrustedMarkerFileName))
 		harness.discardStagedDir(staged)
@@ -22,6 +22,14 @@ test 'project diagnostics: an untrusted workspace never runs the project file an
 		abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: an untrusted workspace never runs the project file and says its source list waits for trust'
+
+// openedUntrusted is the publish of the project file opened in an untrusted workspace, given once every load has ended: nothing holds
+// that publish for a run, and a run begun at the open has its load open until its program has ended.
+function openedUntrusted(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
+	let items = try openedManifestDiagnostics(client, project: project, trusted: false, content: UntrustedManifestSource)
+	_ = try settledRunCounts(client, projects: [project.clone()], echoes: false)
+	return items
+end 'openedUntrusted'
 
 function expectOneInformationNote(items PublishedDiagnosticArray) throws TestFailure
 	try Expect.equal(items.count(), expected: 1, message: "an untrusted workspace publishes ONE diagnostic on the project file. It published {items.count()}")

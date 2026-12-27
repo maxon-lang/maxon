@@ -1,0 +1,76 @@
+// diagnostics-project-reruns-probe.maxtest — what the cases of when a project file runs again share. It declares no tests.
+
+let RerunsGatesDirName = "diagnostics-project-reruns-gates"
+
+// A chain of runs this long has no end.
+let RerunsWithoutEnd = 12
+
+typealias ProjectDirs = Array with FilePath
+
+// stagedRunning is a gated project whose program goes on as body says once it is counted.
+function stagedRunning(body String) returns DeclaredInputsProject
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	harness.writeCorpusFile(staged.project, fileName: harness.StagedProjectFileName, content: gatedManifest(body))
+	return staged
+end 'stagedRunning'
+
+function mainUriOf(project FilePath) returns String
+	return fileUriOf(project.join(harness.StagedProgramFileName))
+end 'mainUriOf'
+
+// runCountsOf is how many times the program of each project's file has run, in one text.
+function runCountsOf(projects ProjectDirs) returns String
+	var counts = ""
+	for project in projects 'projects'
+		counts = "{counts} {runsOf(project)}"
+	end 'projects'
+	return counts.trim().clone()
+end 'runCountsOf'
+
+function planChangedIn(client LspClient, projects ProjectDirs) throws LspClientError
+	for project in projects 'projects'
+		try client.notifyWatchedFileChanged(fileUriOf(project.join(DeclaredInputsPlanFileName)), change: WatchedFileChange.changed)
+	end 'projects'
+end 'planChangedIn'
+
+// settledRunCounts are the runs of each project's file once no load is open: one opens as a project file begins to run, and closes
+// after the last run of its chain. Where echoes says, the client gives notice of every project's input after each run, as a watcher
+// does of what a program wrote.
+function settledRunCounts(mutates client LspClient, projects ProjectDirs, echoes bool) returns String throws LspClientError
+	let asked = mainUriOf(try projects.first() otherwise panic("settledRunCounts: no project is named"))
+	let started = Clock.nowMs()
+	var open = StringArray.create(0)
+	var echoed = runCountsOf(projects)
+	while true 'untilSettled'
+		// One event of the server may end a load and begin the next: the symbols, read from the text alone, prompt nothing and are
+		// answered between two events, so the loads are never looked at within one.
+		_ = try client.documentSymbols(asked)
+		open = stillOpen(open, notices: try client.takeProjectLoadingNotices())
+		let counts = runCountsOf(projects)
+		for project in projects 'projects'
+			if runsOf(project) > RerunsWithoutEnd then throw LspClientError.transportFailed("the project files ran {counts} time(s), and go on")
+		end 'projects'
+		if echoes and counts != echoed 'echo'
+			echoed = counts
+			try planChangedIn(client, projects: projects)
+			continue 'untilSettled'
+		end 'echo'
+		if open.isEmpty() then return counts
+		if not try client.admittedBefore(started, boundMs: DeclaredInputsRunBoundMs) then throw LspClientError.transportFailed("the loads of {open.joined(separator: " ")} were open after {DeclaredInputsRunBoundMs} ms, and the project files had run {counts} time(s)")
+	end 'untilSettled'
+	panic("settledRunCounts: the wait ends once no load is open or at its bound")
+end 'settledRunCounts'
+
+// stillOpen are the loads of open, with those that notices began and without those they ended.
+function stillOpen(open StringArray, notices ProjectLoadingNoticeArray) returns StringArray
+	var loads = open.clone()
+	for notice in notices 'notices'
+		var others = StringArray.create(0)
+		for path in loads 'loads'
+			if path != notice.rootPath then others.push(path.clone())
+		end 'loads'
+		if notice.loading then others.push(notice.rootPath.clone())
+		loads = others
+	end 'notices'
+	return loads
+end 'stillOpen'

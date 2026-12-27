@@ -1,0 +1,108 @@
+let RerunsOtherDirName = "other"
+
+// Named apart from `app.maxproj`, so that the gate of its runner's build holds no build of the first project's.
+let RerunsHeldManifestFileName = "held.maxproj"
+
+// writingOther is the statement of a gated project file's program that leaves the input of the project in the directory beside it
+// called dirName with bytes of the run's own, which list that directory; indent begins each line.
+function writingOther(dirName String, indent String = "\t") returns String
+	return "{indent}let other = try FilePath.from(\"../{dirName}/{DeclaredInputsPlanFileName}\") otherwise return 1\n{indent}try File.writeText(other, content: \"\{earlier\}ran\\n.\\n\") otherwise return 1\n"
+end 'writingOther'
+
+// otherProjectBeside stages a project beside staged's, whose project file, called manifestFileName, is manifest.
+function otherProjectBeside(staged DeclaredInputsProject, manifestFileName String, manifest String) returns FilePath
+	let other = staged.root.join(RerunsOtherDirName)
+	harness.makeDirectory(other)
+	harness.writeCorpusFile(other, fileName: manifestFileName, content: manifest)
+	harness.writeCorpusFile(other, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
+	harness.writeCorpusFile(other, fileName: SharedAnswerFileName, content: SharedAnswerSource)
+	writtenLongAgo(other, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
+	return other
+end 'otherProjectBeside'
+
+test 'when a project file runs again: two project files that write the input of each other stop'
+	try requireMutualWritersToStop(false)
+end 'when a project file runs again: two project files that write the input of each other stop'
+
+test 'when a project file runs again: two project files that write the input of each other stop though each write is given notice of'
+	try requireMutualWritersToStop(true)
+end 'when a project file runs again: two project files that write the input of each other stop though each write is given notice of'
+
+function requireMutualWritersToStop(echoes bool) throws TestFailure
+	let staged = stagedRunning(writingOther(RerunsOtherDirName))
+	let other = otherProjectBeside(staged, manifestFileName: harness.StagedProjectFileName, manifest: gatedManifest(writingOther(harness.StagedProjectDirName)))
+	var client = LspClient.start()
+	if let counts = try mutualRunCounts(client, staged: staged, other: other, echoes: echoes) 'answered'
+		client.release()
+		harness.discardStagedDir(staged.root)
+		try Expect.equal(counts, expected: "2 2, 2 2", message: "The first run of the second project file moves the input of the first, whose run moves the input of the second, whose run ends the chain. These are the runs of both once they settled, and after one more notice.")
+	end 'answered' else (e) 'failed'
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'requireMutualWritersToStop'
+
+// mutualRunCounts opens the document of staged's project, and once its file has settled the one of other.
+function mutualRunCounts(mutates client LspClient, staged DeclaredInputsProject, other FilePath, echoes bool) returns String throws LspClientError
+	let uri = mainUriOf(staged.project)
+	let projects = [staged.project.clone(), other.clone()]
+	try client.openedAtRoot(staged.root, uri: uri, content: DeclaredInputsMainSource)
+	_ = try client.awaitPublishedDiagnostics(uri)
+	try client.openDocument(mainUriOf(other), content: DeclaredInputsMainSource)
+	let settled = try settledRunCounts(client, projects: projects, echoes: echoes)
+	try planChangedIn(client, projects: projects)
+	for project in projects 'asked'
+		_ = try client.hover(mainUriOf(project), line: 0, character: 0)
+	end 'asked'
+	return "{settled}, {try settledRunCounts(client, projects: projects, echoes: echoes)}"
+end 'mutualRunCounts'
+
+test 'when a project file runs again: an input edited while the build of another project file is held is seen, with no text'
+	try requireAnEditBeforeTheOthersProgramSeen("")
+end 'when a project file runs again: an input edited while the build of another project file is held is seen, with no text'
+
+test 'when a project file runs again: an input edited while the build of another project file is held is seen though that one writes it too'
+	try requireAnEditBeforeTheOthersProgramSeen(writingOther(harness.StagedProjectDirName))
+end 'when a project file runs again: an input edited while the build of another project file is held is seen though that one writes it too'
+
+// requireAnEditBeforeTheOthersProgramSeen holds the runs of two project files, where the program of the second goes on as otherBody says.
+function requireAnEditBeforeTheOthersProgramSeen(otherBody String) throws TestFailure
+	let staged = stagedRunning(whereRun("number == 2", statements: writingOther(RerunsOtherDirName, indent: "\t\t")))
+	let other = otherProjectBeside(staged, manifestFileName: RerunsHeldManifestFileName, manifest: gatedManifest(otherBody))
+	let gate = WorkGate.openOnBuildOf(other.join(RerunsHeldManifestFileName), gatesDirName: RerunsGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	var held = HeldRuns.of(staged.project)
+	if let counts = try runCountsAcrossAnEditBeforeTheOthersProgram(client, staged: staged, held: held, other: other, gate: gate) 'answered'
+		held.close()
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(staged.root)
+		try Expect.equal(counts, expected: "3 2", message: "`{DeclaredInputsPlanFileName}` of the first project was edited, and notice given, before the program of the second project file's run began, so the edit is no program's, whatever that program wrote after it. These are the runs of both.")
+	end 'answered' else (e) 'failed'
+		held.close()
+		gate.discard()
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'requireAnEditBeforeTheOthersProgramSeen'
+
+// runCountsAcrossAnEditBeforeTheOthersProgram settles other, then runs staged's project file, twice as its input is edited during the
+// first run; the second writes other's input, so other's file runs, and its build is held. staged's input is edited again then.
+function runCountsAcrossAnEditBeforeTheOthersProgram(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns, other FilePath, gate WorkGate) returns String throws LspClientError
+	let uri = mainUriOf(staged.project)
+	let otherUri = mainUriOf(other)
+	try client.openedAtRoot(staged.root, uri: otherUri, content: DeclaredInputsMainSource)
+	_ = try client.awaitPublishedDiagnostics(otherUri)
+	gate.close()
+	held.hold()
+	try client.openDocument(uri, content: DeclaredInputsMainSource)
+	try held.reached(1)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
+	held.letAllGo()
+	_ = try client.awaitPublishedDiagnostics(uri)
+	_ = try client.hover(uri, line: 0, character: 0)
+	try gate.awaitWork(1, boundMs: DeclaredInputsRunBoundMs)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
+	try planChangedIn(client, projects: [staged.project.clone()])
+	_ = try client.documentSymbols(uri)
+	gate.open()
+	return try settledRunCounts(client, projects: [staged.project.clone(), other.clone()], echoes: false)
+end 'runCountsAcrossAnEditBeforeTheOthersProgram'

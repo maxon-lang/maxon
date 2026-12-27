@@ -12,8 +12,6 @@ let DeclaredInputsLaterAskMs = 1200
 
 let DeclaredInputsRunBoundMs = 20000
 
-let DeclaredInputsRerunBoundMs = 8000
-
 let DeclaredInputsEditedVersion = 2
 
 let DeclaredInputsRootDirName = "diagnostics-project-declared-inputs"
@@ -396,7 +394,7 @@ function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject,
 		_ = try client.awaitProjectCheckPublish(uri)
 		try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
 	end 'settledAfterTheSecond'
-	return held.runsOnceAnotherComes(DeclaredInputsRerunBoundMs)
+	return held.runsOnceAnotherComes()
 end 'editInputMidRun'
 
 function publishAfterAnInputDeletedMidRun(staged DeclaredInputsProject, deleted String = DeclaredInputsPlanFileName) returns InputEditProbes throws TestFailure
@@ -461,9 +459,11 @@ type HeldRuns
 		if said != "{number}" then throw LspClientError.transportFailed("run {said} of the project file in {self.project.path} was held, where run {number} was awaited")
 	end 'reached'
 
-	// runsOnceAnotherComes is how many times the project file has run once another run holds, or once boundMs has passed with none.
-	function runsOnceAnotherComes(mutates self, boundMs SocketDeadlineMs) returns ElementIndex
-		_ = try self.rendezvous.heard(boundMs) otherwise ""
+	// runsOnceAnotherComes is how many times the project file has run once another run holds, for a case that expects one: the run
+	// ends the wait, so no case chooses a shorter bound. No bound shows that none comes: a case that expects none waits for the
+	// server to say so (loadRequested, settledRunCounts).
+	function runsOnceAnotherComes(mutates self) returns ElementIndex
+		_ = try self.rendezvous.heard(DeclaredInputsRunBoundMs) otherwise ""
 		return runsOf(self.project)
 	end 'runsOnceAnotherComes'
 
@@ -488,6 +488,16 @@ type HeldRuns
 		self.rendezvous.close()
 	end 'close'
 end 'HeldRuns'
+
+// loadRequested is whether a project's load began since the notices were last taken. A run is announced as a load in the event that
+// starts it, so once the server has answered what came after a message, no load says that the message began no run.
+function loadRequested(mutates client LspClient) returns bool throws LspClientError
+	var began = false
+	for notice in try client.takeProjectLoadingNotices() 'eachNotice'
+		if notice.loading then began = true
+	end 'eachNotice'
+	return began
+end 'loadRequested'
 
 function runsAfterAnIdenticalRewrite(staged DeclaredInputsProject) returns InputEditRuns throws TestFailure
 	var client = LspClient.start()

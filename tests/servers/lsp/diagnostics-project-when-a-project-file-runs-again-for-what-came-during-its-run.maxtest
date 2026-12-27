@@ -1,0 +1,72 @@
+test 'when a project file runs again: a text sent during the run that an end asked for makes another follow it'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsNoListing))
+	var client = LspClient.start()
+	var held = HeldRuns.holding(staged.project)
+	if let answered = try publishedAfterATextDuringTheSecondRun(client, staged: staged, held: held) 'answered'
+		held.close()
+		client.release()
+		harness.discardStagedDir(staged.root)
+		let (published, counts) = answered
+		try expectNoProjectDiagnostics(published, note: "`{DeclaredInputsPlanFileName}` names the directory as the root since before the text was sent, so nothing that the second run read is published. The project file ran {counts} time(s).")
+		try Expect.equal(counts, expected: "3", message: "the text came while the second run was held, so that run is followed by a third")
+	end 'answered' else (e) 'failed'
+		held.close()
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'when a project file runs again: a text sent during the run that an end asked for makes another follow it'
+
+// secondRunReached opens the project with its program held, edits the input during the first run, and gives the client once the second
+// run, which only the end of the first asked for, holds too.
+function secondRunReached(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns) throws LspClientError
+	try client.openedAtRoot(staged.project, uri: mainUriOf(staged.project), content: DeclaredInputsMainSource)
+	try held.reached(1)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
+	held.letGo()
+	try held.reached(2)
+end 'secondRunReached'
+
+function publishedAfterATextDuringTheSecondRun(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns) returns (ProjectDiagnosticsProbe, String) throws LspClientError
+	let uri = mainUriOf(staged.project)
+	try secondRunReached(client, staged: staged, held: held)
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsSharedListing)
+	try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
+	// The symbols are answered after the text is taken in, while the run still holds.
+	_ = try client.documentSymbols(uri)
+	held.letAllGo()
+	let published = ProjectDiagnosticsProbe.of(try client.awaitPublishedDiagnostics(uri))
+	return (published, try settledRunCounts(client, projects: [staged.project.clone()], echoes: false))
+end 'publishedAfterATextDuringTheSecondRun'
+
+test 'when a project file runs again: an input deleted while the build of its second run is held makes a third follow, with no text'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declaredAndGated, plan: PlanFile.listing(DeclaredInputsNoListing))
+	let gate = WorkGate.openOnBuildOf(staged.project.join(harness.StagedProjectFileName), gatesDirName: RerunsGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	var held = HeldRuns.holding(staged.project)
+	if let counts = try runCountsAcrossADeletionBeforeTheSecondProgram(client, staged: staged, held: held, gate: gate) 'answered'
+		held.close()
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(staged.root)
+		try Expect.equal(counts, expected: "3", message: "`{DeclaredInputsPlanFileName}` was deleted before the program of the second run began, so the deletion is not that program's, and a third run follows.")
+	end 'answered' else (e) 'failed'
+		held.close()
+		gate.discard()
+		try abandonedInputsSession(client, staged: staged, failure: e)
+	end 'failed'
+end 'when a project file runs again: an input deleted while the build of its second run is held makes a third follow, with no text'
+
+function runCountsAcrossADeletionBeforeTheSecondProgram(mutates client LspClient, staged DeclaredInputsProject, mutates held HeldRuns, gate WorkGate) returns String throws LspClientError
+	let uri = mainUriOf(staged.project)
+	let projects = [staged.project.clone()]
+	try client.openedAtRoot(staged.project, uri: uri, content: DeclaredInputsMainSource)
+	try held.reached(1)
+	gate.close()
+	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName, content: DeclaredInputsBlankListing)
+	held.letAllGo()
+	try gate.awaitWork(1, boundMs: DeclaredInputsRunBoundMs)
+	deleteCorpusFile(staged.project, fileName: DeclaredInputsPlanFileName)
+	try planChangedIn(client, projects: projects)
+	_ = try client.documentSymbols(uri)
+	gate.open()
+	return try settledRunCounts(client, projects: projects, echoes: false)
+end 'runCountsAcrossADeletionBeforeTheSecondProgram'
