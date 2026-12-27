@@ -1,0 +1,112 @@
+// The last words of some programs, which `parting` says and main calls last: a path that runs once, straight into a panic, on
+// which values live over calls of more arguments than a convention passes in registers, of integers, of floats past their
+// registers and of the two words of a String. A block that ends a program saves and restores what it holds in another way than
+// one that the program goes on from, and only a program that ends there shows what it holds. A native run, or --verify-ir,
+// judges that. It draws from a stream of its own, so that the rest of a program is what its seed makes without it.
+
+// partingName is the function that runs the code.
+let partingName = "parting"
+
+let partingSeedOffset = 674506111 as Count
+
+// partingSeedsIn is how many seeds take one such code: one in that many ends in a panic.
+let partingSeedsIn = 8 as Count
+
+// The values held over the calls are more than the registers that a call keeps.
+let partingHeldLeast = 6 as Count
+
+let partingHeldExtra = 10 as Count
+
+let partingCallsLeast = 1 as Count
+
+let partingCallsExtra = 3 as Count
+
+// Integer arguments past six, floats past six, and each String's two words go on the stack.
+let partingIntsExtra = 12 as Count
+
+let partingFloatsPast = 7 as Count
+
+let partingFloatsExtra = 3 as Count
+
+let partingStringsExtra = 3 as Count
+
+// partingKindChance is how often a call has floats past their registers, or a String among its arguments, and how often it
+// returns a String.
+let partingKindChance = 35 as Count
+
+// drawParting is the declarations of the code, `parting` among them, on the seeds that take one.
+function drawParting(seed Count) returns Option with StringList
+	var rng = Rand.new((seed mod maxWord) + partingSeedOffset)
+	if rng.pick(partingSeedsIn) != 0 then return Option.none
+	var out = StringList.create(0)
+	var held = StringList.create(0)
+	for i in 0 upto rng.atLeast(partingHeldLeast, extra: partingHeldExtra) 'values'
+		held.push("h{i}")
+	end 'values'
+	var body = StringList.create(0)
+	for value in held 'values'
+		body.push("{kwLet} {value} = s {kwXor} {rng.pick(1000)}")
+	end 'values'
+	var shown = StringList.create(0)
+	for i in 0 upto rng.atLeast(partingCallsLeast, extra: partingCallsExtra) 'calls'
+		let call = partingCall(rng, name: "parted{i}", held: held, out: out)
+		body.push("{kwLet} r{i} = {call}")
+		shown.push("\{r{i}\}")
+	end 'calls'
+	for value in held 'values'
+		shown.push("\{{value}\}")
+	end 'values'
+	body.push(printedText(shown.joined(separator: " ")))
+	body.push("panic({quoted(partingName)})")
+	openLoose(out, name: partingName)
+	out.push("{tabs(1)}{kwIf} s > 0 'last'")
+	for line in body 'lines'
+		out.push("{tabs(2)}{line}")
+	end 'lines'
+	out.push("{tabs(1)}{kwEnd} 'last'")
+	closeLoose(out, name: partingName)
+	return Option.some(out)
+end 'drawParting'
+
+// partingCall declares a function of the name that stays a call, and gives a call of it: its integers are values of held. It
+// returns one of its integers, or the text of one.
+function partingCall(mutates rng Rand, name String, held StringList, mutates out StringList) returns String
+	let floats = rng.atLeast(partingFloatsPast, extra: partingFloatsExtra) if rng.chance(partingKindChance) else 0 as Count
+	let strings = rng.atLeast(1, extra: partingStringsExtra) if rng.chance(partingKindChance) else 0 as Count
+	// The first argument is an integer, which the function tells by whether it calls itself, and enough follow that some
+	// argument of the call goes on the stack.
+	let ints = rng.atLeast(stackedArgumentsLeast, extra: partingIntsExtra)
+	let numbers = try ints + floats otherwise panic("fuzz: more arguments than memory")
+	let arguments = try numbers + strings otherwise panic("fuzz: more arguments than memory")
+	var params = StringList.create(0)
+	var passed = StringList.create(0)
+	var again = StringList.create(0)
+	for i in 0 upto arguments 'arguments'
+		let param = "p{i}"
+		var kind as String
+		var argument as String
+		var repeated = param.clone()
+		if i < ints 'integer'
+			kind = "Count"
+			argument = (try held.get(rng.pick(held.count())) otherwise panic("fuzz: a value past those held")).clone()
+			if i == 0 then repeated = "0"
+		end 'integer' else if i < numbers 'float'
+			kind = "FullRangeFloat"
+			argument = "{rng.pick(initialBound)}.5"
+		end 'float' else 'text'
+			kind = "String"
+			argument = quoted("w{rng.pick(initialBound)}")
+		end 'text'
+		params.push("{param} {kind}")
+		passed.push(argument.clone() if i == 0 else "{param}: {argument}")
+		again.push(repeated.clone() if i == 0 else "{param}: {repeated}")
+	end 'arguments'
+	let told = "p{rng.pick(ints)}"
+	let isText = rng.chance(partingKindChance)
+	out.push("{kwFunction} {name}({params.joined(separator: ", ")}) {kwReturns} {"String" if isText else "Count"}")
+	out.push("{tabs(1)}{kwIf} p0 < 0 {kwThen} {kwReturn} {name}({again.joined(separator: ", ")})")
+	out.push("{tabs(1)}{kwReturn} {"\"\{{told}\}\"" if isText else told}")
+	out.push("{kwEnd} '{name}'")
+	out.push("")
+	return "{name}({passed.joined(separator: ", ")})"
+end 'partingCall'
