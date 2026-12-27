@@ -59,3 +59,74 @@ test 'each function whose calls the link takes for seldom is a function of a lin
 		if not functions.contains(name) then panic("no function {name} is linked, whose calls the link's estimate is to take for seldom")
 	end 'seldom'
 end 'each function whose calls the link takes for seldom is a function of a linked program with the scheduler'
+
+// signed32 is the number that the low 32 bits of a word are as two's complement, in 64 bits.
+function signed32(bits Count) returns Count
+	return ir.wrapSub((bits and 0xFFFFFFFF) xor 0x80000000, b: 0x80000000)
+end 'signed32'
+
+// checkNames is whether the instructions of the entry check of section make the address: x64 reads at a displacement from the next
+// instruction, and arm64 makes the page of it (adrp) and adds the place in the page.
+function checkNames(linked backend.Linked, section backend.LinkedSection, address Count, arch ast.TargetArch) returns bool
+	let bytes = past(section.entry, address: section.body)
+	let code = linked.fileBytes(section.entry, count: bytes)
+	if arch == ast.TargetArch.x64 'x64'
+		for at in 4 upto bytes 'ends'
+			let next = target.sum(section.entry, b: at)
+			if ir.wrapAdd(next, b: signed32(target.readLittle(code, at: at - 4, width: 4))) == address then return true
+		end 'ends'
+		return false
+	end 'x64'
+	for i in 1 upto bytes / 4 'words'
+		let page = target.readLittle(code, at: target.product(i - 1, b: 4), width: 4)
+		let place = target.readLittle(code, at: target.product(i, b: 4), width: 4)
+		if (page and 0x9F000000) != 0x90000000 or (place and 0xFFC00000) != 0x91000000 then continue 'words'
+		let pages = ((page shr 5) and 0x7FFFF) shl 2 or ((page shr 29) and 3)
+		let away = signed32(pages shl 11)
+		let base = target.sum(section.entry, b: target.product(i - 1, b: 4)) and 0xFFFFFFFFFFFFF000
+		if ir.wrapAdd(ir.wrapAdd(base, b: ir.wrapAdd(away, b: away)), b: (place shr 10) and 0xFFF) == address then return true
+	end 'words'
+	return false
+end 'checkNames'
+
+// wholeDepthAskers are the functions of the runtime that a system has and that name word, by which a function asks for its whole depth.
+function wholeDepthAskers(lines RuntimeLines, word String, system String) returns StringArray
+	var asks = StringArray.create(0)
+	for line in lines 'lines'
+		if line.within != "" and line.systems.contains(system) and namesWord(line.code, name: word) and not asks.contains(line.within) then asks.push(line.within.clone())
+	end 'lines'
+	return asks
+end 'wholeDepthAskers'
+
+// The source says that a function asks and the check is what does: between the two an optimization may drop the word that asks.
+test 'each function of the runtime that asks for its whole depth or wipes it has the check of that depth in the linked image'
+	let lines = runtimeLines()
+	for machine in ast.knownTargets() 'machines'
+		// No stack of a WebAssembly program grows.
+		if machine.isWasm() then continue 'machines'
+		var wanted = StringArray.create(0)
+		for word in ["askWholeStack", "calleeStackDepth"] 'words'
+			let asks = wholeDepthAskers(lines, word: word, system: ast.systemName(machine.system))
+			if asks.isEmpty() then panic("{machine.name()}: no function of the runtime says __Raw.{word}")
+			wanted.append(asks)
+		end 'words'
+		var source = "function main() returns ExitCode\n\tsleep(1)\n\tvar all = 0 as Count\n"
+		for name in wanted 'named'
+			source = "{source}\tall = __Raw.wrappingAdd(all, right: __Raw.codeAddress(\"{name}\"))\n"
+		end 'named'
+		let linked = linkedImageOf("{source}\treturn 0 if all != 0 else 1\nend 'main'\n", machine: machine, label: "whole-depth")
+		var held = StringArray.create(0)
+		for section in linked.sections() 'sections'
+			if isData(section) then continue 'sections'
+			let name = functionNameOf(section).replace("runtime::", with: "")
+			if not wanted.contains(name) then continue 'sections'
+			if section.askedDepth == 0 then panic("{machine.name()}: the entry of {name} does not ask for the depth of its calls")
+			if not checkNames(linked, section: section, address: section.askedDepth, arch: machine.arch) then panic("{machine.name()}: the entry check of {name} does not read the depth of its calls at {section.askedDepth:x}")
+			if target.readLittle(linked.fileBytes(section.askedDepth, count: 4), at: 0, width: 4) == 0 then panic("{machine.name()}: the depth of the calls of {name} is 0")
+			held.push(name)
+		end 'sections'
+		for name in wanted 'missing'
+			if not held.contains(name) then panic("{machine.name()}: the image has no {name}, which asks for its whole depth")
+		end 'missing'
+	end 'machines'
+end 'each function of the runtime that asks for its whole depth or wipes it has the check of that depth in the linked image'

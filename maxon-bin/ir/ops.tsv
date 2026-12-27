@@ -30,10 +30,13 @@
 #   a bit of an instruction's flags, in the order of the bits.
 # termflag	name	doc
 #   a bit of a terminator's flags, numbered apart from an instruction's.
-# instr	name	result	effects	computes	address	text	doc
+# instr	name	result	effects	unread	computes	address	text	doc
 # term	name	result	effects	computes	address	text	doc
 #   an operation, an instruction or a terminator, in the order of the opcodes: what it gives (- nothing, value a register,
-#   optional a register or noReg for a call whose value nothing reads), its effects, what it computes from its operands'
+#   optional a register or noReg for a call whose value nothing reads), its effects, for an instruction what becomes of it where
+#   nothing reads its value (goes: it is there for its value and its check alone, so a pass may drop it where it cannot fail, and
+#   make one of two; stays: it is there for more, for an effect past Reads or for what a later stage takes from its being in the
+#   function, as selection has the function of a CalleeStackDepth ask for room at its entry), what it computes from its operands'
 #   words (none: nothing from them alone, as memory, calls, addresses and control; call <function> [<fits>]: a hand-written
 #   function of its operands, with the one that says whether the value fits for an operation that can be Checked; lanes
 #   <function>: a hand-written function of its enum, its registers as their 64-bit lanes, the lowest first, a word as its one,
@@ -224,68 +227,68 @@ flag	Vacant	Vacant is on a MoveSlot of a slot that only one side of a branch fil
 flag	Packed	Packed is on an Own, an OwnSlot or an OwnAt of an array of bytes, whose new box the runtime makes as one.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
-instr	Const	value	-	none	drops	const {Value}	Const gives a number.
+instr	Const	value	-	goes	none	drops	const {Value}	Const gives a number.
 operand	Const	Value	word	imm	-	-	-	-
-instr	Str	value	-	none	drops	str {Text}{Character}	Str gives a string literal.
+instr	Str	value	-	goes	none	drops	str {Text}{Character}	Str gives a string literal.
 operand	Str	Text	text	c	-	-	-	-
 operand	Str	Character	flag	flags	-	-	Character	" character"
-instr	Datum	value	-	none	drops	datum {Item}	Datum gives the constant Item of the function's Datums, laid out once in the executable's data: no one owns\nit, and it is never written or dropped.
+instr	Datum	value	-	goes	none	drops	datum {Item}	Datum gives the constant Item of the function's Datums, laid out once in the executable's data: no one owns\nit, and it is never written or dropped.
 operand	Datum	Item	datum	c	-	-	-	-
-instr	LoadSlot	value	Reads	none	drops	load {Slot}	LoadSlot reads a slot.
+instr	LoadSlot	value	Reads	goes	none	drops	load {Slot}	LoadSlot reads a slot.
 operand	LoadSlot	Slot	slot	imm	-	-	-	-
-instr	StoreSlot	-	Writes	none	drops leaves Src	store {Slot}, {Src}{Borrow}	StoreSlot puts a value in a slot. The slot owns a managed Src unless Borrow is set; a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+instr	StoreSlot	-	Writes	stays	none	drops leaves Src	store {Slot}, {Src}{Borrow}	StoreSlot puts a value in a slot. The slot owns a managed Src unless Borrow is set; a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreSlot	Slot	slot	imm	-	-	-	-
 operand	StoreSlot	Src	reg	a	-	-	-	-
 operand	StoreSlot	Borrow	flag	flags	-	-	Borrow	" borrow"
-instr	SlotAddr	value	-	none	makes	addr {Slot}	SlotAddr gives the address of a slot.
+instr	SlotAddr	value	-	goes	none	makes	addr {Slot}	SlotAddr gives the address of a slot.
 operand	SlotAddr	Slot	slot	imm	-	-	-	-
-instr	LoadParam	value	-	none	drops	param {Param}	LoadParam reads a parameter.
+instr	LoadParam	value	-	goes	none	drops	param {Param}	LoadParam reads a parameter.
 operand	LoadParam	Param	int	imm	-	-	-	-
 
 # A call of a function with a lazy parameter passes, for that parameter, the value of a LazyArg, and the callee reads it
 # with LazyRead and ends what the read gave with LazyRelease. The expansion of such calls (maxon-bin/opt/lazy.maxon), which
 # runs where the module's lower ends, replaces all three with the caller's code, so no pass after it meets one.
-instr	LazyArg	value	-	none	drops	lazyarg {Region}	LazyArg stands for the argument of a lazy parameter of the call it is passed to: the region Region of the\nfunction's lazy regions, the caller's code that computes the argument and the code that ends what it made.
+instr	LazyArg	value	-	goes	none	drops	lazyarg {Region}	LazyArg stands for the argument of a lazy parameter of the call it is passed to: the region Region of the\nfunction's lazy regions, the caller's code that computes the argument and the code that ends what it made.
 operand	LazyArg	Region	int	imm	-	-	-	-
-instr	LazyRead	value	Reads Writes Calls Allocates Frees	none	drops	lazyread {Param}	LazyRead gives the value of the lazy parameter Param, lent: the caller's argument, run here.
+instr	LazyRead	value	Reads Writes Calls Allocates Frees	stays	none	drops	lazyread {Param}	LazyRead gives the value of the lazy parameter Param, lent: the caller's argument, run here.
 operand	LazyRead	Param	int	imm	-	-	-	-
-instr	LazyRelease	-	Reads Writes Calls Frees	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
+instr	LazyRelease	-	Reads Writes Calls Frees	stays	none	drops	lazyrelease {Param}	LazyRelease ends what the LazyRead of the lazy parameter Param made, where the statement that read it ends.
 operand	LazyRelease	Param	int	imm	-	-	-	-
-instr	LoadField	value	Reads	none	drops	field {Obj}+{Offset}	LoadField reads the word at Obj + Offset.
+instr	LoadField	value	Reads	goes	none	drops	field {Obj}+{Offset}	LoadField reads the word at Obj + Offset.
 operand	LoadField	Obj	reg	a	-	-	-	-
 operand	LoadField	Offset	int	imm	-	-	-	-
-instr	StoreField	-	Writes	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}	StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
+instr	StoreField	-	Writes	stays	none	drops leaves Src	setfield {Obj}+{Offset}, {Src}{Borrow}	StoreField writes Src to the word at Obj + Offset. The word owns a managed Src unless Borrow is set (a cursor's\nfield that borrows the buffer it walks); a scalar Src owns nothing, and Borrow\nsays that a lend copies it.
 operand	StoreField	Obj	reg	a	-	-	-	-
 operand	StoreField	Offset	int	imm	-	-	-	-
 operand	StoreField	Src	reg	b	-	-	-	-
 operand	StoreField	Borrow	flag	flags	-	-	Borrow	" borrow"
-instr	FieldAddr	value	-	none	offsets Obj	fieldaddr {Obj}+{Offset}	FieldAddr gives Obj + Offset.
+instr	FieldAddr	value	-	goes	none	offsets Obj	fieldaddr {Obj}+{Offset}	FieldAddr gives Obj + Offset.
 operand	FieldAddr	Obj	reg	a	-	-	-	-
 operand	FieldAddr	Offset	int	imm	-	-	-	-
-instr	LoadAt	value	Reads	none	drops	loadat {Addr}{Filled}	LoadAt reads the word at an address.
+instr	LoadAt	value	Reads	goes	none	drops	loadat {Addr}{Filled}	LoadAt reads the word at an address.
 operand	LoadAt	Addr	reg	a	-	-	-	-
 operand	LoadAt	Filled	flag	flags	-	-	Filled	" filled"
-instr	StoreAt	-	Writes	none	drops leaves Src	storeat {Addr}, {Src}	StoreAt writes Src to the word at an address.
+instr	StoreAt	-	Writes	stays	none	drops leaves Src	storeat {Addr}, {Src}	StoreAt writes Src to the word at an address.
 operand	StoreAt	Addr	reg	a	-	-	-	-
 operand	StoreAt	Src	reg	b	-	-	-	-
 
 # A place of a byte-sized type that a call lends by address is read and written one byte wide (ir.lentWidth): a byte
 # of a byte array's buffer, or the low byte of a word that holds the value, which is the value on every target, since
 # each is little-endian, the value is from 0 to 255, and the word's upper bytes are never written.
-instr	LoadByteAt	value	Reads	none	drops	loadbyteat {Addr}	LoadByteAt reads the byte at an address, zero-extended to the word.
+instr	LoadByteAt	value	Reads	goes	none	drops	loadbyteat {Addr}	LoadByteAt reads the byte at an address, zero-extended to the word.
 operand	LoadByteAt	Addr	reg	a	-	-	-	-
-instr	StoreByteAt	-	Writes	none	drops leaves Src	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
+instr	StoreByteAt	-	Writes	stays	none	drops leaves Src	storebyteat {Addr}, {Src}	StoreByteAt writes the low byte of Src to the byte at an address.
 operand	StoreByteAt	Addr	reg	a	-	-	-	-
 operand	StoreByteAt	Src	reg	b	-	-	-	-
-instr	LoadGlobal	value	Reads	none	drops	global {Symbol}	LoadGlobal reads a global of the runtime.
+instr	LoadGlobal	value	Reads	goes	none	drops	global {Symbol}	LoadGlobal reads a global of the runtime.
 operand	LoadGlobal	Symbol	symbol	imm	-	-	-	-
 
 # The raw operations are what the runtime's source lowers its __Raw intrinsics to (docs/COMPILER.md, "The runtime"); no other
 # code has them.
-instr	LoadRaw	value	Reads	none	drops	loadraw.{Width} {Addr}	LoadRaw reads Width bits at an address, zero-extended to the word.
+instr	LoadRaw	value	Reads	goes	none	drops	loadraw.{Width} {Addr}	LoadRaw reads Width bits at an address, zero-extended to the word.
 operand	LoadRaw	Addr	reg	a	-	-	-	-
 operand	LoadRaw	Width	enum	sub	-	RawWidth	-	-
-instr	StoreRaw	-	Writes	none	drops leaves Src	storeraw.{Width} {Addr}, {Src}	StoreRaw writes the low Width bits of Src at an address.
+instr	StoreRaw	-	Writes	stays	none	drops leaves Src	storeraw.{Width} {Addr}, {Src}	StoreRaw writes the low Width bits of Src at an address.
 operand	StoreRaw	Addr	reg	a	-	-	-	-
 operand	StoreRaw	Src	reg	b	-	-	-	-
 operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
@@ -293,99 +296,99 @@ operand	StoreRaw	Width	enum	sub	-	RawWidth	-	-
 # The ordered accesses are the word another thread hands over: no read or write after an acquire is done before it,
 # and none before a release is done after it, so a thread whose acquire sees a release sees what was written before
 # it. A weakly ordered processor needs that said, since its plain accesses may be seen out of order.
-instr	LoadAcquire	value	Reads Writes Syncs	none	drops	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
+instr	LoadAcquire	value	Reads Writes Syncs	stays	none	drops	loadacquire {Addr}	LoadAcquire reads the word at an address, and nothing after it reads or writes memory before it.
 operand	LoadAcquire	Addr	reg	a	-	-	-	-
-instr	StoreRelease	-	Reads Writes Syncs	none	drops leaves Src	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
+instr	StoreRelease	-	Reads Writes Syncs	stays	none	drops leaves Src	storerelease {Addr}, {Src}	StoreRelease writes Src to the word at an address after everything before it has read and written memory.
 operand	StoreRelease	Addr	reg	a	-	-	-	-
 operand	StoreRelease	Src	reg	b	-	-	-	-
-instr	GlobalAddr	value	-	none	drops	globaladdr {Symbol}	GlobalAddr gives the address of a global of the runtime.
+instr	GlobalAddr	value	-	goes	none	drops	globaladdr {Symbol}	GlobalAddr gives the address of a global of the runtime.
 operand	GlobalAddr	Symbol	symbol	imm	-	-	-	-
-instr	CallImport	value	Reads Writes Calls	none	drops leaves Args	import {Name}({Args})	CallImport calls the DLL import Name, a string of the function, with the words Args, by the\nWin64 convention, and gives what it returns.
+instr	CallImport	value	Reads Writes Calls	stays	none	drops leaves Args	import {Name}({Args})	CallImport calls the DLL import Name, a string of the function, with the words Args, by the\nWin64 convention, and gives what it returns.
 operand	CallImport	Name	text	c	-	-	-	-
 operand	CallImport	Args	regs	a	b	-	-	-
-instr	Syscall	value	Reads Writes Calls	none	drops leaves Args	syscall({Args})	Syscall calls the kernel with the number that is the first of Args and the words that follow it, by the\ntarget's system call convention, and gives what it returns.
+instr	Syscall	value	Reads Writes Calls	stays	none	drops leaves Args	syscall({Args})	Syscall calls the kernel with the number that is the first of Args and the words that follow it, by the\ntarget's system call convention, and gives what it returns.
 operand	Syscall	Args	regs	a	b	-	-	-
-instr	ExitProcess	-	Reads Writes Calls	none	drops leaves Code	exitprocess({Code})	ExitProcess ends the process with the word Code by the system's own exit, and never comes back: a Trap\nends its block. Code is a list of that one word, which the back ends pass as the first word of a system call or a host\ncall.
+instr	ExitProcess	-	Reads Writes Calls	stays	none	drops leaves Code	exitprocess({Code})	ExitProcess ends the process with the word Code by the system's own exit, and never comes back: a Trap\nends its block. Code is a list of that one word, which the back ends pass as the first word of a system call or a host\ncall.
 operand	ExitProcess	Code	regs	a	b	-	-	-
-instr	MemoryGrow	value	Reads Writes	none	drops	memorygrow {Pages}	MemoryGrow grows the linear memory of a WebAssembly program by the word Pages of 64 KiB pages and gives the number of pages\nit had before, or all ones where the host refuses; only the WebAssembly emitter lowers it.
+instr	MemoryGrow	value	Reads Writes	stays	none	drops	memorygrow {Pages}	MemoryGrow grows the linear memory of a WebAssembly program by the word Pages of 64 KiB pages and gives the number of pages\nit had before, or all ones where the host refuses; only the WebAssembly emitter lowers it.
 operand	MemoryGrow	Pages	reg	a	-	-	-	-
 
 # The atomic operations and the thread's context are what the runtime's scheduler is written on. Each reads and
 # writes memory, so no pass moves another memory operation across one.
-instr	AtomicAdd	value	Reads Writes Syncs	none	drops leaves Src	atomicadd {Addr}, {Src}	AtomicAdd adds Src to the word at an address as one indivisible step, a full fence, and gives the word it found.
+instr	AtomicAdd	value	Reads Writes Syncs	stays	none	drops leaves Src	atomicadd {Addr}, {Src}	AtomicAdd adds Src to the word at an address as one indivisible step, a full fence, and gives the word it found.
 operand	AtomicAdd	Addr	reg	a	-	-	-	-
 operand	AtomicAdd	Src	reg	b	-	-	-	-
-instr	AtomicExchange	value	Reads Writes Syncs	none	drops leaves Src	atomicxchg {Addr}, {Src}	AtomicExchange puts Src in the word at an address as one indivisible step, a full fence, and gives the word it\nfound.
+instr	AtomicExchange	value	Reads Writes Syncs	stays	none	drops leaves Src	atomicxchg {Addr}, {Src}	AtomicExchange puts Src in the word at an address as one indivisible step, a full fence, and gives the word it\nfound.
 operand	AtomicExchange	Addr	reg	a	-	-	-	-
 operand	AtomicExchange	Src	reg	b	-	-	-	-
-instr	CompareExchange	value	Reads Writes Syncs	none	drops leaves Args+1	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
+instr	CompareExchange	value	Reads Writes Syncs	stays	none	drops leaves Args+1	cmpxchg({Args})	CompareExchange is given the address, the word expected and the word desired in Args: as one indivisible step,\na full fence, it puts the desired word at the address when the expected one is there, and gives the word it found.
 operand	CompareExchange	Args	regs	a	b	-	-	-
-instr	Tally	-	Counts	none	drops	tally {Counter}[{Index}]	Tally adds one to the word at Index of the words of the symbol Counter, a string of the function that names\na global of the runtime or a counter of a coverage build, as one indivisible step. Nothing the program runs reads the\nword, so a pass leaves a Tally where it is and keeps it on every path that ran it.
+instr	Tally	-	Counts	stays	none	drops	tally {Counter}[{Index}]	Tally adds one to the word at Index of the words of the symbol Counter, a string of the function that names\na global of the runtime or a counter of a coverage build, as one indivisible step. Nothing the program runs reads the\nword, so a pass leaves a Tally where it is and keeps it on every path that ran it.
 operand	Tally	Counter	text	c	-	-	-	-
 operand	Tally	Index	int	imm	-	-	-	-
-instr	SpinPause	-	Reads Writes Syncs	none	drops	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
-instr	CalleeStackDepth	value	Reads	none	drops	calleestackdepth	CalleeStackDepth gives the most that the calls of the function it is in may take of the stack below its stack\npointer, in the low half, and of the stack's area above its room, in the high half, which the link finds from the\nfunctions they reach.
-instr	FramePointer	value	-	none	makes	framepointer	FramePointer gives the address of the frame record of the function it is in, whose frame pointer\nnames it: a function that has one always keeps a record, and is never copied into a caller.
-instr	ThreadContext	value	Reads	none	drops	threadcontext	ThreadContext gives the word the running thread keeps in the runtime's thread-local slot: its context.
-instr	CallCode	value	Reads Writes Calls Allocates Frees	none	drops leaves Args	callcode({Args})	CallCode calls the code at the address that is the first of Args with the rest of Args, by the internal\nconvention, and gives what it returns.
+instr	SpinPause	-	Reads Writes Syncs	stays	none	drops	spinpause	SpinPause tells the processor that the thread is waiting in a loop for another one.
+instr	CalleeStackDepth	value	Reads	stays	none	drops	calleestackdepth	CalleeStackDepth gives the most that the calls of the function it is in may take of the stack below its stack\npointer, in the low half, and of the stack's area above its room, in the high half, which the link finds from the\nfunctions they reach.
+instr	FramePointer	value	-	goes	none	makes	framepointer	FramePointer gives the address of the frame record of the function it is in, whose frame pointer\nnames it: a function that has one always keeps a record, and is never copied into a caller.
+instr	ThreadContext	value	Reads	goes	none	drops	threadcontext	ThreadContext gives the word the running thread keeps in the runtime's thread-local slot: its context.
+instr	CallCode	value	Reads Writes Calls Allocates Frees	stays	none	drops leaves Args	callcode({Args})	CallCode calls the code at the address that is the first of Args with the rest of Args, by the internal\nconvention, and gives what it returns.
 operand	CallCode	Args	regs	a	b	-	-	-
-instr	CallHost	value	Reads Writes Calls	none	drops leaves Args	callhost({Args})	CallHost calls the code at the address that is the first of Args with the rest of Args, by the host's\nconvention, as CallImport calls an import: a function of a library the import table does not name, or of Linux's vDSO,\nfound by its address.
+instr	CallHost	value	Reads Writes Calls	stays	none	drops leaves Args	callhost({Args})	CallHost calls the code at the address that is the first of Args with the rest of Args, by the host's\nconvention, as CallImport calls an import: a function of a library the import table does not name, or of Linux's vDSO,\nfound by its address.
 operand	CallHost	Args	regs	a	b	-	-	-
-instr	CodeAddress	value	-	none	drops	codeaddr {Callee}	CodeAddress gives the address of the code of the function Callee, which a CallCode calls: the run of a\nbehaviour's record that a test of the runtime builds by hand.
+instr	CodeAddress	value	-	goes	none	drops	codeaddr {Callee}	CodeAddress gives the address of the code of the function Callee, which a CallCode calls: the run of a\nbehaviour's record that a test of the runtime builds by hand.
 operand	CodeAddress	Callee	callee	c	-	-	-	-
-instr	BodyAddress	value	-	none	drops	bodyaddr {Body}	BodyAddress gives the address of the code of the body Body, which the runtime calls: the chunk of a parallel\nloop and the drop of its errors. Of a behaviour's body it gives the thunk that runs the behaviour's record, which\nrt.reply.new keeps to name the reply's behaviour by.
+instr	BodyAddress	value	-	goes	none	drops	bodyaddr {Body}	BodyAddress gives the address of the code of the body Body, which the runtime calls: the chunk of a parallel\nloop and the drop of its errors. Of a behaviour's body it gives the thunk that runs the behaviour's record, which\nrt.reply.new keeps to name the reply's behaviour by.
 operand	BodyAddress	Body	body	imm	-	-	-	-
-instr	Bin	value	-	cases Op words	cases Op Add offsets Sub differs	{Op}{Unsigned} {Left}, {Right}{Fail}	Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a\nsigned '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is\nmade of, and always fits.
+instr	Bin	value	-	goes	cases Op words	cases Op Add offsets Sub differs	{Op}{Unsigned} {Left}, {Right}{Fail}	Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a\nsigned '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is\nmade of, and always fits.
 operand	Bin	Op	enum	sub	-	BinOp	-	-
 operand	Bin	Left	reg	a	-	-	-	-
 operand	Bin	Right	reg	b	-	-	-	-
 operand	Bin	Unsigned	flag	flags	-	-	Unsigned	".u"
 operand	Bin	Fail	fail	c	-	-	Checked	" else "
-instr	Cmp	value	-	cases Op words	drops	cmp.{Op}{Unsigned} {Left}, {Right}	Cmp gives 1 when Left Op Right holds and 0 when it does not.
+instr	Cmp	value	-	goes	cases Op words	drops	cmp.{Op}{Unsigned} {Left}, {Right}	Cmp gives 1 when Left Op Right holds and 0 when it does not.
 operand	Cmp	Op	enum	sub	-	CmpOp	-	-
 operand	Cmp	Left	reg	a	-	-	-	-
 operand	Cmp	Right	reg	b	-	-	-	-
 operand	Cmp	Unsigned	flag	flags	-	-	Unsigned	".u"
 
 # A float is the 64 bits of its double in a register like any other word; these operate on the doubles.
-instr	FBin	value	-	cases Op doubles	drops	f{Op} {Left}, {Right}	FBin is Left Op Right on two doubles, rounded to the nearest double, ties to even.
+instr	FBin	value	-	goes	cases Op doubles	drops	f{Op} {Left}, {Right}	FBin is Left Op Right on two doubles, rounded to the nearest double, ties to even.
 operand	FBin	Op	enum	sub	-	FBinOp	-	-
 operand	FBin	Left	reg	a	-	-	-	-
 operand	FBin	Right	reg	b	-	-	-	-
-instr	FCmp	value	-	cases Op doubles ast.floatCompare	drops	fcmp.{Op} {Left}, {Right}	FCmp gives 1 when Left Op Right holds of two doubles and 0 when it does not; every comparison with a\nNaN but ne does not hold.
+instr	FCmp	value	-	goes	cases Op doubles ast.floatCompare	drops	fcmp.{Op} {Left}, {Right}	FCmp gives 1 when Left Op Right holds of two doubles and 0 when it does not; every comparison with a\nNaN but ne does not hold.
 operand	FCmp	Op	enum	sub	-	CmpOp	-	-
 operand	FCmp	Left	reg	a	-	-	-	-
 operand	FCmp	Right	reg	b	-	-	-	-
-instr	FUnary	value	-	cases Op doubles	drops	f{Op} {Src}	FUnary is Op of a double.
+instr	FUnary	value	-	goes	cases Op doubles	drops	f{Op} {Src}	FUnary is Op of a double.
 operand	FUnary	Op	enum	sub	-	FUnaryOp	-	-
 operand	FUnary	Src	reg	a	-	-	-	-
-instr	IntToFloat	value	-	call intToFloat	drops	itof{Unsigned} {Src}	IntToFloat is the double nearest the integer Src, read as unsigned when Unsigned is set.
+instr	IntToFloat	value	-	goes	call intToFloat	drops	itof{Unsigned} {Src}	IntToFloat is the double nearest the integer Src, read as unsigned when Unsigned is set.
 operand	IntToFloat	Src	reg	a	-	-	-	-
 operand	IntToFloat	Unsigned	flag	flags	-	-	Unsigned	".u"
-instr	FloatToInt	value	-	call floatToInt	drops	ftoi {Src}	FloatToInt is the double Src truncated toward zero, or i64.min for a NaN or a double past the word.
+instr	FloatToInt	value	-	goes	call floatToInt	drops	ftoi {Src}	FloatToInt is the double Src truncated toward zero, or i64.min for a NaN or a double past the word.
 operand	FloatToInt	Src	reg	a	-	-	-	-
-instr	Neg	value	-	call negateWord negateFits	drops	neg {Src}{Fail}	Neg negates; when Checked, it goes to Fail for i64.min.
+instr	Neg	value	-	goes	call negateWord negateFits	drops	neg {Src}{Fail}	Neg negates; when Checked, it goes to Fail for i64.min.
 operand	Neg	Src	reg	a	-	-	-	-
 operand	Neg	Fail	fail	c	-	-	Checked	" else "
-instr	Complement	value	-	call complementWord	drops	com {Src}	Complement inverts every bit.
+instr	Complement	value	-	goes	call complementWord	drops	com {Src}	Complement inverts every bit.
 operand	Complement	Src	reg	a	-	-	-	-
-instr	Not	value	-	call negateTruth	drops	not {Src}	Not is the negation of a bool: Src is 0 or 1, and Not gives 1 for 0 and 0 for 1.
+instr	Not	value	-	goes	call negateTruth	drops	not {Src}	Not is the negation of a bool: Src is 0 or 1, and Not gives 1 for 0 and 0 for 1.
 operand	Not	Src	reg	a	-	-	-	-
-instr	TrailingZeros	value	-	call trailingZeros	drops	ctz {Src}	TrailingZeros is the number of 0 bits below the lowest 1 bit of Src, and 64 when Src is 0.
+instr	TrailingZeros	value	-	goes	call trailingZeros	drops	ctz {Src}	TrailingZeros is the number of 0 bits below the lowest 1 bit of Src, and 64 when Src is 0.
 operand	TrailingZeros	Src	reg	a	-	-	-	-
-instr	ByteSwap	value	-	call byteSwap	drops	bswap {Src}, {Width}	ByteSwap is the Width bits of Src, 16, 32 or 64, with their bytes in the reverse order, and the bits above them 0: a\nbig-endian word that a little-endian load read. Src holds no bit above Width, as a value of a pattern of that width never does.
+instr	ByteSwap	value	-	goes	call byteSwap	drops	bswap {Src}, {Width}	ByteSwap is the Width bits of Src, 16, 32 or 64, with their bytes in the reverse order, and the bits above them 0: a\nbig-endian word that a little-endian load read. Src holds no bit above Width, as a value of a pattern of that width never does.
 operand	ByteSwap	Src	reg	a	-	-	-	-
 operand	ByteSwap	Width	word	imm	-	-	-	-
-instr	RotateLeft	value	-	call rotateLeft	drops	rotl {Src}, {Amount}	RotateLeft is Src turned left by Amount bits, 1 to 63, the bits that leave the top coming in at the bottom:\n(x shl k) or (x shr (64 - k)).
+instr	RotateLeft	value	-	goes	call rotateLeft	drops	rotl {Src}, {Amount}	RotateLeft is Src turned left by Amount bits, 1 to 63, the bits that leave the top coming in at the bottom:\n(x shl k) or (x shr (64 - k)).
 operand	RotateLeft	Src	reg	a	-	-	-	-
 operand	RotateLeft	Amount	word	imm	-	-	-	-
-instr	Carry	value	-	none	drops	carry.{Op}({Args})	Carry is the word or the carry Op of the three words in Args, Left, Right and a carry or borrow in of 0 or 1,\n__Builtins.addWithCarry's and the others': a sum and its carry of the same Args after it in a block are one add on\nx64 and arm64, and a chain of them, each carry in the carry out just before it, one add and then adds with carry.
+instr	Carry	value	-	goes	none	drops	carry.{Op}({Args})	Carry is the word or the carry Op of the three words in Args, Left, Right and a carry or borrow in of 0 or 1,\n__Builtins.addWithCarry's and the others': a sum and its carry of the same Args after it in a block are one add on\nx64 and arm64, and a chain of them, each carry in the carry out just before it, one add and then adds with carry.
 operand	Carry	Op	enum	sub	-	CarryOp	-	-
 operand	Carry	Args	regs	a	b	-	-	-
-instr	RotateLeft32	value	-	call rotateLeft32	drops	rotl32 {Src}, {Amount}	RotateLeft32 is the low 32 bits of Src turned left by Amount bits, 1 to 31, with the bits above them 0:\n((x shl k) or (x shr (32 - k))) and 0xFFFFFFFF of an x below 2^32.
+instr	RotateLeft32	value	-	goes	call rotateLeft32	drops	rotl32 {Src}, {Amount}	RotateLeft32 is the low 32 bits of Src turned left by Amount bits, 1 to 31, with the bits above them 0:\n((x shl k) or (x shr (32 - k))) and 0xFFFFFFFF of an x below 2^32.
 operand	RotateLeft32	Src	reg	a	-	-	-	-
 operand	RotateLeft32	Amount	word	imm	-	-	-	-
-instr	Guard	-	-	cases Kind words	drops	guard {Src} {Kind} {Bound} else {Fail}	Guard goes to Fail unless Src is in the range Kind of Bound.
+instr	Guard	-	-	goes	cases Kind words	drops	guard {Src} {Kind} {Bound} else {Fail}	Guard goes to Fail unless Src is in the range Kind of Bound.
 operand	Guard	Src	reg	a	-	-	-	-
 operand	Guard	Kind	enum	sub	-	GuardKind	-	-
 operand	Guard	Bound	word	imm	-	-	-	-
@@ -393,27 +396,27 @@ operand	Guard	Fail	fail	c	-	-	-	-
 
 # The collection operations are the common case of the runtime entries that read a length or an element (docs/SUBSET.md,
 # "Primitives"): a Bounds checks the index, and its failure block calls the entry, which traps there.
-instr	Length	value	Reads	none	drops	length.{Of} {Src}	Length reads the count of the collection Src: of the elements of an array or a byte array, or of the bytes of a\nstring.
+instr	Length	value	Reads	goes	none	drops	length.{Of} {Src}	Length reads the count of the collection Src: of the elements of an array or a byte array, or of the bytes of a\nstring.
 operand	Length	Src	reg	a	-	-	-	-
 operand	Length	Of	enum	sub	-	Collection	-	-
-instr	Bounds	-	-	call indexBelow	drops	bounds {Index}, {Length} else {Fail}	Bounds goes to Fail unless Index is below Length, both read as unsigned: the check of an index of a collection.
+instr	Bounds	-	-	goes	call indexBelow	drops	bounds {Index}, {Length} else {Fail}	Bounds goes to Fail unless Index is below Length, both read as unsigned: the check of an index of a collection.
 operand	Bounds	Index	reg	a	-	-	-	-
 operand	Bounds	Length	reg	b	-	-	-	-
 operand	Bounds	Fail	fail	c	-	-	-	-
-instr	ElemAddr	value	Reads	none	drops	elemaddr {Arr}, {Index} shl {Shift}	ElemAddr gives the address of the element at Index of Arr, where a Bounds has checked the index: the elements\nare 1 shl Shift bytes each, a word (wordElementShift) or a String (stringElementShift).
+instr	ElemAddr	value	Reads	goes	none	drops	elemaddr {Arr}, {Index} shl {Shift}	ElemAddr gives the address of the element at Index of Arr, where a Bounds has checked the index: the elements\nare 1 shl Shift bytes each, a word (wordElementShift) or a String (stringElementShift).
 operand	ElemAddr	Arr	reg	a	-	-	-	-
 operand	ElemAddr	Index	reg	b	-	-	-	-
 operand	ElemAddr	Shift	int	imm	-	-	-	-
-instr	ElemLoad	value	Reads	none	drops	elem {Arr}, {Index} shl {Shift}{Filled}	ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a\nscalar, or a managed element or a String lent as LoadAt lends it.
+instr	ElemLoad	value	Reads	goes	none	drops	elem {Arr}, {Index} shl {Shift}{Filled}	ElemLoad reads the element at Index of Arr, of 1 shl Shift bytes, where a Bounds has checked the index: a\nscalar, or a managed element or a String lent as LoadAt lends it.
 operand	ElemLoad	Arr	reg	a	-	-	-	-
 operand	ElemLoad	Index	reg	b	-	-	-	-
 operand	ElemLoad	Shift	int	imm	-	-	-	-
 operand	ElemLoad	Filled	flag	flags	-	-	Filled	" filled"
-instr	LoadByte	value	Reads	none	drops	byte.{Of} {Src}, {Index}	LoadByte reads the byte at Index of Src, a byte array or a string, where a Bounds has checked the index.
+instr	LoadByte	value	Reads	goes	none	drops	byte.{Of} {Src}, {Index}	LoadByte reads the byte at Index of Src, a byte array or a string, where a Bounds has checked the index.
 operand	LoadByte	Src	reg	a	-	-	-	-
 operand	LoadByte	Index	reg	b	-	-	-	-
 operand	LoadByte	Of	enum	sub	-	Collection	-	-
-instr	LoadWord	value	Reads	none	drops	word.{Of} {Src}, {Index}, {Width}	LoadWord reads Width bits, 8, 16, 32 or 64, from byte Index of Src, a byte array or a string, on, where a Bounds has\nchecked the last of their bytes, as a number whose least significant byte is the byte at Index, on every target: the\nword is DEFINED little-endian, not the target's own order. x64 and arm64 are little-endian and load it whole; a\nbig-endian target loads it and swaps its bytes (and byteSwapped of it is then the plain load). The interpreter builds the\nword from the bytes in that order and never copies host memory. An ordered word of a constant width that the library\nreads (ir/hash.maxon), and the word of a String or a ByteArray that readWord64, readWord32 and readWord16 read.
+instr	LoadWord	value	Reads	goes	none	drops	word.{Of} {Src}, {Index}, {Width}	LoadWord reads Width bits, 8, 16, 32 or 64, from byte Index of Src, a byte array or a string, on, where a Bounds has\nchecked the last of their bytes, as a number whose least significant byte is the byte at Index, on every target: the\nword is DEFINED little-endian, not the target's own order. x64 and arm64 are little-endian and load it whole; a\nbig-endian target loads it and swaps its bytes (and byteSwapped of it is then the plain load). The interpreter builds the\nword from the bytes in that order and never copies host memory. An ordered word of a constant width that the library\nreads (ir/hash.maxon), and the word of a String or a ByteArray that readWord64, readWord32 and readWord16 read.
 operand	LoadWord	Src	reg	a	-	-	-	-
 operand	LoadWord	Index	reg	b	-	-	-	-
 operand	LoadWord	Width	int	imm	-	-	-	-
@@ -424,84 +427,84 @@ operand	LoadWord	Of	enum	sub	-	Collection	-	-
 # operations that read and give vectors take their width from the kinds of their registers, which are all kindVector or
 # all kindVector256 (the verifier holds them to it): a 256-bit operation acts on each 128-bit half of its operands by
 # itself, as the instructions of AVX2 do, where it is not one of the operations below that join or split halves.
-instr	VecLoad	value	Reads	none	drops	vecload {Addr}	VecLoad reads the 16 bytes at an address (32 for a result of kind kindVector256), which need no alignment.
+instr	VecLoad	value	Reads	goes	none	drops	vecload {Addr}	VecLoad reads the 16 bytes at an address (32 for a result of kind kindVector256), which need no alignment.
 operand	VecLoad	Addr	reg	a	-	-	-	-
-instr	VecStore	-	Writes	none	drops	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
+instr	VecStore	-	Writes	stays	none	drops	vecstore {Addr}, {Src}	VecStore writes the vector Src to the 16 bytes at an address (32 for a 256-bit one), which need no alignment.
 operand	VecStore	Addr	reg	a	-	-	-	-
 operand	VecStore	Src	reg	b	-	-	-	-
-instr	VecZero	value	-	lanes vectorZero	drops	veczero	VecZero gives the vector of 16 zero bytes.
-instr	VecFromWords	value	-	lanes vectorOfWords	drops leaves Low High	vecwords {Low}, {High}	VecFromWords gives the vector whose low 64-bit lane is Low and whose high lane is High.
+instr	VecZero	value	-	goes	lanes vectorZero	drops	veczero	VecZero gives the vector of 16 zero bytes.
+instr	VecFromWords	value	-	goes	lanes vectorOfWords	drops leaves Low High	vecwords {Low}, {High}	VecFromWords gives the vector whose low 64-bit lane is Low and whose high lane is High.
 operand	VecFromWords	Low	reg	a	-	-	-	-
 operand	VecFromWords	High	reg	b	-	-	-	-
-instr	VecConst	value	-	lanes vectorOfWords	drops leaves Low High	vecconst {Low}, {High}	VecConst gives the vector whose low 64-bit lane is the constant that Low holds and whose high lane the one High\nholds: 16 bytes of the unit's read-only data, which one aligned load reads (the fold makes it of a VecFromWords of two\nconstants).
+instr	VecConst	value	-	goes	lanes vectorOfWords	drops leaves Low High	vecconst {Low}, {High}	VecConst gives the vector whose low 64-bit lane is the constant that Low holds and whose high lane the one High\nholds: 16 bytes of the unit's read-only data, which one aligned load reads (the fold makes it of a VecFromWords of two\nconstants).
 operand	VecConst	Low	reg	a	-	-	-	-
 operand	VecConst	High	reg	b	-	-	-	-
-instr	VecWord	value	-	lanes laneOf	drops	vecword {Src}, {Lane}	VecWord gives the 64-bit lane Lane (0, the low one, or 1) of the vector Src.
+instr	VecWord	value	-	goes	lanes laneOf	drops	vecword {Src}, {Lane}	VecWord gives the 64-bit lane Lane (0, the low one, or 1) of the vector Src.
 operand	VecWord	Src	reg	a	-	-	-	-
 operand	VecWord	Lane	int	imm	-	-	-	-
-instr	VecMatchMask	value	-	lanes matchMask	drops	vecmatchmask {Src}, {Stride}	VecMatchMask gives a word whose bits say which bytes of the vector Src, each 0 or 255 as CompareBytesEqual makes them,\nare 255: Stride bits for each byte, from the lowest bit for byte 0, all set where the byte is 255 and all clear where it\nis 0. Stride is the target's (1 on x64, pmovmskb; 4 on arm64, shrn by 4 of the 16-bit lanes and fmov), and the word's other\nbits are 0; for a vector with other bytes the word is the target's own.
+instr	VecMatchMask	value	-	goes	lanes matchMask	drops	vecmatchmask {Src}, {Stride}	VecMatchMask gives a word whose bits say which bytes of the vector Src, each 0 or 255 as CompareBytesEqual makes them,\nare 255: Stride bits for each byte, from the lowest bit for byte 0, all set where the byte is 255 and all clear where it\nis 0. Stride is the target's (1 on x64, pmovmskb; 4 on arm64, shrn by 4 of the 16-bit lanes and fmov), and the word's other\nbits are 0; for a vector with other bytes the word is the target's own.
 operand	VecMatchMask	Src	reg	a	-	-	-	-
 operand	VecMatchMask	Stride	int	imm	-	-	-	-
-instr	VecBin	value	-	lanes vectorBin	drops	vec{Op} {Left}, {Right}	VecBin is Left Op Right on two vectors.
+instr	VecBin	value	-	goes	lanes vectorBin	drops	vec{Op} {Left}, {Right}	VecBin is Left Op Right on two vectors.
 operand	VecBin	Op	enum	sub	-	VecBinOp	-	-
 operand	VecBin	Left	reg	a	-	-	-	-
 operand	VecBin	Right	reg	b	-	-	-	-
-instr	VecShift	value	-	lanes vectorShift	drops	vec{Op} {Src}, {Amount}	VecShift is the vector Src shifted by Op by Amount, a constant: 1 to 15 bytes, 1 to 63 bits of a 64-bit lane, or 1 to 31 of a 32-bit one.
+instr	VecShift	value	-	goes	lanes vectorShift	drops	vec{Op} {Src}, {Amount}	VecShift is the vector Src shifted by Op by Amount, a constant: 1 to 15 bytes, 1 to 63 bits of a 64-bit lane, or 1 to 31 of a 32-bit one.
 operand	VecShift	Op	enum	sub	-	VecShiftOp	-	-
 operand	VecShift	Src	reg	a	-	-	-	-
 operand	VecShift	Amount	int	imm	-	-	-	-
-instr	VecShuffleDwords	value	-	lanes shuffleDwords	drops	vecshufdwords {Src}, {Order}	VecShuffleDwords gives the vector whose 32-bit lane i is lane (Order >> 2i) & 3 of Src, Order a constant\nbelow 256: x64's pshufd.
+instr	VecShuffleDwords	value	-	goes	lanes shuffleDwords	drops	vecshufdwords {Src}, {Order}	VecShuffleDwords gives the vector whose 32-bit lane i is lane (Order >> 2i) & 3 of Src, Order a constant\nbelow 256: x64's pshufd.
 operand	VecShuffleDwords	Src	reg	a	-	-	-	-
 operand	VecShuffleDwords	Order	int	imm	-	-	-	-
-instr	VecAlignBytes	value	-	lanes alignBytes	drops	vecalignbytes {High}, {Low}, {Amount}	VecAlignBytes gives the 16 bytes from byte Amount on of the 32 that are Low and then High, Amount a constant\nfrom 1 to 15: x64's palignr and arm64's ext.
+instr	VecAlignBytes	value	-	goes	lanes alignBytes	drops	vecalignbytes {High}, {Low}, {Amount}	VecAlignBytes gives the 16 bytes from byte Amount on of the 32 that are Low and then High, Amount a constant\nfrom 1 to 15: x64's palignr and arm64's ext.
 operand	VecAlignBytes	High	reg	a	-	-	-	-
 operand	VecAlignBytes	Low	reg	b	-	-	-	-
 operand	VecAlignBytes	Amount	int	imm	-	-	-	-
-instr	VecBlendWords	value	-	lanes blendWords	drops	vecblendwords {Left}, {Right}, {Mask}	VecBlendWords gives the vector whose 16-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's pblendw.
+instr	VecBlendWords	value	-	goes	lanes blendWords	drops	vecblendwords {Left}, {Right}, {Mask}	VecBlendWords gives the vector whose 16-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's pblendw.
 operand	VecBlendWords	Left	reg	a	-	-	-	-
 operand	VecBlendWords	Right	reg	b	-	-	-	-
 operand	VecBlendWords	Mask	int	imm	-	-	-	-
-instr	VecBlendDwords	value	-	lanes blendDwords	drops	vecblenddwords {Left}, {Right}, {Mask}	VecBlendDwords gives the 256-bit vector whose 32-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's vpblendd.
+instr	VecBlendDwords	value	-	goes	lanes blendDwords	drops	vecblenddwords {Left}, {Right}, {Mask}	VecBlendDwords gives the 256-bit vector whose 32-bit lane i is Right's where bit i of Mask is set and Left's where it\nis clear, Mask a constant below 256: x64's vpblendd.
 operand	VecBlendDwords	Left	reg	a	-	-	-	-
 operand	VecBlendDwords	Right	reg	b	-	-	-	-
 operand	VecBlendDwords	Mask	int	imm	-	-	-	-
-instr	VecHalves	value	-	lanes vectorHalves	drops	vechalves {Low}, {High}	VecHalves gives the 256-bit vector whose low 128 bits are the vector Low and whose high 128 bits are the vector High:\nx64's vinserti128.
+instr	VecHalves	value	-	goes	lanes vectorHalves	drops	vechalves {Low}, {High}	VecHalves gives the 256-bit vector whose low 128 bits are the vector Low and whose high 128 bits are the vector High:\nx64's vinserti128.
 operand	VecHalves	Low	reg	a	-	-	-	-
 operand	VecHalves	High	reg	b	-	-	-	-
-instr	VecPermute128	value	-	lanes permute128	drops	vecpermute128 {Left}, {Right}, {Select}	VecPermute128 gives the 256-bit vector whose low and high halves are each one of the four halves of Left and Right (low\nhalf of Left 0, its high half 1, Right's low half 2, its high half 3) that bits 0 and 1 and bits 4 and 5 of Select name, a\nhalf being zero where bit 3 or bit 7 is set: Select is a constant below 256 and x64's vperm2i128 immediate.
+instr	VecPermute128	value	-	goes	lanes permute128	drops	vecpermute128 {Left}, {Right}, {Select}	VecPermute128 gives the 256-bit vector whose low and high halves are each one of the four halves of Left and Right (low\nhalf of Left 0, its high half 1, Right's low half 2, its high half 3) that bits 0 and 1 and bits 4 and 5 of Select name, a\nhalf being zero where bit 3 or bit 7 is set: Select is a constant below 256 and x64's vperm2i128 immediate.
 operand	VecPermute128	Left	reg	a	-	-	-	-
 operand	VecPermute128	Right	reg	b	-	-	-	-
 operand	VecPermute128	Select	int	imm	-	-	-	-
-instr	VecAes	value	-	lanes aesRound	drops	vecaes.{Op} {State}, {Key}	VecAes is one AES round of State with the round key Key, by Op.
+instr	VecAes	value	-	goes	lanes aesRound	drops	vecaes.{Op} {State}, {Key}	VecAes is one AES round of State with the round key Key, by Op.
 operand	VecAes	Op	enum	sub	-	VecAesOp	-	-
 operand	VecAes	State	reg	a	-	-	-	-
 operand	VecAes	Key	reg	b	-	-	-	-
-instr	VecAesInvMix	value	-	lanes aesInverseMix	drops	vecaesinvmix {Src}	VecAesInvMix is InvMixColumns of Src, which turns an encryption round key into the decryption key of the same\nround: x64's aesimc and arm64's.
+instr	VecAesInvMix	value	-	goes	lanes aesInverseMix	drops	vecaesinvmix {Src}	VecAesInvMix is InvMixColumns of Src, which turns an encryption round key into the decryption key of the same\nround: x64's aesimc and arm64's.
 operand	VecAesInvMix	Src	reg	a	-	-	-	-
-instr	VecAesArm	value	-	none	drops	vecaesarm.{Op} {State}, {Key}	VecAesArm is arm64's aese or aesd of State with Key, by Op; only arm64's back end selects it.
+instr	VecAesArm	value	-	goes	none	drops	vecaesarm.{Op} {State}, {Key}	VecAesArm is arm64's aese or aesd of State with Key, by Op; only arm64's back end selects it.
 operand	VecAesArm	Op	enum	sub	-	VecAesArmOp	-	-
 operand	VecAesArm	State	reg	a	-	-	-	-
 operand	VecAesArm	Key	reg	b	-	-	-	-
-instr	VecAesMix	value	-	none	drops	vecaesmix {Src}	VecAesMix is MixColumns of Src, arm64's aesmc; only arm64's back end selects it.
+instr	VecAesMix	value	-	goes	none	drops	vecaesmix {Src}	VecAesMix is MixColumns of Src, arm64's aesmc; only arm64's back end selects it.
 operand	VecAesMix	Src	reg	a	-	-	-	-
-instr	VecClmul	value	-	lanes carrylessProduct	drops	vecclmul {Left}, {Right}, {Select}	VecClmul is the carry-less product of a 64-bit lane of Left and one of Right, the 128 bits of it: Select is\n0x00, 0x01, 0x10 or 0x11, whose low digit picks Left's lane and whose high digit Right's, as pclmulqdq's immediate does.
+instr	VecClmul	value	-	goes	lanes carrylessProduct	drops	vecclmul {Left}, {Right}, {Select}	VecClmul is the carry-less product of a 64-bit lane of Left and one of Right, the 128 bits of it: Select is\n0x00, 0x01, 0x10 or 0x11, whose low digit picks Left's lane and whose high digit Right's, as pclmulqdq's immediate does.
 operand	VecClmul	Left	reg	a	-	-	-	-
 operand	VecClmul	Right	reg	b	-	-	-	-
 operand	VecClmul	Select	int	imm	-	-	-	-
-instr	VecSha	value	-	lanes shaInstruction	drops	vecsha.{Op}({Args})	VecSha is the SHA-1, SHA-256 or SHA-512 instruction Op of its one to three vectors in Args, the first of which the instruction\nreads and gives the result in place of: x64's Rnds2 takes the state's C, D, G and H, then A, B, E and F, then the two\nmessage words with their constants (which it reads in xmm0), Msg1 and Msg2 two vectors of the schedule; arm64's H and H2\ntake the half of the state they give, the other half and the message words with their constants, Su0 two vectors of the\nschedule and Su1 three; the SHA-1 instructions take the vectors that their rows in maxon-bin/ast/builtins_raw.tsv name.\nOnly x64's instructions compute.
+instr	VecSha	value	-	goes	lanes shaInstruction	drops	vecsha.{Op}({Args})	VecSha is the SHA-1, SHA-256 or SHA-512 instruction Op of its one to three vectors in Args, the first of which the instruction\nreads and gives the result in place of: x64's Rnds2 takes the state's C, D, G and H, then A, B, E and F, then the two\nmessage words with their constants (which it reads in xmm0), Msg1 and Msg2 two vectors of the schedule; arm64's H and H2\ntake the half of the state they give, the other half and the message words with their constants, Su0 two vectors of the\nschedule and Su1 three; the SHA-1 instructions take the vectors that their rows in maxon-bin/ast/builtins_raw.tsv name.\nOnly x64's instructions compute.
 operand	VecSha	Op	enum	sub	-	VecShaOp	-	-
 operand	VecSha	Args	regs	a	b	-	-	-
-instr	VecSha1Rounds4	value	-	lanes sha1Rounds4	drops	vecsha1rounds4 {State}, {Words}, {Logic}	VecSha1Rounds4 is x64's sha1rnds4: four rounds of SHA-1 of the state's A to D in State (A in the highest 32-bit\nlane), with the four words of Words, E added to the highest, by the round function Logic, a constant below 4 (0 choose,\n1 parity, 2 majority, 3 parity); only x64's back end selects it.
+instr	VecSha1Rounds4	value	-	goes	lanes sha1Rounds4	drops	vecsha1rounds4 {State}, {Words}, {Logic}	VecSha1Rounds4 is x64's sha1rnds4: four rounds of SHA-1 of the state's A to D in State (A in the highest 32-bit\nlane), with the four words of Words, E added to the highest, by the round function Logic, a constant below 4 (0 choose,\n1 parity, 2 majority, 3 parity); only x64's back end selects it.
 operand	VecSha1Rounds4	State	reg	a	-	-	-	-
 operand	VecSha1Rounds4	Words	reg	b	-	-	-	-
 operand	VecSha1Rounds4	Logic	int	imm	-	-	-	-
-instr	Cpuid	value	-	none	drops	cpuid {Leaf}, {Subleaf}, {Register}	Cpuid gives the word that x64's cpuid of the leaf Leaf and the subleaf Subleaf writes to the register Register,\na constant: 0 for eax, 1 for ebx, 2 for ecx and 3 for edx; only x64's back end selects it.
+instr	Cpuid	value	-	goes	none	drops	cpuid {Leaf}, {Subleaf}, {Register}	Cpuid gives the word that x64's cpuid of the leaf Leaf and the subleaf Subleaf writes to the register Register,\na constant: 0 for eax, 1 for ebx, 2 for ecx and 3 for edx; only x64's back end selects it.
 operand	Cpuid	Leaf	reg	a	-	-	-	-
 operand	Cpuid	Subleaf	reg	b	-	-	-	-
 operand	Cpuid	Register	int	imm	-	-	-	-
-instr	Xgetbv	value	-	none	drops	xgetbv {Index}	Xgetbv gives the low 32 bits of the extended control register Index that x64's xgetbv reads (Index 0 is XCR0, the state\nthe operating system saves), which it faults on where cpuid's OSXSAVE bit is clear; only x64's back end selects it.
+instr	Xgetbv	value	-	goes	none	drops	xgetbv {Index}	Xgetbv gives the low 32 bits of the extended control register Index that x64's xgetbv reads (Index 0 is XCR0, the state\nthe operating system saves), which it faults on where cpuid's OSXSAVE bit is clear; only x64's back end selects it.
 operand	Xgetbv	Index	reg	a	-	-	-	-
-instr	Arm64Crc32	value	-	none	drops	arm64crc32.{Width} {Crc}, {Value}	Arm64Crc32 is arm64's crc32b, crc32h, crc32w or crc32x of the running CRC Crc and the low Width bits of Value; only arm64's back end selects it.
+instr	Arm64Crc32	value	-	goes	none	drops	arm64crc32.{Width} {Crc}, {Value}	Arm64Crc32 is arm64's crc32b, crc32h, crc32w or crc32x of the running CRC Crc and the low Width bits of Value; only arm64's back end selects it.
 operand	Arm64Crc32	Width	enum	sub	-	RawWidth	-	-
 operand	Arm64Crc32	Crc	reg	a	-	-	-	-
 operand	Arm64Crc32	Value	reg	b	-	-	-	-
@@ -509,24 +512,24 @@ operand	Arm64Crc32	Value	reg	b	-	-	-	-
 # A native build splits every element access (maxon-bin/opt/buffers.maxon) into the read of the array's buffer, which
 # common subexpression elimination and loop-invariant code motion then treat as they treat any read, and the access
 # at the index; the interpreter never sees them.
-instr	Buffer	value	Reads	none	drops	buffer {Src}	Buffer reads the address of the elements of Src, an array or a byte array, which a push that grows it moves.
+instr	Buffer	value	Reads	goes	none	drops	buffer {Src}	Buffer reads the address of the elements of Src, an array or a byte array, which a push that grows it moves.
 operand	Buffer	Src	reg	a	-	-	-	-
-instr	ElemAt	value	Reads	none	drops	elemat {Data}, {Index} shl {Shift} disp {Disp}{Filled}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
+instr	ElemAt	value	Reads	goes	none	drops	elemat {Data}, {Index} shl {Shift} disp {Disp}{Filled}	ElemAt reads the element at Index plus Disp of Data, the elements of an array that Buffer gave, of 1 shl Shift\nbytes, where a Bounds has checked the sum: a scalar, or a managed element or a String lent as LoadAt lends it.
 operand	ElemAt	Data	reg	a	-	-	-	-
 operand	ElemAt	Index	reg	b	-	-	-	-
 operand	ElemAt	Shift	int	sub	-	-	-	-
 operand	ElemAt	Disp	word	imm	-	-	-	-
 operand	ElemAt	Filled	flag	flags	-	-	Filled	" filled"
-instr	ElemAddrAt	value	-	none	offsets Data	elemaddrat {Data}, {Index} shl {Shift} disp {Disp}	ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of\n1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
+instr	ElemAddrAt	value	-	goes	none	offsets Data	elemaddrat {Data}, {Index} shl {Shift} disp {Disp}	ElemAddrAt gives the address of the element at Index plus Disp of Data, the elements of an array that Buffer gave, of\n1 shl Shift bytes, where a Bounds has checked the sum: Data plus the sum shifted, which reads no memory.
 operand	ElemAddrAt	Data	reg	a	-	-	-	-
 operand	ElemAddrAt	Index	reg	b	-	-	-	-
 operand	ElemAddrAt	Shift	int	sub	-	-	-	-
 operand	ElemAddrAt	Disp	word	imm	-	-	-	-
-instr	ByteAt	value	Reads	none	drops	byteat {Data}, {Index} disp {Disp}	ByteAt reads the byte at Index plus Disp of Data, the elements of a byte array that Buffer gave, where a Bounds has checked the sum.
+instr	ByteAt	value	Reads	goes	none	drops	byteat {Data}, {Index} disp {Disp}	ByteAt reads the byte at Index plus Disp of Data, the elements of a byte array that Buffer gave, where a Bounds has checked the sum.
 operand	ByteAt	Data	reg	a	-	-	-	-
 operand	ByteAt	Index	reg	b	-	-	-	-
 operand	ByteAt	Disp	word	imm	-	-	-	-
-instr	WordAt	value	Reads	none	drops	wordat.{Width} {Data}, {Index} disp {Disp}	WordAt reads Width bits from byte Index plus Disp of Data, the bytes of a byte array or a string that Buffer or StrBytes\ngave, on, as the LoadWord it is split from reads them, where a Bounds has checked the last of them.
+instr	WordAt	value	Reads	goes	none	drops	wordat.{Width} {Data}, {Index} disp {Disp}	WordAt reads Width bits from byte Index plus Disp of Data, the bytes of a byte array or a string that Buffer or StrBytes\ngave, on, as the LoadWord it is split from reads them, where a Bounds has checked the last of them.
 operand	WordAt	Data	reg	a	-	-	-	-
 operand	WordAt	Index	reg	b	-	-	-	-
 operand	WordAt	Width	enum	sub	-	RawWidth	-	-
@@ -534,88 +537,88 @@ operand	WordAt	Disp	word	imm	-	-	-	-
 
 # A String is two words in one register (docs/COMPILER.md, "The IR"): the address of its bytes and its word, which these give
 # and make, so they move no memory; the runtime's String intrinsics are made of them.
-instr	StrPtr	value	-	none	keeps Src	strptr {Src}	StrPtr gives the address of the first byte of the string Src, its first word.
+instr	StrPtr	value	-	goes	none	keeps Src	strptr {Src}	StrPtr gives the address of the first byte of the string Src, its first word.
 operand	StrPtr	Src	reg	a	-	-	-	-
-instr	StrBytes	value	-	none	makes Src	strbytes {Src} in frame box {Box}	StrBytes gives the address of the first byte of the string Src: its first word, or where it holds its bytes in\nits two words, the frame box Box, which it writes them to in order. It has no effect: only a read through the address\nit gives reads the box, and every StrBytes of a box writes it the same bytes, those of one register.
+instr	StrBytes	value	-	goes	none	makes Src	strbytes {Src} in frame box {Box}	StrBytes gives the address of the first byte of the string Src: its first word, or where it holds its bytes in\nits two words, the frame box Box, which it writes them to in order. It has no effect: only a read through the address\nit gives reads the box, and every StrBytes of a box writes it the same bytes, those of one register.
 operand	StrBytes	Src	reg	a	-	-	-	-
 operand	StrBytes	Box	frameBox	imm	-	-	-	-
-instr	StrWord	value	-	none	drops	strword {Src}	StrWord gives the word of the string Src: its length shifted up past its flags, and the flags.
+instr	StrWord	value	-	goes	none	drops	strword {Src}	StrWord gives the word of the string Src: its length shifted up past its flags, and the flags.
 operand	StrWord	Src	reg	a	-	-	-	-
-instr	StrMake	value	-	none	keeps Bytes	strmake {Bytes}, {Word}	StrMake gives the string of the address Bytes and the word Word.
+instr	StrMake	value	-	goes	none	keeps Bytes	strmake {Bytes}, {Word}	StrMake gives the string of the address Bytes and the word Word.
 operand	StrMake	Bytes	reg	a	-	-	-	-
 operand	StrMake	Word	reg	b	-	-	-	-
 # A union held as its payload's String words (ast.UnionForm) stands its empty case for the String niche, whose words no String
 # has; the interpreter, whose String is no pair of words, makes and tests it through these alone.
-instr	StrNiche	value	-	none	drops	strniche	StrNiche gives the String niche: a first word of 0 and the second word ast.stringNiche, the empty case of a\nunion held as its payload's String words, which owns nothing.
-instr	IsStrNiche	value	-	none	drops	isstrniche {Src}	IsStrNiche gives 1 when the String words Src are the String niche, and 0 when they are a String: a\ncompare of the second word alone, which no String's equals.
+instr	StrNiche	value	-	goes	none	drops	strniche	StrNiche gives the String niche: a first word of 0 and the second word ast.stringNiche, the empty case of a\nunion held as its payload's String words, which owns nothing.
+instr	IsStrNiche	value	-	goes	none	drops	isstrniche {Src}	IsStrNiche gives 1 when the String words Src are the String niche, and 0 when they are a String: a\ncompare of the second word alone, which no String's equals.
 operand	IsStrNiche	Src	reg	a	-	-	-	-
 # A union held as one tagged word (ast.UnionForm.unionTagged) is its payload's address, an 8-aligned box, with the case's key in
 # the low three bits, or the key alone for a case with no payload: a word that is no address and no number, which only these read.
 # The interpreter, whose box is an object, makes it of the object's handle and the key, with no object of its own.
-instr	TagWord	value	-	none	offsets Payload	tagword {Payload} key {Key}	TagWord gives the tagged word of the case Key (1 to 7) of a union held as one tagged word: the address Payload with Key in\nits low three bits. The empty case's Payload is the constant 0 of a managed register, which gives the key alone.
+instr	TagWord	value	-	goes	none	offsets Payload	tagword {Payload} key {Key}	TagWord gives the tagged word of the case Key (1 to 7) of a union held as one tagged word: the address Payload with Key in\nits low three bits. The empty case's Payload is the constant 0 of a managed register, which gives the key alone.
 operand	TagWord	Payload	reg	a	-	-	-	-
 operand	TagWord	Key	int	imm	-	-	-	-
-instr	UntagWord	value	-	none	offsets Word	untagword {Word} key {Key}	UntagWord gives the address in the tagged word Word, which holds the case Key: the word less Key. It owns what the\nword owns and borrows what the word borrows.
+instr	UntagWord	value	-	goes	none	offsets Word	untagword {Word} key {Key}	UntagWord gives the address in the tagged word Word, which holds the case Key: the word less Key. It owns what the\nword owns and borrows what the word borrows.
 operand	UntagWord	Word	reg	a	-	-	-	-
 operand	UntagWord	Key	int	imm	-	-	-	-
-instr	WordTag	value	-	none	drops	wordtag {Word}	WordTag gives the key of the tagged word Word, its low three bits: 0 for a vacant slot.
+instr	WordTag	value	-	goes	none	drops	wordtag {Word}	WordTag gives the key of the tagged word Word, its low three bits: 0 for a vacant slot.
 operand	WordTag	Word	reg	a	-	-	-	-
-instr	Alloc	value	Calls Allocates	none	drops	alloc {Bytes} {Ty}{Drop}	Alloc gives a new box of Bytes bytes, which holds a value of the type Ty, or of ast.noType where the box is words that no type owns. Drop, where it is there, is\nwhich of the library's native drops, from 1 (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).\nNative code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box. A build given --sanitize\nnames the box by Ty in what it reports (rt.allocTyped); a plain build's native code ignores Ty as well.
+instr	Alloc	value	Calls Allocates	stays	none	drops	alloc {Bytes} {Ty}{Drop}	Alloc gives a new box of Bytes bytes, which holds a value of the type Ty, or of ast.noType where the box is words that no type owns. Drop, where it is there, is\nwhich of the library's native drops, from 1 (ir.nativeDropEntryOf), releases what the box holds: the box is a record's whose type has one (ast.libraryNativeDrop).\nNative code ignores it, since the type's drop routine calls the entry; the interpreter runs the release when it frees the box. A build given --sanitize\nnames the box by Ty in what it reports (rt.allocTyped); a plain build's native code ignores Ty as well.
 operand	Alloc	Bytes	int	imm	-	-	-	-
 operand	Alloc	Ty	type	c	-	-	-	-
 operand	Alloc	Drop	int	sub	-	-	-	" drop "
-instr	Call	optional	Reads Writes Calls Allocates Frees	none	drops leaves Args	call {Callee}({Args}){ErrReg}{Floats}{FloatResult}	Call applies Callee to Args.
+instr	Call	optional	Reads Writes Calls Allocates Frees	stays	none	drops leaves Args	call {Callee}({Args}){ErrReg}{Floats}{FloatResult}	Call applies Callee to Args.
 operand	Call	Callee	callee	c	-	-	-	-
 operand	Call	Args	regs	a	b	-	-	-
 operand	Call	ErrReg	errorReg	imm	-	-	Throws	" error "
 operand	Call	Floats	floats	a	-	-	-	" floats "
 operand	Call	FloatResult	flag	flags	-	-	FloatResult	" returns float"
-instr	CallRuntime	optional	Reads Writes Calls Allocates Frees	none	drops leaves Args+1 passes Args	runtime {Symbol}({Args}){Routine}{Proven}{OwnedResult}{Failure}	CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call\nlater (the destructor of a cown).
+instr	CallRuntime	optional	Reads Writes Calls Allocates Frees	stays	none	drops leaves Args+1 passes Args	runtime {Symbol}({Args}){Routine}{Proven}{OwnedResult}{Failure}	CallRuntime applies the runtime entry Symbol to Args; Routine is what the entry stores to call\nlater (the destructor of a cown).
 operand	CallRuntime	Symbol	symbol	imm	-	-	-	-
 operand	CallRuntime	Args	regs	a	b	-	-	-
 operand	CallRuntime	Routine	routine	c	-	-	-	" routine "
 operand	CallRuntime	Proven	flag	flags	-	-	Proven	" proven"
 operand	CallRuntime	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
 operand	CallRuntime	Failure	failure	a	-	-	-	" fails "
-instr	When	optional	Reads Writes Calls Allocates	none	drops leaves Service Captures	when {Body} service [{Service}] captures [{Captures}]	When schedules the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue\nlater: a message the runtime posts (docs/SUBSET.md, "Stops").
+instr	When	optional	Reads Writes Calls Allocates	stays	none	drops leaves Service Captures	when {Body} service [{Service}] captures [{Captures}]	When schedules the behaviour Body, a message, on the record of its service, the one register of\nService, capturing Captures. One that gives a register only makes its record, which it gives, for the runtime to queue\nlater: a message the runtime posts (docs/SUBSET.md, "Stops").
 operand	When	Body	body	imm	-	-	-	-
 operand	When	Service	regs	a	b	-	-	-
 operand	When	Captures	moreRegs	c	-	-	-	-
-instr	Async	value	Reads Writes Calls Allocates	none	drops leaves Args	async {Callee}({Args}){Owns}	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose place\nOwns holds (ast.Typing.asyncOwned), which it drops once Callee returns; it borrows the others.\nAn owned argument of a view parameter is a box of the view's words, which owns the array they see.
+instr	Async	value	Reads Writes Calls Allocates	stays	none	drops leaves Args	async {Callee}({Args}){Owns}	Async starts Callee with the words Args as a coroutine of the running green thread's strand, and gives its\npromise: the coroutine runs the thunk of Callee, which calls it with Args and keeps what it returns, and what it\nfailed with, for the await. The coroutine owns each argument a consumes parameter takes, and each of Args whose place\nOwns holds (ast.Typing.asyncOwned), which it drops once Callee returns; it borrows the others.\nAn owned argument of a view parameter is a box of the view's words, which owns the array they see.
 operand	Async	Callee	callee	c	-	-	-	-
 operand	Async	Args	regs	a	b	-	-	-
 operand	Async	Owns	ownership	a	-	-	-	" owns "
-instr	Start	value	Reads Writes Calls Allocates	none	drops leaves Args	start {Body}({Args})	Start is Async of a call that no function's code alone makes: it starts the start body Body (IrFunction.startBody), whose\none call it is, with the words Args, and gives its promise. The body owns each of Args that it says it owns, which it ends\nitself, and borrows the others.
+instr	Start	value	Reads Writes Calls Allocates	stays	none	drops leaves Args	start {Body}({Args})	Start is Async of a call that no function's code alone makes: it starts the start body Body (IrFunction.startBody), whose\none call it is, with the words Args, and gives its promise. The body owns each of Args that it says it owns, which it ends\nitself, and borrows the others.
 operand	Start	Body	body	imm	-	-	-	-
 operand	Start	Args	regs	a	b	-	-	-
-instr	Closure	value	Reads Calls Allocates	none	drops leaves Captures	closure {Body} [{Captures}]	Closure gives a new closure of the body Body, holding Captures: it owns each capture that Body says it owns, and\nborrows the others.
+instr	Closure	value	Reads Calls Allocates	stays	none	drops leaves Captures	closure {Body} [{Captures}]	Closure gives a new closure of the body Body, holding Captures: it owns each capture that Body says it owns, and\nborrows the others.
 operand	Closure	Body	body	imm	-	-	-	-
 operand	Closure	Captures	regs	a	b	-	-	-
-instr	FuncValue	value	Calls Allocates	none	drops	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
+instr	FuncValue	value	Calls Allocates	stays	none	drops	funcvalue {Callee}	FuncValue gives a new closure of the function Callee, which captures nothing.
 operand	FuncValue	Callee	callee	c	-	-	-	-
-instr	CallValue	optional	Reads Writes Calls Allocates Frees	none	drops leaves Args	callvalue({Args}){Floats}{FloatResult}{Owns}{OwnedResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
+instr	CallValue	optional	Reads Writes Calls Allocates Frees	stays	none	drops leaves Args	callvalue({Args}){Floats}{FloatResult}{Owns}{OwnedResult}	CallValue calls the closure that is the first of Args with all of Args: the code it holds takes the closure\nfirst, to read what it captured, and a named function's code ignores it.
 operand	CallValue	Args	regs	a	b	-	-	-
 operand	CallValue	Floats	floats	a	-	-	-	" floats "
 operand	CallValue	FloatResult	flag	flags	-	-	FloatResult	" returns float"
 operand	CallValue	Owns	ownership	a	-	-	-	" takes "
 operand	CallValue	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
-instr	Box	value	Calls Allocates	none	drops leaves Value	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
+instr	Box	value	Calls Allocates	stays	none	drops leaves Value	box {Table}, {Value}	Box gives a new interface value: a box on the heap of the address of the table Table and the value Value, which\nthe box owns.
 operand	Box	Table	table	c	-	-	-	-
 operand	Box	Value	reg	a	-	-	-	-
-instr	FrameBox	value	Writes	none	makes leaves Value	framebox {Table}, {Value} in frame box {Box}	FrameBox gives an interface value whose box is the function's frame box Box, words of its frame, with the\naddress of the table Table and the value Value: a value only lent to what borrows the interface value, or a scalar,\nwhich the box owns nothing of. The box lives as long as the frame, and each run of the instruction fills it again.
+instr	FrameBox	value	Writes	stays	none	makes leaves Value	framebox {Table}, {Value} in frame box {Box}	FrameBox gives an interface value whose box is the function's frame box Box, words of its frame, with the\naddress of the table Table and the value Value: a value only lent to what borrows the interface value, or a scalar,\nwhich the box owns nothing of. The box lives as long as the frame, and each run of the instruction fills it again.
 operand	FrameBox	Table	table	c	-	-	-	-
 operand	FrameBox	Value	reg	a	-	-	-	-
 operand	FrameBox	Box	frameBox	imm	-	-	-	-
-instr	FrameCopy	value	Reads Writes	none	makes	framecopy {Src} in frame box {Box}	FrameCopy gives an interface value whose box is the function's frame box Box, filled with the words of the box of the\ninterface value Src: the table and the value. It owns nothing and lends what Src lends, and the box lives as long as the frame.
+instr	FrameCopy	value	Reads Writes	stays	none	makes	framecopy {Src} in frame box {Box}	FrameCopy gives an interface value whose box is the function's frame box Box, filled with the words of the box of the\ninterface value Src: the table and the value. It owns nothing and lends what Src lends, and the box lives as long as the frame.
 operand	FrameCopy	Src	reg	a	-	-	-	-
 operand	FrameCopy	Box	frameBox	imm	-	-	-	-
-instr	FrameArea	value	-	none	makes	framearea {Words} in frame box {Box}	FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many\nboxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
+instr	FrameArea	value	-	goes	none	makes	framearea {Words} in frame box {Box}	FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many\nboxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each\nelement. It owns nothing, lives as long as the frame, and a lent tuple cannot outlive the scope it is lent to.
 operand	FrameArea	Words	int	c	-	-	-	-
 operand	FrameArea	Box	frameBox	imm	c	-	-	-
-instr	FrameWipe	-	Writes	none	drops	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
+instr	FrameWipe	-	Writes	stays	none	drops	framewipe {Words} in frame box {Box}	FrameWipe writes zeros over the Words words of the frame area that starts at frame box Box, as a FrameArea of the same\nwords and box gives its address: the key material of a function's frame buffer, wiped before the function returns. It is a\nwrite that nothing reads afterwards, which no pass may take for a dead store.
 operand	FrameWipe	Words	int	c	-	-	-	-
 operand	FrameWipe	Box	frameBox	imm	c	-	-	-
-instr	CallWitness	optional	Reads Writes Calls Allocates Frees	none	drops leaves Args+1	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}{OwnedResult}{Fallible}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
+instr	CallWitness	optional	Reads Writes Calls Allocates Frees	stays	none	drops leaves Args+1	callwitness.{Recv} {Slot}({Args}){ErrReg}{Floats}{FloatResult}{Owns}{Lends}{OwnedResult}{Fallible}	CallWitness calls the method in place Slot of the table of the interface value that is the first of Args, with\nthe value the box holds, given as Recv says, and the rest of Args.
 operand	CallWitness	Recv	enum	sub	-	ReceiverConv	-	-
 operand	CallWitness	Slot	int	c	-	-	-	-
 operand	CallWitness	Args	regs	a	b	-	-	-
@@ -626,41 +629,41 @@ operand	CallWitness	Owns	ownership	a	-	-	-	" takes "
 operand	CallWitness	Lends	flag	flags	-	-	Lends	" lends"
 operand	CallWitness	OwnedResult	flag	flags	-	-	OwnedResult	" gives owned"
 operand	CallWitness	Fallible	flag	flags	-	-	Fallible	" may fail"
-instr	IsType	value	Reads Calls	none	drops	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
+instr	IsType	value	Reads Calls	stays	none	drops	istype {Src} {Ty}	IsType gives 1 when the interface value Src holds a value of the type Ty, and 0 when it holds one of another type.
 operand	IsType	Src	reg	a	-	-	-	-
 operand	IsType	Ty	type	c	-	-	-	-
-instr	Drop	-	Calls Frees	none	drops leaves Src	drop {Src} {Ty}{Shell}	Drop drops the value in Src, of type Ty.
+instr	Drop	-	Calls Frees	stays	none	drops leaves Src	drop {Src} {Ty}{Shell}	Drop drops the value in Src, of type Ty.
 operand	Drop	Src	reg	a	-	-	-	-
 operand	Drop	Ty	type	c	-	-	-	-
 operand	Drop	Shell	flag	flags	-	-	Shell	" shell"
-instr	DropSlot	-	Reads Writes Calls Frees	none	drops	dropslot {Slot} {Ty}	DropSlot drops what a slot owns, of type Ty, and leaves it empty.
+instr	DropSlot	-	Reads Writes Calls Frees	stays	none	drops	dropslot {Slot} {Ty}	DropSlot drops what a slot owns, of type Ty, and leaves it empty.
 operand	DropSlot	Slot	slot	imm	-	-	-	-
 operand	DropSlot	Ty	type	c	-	-	-	-
-instr	DropAt	-	Reads Writes Calls Frees	none	drops	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
+instr	DropAt	-	Reads Writes Calls Frees	stays	none	drops	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
 operand	DropAt	Addr	reg	a	-	-	-	-
 operand	DropAt	Ty	type	c	-	-	-	-
-instr	MoveSlot	value	Reads Writes	none	drops	move {Slot}{Vacant}	MoveSlot reads a slot and leaves it empty. A vacant one may hold nothing, which gives 0.
+instr	MoveSlot	value	Reads Writes	stays	none	drops	move {Slot}{Vacant}	MoveSlot reads a slot and leaves it empty. A vacant one may hold nothing, which gives 0.
 operand	MoveSlot	Slot	slot	imm	-	-	-	-
 operand	MoveSlot	Vacant	flag	flags	-	-	Vacant	" vacant"
-instr	MoveAt	value	Reads Writes	none	drops	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
+instr	MoveAt	value	Reads Writes	stays	none	drops	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
 operand	MoveAt	Addr	reg	a	-	-	-	-
-instr	TakeAt	value	Reads Writes	none	keeps Src	takeat {Addr}, {Src}	TakeAt gives Src, a value already read from the place at Addr, to its result, which owns it from there on. It touches no memory, so the\nplace still holds the word: nothing may read it, lend it or drop it until the next store of the place, which every path reaches once and\nwhich writes over it with no drop. MoveAt reads the place itself and leaves it empty, for a place that is read or dropped again unstored.
+instr	TakeAt	value	Reads Writes	stays	none	keeps Src	takeat {Addr}, {Src}	TakeAt gives Src, a value already read from the place at Addr, to its result, which owns it from there on. It touches no memory, so the\nplace still holds the word: nothing may read it, lend it or drop it until the next store of the place, which every path reaches once and\nwhich writes over it with no drop. MoveAt reads the place itself and leaves it empty, for a place that is read or dropped again unstored.
 operand	TakeAt	Addr	reg	a	-	-	-	-
 operand	TakeAt	Src	reg	b	-	-	-	-
-instr	Own	value	Reads Calls Allocates	none	drops leaves Src	own {Src}{Packed}	Own gives the array Src, which it takes, or a new empty array where Src is the one box that every empty array may be\n(rt.array.empty), so that what follows may write the box. The length, the capacity and the elements are Src's either way.
+instr	Own	value	Reads Calls Allocates	stays	none	drops leaves Src	own {Src}{Packed}	Own gives the array Src, which it takes, or a new empty array where Src is the one box that every empty array may be\n(rt.array.empty), so that what follows may write the box. The length, the capacity and the elements are Src's either way.
 operand	Own	Src	reg	a	-	-	-	-
 operand	Own	Packed	flag	flags	-	-	Packed	" packed"
-instr	OwnSlot	value	Reads Writes Calls Allocates	none	drops leaves Src	ownslot {Slot}, {Src}{Packed}	OwnSlot is Own of the array Src that Slot holds, which goes on holding it: a new box is stored in the slot.
+instr	OwnSlot	value	Reads Writes Calls Allocates	stays	none	drops leaves Src	ownslot {Slot}, {Src}{Packed}	OwnSlot is Own of the array Src that Slot holds, which goes on holding it: a new box is stored in the slot.
 operand	OwnSlot	Slot	slot	imm	-	-	-	-
 operand	OwnSlot	Src	reg	a	-	-	-	-
 operand	OwnSlot	Packed	flag	flags	-	-	Packed	" packed"
-instr	OwnAt	value	Reads Writes Calls Allocates	none	drops leaves Src	ownat {Base}+{Offset}, {Src}{Packed}{Key}	OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.\nWith a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
+instr	OwnAt	value	Reads Writes Calls Allocates	stays	none	drops leaves Src	ownat {Base}+{Offset}, {Src}{Packed}{Key}	OwnAt is Own of the array Src that the place at Base + Offset holds, which goes on holding it: a new box is stored there.\nWith a Key the place is a tagged word of the case Key, which holds Src and the key: the new box is stored with the key.
 operand	OwnAt	Base	reg	a	-	-	-	-
 operand	OwnAt	Offset	int	imm	-	-	-	-
 operand	OwnAt	Src	reg	b	-	-	-	-
 operand	OwnAt	Packed	flag	flags	-	-	Packed	" packed"
 operand	OwnAt	Key	int	c	-	-	-	" key "
-instr	Copy	value	Reads Calls Allocates	none	drops leaves Src	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
+instr	Copy	value	Reads Calls Allocates	stays	none	drops leaves Src	copy {Src} {Ty}	Copy gives a deep copy of Src, of type Ty.
 operand	Copy	Src	reg	a	-	-	-	-
 operand	Copy	Ty	type	c	-	-	-	-
 term	Jump	-	-	none	edges	jump {Target}{Args}	Jump goes to Target, passing Args to its parameters.

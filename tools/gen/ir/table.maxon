@@ -17,7 +17,7 @@ enum RowKind
 	case = tsv.Shape.of(5)
 	flag = tsv.Shape.of(3)
 	termflag = tsv.Shape.of(3)
-	instr = tsv.Shape.of(8)
+	instr = tsv.Shape.of(9)
 	term = tsv.Shape.of(8)
 	operand = tsv.Shape.of(9)
 end 'RowKind'
@@ -57,6 +57,12 @@ export enum Result
 	value
 	optional
 end 'Result'
+
+// Unread is what becomes of an instruction whose value nothing reads.
+enum Unread
+	goes
+	stays
+end 'Unread'
 
 // Domain is what the operands of an operation that its cases compute are: 64-bit integers, or the doubles their words
 // hold, which the function order gives the order of where a case compares them.
@@ -238,13 +244,15 @@ export type Op
 	export var result as Option with Result
 	export var operands as Operands
 	var effects as StringArray
+	// unread is none for a terminator, which ends its block whatever is read.
+	var unread as Option with Unread
 	var text as String
 	var eval as Eval
 	var address as AddressUse
 	var line as Count
 
-	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
-		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, text: text, eval: eval, address: address, line: line}
+	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes unread Option with Unread, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
+		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, unread: unread, text: text, eval: eval, address: address, line: line}
 	end 'make'
 
 	// givesValue is whether the operation always gives a register's value.
@@ -356,19 +364,28 @@ function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 	end 'none' else 'some'
 		result = Option.some(try Result.fromName(resultWord) otherwise throw Problem.cell(row.notWord(2, words: Result.allCaseNames)))
 	end 'some'
-	let cell = row.column(4)
+	var unread as Option with Unread
+	unread = Option.none
+	var next = 4 as Count
+	if not term 'unread'
+		let word = row.column(next)
+		if word == tsv.noneCell then throw Problem.unreadUnset(row.line, op: row.column(1))
+		unread = Option.some(try Unread.fromName(word) otherwise throw Problem.cell(row.notWord(next, words: Unread.allCaseNames)))
+		next = next + 1
+	end 'unread'
+	let cell = row.column(next)
 	if cell == tsv.noneCell then throw Problem.evalUnset(row.line, op: row.column(1))
 	let ev = match consumes opEval(cell.splitOn()) 'computes'
 		some(ev) gives ev
 		none throws Problem.computes(row.line, cell: cell.clone())
 	end 'computes'
-	let addressed = row.column(5)
+	let addressed = row.column(next + 1)
 	if addressed == tsv.noneCell then throw Problem.addressUnset(row.line, op: row.column(1))
 	let address = match consumes addressUse(addressed.splitOn()) 'address'
 		some(use) gives use
 		none throws Problem.addressing(row.line, cell: addressed.clone())
 	end 'address'
-	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), eval: ev, address: address, text: row.text(6), doc: doc(row.text(7)), line: row.line))
+	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), unread: unread, eval: ev, address: address, text: row.text(next + 2), doc: doc(row.text(next + 3)), line: row.line))
 end 'readOp'
 
 // readOperand adds an operand row to the operation above it.

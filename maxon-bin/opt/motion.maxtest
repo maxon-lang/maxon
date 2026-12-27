@@ -3,6 +3,30 @@ function loadedGlobal(symbol ir.Rt) returns Motion
 	return motionOf(ir.newLoadGlobal(ir.regOf(0), symbol: symbol))
 end 'loadedGlobal'
 
+// What the IR table keeps where nothing reads its value, an earlier one alike does not stand for either, nor may a pass move it as a
+// value or make it again.
+test 'an instruction that stays where nothing reads its value is neither merged nor moved'
+	var stay = 0 as Count
+	for op in ir.Opcode.allCases 'operations'
+		// Its expansion leaves no part of a lazy call to these passes, and a call of the runtime is quiet or a clobber by its entry.
+		if op == ir.Opcode.opNone or op == ir.Opcode.opLazyRead or op == ir.Opcode.opLazyRelease or op == ir.Opcode.opCallRuntime or ir.goesUnread(op) then continue 'operations'
+		stay = table.successor(stay)
+		match motionOf(ir.Instr.make(op)) 'motion'
+			sharedRead or
+			quiet or
+			counts or
+			clobber then continue 'operations'
+			constant or
+			address or
+			pure or
+			divides or
+			check or
+			read then panic("{ir.opcodeName(op)} is there for more than its value, and a pass may merge or move it")
+		end 'motion'
+	end 'operations'
+	if stay == 0 or ir.goesUnread(ir.Opcode.opCalleeStackDepth) then panic("the read of the depth of the calls goes where nothing reads it")
+end 'an instruction that stays where nothing reads its value is neither merged nor moved'
+
 // The two answers must stay apart: a load of a global that another thread writes, taken for a constant, would let a loop that waits
 // on it wait forever, and a load of the process's hash seed that is no constant would be read again after every call. The
 // seed's is the one word whose writer is held to the start, so another fixed row of the table fails here.
