@@ -191,6 +191,26 @@ test 'the plan of a run on the machine model takes its step limit and its proces
 	end 'both'
 end 'the plan of a run on the machine model takes its step limit and its processors from the model-harness directive'
 
+// movesVariableReader prints what its own environment says of MAXON_MOVE_STACKS. It runs no scheduler, so its stacks move at no check.
+let movesVariableReader = "function main() returns ExitCode\n\tlet moves = try Process.environmentVariable(\"MAXON_MOVE_STACKS\") otherwise \"unset\"\n\tprint(\"\{moves\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a harness that says moves runs on the machine model with MAXON_MOVE_STACKS of its number, which the program reads'
+	var made = TestDirectory.make("model-moves", of: "environment")
+	let file = FilePath.joinedSpelling(made.path, name: "p.maxon")
+	try File.writeText(FilePath.init(file), content: movesVariableReader) otherwise panic("modelcorpus: {file} cannot be written")
+	let program = modelProgramAt(file)
+	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
+	for (directive, wanted) in [("processors 1, moves 7", "7\n"), ("processors 1", "unset\n")] 'directives'
+		let expect = expectationOfLine("// model-harness: {directive}")
+		for searched in [false, true] 'both'
+			let plan = ModelPlan.of(program, file: file, expect: expect, pins: pins, searched: searched)
+			let outcome = plan.run(program, seed: 0, races: model.RaceMode.ends)
+			if String.from(outcome.out) != wanted then panic("modelcorpus: a harness of `{directive}` ran to {outcome.text()}, not to {wanted}")
+		end 'both'
+	end 'directives'
+	made.ended()
+end 'a harness that says moves runs on the machine model with MAXON_MOVE_STACKS of its number, which the program reads'
+
 test 'the judge of a run on the machine model tells a gap that no directive excuses from any other disagreement'
 	let expect = expectationOfLine("//> one")
 	if judgedModelRun(modelExitOutcome(0, out: "one\n"), expect: expect, file: "p.maxon", excuse: GapExcuse.byDirective).kind != ModelVerdictKind.passed then panic("modelcorpus: a run that wrote what the program says is not passed")

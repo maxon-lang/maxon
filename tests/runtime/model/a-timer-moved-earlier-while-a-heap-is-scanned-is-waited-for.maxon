@@ -1,14 +1,14 @@
 // A timer moved earlier while its heap is scanned is waited for. In each round the crowder arms a sleep hours away on its processor's heap,
-// with many dead entries behind it, and awaits the sleeper, so that its thread's next search for work scans the heap to take them off
-// (timersAdjust, forced). The mover, which spins on another processor, moves the sleep to now (expireSleep) between the scan's store of
-// the heap's next timer and its clear of the modified when, which it sees since the crowder moved another timer, the companion's, on
-// that heap: the two are then one time. The heap's wake is late from there until the scan ends, and a thread that reads it waits in the
+// with many timers behind it that it then clears, and awaits the sleeper, so that its thread's next search for work scans the heap to take
+// the dead ones off (timersAdjust, forced). The mover, which spins on another processor, moves the sleep to now (expireSleep) between the
+// scan's store of the heap's next timer and its clear of the modified when, which it sees since the crowder moved another timer, the
+// companion's, on that heap: the two are then one time. The heap's wake is late from there until the scan ends, and a thread that reads it waits in the
 // event queue until the companion's time, hours away: the thread that scanned breaks that wait as it idles. The mover goes on in a
 // blocking call, so that its own thread does not look at the timers meanwhile, and at two processors ends, so that it may be the one that
 // waits. The round ends with an event that comes before its waiter's deadline, which leaves the waiter's timer dead on whichever heap it
 // is on. Broken by nobody, the wait would last for hours, and the machine model sees it at once.
 //> 24 timers moved earlier fired, 24 events came before their deadlines
-// model-harness: processors 2 3 4, steps 13303469
+// model-harness: processors 2 3 4, steps 27815951
 
 let hourNanos = 3600000000000 as Count
 
@@ -69,14 +69,17 @@ function testCrowder(g Count) returns Count
 		testArm(sleeper, due: eventDeadline(3 * hourNanos))
 		let later = eventDeadline(4 * hourNanos)
 		for i in 0 upto testDead 'crowd'
-			let entry = __Raw.loadWord(dead, offset: i * wordBytes)
-			testArm(entry, due: later)
-			greenTimerClear(entry)
+			testArm(__Raw.loadWord(dead, offset: i * wordBytes), due: later)
 		end 'crowd'
 		let companion = greenSpawn(__Raw.codeAddress("testNothing"))
 		testArm(companion, due: later)
 		lockEntry(companion)
 		greenTimerMove(schedulerOfThread(), g: companion, due: eventDeadline(2 * hourNanos))
+		// Cleared after the round's last arm: an arm takes the dead off the heap it puts its entry on, and the dead are for the
+		// crowder's next search for work to find.
+		for i in 0 upto testDead 'kill'
+			greenTimerClear(__Raw.loadWord(dead, offset: i * wordBytes))
+		end 'kill'
 		let mover = greenSpawn(__Raw.codeAddress("testMover"))
 		greenSetArgument(mover, index: 0, value: shared)
 		greenReady(mover)

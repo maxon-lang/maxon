@@ -1472,7 +1472,7 @@ Directives in comments say what the program must do:
 | `// schedules: N` | run the program under N schedules of the interpreter (seeds 0 to N - 1) instead of 20, where it runs under more than one; for a program of thousands of behaviours |
 | `// model-gap: <kind>` | a test of the runtime whose run on the machine model ends in a gap the model has no meaning for: `files` (a file, a directory or a mapping of a file), `processes` (a process or a processor affinity), `residue` (the register or stack residue of the machine, which the program inspects and the IR model has no machine state for: the vector registers and the stack that its code leaves behind), `memory` (more of the host than a run of the model may hold, `model.heldBound`: see "The machine model") or `growth` (a stack that goes over to another one, larger or smaller, which the model's frames do not follow; each step of it is tested natively, but what two threads do to each other in one is searched by nothing). The model job passes only if the run ends in exactly that gap, having written a prefix of the program's standard output; so a directive that a run no longer needs, or that names another kind, fails the test; a program that ends in a gap with no directive fails naming the one that would excuse it, and a gap that no directive excuses (`unmodelled`) fails until the model gains it. The directive is refused outside `tests/runtime/` |
 | `// move-gap: <kind>: <what meets the mode>` | a test that a run with `--move-stacks=<n>` cannot judge, since the mode makes what the test looks at another thing: `reads-given-room` (it reads a room of the area that was given back, which the mode fills) or `measures-stacks` (it counts the memory of the stacks, each of which is a mapping of its own in the mode). Such a run moves its stacks at every check whatever `n` is, names the test as left out where it fails, and fails it where it passes, so that no directive outlives its reason. A run without the flag judges it as any other. A test that is only slow in the mode has none: each executable has at least 60 s there |
-| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs held no stop to judge. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
+| `// model-harness: processors <n> [<n>...][, steps <n>][, share <percent>][, moves <checks>][, stops]` | a test of the runtime that `fuzz --scheduler` searches (see "Tests"). `processors` lists the counts, each from 1 to 4 and listed once, that the search of a seed draws a run's processors from. `steps` is the most steps one run of the test took over the seeds 0 to 199: a run of it ends as a livelock after 4 times as many, and, without `steps`, after `model.stepBound` (4,000,000,000). `share` is the percent of the lane's seeds, 1 to 100, that run the test; the tests without one split the rest equally. `moves` puts `MAXON_MOVE_STACKS=<checks>`, from 1, in the environment of every run of the test on the machine model, by the lane and by `interp --model`, so that the runtime moves the stacks of its green threads there (see "The growth of a stack"); a run in which a stack would move ends in the gap `growth`. `stops` says that the test is there for the oracle `stopOwed`: the lane fails it where its runs held no stop to judge. A malformed line, a second line or the directive outside `tests/runtime/` refuses the program |
 | `// expect-scheduler: used` or `none` | the link must give the program the scheduler, or must not (see "Main with or without the scheduler"); what a program does cannot show it. On `wasm32-wasi`, which has no scheduler, `used` holds the link to giving none |
 
 **Manual tests.** The gate has no test that runs for long: a test that takes over 2 seconds a run on a quiet machine, on any target, is
@@ -8254,6 +8254,22 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     run that ends at its first race may end before the one listed.
   - **A fix of a lost wakeup** is proven by a harness of the lane and the seed that finds the loss without the fix, and adds no bit
     to the test holds of the runtime: the search reaches the window that a hold would hold open.
+  - **The plants** of a harness are the faults that it must find, in `<harness>.plants` beside it, one row each: the file the fault
+    changes (below `runtime/`, `stdlib/`, `maxon-bin/` or `tests/support/`), the old text, the new text, a text that the report
+    of the first red seed must hold, and the seeds from 1, at most 2000, by which it is found. The head of each file says how to
+    read it. `maxon-bin/driver/modelplants.maxtest`, one of the
+    compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
+    fault behind is seen at once; where a plants file has no harness beside it; and where no test of
+    `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (building a
+    compiler there first where the row changes `maxon-bin/`), runs the lane on the one harness from seed 1, and fails where the
+    harness stays green to the row's bound or turns red with another report than the row names. It writes the seed that found
+    each fault and the time to its error stream, which the report of a passed test shows with `--json`:
+
+    ```
+    maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
+    ```
+
+    A filter of a harness's name runs that harness's rows alone.
   `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
 
 ### The machine model
@@ -8518,8 +8534,8 @@ same routines and the same image.
 - **The program's inputs.** A run is a function of the program, the seed and the plan. The corpus's model jobs take nothing
   of their host; `interp --model` and the scheduler lane of fuzz take of it only `MAXON_HASH_SEED` and `MAXON_HASH_TIER` where
   they are named, as part of the plan. All three take one `ModelPlan` (`maxon-bin/driver/modelrun.maxon`): the
-  program's one argument is its file's name alone, its environment `PATH=/usr/bin:/bin`, `MAXON_HASH_SEED` and `MAXON_HASH_TIER` alone
-  and its standard input the text of its `// stdin:` directives. A program looks a bare name up by that `PATH` and ends at the
+  program's one argument is its file's name alone, its environment `PATH=/usr/bin:/bin`, `MAXON_HASH_SEED`, `MAXON_HASH_TIER` and,
+  for a test whose `// model-harness:` line says `moves`, `MAXON_MOVE_STACKS` alone, and its standard input the text of its `// stdin:` directives. A program looks a bare name up by that `PATH` and ends at the
   model's gap of files. A program copies its argument and its environment, so each byte of them would move
   its schedule. A tier that nobody named is `aes`, which the model's processor has whatever the host's has, and a hash seed that
   nobody named is derived from the run's seed (`HashPins.ofModelRun`), 0 for a run in turn, so that two seeds give two. The
@@ -8535,8 +8551,8 @@ same routines and the same image.
   and the signal's number where a signal's default action ended it; the other ends say how on standard error (a finding with its
   whole report) and exit 6 (a gap) or 4 (an oracle's finding, a livelock among them), naming after it the runtime/ it compiled
   where that is not HEAD's (see "Which runtime a run compiled"), and then what the probes came to. A test with a `// model-harness:`
-  line runs to that line's step limit and, under `--seed`, on one of its counts of processors, which is how the replay of a seed
-  of the lane is the seed's run; a test with a refused directive is refused.
+  line runs to that line's step limit, with its `moves` in the environment and, under `--seed`, on one of its counts of
+  processors, which is how the replay of a seed of the lane is the seed's run; a test with a refused directive is refused.
 
 ### The sanitizer
 

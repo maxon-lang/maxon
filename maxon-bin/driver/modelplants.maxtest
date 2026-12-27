@@ -1,0 +1,218 @@
+// The plants files of the harnesses: tests/runtime/<harness>.plants holds one row for each deliberate fault that the harness
+// beside it must find, and the file's own head says how to read a row. Each row is held here to apply still, and
+// modelplants.manual.maxtest plants it and has the harness find it.
+
+let plantsExtension = ".plants"
+
+// largestPlantSeeds is the most seeds that a row may give its fault to be found in.
+let largestPlantSeeds = 2000 as Count
+
+// PlantRow is one fault: the text of file that is put in the place of oldText, which occurs in it once as whole lines, the
+// text that the first line of the report of the first red seed holds, and how many seeds from the first may find it.
+type PlantRow
+	var name as String
+	var file as String
+	var red as String
+	var seeds as Count
+	var oldText as String
+	var newText as String
+
+	static function make(consumes name String, consumes file String, consumes red String, seeds Count, consumes oldText String, consumes newText String) returns PlantRow
+		return PlantRow{name: name, file: file, red: red, seeds: seeds, oldText: oldText, newText: newText}
+	end 'make'
+end 'PlantRow'
+
+typealias PlantRows = Array with PlantRow
+
+// RowDraft is a row whose lines are being read.
+type RowDraft
+	var name as String
+	var line as Count
+	var file as String
+	var red as String
+	var seeds as Option with Count
+	var oldText as String
+	var newText as String
+
+	static function make(consumes name String, line Count) returns RowDraft
+		return RowDraft{name: name, line: line, file: "", red: "", seeds: Option.none, oldText: "", newText: ""}
+	end 'make'
+
+	// row is the row that the lines made, or a panic naming what they lack.
+	function row(path String) returns PlantRow
+		let at = "{path}:{line}: row `{name}`"
+		if file.isEmpty() then panic("{at} has no `file` line")
+		if red.isEmpty() then panic("{at} has no `red` line")
+		if not seeds.isSome() then panic("{at} has no `seeds` line")
+		if oldText.isEmpty() then panic("{at} has no old line, one that starts with `-`")
+		return PlantRow.make(name.clone(), file: file.clone(), red: red.clone(), seeds: seeds.clone().unwrap(), oldText: oldText.clone(), newText: newText.clone())
+	end 'row'
+end 'RowDraft'
+
+// plantRows are the rows of the text of the plants file at path, or a panic naming the line that is none of the format.
+function plantRows(text String, path String) returns PlantRows
+	var rows = PlantRows.create(0)
+	var draft = Option.none as Option with RowDraft
+	for (index, line) in text.split("\n").enumerated() 'lines'
+		let number = try index + 1 otherwise panic("{path}: more lines than a word counts")
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		if line.startsWith("row ") 'begins'
+			match consumes draft 'previous'
+				some(done) then rows.push(done.row(path))
+				none then break
+			end 'previous'
+			draft = Option.some(RowDraft.make(afterPrefix(line, prefix: "row ").clone(), line: number))
+			continue 'lines'
+		end 'begins'
+		var current as RowDraft
+		match consumes draft 'open'
+			some(started) then current = started
+			none then panic("{path}:{number}: `{line}` comes before any `row` line")
+		end 'open'
+		if line.startsWith("-") 'old'
+			if not current.newText.isEmpty() then panic("{path}:{number}: an old line after a new one")
+			current.oldText = "{current.oldText}{afterPrefix(line, prefix: "-")}\n"
+		end 'old' else if line.startsWith("+") 'new'
+			current.newText = "{current.newText}{afterPrefix(line, prefix: "+")}\n"
+		end 'new' else if current.oldText.isEmpty() and line.startsWith("file ") and current.file.isEmpty() 'file'
+			current.file = afterPrefix(line, prefix: "file ").clone()
+		end 'file' else if current.oldText.isEmpty() and line.startsWith("red ") and current.red.isEmpty() 'red'
+			current.red = afterPrefix(line, prefix: "red ").clone()
+		end 'red' else if current.oldText.isEmpty() and line.startsWith("seeds ") and not current.seeds.isSome() 'seeds'
+			let seeds = parseCount(afterPrefix(line, prefix: "seeds "))
+			if not seeds.isSome() or seeds.clone().unwrap() < 1 or seeds.clone().unwrap() > largestPlantSeeds then panic("{path}:{number}: `seeds` takes a number from 1 to {largestPlantSeeds}")
+			current.seeds = seeds
+		end 'seeds' else 'other'
+			panic("{path}:{number}: `{line}` is no line of a row here: `file`, `red` and `seeds`, each once, then old lines after `-` and new lines after `+`")
+		end 'other'
+		draft = Option.some(current)
+	end 'lines'
+	match consumes draft 'last'
+		some(done) then rows.push(done.row(path))
+		none then break
+	end 'last'
+	if rows.isEmpty() then panic("{path}: a plants file has at least one row")
+	for (index, row) in rows.enumerated() 'names'
+		for i in 0 upto index 'earlier'
+			let earlier = try rows.get(i) otherwise panic("{path}: a row past the rows")
+			if earlier.name == row.name then panic("{path}: two rows are named `{row.name}`")
+		end 'earlier'
+	end 'names'
+	return rows
+end 'plantRows'
+
+// plantPlaces are the places in text where the old text of a row stands as whole lines, counted where they overlap too.
+function plantPlaces(text String, oldText String) returns project.CountList
+	var places = project.CountList.create(0)
+	for at in 0 upto text.byteLength() 'scan'
+		if (at == 0 or text.byteAt(at - 1) == newlineByte) and matchesAt(text, at: at, needle: oldText) then places.push(at)
+	end 'scan'
+	return places
+end 'plantPlaces'
+
+// rowFault is why the fault of row, of the plants file at plants, cannot be planted in text, the content of its file, or none.
+function rowFault(row PlantRow, plants String, text String) returns Option with String
+	let found = plantPlaces(text, oldText: row.oldText).count()
+	if found == 1 then return Option.none
+	return Option.some("{plants}: row `{row.name}`: the old text stands {found} times in {row.file}, not once: the fault no longer applies, so write the row for the code as it is now")
+end 'rowFault'
+
+// planted is text with the fault of row in it, where the old text stands once (rowFault).
+function planted(row PlantRow, text String) returns String
+	let at = table.itemAt(plantPlaces(text, oldText: row.oldText), at: 0)
+	let past = try at + row.oldText.byteLength() otherwise panic("a place past the text")
+	return "{text.sliceBytes(0, endPos: at)}{row.newText}{text.sliceBytes(past, endPos: text.byteLength())}"
+end 'planted'
+
+// plantTrees are the trees of the checkout that the stage of a row holds, so a row changes a file below one of them. The
+// row's harness is copied beside them.
+function plantTrees() returns ast.StringList
+	return [project.runtimeDirName.clone(), project.libraryDirName.clone(), project.compilerDirName.clone(), "{project.testsDirName}/{project.supportDirName}"] as ast.StringList
+end 'plantTrees'
+
+// isStaged is whether the stage of a row holds file, a path from the root of the checkout.
+function isStaged(file String) returns bool
+	for tree in plantTrees() 'trees'
+		if file.startsWith("{tree}/") then return true
+	end 'trees'
+	return false
+end 'isStaged'
+
+// checkoutRootOfTests is the root of the checkout whose tests the compiler finds.
+function checkoutRootOfTests() returns String
+	return project.parentDir(homeTests())
+end 'checkoutRootOfTests'
+
+// plantsFile is the plants file of the harness, named by its place below tests/runtime without its extension.
+function plantsFile(harness String) returns String
+	return runtimeTestFile("{harness}{plantsExtension}")
+end 'plantsFile'
+
+// plantedHarnesses are the harnesses that have a plants file below dir, each named by its place below tests/runtime, whose
+// place dir is below.
+function plantedHarnesses(dir String, below String) returns ast.StringList
+	var harnesses = ast.StringList.create(0)
+	let at = try FilePath.from(dir) otherwise panic("{dir} is no path")
+	let listed = try Directory.list(at) otherwise panic("the directory {dir} cannot be listed")
+	for entry in listed 'entries'
+		let name = ast.lastComponent(entry.path).clone()
+		let full = FilePath.joinedSpelling(dir, name: name)
+		if project.isDirectoryPath(full) 'directory'
+			harnesses.append(plantedHarnesses(full, below: "{below}{name}/"))
+		end 'directory' else if name.endsWith(plantsExtension) 'plants'
+			harnesses.push("{below}{withoutSuffix(name, suffix: plantsExtension)}")
+		end 'plants'
+	end 'entries'
+	harnesses.sort()
+	return harnesses
+end 'plantedHarnesses'
+
+test 'every row of every plants file applies once to the file it changes, and each plants file has its harness and a test that plants it'
+	let root = checkoutRootOfTests()
+	let manual = readText(FilePath.joinedSpelling(root, name: "maxon-bin/driver/modelplants.manual.maxtest"))
+	let harnesses = plantedHarnesses(FilePath.joinedSpelling(homeTests(), name: project.runtimeDirName), below: "")
+	if harnesses.isEmpty() then panic("modelplants: no plants file below tests/runtime")
+	var faults = ""
+	for harness in harnesses 'harnesses'
+		let plants = plantsFile(harness)
+		let program = runtimeTestFile("{harness}{sourceExtension}")
+		var errs = diag.ErrorList.create(0)
+		if not fileIsThere(program) 'alone'
+			faults = "{faults}\n{plants}: no harness {program} stands beside it"
+			continue 'harnesses'
+		end 'alone'
+		let expect = readExpectation(program, errs: errs)
+		if errs.count() > 0 or not expect.modelHarness.isSome() then faults = "{faults}\n{plants}: {program} has no `{modelHarnessPrefix}` line, so it is no harness"
+		if not manual.contains("requirePlantsTurnRed(\"{harness}\")") then faults = "{faults}\n{plants}: no test of modelplants.manual.maxtest plants its rows: add one that calls requirePlantsTurnRed(\"{harness}\")"
+		for row in plantRows(readText(plants), path: plants) 'rows'
+			let file = FilePath.joinedSpelling(root, name: row.file)
+			if not isStaged(row.file) or not fileIsThere(file) 'gone'
+				faults = "{faults}\n{plants}: row `{row.name}`: {row.file} is no file of {plantTrees().joined(separator: ", ")}"
+				continue 'rows'
+			end 'gone'
+			match consumes rowFault(row, plants: plants, text: readText(file)) 'fault'
+				some(fault) then faults = "{faults}\n{fault}"
+				none then break
+			end 'fault'
+		end 'rows'
+	end 'harnesses'
+	if not faults.isEmpty() then panic("modelplants:{faults}")
+end 'every row of every plants file applies once to the file it changes, and each plants file has its harness and a test that plants it'
+
+test 'a row of a plants file keeps its lines as they are, and a text that stands twice or nowhere is refused'
+	let rows = plantRows("# a head\n\nrow one\nfile runtime/a.maxon\nred the hang oracle\nseeds 7\n-\tif a\n-\n-\t\tb\n+\t\tc\nrow two\nfile runtime/b.maxon\nred out\nseeds 2000\n-x\n", path: "p.plants")
+	if rows.count() != 2 then panic("modelplants: {rows.count()} rows of two")
+	let one = rows.get(0)
+	if one.oldText != "\tif a\n\n\t\tb\n" or one.newText != "\t\tc\n" or one.seeds != 7 or one.file != "runtime/a.maxon" or one.red != "the hang oracle" then panic("modelplants: the first row is read as `{one.oldText}` and `{one.newText}`")
+	let two = rows.get(1)
+	if not two.newText.isEmpty() or two.seeds != 2000 then panic("modelplants: the second row has the new text `{two.newText}`")
+	let text = "start\n\tif a\n\n\t\tb\nend\n"
+	if rowFault(one, plants: "p.plants", text: text).isSome() then panic("modelplants: a text that stands once is refused")
+	if planted(one, text: text) != "start\n\t\tc\nend\n" then panic("modelplants: the planted text is `{planted(one, text: text)}`")
+	for wrong in ["start\n", "start\n\tif a\n\n\t\tb\n\tif a\n\n\t\tb\n", "s \tif a\n\n\t\tb\n"] 'wrong'
+		let fault = rowFault(one, plants: "p.plants", text: wrong)
+		if not fault.isSome() or not fault.clone().unwrap().contains("p.plants: row `one`") or not fault.clone().unwrap().contains("runtime/a.maxon") then panic("modelplants: `{wrong}` is taken, or its refusal names neither file")
+	end 'wrong'
+	// An old text that overlaps itself stands twice.
+	if plantPlaces("x\nx\nx\n", oldText: "x\nx\n").count() != 2 then panic("modelplants: an old text that overlaps itself is counted once")
+end 'a row of a plants file keeps its lines as they are, and a text that stands twice or nowhere is refused'

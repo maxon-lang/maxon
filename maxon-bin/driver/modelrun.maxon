@@ -6,12 +6,13 @@
 // without one it would find nothing and go on as on a system that lacks the program.
 let modelSearchPath = "PATH=/usr/bin:/bin"
 
-// ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment of the search path
-// and the hash pins that it holds, its standard input, the schedule that decides which of its threads runs and the steps a run may take
-// before it ends as a livelock: those of the test's model-harness directive (ModelHarness), so that a seed of the scheduler lane
-// and its replay end at the same step. The run's seed is the one input a plan leaves to each run, which a search draws its change
-// points from, so a run is a function of the program, the seed and the plan. The corpus's plan takes nothing of its host (ofCorpus);
-// that of `interp --model` and the scheduler lane takes of it only the hash pins that are named (ModelTest.planned).
+// ModelPlan is the inputs of the runs of one test of the runtime on the machine model: its arguments, its environment of the search path,
+// the hash pins that it holds and the `moves` variable of its harness, its standard input, the schedule that decides which of its
+// threads runs and the steps a run may take before it ends as a livelock: those of the test's model-harness directive (ModelHarness),
+// so that a seed of the scheduler lane and its replay end at the same step. The run's seed is the one input a plan leaves to each run,
+// which a search draws its change points from, so a run is a function of the program, the seed and the plan. The corpus's plan takes
+// nothing of its host (ofCorpus); that of `interp --model` and the scheduler lane takes of it only the hash pins that are named
+// (ModelTest.planned).
 type ModelPlan
 	var args as ast.StringList
 	var env as ast.StringList
@@ -22,9 +23,9 @@ type ModelPlan
 
 	// of is the plan of the test of the runtime at file, whose directives are expect, run under pins. A program copies its argument
 	// and its environment, so each byte of them moves its schedule: its one argument is the file's name alone, which no checkout or
-	// temporary directory changes, and its environment is modelSearchPath and the pins alone. Its standard input is the text of its
-	// `// stdin:` directive. Its schedule is round robin, or, where searched, the search that a seed draws over the switch points of its
-	// calibration run, with a harness's processors.
+	// temporary directory changes, and its environment is modelSearchPath, the pins and, for a harness that says `moves`, the runtime's
+	// variable of that name alone. Its standard input is the text of its `// stdin:` directive. Its schedule is round robin, or, where
+	// searched, the search that a seed draws over the switch points of its calibration run, with a harness's processors.
 	static function of(program ModelProgram, file String, expect Expectation, pins HashPins, searched bool) returns ModelPlan
 		let args = [ast.lastComponent(file).clone()] as ast.StringList
 		var env = [modelSearchPath.clone()] as ast.StringList
@@ -37,6 +38,7 @@ type ModelPlan
 			let harness = expect.modelHarness.clone().unwrap()
 			steps = harness.stepLimit()
 			processors = harness.processors.clone()
+			if harness.stackMoves.isSome() then env.push("{ir.moveStacksVariable}={harness.stackMoves.clone().unwrap()}")
 		end 'harness'
 		var schedule = model.Schedule.roundRobin
 		if searched then schedule = model.Schedule.searched(program.calibrated(args, env: env, input: expect.stdin.toByteArray(), steps: steps), processors: processors)
@@ -96,18 +98,24 @@ let livelockMultiple = 4 as Count
 // PercentShare is a harness's share of the seeds of a run of the scheduler lane.
 typealias PercentShare = int(1 to 100)
 
+// ChecksPerMove is how many entry checks of a thread come between two moves of a stack, what the runtime reads of
+// MAXON_MOVE_STACKS: a number from 1 that it can take as a signed word (decimalNumber).
+typealias ChecksPerMove = int(1 to i64.max)
+
 // ModelHarness is what a test's model-harness directive (modelHarnessPrefix) says: the counts of processors that the search of
 // a seed draws from, the most steps one run of the test took over its baseline (the lane prints it as the largest run of the
-// harness), its share of the seeds, none for a harness that has an equal part of those that no share takes, and whether it is
-// there to have the oracle stopOwed judge stops, so that a lane that runs it and judges none fails.
+// harness), its share of the seeds, none for a harness that has an equal part of those that no share takes, the checks between
+// two moves of a stack of its runs, none for runs that move none, and whether it is there to have the oracle stopOwed judge
+// stops, so that a lane that runs it and judges none fails.
 type ModelHarness
 	var processors as model.ProcessorChoices
 	var largestSteps as Option with Count
 	var share as Option with PercentShare
+	var stackMoves as Option with ChecksPerMove
 	var judgesStops as bool
 
-	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, judgesStops bool) returns ModelHarness
-		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone(), judgesStops: judgesStops}
+	static function make(consumes processors model.ProcessorChoices, largestSteps Option with Count, share Option with PercentShare, stackMoves Option with ChecksPerMove, judgesStops bool) returns ModelHarness
+		return ModelHarness{processors: processors, largestSteps: largestSteps.clone(), share: share.clone(), stackMoves: stackMoves.clone(), judgesStops: judgesStops}
 	end 'make'
 
 	// stepLimit is the steps a run of the test may take before it ends as a livelock.
@@ -131,14 +139,17 @@ let harnessStepsWord = "steps"
 
 let harnessShareWord = "share"
 
+let harnessMovesWord = "moves"
+
 let harnessStopsWord = "stops"
 
 // readModelHarness reads value, the text of a model-harness directive after modelHarnessPrefix: the processors, then the steps,
-// the share and the word of a harness of stops, each after a comma and at most once.
+// the share, the checks between moves of a stack and the word of a harness of stops, each after a comma and at most once.
 function readModelHarness(value String) returns ModelHarnessRead
 	var processors = model.ProcessorChoices.empty()
 	var largestSteps = Option.none as Option with Count
 	var share = Option.none as Option with PercentShare
+	var stackMoves = Option.none as Option with ChecksPerMove
 	var judgesStops = false
 	for (at, clause) in value.split(commaText).enumerated() 'clauses'
 		let words = clauseWords(clause)
@@ -156,21 +167,31 @@ function readModelHarness(value String) returns ModelHarnessRead
 			continue 'clauses'
 		end 'stops'
 		if judgesStops then return ModelHarnessRead.refused("`{trimSpace(clause)}` follows `{harnessStopsWord}`, which comes last")
-		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is none of `{harnessStepsWord} <n>`, `{harnessShareWord} <percent>` and `{harnessStopsWord}`")
+		if words.count() != 2 then return ModelHarnessRead.refused("`{trimSpace(clause)}` is none of `{harnessStepsWord} <n>`, `{harnessShareWord} <percent>`, `{harnessMovesWord} <checks>` and `{harnessStopsWord}`")
 		let name = words.get(0)
 		let number = parseCount(words.get(1))
-		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() 'steps'
+		if name == harnessStepsWord and not largestSteps.isSome() and not share.isSome() and not stackMoves.isSome() 'steps'
 			if not number.isSome() or not isBaseline(number.clone().unwrap()) then return ModelHarnessRead.refused("`{harnessStepsWord}` takes a number of steps from 1, of which {livelockMultiple} times is a number a word holds")
 			largestSteps = number
-		end 'steps' else if name == harnessShareWord and not share.isSome() 'share'
+		end 'steps' else if name == harnessShareWord and not share.isSome() and not stackMoves.isSome() 'share'
 			if not number.isSome() or number.clone().unwrap() < 1 or number.clone().unwrap() > wholePercent then return ModelHarnessRead.refused("`{harnessShareWord}` takes a percent from 1 to {wholePercent}")
 			share = Option.some(try number.clone().unwrap() as PercentShare otherwise panic("model harness: a share past the whole"))
-		end 'share' else 'other'
-			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, `{harnessShareWord}` and `{harnessStopsWord}`")
+		end 'share' else if name == harnessMovesWord and not stackMoves.isSome() 'moves'
+			let checks = checksPerMove(number)
+			if not checks.isSome() then return ModelHarnessRead.refused("`{harnessMovesWord}` takes a number of entry checks from 1, at most the largest signed word")
+			stackMoves = checks
+		end 'moves' else 'other'
+			return ModelHarnessRead.refused("`{name}` is unknown, given twice or out of order: the processors come first, then `{harnessStepsWord}`, `{harnessShareWord}`, `{harnessMovesWord}` and `{harnessStopsWord}`")
 		end 'other'
 	end 'clauses'
-	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share, judgesStops: judgesStops))
+	return ModelHarnessRead.read(ModelHarness.make(processors, largestSteps: largestSteps, share: share, stackMoves: stackMoves, judgesStops: judgesStops))
 end 'readModelHarness'
+
+// checksPerMove is number as the checks between two moves of a stack, none where it is none or no such count.
+function checksPerMove(number Option with Count) returns Option with ChecksPerMove
+	if not number.isSome() then return Option.none
+	return Option.some(try number.clone().unwrap() as ChecksPerMove otherwise return Option.none)
+end 'checksPerMove'
 
 // clauseWords are the words of a clause of a directive, which spaces separate.
 function clauseWords(clause String) returns ast.StringList
@@ -196,7 +217,7 @@ function applyModelHarness(mutates expect Expectation, line String, file String)
 	end 'second'
 	match consumes readModelHarness(trimSpace(afterPrefix(line, prefix: modelHarnessPrefix))) 'read'
 		read(harness) then expect.modelHarness = Option.some(harness)
-		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessStopsWord}]`")
+		refused(reason) then expect.refusals.push("{file}: malformed `{line}`: {reason}: write `{modelHarnessPrefix} {harnessProcessorsWord} <n> [<n>...][, {harnessStepsWord} <largest baseline steps>][, {harnessShareWord} <percent>][, {harnessMovesWord} <checks>][, {harnessStopsWord}]`")
 	end 'read'
 end 'applyModelHarness'
 
