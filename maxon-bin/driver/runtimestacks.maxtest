@@ -76,27 +76,39 @@ function runtimeLines() returns RuntimeLines
 		some(path) gives path.clone()
 		none gives panic("the checkout has no runtime directory")
 	end 'runtime'
-	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
-		if not entry.path.endsWith(project.sourceExtension) or entry.path.contains(layoutFile) then continue 'entries'
-		var within = ""
-		var arms = Arms.create(0)
-		for line in (try File.readText(try FilePath.from(entry.path) otherwise panic("{entry.path} is not a path")) otherwise panic("{entry.path} cannot be read")).split("\n") 'lines'
-			let code = (try line.split("//").first() otherwise panic("a split has a part")).clone()
-			let text = code.trim()
-			let declared = text.replace("export ", with: "")
-			if declared.startsWith(functionKeyword) then within = (try declared.replace(functionKeyword, with: "").split("(").first() otherwise panic("a split has a part")).clone()
-			if text.startsWith("#if ") then arms.push(text.clone())
-			if text.startsWith("#else") 'otherwise'
-				let taken = try arms.pop() otherwise panic("an #else of no #if")
-				arms.push("{otherwiseWord}{taken}")
-			end 'otherwise'
-			if text.startsWith("#endif") then _ = try arms.pop() otherwise panic("an #endif of no #if")
-			lines.push(RuntimeLine.make(ast.lastComponent(entry.path), within: within, code: code, systems: systemsOf(arms)))
-			if text == "end '{within}'" then within = ""
-		end 'lines'
-	end 'entries'
+	for path in sourcesIn(dir) 'files'
+		if not path.contains(layoutFile) then pushLines(path, lines: lines)
+	end 'files'
 	return lines
 end 'runtimeLines'
+
+// sourcesIn are the paths of the Maxon files of a directory, not those below it.
+function sourcesIn(dir String) returns StringArray
+	var paths = StringArray.create(0)
+	for entry in (try Directory.list(try FilePath.from(dir) otherwise panic("{dir} is not a path")) otherwise panic("{dir} cannot be listed")) 'entries'
+		if entry.path.endsWith(project.sourceExtension) then paths.push(entry.path.clone())
+	end 'entries'
+	return paths
+end 'sourcesIn'
+
+function pushLines(path String, mutates lines RuntimeLines)
+	var within = ""
+	var arms = Arms.create(0)
+	for line in readText(path).split("\n") 'lines'
+		let code = (try line.split("//").first() otherwise panic("a split has a part")).clone()
+		let text = code.trim()
+		let declared = text.replace("export ", with: "")
+		if declared.startsWith(functionKeyword) then within = (try declared.replace(functionKeyword, with: "").split("(").first() otherwise panic("a split has a part")).clone()
+		if text.startsWith("#if ") then arms.push(text.clone())
+		if text.startsWith("#else") 'otherwise'
+			let taken = try arms.pop() otherwise panic("an #else of no #if")
+			arms.push("{otherwiseWord}{taken}")
+		end 'otherwise'
+		if text.startsWith("#endif") then _ = try arms.pop() otherwise panic("an #endif of no #if")
+		lines.push(RuntimeLine.make(ast.lastComponent(path), within: within, code: code, systems: systemsOf(arms)))
+		if text == "end '{within}'" then within = ""
+	end 'lines'
+end 'pushLines'
 
 let functionKeyword = "function "
 
@@ -249,6 +261,144 @@ test 'the growth of a stack reaches nothing that the function which grows may be
 		end 'must'
 	end 'systems'
 end 'the growth of a stack reaches nothing that the function which grows may be in the middle of'
+
+// lockTakes take the lock whose place in a record they are given, on whatever stack they run. A door is a function that calls stackCheck
+// first, which ends the program on a green thread's stack.
+let lockTakes = ["lock", "tryLock", "acquireLock", "lock2"]
+
+let stackCheck = "requireOffGreenStack"
+
+// lockUses are the calls beside a door's that may name the place of a lock with a door: they give the lock back, read its word or make the
+// address that a look for its sleepers takes.
+let lockUses = ["unlock", "unlockHeap", "loadWord", "loadAcquire", "wrappingAdd"]
+
+// lockHandedOn are the files that name the place of such a lock in another way, neither of which takes it but by its door: the case hands
+// the lock of the free stacks to its support file, and that compares what a case hands it with that lock, to take it by its door.
+let lockHandedOn = ["a-panic-writes-its-line-while-a-failed-thread-holds-the-lock-of-the-stacks.maxon", "claimants.maxon"]
+
+// lockDoors are the functions of the runtime that take a lock past stackCheck.
+function lockDoors(lines RuntimeLines) returns StringArray
+	var checked = StringArray.create(0)
+	var doors = StringArray.create(0)
+	for line in lines 'lines'
+		if line.within == "" or line.within == stackCheck then continue 'lines'
+		if namesWord(line.code, name: stackCheck) then checked.push(line.within.clone())
+		if checked.contains(line.within) and takesLock(line.code, by: lockTakes) and not doors.contains(line.within) then doors.push(line.within.clone())
+	end 'lines'
+	return doors
+end 'lockDoors'
+
+function takesLock(code String, by StringArray) returns bool
+	for name in by 'names'
+		if namesWord(code, name: name) and code.contains("{name}(") then return true
+	end 'names'
+	return false
+end 'takesLock'
+
+let lockPlaceLabel = "offset: "
+
+// placeTaken is the word that names the place of the lock in the call on a line that takes one.
+function placeTaken(line RuntimeLine) returns String
+	if not line.code.contains(lockPlaceLabel) then panic("runtime stacks: {line.file}, {line.within}: a lock is taken and its place is not on the line: {line.code.trim()}")
+	let parts = line.code.split(lockPlaceLabel)
+	return (try parts.get(1).split(")").first() otherwise panic("a split has a part")).clone()
+end 'placeTaken'
+
+// growthLocks are the places of the locks that the growth of a stack takes on a system. A place is a word of layoutFile, but in lockTakes and
+// in a door that is given one.
+function growthLocks(lines RuntimeLines, doors StringArray, layout String, system String) returns StringArray
+	let growth = Reached.from(["stackGrown", "stackShrunk"] as StringArray, lines: lines, system: system)
+	var places = StringArray.create(0)
+	for line in lines 'lines'
+		if not growth.names.contains(line.within) or not line.systems.contains(system) or lockTakes.contains(line.within) then continue 'lines'
+		if not takesLock(line.code, by: lockTakes) and not givesPlace(line.code, to: doors) then continue 'lines'
+		let place = placeTaken(line)
+		if layout.contains("let {place} = ") 'named'
+			if not places.contains(place) then places.push(place)
+		end 'named' else if not doors.contains(line.within) 'unknown'
+			panic("runtime stacks: {line.file}, {line.within}: the growth of a stack takes a lock that no word of the layout places: {line.code.trim()}")
+		end 'unknown'
+	end 'lines'
+	return places
+end 'growthLocks'
+
+// givesPlace is whether code gives one of doors the place of the lock to take.
+function givesPlace(code String, to StringArray) returns bool
+	return takesLock(code, by: to) and code.contains(lockPlaceLabel)
+end 'givesPlace'
+
+// callsNaming are the names of the calls that name stands in, each the innermost, "" where it stands in none.
+function callsNaming(code String, name String) returns StringArray
+	let parts = code.split(name)
+	var calls = StringArray.create(0)
+	var before = ""
+	for at in 1 upto parts.count() 'occurrences'
+		before = "{before}{parts.get(at - 1)}"
+		if not endsInName(before) and not startsInName(parts.get(at)) then calls.push(openCall(before))
+		before = "{before}{name}"
+	end 'occurrences'
+	return calls
+end 'callsNaming'
+
+// openCall is the name of the innermost call that a text leaves open, "" where it leaves none.
+function openCall(text String) returns String
+	var open = StringArray.create(0)
+	let parts = text.split("(")
+	for at in 0 upto parts.count() 'parts'
+		if at > 0 then open.push(lastWord(parts.get(at - 1)))
+		for _ in 1 upto parts.get(at).split(")").count() 'closed'
+			_ = try open.pop() otherwise break 'closed'
+		end 'closed'
+	end 'parts'
+	if open.isEmpty() then return ""
+	return open.last().clone()
+end 'openCall'
+
+test 'a lock that the growth of a stack takes is taken by a door that refuses a green thread s stack'
+	// A growth under such a lock waits for its own thread. The heap's central record keeps the rule too, though no growth takes its lock, so
+	// each lock that is taken by a door anywhere is held to it.
+	let lines = runtimeLines()
+	let doors = lockDoors(lines)
+	let layout = readText(treeAt("runtime/{layoutFile}{project.sourceExtension}"))
+	var places = StringArray.create(0)
+	for system in hostSystems 'systems'
+		let taken = growthLocks(lines, doors: doors, layout: layout, system: system)
+		if taken.isEmpty() then panic("runtime stacks: {system}: the growth of a stack takes no lock")
+		for place in taken 'places'
+			if not places.contains(place) then places.push(place.clone())
+		end 'places'
+	end 'systems'
+	for line in lines 'given'
+		if line.within == "" or not givesPlace(line.code, to: doors) or doors.contains(line.within) then continue 'given'
+		let place = placeTaken(line)
+		if not places.contains(place) then places.push(place)
+	end 'given'
+	var handedOn = StringArray.create(0)
+	var all = lines.clone()
+	for dir in ["tests/runtime", "tests/runtime/model", "tests/support/runtime"] 'trees'
+		for path in sourcesIn(treeAt(dir)) 'files'
+			let text = readText(path)
+			for place in places 'places'
+				if text.contains(place) 'named'
+					pushLines(path, lines: all)
+					break 'places'
+				end 'named'
+			end 'places'
+		end 'files'
+	end 'trees'
+	for line in all 'uses'
+		for place in places 'places'
+			for call in callsNaming(line.code, name: place) 'calls'
+				if doors.contains(call) or lockUses.contains(call) or (lockTakes.contains(call) and doors.contains(line.within)) then continue 'calls'
+				if not lockHandedOn.contains(line.file) or lockTakes.contains(call) then panic("runtime stacks: {line.file}, {line.within}: only a function that calls {stackCheck} may take the lock at {place} ({doors.joined(separator: ", ")}): {line.code.trim()}")
+				if not handedOn.contains(line.file) then handedOn.push(line.file.clone())
+			end 'calls'
+		end 'places'
+	end 'uses'
+	for file in lockHandedOn 'gone'
+		if not handedOn.contains(file) then panic("runtime stacks: {file} is in lockHandedOn and hands on the place of no lock")
+	end 'gone'
+end 'a lock that the growth of a stack takes is taken by a door that refuses a green thread s stack'
 
 test 'a function that asks for its whole depth never parks, which would give its room away'
 	let lines = runtimeLines()

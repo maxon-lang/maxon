@@ -8,7 +8,8 @@
 // system in its own time. So no list holds memory for a burst of green threads that is over.
 //
 // All of it runs on a thread's own stack: a stack that grows takes the next one here (stackGrown), whatever lock the green thread holds, and
-// no thread that holds a lock taken here waits for anything.
+// no thread that holds a lock taken here waits for anything. So the lists' lock is taken off a green thread's stack alone (lockStacks), as is
+// every lock that a growth may take (pages.maxon).
 
 // noStack is a green thread's stack before it first runs and after it finished, and the end of a list of free stacks.
 let noStack = 0 as Count
@@ -122,7 +123,7 @@ let noStack = 0 as Count
 		let wanted = 1 if cache == noStackCache else stackCacheRoom(class) / 2
 		let list = stackList(scheduler, class: class)
 		var kept = 1 as Count
-		lock(scheduler, offset: schedStackLockOffset)
+		lockStacks(scheduler)
 		let first = pooledPiece(list)
 		while first != noStack and kept < wanted 'more'
 			let piece = pooledPiece(list)
@@ -152,6 +153,14 @@ let noStack = 0 as Count
 		return run
 	end 'sharedStack'
 
+	let stacksLockedOnGreenStack = "runtime lock: the lock of the free stacks taken on a green thread's stack"
+
+	// lockStacks takes the lock of the scheduler's lists of free stacks.
+	function lockStacks(scheduler Count)
+		requireOffGreenStack(stacksLockedOnGreenStack)
+		lock(scheduler, offset: schedStackLockOffset)
+	end 'lockStacks'
+
 	// stackList is the place of the list of the free stacks of a class below a page.
 	function stackList(scheduler Count, class Count) returns Count
 		return __Raw.wrappingAdd(__Raw.wrappingAdd(scheduler, right: schedStackListsOffset), right: shiftedUp(class, bits: wordBytesShift))
@@ -172,7 +181,7 @@ let noStack = 0 as Count
 		let list = stackList(scheduler, class: class)
 		var whole = noStack
 		var given = stacks
-		lock(scheduler, offset: schedStackLockOffset)
+		lockStacks(scheduler)
 		while given != noStack 'pieces'
 			let piece = given
 			given = __Raw.loadWord(piece, offset: freeStackNextOffset)

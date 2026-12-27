@@ -49,9 +49,14 @@
 // them under two rules. A thread may take one while it holds any other lock, the trim's and the release's among them, and takes
 // no lock while it holds one, the other of the two among them (locksHeldStep): a lock may be held by a thread that waits for
 // pages, which the holder of one of the two that waited for that lock would keep from it for good (Go's lock ranking holds
-// mheap.lock below what may allocate, lockrank.go). And neither is taken on a green thread's stack, as Go takes mheap.lock on
-// the system stack alone (mheap.go), lest a stack that takes pages to grow wait for its own holder: the code that holds one runs
-// on its thread's own stack, through callOnWorkerStack where its caller may be on a green thread's.
+// mheap.lock below what may allocate, lockrank.go). And neither is taken on a green thread's stack (requireOffGreenStack), as Go
+// takes mheap.lock on the system stack alone (mheap.go).
+//
+// The second rule is that of every lock that the growth of a green thread's stack may take: the page heap's, the release's and that
+// of the lists of free stacks (stackpool.maxon). An entry check may come to a growth in any function, the one that gives the lock
+// back among them, and a growth under such a lock would wait for its own thread. So the code that holds one runs on its thread's
+// own stack, which never grows, through callOnWorkerStack where its caller may be on a green thread's. A growth never takes the
+// central record's.
 //
 // What it leaves out of Go's: the spans, mcentral and the sweep, which serve a collector that this runtime has not; the
 // radix tree of summaries over the bitmaps (a search walks an arena's bitmap a word at a time, which a heap of a few arenas
@@ -214,16 +219,24 @@ end 'pagesFor'
 
 let heapLockedOnGreenStack = "runtime lock: the heap's lock taken on a green thread's stack"
 
+let releaseLockedOnGreenStack = "runtime lock: the release's lock taken on a green thread's stack"
+
+// requireOffGreenStack ends the program with refused where the running code is on a green thread's stack. A lock that may only be taken
+// off such a stack has a function that takes it past this, and no other code takes it (runtimestacks.maxtest).
+function requireOffGreenStack(refused String)
+	if onGreenStack() then lockFatal(refused)
+end 'requireOffGreenStack'
+
 // lockHeap takes the page heap's lock or the central record's, at offset of pages.
 function lockHeap(pages Count, offset Count)
-	if onGreenStack() then lockFatal(heapLockedOnGreenStack)
+	requireOffGreenStack(heapLockedOnGreenStack)
 	lock(pages, offset: offset)
 	locksHeldStep(heapLockHeld)
 end 'lockHeap'
 
 // tryLockHeap is lockHeap where the lock is free, says whether it was, and never waits.
 function tryLockHeap(pages Count, offset Count) returns bool
-	if onGreenStack() then lockFatal(heapLockedOnGreenStack)
+	requireOffGreenStack(heapLockedOnGreenStack)
 	if not tryLock(pages, offset: offset) then return false
 	locksHeldStep(heapLockHeld)
 	return true
@@ -234,6 +247,17 @@ function unlockHeap(pages Count, offset Count)
 	locksHeldStep(__Raw.wrappingSub(0, right: heapLockHeld))
 	unlock(pages, offset: offset)
 end 'unlockHeap'
+
+// lockRelease takes the lock of a release pass's pieces, and tryLockRelease where it is free, says whether it was, and never waits.
+function lockRelease(pages Count)
+	requireOffGreenStack(releaseLockedOnGreenStack)
+	lock(pages, offset: pagesReleaseLockOffset)
+end 'lockRelease'
+
+function tryLockRelease(pages Count) returns bool
+	requireOffGreenStack(releaseLockedOnGreenStack)
+	return tryLock(pages, offset: pagesReleaseLockOffset)
+end 'tryLockRelease'
 
 // onGreenStack is whether the running code is on a green thread's stack, as a door of the worker's stack asks it
 // (backend/workerstack.maxon): an address of its own frame against the span of the stack of the green thread that its thread's
@@ -795,8 +819,8 @@ function runPass(pages Count, number Count, inRound bool, mutates given Count) r
 	var inSlice = true
 	while more and inSlice 'pieces'
 		if not inRound 'waits'
-			lock(pages, offset: pagesReleaseLockOffset)
-		end 'waits' else if not tryLock(pages, offset: pagesReleaseLockOffset) 'busy'
+			lockRelease(pages)
+		end 'waits' else if not tryLockRelease(pages) 'busy'
 			return true
 		end 'busy'
 		more = passPiece(pages, number: number, given: given)

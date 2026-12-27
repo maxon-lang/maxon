@@ -9663,8 +9663,8 @@ the runtime makes
 its system calls itself, on the green thread's stack, of which the kernel uses nothing, and two things go through the doors: the
 clock of the vDSO (`clockGettime`), a `callhost`, and the clone that starts a process (`cloneChild`), since the child runs on its
 parent's stack until it executes. On every system but wasm32-wasi, the slow paths of the allocator that take the page heap's
-lock or the central record's (`lockHeap`, `runtime/pages.maxon`) go through `rt.onWorkerStack` too: no code takes them on a green
-thread's stack, as Go takes `mheap.lock` on the system stack alone, and no lock is taken under them
+lock or the central record's (`lockHeap`, `runtime/pages.maxon`) go through `rt.onWorkerStack` too: no code takes them, or another
+lock that the growth of a stack may take, on a green thread's stack, as Go takes `mheap.lock` on the system stack alone, and no lock is taken under them
 (docs/internals/memory-allocator.md, "The locks of the slow paths").
 The door reads the thread's context, so only a thread of the runtime's may use it. The worker of a foreign library is on
 Windows and macOS a process of the runtime's own, whose main thread has a context. On Linux C's own start-up runs it, so the thread
@@ -10091,7 +10091,8 @@ fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/d
   anything else. So a function that has a wait under way, `lock2` first of all, asks for the room of all that it calls at its entry
   (`__Raw.askWholeStack`), or sleeps on the worker's stack; `runtimestacks.maxtest` holds every function that sleeps to it, and follows the
   calls of `stackGrown` for what the function that grows may be in the middle of, the heap's lists among them. The locks taken under a growth,
-  that of the lists of stacks and the page heap's, are held over no other. A thread in a blocking call, whose processor may have been
+  that of the lists of stacks, the release's and the page heap's, are never taken on a green thread's stack, where a growth under one would
+  wait for its own thread (docs/internals/memory-allocator.md, "The locks of the slow paths"). A thread in a blocking call, whose processor may have been
   taken, takes nothing from the processor's cache. A growth keeps the error of the system's last call, which the function may have been called
   to read.
 - **Stops, dumps and faults meanwhile.** `contextMovingOffset` says how far a move is. An ask that comes during one is refused (`stopFinding`) and

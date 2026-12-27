@@ -44,10 +44,26 @@ The page heap's lock (`pagesLockOffset`) and the central record's (`pagesCentral
   run of pages, so these are the last a thread takes. Every lock of the runtime's ends the program with a fatal error for a
   thread that holds one of the two (the exit claim alone, the fatal door's, is taken under any).
 - **Never on a green thread's stack**, as Go takes `mheap.lock` on the system stack alone (`mheap.go`): `lockHeap` ends the program
-  with a fatal error there. What takes one of them for code that may be on a green thread (`pageAlloc`, `chunkAlloc`, `pageFree`,
+  with a fatal error there (`requireOffGreenStack`). What takes one of them for code that may be on a green thread (`pageAlloc`, `chunkAlloc`, `pageFree`,
   `pageExtend`, `newChunk`, `takeCentral`, `giveCentral`, `trimCentral`, `pagesMonitored`, `HeapStats.scavenge()`) goes to its
   thread's own stack first, through `callOnWorkerStack` (`rt.onWorkerStack`, which calls where it stands on any other stack).
   The fast paths of `alloc` and `free`, which take neither, stay where they are.
+
+The second rule holds for every lock that the growth of a green thread's stack may take. An entry check may find the stack too short
+in any function, the one that gives a lock back among them, and the growth then takes the lock of the scheduler's lists of free stacks
+(`schedStackLockOffset`), the page heap's, or, where a run of pages goes back, the release's (`pagesReleaseLockOffset`). Under a lock
+that it needs, it would wait for its own thread, for good. A thread's own stack never grows. So each of these locks is taken by a
+function that ends the program with a fatal error on a green thread's stack, and names the lock there: `lockHeap` and `tryLockHeap`,
+`lockRelease` and `tryLockRelease`, and `lockStacks` (`runtime/stackpool.maxon`). Code that is on no green thread's stack goes on: a thread
+with no green thread, the monitor, the scheduler's loop, a handler of a signal, and what `callOnWorkerStack` runs. A growth never takes the
+central record's lock, which has the rule all the same, nor a trim's, so a trim's may be held on any stack.
+
+A run meets such a wait only where a stack has too little room left at that one place, so two checks look for a taker that breaks the
+rule instead. The refusal finds one that a run comes to, however much room there is. `runtimestacks.maxtest` finds the rest: it follows the calls
+of `stackGrown` and `stackShrunk` for the locks they take, and refuses each line of the runtime and of its tests that takes one of these, or
+the central record's, by `lock` or `tryLock`. A place of a lock that is handed on in a variable is seen by the refusal alone. The
+schedules of `fuzz --scheduler` that move stacks (`MAXON_MOVE_STACKS`) do not see one: a stack that moves there has a mapping of its own, and takes
+none of these locks.
 
 Runtime entry points (`maxon-bin/ir/runtime_entries.tsv`) are `alloc` (`rt.alloc`), `allocUnzeroed`,
 `allocUncounted`, `allocUncountedUnzeroed`, `free`, and `freeUncounted`.

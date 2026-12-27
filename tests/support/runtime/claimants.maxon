@@ -96,17 +96,35 @@
 		_ = __Raw.atomicAdd(words, offset: testKeepingOffset, value: 1)
 		let failing = greenArgument(g, index: lotNumberArgument) == testFailing
 		let lockOffset = __Raw.loadWord(words, offset: testLocksOffset)
-		let locks = failing and lockOffset != unset
-		if locks 'locked'
+		if failing and lockOffset != unset 'locks'
 			while __Raw.loadAcquire(words, offset: testKeepingOffset) != procCount(scheduler) 'keeping'
 				__Raw.spinPause()
 			end 'keeping'
+			if lockOffset == schedStackLockOffset then return callOnWorkerStack(__Raw.codeAddress("testFailsUnderStacksLock"), word: words)
 			lock(scheduler, offset: lockOffset)
-			__Raw.storeRelease(words, offset: testLockedOffset, value: set)
-		end 'locked'
+			return testFailsOnceClaimed(words)
+		end 'locks'
 		while not failing or not exitUnderWay(scheduler) 'keeps'
 			__Raw.spinPause()
 		end 'keeps'
-		return __Raw.callCode1(__Raw.loadWord(words, offset: testFailureOffset), arg1: unset)
+		return testFailsNow(words)
 	end 'testKeeps'
+
+	// testFailsUnderStacksLock takes the lock of the free stacks, which is taken on a thread's own stack alone, and fails under it.
+	function testFailsUnderStacksLock(words Count) returns Count
+		lockStacks(schedulerOfThread())
+		return testFailsOnceClaimed(words)
+	end 'testFailsUnderStacksLock'
+
+	function testFailsOnceClaimed(words Count) returns Count
+		__Raw.storeRelease(words, offset: testLockedOffset, value: set)
+		while not exitUnderWay(schedulerOfThread()) 'claimed'
+			__Raw.spinPause()
+		end 'claimed'
+		return testFailsNow(words)
+	end 'testFailsOnceClaimed'
+
+	function testFailsNow(words Count) returns Count
+		return __Raw.callCode1(__Raw.loadWord(words, offset: testFailureOffset), arg1: unset)
+	end 'testFailsNow'
 #endif
