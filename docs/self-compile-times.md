@@ -1961,6 +1961,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 12:27:25 | 5b1fb468 | A question about one frame of a stack is answered however deep the frame lies, and a list that ends before the stack says so | 515879 | 9314 | 8995 | 8959 | 25686592 | 1944.6 | 2048.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5109 | 119638 | 6.9 | 3.5 | 1.1 | 29347 | — | 258317257361 (index 97.140982, 5ebd7e66) |
 | 2026-12-27 12:30:20 | 5eb9905e | The tests of install.ps1 run the installer of their own checkout | 515879 | 9289 | 9087 | 8963 | 25686592 | 1952.4 | 2052.9 | eric-pc x64-windows | Lint +31.2% since 04ea43cf | 5133 | 119638 | 3.2 | 0.8 | 0.3 | 29048 | — | 258506765361 (index 97.192702, 5b1fb468) |
 | 2026-12-27 12:41:39 | ea167d84 | A closure with no parameter types in a call takes the type that the other arguments give, as an element of a literal does | 515939 | 9206 | 9039 | 9108 | 25689472 | 1949.0 | 2051.5 | eric-pc x64-windows | busy machine | 5250 | 119638 | 2.2 | 4.8 | 0.1 | 29073 | — | 258597912231 (index 97.154087, 5eb9905e) |
+| 2026-12-27 12:43:10 | adb29d2c | The nightly plants every row of the plants files, in a third job of the manual tests | 515939 | 9713 | 9136 | 8956 | 25689472 | 1951.5 | 2051.4 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5121 | 119638 | 2.0 | 1.6 | 0.2 | 29154 | — | 258583826151 (index 97.117132, 5eb9905e) |
 
 ## Accepted rises
 
@@ -3081,6 +3082,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 12:27:25 | 5b1fb468 | eric-pc x64-windows | 6 | 49352306 | 11031.7 | 15062 | 1133.5 | 1.998 | 2.35 | 1.85 | — | 31524439 | 2.000 |
 | 2026-12-27 12:30:20 | 5eb9905e | eric-pc x64-windows | 6 | 49352306 | 11031.7 | 15312 | 1134.3 | 1.998 | 2.24 | 1.85 | — | 31524439 | 2.000 |
 | 2026-12-27 12:41:39 | ea167d84 | eric-pc x64-windows | 6 | 49352302 | 11031.6 | 17968 | 1135.2 | 1.998 | 2.44 | 1.87 | — | 31524435 | 2.000 |
+| 2026-12-27 12:43:10 | adb29d2c | eric-pc x64-windows | 6 | 49352302 | 11031.6 | 15359 | 1139.9 | 1.998 | 2.03 | 1.81 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
