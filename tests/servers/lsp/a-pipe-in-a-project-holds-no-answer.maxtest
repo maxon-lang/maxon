@@ -1,0 +1,34 @@
+// A pipe holds no source and opening one waits until something writes to it, so a server that read one would answer nothing
+// more. A named pipe is a file of a directory on a POSIX system alone.
+#if not os(Windows)
+	let PipeCaseDirName = "a-pipe-in-a-project-holds-no-answer"
+
+	let PipeCaseReaderSource = "function main() returns ExitCode\n\treturn keptAnswer()\nend 'main'\n"
+
+	let PipeCaseKeptName = "kept.maxon"
+
+	let PipeCaseKeptSource = "export function keptAnswer() returns ExitCode\n\treturn 0\nend 'keptAnswer'\n"
+
+	let PipeCaseDoomedName = "doomed.maxon"
+
+	let PipeCaseDoomedSource = "export function doomedAnswer() returns ExitCode\n\treturn 0\nend 'doomedAnswer'\n"
+
+	let PipeCaseCallLine = 1
+
+	let PipeCaseCallCharacter = 12
+
+	test 'a definition is answered beside a pipe, and after a source that was read becomes one'
+		let directory = stagedCorpusDirectory(PipeCaseDirName)
+		harness.writeCorpusFile(directory, fileName: ReaderFileName, content: PipeCaseReaderSource)
+		harness.writeCorpusFile(directory, fileName: PipeCaseKeptName, content: PipeCaseKeptSource)
+		harness.writeCorpusFile(directory, fileName: PipeCaseDoomedName, content: PipeCaseDoomedSource)
+		harness.plantPipe(directory.join("piped.maxon"))
+		var edits = CorpusDiskEditArray.create(0)
+		edits.push(CorpusDiskEdit.pipedOver(directory.clone(), fileName: PipeCaseDoomedName))
+		let reader = CorpusProbePoint.at(fileUriOf(directory.join(ReaderFileName)), line: PipeCaseCallLine, character: PipeCaseCallCharacter)
+		let answers = runCorpusStaleSourceSession(CorpusStaleSourceRun.create(reader, readerSource: PipeCaseReaderSource, edits: edits))
+		harness.discardStagedDir(directory)
+		try expectDefinitionInFile(answers.before, fileTail: PipeCaseKeptName, startLine: 0, note: "the request beside a pipe did not resolve into `{PipeCaseKeptName}`")
+		try expectDefinitionInFile(answers.after, fileTail: PipeCaseKeptName, startLine: 0, note: "the request after `{PipeCaseDoomedName}` became a pipe did not resolve into `{PipeCaseKeptName}`")
+	end 'a definition is answered beside a pipe, and after a source that was read becomes one'
+#endif

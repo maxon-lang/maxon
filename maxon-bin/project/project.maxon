@@ -861,10 +861,12 @@ enum EntryRole
 	tests
 	projectFile
 	ignoreMarker
+	// special is a pipe, a socket or a device (isSpecialKind), or a link to one, whatever its name but the ignore marker's.
+	special
 	other
 
 	// shapesDiscovery is whether an entry of the role, added or removed, can change what a discovery finds: a directory discovery
-	// leaves out, and a file of no role, as a build's own output is, are never read.
+	// leaves out, a special file, and a file of no role, as a build's own output is, are never read.
 	function shapesDiscovery() returns bool
 		return match self 'role'
 			directory or
@@ -873,6 +875,7 @@ enum EntryRole
 			projectFile or
 			ignoreMarker gives true
 			leftOutDirectory or
+			special or
 			other gives false
 		end 'role'
 	end 'shapesDiscovery'
@@ -880,10 +883,12 @@ end 'EntryRole'
 
 function entryRole(entry Entry) returns EntryRole
 	if entry.isDirectory() then return EntryRole.leftOutDirectory if isLeftOutDirectoryName(entry.name) else EntryRole.directory
+	// The marker is a flag that nothing opens, so a special file is one too.
+	if entry.name == ignoreMarkerName then return EntryRole.ignoreMarker
+	if entry.isSpecial() then return EntryRole.special
 	if endsWithMaxon(entry.name) then return EntryRole.source
 	if ast.endsWithMaxtest(entry.name) then return EntryRole.tests
 	if entry.name.endsWith(projectFileExtension) then return EntryRole.projectFile
-	if entry.name == ignoreMarkerName then return EntryRole.ignoreMarker
 	return EntryRole.other
 end 'entryRole'
 
@@ -992,14 +997,15 @@ export type DirectoryListing
 		end 'entries'
 		var listing = DirectoryListing.empty()
 		for entry in entries 'split'
-			match entry.link 'link'
-				some(target) then listing.links.push(Link.make(entry.name.clone(), identity: target.identity.clone()))
+			match consumes entry.linkedPlace() 'link'
+				some(identity) then listing.links.push(Link.make(entry.name.clone(), identity: identity))
 				none then break
 			end 'link'
 			let path = FilePath.joinedSpelling(dir, name: entry.name)
 			match entryRole(entry) 'role'
 				directory then listing.dirs.push(entry.name.clone())
-				leftOutDirectory then continue 'split'
+				leftOutDirectory or
+				special then continue 'split'
 				source then listing.files.push(path)
 				tests then listing.tests.push(path)
 				projectFile then listing.projectFiles.push(path)
@@ -1108,19 +1114,36 @@ export type Entry
 		return Entry{name: name, kind: kind, link: link}
 	end 'make'
 
-	function isDirectory() returns bool
+	// namedKind is the entry's own kind, and for a link that of what it names.
+	function namedKind() returns FileKind
 		return match link 'link'
-			some(target) gives target.kind == FileKind.directory
-			none gives kind == FileKind.directory
+			some(target) gives target.kind
+			none gives kind
 		end 'link'
+	end 'namedKind'
+
+	function isDirectory() returns bool
+		return self.namedKind() == FileKind.directory
 	end 'isDirectory'
+
+	function isSpecial() returns bool
+		return isSpecialKind(self.namedKind())
+	end 'isSpecial'
+
+	// linkedPlace is the identity of what the entry names where it is a link to a place that has one.
+	function linkedPlace() returns Option with String
+		return match link 'link'
+			some(target) gives target.identity.clone()
+			none gives Option.none
+		end 'link'
+	end 'linkedPlace'
 
 	// sameTarget is whether other is this entry, naming the same place of the same kind where it is a link.
 	function sameTarget(other Entry) returns bool
 		if name != other.name or kind != other.kind then return false
 		return match link 'link'
 			some(target) gives match other.link 'other'
-				some(otherTarget) gives target.identity == otherTarget.identity and target.kind == otherTarget.kind
+				some(otherTarget) gives target.sameAs(otherTarget)
 				none gives false
 			end 'other'
 			none gives not other.link.isSome()
@@ -1746,8 +1769,9 @@ export function projectFilesIn(dir String, mutates walk Walk) returns ast.String
 	return filesEndingIn(dir, suffix: projectFileExtension, walk: walk)
 end 'projectFilesIn'
 
-// filesEndingIn is the paths of the files, not directories, that the directory holds whose names end in suffix, in order. The
-// search upward for an enclosing project file asks it of directories above any project, so one that cannot be listed holds none.
+// filesEndingIn is the paths of the files, neither directories nor special ones, that the directory holds whose names end in
+// suffix, in order. The search upward for an enclosing project file asks it of directories above any project, so one that
+// cannot be listed holds none.
 export function filesEndingIn(dir String, suffix String, mutates walk Walk) returns ast.StringList
 	if not walk.isDirectory(dir) then return ast.StringList.create(0)
 	return match consumes listedFilesEndingIn(dir, suffix: suffix, walk: walk) 'listed'
@@ -1765,11 +1789,11 @@ export function listedFilesEndingIn(dir String, suffix String, mutates walk Walk
 	end 'listed'
 end 'listedFilesEndingIn'
 
-// filesOf are the paths of the entries of dir that are not directories, in order.
+// filesOf are the paths of the entries of dir that are neither directories nor special files, in order.
 function filesOf(dir String, entries Entries) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for entry in entries 'each'
-		if not entry.isDirectory() then found.push(FilePath.joinedSpelling(dir, name: entry.name))
+		if not entry.isDirectory() and not entry.isSpecial() then found.push(FilePath.joinedSpelling(dir, name: entry.name))
 	end 'each'
 	found.sort()
 	return found

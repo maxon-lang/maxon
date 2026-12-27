@@ -76,14 +76,25 @@ end 'digestOfContent'
 
 typealias StampReads = table.StringMap with StampRead
 
-// LinkTarget is what a link names: its identity (Places) and its kind.
+// LinkTarget is what a link names: its kind and its identity (Places), which a special file (isSpecialKind) has none of.
 type LinkTarget
-	var identity as String
+	var identity as Option with String
 	var kind as FileKind
 
-	static function make(consumes identity String, kind FileKind) returns LinkTarget
+	static function make(consumes identity Option with String, kind FileKind) returns LinkTarget
 		return LinkTarget{identity: identity, kind: kind}
 	end 'make'
+
+	function sameAs(other LinkTarget) returns bool
+		if kind != other.kind then return false
+		return match identity 'identity'
+			some(named) gives match other.identity 'other'
+				some(otherNamed) gives named == otherNamed
+				none gives false
+			end 'other'
+			none gives not other.identity.isSome()
+		end 'identity'
+	end 'sameAs'
 end 'LinkTarget'
 
 // LinkFollowed is what a link names, that the link is no longer there, or why the walk cannot follow it.
@@ -99,10 +110,12 @@ function followedLink(path String) returns LinkFollowed
 	let named = try File.mode(at) otherwise (e) 'refused'
 		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfInfo(e)))
 	end 'refused'
+	// Not resolved: a pipe of a process, as `/dev/stdin` may name, has no physical path.
+	if isSpecialKind(named.kind) then return LinkFollowed.followed(LinkTarget.make(Option.none, kind: named.kind))
 	let physical = try at.resolvedPhysically() otherwise (e) 'refused'
 		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfResolve(e)))
 	end 'refused'
-	return LinkFollowed.followed(LinkTarget.make(absolutePath(physical.path), kind: named.kind))
+	return LinkFollowed.followed(LinkTarget.make(Option.some(absolutePath(physical.path)), kind: named.kind))
 end 'followedLink'
 
 function linkRefused(consumes refusal Unlistable) returns LinkFollowed
@@ -393,8 +406,8 @@ function entriesDigest(entries Entries) returns table.Digest
 	for entry in entries 'entries'
 		if not entryRole(entry).shapesDiscovery() then continue 'entries'
 		let named = "{entry.name}/" if entry.isDirectory() else entry.name.clone()
-		let linked = match entry.link 'link'
-			some(target) gives " -> {target.identity}"
+		let linked = match entry.linkedPlace() 'link'
+			some(identity) gives " -> {identity}"
 			none gives ""
 		end 'link'
 		names.push("{named}{linked}")
@@ -757,6 +770,11 @@ export type DiskView
 			some(reading) then return self.reused(key, reading: reading)
 			none then break
 		end 'recorded'
+		// The path is one that was read before, and may hold a pipe by now.
+		if isSpecialFile(path) 'special'
+			_ = self.noFileAt(key)
+			return Option.none
+		end 'special'
 		return digestOfContent(self.keyedText(path, key: key))
 	end 'keyedDigest'
 

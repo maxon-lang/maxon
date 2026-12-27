@@ -1,0 +1,139 @@
+// A pipe, a socket or a device holds no source, and opening a pipe waits until something writes to it, so a walk for files
+// leaves it out. Each run is held by its deadline. Windows keeps no pipe as a file of a directory, so the cases are POSIX-only.
+#if not os(Windows)
+	let PipedMainSource = "function main() returns ExitCode\n\treturn lib.answer()\nend 'main'\n"
+
+	let PipedAnswerSource = "export function answer() returns ExitCode\n\treturn 0\nend 'answer'\n"
+
+	let PipedExtraSource = "export function extra() returns ExitCode\n\treturn 0\nend 'extra'\n"
+
+	let PipedProgramFiles = [harness.TreeFile.make("app/main.maxon", content: PipedMainSource), harness.TreeFile.make("app/lib/answer.maxon", content: PipedAnswerSource)]
+
+	// A name of each kind that a walk reads.
+	let PipedNames = ["app/Piped.maxon", "app/Piped.maxtest", "app/app.maxproj", "app/lib/Piped.maxon"]
+
+	function plantPipes(tree FilePath, names StringArray)
+		for name in names 'pipes'
+			harness.plantPipe(tree.join(name))
+		end 'pipes'
+	end 'plantPipes'
+
+	function removePipes(tree FilePath, names StringArray)
+		for name in names 'pipes'
+			harness.removeFile(tree.join(name))
+		end 'pipes'
+	end 'removePipes'
+
+	function expectCompiledBesidePipes(ran MxCollectedOutput, what String) throws TestFailure
+		try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+		try Expect.isTrue(ran.stdout.startsWith(harness.CompiledReportPrefix), message: "{what} did not compile. It wrote: {ran.stdout}")
+	end 'expectCompiledBesidePipes'
+
+	test 'a build of a directory holding pipes writes the executable that the files beside them make'
+		let staged = harness.CommandCase.stagedIn("cli-build-of-a-directory-holding-pipes", files: PipedProgramFiles)
+		let output = staged.outsideTreeOutput()
+		let arguments = [harness.BuildCommandName, "app", "{harness.OutputOptionPrefix}{output}"]
+		let executable = staged.tree.join("{output}{harness.executableSuffix()}")
+		try expectCompiledBesidePipes(staged.run(arguments), what: "`maxon build app` with no pipe")
+		let alone = harness.fileBytes(executable)
+		harness.removeFile(executable)
+		plantPipes(staged.tree, names: PipedNames)
+		let ran = staged.run(arguments)
+		removePipes(staged.tree, names: PipedNames)
+		try expectCompiledBesidePipes(ran, what: "`maxon build app` beside pipes")
+		try Expect.isTrue(harness.fileBytes(executable).equals(alone), message: "the build beside pipes wrote another executable than the build with none")
+		staged.discard()
+	end 'a build of a directory holding pipes writes the executable that the files beside them make'
+
+	// The record of the first build holds the source as a file that it read, which the second build reads again.
+	test 'a build whose recorded source has become a pipe compiles without it'
+		let staged = harness.CommandCase.stagedIn("cli-build-whose-recorded-source-became-a-pipe", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource), harness.TreeFile.make("extra.maxon", content: PipedExtraSource)])
+		let output = staged.outsideTreeOutput()
+		let arguments = [harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{output}"]
+		try expectCompiledBesidePipes(staged.run(arguments), what: "the first `maxon build .`")
+		let extra = staged.tree.join("extra.maxon")
+		harness.removeFile(extra)
+		harness.plantPipe(extra)
+		let ran = staged.run(arguments)
+		harness.removeFile(extra)
+		try expectCompiledBesidePipes(ran, what: "`maxon build .` whose recorded source became a pipe")
+		staged.discard()
+	end 'a build whose recorded source has become a pipe compiles without it'
+
+	test 'a build whose output has become a pipe writes it again'
+		let staged = harness.CommandCase.stagedIn("cli-build-whose-output-became-a-pipe", files: [harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource)])
+		let output = staged.outsideTreeOutput()
+		let arguments = [harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{output}"]
+		let executable = staged.tree.join("{output}{harness.executableSuffix()}")
+		try expectCompiledBesidePipes(staged.run(arguments), what: "the first `maxon build .`")
+		harness.removeFile(executable)
+		harness.plantPipe(executable)
+		try expectCompiledBesidePipes(staged.run(arguments), what: "`maxon build .` whose output became a pipe")
+		staged.discard()
+	end 'a build whose output has become a pipe writes it again'
+
+	// `/dev/stdin` of a run whose input is held open names a pipe that has no path of its own.
+	test 'a link to a pipe is no source'
+		let staged = harness.CommandCase.stagedIn("cli-build-of-a-directory-holding-links-to-pipes", files: PipedProgramFiles)
+		let output = staged.outsideTreeOutput()
+		let pipe = staged.root.join("pipe")
+		harness.plantPipe(pipe)
+		let linked = staged.tree.join("app/Linked.maxon")
+		let standard = staged.tree.join("app/Standard.maxon")
+		_ = harness.runSystemTool("ln", arguments: ["-s", "{pipe.path}", "{linked.path}"], what: "linking {linked.path} to {pipe.path}")
+		_ = harness.runSystemTool("ln", arguments: ["-s", "/dev/stdin", "{standard.path}"], what: "linking {standard.path} to /dev/stdin")
+		let ran = staged.run([harness.BuildCommandName, "app", "{harness.OutputOptionPrefix}{output}"], standardInput: InputSource.hold)
+		harness.removeFile(linked)
+		harness.removeFile(standard)
+		try expectCompiledBesidePipes(ran, what: "`maxon build app` beside links to pipes")
+		staged.discard()
+	end 'a link to a pipe is no source'
+
+	typealias PipedRuns = Array with MxCollectedOutput
+
+	let PipedUnformattedSource = "function main() returns ExitCode\n\treturn   0\nend 'main'\n"
+
+	let PipedFormattedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+	let PipedTestSource = "test 'one is one'\n\ttry Expect.equal(1, expected: 1)\nend 'one is one'\n"
+
+	// `fmt` also reads documents and driver files.
+	let PipedReadNames = ["app/Piped.maxon", "app/Piped.maxtest", "app/Piped.md", "app/Piped.maxproj", "app/Piped.maxtasks"]
+
+	test 'fmt, check, lint and test of a directory holding pipes read the files beside them'
+		let staged = harness.CommandCase.stagedIn("cli-commands-over-a-directory-holding-pipes", files: [harness.TreeFile.make("app/main.maxon", content: PipedUnformattedSource), harness.TreeFile.make("app/main.maxtest", content: PipedTestSource)])
+		plantPipes(staged.tree, names: PipedReadNames)
+		var ran = PipedRuns.create(0)
+		for arguments in [["fmt", "app"], ["check", "app"], ["lint", "app", "--tests"], ["test", "app"]] 'commands'
+			ran.push(staged.run(arguments))
+		end 'commands'
+		removePipes(staged.tree, names: PipedReadNames)
+		for each in ran 'outcomes'
+			try Expect.isTrue(each.succeeded(), message: "a command beside pipes {each.status.description()}. It wrote to stdout: {each.stdout} and to stderr: {each.stderr}")
+		end 'outcomes'
+		try Expect.equal(harness.fileText(staged.tree.join("app/main.maxon")), expected: PipedFormattedSource, message: "`maxon fmt app` beside pipes did not format the source")
+		staged.discard()
+	end 'fmt, check, lint and test of a directory holding pipes read the files beside them'
+
+	// `safeffi generate` reads the sources beside the file it writes.
+	test 'safeffi generate writes its declarations beside a pipe'
+		let generating = SafeffiCase.staged("cli-safeffi-generate-beside-a-pipe", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: [harness.TreeFile.make("total.h", content: "int total(int a, int b);\n")])
+		let pipe = generating.treeCase.tree.join("Piped.maxon")
+		harness.plantPipe(pipe)
+		let ran = generating.generate("total.h", flags: ["--library=../total.dll", "--type=Total", "--output=decls.maxon"])
+		harness.removeFile(pipe)
+		try Expect.isTrue(ran.succeeded(), message: "`maxon safeffi generate` beside a pipe {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+		generating.discard()
+	end 'safeffi generate writes its declarations beside a pipe'
+
+	// The runner reads the directives of every file of Maxon text of a project, and copies the directory of a build case.
+	test 'a corpus case whose directory holds a pipe is read and run'
+		let staged = harness.CommandCase.stagedIn("cli-corpus-case-holding-a-pipe", files: [harness.TreeFile.make("modules/case/app/main.maxon", content: "// build: app\n//> Compiled -> <exe>app/app\n// expect-file: app/app\n{PipedFormattedSource}")])
+		let pipe = staged.tree.join("modules/case/app/Piped.maxon")
+		harness.plantPipe(pipe)
+		let ran = staged.run(["corpus", "."])
+		harness.removeFile(pipe)
+		try Expect.isTrue(ran.succeeded(), message: "`maxon corpus .` of a case holding a pipe {ran.status.description()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+		staged.discard()
+	end 'a corpus case whose directory holds a pipe is read and run'
+#endif

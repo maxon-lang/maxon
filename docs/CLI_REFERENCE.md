@@ -2872,6 +2872,7 @@ is refused, naming those roots, and `--list` lists each project's tests under it
 
 A build, `maxon test` and `maxon check` skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory
 that holds a `.maxonignore` file, with everything beneath it. The file is a flag; its contents are never read.
+A walk for files, the language server's too, also leaves out a named pipe, a socket, a device and a link to one, whatever its name.
 
 The marker means "do not sweep me into somebody else's program", not "this may not be compiled":
 **it excludes a directory the walk discovers, and never a path you named**. `maxon build

@@ -444,3 +444,59 @@ test 'the search for a project file allocates the same whatever entries of other
 	_ = Directory.removeTree(base)
 	if fewer != more then panic("the search for a project file made {fewer} allocations, and {more} once a directory it climbs held 40 more entries of other names")
 end 'the search for a project file allocates the same whatever entries of other names the directories it climbs hold'
+
+// pipedScratch, for a POSIX system alone, is a scratch directory whose `dir` holds a link called `linked.maxon` to the pipe `target` beside `dir`.
+function pipedScratch(name String) returns FilePath
+	let base = linkScratch(name)
+	let dir = base.join("dir")
+	table.madeDirectory(dir)
+	table.madePipe(base.join("target"))
+	table.plantedFileLink(dir.join("linked.maxon"), target: base.join("target"))
+	return base
+end 'pipedScratch'
+
+test 'a walk lists no pipe and no link to a pipe or a device, whatever name it has'
+	if table.onWindows() then return
+	let base = pipedScratch("diskrecord-pipes")
+	let dir = base.join("dir")
+	for name in ["a.maxon", "a.maxtest", "a.maxproj", "a.md"] 'pipes'
+		table.madePipe(dir.join(name))
+	end 'pipes'
+	let device = try FilePath.from("/dev/null") otherwise panic("/dev/null is no path")
+	table.plantedFileLink(dir.join("null.maxon"), target: device)
+	var walk = Walk.new()
+	let listing = listedThrough(dir, walk: walk)
+	let projectFiles = projectFilesIn(dir.path, walk: walk).count()
+	table.madePipe(dir.join(ignoreMarkerName))
+	var marked = Walk.new()
+	let walksMarked = listedThrough(dir, walk: marked).isWalked(false)
+	table.removedLink(dir.join("linked.maxon"))
+	table.removedLink(dir.join("null.maxon"))
+	_ = Directory.removeTree(base)
+	let listed = listing.files.count() + listing.testFiles(true).count() + listing.projectFiles.count() + listing.others.count()
+	if listed != 0 or projectFiles != 0 then panic("a directory of pipes lists {listed} files and {projectFiles} project files, not none")
+	if not listing.isWalked(false) then panic("pipes left the directory out")
+	if walksMarked then panic("an ignore marker that is a pipe left the directory in")
+end 'a walk lists no pipe and no link to a pipe or a device, whatever name it has'
+
+test 'a link to a pipe under a directory whose stamp agrees is listed once a file takes the place of the pipe'
+	if table.onWindows() then return
+	let base = pipedScratch("diskrecord-pipe-replaced")
+	let dir = base.join("dir")
+	let target = base.join("target")
+	let held = fixedTime(1_600_000_000)
+	timesSet(dir, time: held)
+	var first = walkOver(DiskRecord.new(), moment: settledMoment())
+	let before = listedThrough(dir, walk: first).files.count()
+	let record = first.view.learning()
+	try File.delete(target) otherwise panic("the pipe cannot be removed")
+	writtenFile(target, text: "let a = 1\n")
+	timesSet(dir, time: held)
+	var walk = walkOver(record, moment: settledMoment())
+	let after = listedThrough(dir, walk: walk).files.count()
+	let reads = walk.view.reads.clone()
+	table.removedLink(dir.join("linked.maxon"))
+	_ = Directory.removeTree(base)
+	requireReads(reads, listings: 0, contents: 0, what: "a view of a directory whose stamp agrees")
+	if before != 0 or after != 1 then panic("a link to a pipe, then to a file, lists {before} and {after} source files, not 0 and 1")
+end 'a link to a pipe under a directory whose stamp agrees is listed once a file takes the place of the pipe'
