@@ -1,0 +1,271 @@
+// What the file that targets share says of a function, or of a type of a function that C calls, carried into the declaration that
+// the target's own file has of it: a choice in the place of a mark, or what the comment of a part offers in its place.
+
+// PartWords are how one parameter or result of a signature is written. name is empty where it has none.
+type PartWords implements Cloneable
+	let convention as String
+	let name as String
+	let typeText as String
+
+	static function make(consumes convention String, consumes name String, consumes typeText String) returns PartWords
+		return PartWords{convention: convention, name: name, typeText: typeText}
+	end 'make'
+end 'PartWords'
+
+typealias PartWordsList = Array with PartWords
+
+type SignatureWords implements Cloneable
+	var parameters as PartWordsList
+	var result as Option with PartWords
+
+	static function new() returns SignatureWords
+		return SignatureWords{parameters: PartWordsList.create(0), result: Option.none}
+	end 'new'
+end 'SignatureWords'
+
+typealias SignatureList = Array with SignatureWords
+
+typealias FieldTypesByName = table.StringMap with StringArray
+
+// FileTypes are the types that the file declares for the target once the lines are pasted: each record with the types of its
+// fields, and each foreign pointer. ownPointers are those of the target's own file.
+type FileTypes
+	var records as FieldTypesByName
+	var pointers as KeySet
+	var ownPointers as KeySet
+
+	static function new() returns FileTypes
+		return FileTypes{records: FieldTypesByName.new(), pointers: KeySet.new(), ownPointers: KeySet.new()}
+	end 'new'
+
+	function take(mutates self, m ast.ParsedModule, isOwn bool)
+		for decl in m.decls 'decls'
+			match decl 'decl'
+				typeDecl(td) then self.takeType(m.tree, td: td, isOwn: isOwn)
+				constDecl or
+				aliasDecl or
+				enumDecl or
+				funcDecl or
+				unionDecl or
+				interfaceDecl or
+				extensionDecl then continue 'decls'
+			end 'decl'
+		end 'decls'
+	end 'take'
+
+	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, isOwn bool)
+		match ast.declaredForeignKind(td) 'kind'
+			pointer then self.takePointer(td.name, isOwn: isOwn)
+			ordinary then self.takeRecord(tree, td: td, isOwn: isOwn)
+			library or
+			kept then return
+		end 'kind'
+	end 'takeType'
+
+	function takePointer(mutates self, name String, isOwn bool)
+		pointers.insert(name.clone(), value: true)
+		if isOwn then ownPointers.insert(name.clone(), value: true)
+	end 'takePointer'
+
+	// takeRecord keeps the records of the file that is here alone: a decision names one of those, and a record of the target's
+	// own file is no person's.
+	function takeRecord(mutates self, tree ast.Tree, td ast.TypeDecl, isOwn bool)
+		if isOwn then return
+		var fields = StringArray.create(0)
+		for field in td.fields 'fields'
+			fields.push(ast.typeRefName(tree, id: field.typeRef).clone())
+		end 'fields'
+		records.insert(td.name.clone(), value: fields)
+	end 'takeRecord'
+
+	// isRecordOf is whether name is a record of one field of the type.
+	function isRecordOf(name String, fieldType String) returns bool
+		if not records.has(name) then return false
+		let fields = records.getOr(name, fallback: StringArray.create(0)).clone()
+		return fields.count() == 1 and table.itemAt(fields, at: 0 as Count) == fieldType
+	end 'isRecordOf'
+
+	// isReplacedPointer is whether a person wrote a record in the place of a foreign pointer that the writer declares.
+	function isReplacedPointer(name String) returns bool
+		return records.has(name) and ownPointers.has(name)
+	end 'isReplacedPointer'
+end 'FileTypes'
+
+// decidedText is own, the target's declaration of a function, or of a type of a function that C calls where calledBy names the
+// foreign type, with what places has decided in it. places are the code of the declaration's places in the file, the one that the
+// target compiles first.
+function decidedText(own String, written ForeignFunction, places StringArray, calledBy Option with String, types FileTypes) returns String
+	var signatures = SignatureList.create(0)
+	for place in places 'places'
+		signatures.push(signatureWords(place, isCalled: calledBy.isSome()))
+	end 'places'
+	var parameters = ForeignParts.create(0)
+	for (at, part) in written.parameters.enumerated() 'parameters'
+		var held = part.clone()
+		var named = false
+		for signature in signatures 'named'
+			if signature.parameters.count() != written.parameters.count() then continue 'named'
+			let words = table.itemAt(signature.parameters, at: at as Count)
+			if not words.name.isEmpty() then held.name = words.name.clone()
+			named = true
+			break 'named'
+		end 'named'
+		for signature in signatures 'decisions'
+			let words = parameterWords(signature, at: at as Count, name: part.name, count: written.parameters.count())
+			if not words.isSome() then continue 'decisions'
+			let taken = takenPart(held, words: words.unwrap(), types: types)
+			if not taken.isSome() then continue 'decisions'
+			held = taken.unwrap()
+			break 'decisions'
+		end 'decisions'
+		parameters.push(held)
+	end 'parameters'
+	var result = written.result.clone()
+	if result.isSome() 'result'
+		for signature in signatures 'results'
+			if not signature.result.isSome() then continue 'results'
+			let taken = takenPart(written.result.clone().unwrap(), words: signature.result.clone().unwrap(), types: types)
+			if not taken.isSome() then continue 'results'
+			result = taken
+			break 'results'
+		end 'results'
+	end 'result'
+	let decided = ForeignFunction.make(written.name.clone(), parameters: parameters, result: result)
+	var line = "foreign function {signatureText(decided)}"
+	var starts = "foreign function "
+	if calledBy.isSome() 'called'
+		line = calledTypeText(calledBy.clone().unwrap(), written: decided)
+		starts = "typealias "
+	end 'called'
+	var lines = StringArray.create(0)
+	for held in own.split("\n") 'lines'
+		if held.trim().startsWith(starts) 'signature'
+			lines.push("{indentationAt(held, at: held.byteLength())}{line}")
+		end 'signature' else 'other'
+			lines.push(held.clone())
+		end 'other'
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'decidedText'
+
+// parameterWords are those of a signature for the parameter at at: by its place where the signature has as many as count, else by
+// its name.
+function parameterWords(signature SignatureWords, at Count, name String, count Count) returns Option with PartWords
+	if signature.parameters.count() == count then return Option.some(table.itemAt(signature.parameters, at: at).clone())
+	for words in signature.parameters 'named'
+		if words.name == name and not name.isEmpty() then return Option.some(words.clone())
+	end 'named'
+	return Option.none
+end 'parameterWords'
+
+// takenPart is part written as words say, or none where the target's part does not offer that.
+function takenPart(part ForeignPart, words PartWords, types FileTypes) returns Option with ForeignPart
+	if not offers(part, words: words, types: types) then return Option.none
+	var convention = ast.Convention.convLet
+	for held in ast.Convention.allCases 'conventions'
+		if conventionWord(held).trim() == words.convention then convention = held
+	end 'conventions'
+	var taken = ForeignPart.passed(convention, typeText: words.typeText.clone())
+	taken.name = part.name.clone()
+	return Option.some(taken)
+end 'takenPart'
+
+// offers is whether the target's part may be written as words say: a mark takes one of its choices, and any other part what it is
+// or what its comment says instead.
+function offers(part ForeignPart, words PartWords, types FileTypes) returns bool
+	if part.mark.isSome() 'marked'
+		for choice in part.choices 'choices'
+			if isChoice(choice, words: words, types: types) then return true
+		end 'choices'
+		return false
+	end 'marked'
+	if isWording(part.convention, typeText: part.typeText, words: words, types: types) then return true
+	for other in part.instead 'instead'
+		if isWording(other.convention, typeText: other.typeText, words: words, types: types) then return true
+	end 'instead'
+	// A record in the place of a foreign pointer is passed as a record is, by whatever convention.
+	return types.isReplacedPointer(part.typeText) and words.typeText == part.typeText
+end 'offers'
+
+// isWording is whether words are that convention and type. What the file may end a foreign pointer with is offered wherever it
+// may be lent.
+function isWording(convention ast.Convention, typeText String, words PartWords, types FileTypes) returns bool
+	if words.typeText != codeOf(typeText) then return false
+	let offered = conventionWord(convention).trim().clone()
+	if words.convention == offered then return true
+	return offered.isEmpty() and words.convention == ast.Convention.convConsumes.keyword() and types.pointers.has(lastWord(words.typeText))
+end 'isWording'
+
+function isChoice(choice ForeignChoice, words PartWords, types FileTypes) returns bool
+	return match choice.own 'own'
+		none gives isWording(choice.convention, typeText: choice.typeText, words: words, types: types)
+		record gives namesOwn(choice, words: words) and types.records.has(lastWord(words.typeText))
+		recordOf(fieldType) gives namesOwn(choice, words: words) and types.isRecordOf(lastWord(words.typeText), fieldType: fieldType)
+		foreignPointer gives namesOwn(choice, words: words, mayEnd: true) and types.pointers.has(lastWord(words.typeText))
+	end 'own'
+end 'isChoice'
+
+// namesOwn is whether words are those of a choice that names a declaration of the user's, which ends them.
+function namesOwn(choice ForeignChoice, words PartWords, mayEnd bool = false) returns bool
+	var lead = codeOf(choice.typeText)
+	if not lead.isEmpty() then lead = "{lead} "
+	if words.typeText != "{lead}{lastWord(words.typeText)}" then return false
+	let offered = conventionWord(choice.convention).trim().clone()
+	return words.convention == offered or (mayEnd and words.convention == ast.Convention.convConsumes.keyword())
+end 'namesOwn'
+
+function lastWord(text String) returns String
+	return (try text.split(" ").last() otherwise panic("safeffigen: a split of no parts")).clone()
+end 'lastWord'
+
+// signatureWords are the parameters and the result of the code of a declaration (codeOf), isCalled being that of a type of a
+// function that C calls, whose first parameter is the library and whose parameters have no names.
+function signatureWords(code String, isCalled bool) returns SignatureWords
+	var signature = SignatureWords.new()
+	var part = StringArray.create(0)
+	var depth = 0 as Count
+	var closed = false
+	var result = StringArray.create(0)
+	var isFirst = true
+	for word in code.split(" ") 'words'
+		if closed 'after'
+			if word != "returns" or not result.isEmpty() then result.push(word.clone())
+			continue 'words'
+		end 'after'
+		if word == "(" 'opening'
+			depth = table.successor(depth)
+			if depth == 1 then continue 'words'
+		end 'opening'
+		if depth == 0 then continue 'words'
+		if word == ")" 'closing'
+			depth = table.predecessor(depth)
+			if depth == 0 'last'
+				closed = true
+				if not part.isEmpty() and not (isCalled and isFirst) then signature.parameters.push(partWords(part, isNamed: not isCalled))
+				continue 'words'
+			end 'last'
+		end 'closing'
+		if word == "," and depth == 1 'next'
+			if not (isCalled and isFirst) then signature.parameters.push(partWords(part, isNamed: not isCalled))
+			isFirst = false
+			part = StringArray.create(0)
+			continue 'words'
+		end 'next'
+		part.push(word.clone())
+	end 'words'
+	if not result.isEmpty() then signature.result = Option.some(partWords(result, isNamed: false))
+	return signature
+end 'signatureWords'
+
+function partWords(words StringArray, isNamed bool) returns PartWords
+	var rest = words.clone()
+	var convention = ""
+	var name = ""
+	let first = (try rest.get(0) otherwise panic("safeffigen: a parameter of no words")).clone()
+	if first == ast.Convention.convMutates.keyword() or first == ast.Convention.convSets.keyword() or first == ast.Convention.convConsumes.keyword() 'convention'
+		convention = first.clone()
+		_ = try rest.remove(0) otherwise panic("safeffigen: a parameter of no words")
+	end 'convention'
+	if isNamed then name = try rest.remove(0) otherwise panic("safeffigen: a parameter of no name")
+	return PartWords.make(convention, name: name, typeText: rest.joined(separator: " "))
+end 'partWords'

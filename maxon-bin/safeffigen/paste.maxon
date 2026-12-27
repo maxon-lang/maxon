@@ -1,6 +1,6 @@
 // The lines that a person pastes into declarations written for other targets, so that they hold for one more: the library's
-// name, the aliases over C's `long` and the functions that the new target lacks, as one run of lines. A build changes no line that
-// is there.
+// name, the aliases over C's `long` and the functions that the new target lacks, and after a comparison each declaration that it
+// refutes, as one run of lines. A build changes no line that is there.
 
 // PastedLines replace the lines from firstLine to lastLine of the declarations, both included, the first line being 1.
 export type PastedLines
@@ -25,18 +25,52 @@ union NoLines implements Error
 	because(why String)
 end 'NoLines'
 
+// RefutedName is a declaration that a comparison refutes. A function of C's stands apart from a type or a constant of its name.
+export type RefutedName implements Cloneable
+	export let name as String
+	export let isFunction as bool
+
+	export static function make(consumes name String, isFunction bool) returns RefutedName
+		return RefutedName{name: name, isFunction: isFunction}
+	end 'make'
+end 'RefutedName'
+
+export typealias RefutedNames = Array with RefutedName
+
 // linesForTarget are the lines that make declarations hold for the target of listing too, which were written for the targets of
-// request.sharing. listing, library and request are that target's, as for its own run.
-export function linesForTarget(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest) returns LinesForTarget
+// request.sharing. listing, library and request are that target's, as for its own run, and bare is generate's. Only a file that
+// names its library or a `long` otherwise than the target is given lines: what else stands against a file written for the target
+// is the comparison's.
+export function linesForTarget(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project) returns LinesForTarget
+	return linesOf(declarations, listing: listing, library: library, request: request, bare: bare, refuted: Option.none)
+end 'linesForTarget'
+
+// linesForRefuted are the lines that give the target of listing its own of each declaration of refuted, which a comparison
+// refutes, and of each type that one of them is written with.
+export function linesForRefuted(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes refuted RefutedNames) returns LinesForTarget
+	return linesOf(declarations, listing: listing, library: library, request: request, bare: bare, refuted: Option.some(refuted))
+end 'linesForRefuted'
+
+// linesOf reads the lines against own, the file that is written for the target alone.
+function linesOf(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes refuted Option with RefutedNames) returns LinesForTarget
 	if request.sharing.isEmpty() then panic("safeffigen: lines for a target that shares its file with no other")
-	return try pasteFor(declarations, listing: listing, library: library, request: request) otherwise (none) 'noLines'
+	var alone = request.clone()
+	alone.sharing = SharingEntries.create(0)
+	alone.only = StringArray.create(0)
+	alone.isForSharedFile = true
+	var own as ForeignFile
+	match consumes generate(listing.clone(), library: library, request: alone, bare: bare) 'generated'
+		written(file) then own = file
+		refused(why) then return LinesForTarget.refused(why)
+	end 'generated'
+	return try pasteFor(declarations, listing: listing, library: library, request: request, own: own, refuted: refuted) otherwise (none) 'noLines'
 		return match none 'why'
 			because(why) gives LinesForTarget.refused(why.clone())
 		end 'why'
 	end 'noLines'
-end 'linesForTarget'
+end 'linesOf'
 
-function pasteFor(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest) returns LinesForTarget throws NoLines
+function pasteFor(declarations DirectorySource, listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, consumes own ForeignFile, consumes refuted Option with RefutedNames) returns LinesForTarget throws NoLines
 	match listing.declarations.refusal 'refusal'
 		some(refusal) then throw NoLines.because(refusal.describe())
 		none then break
@@ -51,8 +85,8 @@ function pasteFor(declarations DirectorySource, listing cheader.HeaderWithMacros
 	for f in listing.declarations.functions 'functions'
 		if not names.has(f.symbol) then names.insert(f.symbol.clone(), value: f.name.clone())
 	end 'functions'
-	var pasting = Pasting.of(declarations, request: request, cTarget: cTarget, found: found, names: names)
-	try pasting.judge()
+	var pasting = Pasting.of(declarations, request: request, cTarget: cTarget, found: found, names: names, own: own)
+	try pasting.judge(refuted)
 	return try pasting.pasted()
 end 'pasteFor'
 
@@ -64,37 +98,46 @@ enum PastedKind
 	libraryName
 	longAlias
 	foreignFunction
+	declaration
 end 'PastedKind'
 
-// Written is a declaration of a source that may have to change, at where its name stands.
+// Written is a declaration of a source that may have to change, at where its name stands. isBlock is one that ends in a line
+// of its own.
 type Written
 	let kind as PastedKind
 	let name as String
 	let at as Count
 	// isSigned is that of the `long` of an alias.
 	let isSigned as bool
+	let isBlock as bool
 
-	static function make(kind PastedKind, name String, at Count, isSigned bool = false) returns Written
-		return Written{kind: kind, name: name.clone(), at: at, isSigned: isSigned}
+	static function make(kind PastedKind, name String, at Count, isSigned bool = false, isBlock bool = false) returns Written
+		return Written{kind: kind, name: name.clone(), at: at, isSigned: isSigned, isBlock: isBlock}
 	end 'make'
 
 	function key() returns String
-		return "{kind.name} {name}"
+		return keyOf(name, isFunction: kind == PastedKind.foreignFunction)
 	end 'key'
 end 'Written'
 
 typealias WrittenList = Array with Written
 
-// writtenIn are those of m: the constant that `has library` names, the aliases over `long` and the foreign functions of typeName.
+// keyOf is what every declaration is known by: C has functions apart from types and constants, as `stat` is both.
+function keyOf(name String, isFunction bool) returns String
+	return "{"function" if isFunction else "type"} {name}"
+end 'keyOf'
+
+// writtenIn are those of m: the constant that `has library` names, the aliases over `long`, the foreign functions of typeName,
+// and every other constant, type and number that it declares.
 function writtenIn(m ast.ParsedModule, typeName String, constant Option with String) returns WrittenList
 	var written = WrittenList.create(0)
 	for decl in m.decls 'decls'
 		match decl 'decl'
-			constDecl(c) then takeLibraryConstant(written, tree: m.tree, c: c, constant: constant)
-			aliasDecl(a) then takeLongAlias(written, tree: m.tree, a: a)
-			typeDecl(td) then takeForeignFunctions(written, tree: m.tree, td: td, typeName: typeName)
+			constDecl(c) then takeConstant(written, tree: m.tree, c: c, constant: constant)
+			aliasDecl(a) then takeAlias(written, tree: m.tree, a: a)
+			typeDecl(td) then takeTypeDecl(written, tree: m.tree, td: td, typeName: typeName)
+			enumDecl(e) then written.push(Written.make(PastedKind.declaration, name: e.name, at: m.tree.reportStartOf(e.id) as Count, isBlock: true))
 			funcDecl or
-			enumDecl or
 			unionDecl or
 			interfaceDecl or
 			extensionDecl then continue 'decls'
@@ -103,26 +146,42 @@ function writtenIn(m ast.ParsedModule, typeName String, constant Option with Str
 	return written
 end 'writtenIn'
 
-function takeLibraryConstant(mutates written WrittenList, tree ast.Tree, c ast.ConstDecl, constant Option with String)
-	if constant.isSome() and constant.clone().unwrap() == c.name then written.push(Written.make(PastedKind.libraryName, name: c.name, at: tree.reportStartOf(c.id) as Count))
-end 'takeLibraryConstant'
+function takeConstant(mutates written WrittenList, tree ast.Tree, c ast.ConstDecl, constant Option with String)
+	let isLibrary = constant.isSome() and constant.clone().unwrap() == c.name
+	written.push(Written.make(PastedKind.libraryName if isLibrary else PastedKind.declaration, name: c.name, at: tree.reportStartOf(c.id) as Count))
+end 'takeConstant'
 
-function takeLongAlias(mutates written WrittenList, tree ast.Tree, a ast.AliasDecl)
-	if a.parent == 0 as ast.NodeID then return
-	let base = ast.typeRefName(tree, id: a.parent)
-	let isSigned = base == ast.ForeignScalar.CLong.name
-	if isSigned or base == ast.ForeignScalar.CUlong.name then written.push(Written.make(PastedKind.longAlias, name: a.name, at: tree.reportStartOf(a.id) as Count, isSigned: isSigned))
-end 'takeLongAlias'
+function takeAlias(mutates written WrittenList, tree ast.Tree, a ast.AliasDecl)
+	let at = tree.reportStartOf(a.id) as Count
+	if a.parent != 0 as ast.NodeID 'number'
+		let base = ast.typeRefName(tree, id: a.parent)
+		let isSigned = base == ast.ForeignScalar.CLong.name
+		if isSigned or base == ast.ForeignScalar.CUlong.name 'long'
+			written.push(Written.make(PastedKind.longAlias, name: a.name, at: at, isSigned: isSigned))
+			return
+		end 'long'
+	end 'number'
+	written.push(Written.make(PastedKind.declaration, name: a.name, at: at))
+end 'takeAlias'
+
+function takeTypeDecl(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String)
+	match ast.declaredForeignKind(td) 'kind'
+		library then takeForeignFunctions(written, tree: tree, td: td, typeName: typeName)
+		ordinary then written.push(Written.make(PastedKind.declaration, name: td.name, at: tree.reportStartOf(td.id) as Count, isBlock: true))
+		pointer then written.push(Written.make(PastedKind.declaration, name: td.name, at: tree.reportStartOf(td.id) as Count))
+		kept then return
+	end 'kind'
+end 'takeTypeDecl'
 
 function takeForeignFunctions(mutates written WrittenList, tree ast.Tree, td ast.TypeDecl, typeName String)
-	if td.name != typeName or ast.declaredForeignKind(td) != ast.ForeignKind.library then return
+	if td.name != typeName then return
 	for method in td.methods 'methods'
 		if isForeignFunction(method) then written.push(Written.make(PastedKind.foreignFunction, name: method.name, at: tree.reportStartOf(method.id) as Count))
 	end 'methods'
 end 'takeForeignFunctions'
 
-// Occurrence is one place of the file that writes a declaration, by its lines from 0, a function's comment among them.
-// isCompiled is whether the target compiles it.
+// Occurrence is one place of a source that writes a declaration, by its lines from 0, the comment above a function or a
+// declaration of another kind among them. isCompiled is whether the target compiles it.
 type Occurrence
 	let written as Written
 	let first as Count
@@ -170,13 +229,70 @@ typealias OffsetSet = table.IntMap with bool
 
 typealias LineTexts = table.IntMap with String
 
+// SourceLines is a source by its lines without their ends, and lineStarts where each starts in text.
+type SourceLines
+	let text as String
+	let lines as StringArray
+	let lineStarts as Offsets
+
+	static function of(text String) returns SourceLines
+		var lines = StringArray.create(0)
+		var lineStarts = Offsets.create(0)
+		var start = 0 as Count
+		for line in text.split("\n") 'lines'
+			lineStarts.push(start)
+			start = target.sum(target.sum(start, b: line.byteLength()), b: 1)
+			lines.push((try line.cutSuffix("\r") otherwise line.clone()).clone())
+		end 'lines'
+		return SourceLines{text: text.clone(), lines: lines, lineStarts: lineStarts}
+	end 'of'
+
+	function lineOf(at Count) returns Count
+		let (after, _) = lineStarts.binarySearch(table.successor(at))
+		return table.predecessor(after as Count)
+	end 'lineOf'
+
+	// occurrencesOf are the places of written, which stand in source, and compiledAt holds those that the target compiles.
+	function occurrencesOf(written WrittenList, source DirectorySource, compiledAt OffsetSet) returns Occurrences
+		let tokens = tokensOf(source)
+		var occurrences = Occurrences.create(0)
+		for held in written 'written'
+			var first = self.lineOf(held.at)
+			var last = self.lineOf(table.predecessor(endOfDeclarationLine(tokens, from: held.at)))
+			if held.isBlock 'block'
+				let closing = "end '{held.name}'"
+				while table.itemAt(lines, at: last).trim() != closing 'body'
+					last = table.successor(last)
+				end 'body'
+			end 'block'
+			if held.kind == PastedKind.foreignFunction or held.kind == PastedKind.declaration 'commented'
+				while first > 0 and table.itemAt(lines, at: table.predecessor(first)).trim().startsWith("//") 'comment'
+					first = table.predecessor(first)
+				end 'comment'
+			end 'commented'
+			occurrences.push(Occurrence.make(held.clone(), first: first, last: last, isCompiled: compiledAt.has(held.at)))
+		end 'written'
+		return occurrences
+	end 'occurrencesOf'
+
+	function textOf(occurrence Occurrence) returns String
+		var held = ""
+		for at in occurrence.first to occurrence.last 'lines'
+			held = "{held}{table.itemAt(lines, at: at)}\n"
+		end 'lines'
+		return held
+	end 'textOf'
+end 'SourceLines'
+
+// NamedTexts are the lines of each declaration of a source, by its name.
+typealias NamedTexts = table.StringMap with String
+
+typealias KeySet = table.StringMap with bool
+
 // Pasting is the declarations by their lines, and what is to change there for one more target.
 type Pasting
 	let path as String
-	let text as String
-	// lines are those of text without their ends, and lineStarts where each starts in it.
-	let lines as StringArray
-	let lineStarts as Offsets
+	let source as SourceLines
 	// closings has, for each line that stands in a `#if`, the line of the `#endif` of the innermost one.
 	let closings as LineNumbers
 	// constant is the one that `has library` names, or none.
@@ -193,25 +309,26 @@ type Pasting
 	// declare.
 	var arms as LineTexts
 	var armed as ArmList
+	// own is the file that is written for the target alone, ownTexts its declarations by their keys, occurrences every place
+	// of the declarations, and types what they declare for the target once the lines are pasted. isNamedForTarget is whether
+	// they name the target's library as they are.
+	let ownFile as ForeignFile
+	var ownTexts as NamedTexts
+	var occurrences as Occurrences
+	var types as FileTypes
+	var isNamedForTarget as bool
 
-	static function of(declarations DirectorySource, request GenerationRequest, cTarget cheader.CTarget, consumes found FoundLibrary, consumes names SymbolNames) returns Pasting
-		var lines = StringArray.create(0)
-		var lineStarts = Offsets.create(0)
-		var start = 0 as Count
-		for line in declarations.text.split("\n") 'lines'
-			lineStarts.push(start)
-			start = target.sum(target.sum(start, b: line.byteLength()), b: 1)
-			lines.push((try line.cutSuffix("\r") otherwise line.clone()).clone())
-		end 'lines'
-		let closings = closingsOf(lines)
-		return Pasting{path: declarations.path.clone(), text: declarations.text.clone(), lines: lines, lineStarts: lineStarts, closings: closings, constant: Option.none, typeName: request.typeName.clone(), cTarget: cTarget, targets: fileTargets(request, own: cTarget), found: found, names: names, request: request.clone(), wraps: Wraps.create(0), arms: LineTexts.new(), armed: ArmList.create(0)}
+	static function of(declarations DirectorySource, request GenerationRequest, cTarget cheader.CTarget, consumes found FoundLibrary, consumes names SymbolNames, consumes own ForeignFile) returns Pasting
+		let source = SourceLines.of(declarations.text)
+		let closings = closingsOf(source.lines)
+		return Pasting{path: declarations.path.clone(), source: source, closings: closings, constant: Option.none, typeName: request.typeName.clone(), cTarget: cTarget, targets: fileTargets(request, own: cTarget), found: found, names: names, request: request.clone(), wraps: Wraps.create(0), arms: LineTexts.new(), armed: ArmList.create(0), ownFile: own, ownTexts: NamedTexts.new(), occurrences: Occurrences.create(0), types: FileTypes.new(), isNamedForTarget: false}
 	end 'of'
 
 	// judge finds the lines that do not hold for the target.
-	function judge(mutates self) throws NoLines
-		let source = DirectorySource.make(path, text: text.clone())
-		let compiled = try self.parsedOf(parsedSource(source, target: targetOf(cTarget)))
-		let every = try self.parsedOf(everyBranchOf(source))
+	function judge(mutates self, consumes refuted Option with RefutedNames) throws NoLines
+		let declarations = DirectorySource.make(path, text: source.text.clone())
+		let compiled = try self.parsedOf(parsedSource(declarations, target: targetOf(cTarget)))
+		let every = try self.parsedOf(everyBranchOf(declarations))
 		let foreignType = foreignTypeOf(compiled, typeName: typeName)
 		if not foreignType.isSome() then throw NoLines.because("{path} declares no foreign type '{typeName}' for {cTarget.rawValue}")
 		let library = foreignType.clone().unwrap().library
@@ -220,17 +337,156 @@ type Pasting
 		for held in writtenIn(compiled, typeName: typeName, constant: constant) 'compiled'
 			compiledAt.insert(held.at, value: true)
 		end 'compiled'
-		let occurrences = self.occurrencesOf(writtenIn(every, typeName: typeName, constant: constant), source: source, compiledAt: compiledAt)
-		let value = self.libraryValue(occurrences)
-		try self.judgeClause(compiled.tree.startOf(library) as Count, value: value, occurrences: occurrences)
-		var judged = KeySet.new()
-		for occurrence in occurrences 'occurrences'
-			let key = occurrence.written.key()
-			if judged.has(key) then continue 'occurrences'
-			judged.insert(key.clone(), value: true)
-			try self.judgeOne(standingFor(key, among: occurrences), value: value)
-		end 'occurrences'
+		occurrences = source.occurrencesOf(writtenIn(every, typeName: typeName, constant: constant), source: declarations, compiledAt: compiledAt)
+		let value = self.libraryValue()
+		try self.judgeClause(compiled.tree.startOf(library) as Count, value: value)
+		types.take(compiled, isOwn: false)
+		try self.takeOwn()
+		isNamedForTarget = self.namesLibrary(value)
+		let standings = standingsOf(occurrences)
+		match consumes refuted 'refuted'
+			none then try self.judgeNewTarget(standings, value: value)
+			some(refutedNames) then try self.judgeRefuted(refutedNames, standings: standings, value: value)
+		end 'refuted'
 	end 'judge'
+
+	function takeOwn(mutates self) throws NoLines
+		let written = DirectorySource.make(path, text: ownFile.text.clone())
+		let parsed = try self.parsedOf(parsedSource(written, target: targetOf(cTarget)))
+		types.take(parsed, isOwn: true)
+		let lines = SourceLines.of(ownFile.text)
+		for occurrence in lines.occurrencesOf(writtenIn(parsed, typeName: typeName, constant: constant), source: written, compiledAt: OffsetSet.new()) 'own'
+			ownTexts.insert(occurrence.written.key(), value: lines.textOf(occurrence))
+		end 'own'
+	end 'takeOwn'
+
+	// namesLibrary is whether the constant that `has library` names says value for the target already, as a file written for
+	// it does. A literal in the clause says nothing of the targets that the file was written for.
+	function namesLibrary(value String) returns bool
+		if not constant.isSome() then return false
+		for occurrence in occurrences 'occurrences'
+			if occurrence.written.kind != PastedKind.libraryName or not occurrence.isCompiled then continue 'occurrences'
+			let kept = source.textOf(occurrence)
+			if valuedText(kept, value: value) == kept then return true
+		end 'occurrences'
+		return false
+	end 'namesLibrary'
+
+	// judgeNewTarget judges the library's name and the aliases over `long`, and with one of those to change the functions too.
+	function judgeNewTarget(mutates self, standings Occurrences, value String) throws NoLines
+		for standing in standings 'names'
+			match standing.written.kind 'kind'
+				libraryName or
+				longAlias then try self.judgeOne(standing, own: self.spelledText(standing, value: value))
+				foreignFunction or
+				declaration then continue 'names'
+			end 'kind'
+		end 'names'
+		if wraps.isEmpty() and armed.isEmpty() then return
+		for standing in standings 'functions'
+			match standing.written.kind 'kind'
+				foreignFunction then try self.judgeOne(standing, own: self.keptFunction(standing))
+				libraryName or
+				longAlias or
+				declaration then continue 'functions'
+			end 'kind'
+		end 'functions'
+	end 'judgeNewTarget'
+
+	// judgeRefuted gives each refuted declaration, and each type that one is written with, what the target's own file has.
+	function judgeRefuted(mutates self, refutedNames RefutedNames, standings Occurrences, value String) throws NoLines
+		var refuted = KeySet.new()
+		var queue = StringArray.create(0)
+		for name in refutedNames 'refuted'
+			let key = keyOf(name.name, isFunction: name.isFunction)
+			if refuted.has(key) then continue 'refuted'
+			refuted.insert(key.clone(), value: true)
+			queue.push(key)
+		end 'refuted'
+		let judged = self.writtenWith(queue, standings: standings)
+		for standing in standings 'standings'
+			let key = standing.written.key()
+			if not judged.has(key) then continue 'standings'
+			match standing.written.kind 'kind'
+				libraryName or
+				longAlias then try self.judgeOne(standing, own: self.spelledText(standing, value: value))
+				foreignFunction or
+				declaration then try self.judgeOne(standing, own: self.generatedText(standing, isRefuted: refuted.has(key)))
+			end 'kind'
+		end 'standings'
+	end 'judgeRefuted'
+
+	// writtenWith are the keys of refutedKeys and of each type of the file that one of their declarations, here or in the
+	// target's own file, is written with.
+	function writtenWith(refutedKeys StringArray, standings Occurrences) returns KeySet
+		var typeNames = KeySet.new()
+		for standing in standings 'types'
+			if standing.written.kind == PastedKind.longAlias or standing.written.kind == PastedKind.declaration then typeNames.insert(standing.written.name.clone(), value: true)
+		end 'types'
+		var reached = KeySet.new()
+		var queue = refutedKeys.clone()
+		for key in refutedKeys 'named'
+			reached.insert(key.clone(), value: true)
+		end 'named'
+		var next = 0 as Count
+		while next < queue.count() 'queue'
+			let key = table.itemAt(queue, at: next)
+			next = table.successor(next)
+			var texts = StringArray.create(0)
+			for standing in standings 'standings'
+				if standing.written.key() == key then texts.push(source.textOf(standing))
+			end 'standings'
+			if ownTexts.has(key) then texts.push(ownTexts.getOr(key, fallback: "").clone())
+			for text in texts 'texts'
+				var before = ""
+				for word in codeOf(text).split(" ") 'words'
+					// The word after `function` is a function's own name.
+					let isName = before == "function"
+					before = word.clone()
+					let named = keyOf(word, isFunction: false)
+					if isName or not typeNames.has(word) or reached.has(named) then continue 'words'
+					reached.insert(named.clone(), value: true)
+					queue.push(named)
+				end 'words'
+			end 'texts'
+		end 'queue'
+		return reached
+	end 'writtenWith'
+
+	// generatedText is what the target's own file has of a declaration, at the depth that it stands at here, with what the file
+	// that is here has decided in a function or in a type of one. One that the target's own file does not declare is left out of
+	// the target where it is refuted, and stands as it is otherwise.
+	function generatedText(standing Occurrence, isRefuted bool) returns Option with String
+		let kept = source.textOf(standing)
+		let key = standing.written.key()
+		if not ownTexts.has(key) 'absent'
+			if isRefuted then return Option.none
+			return Option.some(kept)
+		end 'absent'
+		// A record that a person wrote in the place of a foreign pointer stands until it is refuted itself.
+		if not isRefuted and standing.written.isBlock and types.isReplacedPointer(standing.written.name) then return Option.some(kept)
+		var wanted = ownTexts.getOr(key, fallback: "").clone()
+		let isFunction = standing.written.kind == PastedKind.foreignFunction
+		for written in ownFile.functions.clone() if isFunction else ownFile.callbacks.clone() 'signatures'
+			if written.name != standing.written.name then continue 'signatures'
+			var calledBy = Option.none as Option with String
+			if not isFunction then calledBy = Option.some(typeName.clone())
+			wanted = decidedText(wanted, written: written, places: self.placesOf(standing), calledBy: calledBy, types: types)
+			break 'signatures'
+		end 'signatures'
+		return Option.some(indentedAs(wanted, like: kept))
+	end 'generatedText'
+
+	// placesOf are the code of the places of a declaration, standing first.
+	function placesOf(standing Occurrence) returns StringArray
+		let key = standing.written.key()
+		var places = [codeOf(source.textOf(standing))]
+		for occurrence in occurrences 'occurrences'
+			if occurrence.first == standing.first or occurrence.written.key() != key then continue 'occurrences'
+			places.push(codeOf(source.textOf(occurrence)))
+		end 'occurrences'
+		return places
+	end 'placesOf'
 
 	function parsedOf(consumes parsed ParsedSource) returns ast.ParsedModule throws NoLines
 		return match consumes parsed 'parsed'
@@ -238,27 +494,6 @@ type Pasting
 			refused(_) throws NoLines.because("{path} does not parse")
 		end 'parsed'
 	end 'parsedOf'
-
-	function occurrencesOf(written WrittenList, source DirectorySource, compiledAt OffsetSet) returns Occurrences
-		let tokens = tokensOf(source)
-		var occurrences = Occurrences.create(0)
-		for held in written 'written'
-			var first = self.lineOf(held.at)
-			let last = self.lineOf(table.predecessor(endOfDeclarationLine(tokens, from: held.at)))
-			if held.kind == PastedKind.foreignFunction 'commented'
-				while first > 0 and table.itemAt(lines, at: table.predecessor(first)).trim().startsWith("//") 'comment'
-					first = table.predecessor(first)
-				end 'comment'
-			end 'commented'
-			occurrences.push(Occurrence.make(held.clone(), first: first, last: last, isCompiled: compiledAt.has(held.at)))
-		end 'written'
-		return occurrences
-	end 'occurrencesOf'
-
-	function lineOf(at Count) returns Count
-		let (after, _) = lineStarts.binarySearch(table.successor(at))
-		return table.predecessor(after as Count)
-	end 'lineOf'
 
 	// hasFunction is whether the target has a function of the file: its header declares it, its library exports it, and no `only:`
 	// gives it to the other targets alone.
@@ -273,7 +508,7 @@ type Pasting
 	end 'hasFunction'
 
 	// libraryValue is the constant of the target's library for the functions of the file that it has.
-	function libraryValue(occurrences Occurrences) returns String
+	function libraryValue() returns String
 		var symbols = StringArray.create(0)
 		for occurrence in occurrences 'occurrences'
 			if occurrence.written.kind == PastedKind.foreignFunction and self.hasFunction(occurrence.written.name) then symbols.push(occurrence.written.name.clone())
@@ -281,25 +516,18 @@ type Pasting
 		return libraryValueText(found, symbols: symbols)
 	end 'libraryValue'
 
-	// judgeClause refuses where `has library` names no constant of the file, which could go under `#if`, and says another library.
-	function judgeClause(at Count, value String, occurrences Occurrences) throws NoLines
-		if not constant.isSome() 'literal'
-			let line = self.lineOf(at)
-			let stop = target.sum(table.itemAt(lineStarts, at: line), b: table.itemAt(lines, at: line).byteLength())
-			if codeOf(text.sliceBytes(at, endPos: stop)).startsWith(codeOf(value)) then return
-			throw NoLines.because("`has library` of '{typeName}' in {path} names no constant: give it `let {libraryConstant(typeName)} = {value}` of its own under `#if`")
-		end 'literal'
-		for occurrence in occurrences 'occurrences'
-			if occurrence.written.kind == PastedKind.libraryName then return
-		end 'occurrences'
-		let name = constant.clone().unwrap()
-		throw NoLines.because("{path} declares no `{name}`, which `has library` of '{typeName}' names: declare it there, so that {cTarget.rawValue} has `let {name} = {value}`")
+	// judgeClause refuses where `has library` names no constant, which could go under `#if`, and says another library.
+	function judgeClause(at Count, value String) throws NoLines
+		if constant.isSome() then return
+		let line = source.lineOf(at)
+		let stop = target.sum(table.itemAt(source.lineStarts, at: line), b: table.itemAt(source.lines, at: line).byteLength())
+		if codeOf(source.text.sliceBytes(at, endPos: stop)).startsWith(codeOf(value)) then return
+		throw NoLines.because("`has library` of '{typeName}' in {path} names no constant: give it `let {libraryConstant(typeName)} = {value}` of its own under `#if`")
 	end 'judgeClause'
 
 	// judgeOne decides what one declaration needs: nothing, a `#if` round its lines, or an arm of the block that it stands in.
-	function judgeOne(mutates self, standing Occurrence, value String) throws NoLines
-		let kept = self.textOf(standing)
-		let own = self.ownText(standing.written, kept: kept, value: value)
+	function judgeOne(mutates self, standing Occurrence, own Option with String) throws NoLines
+		let kept = source.textOf(standing)
 		if not standing.isCompiled 'elsewhere'
 			if not own.isSome() then return
 			if not closings.has(standing.first) then panic("safeffigen: a declaration that {cTarget.rawValue} leaves out stands under no `#if`")
@@ -308,7 +536,7 @@ type Pasting
 			armed.push(Arm.make(standing.written.clone(), own: own.clone().unwrap()))
 			return
 		end 'elsewhere'
-		if own.isSome() and own.clone().unwrap() == kept then return
+		if own.isSome() and codeOf(own.clone().unwrap()) == codeOf(kept) then return
 		if closings.has(standing.first) then throw NoLines.because(self.conditionalText(standing.written, own: own))
 		if not own.isSome() and not wraps.isEmpty() 'joined'
 			var before = table.itemAt(wraps, at: table.predecessor(wraps.count())).clone()
@@ -319,36 +547,41 @@ type Pasting
 				return
 			end 'next'
 		end 'joined'
-		wraps.push(Wrap.make(standing.first, last: standing.last, kept: kept, own: own))
+		wraps.push(Wrap.make(standing.first, last: standing.last, kept: kept, own: own.clone()))
 	end 'judgeOne'
 
-	function textOf(occurrence Occurrence) returns String
-		var held = ""
-		for at in occurrence.first to occurrence.last 'lines'
-			held = "{held}{table.itemAt(lines, at: at)}\n"
-		end 'lines'
-		return held
-	end 'textOf'
-
-	// ownText is what the target has in place of kept, or none where it has no such declaration.
-	function ownText(written Written, kept String, value String) returns Option with String
-		return match written.kind 'kind'
+	// spelledText is the library's name or an alias over `long` as the target spells it.
+	function spelledText(standing Occurrence, value String) returns Option with String
+		let kept = source.textOf(standing)
+		return match standing.written.kind 'kind'
 			libraryName gives Option.some(valuedText(kept, value: value))
-			longAlias gives Option.some(self.ownAlias(kept, isSigned: written.isSigned))
-			foreignFunction gives self.ownFunction(written.name, kept: kept)
+			longAlias gives Option.some(self.ownAlias(standing))
+			foreignFunction or
+			declaration gives panic("safeffigen: '{standing.written.name}' is spelled by the target's own file")
 		end 'kind'
-	end 'ownText'
+	end 'spelledText'
 
-	function ownFunction(symbol String, kept String) returns Option with String
-		if not self.hasFunction(symbol) then return Option.none
-		return Option.some(kept.clone())
-	end 'ownFunction'
+	// keptFunction is a function as it stands, or none where the target has no such function.
+	function keptFunction(standing Occurrence) returns Option with String
+		if not self.hasFunction(standing.written.name) then return Option.none
+		return Option.some(source.textOf(standing))
+	end 'keptFunction'
 
-	// ownAlias is an alias over `long` with the range of the target's, where it has the whole range of the other width. A narrower
-	// one is the person's, and stays.
-	function ownAlias(kept String, isSigned bool) returns String
+	// ownAlias is an alias over `long` as the target has it: the target's own where that is over another type, and else with the
+	// range of the target's `long` where it has the whole range of the other width. A narrower one is the person's, and so is
+	// one that the target's `long` holds where the file is written for the target: named for it, or standing under a `#if` that
+	// holds for it.
+	function ownAlias(standing Occurrence) returns String
+		let kept = source.textOf(standing)
+		let key = standing.written.key()
+		if ownTexts.has(key) 'own'
+			let wanted = ownTexts.getOr(key, fallback: "").clone()
+			if lastWord(codeOf(wanted)) != lastWord(codeOf(kept)) then return indentedAs(wanted, like: kept)
+		end 'own'
 		let bits = cheader.CInteger.signedLong.bits(cTarget)
 		let otherBits = 32 as Count if bits == 64 else 64 as Count
+		if bits > otherBits and standing.isCompiled and (isNamedForTarget or closings.has(standing.first)) then return kept
+		let isSigned = standing.written.isSigned
 		return kept.replace("int({rangeText(otherBits, isSigned: isSigned)})", with: "int({rangeText(bits, isSigned: isSigned)})")
 	end 'ownAlias'
 
@@ -356,13 +589,13 @@ type Pasting
 		let start = "'{written.name}' of {path} stands under a condition that holds for {cTarget.rawValue}"
 		return match own 'own'
 			some(wanted) gives "{start}: change its `#if` by hand, so that {cTarget.rawValue} has `{declarationOf(wanted)}`"
-			none gives "{start}, which has no such function: change its `#if` by hand"
+			none gives "{start}, which has no such declaration: change its `#if` by hand"
 		end 'own'
 	end 'conditionalText'
 
 	// pasted is the one run of lines that holds all that changes.
 	function pasted() returns LinesForTarget throws NoLines
-		var from = lines.count()
+		var from = source.lines.count()
 		var to = 0 as Count
 		var starts = LineNumbers.new()
 		for (at, wrap) in wraps.enumerated() 'wraps'
@@ -379,7 +612,7 @@ type Pasting
 		var written = ""
 		var at = from
 		while at <= to 'lines'
-			let line = table.itemAt(lines, at: at)
+			let line = table.itemAt(source.lines, at: at)
 			if starts.has(at) 'wrapped'
 				let wrap = table.itemAt(wraps, at: starts.getOr(at, fallback: 0))
 				written = "{written}{self.wrapped(wrap, indent: indentationAt(line, at: line.byteLength()))}"
@@ -391,7 +624,7 @@ type Pasting
 			at = table.successor(at)
 		end 'lines'
 		try self.requireArmsTaken(written, from: from, to: to)
-		let eol = lineEndBefore(text, at: text.byteLength())
+		let eol = lineEndBefore(source.text, at: source.text.byteLength())
 		return LinesForTarget.paste(PastedLines.make(table.successor(from), lastLine: table.successor(to), text: written.replace("\n", with: eol)))
 	end 'pasted'
 
@@ -400,7 +633,7 @@ type Pasting
 	function requireArmsTaken(written String, from Count, to Count) throws NoLines
 		if armed.isEmpty() then return
 		var made = StringArray.create(0)
-		for (at, line) in lines.enumerated() 'lines'
+		for (at, line) in source.lines.enumerated() 'lines'
 			if at as Count == from then made.push(written.clone())
 			if (at as Count) < from or at as Count > to then made.push("{line}\n")
 		end 'lines'
@@ -442,8 +675,6 @@ function closingsOf(lines StringArray) returns LineNumbers
 	return closings
 end 'closingsOf'
 
-typealias KeySet = table.StringMap with bool
-
 function keysOf(written WrittenList) returns KeySet
 	var keys = KeySet.new()
 	for held in written 'written'
@@ -462,17 +693,42 @@ function declarationOf(written String) returns String
 	return held.joined(separator: " ")
 end 'declarationOf'
 
-// standingFor is the occurrence of a declaration that the target compiles, or with none the first one.
-function standingFor(key String, among Occurrences) returns Occurrence
-	var first = Option.none as Option with Count
-	for (at, occurrence) in among.enumerated() 'occurrences'
-		if occurrence.written.key() != key then continue 'occurrences'
-		if occurrence.isCompiled then return occurrence.clone()
-		if not first.isSome() then first = Option.some(at as Count)
+// firstIndentation is what the first line of lines starts with.
+function firstIndentation(lines String) returns String
+	let first = (try lines.split("\n").first() otherwise panic("safeffigen: a split of no parts")).clone()
+	return indentationAt(first, at: first.byteLength())
+end 'firstIndentation'
+
+// indentedAs is lines, which end each, at the depth of those of like.
+function indentedAs(lines String, like String) returns String
+	let from = firstIndentation(lines)
+	let to = firstIndentation(like)
+	var held = StringArray.create(0)
+	for line in lines.split("\n") 'lines'
+		held.push(line.clone() if line.isEmpty() else "{to}{(try line.cutPrefix(from) otherwise line.clone())}")
+	end 'lines'
+	return held.joined(separator: "\n")
+end 'indentedAs'
+
+// standingsOf is one place of each declaration of occurrences, in the order that they are first written: the one that the target
+// compiles, or with none the first one.
+function standingsOf(occurrences Occurrences) returns Occurrences
+	var places = PlaceByKey.new()
+	var standings = Occurrences.create(0)
+	for occurrence in occurrences 'occurrences'
+		let key = occurrence.written.key()
+		if not places.has(key) 'first'
+			places.insert(key.clone(), value: standings.count())
+			standings.push(occurrence.clone())
+			continue 'occurrences'
+		end 'first'
+		let at = places.getOr(key, fallback: 0)
+		if occurrence.isCompiled and not table.itemAt(standings, at: at).isCompiled then table.setItemAt(standings, at: at, value: occurrence.clone())
 	end 'occurrences'
-	if not first.isSome() then panic("safeffigen: '{key}' is written nowhere")
-	return table.itemAt(among, at: first.unwrap()).clone()
-end 'standingFor'
+	return standings
+end 'standingsOf'
+
+typealias PlaceByKey = table.StringMap with Count
 
 // valuedText is the lines of a constant with value in place of theirs, or as they are where theirs says the same.
 function valuedText(kept String, value String) returns String
@@ -487,9 +743,16 @@ end 'valuedText'
 // codeOf is the tokens of what stands on lines, which its spacing and its comments are none of.
 function codeOf(text String) returns String
 	var words = StringArray.create(0)
-	let code = text.trim().clone()
+	// The lexer refuses a line indented far past the one above, which lines cut from a file may be.
+	var lines = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		lines.push(line.trim().clone())
+	end 'lines'
+	let code = lines.joined(separator: "\n")
+	// A file ends with a token of no text, which is left out so that the last word is one that is written.
 	for token in tokensOf(DirectorySource.make("", text: code.clone())) 'tokens'
-		if token.kind != syntax.TokenKind.newline and token.kind != syntax.TokenKind.eof then words.push(token.text(code))
+		let word = token.text(code)
+		if token.kind != syntax.TokenKind.newline and not word.isEmpty() then words.push(word.clone())
 	end 'tokens'
 	return words.joined(separator: " ")
 end 'codeOf'

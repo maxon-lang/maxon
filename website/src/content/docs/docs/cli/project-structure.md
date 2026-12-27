@@ -204,14 +204,22 @@ directory that the project reaches only through a link (a package) is not run, a
 **What is written.** Before the compile, the header and the library of an entry are read, unless an agreement holds (below),
 and what the declarations lack is written as [`safeffi generate`](/docs/cli/#writing-foreign-declarations) writes it: a new file
 whole, and to a file that is there the functions that the header has gained and the declarations that they use, changing no
-line. Additions to a file that is there are written only where the program compiles with them and nothing of it differs;
-otherwise the build reports the errors and writes nothing. A file with a mark to decide is written as it is, the compile
+line. What is written, a new file and additions alike, is written only where the program compiles with it and nothing of it
+differs; otherwise the build reports the errors and writes nothing. A file with a mark to decide is written as it is, the compile
 refuses each mark at its place (`E3011`), and additions to a file without one wait until no mark is left. A file that is
 written for the first time is written only where the header and the library of every entry that names it as `output`,
-whatever its target, can be read. What was written is said on standard error. `maxon test` writes into the project's
+whatever its target, can be read; after that each target needs only its own
+([One File for Several Targets](/docs/language/build-system/#one-file-for-several-targets)). What was written is said on standard error. `maxon test` writes into the project's
 sources, never into its staged copy of them. Where a file changed while the build was reading it, the build writes nothing
 and ends with an error that names it, and the next build starts from the new text. What was written stays where the compile
 then fails.
+
+**Two libraries in one directory** share what the directory declares, since its files are one module: a constant, a
+typealias or a record that both headers declare is written once. A build writes each entry's file beside what the directory
+declares and what it writes for the entries before it. Where the two headers give such a name differently, an E3937 says so;
+where a file is to be written for the first time and the directory holds a name of the header for something else, or the
+foreign type's own name already, the entry is E3939. Either way nothing is written, and each library takes a directory of
+its own.
 
 Builds take turns to write by the lock `.maxon/foreign.lock` beside the project file, which a build holds only while it
 writes. A build that finds it held says `waiting for another build to write C declarations: <path>` once on standard error.
@@ -233,16 +241,36 @@ Windows the DLL alone is looked in, so there it is always E3937. A function of t
 foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
 error says so.
 
+**An entry with no `target:`** is for every target, so where the header differs between two of them no one declaration
+holds, and writing it anew for one only moves the error to the other. Its E3937 says so: give each target an entry of its
+own, with `target:` and the same `output:`.
+
+**A file that several targets share** is compared by each target's build with that target's header and library, in the
+branches of the file that hold for it. Its E3937 never says to delete the file. Where the file lacks the target's library
+name, or holds a type, a constant or a function that `safeffi generate` writes otherwise for this target or not at all,
+one E3937 names lines of the file and gives the lines to paste over them, which keep what the other targets have and add
+the target's own under `#if`; `check`, `lint`, `safeffi check` and the language server give the same lines. Where no lines can be given, an E3937 says what to
+change by hand. Each declaration that differs has an E3937 of its own beside it.
+
+A constant or an enumerator of such a file that this target's header does not have differs: its E3937 comes with the lines
+that put it under `#if` for the targets that have it. One of your own, which no header has, is refused the same way, so
+move it to another file of the directory. A constant under another target's `#if` is not judged, and the names that
+`has library` reads are no constants of C.
+
 **What else a comparison says** refutes nothing and fails nothing:
 
 - **A type that no entry covers.** An entry compares one foreign type. Another foreign type of the program that names the
   entry's library is compared with no header: `build`, `run`, `test`, `check` and `lint` say so in a `warning:` line at the
   type, and an entry of its own compares it. `maxon safeffi check` reports it among the types that no entry covers. The
   editor says nothing of it.
-- **A name that is taken.** Where the declarations hold a name for something else than the header means by it, or the
-  foreign type has a member of a function's name, what needs the name is not added. Every command that compares says so at
-  each run, on standard error, in the words of `safeffi generate` under a `warning:` line that names the file and the entry.
-  A compile that takes an agreement says it too.
+- **A constant that the header of a one-target file does not have.** A constant or an enumerator of the file that no header of
+  the entry has may be your own, so it is a `warning:` line at its declaration, `'mine' is in no given header, so nothing
+  compares it`, which every command that compares says.
+- **What cannot be added.** Where the declarations hold a name for something else than the header means by it, or the
+  foreign type has a member of a function's name, or they declare what would be added only under a condition that does not
+  hold for the target, what needs the name is not added. Every command that compares says so at each
+  run, on standard error, in the words of `safeffi generate` under a `warning:` line that names the file and the entry; for
+  a condition they name the file and the condition to change. A compile that takes an agreement says it too.
 - **A condition.** A declaration that agrees only on a condition (`agrees if C writes nothing to ...`) is the choice that
   was made at its mark, and `build`, `run`, `test`, `check` and `lint` say nothing of it.
   `maxon safeffi check <dir>` shows the conditions of the types that entries cover.
@@ -261,6 +289,12 @@ header where one holds; `lint` and `safeffi check` read the headers each time. T
 project ([The language server](/docs/cli/#the-language-server)). A directory or a single file that no target builds is compiled with no
 settings, so it has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
 
+A [file of declarations that several targets share](/docs/language/build-system/#one-file-for-several-targets) holds only for the
+targets that have an entry for it. `lint` and `fix` of a described source root judge those alone and name the others in one
+line on standard error, as `note: not judged for arm64-linux, arm64-macos and wasm32-wasi, for which app.maxproj has no
+entry for a file that targets share: src/total/total.maxon`; where the host is left out, `lint` says nothing of the
+declarations. Where no target has an entry for every such file, they judge every target, as for a project that shares none.
+
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it
 was:
@@ -269,7 +303,8 @@ was:
 - the standard library's files;
 - the header, what it includes and the library's file, by their contents and places, and each path at which the reading
   found nothing;
-- what the files of the declarations' directory declare (comments and layout do not count);
+- what the files of the declarations' directory declare for the target (comments and layout do not count, and what stands
+  under a condition that does not hold for it counts only where something could not be added);
 - what the compiled program declares that crosses to C: each foreign function with the types of its parameters and result,
   and each top-level constant and typealias of the module of the declarations.
 

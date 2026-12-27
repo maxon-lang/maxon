@@ -177,7 +177,13 @@ last comparison rested on has changed. It writes what the declarations lack: the
 otherwise the functions that the header has gained, with what they use. **No line that is there is changed.** Before it
 places the executable it compares the declarations with the header and the library, and where one is not what C has it fails,
 naming it, and leaves the executable of the build before ([E3937](/docs/cli/error-codes/#e3937--foreigndiffers)): correct the
-declaration, or delete it and build again, which writes it from the header. A function that the library's file lacks fails
+declaration, or delete it and build again, which writes it from the header. A file that
+[several targets share](#one-file-for-several-targets) is not deleted, and where the header differs between two targets of an
+entry that is for both, give each target an entry of its own. A constant or an enumerator of the written file that the header
+does not have may be your own: where the file is of one target, every command that compares says on standard error that
+its entry does not compare it, and goes on; a file that several targets share is
+[refused for it](#one-file-for-several-targets). A new file or additions that the program does not compile
+with are not written, but for a mark that is left to decide. A function that the library's file lacks fails
 the build too, unless the library needs one that is not of the system's own and may have it, where it is a warning
 ([C libraries](/docs/cli/project-structure/#c-libraries)): a function of the system's C library is declared in a foreign type of its
 own. Where the header does not settle a type, the file holds a mark such as `DecidePointer`, and the program does not
@@ -199,10 +205,13 @@ headers that the header includes), `macros:` (C macros to read it with) and `tar
   project file itself opens. `header` is a path, and is not searched for in `includes`.
 - `output` is a `.maxon` file below the source root that the build compiles, in a directory that the build reads.
 - **A target takes one entry for each output.** An entry with `target:` is for that target alone, and one without is for
-  every target.
+  every target. Entries of different targets may name one `output:` under one name, which is then
+  [one file for them all](#one-file-for-several-targets).
 - **An entry compares one foreign type**, the one called `name` in `output`. Another foreign type of the program that names
   the entry's library is compared with no header, which `build`, `run`, `test`, `check` and `lint` say at the type: give it
   an entry of its own.
+- **Entries whose files stand in one directory share its declarations**: what two headers both declare is written once. Where
+  the headers differ on it, give each library a directory of its own.
 - An entry whose header or library is not there fails the build ([E3939](/docs/cli/error-codes/#e3939--foreignentry)). To build where
   they are absent, as on a machine without the library's SDK, leave the entry out of the list: the build then compiles the
   declarations as they are.
@@ -219,6 +228,112 @@ export function app() returns ExitCode
 	return 0
 end 'app'
 ```
+
+### One File for Several Targets
+
+A library's file is often called otherwise on each system, as `total.dll`, `libtotal.so` and `libtotal.dylib`. Give each
+target an entry of its own, and name one `output:` in all of them, under one `name`:
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	let windows = ForeignLibrary.create("Total", header: "vendor/total.h", library: "total.dll", output: "src/total/total.maxon", target: "x64-windows")
+	let linux = ForeignLibrary.create("Total", header: "vendor/total.h", library: "libtotal.so", output: "src/total/total.maxon", target: "x64-linux")
+	let macos = ForeignLibrary.create("Total", header: "vendor/total.h", library: "libtotal.dylib", output: "src/total/total.maxon", target: "arm64-macos")
+	Build.build("src", output: "app", foreignLibraries: [windows, linux, macos])
+	return 0
+end 'app'
+```
+
+For a header that declares `typedef long total_id;` and `total_id total(total_id a, int b);`, the first build, whichever of
+the three targets it is for, writes:
+
+```maxon
+// total.h as total.dll gives it on x64-windows, written by Maxon.
+
+#if os(Windows)
+	let totalLibrary = "total.dll"
+#elseif os(Linux)
+	let totalLibrary = "libtotal.so"
+#elseif os(macOS)
+	let totalLibrary = "libtotal.dylib"
+#endif
+
+#if os(Windows)
+	typealias total_id = int(i32.min to i32.max) implements CLong
+#elseif os(Linux) or os(macOS)
+	typealias total_id = int(i64.min to i64.max) implements CLong
+#endif
+
+foreign type Total has library totalLibrary
+	// total_id total(total_id a, int b);
+	foreign function total(a total_id, b CInt) returns total_id
+end 'Total'
+```
+
+**The first writing** takes the header as the target at hand reads it, and the library of every entry that names the file,
+so every library has to be there, or the build fails with [E3939](/docs/cli/error-codes/#e3939--foreignentry) naming it. Three
+things alone are written under `#if`: the library's name, by `os(...)`, and by `arch(...)` too where two targets of one
+system need it; an alias over C's `long` or `unsigned long`, whose range is another on Windows; and a function that the
+`only:` of some of the entries does not give. All else is written once, and the comment of a record gives no size.
+
+**Each target keeps its own.** Once the file is there, a target needs only its own library. Its build reads its own header,
+and compares and completes what holds for it in the file: it judges and changes nothing of another target's branch. A
+function that the header has gained is added, under `#if` where the `only:` of another entry does not give it. A function or
+a constant that the header has and the file declares only under a condition that does not hold for the target is not added
+again: every command that compares says so, with the file and the condition to change.
+
+**What the writer cannot know** is what another target's header says. A type that differs between targets otherwise than a
+`long` does (as `wchar_t`, or `char` on arm64 Linux), a constant that does (as `sizeof(long)`), and a function, a constant or
+an enumerator that one header lacks are written as the writing target has them, and the build of the other target fails with
+[E3937](/docs/cli/error-codes/#e3937--foreigndiffers). Where the declaration would be written otherwise for that target, or that
+target's header does not have it, one error gives the lines of the file to replace and the lines to paste there, which give
+each target its own under `#if`. Paste them as they are.
+
+**A constant of your own** in such a file, which no header has, is refused the same way: move it to another file of the
+directory. A constant under another target's `#if` is not judged, and the names that `has library` reads are no constants
+of C.
+
+**What was decided stays.** A function, or a function type, that the lines write again for a target takes in the place of
+each mark the choice that the file has there, so a decision is made once for every target. A mark stands in the pasted line
+only where the file has no choice for it, or where its choice does not fit that target's type. What a function's comment
+offers instead of what is written (`consumes`, `Option with T`, `Array with T`, `ForeignPointer`) stays in the same way, as
+does a `type` written in the place of a `foreign pointer`. A function that is written alike for the targets, once the types
+it takes have their arms, is not written twice.
+
+**A range narrowed by hand** over `CLong` or `CUlong` is kept where the target's C type holds it: in an arm that holds for
+the target, or in a file whose library constant already names that target's library.
+
+**A second target of one system**, such as `arm64-linux` listed beside `x64-linux`, may stand in an `os(...)` arm that holds
+for both. Where it needs another declaration than the first, the lines are a condition to change by hand: the error names
+the declaration, and `arch(...)` tells the two apart.
+
+**An entry with no `target:`** whose library the project file works out for the host writes and reads one file on every
+host. Where the header has a `typedef` of its own over `long`, give each target an entry of its own.
+
+**A target listed later**, for a file that was written without it, is told the same way, with the library's name and every
+other line that it needs in one error. A file written for x64 Windows alone, with `linux` listed since:
+
+```text
+error E3937: src\total\total.maxon:1:1: src/total/total.maxon, which the C library `Total` of app.maxproj writes for several targets, does not hold for x64-linux: replace lines 3 to 5 of it with these, which give each target its own under `#if`:
+#if os(Windows)
+	let totalLibrary = "total.dll"
+#elseif os(Linux)
+	let totalLibrary = "libtotal.so"
+#endif
+
+#if os(Windows)
+	typealias total_id = int(i32.min to i32.max) implements CLong
+#elseif os(Linux)
+	typealias total_id = int(i64.min to i64.max) implements CLong
+#endif
+```
+
+`maxon check` and `maxon safeffi check` with `--target=x64-linux` give the same lines and write nothing, as do `lint` and the
+language server for the targets that they check.
+
+**`maxon lint` and `maxon fix`** judge a program with such a file for the targets that have an entry for it, since no other
+can compile it, and say in a `note:` line which targets they leave out.
 
 ## The Command Line Wins
 

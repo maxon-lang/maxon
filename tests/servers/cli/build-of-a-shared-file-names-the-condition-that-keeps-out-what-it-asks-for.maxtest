@@ -1,0 +1,58 @@
+// What the writing target has and its file declares only under another target's condition is said by name, with the condition
+// to change, and is added once the condition is gone.
+
+let LimitHeader = "#define LIMIT 4\nint total(int a, int b);\n"
+
+let AskedRowHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+// The entry of Linux asks for the rows and the entry of Windows does not, until it is widened.
+let TotalOnly = ", only: [\"total\"]"
+
+let TotalAndRows = ", only: [\"total\", \"total_of_*\"]"
+
+function heldUnder(condition String, target String, name String) returns String
+	return "not added:\n- declared in decls.maxon under {condition}, which does not hold for {target}: change that condition\n    {name}\n"
+end 'heldUnder'
+
+// expectConditionNamed holds the build and the check for target to say lines, and to stop for neither.
+function expectConditionNamed(project ForeignBuild, target String, lines String) throws TestFailure
+	project.rewrite("asked ")
+	let said = try project.builtFor(target, what: "the build for {target}")
+	try expectOnce(said, needle: lines, what: "the build for {target}")
+	let checked = try project.expectAccepted([harness.CheckCommandName, "--target={target}", "src"], what: "the check for {target}")
+	try expectOnce(checked, needle: lines, what: "the check for {target}")
+end 'expectConditionNamed'
+
+test 'a function that only asks for under a condition of another target is added once the condition is gone'
+	let entries = windowsAndLinux(TotalOnly, linuxMore: TotalAndRows)
+	let project = sharedBuild("shared-asked-function", header: AskedRowHeader, entries: entries, libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build that adds the rows for Linux")
+	try project.expectDeclares("\t#if os(Linux)\n", what: "the file of both targets")
+	project.write(harness.StagedProjectFileName, content: foreignProject(windowsAndLinux(TotalAndRows, linuxMore: TotalAndRows)))
+	try expectConditionNamed(project, target: SharedWindowsTarget, lines: heldUnder("`#if os(Linux)`", target: SharedWindowsTarget, name: "total_of_every_row"))
+	// A person takes the block of Linux out, so that the next build has the function to add for Windows.
+	let written = project.declarations()
+	let parts = written.split("\t#if os(Linux)\n")
+	let after = (try parts.get(1) otherwise panic("the gate could not run — the file holds no block")).split("\t#endif\n")
+	project.write(ForeignDeclarationsName, content: "{(try parts.get(0) otherwise panic("the gate could not run — the file holds no block"))}{(try after.get(1) otherwise panic("the gate could not run — the block has no end"))}")
+	project.rewrite("removed ")
+	let said = try project.builtFor(SharedWindowsTarget, what: "the build after the block is gone")
+	try Expect.isFalse(said.contains("not added:"), message: "the build keeps what it said of the block:\n{said}")
+	try project.expectDeclares("foreign function total_of_every_row(", what: "the file after the block is gone")
+	project.discard()
+end 'a function that only asks for under a condition of another target is added once the condition is gone'
+
+test 'a constant in the else of another targets condition is named with that condition until it is gone'
+	let project = sharedBuild("shared-asked-constant", header: LimitHeader, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.decide("let LIMIT = 4 as CInt\n", to: "#if os(Linux)\n#else\n\tlet LIMIT = 4 as CInt\n#endif\n")
+	try expectConditionNamed(project, target: SharedLinuxTarget, lines: heldUnder("the `#else` of `#if os(Linux)`", target: SharedLinuxTarget, name: "LIMIT"))
+	try project.decide("#if os(Linux)\n#else\n\tlet LIMIT = 4 as CInt\n#endif\n", to: "#if os(Windows)\n\tlet LIMIT = 4 as CInt\n#endif\n")
+	try expectConditionNamed(project, target: SharedLinuxTarget, lines: heldUnder("`#if os(Windows)`", target: SharedLinuxTarget, name: "LIMIT"))
+	try project.decide("#if os(Windows)\n\tlet LIMIT = 4 as CInt\n#endif\n", to: "let LIMIT = 4 as CInt\n")
+	project.rewrite("gone ")
+	let said = try project.builtFor(SharedLinuxTarget, what: "the build after the condition is gone")
+	try Expect.isFalse(said.contains("not added:"), message: "the build keeps what it said of the condition:\n{said}")
+	project.discard()
+end 'a constant in the else of another targets condition is named with that condition until it is gone'

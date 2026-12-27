@@ -373,6 +373,21 @@ function noticeLines(notices ForeignNotices, program ComparedProgram) returns Op
 end 'noticeLines'
 
 // ForeignAgreement is what a file of an agreement holds.
+// DeclaredAsKept is what an agreement holds of the directory's declarations: their digest, which takes in what only other
+// branches declare where a name kept something out, as what is said of that rests on them.
+type DeclaredAsKept
+	var digest as table.Digest
+	var keptApart as bool
+
+	static function make(consumes digest table.Digest, keptApart bool) returns DeclaredAsKept
+		return DeclaredAsKept{digest: digest, keptApart: keptApart}
+	end 'make'
+
+	function matches(declarations safeffigen.DirectoryDeclarations) returns bool
+		return declarations.digest(keptApart).equals(digest)
+	end 'matches'
+end 'DeclaredAsKept'
+
 type ForeignAgreement
 	var keys as AgreementKeys
 	// declared is the digest of what the directory of the declarations declares, and crossing that of what was compared of the
@@ -391,6 +406,10 @@ type ForeignAgreement
 	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom Option with String, consumes asked cheader.AskedPaths, consumes notices ForeignNotices, consumes taken String) returns Self
 		return Self{keys: keys, declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken}
 	end 'make'
+
+	function declaredAsKept() returns DeclaredAsKept
+		return DeclaredAsKept.make(declared.clone(), keptApart: not taken.isEmpty())
+	end 'declaredAsKept'
 
 	// content is the file: a digest of its contents stands before them, so that none that is damaged is taken for whole.
 	function content() returns ByteArray
@@ -680,20 +699,20 @@ type AskedPlan
 	var asked as AskedAgreement
 	var plan as DeclarationsPlan
 
-	static function of(asked AskedAgreement, options Options) returns AskedPlanned throws ast.OutputRefusal
-		return AskedPlan.ofPlanned(asked, planned: try plannedDeclarations(asked.line, options: options))
+	static function of(asked AskedAgreement, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk()) returns AskedPlanned throws ast.OutputRefusal
+		return AskedPlan.ofPlanned(asked, planned: try plannedDeclarations(asked.line, sharers: sharers, options: options, over: over))
 	end 'of'
 
 	// ofReading is the plan of a session that keeps reading in memory: of the declarations as over or the disk has them, with no
 	// agreement to ask or to keep.
-	static function ofReading(line GenerationLine, reading ForeignReading, options Options, over project.SourceFiles, kept KeptBare) returns AskedPlanned throws ast.OutputRefusal
+	static function ofReading(line GenerationLine, sharers GenerationLines, reading ForeignReading, options Options, over project.SourceFiles, kept KeptBare) returns AskedPlanned throws ast.OutputRefusal
 		let asked = AskedAgreement.make(line, from: table.workingDirectory(), place: Option.none, use: AgreementUse.read, standing: AgreementStanding.reads(AgreementReason.noCache))
-		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(line, reading: reading.clone(), options: options, over: over, kept: kept))
+		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(line, sharers: sharers, reading: reading.clone(), options: options, over: over, kept: kept))
 	end 'ofReading'
 
-	// again is the plan of the declarations as they are now, with the header and the library as they were read.
-	function again(options Options) returns AskedPlanned throws ast.OutputRefusal
-		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(plan.line, reading: plan.reading.clone(), options: options))
+	// again is the plan of the declarations as over or the disk has them now, with the header and the library as they were read.
+	function again(options Options, over project.SourceFiles) returns AskedPlanned throws ast.OutputRefusal
+		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(plan.line, sharers: plan.sharers.clone(), reading: plan.reading.clone(), options: options, over: over))
 	end 'again'
 
 	static function ofPlanned(asked AskedAgreement, consumes planned PlannedDeclarations) returns AskedPlanned
@@ -878,7 +897,7 @@ function standingAt(place AgreementPlace, line GenerationLine, options Options, 
 		unparsed or
 		refused then return AgreementStanding.reads(AgreementReason.declarationsChanged)
 	end 'present'
-	if not present.directory.declared.digest().equals(agreement.declared) then return AgreementStanding.reads(AgreementReason.declarationsChanged)
+	if not agreement.declaredAsKept().matches(present.directory.declared) then return AgreementStanding.reads(AgreementReason.declarationsChanged)
 	markUsed(Option.some(place.stamp), path: place.path, bytes: content)
 	return AgreementStanding.holds(agreement, seen: present.seen.clone())
 end 'standingAt'

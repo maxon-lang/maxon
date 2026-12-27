@@ -108,14 +108,48 @@ union FactNotGathered implements Error
 	end 'text'
 end 'FactNotGathered'
 
+// HeaderClaim is what a header that has no constant of the name of one of the program leaves to be said.
+enum HeaderClaim
+	// The program's own, of which nothing is said.
+	own
+	// A constant of a file of declarations of one target: a line says that its entry does not compare it.
+	noted
+	// A constant of a file that several targets share, which differs.
+	required
+end 'HeaderClaim'
+
+// ClaimedFile is a file of declarations whose constants are held to the header: every one but those that a `has library` of
+// the program reads, which are no constants of C.
+type ClaimedFile
+	var output as String
+	var claim as HeaderClaim
+	var libraryConstants as ast.DeclRefList
+
+	static function of(p ast.Project, declared ast.TypeIDList, output String, claim HeaderClaim) returns ClaimedFile
+		var read = ast.DeclRefList.create(0)
+		for t in declared 'types'
+			for library in ForeignDeclaration.of(p, t: t).clause(p) 'clause'
+				read.append(library.through.clone())
+			end 'clause'
+		end 'types'
+		return ClaimedFile{output: output.clone(), claim: claim, libraryConstants: read}
+	end 'of'
+
+	function claimOn(ref ast.DeclRef, kind ConstantKind, file String) returns HeaderClaim
+		if kind != ConstantKind.constant or not project.samePlace(file, b: output) or ast.holdsRef(libraryConstants, ref: ref) then return HeaderClaim.own
+		return claim
+	end 'claimOn'
+end 'ClaimedFile'
+
 // ComparedConstant is a top-level `let` or `typealias` that a constant or an enum of C may have the name of.
 type ComparedConstant
 	var declared as PlacedName
 	var kind as ConstantKind
 	var fact as ConstantFact
+	var claim as HeaderClaim
 
-	static function make(consumes declared PlacedName, kind ConstantKind, consumes fact ConstantFact) returns ComparedConstant
-		return ComparedConstant{declared: declared, kind: kind, fact: fact}
+	static function make(consumes declared PlacedName, kind ConstantKind, consumes fact ConstantFact, claim HeaderClaim = HeaderClaim.own) returns ComparedConstant
+		return ComparedConstant{declared: declared, kind: kind, fact: fact, claim: claim}
 	end 'make'
 
 	// gathered is the fact, for the comparison alone, which asks for no other than one it needs.
@@ -144,7 +178,7 @@ type ComparedProgram
 	var uncovered as UncoveredTypes
 
 	// of gathers what is compared of the foreign types of p, in their order, and beside them. p compiled with no error.
-	static function of(p ast.Project, types ast.TypeIDList, defines projectfile.Defines) returns ComparedProgram
+	static function of(p ast.Project, types ast.TypeIDList, defines projectfile.Defines, claimed Option with ClaimedFile = Option.none) returns ComparedProgram
 		let ms = ast.ModuleState.ofProject()
 		var reads = ast.TargetReads.none()
 		let scope = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
@@ -153,7 +187,7 @@ type ComparedProgram
 		for t in types 'types'
 			compared.push(ComparedType.of(p, ms: ms, t: t, source: source, defines: defines))
 		end 'types'
-		return ComparedProgram{target: p.targetReadBy(reads).clone(), wideUnit: scope.wideUnit(), wideBytes: scope.textUnitBytes(true), types: compared, constants: comparedConstants(p, ms: ms, types: types), uncovered: UncoveredTypes.create(0)}
+		return ComparedProgram{target: p.targetReadBy(reads).clone(), wideUnit: scope.wideUnit(), wideBytes: scope.textUnitBytes(true), types: compared, constants: comparedConstants(p, ms: ms, types: types, claimed: claimed), uncovered: UncoveredTypes.create(0)}
 	end 'of'
 
 	// ofEntry is of the one foreign type called typeName that the file at output declares, or of no type where it declares none,
@@ -161,7 +195,8 @@ type ComparedProgram
 	static function ofEntry(p ast.Project, typeName String, output String, options Options) returns ComparedProgram
 		let declared = foreignLibraryTypes(p)
 		let compared = entryTypes(p, declared: declared, typeName: typeName, output: output)
-		var program = ComparedProgram.of(p, types: compared, defines: options.defines)
+		let claim = HeaderClaim.noted if sharingLines(output, options: options).isEmpty() else HeaderClaim.required
+		var program = ComparedProgram.of(p, types: compared, defines: options.defines, claimed: Option.some(ClaimedFile.of(p, declared: declared, output: output, claim: claim)))
 		for t in uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target) 'uncovered'
 			// What is compared here is covered, whatever entries the options list.
 			if compared.contains(t) then continue 'uncovered'
@@ -215,21 +250,21 @@ end 'UncoveredType'
 typealias UncoveredTypes = Array with UncoveredType
 
 // comparedConstants are the constants and number types of the modules that declare one of the types, each module once.
-function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ComparedConstants
+function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList, claimed Option with ClaimedFile) returns ComparedConstants
 	var modules = DeclaringModules.create(0)
 	var constants = ComparedConstants.create(0)
 	for t in types 'types'
 		let module = ForeignDeclaration.of(p, t: t).module
 		if modules.contains(module) then continue 'types'
 		modules.push(module)
-		addConstantsOf(constants, p: p, ms: ms, module: module)
+		addConstantsOf(constants, p: p, ms: ms, module: module, claimed: claimed)
 	end 'types'
 	return constants
 end 'comparedConstants'
 
 typealias DeclaringModules = Array with diag.ModuleID
 
-function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms ast.ModuleState, module diag.ModuleID)
+function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms ast.ModuleState, module diag.ModuleID, claimed Option with ClaimedFile)
 	let m = ast.modIndex(module)
 	for (i, declaration) in p.moduleAt(m).decls.enumerated() 'declarations'
 		let found = programName(declaration)
@@ -241,7 +276,13 @@ function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms a
 			constant gives constantFact(p, ms: ms, ref: ref)
 			enumType gives typeFact(p, ms: ms, ref: ref)
 		end 'kind'
-		constants.push(ComparedConstant.make(PlacedName.make(named.name.clone(), at: declaredAt(p, m: m, node: named.node)), kind: named.kind, fact: fact))
+		let at = declaredAt(p, m: m, node: named.node)
+		var claim = HeaderClaim.own
+		match claimed 'claimed'
+			some(file) then claim = file.claimOn(ref, kind: named.kind, file: at.file)
+			none then break
+		end 'claimed'
+		constants.push(ComparedConstant.make(PlacedName.make(named.name.clone(), at: at.clone()), kind: named.kind, fact: fact, claim: claim))
 	end 'declarations'
 end 'addConstantsOf'
 

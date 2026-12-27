@@ -1,0 +1,38 @@
+let ThreeLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#elseif os(macOS)\n\tlet totalLibrary = \"libtotal-macho-arm64.dylib\"\n#endif\n"
+
+let ThreeLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux) or os(macOS)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
+function threeEntries() returns String
+	return "{windowsAndLinux()}, {sharedEntry(SharedMacosTarget, library: SharedMacosLibrary)}"
+end 'threeEntries'
+
+let ThreeLibraries = [SharedWindowsLibrary, SharedLinuxLibrary, SharedMacosLibrary]
+
+test 'one file is written for three targets, and the build of each agrees with it'
+	let project = sharedBuild("shared-three", header: LongTotalHeader, entries: threeEntries(), libraries: ThreeLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares(ThreeLibraryNames, what: "the file written for three")
+	try project.expectDeclares(ThreeLongAliases, what: "the file written for three")
+	let written = project.declarations()
+	project.rewrite("a ")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux")
+	_ = try project.builtFor(SharedMacosTarget, what: "the build for macOS")
+	try Expect.equal(project.declarations(), expected: written, message: "a build wrote the file")
+	project.discard()
+end 'one file is written for three targets, and the build of each agrees with it'
+
+test 'a third target listed later is given the lines to paste'
+	let project = sharedBuild("shared-third", header: LongTotalHeader, entries: windowsAndLinux(), libraries: ThreeLibraries)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build, for two")
+	project.write(harness.StagedProjectFileName, content: foreignProject(threeEntries()))
+	let said = try project.expectRefused(project.buildFor(SharedMacosTarget), code: "E3937", wanted: [LinesMarker, "\"{SharedMacosLibrary}\""], what: "the build for the third target")
+	try project.expectPasted(said)
+	let pastedText = project.declarations()
+	_ = try project.builtFor(SharedMacosTarget, what: "the build for macOS after the paste")
+	project.rewrite("a ")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux after the paste")
+	project.rewrite("b ")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after the paste")
+	try Expect.equal(project.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+	project.discard()
+end 'a third target listed later is given the lines to paste'

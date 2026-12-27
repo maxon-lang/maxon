@@ -1,0 +1,71 @@
+// What a person decided in a file that two targets share, in the lines that give the second target its own.
+
+// A record that differs, under a function that takes its address and a foreign pointer of the same file.
+let DecidedPointerHeader = "struct handle;\n#ifdef _WIN32\nstruct row \{ int a; int b; \};\n#else\nstruct row \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct handle *h, struct row *p);\n"
+
+// A function that C calls, whose `wchar_t` differs, beside the function that takes it.
+let DecidedCallbackHeader = "#include <wchar.h>\ntypedef void (*visit)(const wchar_t *text, int *count, wchar_t mark);\nint total(int a, int b);\nint total_of_every_row(visit f);\n"
+
+// A function of which one parameter has another type on Linux, another stays, and a third is no pointer.
+let UnfitDecisionHeader = "#ifdef _WIN32\nint total_of_every_row(long *n, int *m, int scale);\n#else\nint total_of_every_row(int *n, int *m, double scale);\n#endif\nint total(int a, int b);\n"
+
+// A record of the C library's headers, which is written as a `foreign pointer`, beside a record that differs.
+let ReplacedPointerHeader = "#include <time.h>\n#ifdef _WIN32\nstruct row \{ int a; int b; \};\n#else\nstruct row \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct timespec *c, struct row *p);\n"
+
+let TimeRecord = "type timespec\n\tvar tv_sec as CInt64\n\tvar tv_nsec as CLong\n\n\tstatic function zeroed() returns Self\n\t\treturn Self\{tv_sec: 0, tv_nsec: 0\}\n\tend 'zeroed'\nend 'timespec'\n"
+
+// writtenByWindows is a project whose file was written for Windows, its marks still open.
+function writtenByWindows(name String, header String) returns ForeignBuild throws TestFailure
+	let project = sharedBuild(name, header: header, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.expectRefused(project.buildFor(SharedWindowsTarget), code: "E3011", wanted: ["Decide"], what: "the first build, of a file with a mark")
+	return project
+end 'writtenByWindows'
+
+test 'a decided pointer stands where only the record under it differs'
+	let project = try writtenByWindows("shared-decided-pointer", header: DecidedPointerHeader)
+	try project.decide("h handle, p DecidePointer", to: "consumes h handle, sets p row")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	let said = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "var b as CInt64"])
+	try Expect.isFalse(said.contains("DecidePointer"), message: "the lines take the decision back:\n{said}")
+	try project.expectDeclares("foreign function total_of_every_row(consumes h handle, sets p row) returns CInt", what: "the pasted file")
+	project.discard()
+end 'a decided pointer stands where only the record under it differs'
+
+test 'a decided callback and its decided parameters stand where the type of the callback differs'
+	let project = try writtenByWindows("shared-decided-callback", header: DecidedCallbackHeader)
+	try project.decide("DecidePointer, DecidePointer", to: "WideText, ForeignPointer")
+	try project.decide("f DecideCallback", to: "f visit")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	let said = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "WideText, ForeignPointer, CInt32"])
+	try Expect.isFalse(said.contains("DecidePointer") or said.contains("DecideCallback"), message: "the lines take a decision back:\n{said}")
+	try project.expectDeclares("foreign function total_of_every_row(f visit) returns CInt", what: "the pasted file")
+	project.discard()
+end 'a decided callback and its decided parameters stand where the type of the callback differs'
+
+test 'a decision that does not fit the type of the other target keeps its mark, and its neighbour stands'
+	let project = try writtenByWindows("shared-decided-unfit", header: UnfitDecisionHeader)
+	try project.decide("n DecidePointer, m DecidePointer", to: "sets n CLong, sets m CInt")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	let said = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker, "foreign function total_of_every_row(n DecidePointer, sets m CInt, scale CDouble) returns CInt"], what: "the build for Linux")
+	try project.expectPasted(said)
+	_ = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3011", wanted: ["DecidePointer"], what: "the build for Linux, of the mark that is left")
+	project.rewrite("a ")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows, which does not read that mark")
+	try project.decide("n DecidePointer", to: "sets n CInt")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux after its own decision")
+	project.rewrite("b ")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after both decisions")
+	project.discard()
+end 'a decision that does not fit the type of the other target keeps its mark, and its neighbour stands'
+
+test 'a record that a person wrote in the place of a foreign pointer stands'
+	let project = sharedBuild("shared-decided-record", header: ReplacedPointerHeader, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.expectRefused(project.buildFor(SharedWindowsTarget), code: "E3011", wanted: ["DecidePointer"], what: "the first build, of a file with a mark")
+	try project.decide("foreign pointer timespec\n", to: TimeRecord)
+	try project.decide("c timespec, p DecidePointer", to: "mutates c timespec, sets p row")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	let said = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "var b as CInt64"])
+	try Expect.isFalse(said.contains("foreign pointer timespec"), message: "the lines take the record back:\n{said}")
+	try project.expectDeclares("foreign function total_of_every_row(mutates c timespec, sets p row) returns CInt", what: "the pasted file")
+	project.discard()
+end 'a record that a person wrote in the place of a foreign pointer stands'

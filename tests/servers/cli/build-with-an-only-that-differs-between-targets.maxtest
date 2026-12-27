@@ -1,0 +1,42 @@
+let WindowsOnlyRow = "\t#if os(Windows)\n\t\t// int total_of_every_row(int a);\n\t\tforeign function total_of_every_row(a CInt) returns CInt\n\t#endif\n"
+
+let OnlyTotal = ", only: [\"total\"]"
+
+let OnlyBoth = ", only: [\"total\", \"total_of_every_row\"]"
+
+// expectRowOfWindowsAlone builds a file of the two entries for first and then for second, and holds it to declare the second
+// function for Windows alone.
+function expectRowOfWindowsAlone(name String, first String, second String) throws TestFailure
+	let project = sharedBuild(name, header: BothTotalsHeader, entries: windowsAndLinux(linuxMore: OnlyTotal), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(first, what: "the first build")
+	try project.expectDeclares(WindowsOnlyRow, what: "the file whose `only:` differ")
+	let written = project.declarations()
+	project.rewrite("a ")
+	_ = try project.builtFor(second, what: "the build for the other target")
+	try Expect.equal(project.declarations(), expected: written, message: "the build for the other target wrote the file")
+	project.discard()
+end 'expectRowOfWindowsAlone'
+
+test 'a function that one `only:` alone asks for is declared for its target alone, whichever writes first'
+	try expectRowOfWindowsAlone("shared-only-windows-first", first: SharedWindowsTarget, second: SharedLinuxTarget)
+	try expectRowOfWindowsAlone("shared-only-linux-first", first: SharedLinuxTarget, second: SharedWindowsTarget)
+end 'a function that one `only:` alone asks for is declared for its target alone, whichever writes first'
+
+test 'a function that one `only:` comes to ask for is added for its target alone'
+	let project = sharedBuild("shared-only-added", header: BothTotalsHeader, entries: windowsAndLinux(windowsMore: OnlyTotal, linuxMore: OnlyTotal), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux")
+	try Expect.isFalse(project.declarations().contains("total_of_every_row"), message: "a function that no `only:` asks for is declared:\n{project.declarations()}")
+	project.write(harness.StagedProjectFileName, content: foreignProject(windowsAndLinux(windowsMore: OnlyBoth, linuxMore: OnlyTotal)))
+	let unadded = project.declarations()
+	_ = try project.expectReported([harness.CheckCommandName, "--target={SharedWindowsTarget}", "src"], code: "E3938", wanted: ["total_of_every_row"], what: "the check of the shared file before the build that adds")
+	_ = try project.expectAccepted([harness.CheckCommandName, "--target={SharedLinuxTarget}", "src"], what: "the check for Linux, whose `only:` did not change")
+	try Expect.equal(project.declarations(), expected: unadded, message: "`check` wrote the file")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build that adds for Windows")
+	try project.expectDeclares(WindowsOnlyRow, what: "the file that the build added to")
+	let added = project.declarations()
+	project.rewrite("a ")
+	try project.skipsFor(SharedLinuxTarget, what: "the build for Linux, of which nothing changed")
+	try Expect.equal(project.declarations(), expected: added, message: "the build for Linux wrote the file")
+	project.discard()
+end 'a function that one `only:` comes to ask for is added for its target alone'

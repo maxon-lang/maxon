@@ -119,7 +119,7 @@ service ForeignWork has stopPolicy Drain
 
 	// compares compares p, which compiled with no error, with the entries looked at. isHeld is whether it was compiled with what a
 	// build would write.
-	export function compares(p frozen with ast.Project, consumes looks ForeignLooks, consumes agreed AgreedEntries, consumes bare KeptBare, isHeld bool, consumes options Options, consumes view project.DiskView) returns EntriesCompared
+	export function compares(p frozen with ast.Project, consumes looks ForeignLooks, consumes agreed AgreedEntries, consumes bare KeptBare, isHeld bool, consumes files project.SourceFiles, consumes options Options, consumes view project.DiskView) returns EntriesCompared
 		var walk = project.Walk.over(view)
 		var errs = diag.ErrorList.create(0)
 		var owed = OwedReadings.create(0)
@@ -133,7 +133,8 @@ service ForeignWork has stopPolicy Drain
 			if plan.isNewFile() and not isHeld then continue 'looks'
 			let program = ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options)
 			let checked = comparedEntry(program, line: plan.line, reading: plan.reading, options: options, bare: bare)
-			addDifferences(errs, entry: look.entry, checked: checked, header: plan.reading.header)
+			let refuted = addDifferences(errs, entry: look.entry, checked: checked, plan: plan, options: options)
+			addRefutedLines(errs, entry: look.entry, plan: plan, names: refuted, options: options, over: files, kept: bare)
 			asked.append(librariesAsked(checked))
 		end 'looks'
 		var places = project.RestedPlaces.new()
@@ -192,14 +193,14 @@ function addLooked(mutates looked EntriesLooked, served ServedEntry, look KeptLo
 	end 'still'
 	match look.found 'found'
 		refused(errors) then looked.errors.append(errors.clone())
-		read(reading) then addRead(looked, served: served, reading: reading, files: files, options: options)
+		read(reading) then addRead(looked, served: served, reading: reading, files: files, options: options, walk: walk)
 		agreed(declared, crossing) then addAgreed(looked, served: served, declared: declared, crossing: crossing, files: files, options: options)
 	end 'found'
 end 'addLooked'
 
-function addAgreed(mutates looked EntriesLooked, served ServedEntry, declared table.Digest, crossing table.Digest, files project.SourceFiles, options Options)
+function addAgreed(mutates looked EntriesLooked, served ServedEntry, declared DeclaredAsKept, crossing table.Digest, files project.SourceFiles, options Options)
 	let isDeclared = match presentOf(served.line, target: options.target, over: files) 'present'
-		read(present) gives present.directory.declared.digest().equals(declared)
+		read(present) gives declared.matches(present.directory.declared)
 		unparsed or
 		refused gives false
 	end 'present'
@@ -210,8 +211,12 @@ function addAgreed(mutates looked EntriesLooked, served ServedEntry, declared ta
 	end 'otherwise'
 end 'addAgreed'
 
-function addRead(mutates looked EntriesLooked, served ServedEntry, reading ForeignReading, files project.SourceFiles, options Options)
-	let planned = try AskedPlan.ofReading(served.line, reading: reading, options: options, over: files, kept: looked.keptBare()) otherwise (refusal) 'unwritable'
+function addRead(mutates looked EntriesLooked, served ServedEntry, reading ForeignReading, files project.SourceFiles, options Options, mutates walk project.Walk)
+	let sharers = sharingLines(served.entry.output, options: options)
+	// A file that is not there is of the libraries of every entry that shares it, without which it has no plan.
+	if not textOver(files, path: served.line.output).isSome() then looked.rested.push(freeze(sharedPlaces(sharers, walk: walk)))
+	let over = writtenOver(files.clone(), looks: looked.looks, isMarked: isAnyMarked(looked.looks))
+	let planned = try AskedPlan.ofReading(served.line, sharers: sharers, reading: reading, options: options, over: over, kept: looked.keptBare()) otherwise (refusal) 'unwritable'
 		looked.errors.push(refusal.diagnostic())
 		return
 	end 'unwritable'
@@ -220,12 +225,9 @@ end 'addRead'
 
 // addWritten adds to looked what a build of the program at place would write, and the errors that say what is lacking.
 function addWritten(mutates looked EntriesLooked, files project.SourceFiles, place ProgramPlace, options Options, mutates walk project.Walk)
-	if looked.looks.containsWhere(function(look ForeignLook) gives look.plan().isNewFile()) then looked.rested.push(freeze(sharedPlaces(options, walk: walk)))
 	var entries = projectfile.ForeignEntries.create(0)
-	var refused = diag.ErrorList.create(0)
-	let plans = writtenPlans(looked.looks, options: options, entries: entries, errs: refused)
-	let stops = plans.isEmpty() or not refused.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
-	looked.errors.append(refused)
+	let plans = writtenPlans(looked.looks, entries: entries)
+	let stops = plans.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
 	addLacking(looked.errors, looks: looked.looks, place: place, options: options, over: files)
 	if stops then return
 	var held = files.clone()
@@ -233,14 +235,13 @@ function addWritten(mutates looked EntriesLooked, files project.SourceFiles, pla
 	looked.plans = plans
 end 'addWritten'
 
-// sharedPlaces are those of the headers and the libraries of the entries for other targets, which a new file may be of too.
-function sharedPlaces(options Options, mutates walk project.Walk) returns project.RestedPlaces
+// sharedPlaces are those of the headers and the libraries of sharers.
+function sharedPlaces(sharers GenerationLines, mutates walk project.Walk) returns project.RestedPlaces
 	var places = project.RestedPlaces.new()
-	for entry in options.foreignLibraries 'entries'
-		if entry.isFor(options.target) then continue 'entries'
-		places.keepFile(entry.header, walk: walk)
-		places.keepFile(entry.library, walk: walk)
-	end 'entries'
+	for line in sharers 'sharers'
+		places.keepFile(line.header, walk: walk)
+		places.keepFile(line.library, walk: walk)
+	end 'sharers'
 	return places
 end 'sharedPlaces'
 
@@ -342,6 +343,7 @@ type DeclarationsChecker implements lsp.Checker
 			keys.push(each.key.clone())
 		end 'keys'
 		let kept = await (try keeper.asks(ident, keys: keys) otherwise panic("driver: the keeper of the headers ended before a check"))
+		let texts = files.clone()
 		var looked = await (try work.looks(served.clone(), kept: kept, bare: bare.clone(), read: program.readPlaces(), files: files, place: rootPlace(root), options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
 		learn(records, learned: exchange(looked.learned, value: project.DiskRecord.new()))
 		bare = looked.bare.clone()
@@ -358,7 +360,7 @@ type DeclarationsChecker implements lsp.Checker
 		var declared = exchange(looked.errors, value: diag.ErrorList.create(0))
 		var settles = true
 		if compiled.loaded() and compilesClean(compiled.errors) 'compared'
-			var compared = await (try work.compares(share(compiled.project), looks: looked.looks.clone(), agreed: looked.agreed.clone(), bare: looked.keptBare(), isHeld: isHeld, options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
+			var compared = await (try work.compares(share(compiled.project), looks: looked.looks.clone(), agreed: looked.agreed.clone(), bare: looked.keptBare(), isHeld: isHeld, files: texts, options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
 			learn(records, learned: exchange(compared.learned, value: project.DiskRecord.new()))
 			declared.append(compared.errors.clone())
 			owes.append(compared.owed.clone())

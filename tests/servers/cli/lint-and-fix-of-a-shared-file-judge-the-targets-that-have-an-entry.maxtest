@@ -1,0 +1,74 @@
+// `lint` and `fix` of a project whose entries share a file of declarations judge the targets that have an entry for it, and
+// say which they leave out.
+
+// A branch for Linux and one for macOS, each with a declaration that nothing names.
+let BranchedSum = "export function sum() returns String\n\treturn \"5\"\nend 'sum'\n\n#if os(Linux)\n\tfunction unusedOnLinux() returns String\n\t\treturn \"l\"\n\tend 'unusedOnLinux'\n#endif\n\n#if os(macOS)\n\tfunction unusedOnMacos() returns String\n\t\treturn \"m\"\n\tend 'unusedOnMacos'\n#endif\n"
+
+// The same beside the caller of the library.
+let BranchedCaller = "#if os(macOS)\n\tfunction unusedOnMacos() returns String\n\t\treturn \"m\"\n\tend 'unusedOnMacos'\n#endif\n"
+
+let LeftOutLead = "note: not judged for "
+
+// sharedProjectBuilt is a project of those entries whose declarations each of targets built with.
+function sharedProjectBuilt(name String, entries String, libraries StringArray, targets StringArray) returns ForeignBuild throws TestFailure
+	let project = sharedBuild(name, header: OneTotalHeader, entries: entries, libraries: libraries)
+	for target in targets 'targets'
+		project.rewrite("{target} ")
+		_ = try project.builtFor(target, what: "the build for {target}")
+	end 'targets'
+	return project
+end 'sharedProjectBuilt'
+
+// leftOutOf is the line that says which targets are left out, targets being their names as it lists them.
+function leftOutOf(targets String) returns String
+	return "{LeftOutLead}{targets}, for which {harness.StagedProjectFileName} has no entry for a file that targets share: {ForeignDeclarationsName}\n"
+end 'leftOutOf'
+
+// expectClean holds `lint` and `fix --check` of the project to pass, each saying said of what it leaves out, or nothing where
+// said is empty.
+function expectClean(project ForeignBuild, said String) throws TestFailure
+	for words in [[LintCommandName, "src"], [FixCommandName, "--check", "src"]] 'commands'
+		let what = "`{words.joined(separator: " ")}`"
+		let heard = try project.expectAccepted(words.clone(), what: what)
+		if said.isEmpty() then try Expect.isFalse(heard.contains(LeftOutLead), message: "{what} leaves a target out:\n{heard}")
+		if not said.isEmpty() then try expectOnce(heard, needle: said, what: what)
+	end 'commands'
+end 'expectClean'
+
+test 'lint and fix of a project for Windows and Linux alone judge those two'
+	let project = try sharedProjectBuilt("shared-lint-two", entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary], targets: [SharedWindowsTarget, SharedLinuxTarget])
+	let leftOut = leftOutOf("arm64-linux, arm64-macos and wasm32-wasi")
+	try expectClean(project, said: leftOut)
+	project.write(ForeignCallerName, content: "{ForeignCaller}\n{BranchedSum.replace("export function sum() returns String\n\treturn \"5\"\nend 'sum'\n", with: "")}")
+	let said = try project.expectReported([LintCommandName, "src"], code: "E3219", wanted: ["'unusedOnLinux'", leftOut], what: "the lint of a finding for Linux")
+	try Expect.isFalse(said.contains("'unusedOnMacos'"), message: "a target that no entry names is judged:\n{said}")
+	project.discard()
+end 'lint and fix of a project for Windows and Linux alone judge those two'
+
+test 'lint and fix of a project for all systems judge every target that has an entry'
+	let entries = "{windowsAndLinux()}, {sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)}, {sharedEntry(SharedMacosTarget, library: SharedMacosLibrary)}"
+	let project = try sharedProjectBuilt("shared-lint-all", entries: entries, libraries: [SharedWindowsLibrary, SharedLinuxLibrary, SharedArmLinuxLibrary, SharedMacosLibrary], targets: [SharedWindowsTarget])
+	try expectClean(project, said: leftOutOf("wasm32-wasi"))
+	project.write(ForeignCallerName, content: "{ForeignCaller}\n{BranchedCaller}")
+	_ = try project.expectReported([LintCommandName, "src"], code: "E3219", wanted: ["'unusedOnMacos'"], what: "the lint of a finding for macOS")
+	project.discard()
+end 'lint and fix of a project for all systems judge every target that has an entry'
+
+test 'lint of a project with one target in its file judges every target'
+	let project = try sharedProjectBuilt("shared-lint-one", entries: sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), libraries: [SharedWindowsLibrary], targets: [SharedWindowsTarget])
+	try expectClean(project, said: "")
+	project.write(ForeignCallerName, content: "{ForeignCaller}\n{BranchedCaller}")
+	let said = try project.expectReported([LintCommandName, "src"], code: "E3219", wanted: ["'unusedOnMacos'"], what: "the lint of a finding for macOS")
+	try Expect.isFalse(said.contains(LeftOutLead), message: "a file of one target leaves a target out:\n{said}")
+	project.discard()
+end 'lint of a project with one target in its file judges every target'
+
+test 'an entry without `target:` holds for every target'
+	let project = ForeignBuild.stagedIn("shared-lint-untargeted")
+	_ = try project.built("the build")
+	try expectClean(project, said: "")
+	project.write(ForeignCallerName, content: "{ForeignCaller}\n{BranchedCaller}")
+	let said = try project.expectReported([LintCommandName, "src"], code: "E3219", wanted: ["'unusedOnMacos'"], what: "the lint of a finding for macOS")
+	try Expect.isFalse(said.contains(LeftOutLead), message: "an entry for every target leaves one out:\n{said}")
+	project.discard()
+end 'an entry without `target:` holds for every target'

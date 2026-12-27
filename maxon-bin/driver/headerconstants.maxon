@@ -1,14 +1,14 @@
-// What `maxon safeffi check --header=` says of the program's constants: each top-level `let` and `typealias` of a directory that
-// declares one of the foreign types, where declarations written of the headers would have a constant or an enum by its name. A name
-// that no header constant has is the program's own.
+// What the headers say of the program's constants: each top-level `let` and `typealias` of a directory that declares one of the
+// foreign types, where declarations written of the headers would have a constant or an enum by its name. A name that no header
+// constant has is the program's own, unless the headers are owed it (HeaderClaim).
 
-// ConstantAnswer is what the headers say of one of them, which C has at place.
+// ConstantAnswer is what the headers say of one of them, which C has at place, and at none where no header has its name.
 type ConstantAnswer
 	var kind as ConstantKind
 	var answer as HeaderAnswer
-	var place as cheader.Place
+	var place as Option with cheader.Place
 
-	static function make(kind ConstantKind, consumes answer HeaderAnswer, place cheader.Place) returns ConstantAnswer
+	static function make(kind ConstantKind, consumes answer HeaderAnswer, consumes place Option with cheader.Place) returns ConstantAnswer
 		return ConstantAnswer{kind: kind, answer: answer, place: place}
 	end 'make'
 end 'ConstantAnswer'
@@ -31,14 +31,34 @@ function constantAnswers(program ComparedProgram, constants safeffigen.HeaderCon
 	var answers = ConstantAnswers.create(0)
 	for here in program.constants 'declarations'
 		var slot as Count
-		if not named.find(here.declared.name, slot: slot) then continue 'declarations'
-		let there = table.itemAt(constants, at: named.valueAt(slot))
-		if there.isType != (here.kind == ConstantKind.enumType) then continue 'declarations'
-		let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value))
-		answers.push(ConstantAnswer.make(here.kind, answer: answer, place: there.place))
+		if named.find(here.declared.name, slot: slot) 'named'
+			let there = table.itemAt(constants, at: named.valueAt(slot))
+			if there.isType == (here.kind == ConstantKind.enumType) 'alike'
+				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value))
+				answers.push(ConstantAnswer.make(here.kind, answer: answer, place: Option.some(there.place)))
+				continue 'declarations'
+			end 'alike'
+		end 'named'
+		let lacked = lackedAnswer(here)
+		if lacked.isSome() then answers.push(ConstantAnswer.make(here.kind, answer: lacked.unwrap(), place: Option.none))
 	end 'declarations'
 	return answers
 end 'constantAnswers'
+
+// lackedAnswer is what is said of here, whose name the headers have no constant of, or none.
+function lackedAnswer(here ComparedConstant) returns Option with HeaderAnswer
+	return match here.claim 'claim'
+		own gives Option.none
+		noted gives Option.some(lackedBy(here.declared.clone(), status: HeaderStatus.notDecided, kind: HeaderFindingKind.undecided, text: "{inNoGivenHeader}, so this entry does not compare it"))
+		required gives Option.some(lackedBy(here.declared.clone(), status: HeaderStatus.inNoHeader, kind: HeaderFindingKind.absent, text: inNoGivenHeader))
+	end 'claim'
+end 'lackedAnswer'
+
+function lackedBy(consumes declared PlacedName, status HeaderStatus, kind HeaderFindingKind, consumes text String) returns HeaderAnswer
+	var answer = HeaderAnswer.make(declared, status: status, header: Option.none)
+	answer.findings.push(HeaderFinding.make(kind, text: text, place: Option.none))
+	return answer
+end 'lackedBy'
 
 function verdictOf(here ComparedConstant, there safeffigen.HeaderValue) returns ConstantVerdict
 	let fact = try here.gathered() otherwise (missing) 'missing'

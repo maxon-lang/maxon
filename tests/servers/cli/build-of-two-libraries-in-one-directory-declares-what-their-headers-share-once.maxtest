@@ -1,0 +1,117 @@
+// Two entries whose files of declarations are in one directory, and whose headers include a third: what both declare is written
+// once, and where the two disagree the entry is refused with what to do. The second library is the first under another name.
+
+let ElsewhereDeclarationsName = "src/other/second.maxon"
+
+let PointTypeLine = "type point\n"
+
+extension ForeignBuild
+	// declaredTimes is how many of both files of declarations declare `point`.
+	function expectPointDeclaredOnce(what String) throws TestFailure
+		let pieces = "{self.text(ForeignDeclarationsName)}{self.text(SecondDeclarationsName)}".split(PointTypeLine).count()
+		try Expect.equal(pieces, expected: PiecesAroundOneMention, message: "{what} does not declare `point` once:\n{self.text(ForeignDeclarationsName)}\n{self.text(SecondDeclarationsName)}")
+	end 'expectPointDeclaredOnce'
+
+	function expectNeitherWritten(what String) throws TestFailure
+		for name in [ForeignDeclarationsName, SecondDeclarationsName] 'names'
+			try Expect.isFalse(File.exists(self.path(name)), message: "{what} left {name} in the sources")
+		end 'names'
+	end 'expectNeitherWritten'
+end 'ForeignBuild'
+
+test 'two libraries of one directory whose headers share a record build, and declare it once'
+	let project = stagedPair("pair-shared-record", first: SharingFirstHeader, second: SharingSecondHeader)
+	_ = try project.built("the first build")
+	try project.expectRuns("5\n", what: "the first build")
+	try project.expectPointDeclaredOnce("the first build")
+	try Expect.isTrue(project.text(ForeignDeclarationsName).contains(PointTypeLine), message: "the first entry's file does not declare `point`")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check of both files")
+	project.discard()
+end 'two libraries of one directory whose headers share a record build, and declare it once'
+
+test 'the check before a build names what both lack, and declares nothing twice'
+	let project = stagedPair("pair-check", first: SharingFirstHeader, second: SharingSecondHeader)
+	let said = try project.expectRefused(project.command([harness.CheckCommandName, "src"]), code: "E3938", wanted: ["`Total`", "`Second`"], what: "the check of two files that are not there")
+	try Expect.isFalse(said.contains("E3006"), message: "the check declares what both headers share twice:\n{said}")
+	try project.expectNeitherWritten("the check")
+	project.discard()
+end 'the check before a build names what both lack, and declares nothing twice'
+
+test 'a record that both headers gain later is declared once'
+	let project = stagedPair("pair-gains-record", first: OneTotalHeader, second: PlainSecondHeader)
+	_ = try project.built("the build before the headers gained it")
+	project.write(ForeignHeaderName, content: SharingFirstHeader)
+	project.write(SecondHeaderName, content: GainedSecondHeader)
+	_ = try project.built("the build after the headers gained it")
+	try project.expectPointDeclaredOnce("the build after the headers gained it")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check of both files")
+	project.discard()
+end 'a record that both headers gain later is declared once'
+
+// expectOwnDirectory holds the build to refuse the pair, writing neither file, until the second has a directory of its own.
+function expectOwnDirectory(project ForeignBuild, wanted String) throws TestFailure
+	let said = try project.expectRefused(project.build(), code: "E3937", wanted: [wanted.clone(), "`Second`", ForeignDeclarationsName, "a directory of its own"], what: "the build of two libraries that disagree")
+	try Expect.isFalse(said.contains("delete it and build again"), message: "a file of another library is told to be deleted:\n{said}")
+	try project.expectNeitherWritten("the refused build")
+	project.write(harness.StagedProjectFileName, content: bothEntries(secondEntry(ElsewhereDeclarationsName)))
+	_ = try project.built("the build with a directory for each library")
+	try project.expectRuns("5\n", what: "the build with a directory for each library")
+end 'expectOwnDirectory'
+
+test 'two libraries whose headers give a record different layouts are refused, and nothing is written'
+	let project = stagedPair("pair-layouts", first: SharingFirstHeader, second: "#include \"wide.h\"\nint total(point p, int b);\n")
+	try expectOwnDirectory(project, wanted: "'y'")
+	project.discard()
+end 'two libraries whose headers give a record different layouts are refused, and nothing is written'
+
+test 'two libraries whose headers give a constant different values are refused, and nothing is written'
+	let project = stagedPair("pair-constants", first: "#define ROWS 1\nint total(int a, int b);\n", second: "#define ROWS 2\nint total(int a, int b);\n")
+	try expectOwnDirectory(project, wanted: "'ROWS' differs")
+	project.discard()
+end 'two libraries whose headers give a constant different values are refused, and nothing is written'
+
+test 'two entries of one foreign type in one directory are refused, and nothing is written'
+	let project = stagedPair("pair-one-name", first: OneTotalHeader, second: PlainSecondHeader)
+	project.write(harness.StagedProjectFileName, content: bothEntries(secondEntry(name: "Total")))
+	_ = try project.expectRefused(project.build(), code: "E3939", wanted: ["`Total`", "a directory of its own"], what: "the build of one foreign type twice in a directory")
+	try project.expectNeitherWritten("the refused build")
+	project.discard()
+end 'two entries of one foreign type in one directory are refused, and nothing is written'
+
+test 'a name of the header that the directory holds for something else keeps the new file from being written'
+	let taken = "src/clib/Taken.maxon"
+	let project = ForeignBuild.stagedIn("pair-taken", header: SharingFirstHeader, more: [harness.TreeFile.make(PointName, content: PointHeader), harness.TreeFile.make(taken, content: "let point = 1 as CInt\n")])
+	_ = try project.expectRefused(project.build(), code: "E3939", wanted: ["`point`", "for something else", "rename that declaration"], what: "the build over a name that is taken")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "the refused build left the file in the sources")
+	harness.removeFile(project.path(taken))
+	_ = try project.built("the build once the name is free")
+	project.discard()
+end 'a name of the header that the directory holds for something else keeps the new file from being written'
+
+test 'a new file of declarations is written only where the program compiles with it'
+	let broken = "src/clib/Broken.maxon"
+	let project = ForeignBuild.stagedIn("new-compiles", more: [harness.TreeFile.make(broken, content: "export function broken() returns CInt\n\treturn nothingNamedSo()\nend 'broken'\n")])
+	_ = try project.expectRefused(project.build(), code: "E3004", wanted: ["nothingNamedSo"], what: "the build of a program with an error")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "the build of a program with an error wrote the declarations")
+	harness.removeFile(project.path(broken))
+	_ = try project.built("the build once the error is mended")
+	try project.expectRuns("5\n", what: "the build once the error is mended")
+	project.discard()
+end 'a new file of declarations is written only where the program compiles with it'
+
+// generateWords is `safeffi generate` of one header into output.
+function generateWords(header String, type String, output String) returns StringArray
+	return [SafeffiCommandWord, "generate", header.clone(), "--library={HostTotalLibrary}", "--type={type}", "--output={output}"]
+end 'generateWords'
+
+test 'safeffi generate writes a new file beside what its directory declares'
+	let project = stagedPair("pair-generate", first: SharingFirstHeader, second: SharingSecondHeader)
+	project.write(harness.StagedProjectFileName, content: NoForeignProject)
+	let first = project.command(generateWords(ForeignHeaderName, type: "Total", output: ForeignDeclarationsName))
+	try Expect.isTrue(first.succeeded(), message: "the first file is not generated:\n{first.stdout}{first.stderr}")
+	let second = project.command(generateWords(SecondHeaderName, type: "Second", output: SecondDeclarationsName))
+	try Expect.isTrue(second.succeeded(), message: "the second file is not generated:\n{second.stdout}{second.stderr}")
+	try project.expectPointDeclaredOnce("the two generations")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check of the generated files")
+	project.discard()
+end 'safeffi generate writes a new file beside what its directory declares'

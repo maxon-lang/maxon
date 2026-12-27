@@ -17,14 +17,23 @@ function readPresent(declarations String, beside String, tests String) returns P
 end 'readPresent'
 
 function presentDigest(declarations String, beside String, tests String) returns String
-	return readPresent(declarations, beside: beside, tests: tests).declared.digest().hex()
+	return readPresent(declarations, beside: beside, tests: tests).declared.digest(false).hex()
 end 'presentDigest'
 
-test 'the digest of what a directory declares holds no comment, line, body or place'
+test 'the digest of what a directory declares holds no comment, line, body, place or branch of another target'
 	let digest = presentDigest(presentDeclared, beside: presentBeside, tests: presentTests)
 	let laid = presentDigest("// Read again.\n\n\n{presentDeclared}", beside: "\n// Beside.\n{presentBeside.replace("= 4", with: "= 5")}", tests: presentTests.replace("_ = 1", with: "_ = 2"))
 	table.assertEqStr(laid, expected: digest, label: "comments, lines and bodies")
-end 'the digest of what a directory declares holds no comment, line, body or place'
+	// What stands under a condition of another target alone is nothing that a comparison of this one rests on.
+	let elsewhere = presentDigest(presentDeclared, beside: "{presentBeside}\n#if os(Windows)\n\tlet other = 1\n#endif\n", tests: presentTests)
+	table.assertEqStr(elsewhere, expected: digest, label: "a declaration of another target")
+end 'the digest of what a directory declares holds no comment, line, body, place or branch of another target'
+
+test 'what a branch of another target declares is in the digest where something was kept apart'
+	let bare = readPresent(presentDeclared, beside: presentBeside, tests: presentTests).declared.digest(true).hex()
+	let elsewhere = readPresent(presentDeclared, beside: "{presentBeside}\n#if os(Windows)\n\tlet other = 1\n#endif\n", tests: presentTests).declared.digest(true).hex()
+	if elsewhere == bare then panic("a declaration of another target is not in the digest")
+end 'what a branch of another target declares is in the digest where something was kept apart'
 
 test 'each name that a directory declares is in the digest of it'
 	var digests = StringArray.create(0)
@@ -34,7 +43,6 @@ test 'each name that a directory declares is in the digest of it'
 	digests.push(presentDigest(presentDeclared.replace("libtotal.so\"", with: "libtotal.so\" + suffix"), beside: "{presentBeside}\nlet suffix = \"\"\n", tests: presentTests))
 	digests.push(presentDigest(presentDeclared, beside: presentBeside.replace("limit", with: "most"), tests: presentTests))
 	digests.push(presentDigest(presentDeclared, beside: presentBeside.replace("var a", with: "var b"), tests: presentTests))
-	digests.push(presentDigest(presentDeclared, beside: "{presentBeside}\n#if os(Windows)\n\tlet other = 1\n#endif\n", tests: presentTests))
 	digests.push(presentDigest(presentDeclared, beside: presentBeside, tests: presentTests.replace("total is called", with: "total is called twice")))
 	digests.push(presentDigest(presentDeclared.replace("foreign function total(a CInt)", with: "foreign function total(a CInt, b CUint)"), beside: presentBeside, tests: presentTests))
 	digests.push(presentDigest(presentDeclared.replace("foreign function total(a CInt)", with: "foreign function total(a CUint, b CInt)"), beside: presentBeside, tests: presentTests))

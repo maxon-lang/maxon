@@ -1,0 +1,23 @@
+// A function that the header declares on Windows alone, beside a typedef of `long` and the library's name.
+let WindowsRowHeader = "typedef long total_id;\ntotal_id total(total_id a, int b);\n#ifdef _WIN32\nint total_of_every_row(int a);\n#endif\n"
+
+let PastedWindowsRow = "\t#if os(Windows)\n\t\t// int total_of_every_row(int a);\n\t\tforeign function total_of_every_row(a CInt) returns CInt\n\t#endif\n"
+
+test 'a target listed later is refused with all the lines to paste, and one paste makes both agree'
+	let project = try writtenForWindowsThenListed("shared-later", header: WindowsRowHeader)
+	let before = project.declarations()
+	let said = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker, "\"libtotal-elf-x64.so\"", LinuxLongAlias.trim().clone(), "{harness.spelledPath(ForeignDeclarationsName).path}:"], what: "the build for the target listed later")
+	try Expect.equal(project.declarations(), expected: before, message: "that build wrote the file")
+	let checked = try project.expectReported([harness.CheckCommandName, "--target={SharedLinuxTarget}", "src"], code: "E3937", wanted: [LinesMarker], what: "the check for that target")
+	try Expect.equal(pasted(project.declarations(), said: checked), expected: pasted(project.declarations(), said: said), message: "`check` gives other lines than the build")
+	try project.expectPasted(said)
+	try project.expectDeclares(PastedWindowsRow, what: "the pasted file")
+	let pastedText = project.declarations()
+	_ = try project.expectAccepted([harness.CheckCommandName, "--target={SharedLinuxTarget}", "src"], what: "the check of the pasted file for Linux")
+	_ = try project.expectAccepted([harness.CheckCommandName, "--target={SharedWindowsTarget}", "src"], what: "the check of the pasted file for Windows")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux after the paste")
+	project.rewrite("a ")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after the paste")
+	try Expect.equal(project.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+	project.discard()
+end 'a target listed later is refused with all the lines to paste, and one paste makes both agree'

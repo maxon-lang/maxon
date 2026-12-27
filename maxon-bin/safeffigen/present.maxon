@@ -49,6 +49,26 @@ typealias FieldsByName = table.StringMap with StringArray
 
 typealias NameSet = table.StringMap with bool
 
+// ConditionsByName are, by name, the file and the conditions that its declaration stands under.
+typealias ConditionsByName = table.StringMap with String
+
+typealias NodesByName = table.StringMap with ast.NodeID
+
+// DeclarationStarts is where one file first declares each name of its top and each foreign function of the foreign type, by
+// keyOf.
+type DeclarationStarts
+	var nodes as NodesByName
+
+	static function new() returns DeclarationStarts
+		return DeclarationStarts{nodes: NodesByName.new()}
+	end 'new'
+
+	function takeStart(mutates self, name String, isFunction bool, at ast.NodeID)
+		let key = keyOf(name, isFunction: isFunction)
+		if not nodes.has(key) then nodes.insert(key, value: at)
+	end 'takeStart'
+end 'DeclarationStarts'
+
 // DirectoryDeclarations is what the directory declares: all that decides whether it lacks anything, and all that is digested of it.
 // Where and how that is written is DirectoryText's, so that an edit of a line or of a comment leaves the digest.
 export type DirectoryDeclarations implements Cloneable
@@ -67,19 +87,23 @@ export type DirectoryDeclarations implements Cloneable
 	var typeNames as NameSet
 	var libraryNames as NameSet
 	var signatures as SignaturesByName
-	// branchNames and branchFunctions are the names that any branch of a file declares, and the foreign functions of the foreign
-	// type there.
-	var branchNames as NameSet
-	var branchFunctions as NameSet
+	// conditioned are the names that a file declares under a `#if`, and the foreign functions of the foreign type there, by
+	// keyOf, each with where it first stands: `in decls.maxon under `#if os(Linux)``.
+	var conditioned as ConditionsByName
 
 	// none is what a new file is written beside.
 	export static function none() returns DirectoryDeclarations
-		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), branchNames: NameSet.new(), branchFunctions: NameSet.new()}
+		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), conditioned: ConditionsByName.new()}
 	end 'none'
 
-	export function digest() returns table.Digest
+	// digest is that of what the directory declares for the target. What only other branches declare is part of it where
+	// keptApart, since what is said of a declaration that could not be added rests on them: otherwise
+	// declarations that lack nothing for a target lack nothing whatever stands in another target's branch.
+	export function digest(keptApart bool) returns table.Digest
+		var held = self.clone()
+		if not keptApart then held.conditioned = ConditionsByName.new()
 		var h = table.Hasher.new()
-		digestDirectoryDeclarations(h, v: self)
+		digestDirectoryDeclarations(h, v: held)
 		return h.digest()
 	end 'digest'
 
@@ -96,12 +120,18 @@ export type DirectoryDeclarations implements Cloneable
 	// declaresElsewhere is whether name is declared only under a condition that does not hold for the target, and
 	// declaresFunctionElsewhere the same of a foreign function of the foreign type.
 	function declaresElsewhere(name String) returns bool
-		return branchNames.has(name) and not tops.has(name)
+		return conditioned.has(keyOf(name, isFunction: false)) and not tops.has(name)
 	end 'declaresElsewhere'
 
 	function declaresFunctionElsewhere(symbol String) returns bool
-		return branchFunctions.has(symbol) and not functions.has(symbol)
+		return conditioned.has(keyOf(symbol, isFunction: true)) and not functions.has(symbol)
 	end 'declaresFunctionElsewhere'
+
+	// whereElsewhere is where a name that declaresElsewhere, or a foreign function that declaresFunctionElsewhere, stands.
+	function whereElsewhere(name String, isFunction bool) returns String
+		let key = keyOf(name, isFunction: isFunction)
+		return (try conditioned.get(key) otherwise panic("safeffigen: {key} is declared under no condition")).clone()
+	end 'whereElsewhere'
 
 	function signatureOf(symbol String) returns Option with StringArray
 		if not signatures.has(symbol) then return Option.none
@@ -143,24 +173,25 @@ export type DirectoryDeclarations implements Cloneable
 	end 'names'
 
 	// declare keeps the first kind that a source gives a name: one that a file of sources declares is no `other`.
-	function declare(mutates self, name String, kind Declared)
+	function declare(mutates self, name String, kind Declared, at ast.NodeID, mutates starts DeclarationStarts)
+		starts.takeStart(name, isFunction: false, at: at)
 		if tops.has(name) and kind == Declared.other then return
 		tops.insert(name.clone(), value: kind)
 	end 'declare'
 
 	// take keeps what the module m, of one file, declares; typeName's members are its foreign type's, and those of its
 	// extensions.
-	function take(mutates self, m ast.ParsedModule, typeName String, isTests bool)
+	function take(mutates self, m ast.ParsedModule, typeName String, isTests bool, mutates starts DeclarationStarts)
 		for d in m.decls 'decls'
 			match d 'd'
-				funcDecl(f) then self.takeFunction(f)
-				constDecl(c) then self.declare(c.name, kind: Declared.other if isTests else Declared.constant)
-				typeDecl(td) then self.takeType(m.tree, td: td, typeName: typeName, isTests: isTests)
-				enumDecl(e) then self.declare(e.name, kind: Declared.other if isTests else Declared.otherType)
-				unionDecl(u) then self.declare(u.name, kind: Declared.other if isTests else Declared.otherType)
-				aliasDecl(a) then self.declare(a.name, kind: Declared.other if isTests else aliasKind(a))
-				interfaceDecl(i) then self.declare(i.name, kind: Declared.other if isTests else Declared.otherType)
-				extensionDecl(x) then self.takeExtension(m.tree, x: x, typeName: typeName)
+				funcDecl(f) then self.takeFunction(f, starts: starts)
+				constDecl(c) then self.declare(c.name, kind: Declared.other if isTests else Declared.constant, at: c.id, starts: starts)
+				typeDecl(td) then self.takeType(m.tree, td: td, typeName: typeName, isTests: isTests, starts: starts)
+				enumDecl(e) then self.declare(e.name, kind: Declared.other if isTests else Declared.otherType, at: e.id, starts: starts)
+				unionDecl(u) then self.declare(u.name, kind: Declared.other if isTests else Declared.otherType, at: u.id, starts: starts)
+				aliasDecl(a) then self.declare(a.name, kind: Declared.other if isTests else aliasKind(a), at: a.id, starts: starts)
+				interfaceDecl(i) then self.declare(i.name, kind: Declared.other if isTests else Declared.otherType, at: i.id, starts: starts)
+				extensionDecl(x) then self.takeExtension(m.tree, x: x, typeName: typeName, starts: starts)
 			end 'd'
 		end 'decls'
 		if not isTests then self.takeTypeNames(m.tree)
@@ -174,16 +205,16 @@ export type DirectoryDeclarations implements Cloneable
 		end 'nodes'
 	end 'takeTypeNames'
 
-	function takeFunction(mutates self, f ast.FuncDecl)
-		if f.testName == "" then self.declare(f.name, kind: Declared.other)
+	function takeFunction(mutates self, f ast.FuncDecl, mutates starts DeclarationStarts)
+		if f.testName == "" then self.declare(f.name, kind: Declared.other, at: f.id, starts: starts)
 		if f.testName != "" then tests.insert(f.name.clone(), value: true)
 	end 'takeFunction'
 
-	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, typeName String, isTests bool)
-		self.declare(td.name, kind: Declared.other if isTests else typeKind(td))
+	function takeType(mutates self, tree ast.Tree, td ast.TypeDecl, typeName String, isTests bool, mutates starts DeclarationStarts)
+		self.declare(td.name, kind: Declared.other if isTests else typeKind(td), at: td.id, starts: starts)
 		if td.name == typeName and ast.declaredForeignKind(td) == ast.ForeignKind.library 'library'
 			self.takeLibraryNames(tree, clause: td.library)
-			self.takeNames(td.methods, statics: td.statics, aliases: td.aliases)
+			self.takeNames(td.methods, statics: td.statics, aliases: td.aliases, starts: starts)
 			for field in td.fields 'fields'
 				members.insert(field.name.clone(), value: true)
 			end 'fields'
@@ -206,9 +237,12 @@ export type DirectoryDeclarations implements Cloneable
 	end 'takeLibraryNames'
 
 	// takeNames keeps what a body of the foreign type or of an extension of it declares.
-	function takeNames(mutates self, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList)
+	function takeNames(mutates self, methods ast.FuncDeclList, statics ast.ConstDeclList, aliases ast.AliasDeclList, mutates starts DeclarationStarts)
 		for method in methods 'methods'
-			if isForeignFunction(method) then functions.insert(method.name.clone(), value: true)
+			if isForeignFunction(method) 'foreign'
+				functions.insert(method.name.clone(), value: true)
+				starts.takeStart(method.name, isFunction: true, at: method.id)
+			end 'foreign'
 			if not isForeignFunction(method) then members.insert(method.name.clone(), value: true)
 		end 'methods'
 		for held in statics 'statics'
@@ -231,27 +265,26 @@ export type DirectoryDeclarations implements Cloneable
 		end 'methods'
 	end 'takeSignatures'
 
-	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, typeName String)
+	function takeExtension(mutates self, tree ast.Tree, x ast.ExtensionDecl, typeName String, mutates starts DeclarationStarts)
 		if x.isInt or ast.typeRefName(tree, id: x.target) != typeName then return
-		self.takeNames(x.methods, statics: x.statics, aliases: x.aliases)
+		self.takeNames(x.methods, statics: x.statics, aliases: x.aliases, starts: starts)
 	end 'takeExtension'
 
 	// takeModule is take of m, which is kept for its marks.
 	function takeModule(mutates self, consumes m ast.ParsedModule, mutates modules ParsedModules, typeName String, isTests bool)
-		self.take(m, typeName: typeName, isTests: isTests)
+		var starts = DeclarationStarts.new()
+		self.take(m, typeName: typeName, isTests: isTests, starts: starts)
 		modules.push(m)
 	end 'takeModule'
 
-	// takeBranches keeps what the module m, read with every branch of its conditions, declares.
-	function takeBranches(mutates self, m ast.ParsedModule, typeName String, isTests bool)
+	// takeBranches keeps what m, the module of source read with every branch of its conditions, declares under them.
+	function takeBranches(mutates self, m ast.ParsedModule, source DirectorySource, typeName String, isTests bool)
 		var every = DirectoryDeclarations.none()
-		every.take(m, typeName: typeName, isTests: isTests)
-		for at in every.tops.inTableOrder() 'tops'
-			branchNames.insert(every.tops.keyAt(at).clone(), value: true)
-		end 'tops'
-		for at in every.functions.inTableOrder() 'functions'
-			branchFunctions.insert(every.functions.keyAt(at).clone(), value: true)
-		end 'functions'
+		var starts = DeclarationStarts.new()
+		every.take(m, typeName: typeName, isTests: isTests, starts: starts)
+		let lines = SourceLines.of(source.text)
+		let file = ast.lastComponent(source.path)
+		keepConditions(conditioned, starts: starts.nodes, tree: m.tree, lines: lines, file: file)
 	end 'takeBranches'
 
 	// marksOf are the marks that stand in the module m of source. A name that the directory declares is no mark.
@@ -448,6 +481,55 @@ let conditionStart = "#if"
 
 let conditionEnd = "#endif"
 
+let conditionElse = "#else"
+
+let conditionElseIf = "#elseif"
+
+let commentStart = "//"
+
+// keepConditions adds to held each key of starts that stands under a `#if` of lines and that held has none of, as `in` its
+// file `under` its conditions.
+function keepConditions(mutates held ConditionsByName, starts NodesByName, tree ast.Tree, lines SourceLines, file String)
+	for at in starts.inKeyOrder() 'names'
+		if held.has(starts.keyAt(at)) then continue
+		let conditions = conditionsOver(lines.lines, at: lines.lineOf(tree.reportStartOf(starts.valueAt(at)) as Count))
+		if conditions.isSome() then held.insert(starts.keyAt(at).clone(), value: "in {file} under {conditions.unwrap()}")
+	end 'names'
+end 'keepConditions'
+
+// conditionsOver are the conditions that the line at of lines stands under, as a message names them, the innermost first, or
+// none.
+function conditionsOver(lines StringArray, at Count) returns Option with String
+	// openings are the `#if` of each open block, and branches the one of its lines that the walk stands after.
+	var openings = StringArray.create(0)
+	var branches = StringArray.create(0)
+	for i in 0 upto at 'lines'
+		let line = table.itemAt(lines, at: i)
+		let code = (try line.split(commentStart).first() otherwise panic("safeffigen: a split of no parts")).trim().clone()
+		if code.startsWith(conditionStart) 'opening'
+			openings.push("`{code}`")
+			branches.push("`{code}`")
+			continue
+		end 'opening'
+		if code.startsWith(conditionEnd) 'closing'
+			_ = try openings.pop() otherwise panic("safeffigen: a `#endif` of a source that parses closes no `#if`")
+			_ = try branches.pop() otherwise panic("safeffigen: a `#endif` of a source that parses closes no `#if`")
+			continue
+		end 'closing'
+		if not code.startsWith(conditionElse) then continue
+		let last = table.predecessor(branches.count())
+		var branch = "`{code}`"
+		if not code.startsWith(conditionElseIf) then branch = "the `{conditionElse}` of {table.itemAt(openings, at: last)}"
+		table.setItemAt(branches, at: last, value: branch)
+	end 'lines'
+	if branches.isEmpty() then return Option.none
+	var inward = StringArray.create(0)
+	for back in 1 to branches.count() 'blocks'
+		inward.push(table.itemAt(branches, at: branches.count() - back).clone())
+	end 'blocks'
+	return Option.some(inward.joined(separator: " in "))
+end 'conditionsOver'
+
 typealias ParsedModules = Array with ast.ParsedModule
 
 // withoutType is what declarations with no foreign type of the name for the target read as: whether a branch declares one.
@@ -459,6 +541,46 @@ function withoutType(declarations DirectorySource, typeName String) returns Read
 	end 'every'
 end 'withoutType'
 
+union SourceTaken
+	taken
+	unparsed(errors diag.ErrorList)
+end 'SourceTaken'
+
+// takenSource takes into declared what source declares for target, and the names that its branches declare.
+function takenSource(mutates declared DirectoryDeclarations, mutates modules ParsedModules, source DirectorySource, typeName String, target ast.Target) returns SourceTaken
+	let isTests = source.path.endsWith(ast.testFileExtension)
+	match consumes parsedSource(source, target: target) 'source'
+		parsed(m) then declared.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
+		refused(errors) then return SourceTaken.unparsed(errors)
+	end 'source'
+	if not source.text.contains(conditionStart) then return SourceTaken.taken
+	match consumes everyBranchOf(source) 'every'
+		parsed(m) then declared.takeBranches(m, source: source, typeName: typeName, isTests: isTests)
+		refused(errors) then return SourceTaken.unparsed(errors)
+	end 'every'
+	return SourceTaken.taken
+end 'takenSource'
+
+export union ReadBeside
+	read(declared DirectoryDeclarations)
+	// unparsed is a file that does not parse, with what the parser refuses of it.
+	unparsed(path String, errors diag.ErrorList)
+end 'ReadBeside'
+
+// besideDeclarations is what others, the files of a directory, declare for target: what a file of declarations that is not
+// there is written beside.
+export function besideDeclarations(others DirectorySources, typeName String, target ast.Target) returns ReadBeside
+	var declared = DirectoryDeclarations.none()
+	var modules = ParsedModules.create(0)
+	for source in others 'sources'
+		match consumes takenSource(declared, modules: modules, source: source, typeName: typeName, target: target) 'source'
+			taken then break
+			unparsed(errors) then return ReadBeside.unparsed(source.path.clone(), errors: errors)
+		end 'source'
+	end 'sources'
+	return ReadBeside.read(declared)
+end 'besideDeclarations'
+
 // presentDeclarations reads the declarations, whose foreign type is called typeName, and the other files of their directory,
 // for target.
 export function presentDeclarations(declarations DirectorySource, others DirectorySources, typeName String, target ast.Target) returns ReadPresent
@@ -468,16 +590,10 @@ export function presentDeclarations(declarations DirectorySource, others Directo
 	var modules = ParsedModules.create(0)
 	for source in sources 'sources'
 		let isTests = source.path.endsWith(ast.testFileExtension)
-		match consumes parsedSource(source, target: target) 'source'
-			parsed(m) then present.declared.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
-			refused(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
+		match consumes takenSource(present.declared, modules: modules, source: source, typeName: typeName, target: target) 'source'
+			taken then break
+			unparsed(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
 		end 'source'
-		if source.text.contains(conditionStart) 'conditional'
-			match consumes everyBranchOf(source) 'every'
-				parsed(m) then present.declared.takeBranches(m, typeName: typeName, isTests: isTests)
-				refused(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
-			end 'every'
-		end 'conditional'
 		if not isTests then present.written.sources.push(source.text.clone())
 	end 'sources'
 	let own = try modules.get(0) otherwise panic("safeffigen: the declarations are not parsed")

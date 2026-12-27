@@ -1,0 +1,48 @@
+// What the server publishes of a file of C declarations that several targets share and that does not hold for the host.
+
+let SharedLinesMarker = " of it with these"
+
+let ParameterOfTheTargetHeader = "int total(int a, int b);\n#if defined(__linux__) && defined(__x86_64__)\nint total_of_every_row(int a);\n#else\nint total_of_every_row(long long a);\n#endif\n"
+
+// ElsewhereOnly is a condition of C that holds for the target the file is written for and not for the host.
+#if os(Linux) and arch(x64)
+	let ElsewhereOnly = "defined(_WIN32)"
+#else
+	let ElsewhereOnly = "defined(__linux__) && defined(__x86_64__)"
+#endif
+
+// expectLinesUntilPasted holds the server to publish codes on the declarations with the lines that `check` gives, and nothing
+// once they are pasted.
+function expectLinesUntilPasted(build cli.ForeignBuild, codes String, wanted String) throws TestFailure
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let pasted = try cli.pastedByCheck(build)
+	let before = build.found()
+	var session = try ForeignSession.over([build.clone()], what: "a shared file that does not hold for the host")
+	try session.opens(declarations)
+	let said = try session.publishes(declarations, codes: codes)
+	try build.expectAsFound(before, what: "the session")
+	try expectSaid(said, wanted: [SharedLinesMarker, wanted.clone()])
+	try Expect.equal(cli.pasted(build.text(cli.ForeignDeclarationsName), said: said), expected: pasted, message: "the server gives other lines than `check`:\n{said}")
+	try session.types(declarations, content: pasted)
+	_ = try session.publishes(declarations, codes: "")
+	try session.ends()
+end 'expectLinesUntilPasted'
+
+test 'a shared file that lacks the host is reported with the lines that check gives, until they are pasted'
+	let build = try cli.writtenForAnotherTarget("lsp-shared-lacks", header: cli.OneTotalHeader, listedTheHost: false)
+	try expectLinesUntilPasted(build, codes: "E3937@0", wanted: cli.HostTotalLibrary)
+	build.discard()
+end 'a shared file that lacks the host is reported with the lines that check gives, until they are pasted'
+
+test 'a shared file whose function differs on the host is reported with the lines that check gives, until they are pasted'
+	let build = try cli.writtenForAnotherTarget("lsp-shared-differs", header: ParameterOfTheTargetHeader, listedTheHost: true)
+	try expectLinesUntilPasted(build, codes: "E3937@12 E3937@0", wanted: "'total_of_every_row' differs")
+	build.discard()
+end 'a shared file whose function differs on the host is reported with the lines that check gives, until they are pasted'
+
+test 'a constant of a shared file that the header of the host lacks is reported with the lines that check gives, until they are pasted'
+	let header = "int total(int a, int b);\n#if {ElsewhereOnly}\n#define ELSEWHERE_ONLY 5\n#endif\n"
+	let build = try cli.writtenForAnotherTarget("lsp-shared-constant", header: header, listedTheHost: true)
+	try expectLinesUntilPasted(build, codes: "E3219@8 E3937@8 E3937@0", wanted: "'ELSEWHERE_ONLY' is in no given header")
+	build.discard()
+end 'a constant of a shared file that the header of the host lacks is reported with the lines that check gives, until they are pasted'

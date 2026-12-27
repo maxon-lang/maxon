@@ -3401,8 +3401,9 @@ format and a digest of its contents:
   that a program which declares nothing sees, by which a declaration of C is named (the files of the standard library's names
   index, with the debug stream and the bootstrap);
 - every path that the reader of headers or the search for libraries asked for, with what it held, as in the build record;
-- the digest of what the directory of the declarations declares (`DirectoryDeclarations`, read by the parser alone), by which
-  nothing is lacking: it is known before the compile;
+- the digest of what the directory of the declarations declares for the target (`DirectoryDeclarations`, read by the parser
+  alone, without what stands under a condition that does not hold for the target), by which nothing is lacking: it is known
+  before the compile. So a change of another target's branch in a shared file leaves this target's agreement standing;
 - the digest of what the compiled program declares that C sees (`ComparedProgram`), by which nothing differs: it is known as the
   compile ends. The comparison takes that value and not the project, so whatever it rests on is in the digest;
 - the notices of the comparison (what is not decided, a function that may be in a library which was not read), each with its

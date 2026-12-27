@@ -232,12 +232,15 @@ type Shapes
 	let typeName as String
 	// targets are those that the file is of.
 	let targets as CTargets
+	// saysSizes is whether the comment of a record gives its size, which in a file of several targets is one target's alone.
+	let saysSizes as bool
 	// present is what is declared already: a record of it is built by its own factory.
 	let present as DirectoryDeclarations
 
 	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations) returns Shapes
 		let targets = fileTargets(request, own: d.cTarget)
-		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, present: present.clone()}
+		let saysSizes = targets.count() == 1 and not request.isForSharedFile
+		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, saysSizes: saysSizes, present: present.clone()}
 		shapes.nameByTypedefs()
 		return shapes
 	end 'of'
@@ -803,9 +806,10 @@ extension Shapes
 		let name = self.asked(key, name: "", made: made, place: parameter.place, reach: reach)
 		let element = d.types.elementOf(parameter.written).unwrap()
 		let outer = exactLength(d.types.arrayLengthOf(parameter.written).unwrap())
-		let instead = arrayText((try self.fieldForm(element, made: made, reach: reach)).text())
-		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{instead}`"
-		return Option.some(ForeignPart.assumed(ast.Convention.convLet if d.types.isConst(parameter.written) else ast.Convention.convMutates, typeText: name, assumption: assumption))
+		let many = arrayText((try self.fieldForm(element, made: made, reach: reach)).text())
+		let assumption = "C declares `{d.types.textOf(parameter.written)}`: exactly {outer} elements; where C takes another number, write `{many}`"
+		let isConst = d.types.isConst(parameter.written)
+		return Option.some(ForeignPart.assumed(ast.Convention.convLet if isConst else ast.Convention.convMutates, typeText: name, assumption: assumption, instead: [ForeignChoice.of(ChoiceForm.many if isConst else ChoiceForm.filled, typeText: many)]))
 	end 'sizedArray'
 
 	// callbackKey is the item of a pointer to a function: that of its typedef, which every place that names it shares, or other.
@@ -909,7 +913,9 @@ extension Shapes
 			let name = self.foreignPointerText(id, reach: reach)
 			if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "lent: write `consumes` where C ends it (E3919 asks)")
 			let orNull = "" if said.forbidsNull() else ", and {nullableForm} where null is allowed"
-			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}")
+			var instead = ForeignChoices.create(0)
+			if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)))
+			return ForeignPart.assumed(ast.Convention.convLet, typeText: name, assumption: "lent: write `consumes` where C ends it (E3919 asks){orNull}", instead: instead)
 		end 'foreign'
 		let name = try self.recordValue(id, made: made, reach: reach)
 		if isConst 'read'
@@ -1040,9 +1046,11 @@ function lentText(name String, said Said, isConst bool) returns ForeignPart
 	let how = "C does not keep it" if isConst else "C writes nothing to it and does not keep it"
 	let lent = "{text} up to its zero, lent for the call: {how}"
 	let kept = "; where C keeps it, or reads past its zero, `{pointerText}` to memory of C's"
-	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "{lent}{kept}")
+	var instead = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
+	if said.saysNull() then return ForeignPart.assumed(ast.Convention.convLet, typeText: optionText(name), assumption: "{lent}{kept}", instead: instead)
 	let orNull = "" if said.forbidsNull() else ", and null is not allowed ({nullableForm} if it is)"
-	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}{kept}")
+	if not said.forbidsNull() then instead.push(ForeignChoice.of(ChoiceForm.oneOrNull, typeText: optionText(name)))
+	return ForeignPart.assumed(ast.Convention.convLet, typeText: name.clone(), assumption: "{lent}{orNull}{kept}", instead: instead)
 end 'lentText'
 
 function untypedPart(isConst bool, said Said) returns ForeignPart
@@ -1125,7 +1133,9 @@ function givenText(isConst bool, said Said) returns ForeignPart
 		let null = ": a null result throws `nullPointer` (`{optionText(textText)}` if it may be null)" if mayThrow else ""
 		let instead = "; where C gives its length instead, or the address is given back to C, `{pointerText}`"
 		let typeText = optionText(textText) if said.saysNull() else textText.clone()
-		return ForeignPart.assumed(ast.Convention.convLet, typeText: typeText, assumption: "a text up to its zero{null}, and nothing frees the text{instead}")
+		var others = [ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone())]
+		if mayThrow then others.push(ForeignChoice.of(ChoiceForm.keptTextOrNull, typeText: optionText(textText)))
+		return ForeignPart.assumed(ast.Convention.convLet, typeText: typeText, assumption: "a text up to its zero{null}, and nothing frees the text{instead}", instead: others)
 	end 'kept'
 	var choices = keptTextChoices(said)
 	choices.push(ForeignChoice.of(ChoiceForm.address, typeText: pointerText.clone()))

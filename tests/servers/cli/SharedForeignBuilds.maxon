@@ -1,0 +1,186 @@
+// A project whose entries for several targets share one file of declarations. The targets and their libraries are fixed and
+// built for by `--target=`, so every host runs the same case.
+
+let SharedWindowsTarget = "x64-windows"
+
+let SharedLinuxTarget = "x64-linux"
+
+let SharedArmLinuxTarget = "arm64-linux"
+
+let SharedMacosTarget = "arm64-macos"
+
+let SharedWindowsLibrary = "total.dll"
+
+let SharedLinuxLibrary = "libtotal-elf-x64.so"
+
+let SharedArmLinuxLibrary = "libtotal-elf-arm64.so"
+
+let SharedMacosLibrary = "libtotal-macho-arm64.dylib"
+
+// AnotherTarget is a target that is never the host's.
+#if os(Linux) and arch(x64)
+	let AnotherTarget = SharedWindowsTarget
+
+	let AnotherLibrary = SharedWindowsLibrary
+#else
+	let AnotherTarget = SharedLinuxTarget
+
+	let AnotherLibrary = SharedLinuxLibrary
+#endif
+
+// LongTotalHeader has a typedef of its own over C's `long`, whose range is another on Windows.
+let LongTotalHeader = "typedef long total_id;\ntotal_id total(total_id a, int b);\n"
+
+let EveryRowDeclaration = "int total_of_every_row(int a);\n"
+
+// UncalledSum stands where the caller of the library stands, in a case whose header has a `total` that it cannot call.
+let UncalledSum = "export function sum() returns String\n\treturn \"5\"\nend 'sum'\n"
+
+// LinesMarker stands in the line of an error after which the lines that it gives to paste follow.
+let LinesMarker = " of it with these"
+
+let LinuxLongAlias = "typealias total_id = int(i64.min to i64.max) implements CLong\n"
+
+// sharedEntry is the entry of one target whose declarations stand in the one file of the case.
+function sharedEntry(target String, library String, more String = "") returns String
+	return "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{library}\", output: \"{ForeignDeclarationsName}\", target: \"{target}\"{more})"
+end 'sharedEntry'
+
+function windowsAndLinux(windowsMore String = "", linuxMore String = "") returns String
+	return "{sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary, more: windowsMore)}, {sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary, more: linuxMore)}"
+end 'windowsAndLinux'
+
+// sharedBuild stages a project whose entries are those, with exactly the libraries given beside it.
+function sharedBuild(name String, header String, entries String, libraries StringArray) returns ForeignBuild
+	let project = ForeignBuild.stagedIn(name, header: header, project: foreignProject(entries))
+	try File.delete(project.path(HostTotalLibrary)) otherwise panic("the gate could not run — the staged library cannot be removed")
+	for library in libraries 'libraries'
+		harness.writeStagedBytes(project.path(library), content: checkedLibraryBytes(library))
+	end 'libraries'
+	return project
+end 'sharedBuild'
+
+extension ForeignBuild
+	function buildFor(target String) returns MxCollectedOutput
+		return self.build(["--target={target}"])
+	end 'buildFor'
+
+	public function builtFor(target String, what String) returns String throws TestFailure
+		return try compiledSaying(self.buildFor(target), what: what)
+	end 'builtFor'
+
+	// skipsFor holds the build for target to compile and to leave the comparison out.
+	function skipsFor(target String, what String) throws TestFailure
+		let said = try self.builtFor(target, what: what)
+		try expectOnce(said, needle: NoCReading, what: what)
+		try Expect.isFalse(said.contains(CReading), message: "{what} read the header:\n{said}")
+	end 'skipsFor'
+
+	// rewrite changes main, so that the next build compiles though nothing of the declarations changed.
+	function rewrite(greeting String)
+		self.write(ForeignMainName, content: printingSum(greeting))
+	end 'rewrite'
+
+	function expectDeclares(needle String, what String) throws TestFailure
+		try Expect.isTrue(self.declarations().contains(needle), message: "{what} does not hold:\n{needle}\nit is:\n{self.declarations()}")
+	end 'expectDeclares'
+
+	// decide writes into the declarations what a person decides there: to in the place of from.
+	function decide(from String, to String) throws TestFailure
+		try self.expectDeclares(from, what: "the file to decide in")
+		self.write(ForeignDeclarationsName, content: self.declarations().replace(from, with: to))
+	end 'decide'
+
+	// expectOnePaste holds the build for reader to give lines of a file that writer wrote, which pasted as they are leave both
+	// builds agreeing with it, and is what that build said.
+	function expectOnePaste(writer String, reader String, wanted StringArray) returns String throws TestFailure
+		let before = self.declarations()
+		let said = try self.expectRefused(self.buildFor(reader), code: "E3937", wanted: wanted, what: "the build for {reader}")
+		try Expect.equal(self.declarations(), expected: before, message: "that build wrote the file")
+		try self.expectPasted(said)
+		let pastedText = self.declarations()
+		_ = try self.expectAccepted([harness.CheckCommandName, "--target={reader}", "src"], what: "the check of the pasted file for {reader}")
+		_ = try self.builtFor(reader, what: "the build for {reader} after the paste")
+		self.rewrite("pasted ")
+		_ = try self.builtFor(writer, what: "the build for {writer} after the paste")
+		try Expect.equal(self.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+		return said
+	end 'expectOnePaste'
+
+	// expectPasted pastes into the declarations the lines that said gives.
+	function expectPasted(said String) throws TestFailure
+		self.write(ForeignDeclarationsName, content: try pasted(self.declarations(), said: said))
+	end 'expectPasted'
+end 'ForeignBuild'
+
+// pasted is declarations with the lines that said gives put in place of those that it names, unchanged.
+public function pasted(declarations String, said String) returns String throws TestFailure
+	var heading = Option.none as Option with String
+	var block = StringArray.create(0)
+	for line in said.split("\n") 'lines'
+		if not heading.isSome() 'before'
+			if line.contains(LinesMarker) then heading = Option.some(line.clone())
+			continue 'lines'
+		end 'before'
+		if line.startsWith("error ") then break 'lines'
+		block.push(line.clone())
+	end 'lines'
+	try Expect.isTrue(heading.isSome(), message: "no lines to paste are given:\n{said}")
+	while not block.isEmpty() and block.last().isEmpty() 'trailing'
+		_ = block.pop()
+	end 'trailing'
+	let (first, last) = try pastedRange(heading.unwrap())
+	var made = StringArray.create(0)
+	var number = 0 as Count
+	for line in declarations.split("\n") 'held'
+		number = try number + 1 otherwise panic("the gate could not run — a text of so many lines")
+		if number == first then made.push(block.joined(separator: "\n"))
+		if number < first or number > last then made.push(line.clone())
+	end 'held'
+	return made.joined(separator: "\n")
+end 'pasted'
+
+// pastedRange are the first and the last line that heading says to replace: `line 3`, or `lines 3 to 5`.
+function pastedRange(heading String) returns (Count, Count) throws TestFailure
+	let after = (try heading.split(": replace ").get(1) otherwise "").clone()
+	let range = (try after.split(LinesMarker).get(0) otherwise "").clone()
+	if range.startsWith("lines ") 'several'
+		let ends = range.replaceFirst("lines ", with: "").split(" to ")
+		return (try lineNumber((try ends.get(0) otherwise "").clone(), heading: heading), try lineNumber((try ends.get(1) otherwise "").clone(), heading: heading))
+	end 'several'
+	try Expect.isTrue(range.startsWith("line "), message: "`{heading}` names no lines")
+	let number = try lineNumber(range.replaceFirst("line ", with: ""), heading: heading)
+	return (number, number)
+end 'pastedRange'
+
+function lineNumber(word String, heading String) returns Count throws TestFailure
+	return try Count.fromString(word) otherwise 'unread'
+		try Expect.fail("`{heading}` names no lines")
+		return 0
+	end 'unread'
+end 'lineNumber'
+
+// writtenForWindowsThenListed is a project whose file was written for Windows alone and which lists Linux since.
+function writtenForWindowsThenListed(name String, header String) returns ForeignBuild throws TestFailure
+	let project = sharedBuild(name, header: header, entries: sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows alone")
+	project.write(harness.StagedProjectFileName, content: foreignProject(windowsAndLinux()))
+	return project
+end 'writtenForWindowsThenListed'
+
+// writtenForAnotherTarget is a project whose one file of declarations a build for another target than the host's wrote, listing
+// the host's entry too either from then or since.
+public function writtenForAnotherTarget(name String, header String, listedTheHost bool) returns ForeignBuild throws TestFailure
+	let other = sharedEntry(AnotherTarget, library: AnotherLibrary)
+	let both = "{sharedEntry(HostTargetName, library: HostTotalLibrary)}, {other}"
+	let project = sharedBuild(name, header: header, entries: both.clone() if listedTheHost else other.clone(), libraries: [AnotherLibrary, HostTotalLibrary])
+	_ = try project.builtFor(AnotherTarget, what: "the build for another target than the host's")
+	project.write(harness.StagedProjectFileName, content: foreignProject(both))
+	return project
+end 'writtenForAnotherTarget'
+
+// pastedByCheck is the file of declarations with the lines in it that `check` of the host gives to paste.
+public function pastedByCheck(project ForeignBuild) returns String throws TestFailure
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: [LinesMarker], what: "the check of the host")
+	return try pasted(project.text(ForeignDeclarationsName), said: said)
+end 'pastedByCheck'

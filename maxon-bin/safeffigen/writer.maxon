@@ -34,8 +34,8 @@ type Writer
 	var order as ItemOrder
 	var libraryName as String
 	var file as ForeignFile
-	// present is what the declarations that are added to declare, and gained the items that they are to gain; isAdding is false
-	// for a new file, which gets every item.
+	// present is what the directory declares, and gained the items that declarations that are added to are to gain; isAdding is
+	// false for a new file, which gets every item that its directory does not declare.
 	var present as DirectoryDeclarations
 	var gained as Reach
 	var isAdding as bool
@@ -56,8 +56,8 @@ type Writer
 			let isDeclared = present.declaresFunction(f.symbol)
 			if not isDeclared and not self.isAsked(f.name) then continue 'functions'
 			if not isDeclared and present.declaresFunctionElsewhere(f.symbol) 'elsewhere'
-				// One that only other targets ask for stands where it belongs.
-				if request.wants(f.name) then self.keepApart(f.name, why: self.elsewhereText())
+				// One that only other targets ask for, or that would be left out for this one, stands where it belongs.
+				if request.wants(f.name) and self.isWritable(id) then self.keepApart(f.name, why: self.conditionToChange(present.whereElsewhere(f.symbol, isFunction: true)))
 				continue 'functions'
 			end 'elsewhere'
 			let isTaken = not isDeclared and present.hasMember(f.symbol)
@@ -165,6 +165,18 @@ type Writer
 		end 'others'
 		return lacking
 	end 'lackingLibrary'
+
+	// isWritable is whether the function at id is one that would be written, were it not declared already.
+	function isWritable(id Count) returns bool
+		var needs = Reach.new()
+		try 'shape'
+			try shapes.requireFunction(id, lackedBy: self.lackingLibrary(id))
+			_ = try shapes.functionShape(id, reach: needs)
+		end 'shape' otherwise 'unwritable'
+			return false
+		end 'unwritable'
+		return true
+	end 'isWritable'
 
 	function findFunction(mutates self, id Count)
 		try 'shape'
@@ -365,10 +377,13 @@ type Writer
 	// write makes the text and the notes of a new file, with every name given.
 	function write(mutates self)
 		var blocks = StringArray.create(0)
-		blocks.push(self.libraryBlock())
+		let isLibraryWritten = not present.declares(libraryName)
+		if isLibraryWritten then blocks.push(self.libraryBlock())
 		blocks.append(self.itemBlocks())
+		if isLibraryWritten then file.writtenNames.push(libraryName.clone())
 		file.topNames.push(libraryName.clone())
 		file.topNames.push(request.typeName.clone())
+		file.topNames.append(present.names())
 		blocks.push(self.foreignTypeText())
 		self.assumeOfKinds()
 		let text = "{self.headText()}\n{blocks.joined(separator: "\n")}"
@@ -382,7 +397,7 @@ type Writer
 		var blocks = StringArray.create(0)
 		var declarations = StringArray.create(0)
 		if present.writesLibrary(libraryName) and not present.declares(libraryName) 'library'
-			if present.declaresElsewhere(libraryName) then self.keepApart(libraryName.clone(), why: self.elsewhereText())
+			if present.declaresElsewhere(libraryName) then self.keepApart(libraryName.clone(), why: self.conditionToChange(present.whereElsewhere(libraryName, isFunction: false)))
 			if not present.declaresElsewhere(libraryName) 'here'
 				blocks.push(self.libraryBlock())
 				declarations.push(libraryName.clone())
@@ -469,7 +484,9 @@ type Writer
 			let name = shapes.nameOf(item.key)
 			file.topNames.push(name.clone())
 			if item.key.kind == ItemKind.alias or item.key.kind == ItemKind.enumeration then file.numberTypes.push(name.clone())
-			if self.isWritten(item.key) then blocks.push(shapes.itemText(item, name: name, reach: reach, notes: file))
+			if not self.isWritten(item.key) then continue 'items'
+			file.writtenNames.push(name.clone())
+			blocks.push(shapes.itemText(item, name: name, reach: reach, notes: file))
 		end 'items'
 		return blocks
 	end 'itemBlocks'
@@ -742,6 +759,15 @@ function resultText(written ForeignFunction) returns String
 		none gives ""
 	end 'result'
 end 'resultText'
+
+// calledTypeText declares the type of a function that C calls, which takes the library first.
+function calledTypeText(typeName String, written ForeignFunction) returns String
+	var parameters = ["mutates {typeName}"]
+	for part in written.parameters 'parameters'
+		parameters.push("{conventionWord(part.convention)}{part.typeText}")
+	end 'parameters'
+	return "typealias {written.name} = function({parameters.joined(separator: ", ")}){resultText(written)}"
+end 'calledTypeText'
 
 // isConstantValue is whether a macro of the value is a constant: one with parameters is none.
 function isConstantValue(value cheader.CMacroValue) returns bool

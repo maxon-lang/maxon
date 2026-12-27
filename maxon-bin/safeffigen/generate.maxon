@@ -15,9 +15,11 @@ export type GenerationRequest implements Cloneable
 	let asker as cheader.Asker
 	// sharing are the other targets whose declarations stand in the one file with this run's.
 	export var sharing as SharingEntries
+	// isForSharedFile is that of a text that goes into a file of several targets, though the run writes for its own alone.
+	export var isForSharedFile as bool
 
 	export static function make(consumes header String, consumes libraryFile String, consumes typeName String, asker cheader.Asker) returns GenerationRequest
-		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0)}
+		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0), isForSharedFile: false}
 	end 'make'
 
 	export function wants(name String) returns bool
@@ -115,14 +117,18 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 	writer.find()
 	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
 	if not writer.nameItems(naming, bare: bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
+	if not isAdding 'new'
+		let clash = writer.clashWithDirectory()
+		if clash.isSome() then return PreparedWriter.refused(clash.unwrap())
+	end 'new'
 	return PreparedWriter.ready(writer)
 end 'preparedWriter'
 
 // generate writes the declarations of what the headers of listing declare and the library exports. bare is a program that declares
 // nothing, for the target, parsed with the library and its names indexed: no name of the file may take the place of one that such a
-// program sees.
-export function generate(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project) returns GeneratedDeclarations
-	return match consumes preparedWriter(listing, library: library, request: request, bare: bare, present: DirectoryDeclarations.none(), isAdding: false) 'prepared'
+// program sees. beside is what the directory of the file declares already, which the file leaves to it.
+export function generate(consumes listing cheader.HeaderWithMacros, library objects.LibraryFile, request GenerationRequest, bare ast.Project, consumes beside DirectoryDeclarations = DirectoryDeclarations.none()) returns GeneratedDeclarations
+	return match consumes preparedWriter(listing, library: library, request: request, bare: bare, present: beside, isAdding: false) 'prepared'
 		ready(writer) gives GeneratedDeclarations.written(newFileOf(writer))
 		refused(why) gives GeneratedDeclarations.refused(why)
 	end 'prepared'

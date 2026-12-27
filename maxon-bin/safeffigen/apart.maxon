@@ -5,9 +5,14 @@
 typealias ItemKeys = table.StringMap with bool
 
 extension Writer
-	function elsewhereText() returns String
-		return "declared under a condition that does not hold for {shapes.d.cTarget.rawValue}"
+	// elsewhereText is said of what is declared at where, under a condition that does not hold.
+	function elsewhereText(consumes where String) returns String
+		return "declared {where}, which does not hold for {shapes.d.cTarget.rawValue}"
 	end 'elsewhereText'
+
+	function conditionToChange(consumes where String) returns String
+		return "{self.elsewhereText(where)}: change that condition"
+	end 'conditionToChange'
 
 	function keepApart(mutates self, name String, consumes why String)
 		file.apart.push(ForeignNote.of(cheader.shownName(name), text: why))
@@ -56,9 +61,29 @@ extension Writer
 
 	// isWritten is whether the item of key is one that this run writes.
 	function isWritten(key ItemKey) returns bool
-		if not isAdding then return true
-		return gained.has(key) and not setAside.has(key.text()) and not present.declares(shapes.nameOf(key))
+		if isAdding and (not gained.has(key) or setAside.has(key.text())) then return false
+		return not present.declares(shapes.nameOf(key))
 	end 'isWritten'
+
+	// clashWithDirectory is why a new file cannot be written beside what its directory declares, or none. What the directory
+	// declares as the header has it is left to it, and the comparison holds it to the header.
+	function clashWithDirectory() returns Option with String
+		if present.declares(request.typeName) or present.declaresElsewhere(request.typeName) then return Option.some("the directory declares `{request.typeName}` already: give the library a directory of its own, or its foreign type another name")
+		let libraryKind = present.kindOf(libraryName)
+		if present.declaresElsewhere(libraryName) or libraryKind.isSome() and libraryKind.unwrap() != Declared.constant then return Option.some(self.takenText(libraryName))
+		for at in order 'items'
+			let key = table.itemAt(reach.items, at: at).key.clone()
+			let name = shapes.nameOf(key)
+			let held = present.kindOf(name)
+			if present.declaresElsewhere(name) or held.isSome() and not isHeldAs(key.kind, held: held.unwrap()) then return Option.some(self.takenText(name))
+		end 'items'
+		return Option.none
+	end 'clashWithDirectory'
+
+	function takenText(name String) returns String
+		let held = self.elsewhereText(present.whereElsewhere(name, isFunction: false)) if present.declaresElsewhere(name) else "declared there for something else in this directory"
+		return "`{cheader.shownName(name)}` of the header is {held}: rename that declaration, or give the library a directory of its own"
+	end 'takenText'
 
 	// setsAside is whether item cannot be added, which is then told once.
 	function setsAside(mutates self, item Item) returns bool
@@ -93,7 +118,7 @@ extension Writer
 		let name = shapes.nameOf(item.key)
 		let held = present.kindOf(name)
 		if not held.isSome() 'undeclared'
-			if present.declaresElsewhere(name) then return Option.some(self.elsewhereText())
+			if present.declaresElsewhere(name) then return Option.some(self.conditionToChange(present.whereElsewhere(name, isFunction: false)))
 			return Option.none
 		end 'undeclared'
 		if isHeldAs(item.key.kind, held: held.unwrap()) and not self.isUsedForAnother(item.key, name: name) then return Option.none

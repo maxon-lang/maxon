@@ -11705,8 +11705,12 @@ its line (by a line end, a `\` at its end or a comment left open); one with a
 `target` that the compiler does not have; one whose `output` does not end in `.maxon`, lies outside the
 build's source root or lies in a directory the build does not read (a name that starts with `.`, `bin`,
 `obj`, or a directory that holds `.maxonignore`); and two entries that write one file for one target,
-including one with no `target` beside one with it. An entry beside `directory` is refused: the delegated
+including one with no `target` beside one with it, or under two names. An entry beside `directory` is refused: the delegated
 project states its own.
+
+Entries of different targets, each with its `target`, may write one `output` under one `name`. They then share
+[one file](LANGUAGE_REFERENCE.md#one-file-for-several-targets), in which what differs between the targets stands under
+`#if`.
 
 A build for an entry's target fails ([E3939](../maxon-bin/diag/codes.tsv#e3939)) where its header or its library cannot be
 read. To build where they are absent, put the entry in the list only where they are there, with `File.exists` in the project
