@@ -1,0 +1,447 @@
+// The table of layers, layers.tsv, held to what each module of maxon-bin/ names and to the table of docs/COMPILER.md,
+// "Packages".
+
+let tablePath = "maxon-bin/resolve/layers.tsv"
+
+let documentName = "docs/COMPILER.md, \"Packages\","
+
+// The paths from this file's directory, which its test process starts in.
+let compilerFromHere = ".."
+
+let tableFromHere = "layers.tsv"
+
+let documentFromHere = "../../docs/COMPILER.md"
+
+// The words of the table and of the document's cells.
+let rootModule = "(root)"
+
+let everyModuleAbove = "*"
+
+let everyModuleAboveCell = "all of the above"
+
+let noModuleCell = "—"
+
+let documentHeading = "## Packages"
+
+let documentTableHeader = "| Module | Holds | Imports |"
+
+// The columns that a row of the document's table splits into at its bars.
+let documentColumns = 5 as Count
+
+type LayerRow
+	var module as String
+	var names as StringArray
+
+	static function make(consumes module String, consumes names StringArray) returns LayerRow
+		return LayerRow{module: module, names: names}
+	end 'make'
+end 'LayerRow'
+
+typealias LayerRows = Array with LayerRow
+
+// ImportsCell is a row of the document's table: a module and the text of its Imports cell.
+type ImportsCell
+	var module as String
+	var text as String
+
+	static function make(consumes module String, consumes text String) returns ImportsCell
+		return ImportsCell{module: module, text: text}
+	end 'make'
+end 'ImportsCell'
+
+typealias ImportsCells = Array with ImportsCell
+
+type ModuleEdge
+	var from as String
+	var to as String
+	// testsAlone is whether files of tests are all that names the module to.
+	var testsAlone as bool
+
+	static function make(consumes from String, consumes to String, testsAlone bool) returns ModuleEdge
+		return ModuleEdge{from: from, to: to, testsAlone: testsAlone}
+	end 'make'
+end 'ModuleEdge'
+
+typealias ModuleEdges = Array with ModuleEdge
+
+// CompilerImports are the modules of the compiler and what each names of the others.
+type CompilerImports
+	export var modules as StringArray
+	export var edges as ModuleEdges
+
+	static function make(consumes modules StringArray, consumes edges ModuleEdges) returns CompilerImports
+		return CompilerImports{modules: modules, edges: edges}
+	end 'make'
+end 'CompilerImports'
+
+// RowPlaces gives for a module the place in the table of its first row.
+typealias RowPlaces = table.StringMap with Count
+
+function moduleName(path String) returns String
+	return rootModule.clone() if path == "" else path.clone()
+end 'moduleName'
+
+// TargetImports is what the modules name where the compiler is built for one target.
+type TargetImports
+	export var machine as ast.Target
+	export var imports as CompilerImports
+
+	static function unread(machine ast.Target) returns TargetImports
+		return TargetImports{machine: machine.clone(), imports: CompilerImports.make(StringArray.create(0), edges: ModuleEdges.create(0))}
+	end 'unread'
+end 'TargetImports'
+
+typealias EveryTargetsImports = Array with TargetImports
+
+// compilerImports is what the modules name where the compiler is built for any one of its targets, whose `#if` leaves out what the others
+// name. A build reads an edge where that of any target does.
+function compilerImports() returns CompilerImports
+	var each = EveryTargetsImports.create(0)
+	for machine in ast.knownTargets() 'targets'
+		each.push(TargetImports.unread(machine))
+	end 'targets'
+	parallel one in each 'resolving'
+		one.imports = importsFor(one.machine)
+	end 'resolving'
+	var all = CompilerImports.make(StringArray.create(0), edges: ModuleEdges.create(0))
+	for one in each 'joined'
+		addImports(all, more: one.imports)
+	end 'joined'
+	return all
+end 'compilerImports'
+
+function addImports(mutates all CompilerImports, more CompilerImports)
+	for module in more.modules 'modules'
+		if not all.modules.contains(module) then all.modules.push(module.clone())
+	end 'modules'
+	for edge in more.edges 'edges'
+		var known = false
+		for mutates held in all.edges 'held'
+			if held.from != edge.from or held.to != edge.to then continue 'held'
+			known = true
+			held.testsAlone = held.testsAlone and edge.testsAlone
+		end 'held'
+		if not known then all.edges.push(ModuleEdge.make(edge.from.clone(), to: edge.to.clone(), testsAlone: edge.testsAlone))
+	end 'edges'
+end 'addImports'
+
+// importsFor loads maxon-bin/ with its files of tests, as a compile for the target reads it, and resolves it.
+function importsFor(machine ast.Target) returns CompilerImports
+	var errs = diag.ErrorList.create(0)
+	let home = project.homeFrom(table.workingDirectory().path, executable: Option.none)
+	var p = ast.Project.new(compilerFromHere.clone(), home: home, target: machine.clone())
+	var walk = project.Walk.new()
+	let first = p.moduleCount()
+	var files = match consumes project.discoverProjectInto(p, rootPath: compilerFromHere, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+		some(held) gives held
+		none panic("layers: maxon-bin/ cannot be read")
+	end 'found'
+	_ = project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
+	project.parseModules(p, first: first, memory: files, errs: errs)
+	if errs.count() > 0 then panic("layers: {errs.get(0).format()}")
+	resolveProject(p, errs: errs)
+	if errs.count() > 0 then panic("layers: {errs.get(0).format()}")
+	var modules = StringArray.create(0)
+	var edges = ModuleEdges.create(0)
+	for i in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(i).tier.isCompiler then continue 'modules'
+		let from = moduleName(p.moduleAt(i).path)
+		for dep in p.resolutionAt(i).deps 'deps'
+			let named = ast.modIndex(dep.module)
+			if not p.moduleAt(named).tier.isCompiler then continue 'deps'
+			edges.push(ModuleEdge.make(from.clone(), to: moduleName(p.moduleAt(named).path), testsAlone: p.resolutionAt(i).isNamedByTestsAlone(dep.module)))
+		end 'deps'
+		modules.push(from)
+	end 'modules'
+	return CompilerImports.make(modules, edges: edges)
+end 'importsFor'
+
+function textOf(path String) returns String
+	return match consumes project.readTextFile(path) 'read'
+		some(held) gives held
+		none panic("layers: {path} cannot be read")
+	end 'read'
+end 'textOf'
+
+function tableRows(text String) returns LayerRows
+	var rows = LayerRows.create(0)
+	for line in text.lines() 'lines'
+		if line == "" or line.startsWith("#") then continue 'lines'
+		let columns = line.split("\t")
+		if columns.count() > 2 then panic("layers: a row of {columns.count()} columns: {line}")
+		var names = StringArray.create(0)
+		if columns.count() == 2 and columns.get(1) != "" then names = columns.get(1).split(" ")
+		let module = try columns.get(0) otherwise panic("layers: a line splits into no column")
+		rows.push(LayerRow.make(module.clone(), names: names))
+	end 'lines'
+	return rows
+end 'tableRows'
+
+// documentCells are the rows of the table of modules under the document's heading "Packages".
+function documentCells(text String) returns ImportsCells
+	var cells = ImportsCells.create(0)
+	var underHeading = false
+	var inTable = false
+	for line in text.lines() 'lines'
+		if line.startsWith("## ") then underHeading = line == documentHeading
+		if inTable 'row'
+			if not line.startsWith("|") then break 'lines'
+			if line.startsWith("|-") then continue 'lines'
+			// The row starts and ends with a bar, so its first and last columns are empty.
+			let columns = line.split("|")
+			let count = columns.count()
+			if count < documentColumns then panic("layers: a row of the document's table of fewer columns than its header: {line}")
+			let named = try columns.get(1) otherwise panic("layers: the row has no first column: {line}")
+			let imports = columns.get(count - 2)
+			let module = try named.trim().cutPrefix("`").cutSuffix("`") otherwise panic("layers: a row of the document's table with no module in backquotes: {line}")
+			cells.push(ImportsCell.make(module.clone(), text: imports.trim().clone()))
+		end 'row' else if underHeading and line == documentTableHeader 'header'
+			inTable = true
+		end 'header'
+	end 'lines'
+	if cells.isEmpty() then panic("layers: {documentName} has no table headed {documentTableHeader}")
+	return cells
+end 'documentCells'
+
+function namesEveryModuleAbove(row LayerRow) returns bool
+	return row.names.count() == 1 and row.names.contains(everyModuleAbove)
+end 'namesEveryModuleAbove'
+
+function cellOf(row LayerRow) returns String
+	if namesEveryModuleAbove(row) then return everyModuleAboveCell.clone()
+	if row.names.isEmpty() then return noModuleCell.clone()
+	var quoted = StringArray.create(0)
+	for name in row.names 'names'
+		quoted.push("`{name}`")
+	end 'names'
+	return quoted.joined(separator: ", ")
+end 'cellOf'
+
+// standsAbove is whether the module has a row above the place.
+function standsAbove(places RowPlaces, module String, place Count) returns bool
+	let at = try places.get(module) otherwise return false
+	return at < place
+end 'standsAbove'
+
+function inOrderOnce(names StringArray) returns StringArray
+	var sorted = names.clone()
+	sorted.sort()
+	var once = StringArray.create(0)
+	for name in sorted 'names'
+		if not once.contains(name) then once.push(name.clone())
+	end 'names'
+	return once
+end 'inOrderOnce'
+
+// rowPlaces are the places of the rows, a second row of a module being a fault.
+function rowPlaces(rows LayerRows, mutates faults StringArray) returns RowPlaces
+	var places = RowPlaces.new()
+	for (at, row) in rows.enumerated() 'rows'
+		if places.has(row.module) 'twice'
+			faults.push("`{row.module}` has two rows in {tablePath}: keep one")
+			continue 'rows'
+		end 'twice'
+		places.insert(row.module.clone(), value: at as Count)
+	end 'rows'
+	return places
+end 'rowPlaces'
+
+// judgeRow faults what a row says of itself, and each name of it that no build of its module uses.
+function judgeRow(row LayerRow, at Count, places RowPlaces, imports CompilerImports, mutates faults StringArray)
+	if not imports.modules.contains(row.module) 'gone'
+		faults.push("the row of `{row.module}` in {tablePath} names no module of maxon-bin/: delete the row")
+		return
+	end 'gone'
+	let ordered = inOrderOnce(row.names).joined(separator: " ")
+	if ordered != row.names.joined(separator: " ") then faults.push("the row of `{row.module}` in {tablePath} is not in alphabetical order, each name once: write `{ordered}`")
+	if namesEveryModuleAbove(row) then return
+	for name in row.names 'names'
+		if not standsAbove(places, module: name, place: at) 'below'
+			faults.push("the row of `{row.module}` in {tablePath} names `{name}`, which no row above it is: move the row of `{name}` above it, or take `{name}` out")
+			continue 'names'
+		end 'below'
+		var used = false
+		for edge in imports.edges 'edges'
+			if not edge.testsAlone and edge.from == row.module and edge.to == name then used = true
+		end 'edges'
+		if not used then faults.push("the row of `{row.module}` in {tablePath} allows `{name}`, which no file of `{row.module}` that a build reads names: take `{name}` out of the row")
+	end 'names'
+end 'judgeRow'
+
+function judgeEdge(edge ModuleEdge, rows LayerRows, places RowPlaces, mutates faults StringArray)
+	// A module with no row is a fault of its own.
+	let at = try places.get(edge.from) otherwise return
+	let row = try rows.get(at) otherwise panic("layers: {edge.from} has a place past the last row")
+	let above = standsAbove(places, module: edge.to, place: at)
+	if row.names.contains(edge.to) or (above and namesEveryModuleAbove(row)) then return
+	if edge.testsAlone 'tests'
+		if not above then faults.push("the files of tests of `{edge.from}` name `{edge.to}`, which does not stand above it in {tablePath}: move the test to a module below `{edge.to}`, or move the row of `{edge.to}` above that of `{edge.from}`")
+		return
+	end 'tests'
+	if above 'allowable'
+		faults.push("`{edge.from}` names `{edge.to}`, which its row does not allow: add `{edge.to}` to the row of `{edge.from}` in {tablePath}, or move what it needs to a module that the row names")
+		return
+	end 'allowable'
+	faults.push("`{edge.from}` names `{edge.to}`, which does not stand above it: move what it needs to a module that the row of `{edge.from}` in {tablePath} names, or move the row of `{edge.to}` above that row and add `{edge.to}` to it")
+end 'judgeEdge'
+
+// judgeDocument holds the document's table to the rows: the same modules, in the same order, with the same names.
+function judgeDocument(rows LayerRows, places RowPlaces, cells ImportsCells, mutates faults StringArray)
+	var listed = RowPlaces.new()
+	// lowest is the module of the rows so far that stands lowest in the table of layers, at the place lowestAt.
+	var lowest = ""
+	var lowestAt = 0 as Count
+	for cell in cells 'cells'
+		if listed.has(cell.module) 'twice'
+			faults.push("{documentName} lists `{cell.module}` twice: keep one row")
+			continue 'cells'
+		end 'twice'
+		listed.insert(cell.module.clone(), value: 0)
+		let at = try places.get(cell.module) otherwise 'unknown'
+			faults.push("{documentName} lists `{cell.module}`, which has no row in {tablePath}: delete it there, or add the row")
+			continue 'cells'
+		end 'unknown'
+		let expected = cellOf(try rows.get(at) otherwise panic("layers: {cell.module} has a place past the last row"))
+		if cell.text != expected then faults.push("the Imports cell of `{cell.module}` in {documentName} is \"{cell.text}\", and its row in {tablePath} makes it \"{expected}\": make them agree")
+		if at < lowestAt 'early'
+			faults.push("{documentName} lists `{cell.module}` below `{lowest}`, and {tablePath} above it: list the modules in the order of the rows")
+			continue 'cells'
+		end 'early'
+		lowest = cell.module.clone()
+		lowestAt = at
+	end 'cells'
+	for (at, row) in rows.enumerated() 'rows'
+		// A second row of a module is a fault of its own.
+		let place = try places.get(row.module) otherwise panic("layers: {row.module} has a row and no place")
+		if place == at and not listed.has(row.module) then faults.push("{documentName} has no row for `{row.module}`: add one whose Imports cell is \"{cellOf(row)}\"")
+	end 'rows'
+end 'judgeDocument'
+
+// layerFaults is every way in which the table, the modules with what they name, and the document's table disagree, sorted.
+function layerFaults(rows LayerRows, imports CompilerImports, cells ImportsCells) returns StringArray
+	var faults = StringArray.create(0)
+	let places = rowPlaces(rows, faults: faults)
+	for (at, row) in rows.enumerated() 'rows'
+		judgeRow(row, at: at as Count, places: places, imports: imports, faults: faults)
+	end 'rows'
+	for module in imports.modules 'modules'
+		if not places.has(module) then faults.push("the module `{module}` has no row in {tablePath}: add one below the rows of the modules it names")
+	end 'modules'
+	for edge in imports.edges 'edges'
+		judgeEdge(edge, rows: rows, places: places, faults: faults)
+	end 'edges'
+	judgeDocument(rows, places: places, cells: cells, faults: faults)
+	faults.sort()
+	return faults
+end 'layerFaults'
+
+test 'each module of maxon-bin names only what its row of layers.tsv allows'
+	let faults = layerFaults(tableRows(textOf(tableFromHere)), imports: compilerImports(), cells: documentCells(textOf(documentFromHere)))
+	try Expect.isTrue(faults.isEmpty(), message: faults.joined(separator: "\n"))
+end 'each module of maxon-bin names only what its row of layers.tsv allows'
+
+let madeUpTable = "# made up\nast\t\ncheck\tast\nir\tast\ndriver\t*\n"
+
+let madeUpDocument = "## Packages\n\n| Module | Holds | Imports |\n|---|---|---|\n| `ast` | trees | — |\n| `check` | the check | `ast` |\n| `ir` | the IR | `ast` |\n| `driver` | the commands | all of the above |\n\n## Tests\n"
+
+// madeUpImports are what the modules of madeUpTable name, each as its row allows.
+function madeUpImports() returns CompilerImports
+	var edges = ModuleEdges.create(0)
+	edges.push(ModuleEdge.make("check", to: "ast", testsAlone: false))
+	edges.push(ModuleEdge.make("ir", to: "ast", testsAlone: false))
+	edges.push(ModuleEdge.make("driver", to: "check", testsAlone: false))
+	edges.push(ModuleEdge.make("driver", to: "ir", testsAlone: false))
+	return CompilerImports.make(["ast", "check", "ir", "driver"] as StringArray, edges: edges)
+end 'madeUpImports'
+
+// expectFaults holds the faults of the made-up table and document with the imports to the lines expected.
+function expectFaults(tableText String, imports CompilerImports, document String, expected StringArray)
+	let found = layerFaults(tableRows(tableText), imports: imports, cells: documentCells(document))
+	table.assertEqStr(found.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "layers")
+end 'expectFaults'
+
+// expectRowFault holds to the faults expected the made-up layering in which module names `check` too, its row of the table and
+// its cell of the document rewritten.
+function expectRowFault(module String, row String, rewritten String, cell String, rewrittenCell String, expected StringArray)
+	var imports = madeUpImports()
+	imports.edges.push(ModuleEdge.make(module.clone(), to: "check", testsAlone: false))
+	expectFaults(madeUpTable.replace(row, with: rewritten), imports: imports, document: madeUpDocument.replace(cell, with: rewrittenCell), expected: expected)
+end 'expectRowFault'
+
+test 'a table that every module keeps to has no fault'
+	expectFaults(madeUpTable, imports: madeUpImports(), document: madeUpDocument, expected: StringArray.create(0))
+end 'a table that every module keeps to has no fault'
+
+// importsWith are madeUpImports with one edge more.
+function importsWith(from String, to String, testsAlone bool) returns CompilerImports
+	var imports = madeUpImports()
+	imports.edges.push(ModuleEdge.make(from.clone(), to: to.clone(), testsAlone: testsAlone))
+	return imports
+end 'importsWith'
+
+// expectOfImports holds the faults of the made-up table and document as they are, with the imports, to the lines expected.
+function expectOfImports(imports CompilerImports, expected StringArray)
+	expectFaults(madeUpTable, imports: imports, document: madeUpDocument, expected: expected)
+end 'expectOfImports'
+
+let checkNotAllowed = "`ir` names `check`, which its row does not allow: add `check` to the row of `ir` in maxon-bin/resolve/layers.tsv, or move what it needs to a module that the row names"
+
+test 'an import that no row allows names both modules and the row'
+	expectOfImports(importsWith("ir", to: "check", testsAlone: false), expected: [checkNotAllowed.clone()])
+end 'an import that no row allows names both modules and the row'
+
+test 'an import of a module that stands below is refused with the row to move'
+	expectOfImports(importsWith("check", to: "ir", testsAlone: false), expected: ["`check` names `ir`, which does not stand above it: move what it needs to a module that the row of `check` in maxon-bin/resolve/layers.tsv names, or move the row of `ir` above that row and add `ir` to it"])
+end 'an import of a module that stands below is refused with the row to move'
+
+test 'a module with no row is a fault'
+	var imports = madeUpImports()
+	imports.modules.push("lsp")
+	expectFaults(madeUpTable, imports: imports, document: madeUpDocument, expected: ["the module `lsp` has no row in maxon-bin/resolve/layers.tsv: add one below the rows of the modules it names"])
+end 'a module with no row is a fault'
+
+test 'a row with no module is a fault'
+	expectFaults("{madeUpTable}lsp\t\n", imports: madeUpImports(), document: madeUpDocument.replace("all of the above |\n", with: "all of the above |\n| `lsp` | the server | — |\n"), expected: ["the row of `lsp` in maxon-bin/resolve/layers.tsv names no module of maxon-bin/: delete the row"])
+end 'a row with no module is a fault'
+
+test 'a module in two rows is a fault'
+	expectFaults("{madeUpTable}ir\tast\n", imports: madeUpImports(), document: madeUpDocument, expected: ["`ir` has two rows in maxon-bin/resolve/layers.tsv: keep one"])
+end 'a module in two rows is a fault'
+
+test 'an allowed import that only files of tests use is a fault'
+	var imports = madeUpImports()
+	imports.edges.clear()
+	imports.edges.push(ModuleEdge.make("check", to: "ast", testsAlone: false))
+	imports.edges.push(ModuleEdge.make("ir", to: "ast", testsAlone: true))
+	expectFaults(madeUpTable, imports: imports, document: madeUpDocument, expected: ["the row of `ir` in maxon-bin/resolve/layers.tsv allows `ast`, which no file of `ir` that a build reads names: take `ast` out of the row"])
+end 'an allowed import that only files of tests use is a fault'
+
+test 'a row that names a module below it is a fault'
+	expectRowFault("ast", row: "ast\t\n", rewritten: "ast\tcheck\n", cell: "trees | — |", rewrittenCell: "trees | `check` |", expected: ["the row of `ast` in maxon-bin/resolve/layers.tsv names `check`, which no row above it is: move the row of `check` above it, or take `check` out"])
+end 'a row that names a module below it is a fault'
+
+test 'a row out of alphabetical order is a fault'
+	expectRowFault("ir", row: "ir\tast\n", rewritten: "ir\tcheck ast\n", cell: "the IR | `ast` |", rewrittenCell: "the IR | `check`, `ast` |", expected: ["the row of `ir` in maxon-bin/resolve/layers.tsv is not in alphabetical order, each name once: write `ast check`"])
+end 'a row out of alphabetical order is a fault'
+
+test 'files of tests may name any module above their own, and none below'
+	expectOfImports(importsWith("ir", to: "check", testsAlone: true), expected: StringArray.create(0))
+	expectOfImports(importsWith("check", to: "ir", testsAlone: true), expected: ["the files of tests of `check` name `ir`, which does not stand above it in maxon-bin/resolve/layers.tsv: move the test to a module below `ir`, or move the row of `ir` above that of `check`"])
+end 'files of tests may name any module above their own, and none below'
+
+test 'an import that the build for one target alone makes counts, though only a test makes it for another'
+	var all = importsWith("ir", to: "check", testsAlone: true)
+	addImports(all, more: madeUpImports())
+	expectOfImports(all, expected: StringArray.create(0))
+	addImports(all, more: importsWith("ir", to: "check", testsAlone: false))
+	expectOfImports(all, expected: [checkNotAllowed.clone()])
+end 'an import that the build for one target alone makes counts, though only a test makes it for another'
+
+test 'a document whose table says something else is a fault'
+	let differs = madeUpDocument.replace("the IR | `ast` |", with: "the IR | `ast`; the library's `text/json` |")
+	expectFaults(madeUpTable, imports: madeUpImports(), document: differs, expected: ["the Imports cell of `ir` in docs/COMPILER.md, \"Packages\", is \"`ast`; the library's `text/json`\", and its row in maxon-bin/resolve/layers.tsv makes it \"`ast`\": make them agree"])
+	let moved = madeUpDocument.replace("| `check` | the check | `ast` |\n| `ir` | the IR | `ast` |", with: "| `ir` | the IR | `ast` |\n| `check` | the check | `ast` |")
+	expectFaults(madeUpTable, imports: madeUpImports(), document: moved, expected: ["docs/COMPILER.md, \"Packages\", lists `check` below `ir`, and maxon-bin/resolve/layers.tsv above it: list the modules in the order of the rows"])
+	let missing = madeUpDocument.replace("| `ir` | the IR | `ast` |\n", with: "| `lsp` | the server | — |\n")
+	expectFaults(madeUpTable, imports: madeUpImports(), document: missing, expected: ["docs/COMPILER.md, \"Packages\", has no row for `ir`: add one whose Imports cell is \"`ast`\"", "docs/COMPILER.md, \"Packages\", lists `lsp`, which has no row in maxon-bin/resolve/layers.tsv: delete it there, or add the row"])
+end 'a document whose table says something else is a fault'

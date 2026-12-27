@@ -154,7 +154,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 
 ## Structure
 
-- **The modules of `maxon-bin/` are layers** (`docs/COMPILER.md`, "Packages"). A module names only the modules below it in the
+- **The modules of `maxon-bin/` are layers** (`docs/COMPILER.md`, "Packages"). A module names only the modules above it in the
   list; a change that needs a cycle is a design problem, not a reason to merge modules. Put new code in the module
   whose phase it belongs to, and export only what another module uses.
 - **A module's stage waits only on the modules it names.** Each stage of a module (parse, resolve, aliases, declare,
