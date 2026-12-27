@@ -2008,6 +2008,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 17:14:58 | 6652c00c | A check that moves no stack takes nothing of an area, so a run of MAXON_MOVE_STACKS costs again what its moves do | 518110 | 9559 | 9228 | 9541 | 25824000 | 1974.7 | 2075.9 | eric-pc x64-windows | Lint +34.2% since 04ea43cf | 5208 | 120325 | 7.8 | 1.3 | 0.7 | 29846 | — | 261662094624 (index 99.106516, 2e983cc9) |
 | 2026-12-27 17:18:34 | 6ccd51b8 | A project file's runner reads the build cache under a command that writes none | 518161 | 9304 | 9294 | 9364 | 25824704 | 1969.8 | 2071.4 | eric-pc x64-windows | Lint +34.1% since 04ea43cf | 5251 | 120325 | 0.8 | 0.8 | 0.4 | 29834 | — | 261934154126 (index 99.131852, 6652c00c) |
 | 2026-12-27 17:39:25 | 674cdb4d | fuzz --scheduler shows a wake or a send lost to x64's store buffer in the runtime, by three plants that only held stores turn red | 518170 | 9158 | 9079 | 9214 | 25825088 | 1963.5 | 2067.6 | eric-pc x64-windows | Lint +34.2% since 04ea43cf | 5240 | 120325 | 3.5 | 1.0 | 0.1 | 29850 | — | 262312349740 (index 99.092342, 6ccd51b8) |
+| 2026-12-27 17:44:25 | 5ad5082f | Cases of a shared file of C declarations run in the process of their test | 518227 | 9231 | 9101 | 9000 | 25827008 | 1971.1 | 2069.8 | eric-pc x64-windows | Lint +34.6% since 04ea43cf | 5213 | 120325 | 1.4 | 0.6 | 0.8 | 29947 | — | 261749256008 (index 98.839841, 674cdb4d) |
 
 ## Accepted rises
 
@@ -3175,6 +3176,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 17:14:58 | 6652c00c | eric-pc x64-windows | 6 | 49556091 | 11081.9 | 15296 | 1138.1 | 1.998 | 2.04 | 1.76 | — | 31548904 | 2.000 |
 | 2026-12-27 17:18:34 | 6ccd51b8 | eric-pc x64-windows | 6 | 49556091 | 11081.9 | 15828 | 1139.9 | 1.998 | 2.01 | 1.82 | — | 31548904 | 2.000 |
 | 2026-12-27 17:39:25 | 674cdb4d | eric-pc x64-windows | 6 | 49556091 | 11081.9 | 15312 | 1143.1 | 1.998 | 1.84 | 1.75 | — | 31548904 | 2.000 |
+| 2026-12-27 17:44:25 | 5ad5082f | eric-pc x64-windows | 6 | 49556091 | 11081.9 | 15156 | 1132.2 | 1.998 | 1.88 | 1.75 | — | 31548904 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
