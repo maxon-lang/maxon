@@ -10,7 +10,7 @@ category: network
 ## Documentation
 
 `URL.parse` and `URL.resolve` (`stdlib/net/url/URL.maxon`) answer the vectors of the saved spec `canra/url`, and `SpecText`
-is that spec's text. `AwaitingText` is `specs/awaiting/url.jsonl`: vectors of bugs that every published vector passed.
+is that spec's text.
 
 | Function of the spec | Asked of the library | Its answer |
 |---|---|---|
@@ -26,7 +26,7 @@ it, since the text of the URL would otherwise read as one with an authority (RFC
 ## Tests
 
 <!-- test: canra-url.vectors -->
-<!-- vectors: canra/url awaiting -->
+<!-- vectors: canra/url -->
 <!-- covers: stdlib/net/url, stdlib/net/urlsyntax -->
 ```maxon
 type UrlAnswers implements SpecAnswers
@@ -114,7 +114,6 @@ end 'recordOf'
 
 function checkUrl() throws TestFailure
 	var spec = try SavedSpec.of(SpecText, name: "canra/url")
-	try spec.awaitingText(AwaitingText, path: "specs/awaiting/url.jsonl")
 	spec.leaveOut(SpecSet.operation("to_string"), reason: "a URL is made from a text, not from parts")
 	spec.leaveOut(SpecSet.vectors(["resolve-074"]), reason: "URL.parse puts a scheme in lower case, so no base has one in capitals")
 	spec.dispute(["resolve-067"], reason: "a path that starts with // needs /. before it where the URL has no authority")

@@ -10,8 +10,7 @@ category: network
 ## Documentation
 
 `HttpClient` (`stdlib/net/http/HttpClient.maxon`) answers the vectors of the saved spec `canra/http-client`, and `SpecText` is
-that spec's text. `AwaitingText` is `specs/awaiting/http-client.jsonl`: `parse_response` of a status that has no body, which the
-spec publishes for `request` alone. The case is compiled in the library's module, so it reads the head that a request is sent with.
+that spec's text. The case is compiled in the library's module, so it reads the head that a request is sent with.
 
 | Function of the spec | Asked of the library | Its answer |
 |---|---|---|
@@ -26,8 +25,6 @@ of different names have no order (RFC 9110 section 5.3), so the case gives them 
 The case leaves out what `HttpMethod` cannot name, a limit of no redirects, an interim response given as the final one, and the
 connections over TLS, which `specs/http-tls.md` holds. It disputes what the library decides otherwise:
 
-- A response with both `Transfer-Encoding` and `Content-Length` is refused, since a peer on the way may have taken the other for the
-  body's end (RFC 9112 section 6.3).
 - A response of HTTP/1.2 or later is read as one of HTTP/1.1 (RFC 9110 section 2.5).
 - A status from 600 to 999 is a response: RFC 9110 section 15 has a client read one as it reads a 5xx.
 - A 301 or 302 changes a POST into a GET, and no other method (RFC 9110 sections 15.4.2 and 15.4.3).
@@ -37,7 +34,7 @@ connections over TLS, which `specs/http-tls.md` holds. It disputes what the libr
 ## Tests
 
 <!-- test: canra-http-client.vectors -->
-<!-- vectors: canra/http-client awaiting -->
+<!-- vectors: canra/http-client -->
 <!-- covers: stdlib/net/http -->
 <!-- tier: stdlib/net/http -->
 ```maxon
@@ -538,7 +535,6 @@ end 'absentOf'
 
 function checkHttpClient() throws TestFailure
 	var spec = try SavedSpec.of(SpecText, name: "canra/http-client")
-	try spec.awaitingText(AwaitingText, path: "specs/awaiting/http-client.jsonl")
 	for name in ["BREW", "GE T", "", "GET\r\nHost: evil", "ge:t", "GET/"] 'methods'
 		spec.leaveOut(SpecSet.argument("method", value: name.clone()), reason: "HttpMethod names no such method, so the call does not compile")
 	end 'methods'
@@ -549,7 +545,6 @@ function checkHttpClient() throws TestFailure
 	spec.leaveOut(SpecSet.vectors(overTls), reason: "the script's server speaks no TLS")
 	spec.dispute(["build-029"], reason: "the text of a URL names no empty port")
 	spec.dispute(["parse-err-023"], reason: "a client reads a minor version past its own as its own (RFC 9110 section 2.5)")
-	spec.dispute(["parse-013"], reason: "a response with both Transfer-Encoding and Content-Length has two readings")
 	spec.dispute(["parse-err-030", "parse-err-031", "net-invalid-002"], reason: "a client reads a status past 599 as it reads a 5xx (RFC 9110 section 15)")
 	spec.dispute(["net-method-301-put"], reason: "a 301 changes no method but POST (RFC 9110 section 15.4.2)")
 	spec.dispute(["net-order-002"], reason: "a redirect that could not be followed says why, at the limit too")

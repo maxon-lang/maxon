@@ -11,8 +11,7 @@ category: stdlib
 
 `Json.parse`, `Json.stringify` and `Json.stringifyPrettyNode` (`stdlib/text/json/Json.maxon`) answer the vectors of the
 saved spec `canra/json`, and `SpecText` is that spec's text. The spec covers more than the library offers: each `leaveOut`
-line names the vectors the library has no call for, and why. `AwaitingText` is `specs/awaiting/json.jsonl`: numbers whose digits past
-the 768th decide which float they are, of which the spec publishes none.
+line names the vectors the library has no call for, and why.
 
 | Function of the spec | Asked of the library | Its answer |
 |---|---|---|
@@ -26,7 +25,7 @@ bytes, so the case answers the vectors that state UTF-8 bytes and leaves out tho
 ## Tests
 
 <!-- test: canra-json.vectors -->
-<!-- vectors: canra/json awaiting -->
+<!-- vectors: canra/json -->
 <!-- covers: stdlib/text/json/Json.maxon -->
 ```maxon
 type JsonAnswers implements SpecAnswers
@@ -308,7 +307,6 @@ end 'nestedNode'
 
 function checkJson() throws TestFailure
 	var spec = try SavedSpec.of(SpecText, name: "canra/json")
-	try spec.awaitingText(AwaitingText, path: "specs/awaiting/json.jsonl")
 	for width in ["-2", "-1", "1", "4"] 'widths'
 		spec.leaveOut(SpecSet.argument("indent", value: width.clone()), reason: "Json writes compact text or two spaces per level")
 	end 'widths'

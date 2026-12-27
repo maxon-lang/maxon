@@ -10,7 +10,7 @@ category: crypto
 ## Documentation
 
 `X509` (`stdlib/crypto/x509/X509.maxon`) answers the vectors of the saved spec `canra/x509`, and `SpecText` is that
-spec's text. `AwaitingText` is `specs/awaiting/x509.jsonl`: the vector of a bug that every published vector passed.
+spec's text.
 
 | Function of the spec | Call | Answer |
 |---|---|---|
@@ -29,7 +29,7 @@ algorithm, at which `X509.parse` stops.
 ## Tests
 
 <!-- test: canra-x509.vectors -->
-<!-- vectors: canra/x509 parts=2 awaiting -->
+<!-- vectors: canra/x509 parts=2 -->
 <!-- covers: stdlib/crypto/x509, stdlib/crypto/x509error -->
 ```maxon
 typealias BlobTexts = Map with (String, String)
@@ -312,7 +312,6 @@ end 'digitsBefore'
 
 function checkX509() throws TestFailure
 	var spec = try SavedSpec.of(SpecText, name: "canra/x509")
-	try spec.awaitingText(AwaitingText, path: "specs/awaiting/x509.jsonl")
 	let blobs = try blobTexts(spec.dataOf("blob")) otherwise panic("a blob line has a name, a part and data")
 	spec.rewriteTexts(function(text String) gives resolved(text, blobs: blobs))
 	spec.leaveOut(SpecSet.argument("purpose", value: "codeSigning"), reason: "X509Purpose names no other purpose, so the call does not compile")

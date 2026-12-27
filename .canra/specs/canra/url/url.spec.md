@@ -1,6 +1,6 @@
 +++
 name = "url"
-version = "3"
+version = "4"
 title = "URL Parser and Serializer"
 keywords = ["url", "uri", "parsing", "web", "networking"]
 
@@ -378,6 +378,7 @@ Only the literal segments `.` and `..` count: `%2e%2e`, `...` and `.g` are ordin
 - **Query encoding.** The query component allows `/` and `?` without percent-encoding. These are not delimiters within the query.
 - **Whitespace.** Only space, tab, LF and CR are stripped from the ends of the input. A trailing vertical tab, form feed or NBSP is not stripped and makes the path (or whichever component ends the input) invalid. Whitespace inside the input is never stripped: it is a forbidden character.
 - **Forbidden characters are errors, not repairs.** Browsers repair a backslash, a space, or `[` and `]` in a query; this spec rejects them (`http:\\host` is `InvalidPath`, `?a[]=1` is `InvalidEncoding`). The caller percent-encodes first.
+- **Control characters.** A control character is forbidden in every component, the userinfo and the fragment included, and in a reference given to `resolve`. One that is kept, a line feed above all, reaches whatever writes the URL into a line of text, such as a header or a log.
 - **IPv4-shaped hosts.** `256.1.1.1` and `01.2.3.4` are `InvalidHost`, but `1.2.3.4.5`, `127.1` and `0x7f.0.0.1` are ordinary reg-names; no number is ever parsed out of a host.
 - **A colon before the first slash.** `1a:b` is `InvalidScheme` (its text before the colon is not a scheme, and a relative path cannot have a colon in its first segment), while `/a:b`, `?a:b` and `./a:b` are fine. To serialize, a `Url` with no scheme and no host whose path has a colon in its first segment is `InvalidPath`.
 - **Empty reference.** `resolve(base, "")` returns the base with its fragment removed (and `"   "` does the same); it never returns `EmptyInput`.
@@ -677,6 +678,10 @@ For high-throughput URL parsing (e.g., web crawlers), avoid allocating strings f
 {"id": "parse-err-152", "function": "parse", "input": {"args": {"input": "http://[::1]:80]/"}}, "expected": {"error": "InvalidPort"}, "tags": ["invalid", "port", "ipv6", "second-bracket"]}
 {"id": "parse-err-153", "function": "parse", "input": {"args": {"input": "http://example.com\u00a0"}}, "expected": {"error": "InvalidHost"}, "tags": ["invalid", "host", "not-stripped", "non-ascii"]}
 {"id": "parse-err-154", "function": "parse", "input": {"args": {"input": "\u00a0http://example.com/"}}, "expected": {"error": "InvalidScheme"}, "tags": ["invalid", "scheme", "not-stripped", "non-ascii"]}
+{"id": "parse-err-155", "function": "parse", "input": {"args": {"input": "http://a.test/b#x\u0001y"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "fragment", "control-byte"]}
+{"id": "parse-err-156", "function": "parse", "input": {"args": {"input": "http://a.test/b#x\ny"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "fragment", "control-byte"]}
+{"id": "parse-err-157", "function": "parse", "input": {"args": {"input": "http://u\u0001v@a.test/"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "userinfo", "control-byte"]}
+{"id": "parse-err-158", "function": "parse", "input": {"args": {"input": "http://u\nv@a.test/"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "userinfo", "control-byte"]}
 ```
 
 ### to_string()
@@ -902,4 +907,7 @@ For high-throughput URL parsing (e.g., web crawlers), avoid allocating strings f
 {"id": "resolve-err-028", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a", "port": null, "path": "/b/c/d", "query": "q", "fragment": null}, "reference": "g\u00e9"}}, "expected": {"error": "InvalidPath"}, "tags": ["invalid", "reference", "path", "non-ascii"]}
 {"id": "resolve-err-029", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a", "port": null, "path": "/b/c/d", "query": "q", "fragment": null}, "reference": "//ex ample:abc/"}}, "expected": {"error": "InvalidHost"}, "tags": ["invalid", "reference", "precedence", "host-before-port"]}
 {"id": "resolve-err-030", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a", "port": null, "path": "/b/c/d", "query": "q", "fragment": null}, "reference": "g b?%GG"}}, "expected": {"error": "InvalidPath"}, "tags": ["invalid", "reference", "precedence", "path-before-query"]}
+{"id": "resolve-err-031", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a.test", "port": null, "path": "/b", "query": null, "fragment": null}, "reference": "c\u0001d"}}, "expected": {"error": "InvalidPath"}, "tags": ["invalid", "reference", "path", "control-byte"]}
+{"id": "resolve-err-032", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a.test", "port": null, "path": "/b", "query": null, "fragment": null}, "reference": "?c\nd"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "reference", "query", "control-byte"]}
+{"id": "resolve-err-033", "function": "resolve", "input": {"args": {"base": {"scheme": "http", "userinfo": null, "host": "a.test", "port": null, "path": "/b", "query": null, "fragment": null}, "reference": "#c\u0001d"}}, "expected": {"error": "InvalidEncoding"}, "tags": ["invalid", "reference", "fragment", "control-byte"]}
 ```
