@@ -299,12 +299,24 @@ function plantedHarnesses(dir String, below String) returns ast.StringList
 	return harnesses
 end 'plantedHarnesses'
 
-test 'every row of every plants file applies once to the file it changes, and each plants file has its harness and a test that plants it'
+// plantTest is the declaration in modelplants.manual.maxtest that plants the row called name of the harness. The gate selects it by
+// its name (tools/gate/check).
+function plantTest(harness String, name String) returns String
+	let named = "'plant row {name} of {harness} turns it red'"
+	return "\ntest {named}\n\trequirePlantTurnsRed(\"{harness}\", name: \"{name}\")\nend {named}\n"
+end 'plantTest'
+
+function hasFilterMark(name String) returns bool
+	return name.contains(" ") or name.contains(",")
+end 'hasFilterMark'
+
+test 'every row of every plants file applies once to the file it changes, and has a test of its own that plants it, and each plants file has its harness'
 	let root = checkoutRootOfTests()
 	let manual = readText(FilePath.joinedSpelling(root, name: "maxon-bin/driver/modelplants.manual.maxtest"))
 	let harnesses = plantedHarnesses(FilePath.joinedSpelling(homeTests(), name: project.runtimeDirName), below: "")
 	if harnesses.isEmpty() then panic("modelplants: no plants file below tests/runtime")
 	var faults = ""
+	var rows = 0 as Count
 	for harness in harnesses 'harnesses'
 		let plants = plantsFile(harness)
 		let program = runtimeTestFile("{harness}{sourceExtension}")
@@ -315,8 +327,11 @@ test 'every row of every plants file applies once to the file it changes, and ea
 		end 'alone'
 		let expect = readExpectation(program, errs: errs)
 		if errs.count() > 0 or not expect.modelHarness.isSome() then faults = "{faults}\n{plants}: {program} has no `{modelHarnessPrefix}` line, so it is no harness"
-		if not manual.contains("requirePlantsTurnRed(\"{harness}\")") then faults = "{faults}\n{plants}: no test of modelplants.manual.maxtest plants its rows: add one that calls requirePlantsTurnRed(\"{harness}\")"
 		for row in plantRows(readText(plants), path: plants, abi: abiTable()) 'rows'
+			rows = try rows + 1 otherwise panic("modelplants: more rows than a word counts")
+			let declared = plantTest(harness, name: row.name)
+			if not manual.contains(declared) then faults = "{faults}\n{plants}: row `{row.name}`: modelplants.manual.maxtest does not plant it: add\n{declared}"
+			if hasFilterMark("{row.name}{harness}") then faults = "{faults}\n{plants}: row `{row.name}`: the names of a row and a harness hold no space and no comma, so that a filter of its test selects it alone"
 			let file = FilePath.joinedSpelling(root, name: row.file)
 			if not isStaged(row.file) or not fileIsThere(file) 'gone'
 				faults = "{faults}\n{plants}: row `{row.name}`: {row.file} is no file of {plantTrees().joined(separator: ", ")}"
@@ -328,8 +343,10 @@ test 'every row of every plants file applies once to the file it changes, and ea
 			end 'fault'
 		end 'rows'
 	end 'harnesses'
+	let tests = try manual.split("\ntest '").count() - 1 otherwise panic("modelplants: a split of a text has a first part")
+	if tests > rows then faults = "{faults}\nmodelplants.manual.maxtest has {tests} tests for {rows} rows: delete each whose row is gone"
 	if not faults.isEmpty() then panic("modelplants:{faults}")
-end 'every row of every plants file applies once to the file it changes, and each plants file has its harness and a test that plants it'
+end 'every row of every plants file applies once to the file it changes, and has a test of its own that plants it, and each plants file has its harness'
 
 test 'a row of a plants file keeps its lines as they are, and a text that stands twice or nowhere is refused'
 	let rows = plantRows("# a head\n\nrow one\nfile runtime/a.maxon\nred the hang oracle\nseeds 7\n-\tif a\n-\n-\t\tb\n+\t\tc\nrow two\nfile runtime/b.maxon\nred out\nseeds 2000\n-x\n", path: "p.plants", abi: "")

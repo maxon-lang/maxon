@@ -1,9 +1,9 @@
 // runs: isolated
 // Each row of each plants file, planted in a copy of the tree, has its harness turn red on the machine model by the seeds it
-// gives (modelplants.maxtest reads the files, and holds each row to apply). Manual: a row builds its harness, and up to
-// largestPlantSeeds runs of it, and a row of the compiler's source builds a compiler first. The nightly runs every row
-// (tools/ci/manualtests.tsv). `--filter=<harness>` runs one harness's rows, and the deadline of its process has to cover
-// them all, so give a long `--timeout`:
+// gives (modelplants.maxtest reads the files, holds each row to apply and has one test here for each). Manual: a row builds its
+// harness, and up to largestPlantSeeds runs of it, and a row of the compiler's source builds a compiler first. The nightly runs every
+// row (tools/ci/manualtests.tsv), and a landing those that its change touches (tools/gate/check). `--filter=<harness>` runs one
+// harness's rows. The deadline of a process has to cover its row, so give a long `--timeout`:
 //
 //     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
 //
@@ -134,212 +134,320 @@ function plantedRowFault(harness String, row PlantRow, number Count, plants Stri
 	return fault
 end 'plantedRowFault'
 
-// requirePlantsTurnRed plants each row of the plants file of the harness and fails, naming each row that does not turn it red
+// requirePlantTurnsRed plants the row called name of the plants file of the harness, and fails where it does not turn the harness red
 // as it says.
-function requirePlantsTurnRed(harness String)
+function requirePlantTurnsRed(harness String, name String)
 	let plants = plantsFile(harness)
-	var faults = ""
 	for (number, row) in plantRows(readText(plants), path: plants, abi: abiTable()).enumerated() 'rows'
+		if row.name != name then continue 'rows'
 		match consumes plantedRowFault(harness, row: row, number: number as Count, plants: plants) 'fault'
-			some(fault) then faults = "{faults}\n{fault}"
-			none then break
+			some(fault) then panic("modelplants: {fault}")
+			none then return
 		end 'fault'
 	end 'rows'
-	if not faults.isEmpty() then panic("modelplants:{faults}")
-end 'requirePlantsTurnRed'
+	panic("modelplants: {plants} has no row `{name}`")
+end 'requirePlantTurnsRed'
 
-test 'the rows of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turn it red'
-	requirePlantsTurnRed("a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once")
-end 'the rows of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turn it red'
+test 'plant row first-free-of-a-thread-not-counted of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turns it red'
+	requirePlantTurnsRed("a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once", name: "first-free-of-a-thread-not-counted")
+end 'plant row first-free-of-a-thread-not-counted of a-box-freed-by-a-thread-with-no-heap-yet-is-counted-and-handed-out-once turns it red'
 
-test 'the rows of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turn it red'
-	requirePlantsTurnRed("a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop")
-end 'the rows of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turn it red'
+test 'plant row cascade-does-not-go-down-into-a-child of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turns it red'
+	requirePlantTurnsRed("a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop", name: "cascade-does-not-go-down-into-a-child")
+end 'plant row cascade-does-not-go-down-into-a-child of a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop turns it red'
 
-test 'the rows of a-deadline-on-an-event-wait-is-never-lost turn it red'
-	requirePlantsTurnRed("a-deadline-on-an-event-wait-is-never-lost")
-end 'the rows of a-deadline-on-an-event-wait-is-never-lost turn it red'
+test 'plant row no-look-at-the-deadline-after-the-publish of a-deadline-on-an-event-wait-is-never-lost turns it red'
+	requirePlantTurnsRed("a-deadline-on-an-event-wait-is-never-lost", name: "no-look-at-the-deadline-after-the-publish")
+end 'plant row no-look-at-the-deadline-after-the-publish of a-deadline-on-an-event-wait-is-never-lost turns it red'
 
-test 'the rows of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turn it red'
-	requirePlantsTurnRed("a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds")
-end 'the rows of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turn it red'
+test 'plant row a-green-thread-is-named-on-its-thread-after-it-has-its-stack of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turns it red'
+	requirePlantTurnsRed("a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds", name: "a-green-thread-is-named-on-its-thread-after-it-has-its-stack")
+end 'plant row a-green-thread-is-named-on-its-thread-after-it-has-its-stack of a-hold-asked-while-a-thread-gives-a-green-thread-its-stack-is-refused-or-holds turns it red'
 
-test 'the rows of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turn it red'
-	requirePlantsTurnRed("a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock")
-end 'the rows of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turn it red'
+test 'plant row last-holder-keeps-the-record of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+	requirePlantTurnsRed("a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock", name: "last-holder-keeps-the-record")
+end 'plant row last-holder-keeps-the-record of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
 
-test 'the rows of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turn it red'
-	requirePlantsTurnRed("a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place")
-end 'the rows of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turn it red'
+test 'plant row write-behind-the-end-not-counted of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
+	requirePlantTurnsRed("a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock", name: "write-behind-the-end-not-counted")
+end 'plant row write-behind-the-end-not-counted of a-log-sink-s-last-holder-frees-its-record-while-the-others-have-just-left-its-lock turns it red'
 
-test 'the rows of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turn it red'
-	requirePlantsTurnRed("a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race")
-end 'the rows of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turn it red'
+test 'plant row end-judged-by-the-gate-s-places of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turns it red'
+	requirePlantTurnsRed("a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place", name: "end-judged-by-the-gate-s-places")
+end 'plant row end-judged-by-the-gate-s-places of a-message-posted-behind-the-end-of-a-service-is-dropped-while-a-slowed-send-keeps-its-place turns it red'
 
-test 'the rows of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turn it red'
-	requirePlantsTurnRed("a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it")
-end 'the rows of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turn it red'
+test 'plant row unit-added-before-the-release-looks-for-a-waiter of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turns it red'
+	requirePlantTurnsRed("a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race", name: "unit-added-before-the-release-looks-for-a-waiter")
+end 'plant row unit-added-before-the-release-looks-for-a-waiter of a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race turns it red'
 
-test 'the rows of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turn it red'
-	requirePlantsTurnRed("a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it")
-end 'the rows of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turn it red'
+test 'plant row posted-release-takes-no-hold-for-the-next-message of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turns it red'
+	requirePlantTurnsRed("a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it", name: "posted-release-takes-no-hold-for-the-next-message")
+end 'plant row posted-release-takes-no-hold-for-the-next-message of a-service-s-hold-passes-with-it-from-message-to-message-and-the-last-one-s-drop-frees-it turns it red'
 
-test 'the rows of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turn it red'
-	requirePlantsTurnRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one")
-end 'the rows of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turn it red'
+test 'plant row parent-written-before-the-child-is-counted of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turns it red'
+	requirePlantTurnsRed("a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it", name: "parent-written-before-the-child-is-counted")
+end 'plant row parent-written-before-the-child-is-counted of a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it turns it red'
 
-test 'the rows of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turn it red'
-	requirePlantsTurnRed("a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice")
-end 'the rows of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turn it red'
+test 'plant row global-queue-not-read-by-the-hold-that-idles of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "global-queue-not-read-by-the-hold-that-idles")
+end 'plant row global-queue-not-read-by-the-hold-that-idles of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
 
-test 'the rows of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turn it red'
-	requirePlantsTurnRed("a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock")
-end 'the rows of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turn it red'
+test 'plant row injected-list-ends-in-no-wake of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "injected-list-ends-in-no-wake")
+end 'plant row injected-list-ends-in-no-wake of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
 
-test 'the rows of green-events turn it red'
-	requirePlantsTurnRed("green-events")
-end 'the rows of green-events turn it red'
+test 'plant row panic-of-the-model of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
+	requirePlantTurnsRed("a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one", name: "panic-of-the-model")
+end 'plant row panic-of-the-model of a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one turns it red'
 
-test 'the rows of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turn it red'
-	requirePlantsTurnRed("green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them")
-end 'the rows of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turn it red'
+test 'plant row slots-given-up-after-the-push-on-the-idle-list of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turns it red'
+	requirePlantTurnsRed("a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice", name: "slots-given-up-after-the-push-on-the-idle-list")
+end 'plant row slots-given-up-after-the-push-on-the-idle-list of a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice turns it red'
 
-test 'the rows of green-timers turn it red'
-	requirePlantsTurnRed("green-timers")
-end 'the rows of green-timers turn it red'
+test 'plant row hold-given-up-under-the-timer-s-lock of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turns it red'
+	requirePlantTurnsRed("a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock", name: "hold-given-up-under-the-timer-s-lock")
+end 'plant row hold-given-up-under-the-timer-s-lock of a-timer-s-last-holder-frees-it-while-another-is-still-in-the-unlock-of-its-lock turns it red'
 
-test 'the rows of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turn it red'
-	requirePlantsTurnRed("model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once")
-end 'the rows of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turn it red'
+test 'plant row event-with-no-waiter-not-kept of green-events turns it red'
+	requirePlantTurnsRed("green-events", name: "event-with-no-waiter-not-kept")
+end 'plant row event-with-no-waiter-not-kept of green-events turns it red'
 
-test 'the rows of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turn it red'
-	requirePlantsTurnRed("model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it")
-end 'the rows of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turn it red'
+test 'plant row first-of-a-waited-take-goes-behind-the-rest of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turns it red'
+	requirePlantTurnsRed("green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them", name: "first-of-a-waited-take-goes-behind-the-rest")
+end 'plant row first-of-a-waited-take-goes-behind-the-rest of green-threads-readied-by-one-take-that-waited-run-in-the-order-the-take-lists-them turns it red'
 
-test 'the rows of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turn it red'
-	requirePlantsTurnRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still")
-end 'the rows of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turn it red'
+test 'plant row timer-fired-before-it-is-due of green-timers turns it red'
+	requirePlantTurnsRed("green-timers", name: "timer-fired-before-it-is-due")
+end 'plant row timer-fired-before-it-is-due of green-timers turns it red'
 
-test 'the rows of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turn it red'
-	requirePlantsTurnRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others")
-end 'the rows of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turn it red'
+test 'plant row a-call-decided-by-a-load-and-a-store of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turns it red'
+	requirePlantTurnsRed("model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once", name: "a-call-decided-by-a-load-and-a-store")
+end 'plant row a-call-decided-by-a-load-and-a-store of model/a-call-off-the-thread-that-is-answered-as-its-wait-is-cancelled-is-taken-or-dropped-once turns it red'
 
-test 'the rows of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turn it red'
-	requirePlantsTurnRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it")
-end 'the rows of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turn it red'
+test 'plant row first-thread-that-names-a-green-thread-is-taken of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turns it red'
+	requirePlantTurnsRed("model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it", name: "first-thread-that-names-a-green-thread-is-taken")
+end 'plant row first-thread-that-names-a-green-thread-is-taken of model/a-dump-lists-no-green-thread-that-runs-though-the-writer-s-thread-still-names-it turns it red'
 
-test 'the rows of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turn it red'
-	requirePlantsTurnRed("model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it")
-end 'the rows of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turn it red'
+test 'plant row green-thread-that-another-thread-names-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "green-thread-that-another-thread-names-is-listed")
+end 'plant row green-thread-that-another-thread-names-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
 
-test 'the rows of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turn it red'
-	requirePlantsTurnRed("model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread")
-end 'the rows of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turn it red'
+test 'plant row listed-green-thread-is-run of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "listed-green-thread-is-run")
+end 'plant row listed-green-thread-is-run of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
 
-test 'the rows of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turn it red'
-	requirePlantsTurnRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole")
-end 'the rows of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turn it red'
+test 'plant row failing-stack-is-listed-while-its-records-change of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "failing-stack-is-listed-while-its-records-change")
+end 'plant row failing-stack-is-listed-while-its-records-change of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
 
-test 'the rows of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turn it red'
-	requirePlantsTurnRed("model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped")
-end 'the rows of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turn it red'
+test 'plant row old-stack-given-back-before-its-last-reader of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "old-stack-given-back-before-its-last-reader")
+end 'plant row old-stack-given-back-before-its-last-reader of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
 
-test 'the rows of model/a-long-compare-gives-way-to-a-ready-green-thread turn it red'
-	requirePlantsTurnRed("model/a-long-compare-gives-way-to-a-ready-green-thread")
-end 'the rows of model/a-long-compare-gives-way-to-a-ready-green-thread turn it red'
+test 'plant row no-stack-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
+	requirePlantTurnsRed("model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still", name: "no-stack-is-listed")
+end 'plant row no-stack-is-listed of model/a-dump-that-freezes-the-world-as-stacks-move-lists-only-stacks-that-stand-still turns it red'
 
-test 'the rows of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turn it red'
-	requirePlantsTurnRed("model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor")
-end 'the rows of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turn it red'
+test 'plant row asking-function-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "asking-function-is-not-noted")
+end 'plant row asking-function-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
 
-test 'the rows of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turn it red'
-	requirePlantsTurnRed("model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread")
-end 'the rows of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turn it red'
+test 'plant row note-goes-over-to-a-deeper-function of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "note-goes-over-to-a-deeper-function")
+end 'plant row note-goes-over-to-a-deeper-function of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
 
-test 'the rows of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turn it red'
-	requirePlantsTurnRed("model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return")
-end 'the rows of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turn it red'
+test 'plant row function-that-clears-a-note-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "function-that-clears-a-note-is-not-noted")
+end 'plant row function-that-clears-a-note-is-not-noted of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
 
-test 'the rows of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turn it red'
-	requirePlantsTurnRed("model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call")
-end 'the rows of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turn it red'
+test 'plant row place-near-the-frame-is-not-looked-up of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
+	requirePlantTurnsRed("model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others", name: "place-near-the-frame-is-not-looked-up")
+end 'plant row place-near-the-frame-is-not-looked-up of model/a-function-that-asks-for-its-whole-depth-holds-up-the-moves-under-it-and-no-others turns it red'
 
-test 'the rows of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turn it red'
-	requirePlantsTurnRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run")
-end 'the rows of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turn it red'
+test 'plant row a-shrink-while-a-ready-may-run-the-green-thread of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it", name: "a-shrink-while-a-ready-may-run-the-green-thread")
+end 'plant row a-shrink-while-a-ready-may-run-the-green-thread of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
 
-test 'the rows of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turn it red'
-	requirePlantsTurnRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread")
-end 'the rows of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turn it red'
+test 'plant row the-word-of-the-stack-written-before-its-record of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it", name: "the-word-of-the-stack-written-before-its-record")
+end 'plant row the-word-of-the-stack-written-before-its-record of model/a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it turns it red'
 
-test 'the rows of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turn it red'
-	requirePlantsTurnRed("model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record")
-end 'the rows of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turn it red'
+test 'plant row the-thread-of-a-finished-pinned-green-thread-goes-on of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turns it red'
+	requirePlantTurnsRed("model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it", name: "the-thread-of-a-finished-pinned-green-thread-goes-on")
+end 'plant row the-thread-of-a-finished-pinned-green-thread-goes-on of model/a-green-thread-that-finishes-pinned-takes-its-thread-with-it turns it red'
 
-test 'the rows of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turn it red'
-	requirePlantsTurnRed("model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop")
-end 'the rows of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turn it red'
+test 'plant row status-set-before-the-thread-names-the-green-thread of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turns it red'
+	requirePlantTurnsRed("model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread", name: "status-set-before-the-thread-names-the-green-thread")
+end 'plant row status-set-before-the-thread-names-the-green-thread of model/a-green-thread-that-runs-by-its-status-is-named-by-a-thread turns it red'
 
-test 'the rows of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turn it red'
-	requirePlantsTurnRed("model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go")
-end 'the rows of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turn it red'
+test 'plant row both-ends-of-a-stack-read-from-two-words of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "both-ends-of-a-stack-read-from-two-words")
+end 'plant row both-ends-of-a-stack-read-from-two-words of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turn it red'
-	requirePlantsTurnRed("model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread")
-end 'the rows of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turn it red'
+test 'plant row a-stop-that-does-not-look-whether-a-move-is-under-way of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "a-stop-that-does-not-look-whether-a-move-is-under-way")
+end 'plant row a-stop-that-does-not-look-whether-a-move-is-under-way of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turn it red'
-	requirePlantsTurnRed("model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model")
-end 'the rows of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turn it red'
+test 'plant row the-old-stack-given-back-before-its-last-reader-let-go of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "the-old-stack-given-back-before-its-last-reader-let-go")
+end 'plant row the-old-stack-given-back-before-its-last-reader-let-go of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turn it red'
-	requirePlantsTurnRed("model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for")
-end 'the rows of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turn it red'
+test 'plant row neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes")
+end 'plant row neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turn it red'
-	requirePlantsTurnRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time")
-end 'the rows of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turn it red'
+test 'plant row the-record-tells-of-a-place-while-it-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "the-record-tells-of-a-place-while-it-changes")
+end 'plant row the-record-tells-of-a-place-while-it-changes of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turn it red'
-	requirePlantsTurnRed("model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message")
-end 'the rows of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turn it red'
+test 'plant row every-sample-is-its-place-alone of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
+	requirePlantTurnsRed("model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole", name: "every-sample-is-its-place-alone")
+end 'plant row every-sample-is-its-place-alone of model/a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole turns it red'
 
-test 'the rows of model/stacks-that-one-processor-gives-away-are-taken-by-another turn it red'
-	requirePlantsTurnRed("model/stacks-that-one-processor-gives-away-are-taken-by-another")
-end 'the rows of model/stacks-that-one-processor-gives-away-are-taken-by-another turn it red'
+test 'plant row a-hold-asked-before-the-thread-names-the-green-thread of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turns it red'
+	requirePlantTurnsRed("model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped", name: "a-hold-asked-before-the-thread-names-the-green-thread")
+end 'plant row a-hold-asked-before-the-thread-names-the-green-thread of model/a-hold-that-a-debugger-is-told-of-holds-at-whichever-instruction-the-program-stopped turns it red'
 
-test 'the rows of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turn it red'
-	requirePlantsTurnRed("model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message")
-end 'the rows of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turn it red'
+test 'plant row no-leaf-in-the-map-of-the-code of model/a-long-compare-gives-way-to-a-ready-green-thread turns it red'
+	requirePlantTurnsRed("model/a-long-compare-gives-way-to-a-ready-green-thread", name: "no-leaf-in-the-map-of-the-code")
+end 'plant row no-leaf-in-the-map-of-the-code of model/a-long-compare-gives-way-to-a-ready-green-thread turns it red'
 
-test 'the rows of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turn it red'
-	requirePlantsTurnRed("model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine")
-end 'the rows of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turn it red'
+test 'plant row tail-of-a-ring-put-by-a-release-store-alone of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turns it red'
+	requirePlantTurnsRed("model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor", name: "tail-of-a-ring-put-by-a-release-store-alone")
+end 'plant row tail-of-a-ring-put-by-a-release-store-alone of model/a-loop-s-helper-put-behind-its-caller-s-blocking-call-is-run-by-another-processor turns it red'
 
-test 'the rows of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turn it red'
-	requirePlantsTurnRed("model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once")
-end 'the rows of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turn it red'
+test 'plant row main-s-thread-goes-on-after-a-pinned-main of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread", name: "main-s-thread-goes-on-after-a-pinned-main")
+end 'plant row main-s-thread-goes-on-after-a-pinned-main of model/a-main-that-returns-pinned-leaves-its-thread-to-no-green-thread turns it red'
 
-test 'the rows of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turn it red'
-	requirePlantsTurnRed("model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs")
-end 'the rows of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turn it red'
+test 'plant row a-stop-is-not-moved-to-a-nearer-return of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turns it red'
+	requirePlantTurnsRed("model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return", name: "a-stop-is-not-moved-to-a-nearer-return")
+end 'plant row a-stop-is-not-moved-to-a-nearer-return of model/a-parallel-loop-s-long-compares-give-way-at-the-nearest-return turns it red'
 
-test 'the rows of scheduler turn it red'
-	requirePlantsTurnRed("scheduler")
-end 'the rows of scheduler turn it red'
+test 'plant row a-park-that-met-its-ready-goes-through-the-run-queue of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turns it red'
+	requirePlantTurnsRed("model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call", name: "a-park-that-met-its-ready-goes-through-the-run-queue")
+end 'plant row a-park-that-met-its-ready-goes-through-the-run-queue of model/a-park-that-meets-its-ready-is-not-left-behind-a-blocking-call turns it red'
 
-test 'the rows of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turn it red'
-	requirePlantsTurnRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back")
-end 'the rows of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turn it red'
+test 'plant row wake-returns-with-the-idle-count-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-returns-with-the-idle-count-not-read")
+end 'plant row wake-returns-with-the-idle-count-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
 
-test 'the rows of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turn it red'
-	requirePlantsTurnRed("tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go")
-end 'the rows of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turn it red'
+test 'plant row wake-returns-with-the-ask-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-returns-with-the-ask-not-read")
+end 'plant row wake-returns-with-the-ask-not-read of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
 
-test 'the rows of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turn it red'
-	requirePlantsTurnRed("the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again")
-end 'the rows of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turn it red'
+test 'plant row wake-clears-the-ask-with-no-search of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
+	requirePlantTurnsRed("model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run", name: "wake-clears-the-ask-with-no-search")
+end 'plant row wake-clears-the-ask-with-no-search of model/a-ready-beside-a-standing-ask-for-a-spinning-thread-is-run turns it red'
 
-test 'the rows of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turn it red'
-	requirePlantsTurnRed("two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back")
-end 'the rows of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turn it red'
+test 'plant row ask-for-a-spinning-thread-not-read-by-the-thread-that-idles of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread", name: "ask-for-a-spinning-thread-not-read-by-the-thread-that-idles")
+end 'plant row ask-for-a-spinning-thread-not-read-by-the-thread-that-idles of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+
+test 'plant row global-queue-not-read-after-the-last-spinner-stops of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+	requirePlantTurnsRed("model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread", name: "global-queue-not-read-after-the-last-spinner-stops")
+end 'plant row global-queue-not-read-after-the-last-spinner-stops of model/a-ready-or-yield-then-a-blocking-call-loses-no-green-thread turns it red'
+
+test 'plant row the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+	requirePlantTurnsRed("model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record", name: "the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store")
+end 'plant row the-mark-of-a-processor-taken-back-after-a-call-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+
+test 'plant row the-mark-of-a-processor-acquired-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+	requirePlantTurnsRed("model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record", name: "the-mark-of-a-processor-acquired-is-a-release-store")
+end 'plant row the-mark-of-a-processor-acquired-is-a-release-store of model/a-send-after-a-blocking-call-never-reaches-the-next-service-of-its-record turns it red'
+
+test 'plant row a-muted-service-goes-on-as-one-receiver-lets-go of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turns it red'
+	requirePlantTurnsRed("model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop", name: "a-muted-service-goes-on-as-one-receiver-lets-go")
+end 'plant row a-muted-service-goes-on-as-one-receiver-lets-go of model/a-service-that-two-receivers-hold-goes-on-once-as-they-let-go-close-and-stop turns it red'
+
+test 'plant row no-look-at-the-queue-under-the-lock of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turns it red'
+	requirePlantTurnsRed("model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go", name: "no-look-at-the-queue-under-the-lock")
+end 'plant row no-look-at-the-queue-under-the-lock of model/a-slowed-task-goes-only-by-a-ground-that-held-as-it-was-let-go turns it red'
+
+test 'plant row a-pinned-thread-starts-the-new-thread-itself of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turns it red'
+	requirePlantTurnsRed("model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread", name: "a-pinned-thread-starts-the-new-thread-itself")
+end 'plant row a-pinned-thread-starts-the-new-thread-itself of model/a-thread-made-for-a-pinned-green-thread-takes-nothing-of-its-thread turns it red'
+
+test 'plant row claim-given-back-with-no-look-again of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turns it red'
+	requirePlantTurnsRed("model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model", name: "claim-given-back-with-no-look-again")
+end 'plant row claim-given-back-with-no-look-again of model/a-timer-armed-while-the-claim-is-given-back-is-waited-for-under-the-model turns it red'
+
+test 'plant row late-wait-not-broken-by-a-thread-that-idles of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turns it red'
+	requirePlantTurnsRed("model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for", name: "late-wait-not-broken-by-a-thread-that-idles")
+end 'plant row late-wait-not-broken-by-a-thread-that-idles of model/a-timer-moved-earlier-while-a-heap-is-scanned-is-waited-for turns it red'
+
+test 'plant row an-ended-record-taken-again-with-no-grace of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "an-ended-record-taken-again-with-no-grace")
+end 'plant row an-ended-record-taken-again-with-no-grace of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row a-release-with-no-processor-links-its-record-as-a-member of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "a-release-with-no-processor-links-its-record-as-a-member")
+end 'plant row a-release-with-no-processor-links-its-record-as-a-member of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row the-ended-records-stay-listed-once-they-are-on-the-table of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+	requirePlantTurnsRed("model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time", name: "the-ended-records-stay-listed-once-they-are-on-the-table")
+end 'plant row the-ended-records-stay-listed-once-they-are-on-the-table of model/records-of-the-service-table-go-round-the-processors-and-each-is-given-to-one-service-at-a-time turns it red'
+
+test 'plant row a-stopping-relay-taken-off-a-ring-is-not-woken of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turns it red'
+	requirePlantTurnsRed("model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message", name: "a-stopping-relay-taken-off-a-ring-is-not-woken")
+end 'plant row a-stopping-relay-taken-off-a-ring-is-not-woken of model/relays-and-tasks-that-send-one-consumer-as-relays-stop-lose-no-message turns it red'
+
+test 'plant row a-taken-piece-is-still-counted-as-free of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+	requirePlantTurnsRed("model/stacks-that-one-processor-gives-away-are-taken-by-another", name: "a-taken-piece-is-still-counted-as-free")
+end 'plant row a-taken-piece-is-still-counted-as-free of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+
+test 'plant row a-stack-taken-off-the-lists-without-their-lock of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+	requirePlantTurnsRed("model/stacks-that-one-processor-gives-away-are-taken-by-another", name: "a-stack-taken-off-the-lists-without-their-lock")
+end 'plant row a-stack-taken-off-the-lists-without-their-lock of model/stacks-that-one-processor-gives-away-are-taken-by-another turns it red'
+
+test 'plant row a-service-ends-while-a-let-go-send-has-its-place of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turns it red'
+	requirePlantTurnsRed("model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message", name: "a-service-ends-while-a-let-go-send-has-its-place")
+end 'plant row a-service-ends-while-a-let-go-send-has-its-place of model/tasks-slowed-and-let-go-as-their-receiver-stops-lose-no-message turns it red'
+
+test 'plant row the-root-of-a-strand-read-plainly of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turns it red'
+	requirePlantTurnsRed("model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine", name: "the-root-of-a-strand-read-plainly")
+end 'plant row the-root-of-a-strand-read-plainly of model/the-parts-of-a-loop-send-as-its-caller-makes-its-first-coroutine turns it red'
+
+test 'plant row a-sweep-drops-the-last-entry-of-the-heap of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turns it red'
+	requirePlantTurnsRed("model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once", name: "a-sweep-drops-the-last-entry-of-the-heap")
+end 'plant row a-sweep-drops-the-last-entry-of-the-heap of model/timers-moved-and-cancelled-as-arms-sweep-the-heap-fire-once turns it red'
+
+test 'plant row the-ends-of-a-stack-from-two-words of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs", name: "the-ends-of-a-stack-from-two-words")
+end 'plant row the-ends-of-a-stack-from-two-words of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row the-word-of-the-stack-written-before-the-place-on-it of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs", name: "the-word-of-the-stack-written-before-the-place-on-it")
+end 'plant row the-word-of-the-stack-written-before-the-place-on-it of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-stack-given-before-its-record of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs", name: "a-stack-given-before-its-record")
+end 'plant row a-stack-given-before-its-record of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-thread-runs-whichever-green-thread-it-names of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+	requirePlantTurnsRed("model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs", name: "a-thread-runs-whichever-green-thread-it-names")
+end 'plant row a-thread-runs-whichever-green-thread-it-names of model/what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs turns it red'
+
+test 'plant row a-full-run-queue-drops-the-green-thread-that-does-not-fit of scheduler turns it red'
+	requirePlantTurnsRed("scheduler", name: "a-full-run-queue-drops-the-green-thread-that-does-not-fit")
+end 'plant row a-full-run-queue-drops-the-green-thread-that-does-not-fit of scheduler turns it red'
+
+test 'plant row take-moves-a-slot-of-a-claimed-page of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+	requirePlantTurnsRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back", name: "take-moves-a-slot-of-a-claimed-page")
+end 'plant row take-moves-a-slot-of-a-claimed-page of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+
+test 'plant row take-leaves-the-end-of-the-walk-where-it-was of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+	requirePlantTurnsRed("slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back", name: "take-leaves-the-end-of-the-walk-where-it-was")
+end 'plant row take-leaves-the-end-of-the-walk-where-it-was of slots-taken-and-spilled-between-the-holds-of-a-trim-lie-in-no-page-it-gives-back turns it red'
+
+test 'plant row task-joins-the-ring-of-an-idle-service of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turns it red'
+	requirePlantTurnsRed("tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go", name: "task-joins-the-ring-of-an-idle-service")
+end 'plant row task-joins-the-ring-of-an-idle-service of tasks-that-wait-their-turn-at-a-service-that-empties-are-let-go turns it red'
+
+test 'plant row close-takes-the-count-for-the-last-user-s-end of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turns it red'
+	requirePlantTurnsRed("the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again", name: "close-takes-the-count-for-the-last-user-s-end")
+end 'plant row close-takes-the-count-for-the-last-user-s-end of the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again turns it red'
+
+test 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'
+	requirePlantTurnsRed("two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back", name: "a-trim-does-not-wait-for-another-s")
+end 'plant row a-trim-does-not-wait-for-another-s of two-scavenges-at-once-and-a-thread-that-stops-hand-out-no-slot-twice-and-none-in-a-page-given-back turns it red'

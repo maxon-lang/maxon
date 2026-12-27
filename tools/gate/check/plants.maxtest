@@ -1,0 +1,175 @@
+// A repository with three harnesses that have a plants file and one that has none, whose changes are staged and not committed.
+
+function plantText(rows StringArray) returns String
+	return "# The faults.\n\n{rows.joined(separator: "\n")}\n"
+end 'plantText'
+
+// rowText is a row whose fault is in the file and whose red text says what tells two of a name apart.
+function rowText(name String, file String, red String, seeds Count) returns String
+	return "# why {name}\nrow {name}\nfile {file}\nred {red}\nseeds {seeds}\n-\told\n+\tnew"
+end 'rowText'
+
+function programText(support String) returns String
+	return "// with: runtime/{support}\n// model-harness: processors 2\n"
+end 'programText'
+
+// declaredPlants is a file of tests that plants each of the rows, given as `<row> of <harness>`.
+function declaredPlants(rows StringArray) returns String
+	var text = "// runs: isolated\n"
+	for row in rows 'rows'
+		text = "{text}\ntest 'plant row {row} turns it red'\nend 'plant row {row} turns it red'\n"
+	end 'rows'
+	return text
+end 'declaredPlants'
+
+let testRows = "one of alpha,two of alpha,compiled of alpha,one of beta,one of model/gamma,three of model/gamma"
+
+// plantsRepository is the repository, committed. The cheapest row of all but for the compiler it builds is alpha's `compiled`, and
+// among the others gamma's `three`.
+function plantsRepository() returns String
+	let root = try sys.temporaryDirectory("maxon-plants-") otherwise panic("no directory")
+	_ = gitAt(root, args: ["init", "--quiet"])
+	put(root, path: "tests/runtime/alpha.plants", text: plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 2000), rowText("two", file: "runtime/a.maxon", red: "a", seeds: 40), rowText("compiled", file: "maxon-bin/a.maxon", red: "a", seeds: 1)]))
+	put(root, path: "tests/runtime/beta.plants", text: plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 50)]))
+	put(root, path: "tests/runtime/model/gamma.plants", text: plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 9), rowText("three", file: "runtime/a.maxon", red: "a", seeds: 7)]))
+	for (name, support) in [("alpha", "shared"), ("beta", "shared"), ("model/gamma", "own"), ("unplanted", "own")] 'programs'
+		put(root, path: "tests/runtime/{name}.maxon", text: programText(support))
+	end 'programs'
+	for support in ["shared", "own", "unnamed"] 'support'
+		put(root, path: "tests/support/runtime/{support}.maxon", text: "a\n")
+	end 'support'
+	put(root, path: plantTestsFile, text: declaredPlants(testRows.split(",")))
+	put(root, path: "runtime/a.maxon", text: "\told\n")
+	_ = committed(root)
+	return root
+end 'plantsRepository'
+
+// plantedBy are the rows that the focused gate plants for the staged change of the repository at root, separated by commas.
+function plantedBy(root String) returns String throws sys.Failure
+	_ = gitAt(root, args: ["add", "-A"])
+	var since = "HEAD"
+	let run = try changedRun(root, rebased: StringArray.create(0), part: Part.only, since: since, table: hosts.fixtureTargets())
+	if run.selection.testFiles.contains(plantTestsFile) then panic("the whole of {plantTestsFile} is selected")
+	var rows = StringArray.create(0)
+	for test in run.selection.plantTests 'tests'
+		rows.push(test.replace("plant row ", with: "").replace(" turns it red", with: ""))
+	end 'tests'
+	return rows.joined(separator: ",")
+end 'plantedBy'
+
+typealias Changes = Array with Change
+
+typealias Change = (String, String)
+
+// expectPlanted holds the rows that a change of the files, each a path and its new text, plants to want.
+function expectPlanted(changes Changes, want String)
+	let root = plantsRepository()
+	for (path, text) in changes 'changes'
+		put(root, path: path, text: text)
+	end 'changes'
+	let got = try plantedBy(root) otherwise (error) 'refused'
+		panic("the change is refused: {error.text()}")
+	end 'refused'
+	sys.removeTree(root)
+	if got != want then panic("the change plants \"{got}\", want \"{want}\"")
+end 'expectPlanted'
+
+test 'a row that is edited or added is planted, and no other row of its file'
+	let one = rowText("one", file: "runtime/a.maxon", red: "a", seeds: 2000)
+	let two = rowText("two", file: "runtime/a.maxon", red: "b", seeds: 40)
+	let compiled = rowText("compiled", file: "maxon-bin/a.maxon", red: "a", seeds: 1)
+	expectPlanted([("tests/runtime/alpha.plants", plantText([one, two, compiled]))], want: "two of alpha")
+	let added = rowText("four", file: "runtime/a.maxon", red: "a", seeds: 3)
+	expectPlanted([("tests/runtime/beta.plants", plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 50), added])), (plantTestsFile, declaredPlants("{testRows},four of beta".split(",")))], want: "four of beta")
+end 'a row that is edited or added is planted, and no other row of its file'
+
+test 'a new plants file has each of its rows planted'
+	let rows = plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 5), rowText("two", file: "runtime/a.maxon", red: "a", seeds: 5)])
+	expectPlanted([("tests/runtime/unplanted.plants", rows), (plantTestsFile, declaredPlants("{testRows},one of unplanted,two of unplanted".split(",")))], want: "one of unplanted,two of unplanted")
+end 'a new plants file has each of its rows planted'
+
+test 'a comment, a deleted row and a change of the code that a row changes plant nothing'
+	expectPlanted([("tests/runtime/beta.plants", "# Another head.\n{plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 50)])}# a tail\n")], want: "")
+	expectPlanted([("tests/runtime/model/gamma.plants", plantText([rowText("one", file: "runtime/a.maxon", red: "a", seeds: 9)]))], want: "")
+	expectPlanted([("runtime/a.maxon", "\tolder\n"), ("tests/runtime/unplanted.maxon", programText("own")), ("maxon-bin/driver/modelplants.maxtest", "a\n")], want: "")
+end 'a comment, a deleted row and a change of the code that a row changes plant nothing'
+
+test 'a changed harness has each of its rows planted'
+	expectPlanted([("tests/runtime/alpha.maxon", "{programText("shared")}a\n")], want: "one of alpha,two of alpha,compiled of alpha")
+end 'a changed harness has each of its rows planted'
+
+test 'a support file of one planted harness plants its rows, and a shared one the cheapest row of each that names it'
+	expectPlanted([("tests/support/runtime/own.maxon", "b\n")], want: "one of model/gamma,three of model/gamma")
+	expectPlanted([("tests/support/runtime/shared.maxon", "b\n")], want: "two of alpha,one of beta")
+	expectPlanted([("tests/support/runtime/unnamed.maxon", "b\n")], want: "")
+end 'a support file of one planted harness plants its rows, and a shared one the cheapest row of each that names it'
+
+test 'a change of the tests that plant the rows plants the cheapest row of all, and none beside a row of the change'
+	let tests = "{declaredPlants(testRows.split(","))}// b\n"
+	expectPlanted([(plantTestsFile, tests.clone())], want: "three of model/gamma")
+	expectPlanted([(plantTestsFile, tests), ("tests/runtime/beta.maxon", "{programText("shared")}a\n")], want: "one of beta")
+end 'a change of the tests that plant the rows plants the cheapest row of all, and none beside a row of the change'
+
+test 'a touched row that no test plants fails the gate, and names the test'
+	let root = plantsRepository()
+	put(root, path: plantTestsFile, text: declaredPlants(["one of alpha"]))
+	put(root, path: "tests/runtime/beta.maxon", text: "a\n")
+	let got = try plantedBy(root) otherwise (error) 'refused'
+		sys.removeTree(root)
+		if not error.text().contains("'plant row one of beta turns it red'") then panic("the refusal is {error.text()}")
+		return
+	end 'refused'
+	panic("a row with no test is planted: {got}")
+end 'a touched row that no test plants fails the gate, and names the test'
+
+test 'a change of planted rows alone needs no tool of another file of tests'
+	let root = plantsRepository()
+	put(root, path: "tests/runtime/beta.maxon", text: "{programText("shared")}a\n")
+	var since = "HEAD"
+	let run = try changedRun(root, rebased: StringArray.create(0), part: Part.only, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	sys.removeTree(root)
+	let host = suites.Host.of("x64-linux", table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	if run.selection.plantTests.count() != 1 then panic("the change plants no row")
+	let needs = CaseStep.testFiles.needs(host, selection: run.selection)
+	if needs.count() > 0 then panic("a planted row needs {needs.count()} tools")
+end 'a change of planted rows alone needs no tool of another file of tests'
+
+// A row that an earlier landing of the task edited is compared with the commit before that landing.
+test 'the last landing of a task plants the rows of its earlier ones'
+	let root = plantsRepository()
+	put(root, path: "tests/runtime/beta.plants", text: plantText([rowText("one", file: "runtime/a.maxon", red: "b", seeds: 50)]))
+	let first = committed(root)
+	put(root, path: "docs/a.md", text: "a\n")
+	_ = committed(root)
+	var since = first.clone()
+	let run = try changedRun(root, rebased: StringArray.create(0), part: Part.last([first.clone()]), since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	sys.removeTree(root)
+	let got = run.selection.plantTests.joined(separator: ",")
+	if got != "plant row one of beta turns it red" then panic("the last landing plants \"{got}\"")
+end 'the last landing of a task plants the rows of its earlier ones'
+
+test 'the chosen rows are one run of their directory, by their names alone'
+	let tests = StringArray.create(0)
+	let chosen = chosenPlants(["plant row a of b turns it red", "plant row c of b turns it red"])
+	let named = try suites.NamedTests.of(repositoryRoot, compiler: "maxon", env: sys.noEnvironment(), target: "x64-linux", files: tests, declaring: tests, chosen: chosen) otherwise panic("no runs")
+	var runs = StringArray.create(0)
+	for args in named.runs 'runs'
+		runs.push(args.joined(separator: " "))
+	end 'runs'
+	let got = runs.joined(separator: "; ")
+	if got != "test maxon-bin/driver --manual --timeout=600000 --filter=plant row a of b turns it red --filter=plant row c of b turns it red" then panic("the rows are run as {got}")
+end 'the chosen rows are one run of their directory, by their names alone'
+
+// The repository's own rows are read, and each has its test.
+test 'every row of the repository has a test that plants it'
+	var tests = StringArray.create(0)
+	for harness in try plantedHarnesses(repositoryRoot) otherwise panic("the plants files cannot be read") 'harnesses'
+		for row in harness.rows 'rows'
+			tests.push(harness.testOf(row))
+		end 'rows'
+	end 'harnesses'
+	if tests.count() == 0 then panic("no row")
+	try requireDeclared(repositoryRoot, tests: tests) otherwise (error) 'undeclared'
+		panic("{error.text()}")
+	end 'undeclared'
+end 'every row of the repository has a test that plants it'

@@ -231,7 +231,8 @@ them, so they check exactly the changed files that the whole-tree run would chec
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) | its tests (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
+| `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches, in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |

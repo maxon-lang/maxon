@@ -53,7 +53,7 @@ enum CaseStep
 		return match self 'step'
 			corpus gives selection.corpus.clone()
 			benchmarks gives selection.benchmarks.clone()
-			testFiles gives selection.testFiles.clone()
+			testFiles gives selection.allTests()
 			specs gives selection.specFiles.clone()
 			otherTargets gives selection.hostSkipped.clone()
 			wasmCases gives selection.touched.clone()
@@ -65,7 +65,7 @@ enum CaseStep
 	function needs(host suites.Host, selection Selection) returns suites.Needs
 		if self.cases(selection).count() == 0 then return suites.Needs.create(0)
 		return match self 'step'
-			testFiles gives suites.testFileNeeds(host, files: selection.testFiles)
+			testFiles gives suites.testFileNeeds(host, files: selection.runTestFiles())
 			otherTargets gives [suites.Need.wsl] if host.windows() and suites.runsExecutablesOf(host, t: suites.wslTarget) else suites.Needs.create(0)
 			specs gives [suites.Need.linuxRecording] if host.windows() else suites.Needs.create(0)
 			corpus gives [suites.Need.shell] if host.windows() and selection.corpus.contains("tests/library/a-cancel-ends-a-parked-read-of-a-child-s-output-at-once.maxon") else suites.Needs.create(0)
@@ -97,7 +97,7 @@ enum CaseStep
 		match self 'step'
 			corpus then _ = try runCorpus(suite, step: self, cases: selection.corpus, t: suite.host.target, runs: corpusCaseRunFlags(suite.host.target))
 			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suite.host.table.all)
-			testFiles then try runTestFilesOnce(suite, files: selection.testFiles, passes: passes)
+			testFiles then try runTestFilesOnce(suite, selection: selection, passes: passes)
 			specs then try specs.selected(selection.root, compiler: suite.compiler, files: selection.specFiles)
 			otherTargets then try runHostSkipped(suite, cases: selection.hostSkipped)
 			wasmCases then _ = try runCorpus(suite, step: self, cases: selection.touched, t: suites.wasmTarget, runs: [suites.targetRunFlags(suites.wasmTarget)])
@@ -105,9 +105,9 @@ enum CaseStep
 	end 'run'
 end 'CaseStep'
 
-// runTestFilesOnce runs the named files of tests unless the run takes a pass recorded for them (passing).
-function runTestFilesOnce(suite suites.Suite, files StringArray, passes StepPasses) throws sys.Failure
-	var tests = try suite.namedTests(files)
+// runTestFilesOnce runs the selected files of tests, and the tests that plant the selected faults, unless the run takes a pass recorded for them (passing).
+function runTestFilesOnce(suite suites.Suite, selection Selection, passes StepPasses) throws sys.Failure
+	var tests = try suite.namedTests(selection.testFiles, chosen: chosenPlants(selection.plantTests))
 	try passing(passes, name: CaseStep.testFiles.name(), work: tests)
 end 'runTestFilesOnce'
 

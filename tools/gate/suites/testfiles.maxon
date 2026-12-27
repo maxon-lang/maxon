@@ -76,23 +76,50 @@ function projectRootOf(root String, dir String) returns String
 	return workingDirectory
 end 'projectRootOf'
 
-// NamedTests are the runs of named files of tests that a step makes (testFileRuns) with the compiler and its environment. Their
-// stamp is built from what the runs are made of.
+// ChosenTests are tests of one file that are run by their names, where the others of the file are left out. No other test of the
+// file's directory has a name that holds one of the names, and none of them holds a comma (testRunArguments). reads are the paths
+// that the tests read beside what a run of the file compiles.
+export type ChosenTests
+	var file as String
+	var names as StringArray
+	var reads as StringArray
+
+	export static function of(file String, names StringArray, reads StringArray) returns ChosenTests
+		return ChosenTests{file: file.clone(), names: names.clone(), reads: reads.clone()}
+	end 'of'
+
+	export static function none() returns ChosenTests
+		return ChosenTests.of("", names: StringArray.create(0), reads: StringArray.create(0))
+	end 'none'
+end 'ChosenTests'
+
+// NamedTests are the runs of named files of tests that a step makes (testFileRuns), and one of tests chosen by their names, with the
+// compiler and its environment. Their stamp is built from what the runs are made of.
 export type NamedTests implements stamp.Stamped
 	var root as String
 	var compiler as String
 	var env as EnvMap
 	var target as String
-	// files are the named files that declare a test, which are all that the runs hold.
+	// files are the named files that declare a test and the file of the chosen tests, which are all that the runs hold.
 	var files as StringArray
-	var runs as TestRuns
+	// reads are the paths that the chosen tests read beside what their run compiles.
+	var reads as StringArray
+	export var runs as TestRuns
 
-	export static function of(root String, compiler String, env EnvMap, target String, files StringArray, declaring StringArray) returns NamedTests throws sys.Failure
+	export static function of(root String, compiler String, env EnvMap, target String, files StringArray, declaring StringArray, chosen ChosenTests = ChosenTests.none()) returns NamedTests throws sys.Failure
 		var held = StringArray.create(0)
 		for file in files 'files'
 			if declaring.contains(file) then held.push(file.clone())
 		end 'files'
-		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: env.clone(), target: target.clone(), files: held, runs: try testFileRuns(root, files: files, declaring: declaring)}
+		var runs = try testFileRuns(root, files: files, declaring: declaring)
+		var reads = StringArray.create(0)
+		if chosen.names.count() > 0 'chosen'
+			held.push(chosen.file.clone())
+			reads.append(chosen.reads.clone())
+			// Filters add up, so the file's path beside them would select every test of it.
+			runs.push(testRunArguments(runDirectoryOf(root, file: chosen.file), files: chosen.names, manual: chosen.file.endsWith(manualTestFileSuffix), manualTimeoutMs: manualTimeoutMs))
+		end 'chosen'
+		return NamedTests{root: root.clone(), compiler: compiler.clone(), env: env.clone(), target: target.clone(), files: held, reads: reads, runs: runs}
 	end 'of'
 
 	export function run(mutates self) throws sys.Failure
@@ -128,10 +155,11 @@ export type NamedTests implements stamp.Stamped
 		return Option.some(lines.joined(separator: "\n"))
 	end 'stamp'
 
-	// inputs are the paths that the runs read: the root of each run's project, and the runtime and the library; every file that git
+	// inputs are the paths that the runs read: the root of each run's project, the runtime and the library, and reads; every file that git
 	// lists where a project is the repository.
 	function inputs() returns StringArray throws sys.Failure
 		var roots = compilers.libraryTrees()
+		roots.append(reads.clone())
 		for file in files 'files'
 			let project = projectRootOf(root, dir: runDirectoryOf(root, file: file))
 			if not roots.contains(project) then roots.push(project)

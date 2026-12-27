@@ -818,7 +818,8 @@ program, and the verdict it gives one, is CI's:
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) | its tests (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
+| `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches ("The plants of a harness"), in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four native targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that file (`spec cases`) |
@@ -1164,7 +1165,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   (`tools/gate/check/steppass.maxon`; every focused gate records, only a built gate reuses). `test files` states one: what the
   compiler was made of without HEAD's commit and date, each run's arguments and deadline, the step's environment and the
   variables a test inherits, and the content of each run's project (a tree of the compiler, or the nearest directory with a
-  `*.maxproj`, or else the repository's tracked files), of `runtime/` and of `stdlib/`. So a main that moved `tools/gate/` or
+  `*.maxproj`, or else the repository's tracked files), of `runtime/` and of `stdlib/`, and where rows of planted faults run that of `tests/runtime/` and `tests/support/`. So a main that moved `tools/gate/` or
   files of its own keeps a branch's compiler tests, and a test of the gate, a changed flag or a changed source runs again. A
   file that a test reads outside those is CI's to hold.
 - **The files that are written again** (`resolutionOf`, `regeneratedFile` in `tools/gate/land/tier.maxon`) are the ones a landing amends into its tip, and a rebase's conflict in them
@@ -8698,8 +8699,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     that another fault would not, a comment of the row says so. `seeds` is how many seeds, from 1, may find the fault with that text,
     at most 10000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
-    fault behind is seen at once; where a plants file has no harness beside it; and where no test of
-    `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (where the
+    fault behind is seen at once; where a plants file has no harness beside it; and where
+    `modelplants.manual.maxtest` has no test of a row, or one of a row that is not there. That manual file has one test for each row, named
+    `plant row <row> of <harness> turns it red`, so the name of a row or of a harness holds no space and no comma. A test plants its row in a copy of the tree (where the
     row changes `maxon-bin/`, a copy of the compiler under test that stands in the tree builds the planted one first), runs the
     lane from seed 1 on the one harness, without the `share` of its line, which the lane refuses of a set of one, until a
     seed is red with the row's text. A red with another text is passed over, since which face of a fault a seed shows first
@@ -8712,7 +8714,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
     ```
 
-    A filter of a harness's name runs that harness's rows alone. The nightly runs every row, in the third job of the manual tests
+    A filter of a harness's name runs that harness's rows alone, and one of a test's whole name that row. A landing plants the rows that
+    its change touches (`tools/gate/check/plants.maxon`): each row that it adds or whose lines it edits, comments apart; each row of a
+    harness whose program it changes, or a support file that no other harness with plants names; and one row of each harness that names a
+    changed support file which others name too. Where it changes the manual file and touches no row, it plants one row. The one row is
+    that with the least `seeds` whose fault is not in `maxon-bin/`. A row whose `file` alone changed is not planted. The nightly runs every row, in the third job of the manual tests
     ("Manual tests"), so a row that a change of the runtime or the compiler leaves finding nothing turns a night red.
   `--native` and `--sanitize` are refused (no executable runs), and so is `--dump`; `--keep` keeps nothing of this lane.
 
