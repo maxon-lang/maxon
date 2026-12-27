@@ -87,8 +87,8 @@ known answer and says last that the C reference was left out; where the C run is
 that is a failed build.
 
 `--ref=<sha>` builds a compiler from that commit in a worktree under
-`out/ref-<sha>/tree/` with that worktree's own `tools/scripts/build-from-seed.sh`
-(seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
+`out/ref-<sha>/tree/` with that worktree's own scripts, `tools/scripts/build-from-seed.sh` where the commit has it and
+`tools/gate.sh build` where it does not (seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
 The worktree is deleted as soon as it is built; `out/ref-<sha>/` keeps the binary and the `stdlib/`,
 `runtime/` and `scriptlib/` directories it finds by walking up from itself, and a later run with the
 same sha reuses it. `--keep-refs=<n>` (default 8) keeps that many refs, the run's own among them, and deletes the

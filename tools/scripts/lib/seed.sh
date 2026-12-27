@@ -275,30 +275,6 @@ seed_replace_library() {
 	done
 }
 
-seed_require_current() {
-	local caller="$1" seed="$2" expected_target expected_tag record
-
-	expected_tag="$(seed_pinned_tag "$caller")" || return 1
-	expected_target="${3:-$(maxon_host_target)}" || return 1
-
-	if seed_is_current "$seed" "$expected_tag" "$expected_target"; then
-		return 0
-	fi
-
-	if [ ! -f "$seed" ] || [ ! -x "$seed" ]; then
-		echo "$caller: no seed at $seed (recorded: none; pinned: $expected_tag $expected_target) — run tools/scripts/fetch-seed.sh" >&2
-		return 1
-	fi
-
-	if ! record="$(seed_read_record "$seed")"; then
-		echo "$caller: seed at $seed has no valid record (recorded: none; pinned: $expected_tag $expected_target) — run tools/scripts/fetch-seed.sh" >&2
-		return 1
-	fi
-
-	echo "$caller: seed at $seed is $record, not the pinned $expected_tag $expected_target — run tools/scripts/fetch-seed.sh" >&2
-	return 1
-}
-
 seed_copy_if_current() {
 	local source_root="$1" dest_root="$2" dest_tag host_target source_seed dest_seed
 

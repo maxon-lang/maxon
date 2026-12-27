@@ -19,6 +19,9 @@ cd maxon
 maxon run build              # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
 ```
 
+On Windows, clone with `core.longpaths`: without it git leaves out every file whose path passes 260 characters and exits 0, and
+`gate build`, which `maxon run build` starts, refuses that checkout, naming the setting.
+
 In a checkout, `maxon run` runs the tasks with the release that `tools/scripts/release-tag` names, which it fetches once into
 `.bootstrap/release/`, so `maxon run build` works whichever `maxon` is on `PATH`, a build of the checkout older than its sources included.
 
@@ -46,9 +49,7 @@ second copy of the binary, and refuses a non-host target without `--output=PATH`
 prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools/gate.sh` runs
 `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs `tools/scripts/fetch-seed.ps1 -IfStale` on every start so absent or stale
 seeds are replaced, and when building `tools/gate/` fails they report
-`build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Build-only scripts (`tools/scripts/build-from-seed.sh`,
-`tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched seed naming the pinned tag and target, the recorded one
-or `none`, and `tools/scripts/fetch-seed.sh`. Fetching needs no sign-in: `MAXON_DOWNLOAD_BASE` names another base than the
+`build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Fetching needs no sign-in: `MAXON_DOWNLOAD_BASE` names another base than the
 repository's releases, laid out as `<base>/<tag>/<asset>`. Only the binary and its
 `.tag` record are placed in `.bootstrap/`: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a
 released library left beside the seed would be compiled in place of the checkout's own. The seed's own library sits one directory

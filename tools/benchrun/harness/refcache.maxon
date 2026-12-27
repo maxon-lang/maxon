@@ -22,6 +22,10 @@ let libraryNames = [stdlibName, "runtime", "scriptlib"]
 
 let seedBuildScript = "tools/scripts/build-from-seed.sh"
 
+export let launcherScript = "tools/gate.sh"
+
+export let launcherBuildCommand = "build"
+
 let seedFetchScript = "tools/scripts/fetch-seed.sh"
 
 let seedLibrary = "tools/scripts/lib/seed.sh"
@@ -97,11 +101,19 @@ function buildInWorktree(checkout Checkout, sha String, shell String, tree FileP
 	// The tree is named outright: a git that looked for it from a directory with no `.git` would reset the repository above.
 	_ = try checkout.git(["--git-dir={tree.join(gitEntryName).path}", "--work-tree={tree.path}", "reset", "--hard", "--quiet"])
 	try placeRefSeed(checkout, shell: shell, tree: tree)
-	try runTreeScript(checkout, shell: shell, tree: tree, script: seedBuildScript)
+	let build = refBuildWords(tree)
+	try runTreeScript(checkout, shell: shell, tree: tree, words: build)
 	let built = installedCompiler(tree)
-	if not File.exists(built) then throw Failure.build("{seedBuildScript} in {tree.path} exited 0 and left no compiler at {built.path}")
+	if not File.exists(built) then throw Failure.build("{build.joined(separator: " ")} in {tree.path} exited 0 and left no compiler at {built.path}")
 	try installRefCompiler(tree, entry: entry)
 end 'buildInWorktree'
+
+// refBuildWords are the script that builds the compiler of the tree's commit, and its arguments: the commit's own build from
+// the seed where it has one, which is how its CI built it, else its launcher's build.
+function refBuildWords(tree FilePath) returns StringArray
+	if File.exists(tree.joinPath(FilePath.init(seedBuildScript))) then return [seedBuildScript.clone()]
+	return [launcherScript.clone(), launcherBuildCommand.clone()]
+end 'refBuildWords'
 
 // shellPath is a path as a script's shell reads it.
 function shellPath(path FilePath) returns String
@@ -133,16 +145,18 @@ function placeRefSeed(checkout Checkout, shell String, tree FilePath) throws Fai
 		return
 	end 'current'
 	if not copied.status.exitCode().holds(notCurrent) then throw Failure.build("checking {checkout.root.path}'s seed for {tree.path} failed {copied.transcript()}")
-	try runTreeScript(checkout, shell: shell, tree: tree, script: seedFetchScript)
+	try runTreeScript(checkout, shell: shell, tree: tree, words: [seedFetchScript.clone()])
 end 'placeRefSeed'
 
-function runTreeScript(checkout Checkout, shell String, tree FilePath, script String) throws Failure
+// runTreeScript runs a script of the tree's commit in the tree, words being its path and then its arguments.
+function runTreeScript(checkout Checkout, shell String, tree FilePath, words StringArray) throws Failure
+	let script = try words.get(0) otherwise panic("runTreeScript: no script to run")
 	if not File.exists(tree.joinPath(FilePath.init(script))) then throw Failure.build("{tree.path} has no {script}; a ref is built the way CI builds it, by its own scripts")
-	var running = checkout.command(shell, arguments: [script.clone()])
+	var running = checkout.command(shell, arguments: words.clone())
 	running.directory = tree.path.clone()
 	running.deadlineMs = scriptDeadlineMs
 	let done = try ranForBuild(running)
-	if not done.succeeded() then throw Failure.build("{script} failed in {tree.path} {done.transcript()}")
+	if not done.succeeded() then throw Failure.build("{words.joined(separator: " ")} failed in {tree.path} {done.transcript()}")
 end 'runTreeScript'
 
 // installRefCompiler copies the built tree's compiler and library into the entry. The compiler is copied last, so that an

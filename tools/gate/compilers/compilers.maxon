@@ -42,6 +42,19 @@ export function compilerPath() returns String
 	return FilePath.joinedSpelling(compilerDirectory, name: "{compilerName}{hosts.executableSuffix()}")
 end 'compilerPath'
 
+let longPathsSetting = "core.longpaths"
+
+// requireWholeCheckout refuses a checkout from which git left files out: without core.longpaths, git on Windows skips every
+// file whose path passes 260 characters and exits 0. The setting alone is no fault, since a checkout of short paths is whole
+// without it.
+export function requireWholeCheckout(root String) throws sys.Failure
+	if (try sys.gitOutput(root, args: ["config", "--type=bool", "--default=false", "--get", longPathsSetting.clone()])) == "true" then return
+	let deleted = sys.nulRecords(try sys.gitOutput(root, args: ["ls-files", "-z", "--deleted"]))
+	if deleted.count() == 0 then return
+	let first = deleted.get(0)
+	throw sys.fail("gate: git lists {deleted.count()} tracked file(s) as deleted ({first} among them) and {longPathsSetting} is not true, without which git on Windows leaves out every file whose path passes 260 characters and exits 0. Run: git config {longPathsSetting} true\nThen restore what it left out: git ls-files --deleted | git checkout --pathspec-from-file=-")
+end 'requireWholeCheckout'
+
 export let seedPinFile = "tools/scripts/seed-tag"
 
 let fetchSeedScript = "tools/scripts/fetch-seed.sh"

@@ -166,10 +166,7 @@ if [ "$SKIP_BUILD" = 1 ]; then
 else
 	banner "Building the compiler"
 
-	# The seed builds C1 against its release's runtime/ and stdlib/, and C1 builds the compiler against the tree's, as
-	# `gate build` does: a compiler the seed alone built would carry the release's runtime while every program it builds
-	# links the tree's.
-	if ! tools/scripts/build-from-seed.sh; then
+	if ! ./tools/gate.sh build; then
 		echo "cross-target-gate: the compiler failed to build — nothing downstream can be trusted." >&2
 		row "ALL" "FAIL" "build failed"
 		printf '%s\n' "${ROWS[@]}"

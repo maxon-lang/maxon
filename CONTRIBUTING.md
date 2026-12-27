@@ -118,6 +118,9 @@ cd maxon
 maxon run build                             # builds maxon-bin/.maxon/maxon (maxon.exe on Windows)
 ```
 
+On Windows, clone with `core.longpaths`: without it git leaves out every file whose path passes 260 characters and exits 0, and
+`gate build`, which `maxon run build` starts, refuses that checkout, naming the setting.
+
 The installed `maxon` compiles none of the tree. `maxon run build` (the root's `maxon.maxtasks`) starts the repository's launcher,
 `tools\gate.ps1 build --local` on Windows (Windows PowerShell, by its path under the Windows directory) and `tools/gate.sh build --local`
 on Linux and macOS, which in a fresh clone downloads the pinned seed from its public release and builds the compiler through it. The task shows the
@@ -153,8 +156,7 @@ Windows) alongside its `<seed>.tag` (`<tag> <target>`) record whenever the slot 
 and run the command. Only the binary and its `.tag` record
 are placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and released
 ones left beside it would be compiled in place of this tree's. `tools/scripts/fetch-seed.sh` refuses a non-host target without
-`--output=PATH`, and build-only scripts (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing,
-unrecorded or mismatched seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`.
+`--output=PATH`.
 
 ```powershell
 .\tools\gate.ps1 build                      # through the seed: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe

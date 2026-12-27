@@ -1,8 +1,23 @@
-// A repository whose ref build is the script given, with a seed library that always holds a current seed.
-function refRepository(dir FilePath, buildScript String) returns TestRepo throws Failure
+// A repository whose commit holds the scripts given, with a seed library that always holds a current seed.
+function refRepositoryOf(dir FilePath, scripts StringArray, texts StringArray) returns TestRepo throws Failure
 	let seed = "SeedExitNotCurrent=10\nseed_copy_if_current() \{ return 0; \}\n"
-	return try TestRepo.make(dir.join("repo"), paths: [seedLibrary, seedBuildScript, "stdlib/Core.maxon"], texts: [seed, buildScript.clone(), "x\n"])
+	var paths = [seedLibrary.clone(), "stdlib/Core.maxon"]
+	var held = [seed.clone(), "x\n"]
+	paths.append(scripts.clone())
+	held.append(texts.clone())
+	return try TestRepo.make(dir.join("repo"), paths: paths, texts: held)
+end 'refRepositoryOf'
+
+// A repository whose ref build is its own script from the seed.
+function refRepository(dir FilePath, buildScript String) returns TestRepo throws Failure
+	return try refRepositoryOf(dir, scripts: [seedBuildScript.clone()], texts: [buildScript.clone()])
 end 'refRepository'
+
+// builtCompilerText is what the compiler of the head of repo holds, built into a directory of dir.
+function builtCompilerText(repo TestRepo, dir FilePath) returns String throws Failure
+	let entry = try builtEntry(repo, outDir: dir.join("out"))
+	return try readText(installedCompiler(entry))
+end 'builtCompilerText'
 
 // refBuildFailure is what a ref build that fails throws; what it says at once beside that is written to `said`.
 function refBuildFailure(repo TestRepo, outDir FilePath, said FilePath) returns String throws Failure
@@ -44,6 +59,25 @@ test 'a ref is built by its own script in a worktree, installed, and the worktre
 	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
 	try removeWhole(dir)
 end 'a ref is built by its own script in a worktree, installed, and the worktree removed'
+
+test 'a ref whose commit has no build from the seed of its own is built by its launcher s build'
+	let dir = try scratchDirectory("launched")
+	let launcher = "[ \"$*\" = build ] || exit 2\nmkdir -p maxon-bin/.maxon && echo launched > {defaultCompiler()}\n"
+	let repo = try refRepositoryOf(dir, scripts: [launcherScript.clone()], texts: [launcher])
+	let built = try builtCompilerText(repo, dir: dir)
+	if built != "launched\n" then panic("the compiler was not built by the launcher: {built:q}")
+	try requireNoWorktree(repo.checkout, name: refEntryPrefix)
+	try removeWhole(dir)
+end 'a ref whose commit has no build from the seed of its own is built by its launcher s build'
+
+test 'a ref whose commit has a build from the seed of its own is built by it and not by its launcher'
+	let dir = try scratchDirectory("own")
+	let own = "mkdir -p maxon-bin/.maxon && echo own > {defaultCompiler()}\n"
+	let repo = try refRepositoryOf(dir, scripts: [seedBuildScript.clone(), launcherScript.clone()], texts: [own, "exit 1\n"])
+	let built = try builtCompilerText(repo, dir: dir)
+	if built != "own\n" then panic("the compiler was not built by the ref s own script: {built:q}")
+	try removeWhole(dir)
+end 'a ref whose commit has a build from the seed of its own is built by it and not by its launcher'
 
 test 'a ref build that fails is reported as it is, and leaves no worktree'
 	let dir = try scratchDirectory("unbuilt")

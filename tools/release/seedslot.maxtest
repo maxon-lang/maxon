@@ -1,5 +1,5 @@
 // The parts of the fetch that are about the slot `.bootstrap/maxon`: its record and `--print-record`, the lock directories of an
-// install, `--from`, `--copy-from`, a fetch for another target, `--allow-none`, and what build-from-seed.sh refuses of a slot.
+// install, `--from`, `--copy-from`, a fetch for another target and `--allow-none`.
 
 let lockSuffix = ".lock"
 
@@ -205,36 +205,6 @@ test 'a lock left by a process that ended is refused with the fix, and nothing i
 	checkout.remove()
 	_ = Directory.removeTree(mirror)
 end 'a lock left by a process that ended is refused with the fix, and nothing is installed'
-
-// A build by the seed that the slot of the checkout refuses, naming each of the needles and the fetch.
-function expectBuildRefused(checkout ScriptCheckout, needles StringArray) throws TestFailure
-	let request = ProcessRequest.of(bashProgram(), arguments: ["tools/scripts/build-from-seed.sh"], directory: checkout.root.path)
-	var all = needles.clone()
-	all.push("tools/scripts/fetch-seed.sh")
-	try scriptRan(request).expectFailure(all)
-end 'expectBuildRefused'
-
-test 'build-from-seed.sh refuses a slot of another tag or target, or with no record, or empty'
-	let directory = fromDirectory(seedTagA, payload: "seed-a")
-	let checkout = ScriptCheckout.make()
-	#if os(Windows)
-		for words in [["init", "--quiet"], ["config", "core.longpaths", "true"]] 'git'
-			try scriptRan(ProcessRequest.of("git", arguments: words.clone(), directory: checkout.root.path)).expectSuccess()
-		end 'git'
-	#endif
-	fetchFrom(checkout, tag: seedTagA, directory: directory, words: ["--if-stale"]).expectSuccess()
-	let target = scriptTarget().name.clone()
-	checkout.pin(seedTagB)
-	expectBuildRefused(checkout, needles: [seedTagA.clone(), seedTagB.clone()])
-	writeTestFile(slotRecordOf(checkout.slot()), text: "{seedTagB} {otherScriptTarget().name}\n")
-	expectBuildRefused(checkout, needles: [otherScriptTarget().name.clone(), target.clone()])
-	try File.delete(slotRecordOf(checkout.slot())) otherwise panic("cannot delete the record")
-	expectBuildRefused(checkout, needles: ["none", seedTagB.clone()])
-	_ = Directory.removeTree(checkout.bootstrap())
-	expectBuildRefused(checkout, needles: ["none", seedTagB.clone()])
-	checkout.remove()
-	_ = Directory.removeTree(directory)
-end 'build-from-seed.sh refuses a slot of another tag or target, or with no record, or empty'
 
 #if os(Windows)
 	test 'fetch-seed.ps1 -PrintRecord prints the slot\'s record'

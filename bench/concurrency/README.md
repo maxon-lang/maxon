@@ -168,7 +168,8 @@ On Windows the two paths are `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe`
   `tools/scripts/seed-tag` pins. When the invoking tree's `.bootstrap/maxon` carries a `.tag` record matching
   the ref's pin and host target, both binary and record are copied into the worktree; otherwise the
   worktree's own `tools/scripts/fetch-seed.sh` downloads it with `curl`, with no sign-in. The worktree's own
-  `tools/scripts/build-from-seed.sh` then builds `C1` and then `C2`, so the control carries its own runtime.
+  `tools/scripts/build-from-seed.sh`, or its `tools/gate.sh build` where the commit has no such script, then builds `C1` and then
+  `C2`, so the control carries its own runtime.
   It is always built on the host the harness runs on, with Git for Windows' `bash` on Windows, and any
   failure is a build failure (exit 2).
 - **Each arm compiles its own commit's programs.** A `--ref` arm compiles the workloads as its

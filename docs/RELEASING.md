@@ -19,10 +19,8 @@ stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>
 and refuses a non-host target without `--output=PATH`. Each seed archive holds, for one target, the compiler and, beside it,
 the `runtime/` and `stdlib/` of the commit `release freeze-seed` froze, laid out as a release archive is. `tools/gate.sh` calls
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
-`tools/scripts/fetch-seed.ps1 -IfStale`, so absent or stale seeds are replaced; build-only scripts
-(`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
-seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. CI and `release.yml`
-start there. No compiler binary is committed.
+`tools/scripts/fetch-seed.ps1 -IfStale`, so absent or stale seeds are replaced. CI and `release.yml` start there. No compiler binary
+is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has
 the seed build `tools/gate/` and the intermediate compiler `C1` against the `runtime/` and `stdlib/` of its own release (the copy
@@ -31,7 +29,7 @@ generator and runtime even where the seed's are older. The tree's `runtime/` and
 compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
 library API only once a seed's library has it, and where the seed's library and the tree's differ in something it uses it writes
 both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else`, which the commit of the new pin
-trims to the tree's (a build by a seed is given `--bootstrap`). `tools/scripts/build-from-seed.sh` runs the same build on every native target.
+trims to the tree's (a build by a seed is given `--bootstrap`). `release.yml` runs `./tools/gate.sh build` on every release target.
 Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves
@@ -102,8 +100,8 @@ machine set aside for it, times the newest commit on `main` each time it is free
 
 Nothing writes the version down. The gate's builds of the compiler (`gate selfargs`) derive it from git and pass it as
 `--define`, the way go's `-ldflags -X` does — a tag `vX.Y.Z` or a branch `release/X.Y.Z` gives the number, and anything else
-is `dev`. The arguments also carry `--hash-env`; `build-from-seed.sh`, `release freeze-seed` and, for a target it cross-builds,
-`release package` ask the gate for them, so every build of the compiler is made the same way.
+is `dev`. The arguments also carry `--hash-env`; `release freeze-seed` and, for a target it cross-builds, `release package` ask
+the gate for them, so every build of the compiler is made the same way.
 
 What ships is whatever the **built compiler reports**:
 
@@ -120,9 +118,9 @@ disagrees, or an archive of another version beside it. That is what keeps the ar
 naming different releases — a binary built before a version bump reports the old one, and asking the artifact is
 the only way to notice.
 
-⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\tools\gate.ps1 build`, `./tools/gate.sh build`, or
-`tools/scripts/build-from-seed.sh`), then package.** The number follows the ref, so there is no file to forget to edit — but
-packaging without the rebuild still publishes whatever the binary already said.
+⇒ **Cut a `release/X.Y.Z` branch or tag `vX.Y.Z`, then rebuild (`.\tools\gate.ps1 build`, `./tools/gate.sh build`), then
+package.** The number follows the ref, so there is no file to forget to edit — but packaging without the rebuild still publishes
+whatever the binary already said.
 
 `release.yml`'s **`guard` job refuses any other ref before a target is built** (`release ref`), because
 the check that would otherwise catch it is late: a compiler built on `main` reports `dev` and is refused
