@@ -1,0 +1,113 @@
+// A constant or an enumerator of a file of declarations that the target's header does not have differs where several targets
+// share the file, and is said to be compared with nothing where the file is of one target.
+
+// A constant of the header, one that a later text of the header lacks, and one that only a header it includes has.
+let KeptHeader = "#include \"kept.h\"\n#define KEPT 7\n#define GONE 8\nint total(int a, int b);\n"
+
+let KeptHeaderWithoutGone = "#include \"kept.h\"\n#define KEPT 7\nint total(int a, int b);\n"
+
+let KeptIncludedName = "c/kept.h"
+
+let KeptIncludedHeader = "#define INNER 9\n"
+
+let KeptIncludedDeclared = "let INNER = 9 as CInt\n"
+
+// A constant of a person in the file of declarations.
+let OwnDeclared = "let mine = 3 as CInt\n"
+
+let OwnFile = "src/clib/own.maxon"
+
+// An enumerator, a macro, and a macro on each side, that one header of the two has.
+let WindowsEnumeratorHeader = "enum side \{\n\tside_one = 1,\n#ifdef _WIN32\n\tside_w = 5,\n#endif\n\};\nint total(int a, int b);\n"
+
+let WindowsMacroHeader = "#ifdef _WIN32\n#define ONLY_W 5\n#endif\nint total(int a, int b);\n"
+
+let OwnMacroHeader = "#ifdef _WIN32\n#define ONLY_W 5\n#else\n#define ONLY_L 6\n#endif\nint total(int a, int b);\n"
+
+let MoveAdvice = "move it to another file where it is your own"
+
+// expectLackedConstant writes the declarations for Windows and holds the build for Linux to refuse lacked, with lines that
+// leave both targets agreeing.
+function expectLackedConstant(mutates project StagedProject, lacked String) throws TestFailure
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares("let {lacked} = 5 as ", what: "the file written by Windows")
+	_ = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: ["'{lacked}' is in no given header", MoveAdvice, "#if os(Windows)"])
+end 'expectLackedConstant'
+
+// expectPasteFor holds the build for target to refuse lacked with lines, and pastes them.
+function expectPasteFor(mutates project StagedProject, target String, lacked String) throws TestFailure
+	let said = try project.expectRefused(project.buildFor(target), code: "E3937", wanted: ["'{lacked}' is in no given header", LinesMarker], what: "the build for {target}")
+	try project.expectPasted(said)
+end 'expectPasteFor'
+
+test 'an enumerator that one header lacks is refused there, with lines that keep it from that target'
+	var project = stagedForBoth("shared-own-enumerator", header: WindowsEnumeratorHeader)
+	try expectLackedConstant(project, lacked: "side_w")
+	project.ended()
+end 'an enumerator that one header lacks is refused there, with lines that keep it from that target'
+
+test 'a macro that one header lacks is refused there, with lines that keep it from that target'
+	var project = stagedForBoth("shared-own-macro", header: WindowsMacroHeader)
+	try expectLackedConstant(project, lacked: "ONLY_W")
+	project.ended()
+end 'a macro that one header lacks is refused there, with lines that keep it from that target'
+
+test 'a constant of each header alone is kept from the other target by the lines of each build'
+	var project = stagedForBoth("shared-own-both", header: OwnMacroHeader)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	// The build for Linux adds its own constant, which the header of Windows lacks in turn.
+	try expectPasteFor(project, target: SharedLinuxTarget, lacked: "ONLY_W")
+	try project.expectDeclares("let ONLY_L = 6 as CInt", what: "the file after the build for Linux")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux after its paste")
+	try expectPasteFor(project, target: SharedWindowsTarget, lacked: "ONLY_L")
+	let pastedText = project.declarations()
+	for target in [SharedWindowsTarget, SharedLinuxTarget] 'targets'
+		_ = try project.builtFor(target, what: "the build for {target} after both pastes")
+	end 'targets'
+	try Expect.equal(project.declarations(), expected: pastedText, message: "a build wrote the pasted file")
+	project.ended()
+end 'a constant of each header alone is kept from the other target by the lines of each build'
+
+test 'a constant of a person in a shared file is refused until it stands in another file'
+	var project = stagedForBoth("shared-own-constant", header: OneTotalHeader)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	let written = project.declarations()
+	project.write(StagedDeclarationsName, content: "{written}{OwnDeclared}")
+	for target in [SharedWindowsTarget, SharedLinuxTarget] 'targets'
+		_ = try project.expectRefused(project.buildFor(target), code: "E3937", wanted: ["'mine' is in no given header", MoveAdvice], what: "the build for {target}")
+	end 'targets'
+	project.write(StagedDeclarationsName, content: written)
+	project.write(OwnFile, content: OwnDeclared)
+	for target in [SharedWindowsTarget, SharedLinuxTarget] 'agreeing'
+		let compared = try project.comparedFor(target, what: "the build for {target} of the moved constant")
+		try Expect.isFalse(compared.warnings.contains("'mine'"), message: "a constant of another file is judged:\n{compared.warnings}")
+	end 'agreeing'
+	project.ended()
+end 'a constant of a person in a shared file is refused until it stands in another file'
+
+test 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'
+	var project = StagedProject.make("one-target-own-constant", header: KeptHeader, entries: [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary, only: ["total"])], libraries: [SharedWindowsLibrary])
+	project.write(KeptIncludedName, content: KeptIncludedHeader)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	project.write(StagedHeaderName, content: KeptHeaderWithoutGone)
+	// The names that `has library` reads are no constants of C, through whatever holds them.
+	try project.decide("has library totalLibrary", to: "has library libraries")
+	project.write(StagedDeclarationsName, content: "{project.declarations()}let libraries = [totalLibrary]\n{OwnDeclared}{KeptIncludedDeclared}")
+	let gone = "'GONE' is in no given header, so this entry does not compare it"
+	let mine = "'mine' is in no given header, so this entry does not compare it"
+	let reading = try project.comparedFor(SharedWindowsTarget, what: "the build that reads the header")
+	try Expect.equal(reading.read, expected: OneEntry, message: "the build after the header changed read no header")
+	let keeping = try project.comparedFor(SharedWindowsTarget, what: "the build that keeps the comparison")
+	try Expect.equal(keeping.agreed, expected: OneEntry, message: "the build of which nothing changed has no kept comparison")
+	for warnings in [reading.warnings.clone(), keeping.warnings.clone()] 'builds'
+		for needle in [gone.clone(), mine.clone()] 'lines'
+			try expectSaidOnce(warnings, needle: needle, what: "a build")
+		end 'lines'
+		for name in ["'KEPT'", "'INNER'", "'libraries'", "'totalLibrary'"] 'held'
+			try Expect.isFalse(warnings.contains(name), message: "a build says something of {name}:\n{warnings}")
+		end 'held'
+	end 'builds'
+	let checked = try project.checkFor(SharedWindowsTarget)
+	try project.expectAccepted(checked, what: "the check")
+	project.ended()
+end 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'

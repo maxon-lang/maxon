@@ -18,9 +18,6 @@ let CharHeader = "typedef char letter_t;\nint total(int a, int b);\nint total_of
 // them.
 let WidthValuesHeader = "#include <wchar.h>\ntypedef wchar_t wide_t;\n#define LONG_BYTES sizeof(long)\nint total(int a, int b);\nint total_of_every_row(wide_t w);\n"
 
-// A function that the header declares for every target and one library does not have.
-let RowHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
-
 let RowlessMacosLibrary = "libtotal-macho-arm64-without-every-row.dylib"
 
 // A function that takes more arguments on macOS than a foreign function can.
@@ -39,8 +36,6 @@ let LinuxArm = "#elseif os(Linux)\n\ttypealias total_id = int(i64.min to i64.max
 let WrongLinuxAlias = "#elseif os(Linux)\n\ttypealias total_id = int(i32.min to i32.max) implements CInt\n#endif\n"
 
 let SharedLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#endif\n"
-
-let SharedLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
 
 let ThreeLibraryNames = "#if os(Windows)\n\tlet totalLibrary = \"total.dll\"\n#elseif os(Linux)\n\tlet totalLibrary = \"libtotal-elf-x64.so\"\n#elseif os(macOS)\n\tlet totalLibrary = \"libtotal-macho-arm64.dylib\"\n#endif\n"
 
@@ -62,19 +57,6 @@ end 'oneNameEntry'
 function keptFromMacosEntries(macosLibrary String) returns StagedEntries
 	return [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedMacosTarget, library: macosLibrary.clone())]
 end 'keptFromMacosEntries'
-
-// expectWrittenAlike holds the build for writer to write a file that declares names and aliases, with which the build for
-// each of others agrees as it is.
-function expectWrittenAlike(mutates project StagedProject, writer String, names String, aliases String, others StringArray) throws TestFailure
-	_ = try project.builtFor(writer, what: "the first build")
-	try project.expectDeclares(names, what: "the file that the first build wrote")
-	try project.expectDeclares(aliases, what: "the file that the first build wrote")
-	let written = project.declarations()
-	for target in others 'others'
-		_ = try project.builtFor(target, what: "the build for {target}")
-	end 'others'
-	try Expect.equal(project.declarations(), expected: written, message: "a build wrote the file")
-end 'expectWrittenAlike'
 
 // expectBothKept has writer write the file of the header for itself and for reader, and holds one paste to make both agree.
 // The header has a `total` that the program's caller cannot call.
@@ -119,7 +101,7 @@ end 'a shared file that is there asks for the library of the target at hand alon
 
 test 'one file is written for two targets, and the build of each agrees with it'
 	var project = StagedProject.make("shared-two", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
-	try expectWrittenAlike(project, writer: SharedWindowsTarget, names: SharedLibraryNames, aliases: SharedLongAliases, others: [SharedLinuxTarget])
+	try project.expectWrittenAlike(SharedWindowsTarget, declared: [SharedLibraryNames, SharedLongAliases], others: [SharedLinuxTarget])
 	try project.skipsFor(SharedWindowsTarget, what: "the build for Windows after that for Linux")
 	try project.skipsFor(SharedLinuxTarget, what: "the build for Linux after that for Windows")
 	project.ended()
@@ -127,7 +109,7 @@ end 'one file is written for two targets, and the build of each agrees with it'
 
 test 'the file that the other target writes first holds the same'
 	var project = StagedProject.make("shared-two-linux-first", header: LongTotalHeader, entries: windowsAndLinux(), libraries: WindowsAndLinuxLibraries)
-	try expectWrittenAlike(project, writer: SharedLinuxTarget, names: SharedLibraryNames, aliases: SharedLongAliases, others: [SharedWindowsTarget])
+	try project.expectWrittenAlike(SharedLinuxTarget, declared: [SharedLibraryNames, SharedLongAliases], others: [SharedWindowsTarget])
 	project.ended()
 end 'the file that the other target writes first holds the same'
 
@@ -228,7 +210,7 @@ end 'a build compares and completes the branch of its own target alone'
 
 test 'one file is written for three targets, and the build of each agrees with it'
 	var project = StagedProject.make("shared-three", header: LongTotalHeader, entries: threeEntries(), libraries: ThreeLibraries)
-	try expectWrittenAlike(project, writer: SharedWindowsTarget, names: ThreeLibraryNames, aliases: ThreeLongAliases, others: [SharedLinuxTarget, SharedMacosTarget])
+	try project.expectWrittenAlike(SharedWindowsTarget, declared: [ThreeLibraryNames, ThreeLongAliases], others: [SharedLinuxTarget, SharedMacosTarget])
 	project.ended()
 end 'one file is written for three targets, and the build of each agrees with it'
 

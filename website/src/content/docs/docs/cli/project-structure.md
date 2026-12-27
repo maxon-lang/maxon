@@ -345,6 +345,9 @@ The second is followed by `build.path=<path>` where the reason is about a file. 
 | `rebuildRequested` | `--rebuild` |
 | `noCache` | the compile uses no build cache, or the file of declarations has no lasting place to keep an agreement by, as in a project in the system's directory of temporary files while the cache is outside it |
 
+A build that reads a header also reads the standard library, for the names that no declaration of C may take. It does that once,
+however many entries it has, and `--log=build:debug` writes `level=DEBUG msg="reading the library's names"` as it does.
+
 ### Delegating to another directory
 
 A target can hand the whole description to another directory, which is then built as `maxon build <directory>` builds it

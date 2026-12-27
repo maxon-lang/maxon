@@ -1,64 +1,133 @@
-// What a person decides in a file of declarations that several targets share, and what a build says of it.
+// What a person decides in a file of declarations that several targets share stands in the lines that a build gives.
 
-// A constant of the header, one that a later text of the header lacks, and one that only a header it includes has.
-let KeptHeader = "#include \"kept.h\"\n#define KEPT 7\n#define GONE 8\nint total(int a, int b);\n"
+// A record that differs, under a function that takes its address and a foreign pointer of the same file.
+let DecidedPointerHeader = "struct handle;\n#ifdef _WIN32\nstruct row \{ int a; int b; \};\n#else\nstruct row \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct handle *h, struct row *p);\n"
 
-let KeptHeaderWithoutGone = "#include \"kept.h\"\n#define KEPT 7\nint total(int a, int b);\n"
+// A function that C calls, whose `wchar_t` differs, beside the function that takes it.
+let DecidedCallbackHeader = "#include <wchar.h>\ntypedef void (*visit)(const wchar_t *text, int *count, wchar_t mark);\nint total(int a, int b);\nint total_of_every_row(visit f);\n"
 
-let KeptIncludedName = "c/kept.h"
+// A function of which one parameter has another type on Linux, another stays, and a third is no pointer.
+let UnfitDecisionHeader = "#ifdef _WIN32\nint total_of_every_row(long *n, int *m, int scale);\n#else\nint total_of_every_row(int *n, int *m, double scale);\n#endif\nint total(int a, int b);\n"
 
-let KeptIncludedHeader = "#define INNER 9\n"
+// A record of the C library's headers, which is written as a `foreign pointer`, beside a record that differs.
+let ReplacedPointerHeader = "#include <time.h>\n#ifdef _WIN32\nstruct row \{ int a; int b; \};\n#else\nstruct row \{ int a; long long b; \};\n#endif\nint total(int a, int b);\nint total_of_every_row(struct timespec *c, struct row *p);\n"
 
-let KeptIncludedDeclared = "let INNER = 9 as CInt\n"
+let TimeRecord = "type timespec\n\tvar tv_sec as CInt64\n\tvar tv_nsec as CLong\n\n\tstatic function zeroed() returns Self\n\t\treturn Self\{tv_sec: 0, tv_nsec: 0\}\n\tend 'zeroed'\nend 'timespec'\n"
 
-// A constant of a person in the file of declarations.
-let OwnDeclared = "let mine = 3 as CInt\n"
+let NarrowedLongArms = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#endif\n"
 
-// A record and a typedef that arm64 Linux has otherwise than x64 Linux. Each function differs through one of them alone.
-let ArchHeader = "#ifdef __aarch64__\nstruct row \{ int a; short b; \};\ntypedef unsigned short wide_t;\n#else\nstruct row \{ int a; long long b; \};\ntypedef int wide_t;\n#endif\nint total(wide_t a, int b);\nint total_of_every_row(struct row r);\n"
+let NarrowedLongOnce = "typealias total_id = int(i32.min to i32.max) implements CLong\n"
 
-// A function of the module that reads a field of the record, which the lines give another type on arm64.
-let WidenedName = "src/clib/Widened.maxon"
+// A record that differs beside a typedef of `long`.
+let LongBesideRecordHeader = "typedef long total_id;\n#ifdef _WIN32\nstruct row \{ int a; int b; \};\n#else\nstruct row \{ int a; long long b; \};\n#endif\ntotal_id total(total_id a, int b);\nint total_of_every_row(struct row r);\n"
 
-let Widened = "export function widened() returns CInt64\n\treturn row.create().b\nend 'widened'\n"
+// A typedef that is a `long` on Windows alone.
+let LongOrIntHeader = "#ifdef _WIN32\ntypedef long total_id;\n#else\ntypedef int total_id;\n#endif\ntotal_id total(total_id a, int b);\n"
 
-test 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'
-	var project = StagedProject.make("one-target-own-constant", header: KeptHeader, entries: [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary, only: ["total"])], libraries: [SharedWindowsLibrary])
-	project.write(KeptIncludedName, content: KeptIncludedHeader)
+// expectWrittenByWindows writes the file for Windows, its marks still open.
+function expectWrittenByWindows(mutates project StagedProject) throws TestFailure
+	_ = try project.expectRefused(project.buildFor(SharedWindowsTarget), code: "E3011", wanted: ["Decide"], what: "the first build, of a file with a mark")
+end 'expectWrittenByWindows'
+
+// expectWrittenForBoth has Windows write the file for itself and for Linux, beside a caller that calls nothing.
+function expectWrittenForBoth(mutates project StagedProject) throws TestFailure
+	project.write(StagedCallerName, content: UncalledSum)
 	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
-	project.write(StagedHeaderName, content: KeptHeaderWithoutGone)
-	// The names that `has library` reads are no constants of C, through whatever holds them.
-	try project.decide("has library totalLibrary", to: "has library libraries")
-	project.write(StagedDeclarationsName, content: "{project.declarations()}let libraries = [totalLibrary]\n{OwnDeclared}{KeptIncludedDeclared}")
-	let gone = "'GONE' is in no given header, so this entry does not compare it"
-	let mine = "'mine' is in no given header, so this entry does not compare it"
-	let reading = try project.comparedFor(SharedWindowsTarget, what: "the build that reads the header")
-	try Expect.equal(reading.read, expected: OneEntry, message: "the build after the header changed read no header")
-	let keeping = try project.comparedFor(SharedWindowsTarget, what: "the build that keeps the comparison")
-	try Expect.equal(keeping.agreed, expected: OneEntry, message: "the build of which nothing changed has no kept comparison")
-	for warnings in [reading.warnings.clone(), keeping.warnings.clone()] 'builds'
-		for needle in [gone.clone(), mine.clone()] 'lines'
-			try expectSaidOnce(warnings, needle: needle, what: "a build")
-		end 'lines'
-		for name in ["'KEPT'", "'INNER'", "'libraries'", "'totalLibrary'"] 'held'
-			try Expect.isFalse(warnings.contains(name), message: "a build says something of {name}:\n{warnings}")
-		end 'held'
-	end 'builds'
-	let checked = try project.checkFor(SharedWindowsTarget)
-	try project.expectAccepted(checked, what: "the check")
-	project.ended()
-end 'a constant that the header of one target lacks is said to be compared with nothing and stops no command'
+end 'expectWrittenForBoth'
 
-test 'the lines settle a difference although the code that calls the declaration then does not compile'
-	var project = StagedProject.make("shared-settled-caller", header: ArchHeader, entries: [sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary), sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)], libraries: [SharedLinuxLibrary, SharedArmLinuxLibrary])
-	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
-	project.write(WidenedName, content: Widened)
-	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for arm64 Linux")
-	try expectSettled(said, name: "total")
-	try expectSettled(said, name: "total_of_every_row")
-	let checked = try project.expectRefused(try project.checkFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the check for arm64 Linux")
-	try expectSettled(checked, name: "total_of_every_row")
-	let asked = try project.expectRefused(try project.safeffiFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "safeffi check for arm64 Linux")
-	try expectSettled(asked, name: "total_of_every_row")
+// expectBothBuild holds the check and the build of each target to take the file as it is.
+function expectBothBuild(mutates project StagedProject, what String) throws TestFailure
+	let before = project.declarations()
+	for target in [SharedLinuxTarget, SharedWindowsTarget] 'targets'
+		try project.expectAccepted(try project.checkFor(target), what: "the check of {what} for {target}")
+		_ = try project.builtFor(target, what: "the build of {what} for {target}")
+	end 'targets'
+	try Expect.equal(project.declarations(), expected: before, message: "a build wrote {what}")
+end 'expectBothBuild'
+
+// expectPasteForLinux pastes the lines that the build for Linux gives of the file that Windows wrote, and holds them to say
+// none of unsaid.
+function expectPasteForLinux(mutates project StagedProject, wanted StringArray, unsaid StringArray) throws TestFailure
+	let said = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: wanted)
+	for word in unsaid 'words'
+		try Expect.isFalse(said.contains(word), message: "the lines say `{word}`:\n{said}")
+	end 'words'
+end 'expectPasteForLinux'
+
+// expectDecisionStands holds a decision in the file to stand in the lines for Linux: they say none of unsaid, and the pasted
+// file declares declared.
+function expectDecisionStands(mutates project StagedProject, wanted StringArray, unsaid StringArray, declared String) throws TestFailure
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	try expectPasteForLinux(project, wanted: wanted, unsaid: unsaid)
+	try project.expectDeclares(declared, what: "the pasted file")
+end 'expectDecisionStands'
+
+test 'a decided pointer stands where only the record under it differs'
+	var project = stagedForBoth("shared-decided-pointer", header: DecidedPointerHeader)
+	try expectWrittenByWindows(project)
+	try project.decide("h handle, p DecidePointer", to: "consumes h handle, sets p row")
+	try expectDecisionStands(project, wanted: [LinesMarker, "var b as CInt64"], unsaid: ["DecidePointer"], declared: "foreign function total_of_every_row(consumes h handle, sets p row) returns CInt")
 	project.ended()
-end 'the lines settle a difference although the code that calls the declaration then does not compile'
+end 'a decided pointer stands where only the record under it differs'
+
+test 'a decided callback and its decided parameters stand where the type of the callback differs'
+	var project = stagedForBoth("shared-decided-callback", header: DecidedCallbackHeader)
+	try expectWrittenByWindows(project)
+	try project.decide("DecidePointer, DecidePointer", to: "WideText, ForeignPointer")
+	try project.decide("f DecideCallback", to: "f visit")
+	try expectDecisionStands(project, wanted: [LinesMarker, "WideText, ForeignPointer, CInt32"], unsaid: ["DecidePointer", "DecideCallback"], declared: "foreign function total_of_every_row(f visit) returns CInt")
+	project.ended()
+end 'a decided callback and its decided parameters stand where the type of the callback differs'
+
+test 'a decision that does not fit the type of the other target keeps its mark, and its neighbour stands'
+	var project = stagedForBoth("shared-decided-unfit", header: UnfitDecisionHeader)
+	try expectWrittenByWindows(project)
+	try project.decide("n DecidePointer, m DecidePointer", to: "sets n CLong, sets m CInt")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build of the decided file")
+	let said = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker, "foreign function total_of_every_row(n DecidePointer, sets m CInt, scale CDouble) returns CInt"], what: "the build for Linux")
+	try project.expectPasted(said)
+	_ = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3011", wanted: ["DecidePointer"], what: "the build for Linux, of the mark that is left")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows, which does not read that mark")
+	try project.decide("n DecidePointer", to: "sets n CInt")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux after its own decision")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows after both decisions")
+	project.ended()
+end 'a decision that does not fit the type of the other target keeps its mark, and its neighbour stands'
+
+test 'a record that a person wrote in the place of a foreign pointer stands'
+	var project = stagedForBoth("shared-decided-record", header: ReplacedPointerHeader)
+	_ = try project.expectRefused(project.buildFor(SharedWindowsTarget), code: "E3011", wanted: ["DecidePointer"], what: "the first build, of a file with a mark")
+	try project.decide("foreign pointer timespec\n", to: TimeRecord)
+	try project.decide("c timespec, p DecidePointer", to: "mutates c timespec, sets p row")
+	try expectDecisionStands(project, wanted: [LinesMarker, "var b as CInt64"], unsaid: ["foreign pointer timespec"], declared: "foreign function total_of_every_row(mutates c timespec, sets p row) returns CInt")
+	project.ended()
+end 'a record that a person wrote in the place of a foreign pointer stands'
+
+test 'a range of 32 bits over `CLong` is taken in the arm of Linux, and written once'
+	var project = stagedForBoth("shared-narrowed", header: LongTotalHeader)
+	try expectWrittenForBoth(project)
+	try project.decide(SharedLongAliases, to: NarrowedLongArms)
+	try expectBothBuild(project, what: "the file narrowed for Linux")
+	try project.decide(NarrowedLongArms, to: NarrowedLongOnce)
+	try expectBothBuild(project, what: "the file with one narrow alias")
+	project.ended()
+end 'a range of 32 bits over `CLong` is taken in the arm of Linux, and written once'
+
+test 'the lines for a record that differs leave a narrowed range as it is'
+	var project = stagedForBoth("shared-narrowed-lines", header: LongBesideRecordHeader)
+	try expectWrittenForBoth(project)
+	try project.decide(SharedLongAliases, to: NarrowedLongArms)
+	_ = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: [LinesMarker, "var b as CInt64"])
+	try project.expectDeclares(NarrowedLongArms, what: "the pasted file")
+	project.ended()
+end 'the lines for a record that differs leave a narrowed range as it is'
+
+test 'a typedef that is no `long` on a target listed later is given its own type by the lines'
+	var project = StagedProject.make("shared-long-or-int", header: LongOrIntHeader, entries: [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary)], libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	project.write(StagedCallerName, content: UncalledSum)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build for Windows alone")
+	project.list(windowsAndLinux())
+	// A typedef of `int` is given no range of a `long`.
+	try expectPasteForLinux(project, wanted: [LinesMarker, "implements CInt"], unsaid: ["i64.max) implements CLong"])
+	project.ended()
+end 'a typedef that is no `long` on a target listed later is given its own type by the lines'

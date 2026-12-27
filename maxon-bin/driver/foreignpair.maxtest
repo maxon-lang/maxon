@@ -1,5 +1,6 @@
-// Two entries whose files of declarations are in one directory: where the two disagree the entry is refused with what to do.
-// The second library is the first under another name.
+// Two entries whose files of declarations are in one directory: what both headers share is declared once, and where the two
+// disagree the entry is refused with what to do. The second library is the first under another name. And one file that two
+// targets share, where the entries' `only:` differ, or `safeffi check` gives its lines.
 
 let PairSecondHeaderName = "c/second.h"
 
@@ -7,32 +8,190 @@ let PairSecondDeclarationsName = "src/clib/second.maxon"
 
 let PairElsewhereDeclarationsName = "src/other/second.maxon"
 
-function pairEntries(second String) returns StagedEntries
-	return [StagedEntry.make("Total", header: StagedHeaderName, library: hostTotal(), output: StagedDeclarationsName), StagedEntry.make("Second", header: PairSecondHeaderName, library: "second-{hostTotal()}", output: second.clone())]
+let PairPointName = "c/point.h"
+
+let PairWidePointName = "c/wide.h"
+
+let PairPointHeader = "typedef struct point \{ int x; int y; \} point;\n#define ORIGIN 0\n"
+
+let PairWidePointHeader = "typedef struct point \{ int x; long long y; \} point;\n"
+
+// PairSharingFirstHeader and PairSharingSecondHeader both take `point` of PairPointName. FIRST_ALONE is of the first alone,
+// whose file the second header is compared beside.
+let PairSharingFirstHeader = "#include \"point.h\"\n#define FIRST_ALONE 1\nint total(int a, int b);\nint total_of_every_row(point p);\n"
+
+let PairSharingSecondHeader = "#include \"point.h\"\nint total(point p, int b);\n"
+
+// PairGainedSecondHeader is OneTotalHeader with a function that takes `point`.
+let PairGainedSecondHeader = "#include \"point.h\"\nint total(int a, int b);\nint total_of_every_row(point p);\n"
+
+let PairPointTypeLine = "type point\n"
+
+let PairWindowsOnlyRow = "\t#if os(Windows)\n\t\t// int total_of_every_row(int a);\n\t\tforeign function total_of_every_row(a CInt) returns CInt\n\t#endif\n"
+
+let PairRowsValueHeader = "int total(int a, int b);\n#ifdef _WIN32\n#define ROWS 1\n#else\n#define ROWS 2\n#endif\n"
+
+// hostTotalEntry is the entry of the header and of the host's library, for every target.
+function hostTotalEntry() returns StagedEntry
+	return StagedEntry.make("Total", header: StagedHeaderName, library: hostTotal(), output: StagedDeclarationsName)
+end 'hostTotalEntry'
+
+function pairEntries(second String, secondName String = "Second") returns StagedEntries
+	return [hostTotalEntry(), StagedEntry.make(secondName.clone(), header: PairSecondHeaderName, library: "second-{hostTotal()}", output: second.clone())]
 end 'pairEntries'
 
-// stagedPair is a project of both entries, with the headers given.
+// stagedPair is a project of both entries, with the headers given and the headers they include.
 function stagedPair(name String, first String, second String) returns StagedProject
 	var project = StagedProject.make(name, header: first, entries: pairEntries(PairSecondDeclarationsName), libraries: [hostTotal()])
 	project.write(PairSecondHeaderName, content: second)
+	project.write(PairPointName, content: PairPointHeader)
+	project.write(PairWidePointName, content: PairWidePointHeader)
 	project.copyLibrary(hostTotal(), to: "second-{hostTotal()}")
 	return project
 end 'stagedPair'
+
+function expectNeitherWritten(project StagedProject, what String) throws TestFailure
+	for name in [StagedDeclarationsName, PairSecondDeclarationsName] 'names'
+		try Expect.isFalse(project.holds(name), message: "{what} left {name} in the sources")
+	end 'names'
+end 'expectNeitherWritten'
+
+function expectPointDeclaredOnce(project StagedProject, what String) throws TestFailure
+	try expectSaidOnce("{project.declarations()}{project.text(PairSecondDeclarationsName)}", needle: PairPointTypeLine, what: what)
+end 'expectPointDeclaredOnce'
 
 // expectOwnDirectory holds the build to refuse the pair, writing neither file, until the second has a directory of its own.
 function expectOwnDirectory(mutates project StagedProject, wanted String) throws TestFailure
 	let host = hostTarget().name()
 	let said = try project.expectRefused(project.buildFor(host), code: "E3937", wanted: [wanted.clone(), "`Second`", project.path(StagedDeclarationsName), "a directory of its own"], what: "the build of two libraries that disagree")
 	try Expect.isFalse(said.contains("delete it and build again"), message: "a file of another library is told to be deleted:\n{said}")
-	for name in [StagedDeclarationsName, PairSecondDeclarationsName] 'names'
-		try Expect.isFalse(project.holds(name), message: "the refused build left {name} in the sources")
-	end 'names'
+	try expectNeitherWritten(project, what: "the refused build")
 	project.list(pairEntries(PairElsewhereDeclarationsName))
 	_ = try project.builtFor(host, what: "the build with a directory for each library")
 end 'expectOwnDirectory'
+
+// expectCommandWrites holds `safeffi generate` of header, for the host and its library, to write output.
+function expectCommandWrites(project StagedProject, header String, typeName String, output String) throws TestFailure
+	let flags = ["{commandline.libraryFlag}{project.path(hostTotal())}", "{commandline.typeFlag}{typeName}"]
+	let code = try safeffiGenerate([project.path(header)], flags: flags, output: project.path(output), options: project.options(hostTarget().name())) otherwise panic("{output} cannot be written")
+	try Expect.isTrue(code == 0, message: "{output} is not generated")
+end 'expectCommandWrites'
+
+// expectWrittenOnlyWithout holds the build to refuse the project and to write no declarations while the file at name is there,
+// and to succeed once it is removed.
+function expectWrittenOnlyWithout(mutates project StagedProject, name String, content String, code String, wanted StringArray, what String) throws TestFailure
+	let host = hostTarget().name()
+	project.write(name, content: content)
+	_ = try project.expectRefused(project.buildFor(host), code: code, wanted: wanted, what: what)
+	try Expect.isFalse(project.holds(StagedDeclarationsName), message: "{what} wrote the declarations")
+	project.delete(name)
+	_ = try project.builtFor(host, what: "the build without {name}")
+end 'expectWrittenOnlyWithout'
+
+test 'a function that one `only:` alone asks for is declared for its target alone, whichever writes first'
+	var windowsFirst = StagedProject.make("shared-only-windows-first", header: RowHeader, entries: windowsAndLinux(linuxOnly: ["total"]), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	try windowsFirst.expectWrittenAlike(SharedWindowsTarget, declared: [PairWindowsOnlyRow], others: [SharedLinuxTarget])
+	windowsFirst.ended()
+	var linuxFirst = StagedProject.make("shared-only-linux-first", header: RowHeader, entries: windowsAndLinux(linuxOnly: ["total"]), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	try linuxFirst.expectWrittenAlike(SharedLinuxTarget, declared: [PairWindowsOnlyRow], others: [SharedWindowsTarget])
+	linuxFirst.ended()
+end 'a function that one `only:` alone asks for is declared for its target alone, whichever writes first'
+
+test 'a function that one `only:` comes to ask for is added for its target alone'
+	var project = StagedProject.make("shared-only-added", header: RowHeader, entries: windowsAndLinux(windowsOnly: ["total"], linuxOnly: ["total"]), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for Linux")
+	try Expect.isFalse(project.declarations().contains("total_of_every_row"), message: "a function that no `only:` asks for is declared:\n{project.declarations()}")
+	project.list(windowsAndLinux(windowsOnly: ["total", "total_of_every_row"], linuxOnly: ["total"]))
+	let unadded = project.declarations()
+	_ = try project.expectRefused(try project.checkFor(SharedWindowsTarget), code: "E3938", wanted: ["total_of_every_row"], what: "the check of the shared file before the build that adds")
+	try project.expectAccepted(try project.checkFor(SharedLinuxTarget), what: "the check for Linux, whose `only:` did not change")
+	try Expect.equal(project.declarations(), expected: unadded, message: "`check` wrote the file")
+	_ = try project.builtFor(SharedWindowsTarget, what: "the build that adds for Windows")
+	try project.expectDeclares(PairWindowsOnlyRow, what: "the file that the build added to")
+	let added = project.declarations()
+	try project.skipsFor(SharedLinuxTarget, what: "the build for Linux, of which nothing changed")
+	try Expect.equal(project.declarations(), expected: added, message: "the build for Linux wrote the file")
+	project.ended()
+end 'a function that one `only:` comes to ask for is added for its target alone'
+
+test 'safeffi check of a shared file whose value differs on a target gives the lines that check gives'
+	var project = StagedProject.make("safeffi-shared-value", header: PairRowsValueHeader, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	let said = try project.expectRefused(try project.safeffiFor(SharedLinuxTarget), code: "E3937", wanted: ["'ROWS' differs", LinesMarker], what: "safeffi check of a shared file")
+	let checked = try project.expectRefused(try project.checkFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the check of a shared file")
+	try Expect.equal(try pasted(project.declarations(), said: said), expected: try pasted(project.declarations(), said: checked), message: "`safeffi check` gives other lines than `check`")
+	try project.expectPasted(said)
+	try project.expectAccepted(try project.safeffiFor(SharedLinuxTarget), what: "safeffi check of the pasted file")
+	project.ended()
+end 'safeffi check of a shared file whose value differs on a target gives the lines that check gives'
+
+test 'the check before a build names what both lack, and declares nothing twice'
+	var project = stagedPair("pair-check", first: PairSharingFirstHeader, second: PairSharingSecondHeader)
+	let said = try project.expectRefused(try project.checkFor(hostTarget().name()), code: "E3938", wanted: ["`Total`", "`Second`"], what: "the check of two files that are not there")
+	try Expect.isFalse(said.contains("E3006"), message: "the check declares what both headers share twice:\n{said}")
+	try expectNeitherWritten(project, what: "the check")
+	project.ended()
+end 'the check before a build names what both lack, and declares nothing twice'
+
+test 'a record that both headers gain later is declared once'
+	var project = stagedPair("pair-gains-record", first: OneTotalHeader, second: OneTotalHeader)
+	let host = hostTarget().name()
+	_ = try project.builtFor(host, what: "the build before the headers gained it")
+	project.write(StagedHeaderName, content: PairSharingFirstHeader)
+	project.write(PairSecondHeaderName, content: PairGainedSecondHeader)
+	_ = try project.builtFor(host, what: "the build after the headers gained it")
+	try expectPointDeclaredOnce(project, what: "the build after the headers gained it")
+	try project.expectAccepted(try project.checkFor(host), what: "the check of both files")
+	project.ended()
+end 'a record that both headers gain later is declared once'
 
 test 'two libraries whose headers give a constant different values are refused, and nothing is written'
 	var project = stagedPair("pair-constants", first: "#define ROWS 1\nint total(int a, int b);\n", second: "#define ROWS 2\nint total(int a, int b);\n")
 	try expectOwnDirectory(project, wanted: "'ROWS' differs")
 	project.ended()
 end 'two libraries whose headers give a constant different values are refused, and nothing is written'
+
+test 'a header of one of two libraries of a directory that moves a pointer out of what a constant holds is answered'
+	let near = "#define FARMEM ((void *)-1)\nint total(int a, int b);\n"
+	var project = stagedPair("pair-far-pointer", first: near, second: near)
+	let host = hostTarget().name()
+	_ = try project.builtFor(host, what: "the build over two headers that agree")
+	project.write(PairSecondHeaderName, content: "#define FARMEM ((void *)0x100000)\nint total(int a, int b);\n")
+	let advice = "no constant holds that pointer, so delete the declaration there, C gives such an address, and where the two headers differ, give each library a directory of its own"
+	_ = try project.expectRefused(project.buildFor(host), code: "E3937", wanted: ["'FARMEM' differs", "`Second`", project.path(StagedDeclarationsName), advice], what: "the build after one header moved the pointer")
+	project.list(pairEntries(PairElsewhereDeclarationsName))
+	_ = try project.builtFor(host, what: "the build with a directory for each library")
+	project.ended()
+end 'a header of one of two libraries of a directory that moves a pointer out of what a constant holds is answered'
+
+test 'two entries of one foreign type in one directory are refused, and nothing is written'
+	var project = stagedPair("pair-one-name", first: OneTotalHeader, second: OneTotalHeader)
+	project.list(pairEntries(PairSecondDeclarationsName, secondName: "Total"))
+	_ = try project.expectRefused(project.buildFor(hostTarget().name()), code: "E3939", wanted: ["`Total`", "a directory of its own"], what: "the build of one foreign type twice in a directory")
+	try expectNeitherWritten(project, what: "the refused build")
+	project.ended()
+end 'two entries of one foreign type in one directory are refused, and nothing is written'
+
+test 'a name of the header that the directory holds for something else keeps the new file from being written'
+	var project = StagedProject.make("pair-taken", header: PairSharingFirstHeader, entries: [hostTotalEntry()], libraries: [hostTotal()])
+	project.write(PairPointName, content: PairPointHeader)
+	try expectWrittenOnlyWithout(project, name: "src/clib/Taken.maxon", content: "let point = 1 as CInt\n", code: "E3939", wanted: ["`point`", "for something else", "rename that declaration"], what: "the build over a name that is taken")
+	project.ended()
+end 'a name of the header that the directory holds for something else keeps the new file from being written'
+
+test 'a new file of declarations is written only where the program compiles with it'
+	var project = StagedProject.make("new-compiles", header: OneTotalHeader, entries: [hostTotalEntry()], libraries: [hostTotal()])
+	try expectWrittenOnlyWithout(project, name: "src/clib/Broken.maxon", content: "export function broken() returns CInt\n\treturn nothingNamedSo()\nend 'broken'\n", code: "E3004", wanted: ["nothingNamedSo"], what: "the build of a program with an error")
+	project.ended()
+end 'a new file of declarations is written only where the program compiles with it'
+
+test 'safeffi generate writes a new file beside what its directory declares'
+	var project = stagedPair("pair-generate", first: PairSharingFirstHeader, second: PairSharingSecondHeader)
+	project.list(StagedEntries.create(0))
+	try expectCommandWrites(project, header: StagedHeaderName, typeName: "Total", output: StagedDeclarationsName)
+	try expectCommandWrites(project, header: PairSecondHeaderName, typeName: "Second", output: PairSecondDeclarationsName)
+	try expectPointDeclaredOnce(project, what: "the two generations")
+	try project.expectAccepted(try project.checkFor(hostTarget().name()), what: "the check of the generated files")
+	project.ended()
+end 'safeffi generate writes a new file beside what its directory declares'

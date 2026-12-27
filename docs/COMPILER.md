@@ -3502,6 +3502,10 @@ no difference, at once, before the output is placed, whole over the one that was
 last stays, and both are true. A file that is damaged, cut short or of another format is read as none. With no build cache, or
 for a file with no lasting identity, there is none, and every compile reads. The folder is bounded as the records' is.
 
+**The library's names.** A plan of an entry and the comparisons made with it name what C declares by a program that declares
+nothing, which is the whole standard library parsed (`bareProgramAt`). A command reads it once: each plan holds the one it was
+made with (`DeclarationsPlan.bare`), by which its comparisons and every later plan of the run are made (`keptBare`).
+
 **The locks of a build:**
 
 | | Lock | Held by | From, to |

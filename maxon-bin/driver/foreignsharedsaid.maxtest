@@ -1,0 +1,201 @@
+// What a build and a check say of a file of declarations that several targets share: what is to be changed by hand, the
+// condition that keeps out what is asked for, and whether the lines to paste settle a difference.
+
+// arm64 Linux has a record and a typedef otherwise than macOS and than x64 Linux, and a typedef that those two share. A second
+// target of one system stands in an `os(...)` arm that holds for both, so where it needs other declarations its build names
+// them all at once, each as lines to put in an arm of its own.
+let ThreeArchHeader = "#if defined(__APPLE__)\nstruct row \{ int a; int b; \};\ntypedef short wide_t;\ntypedef int small_t;\n#elif defined(__aarch64__)\nstruct row \{ int a; short b; \};\ntypedef unsigned short wide_t;\ntypedef short small_t;\n#else\nstruct row \{ int a; long long b; \};\ntypedef int wide_t;\ntypedef int small_t;\n#endif\nint total(wide_t a, small_t b);\nint total_of_every_row(struct row r);\n"
+
+let BothArms = "os(Linux) and arch(arm64) or os(macOS)"
+
+let ArmLinuxArm = "os(Linux) and arch(arm64)"
+
+// ByHandMarker ends the line of the error after which the declarations to put into the file stand.
+let ByHandMarker = "has these:"
+
+// What the writing target has and its file declares only under another target's condition is said by name, with the condition to
+// change.
+let LimitHeader = "#define LIMIT 4\nint total(int a, int b);\n"
+
+// A record and a typedef that arm64 Linux has otherwise than x64 Linux. Each function differs through one of them alone.
+let ArchHeader = "#ifdef __aarch64__\nstruct row \{ int a; short b; \};\ntypedef unsigned short wide_t;\n#else\nstruct row \{ int a; long long b; \};\ntypedef int wide_t;\n#endif\nint total(wide_t a, int b);\nint total_of_every_row(struct row r);\n"
+
+// A function of the module that reads a field of the record, which the lines give another type on arm64.
+let WidenedName = "src/clib/Widened.maxon"
+
+let Widened = "export function widened() returns CInt64\n\treturn row.create().b\nend 'widened'\n"
+
+let RowName = "src/clib/row.maxon"
+
+let RowEnd = "end 'row'\n"
+
+function bothLinux() returns StagedEntries
+	return [sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary), sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)]
+end 'bothLinux'
+
+// declarationGiven are the lines of said from the one that holds first to the one that holds last, after ByHandMarker.
+function declarationGiven(said String, first String, last String) returns String throws TestFailure
+	var isGiven = false
+	var isIn = false
+	var held = StringArray.create(0)
+	for line in said.split("\n") 'lines'
+		if line.endsWith(ByHandMarker) 'heading'
+			isGiven = true
+			continue 'lines'
+		end 'heading'
+		if not isGiven then continue 'lines'
+		if line.contains(first) then isIn = true
+		if not isIn then continue 'lines'
+		held.push(line.clone())
+		if line.contains(last) then return held.joined(separator: "\n")
+	end 'lines'
+	try Expect.fail("no lines from `{first}` to `{last}` are given:\n{said}")
+	return ""
+end 'declarationGiven'
+
+// armAdded is declarations with lines in an arm for arm64 Linux, before the end of the block that stands after the line that
+// holds after.
+function armAdded(declarations String, after String, lines String) returns String throws TestFailure
+	var isPast = false
+	var isAdded = false
+	var made = StringArray.create(0)
+	for line in declarations.split("\n") 'lines'
+		if line.contains(after) then isPast = true
+		if isPast and not isAdded and line.trim() == "#endif" 'closing'
+			made.push("#elseif {ArmLinuxArm}")
+			made.push(lines.clone())
+			isAdded = true
+		end 'closing'
+		made.push(line.clone())
+	end 'lines'
+	try Expect.isTrue(isAdded, message: "no `#if` after `{after}`:\n{declarations}")
+	return made.joined(separator: "\n")
+end 'armAdded'
+
+function heldUnder(condition String, target String, name String) returns String
+	return "not added:\n- declared in decls.maxon under {condition}, which does not hold for {target}: change that condition\n    {name}\n"
+end 'heldUnder'
+
+// takenByCheck is what `check` of the project for target warns of the names that are taken.
+function takenByCheck(project StagedProject, target String) returns String throws TestFailure
+	let place = project.place()
+	var options = project.options(target)
+	options.cacheUse = CacheUse.writes
+	let reported = reportedDeclarations(place, options: checkedOptionsOf(place, options: options))
+	try Expect.isTrue(reported.compiled.isSome(), message: "the check for {target} compiles nothing")
+	return takenWarnings(reported.compiled.clone().unwrap().foreignLooks).joined(separator: "")
+end 'takenByCheck'
+
+// expectConditionNamed holds the build and the check for target to say lines, and to stop for neither.
+function expectConditionNamed(mutates project StagedProject, target String, lines String) throws TestFailure
+	let said = try project.builtFor(target, what: "the build for {target}")
+	try expectSaidOnce(said, needle: lines, what: "the build for {target}")
+	try project.expectAccepted(try project.checkFor(target), what: "the check for {target}")
+	try expectSaidOnce(try takenByCheck(project, target: target), needle: lines, what: "the check for {target}")
+end 'expectConditionNamed'
+
+// expectSettledForArmLinux holds said, which the build for arm64 Linux gave, and what `check` of it says with checkedFor, to say
+// that what is asked for settles the differences.
+function expectSettledForArmLinux(mutates project StagedProject, said String, checkedFor StringArray) throws TestFailure
+	try expectSettled(said, name: "total")
+	try expectSettled(said, name: "total_of_every_row")
+	let checked = try project.expectRefused(try project.checkFor(SharedArmLinuxTarget), code: "E3937", wanted: checkedFor, what: "the check for arm64 Linux")
+	try expectSettled(checked, name: "total_of_every_row")
+end 'expectSettledForArmLinux'
+
+test 'every declaration that needs a change by hand is named at once, as lines to paste into an arm'
+	var project = StagedProject.make("shared-by-hand", header: ThreeArchHeader, entries: [sharedEntry(SharedMacosTarget, library: SharedMacosLibrary), sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary), sharedEntry(SharedArmLinuxTarget, library: SharedArmLinuxLibrary)], libraries: [SharedMacosLibrary, SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedMacosTarget, what: "the first build")
+	let linux = try project.expectRefused(project.buildFor(SharedLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for x64 Linux")
+	try project.expectPasted(linux)
+	try project.expectDeclares("#elseif {BothArms}", what: "the file with the lines for x64 Linux")
+	let before = project.declarations()
+	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker, "typealias small_t", "has `wide_t`, `row` under", ByHandMarker], what: "the build for arm64 Linux")
+	try Expect.equal(project.declarations(), expected: before, message: "that build wrote the file")
+	try expectSettledForArmLinux(project, said: said, checkedFor: ["has `wide_t`, `row` under", ByHandMarker])
+	let wide = try declarationGiven(said, first: "typealias wide_t", last: "typealias wide_t")
+	let record = try declarationGiven(said, first: "// struct row", last: "end 'row'")
+	try project.expectPasted(said)
+	let split = project.declarations().replace("#elseif {BothArms}", with: "#elseif os(macOS)")
+	let mended = try armAdded(try armAdded(split, after: "typealias wide_t", lines: wide), after: "end 'row'", lines: record)
+	project.write(StagedDeclarationsName, content: mended)
+	for target in [SharedArmLinuxTarget, SharedLinuxTarget, SharedMacosTarget] 'targets'
+		try project.expectAccepted(try project.checkFor(target), what: "the check of the file mended by hand for {target}")
+		_ = try project.builtFor(target, what: "the build for {target} after the change by hand")
+	end 'targets'
+	try Expect.equal(project.declarations(), expected: mended, message: "a build wrote the mended file")
+	project.ended()
+end 'every declaration that needs a change by hand is named at once, as lines to paste into an arm'
+
+test 'a function that only asks for under a condition of another target is added once the condition is gone'
+	var project = StagedProject.make("shared-asked-function", header: RowHeader, entries: windowsAndLinux(["total"], linuxOnly: ["total", "total_of_*"]), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build that adds the rows for Linux")
+	try project.expectDeclares("\t#if os(Linux)\n", what: "the file of both targets")
+	project.list(windowsAndLinux(["total", "total_of_*"], linuxOnly: ["total", "total_of_*"]))
+	try expectConditionNamed(project, target: SharedWindowsTarget, lines: heldUnder("`#if os(Linux)`", target: SharedWindowsTarget, name: "total_of_every_row"))
+	// A person takes the block of Linux out, so that the next build has the function to add for Windows.
+	let written = project.declarations()
+	let parts = written.split("\t#if os(Linux)\n")
+	let after = (try parts.get(1) otherwise panic("the file holds no block")).split("\t#endif\n")
+	project.write(StagedDeclarationsName, content: "{(try parts.get(0) otherwise panic("the file holds no block"))}{(try after.get(1) otherwise panic("the block has no end"))}")
+	let said = try project.builtFor(SharedWindowsTarget, what: "the build after the block is gone")
+	try Expect.isFalse(said.contains("not added:"), message: "the build keeps what it said of the block:\n{said}")
+	try project.expectDeclares("foreign function total_of_every_row(", what: "the file after the block is gone")
+	project.ended()
+end 'a function that only asks for under a condition of another target is added once the condition is gone'
+
+test 'a constant in the else of another targets condition is named with that condition until it is gone'
+	var project = stagedForBoth("shared-asked-constant", header: LimitHeader)
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.decide("let LIMIT = 4 as CInt\n", to: "#if os(Linux)\n#else\n\tlet LIMIT = 4 as CInt\n#endif\n")
+	try expectConditionNamed(project, target: SharedLinuxTarget, lines: heldUnder("the `#else` of `#if os(Linux)`", target: SharedLinuxTarget, name: "LIMIT"))
+	try project.decide("#if os(Linux)\n#else\n\tlet LIMIT = 4 as CInt\n#endif\n", to: "#if os(Windows)\n\tlet LIMIT = 4 as CInt\n#endif\n")
+	try expectConditionNamed(project, target: SharedLinuxTarget, lines: heldUnder("`#if os(Windows)`", target: SharedLinuxTarget, name: "LIMIT"))
+	try project.decide("#if os(Windows)\n\tlet LIMIT = 4 as CInt\n#endif\n", to: "let LIMIT = 4 as CInt\n")
+	let said = try project.builtFor(SharedLinuxTarget, what: "the build after the condition is gone")
+	try Expect.isFalse(said.contains("not added:"), message: "the build keeps what it said of the condition:\n{said}")
+	project.ended()
+end 'a constant in the else of another targets condition is named with that condition until it is gone'
+
+test 'a difference that the lines to paste settle is not said as one to correct'
+	var project = StagedProject.make("shared-settled", header: ArchHeader, entries: bothLinux(), libraries: [SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
+	let said = try project.expectOnePaste(SharedLinuxTarget, reader: SharedArmLinuxTarget, wanted: [LinesMarker])
+	try expectSettled(said, name: "total")
+	try expectSettled(said, name: "total_of_every_row")
+	project.ended()
+end 'a difference that the lines to paste settle is not said as one to correct'
+
+test 'the lines settle a difference although the code that calls the declaration then does not compile'
+	var project = StagedProject.make("shared-settled-caller", header: ArchHeader, entries: bothLinux(), libraries: [SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
+	project.write(WidenedName, content: Widened)
+	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for arm64 Linux")
+	try expectSettledForArmLinux(project, said: said, checkedFor: [LinesMarker])
+	let asked = try project.expectRefused(try project.safeffiFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "safeffi check for arm64 Linux")
+	try expectSettled(asked, name: "total_of_every_row")
+	project.ended()
+end 'the lines settle a difference although the code that calls the declaration then does not compile'
+
+test 'a function that differs also with the lines pasted is said with what to correct'
+	var project = StagedProject.make("shared-still-differs", header: ArchHeader, entries: bothLinux(), libraries: [SharedLinuxLibrary, SharedArmLinuxLibrary])
+	_ = try project.builtFor(SharedLinuxTarget, what: "the build for x64 Linux")
+	// The record moves to a file of a person, which no line is given for.
+	let written = project.declarations()
+	let start = (try written.split("// struct row").get(0) otherwise panic("a split of no parts")).clone()
+	let rest = written.sliceBytes(start.byteLength(), endPos: written.byteLength())
+	let parts = rest.split(RowEnd)
+	try Expect.equal(parts.count(), expected: PiecesAroundOneSaying, message: "the file holds no record `row`:\n{written}")
+	let record = "{(try parts.get(0) otherwise panic("a split of no parts"))}{RowEnd}"
+	project.write(RowName, content: record)
+	project.write(StagedDeclarationsName, content: written.replace(record, with: ""))
+	let said = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: [LinesMarker], what: "the build for arm64 Linux")
+	try expectSettled(said, name: "total")
+	try expectToCorrect(said, name: "total_of_every_row")
+	try project.expectPasted(said)
+	let after = try project.expectRefused(project.buildFor(SharedArmLinuxTarget), code: "E3937", wanted: ["'total_of_every_row' differs"], what: "the build for arm64 Linux after the paste")
+	try expectToCorrect(after, name: "total_of_every_row")
+	try Expect.isFalse(after.contains("'total' differs"), message: "what the lines settle still differs:\n{after}")
+	project.ended()
+end 'a function that differs also with the lines pasted is said with what to correct'

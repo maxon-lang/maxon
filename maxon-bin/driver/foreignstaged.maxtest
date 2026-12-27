@@ -269,7 +269,9 @@ type StagedProject
 		let place = self.place()
 		var options = self.options(target)
 		options.cacheUse = CacheUse.writes
-		var errs = declarationErrorsOf(place, checked: checkedOptionsOf(place, options: options))
+		let checked = checkedOptionsOf(place, options: options)
+		// With no library listed for the program, `check` is its compile alone.
+		var errs = declarationErrorsOf(place, checked: checked) if reportsDeclarations(place, options: checked) else checkErrorsOf(place.path, options: checked)
 		try self.expectAsFound(before, what: "the check for {target}")
 		return Said.make(diagnosticsText(errs, sections: SourceSections.create(0)), warnings: "")
 	end 'checkFor'
@@ -321,7 +323,9 @@ type StagedProject
 	function held() returns StagedHeldFiles
 		var held = StagedHeldFiles.create(0)
 		addStagedHeldFiles(held, directory: self.root())
-		addStagedHeldFiles(held, directory: FilePath.joinedSpelling(dir.path, name: StagedCacheDirectory))
+		// The first command that keeps something makes the cache.
+		let cache = FilePath.joinedSpelling(dir.path, name: StagedCacheDirectory)
+		if Directory.isDirectory(try FilePath.from(cache) otherwise panic("{cache} is no path")) then addStagedHeldFiles(held, directory: cache)
 		return held
 	end 'held'
 
@@ -417,21 +421,50 @@ end 'lineNumber'
 
 let SharedMacosLibrary = "libtotal-macho-arm64.dylib"
 
+let OneTotalHeader = "int total(int a, int b);\n"
+
+// RowHeader is OneTotalHeader with a second function, which counts every row.
+let RowHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+// An alias over C's `long` of a file that Windows and Linux share: a range that the C type holds on a target is the person's
+// choice there, and a typedef that is no `long` on one target is given none.
+let SharedLongAliases = "#if os(Windows)\n\ttypealias total_id = int(i32.min to i32.max) implements CLong\n#elseif os(Linux)\n\ttypealias total_id = int(i64.min to i64.max) implements CLong\n#endif\n"
+
 // LongTotalHeader has a typedef of its own over C's `long`, whose range is another on Windows.
 let LongTotalHeader = "typedef long total_id;\ntotal_id total(total_id a, int b);\n"
 
 // UncalledSum stands where the caller of the library stands, in a case whose header has a `total` that it cannot call.
 let UncalledSum = "export function sum() returns String\n\treturn \"5\"\nend 'sum'\n"
 
-function windowsAndLinux() returns StagedEntries
-	return [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary), sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary)]
+// windowsAndLinux are the entries of those two targets, each with its library, that share the one file of declarations.
+function windowsAndLinux(windowsOnly ast.StringList = ast.StringList.create(0), linuxOnly ast.StringList = ast.StringList.create(0)) returns StagedEntries
+	return [sharedEntry(SharedWindowsTarget, library: SharedWindowsLibrary, only: windowsOnly), sharedEntry(SharedLinuxTarget, library: SharedLinuxLibrary, only: linuxOnly)]
 end 'windowsAndLinux'
+
+// stagedForBoth is a project whose entries for Windows and Linux share the file of declarations.
+function stagedForBoth(name String, header String) returns StagedProject
+	return StagedProject.make(name, header: header, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+end 'stagedForBoth'
 
 extension StagedProject
 	function delete(name String)
 		let at = try FilePath.from(self.path(name)) otherwise panic("{name} is no path")
 		try File.delete(at) otherwise panic("{name} cannot be removed")
 	end 'delete'
+
+	// expectWrittenAlike holds the build for writer to write a file that declares each of declared, with which the build for
+	// each of others agrees as it is.
+	function expectWrittenAlike(writer String, declared StringArray, others StringArray) throws TestFailure
+		_ = try self.builtFor(writer, what: "the first build")
+		for text in declared 'declared'
+			try self.expectDeclares(text, what: "the file that the first build wrote")
+		end 'declared'
+		let written = self.declarations()
+		for target in others 'others'
+			_ = try self.builtFor(target, what: "the build for {target}")
+		end 'others'
+		try Expect.equal(self.declarations(), expected: written, message: "a build wrote the file")
+	end 'expectWrittenAlike'
 
 	// expectRefusedUnwritten holds the build for target to be refused with E3937, saying each of wanted, and to write nothing,
 	// and is what it said.
@@ -463,3 +496,9 @@ extension StagedProject
 		return said
 	end 'expectOnePaste'
 end 'StagedProject'
+
+// expectToCorrect holds said to ask for the declaration called name to be corrected.
+function expectToCorrect(said String, name String) throws TestFailure
+	let line = try differenceOf(said, name: name)
+	try Expect.isTrue(line.contains(CorrectAdvice), message: "`{line}` does not ask for a correction:\n{said}")
+end 'expectToCorrect'

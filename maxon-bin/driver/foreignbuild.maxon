@@ -222,7 +222,7 @@ end 'lineFor'
 function addReadLook(mutates looks ForeignLooks, entry projectfile.ForeignEntry, asked AskedAgreement, reason AgreementReason, options Options, mutates errs diag.ErrorList)
 	logReading(options, entry: entry, reason: reason)
 	let over = writtenOver(project.SourceFiles.disk(), looks: looks, isMarked: isAnyMarked(looks))
-	let planned = try AskedPlan.of(asked, sharers: sharingLines(entry.output, options: options), options: options, over: over) otherwise (refusal) 'unwritable'
+	let planned = try AskedPlan.of(asked, sharers: sharingLines(entry.output, options: options), options: options, kept: keptBare(looks), over: over) otherwise (refusal) 'unwritable'
 		errs.push(refusal.diagnostic())
 		return
 	end 'unwritable'
@@ -235,6 +235,18 @@ function addPlanned(mutates looks ForeignLooks, entry projectfile.ForeignEntry, 
 		refused(refusal) then addRefusal(errs, entry: entry, target: options.target.name(), refusal: refusal)
 	end 'planned'
 end 'addPlanned'
+
+// keptBare is the program that declares nothing of the first of looks that was planned with one. It reads the whole library, and
+// each entry of a program sees what the first sees, its declarations being below the one root.
+function keptBare(looks ForeignLooks) returns KeptBare
+	for look in looks 'looks'
+		match look.found 'found'
+			holds then continue 'looks'
+			planned(plan) then return Option.some(share(plan.plan.bare))
+		end 'found'
+	end 'looks'
+	return Option.none
+end 'keptBare'
 
 function logReading(options Options, entry projectfile.ForeignEntry, reason AgreementReason)
 	var attrs = [LogAttr.string(declarationsAttribute, value: entry.output.clone()), LogAttr.string(reasonAttribute, value: reason.name())]
@@ -506,8 +518,9 @@ function comparedLooks(looks ForeignLooks, p ast.Project, options Options, mutat
 	var said = NoticeLines.create(0)
 	var restsOn = LooksRests.create(0)
 	var refutations = EntryRefutationList.create(0)
+	var bare = keptBare(looks)
 	for look in looks 'looks'
-		restsOn.push(comparedLook(look, p: p, options: options, said: said, refutations: refutations, errs: errs))
+		restsOn.push(comparedLook(look, p: p, options: options, bare: bare, said: said, refutations: refutations, errs: errs))
 	end 'looks'
 	let changes = sharedChangesOf(errs, refutations: refutations, root: p.root, files: project.SourceFiles.overDisk(thaw(options.heldSources)), options: options)
 	errs.append(changes)
@@ -544,24 +557,29 @@ function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
 end 'warnOfNotices'
 
 // comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
-// could not hold it to them. said takes what the comparison says and refutes nothing, and refutations what it does.
-function comparedLook(look ForeignLook, p ast.Project, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+// could not hold it to them. said takes what the comparison says and refutes nothing, and refutations what it does. bare is
+// the run's program that declares nothing, which a plan made here reads where there is none yet.
+function comparedLook(look ForeignLook, p ast.Project, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output, options: options)
 	return match look.found 'found'
 		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
-		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
+		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, bare: bare, said: said, refutations: refutations, errs: errs)
 	end 'found'
 end 'comparedLook'
 
-function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates bare KeptBare, mutates said NoticeLines, mutates refutations EntryRefutationList, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	match asked.atComparison(program) 'agreement'
 		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options, said: said)
 		reads(reason) then logReading(options, entry: entry, reason: reason)
 	end 'agreement'
-	let planned = try AskedPlan.of(asked, sharers: sharingLines(entry.output, options: options), options: options) otherwise (refusal) 'unwritable'
+	let planned = try AskedPlan.of(asked, sharers: sharingLines(entry.output, options: options), options: options, kept: bare) otherwise (refusal) 'unwritable'
 		errs.push(refusal.diagnostic())
 		return Option.none
 	end 'unwritable'
+	match planned 'bare'
+		planned(plan) then bare = Option.some(share(plan.plan.bare))
+		refused then break
+	end 'bare'
 	return match consumes planned 'planned'
 		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, said: said, refutations: refutations, errs: errs)
 		refused(refusal) gives refusedLook(refusal, entry: entry, options: options, errs: errs)

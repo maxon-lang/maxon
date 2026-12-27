@@ -42,9 +42,9 @@ end 'ChangedFile'
 typealias ChangedFiles = Array with ChangedFile
 
 // sharedChangesOf is what each shared file of refutations is to change, and each error of errs that those changes settle says
-// so from here on. root is that of the program and files what the compile that was compared read, and over and kept are as
-// plannedFrom takes them.
-function sharedChangesOf(mutates errs diag.ErrorList, refutations EntryRefutationList, root String, consumes files project.SourceFiles, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none) returns diag.ErrorList
+// so from here on. root is that of the program and files what the compile that was compared read, and over is as plannedFrom
+// takes it.
+function sharedChangesOf(mutates errs diag.ErrorList, refutations EntryRefutationList, root String, consumes files project.SourceFiles, options Options, over project.SourceFiles = project.SourceFiles.disk()) returns diag.ErrorList
 	var changes = diag.ErrorList.create(0)
 	var changed = ChangedFiles.create(0)
 	for each in refutations 'entries'
@@ -60,7 +60,7 @@ function sharedChangesOf(mutates errs diag.ErrorList, refutations EntryRefutatio
 		for refutation in each.refuted 'refuted'
 			names.push(refutation.declared.clone())
 		end 'refuted'
-		let lines = refutedLines(each.plan, declarations: declarations, names: names, options: options, kept: kept)
+		let lines = refutedLines(each.plan, declarations: declarations, names: names)
 		match lines 'lines'
 			paste(pasted) then changed.push(ChangedFile.make(each.clone(), text: pasted.appliedTo(declarations)))
 			byHand(_, _, text) then changed.push(ChangedFile.make(each.clone(), text: text.clone()))
@@ -69,13 +69,13 @@ function sharedChangesOf(mutates errs diag.ErrorList, refutations EntryRefutatio
 		end 'lines'
 		addSharedLines(changes, entry: each.entry, target: options.target.name(), lines: lines)
 	end 'entries'
-	if not changed.isEmpty() then addSettled(errs, changed: changed, root: root, files: files, options: options, kept: kept)
+	if not changed.isEmpty() then addSettled(errs, changed: changed, root: root, files: files, options: options)
 	return changes
 end 'sharedChangesOf'
 
 // addSettled puts in errs what is said of each difference that is gone once every file of changed reads as it says, and what
 // the next build then adds to it is added. Where that program does not compile, each stays as it is said.
-function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root String, consumes files project.SourceFiles, options Options, kept KeptBare)
+function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root String, consumes files project.SourceFiles, options Options)
 	var texts = project.SourceFileList.create(0)
 	for each in changed 'texts'
 		texts.push(project.SourceFile.make(each.refutations.plan.line.output.clone(), text: each.text.clone()))
@@ -86,7 +86,7 @@ function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root Stri
 	var held = project.SourceFileList.create(0)
 	for each in changed 'planned'
 		let path = pathInProgram(place, path: each.refutations.plan.line.output)
-		held.push(project.SourceFile.make(path, text: textPlannedAfter(each, over: changedFiles, options: options, kept: kept)))
+		held.push(project.SourceFile.make(path, text: textPlannedAfter(each, over: changedFiles, options: options)))
 	end 'planned'
 	var p as ast.Project
 	match consumes changedProgram(place, files: files, held: held, options: options) 'compiled'
@@ -95,7 +95,7 @@ function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root Stri
 	end 'compiled'
 	for each in changed 'compared'
 		let plan = each.refutations.plan.clone()
-		let checked = comparedInProgram(p, plan: plan, options: options, kept: kept)
+		let checked = comparedInProgram(p, plan: plan, options: options)
 		match checked 'checked'
 			compared then break
 			uncompiled or
@@ -114,9 +114,9 @@ function addSettled(mutates errs diag.ErrorList, changed ChangedFiles, root Stri
 end 'addSettled'
 
 // comparedInProgram is the comparison of the declarations that p holds with what plan read.
-function comparedInProgram(p ast.Project, plan DeclarationsPlan, options Options, kept KeptBare) returns CheckedDirectory
+function comparedInProgram(p ast.Project, plan DeclarationsPlan, options Options) returns CheckedDirectory
 	let program = ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options)
-	return comparedEntry(program, line: plan.line, reading: plan.reading, options: options, bare: kept)
+	return comparedEntry(program, plan: plan, options: options)
 end 'comparedInProgram'
 
 function isSameDeclaration(a safeffigen.RefutedName, b safeffigen.RefutedName) returns bool
@@ -124,9 +124,9 @@ function isSameDeclaration(a safeffigen.RefutedName, b safeffigen.RefutedName) r
 end 'isSameDeclaration'
 
 // textPlannedAfter is the text of the file of changed with what the next build adds to it.
-function textPlannedAfter(changed ChangedFile, over project.SourceFiles, options Options, kept KeptBare) returns String
+function textPlannedAfter(changed ChangedFile, over project.SourceFiles, options Options) returns String
 	let plan = changed.refutations.plan.clone()
-	let planned = try plannedFrom(plan.line, sharers: plan.sharers, reading: plan.reading.clone(), options: options, over: over, kept: kept) otherwise return changed.text.clone()
+	let planned = try plannedFrom(plan.line, sharers: plan.sharers, reading: plan.reading.clone(), options: options, over: over, kept: Option.some(share(plan.bare))) otherwise return changed.text.clone()
 	var added = Option.none as Option with String
 	match consumes planned 'planned'
 		planned(next) then added = next.written()

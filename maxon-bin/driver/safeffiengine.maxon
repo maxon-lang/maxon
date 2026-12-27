@@ -154,9 +154,11 @@ type DeclarationsPlan
 	// seen are the texts of the directory of the declarations that lack is of, none where the file is not there.
 	var seen as SourceReads
 	var lack as Lack
+	// bare is the program that declares nothing by which the plan was made, and by which what it plans is compared.
+	var bare as frozen with ast.Project
 
-	static function make(consumes line GenerationLine, consumes sharers GenerationLines, consumes reading ForeignReading, consumes seen SourceReads, consumes lack Lack) returns Self
-		return Self{line: line, sharers: sharers, reading: reading, seen: seen, lack: lack}
+	static function make(consumes line GenerationLine, consumes sharers GenerationLines, consumes reading ForeignReading, consumes seen SourceReads, consumes lack Lack, consumes bare frozen with ast.Project) returns Self
+		return Self{line: line, sharers: sharers, reading: reading, seen: seen, lack: lack, bare: bare}
 	end 'make'
 
 	// headerName is the header's file name, as reports name it.
@@ -385,9 +387,9 @@ end 'foreignReadingOf'
 
 // plannedDeclarations reads the header and the library of line and says what its declarations lack, sharers being the lines of
 // the other targets of the file. It writes nothing.
-function plannedDeclarations(line GenerationLine, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk()) returns PlannedDeclarations throws ast.OutputRefusal
+function plannedDeclarations(line GenerationLine, sharers GenerationLines, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none) returns PlannedDeclarations throws ast.OutputRefusal
 	return match consumes try foreignReadingOf(line, headers: DiskHeaders.make()) 'found'
-		read(reading) gives try plannedFrom(line, sharers: sharers, reading: reading, options: options, over: over)
+		read(reading) gives try plannedFrom(line, sharers: sharers, reading: reading, options: options, over: over, kept: kept)
 		refused(refusal) gives PlannedDeclarations.refused(refusal)
 	end 'found'
 end 'plannedDeclarations'
@@ -481,13 +483,13 @@ function plannedFrom(line GenerationLine, sharers GenerationLines, consumes read
 end 'plannedFrom'
 
 // plannedFile is the plan of a new file of declarations, beside what its directory declares.
-function plannedFile(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, outputPath FilePath, consumes beside safeffigen.DirectoryDeclarations) returns PlannedDeclarations
+function plannedFile(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare frozen with ast.Project, outputPath FilePath, consumes beside safeffigen.DirectoryDeclarations) returns PlannedDeclarations
 	match reading.listing.declarations.refusal 'refusal'
 		some(refusal) then return PlannedDeclarations.refused(PlanRefusal.unreadHeader(refusal.clone()))
 		none then break
 	end 'refusal'
 	return match consumes safeffigen.generate(reading.listing.clone(), library: library, request: request, bare: bare, beside: beside) 'generated'
-		written(file) gives PlannedDeclarations.planned(DeclarationsPlan.make(line.clone(), sharers: sharers.clone(), reading: reading, seen: SourceReads.create(0), lack: Lack.file(file, path: outputPath.clone())))
+		written(file) gives PlannedDeclarations.planned(DeclarationsPlan.make(line.clone(), sharers: sharers.clone(), reading: reading, seen: SourceReads.create(0), lack: Lack.file(file, path: outputPath.clone()), bare: share(bare)))
 		refused(why) gives PlannedDeclarations.refused(PlanRefusal.other(why))
 	end 'generated'
 end 'plannedFile'
@@ -584,7 +586,7 @@ function presentOf(line GenerationLine, target ast.Target, over project.SourceFi
 end 'presentOf'
 
 // plannedAdditions is the plan for declarations that are there.
-function plannedAdditions(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, options Options, over project.SourceFiles) returns PlannedDeclarations
+function plannedAdditions(line GenerationLine, sharers GenerationLines, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare frozen with ast.Project, options Options, over project.SourceFiles) returns PlannedDeclarations
 	var held as PresentText
 	match consumes presentOf(line, target: options.target, over: over) 'present'
 		read(found) then held = found
@@ -620,16 +622,16 @@ function plannedAdditions(line GenerationLine, sharers GenerationLines, consumes
 		end 'marks'
 		marks.append(directory.written.marksBeside())
 	end 'additions'
-	return PlannedDeclarations.planned(DeclarationsPlan.make(line.clone(), sharers: sharers.clone(), reading: reading, seen: held.seen.clone(), lack: Lack.additions(additions, present: directory, text: text, written: written, marks: marks)))
+	return PlannedDeclarations.planned(DeclarationsPlan.make(line.clone(), sharers: sharers.clone(), reading: reading, seen: held.seen.clone(), lack: Lack.additions(additions, present: directory, text: text, written: written, marks: marks), bare: share(bare)))
 end 'plannedAdditions'
 
 // refutedLines are the lines that give the target of plan its own of each declaration of names, which the comparison refutes of
-// declarations, the text of the file that it shares. kept is as plannedFrom takes it.
-function refutedLines(plan DeclarationsPlan, declarations String, names safeffigen.RefutedNames, options Options, kept KeptBare) returns safeffigen.LinesForTarget
+// declarations, the text of the file that it shares.
+function refutedLines(plan DeclarationsPlan, declarations String, names safeffigen.RefutedNames) returns safeffigen.LinesForTarget
 	let line = plan.line.clone()
 	var request = requestOf(line, reading: plan.reading)
 	request.sharing = entriesThere(plan.sharers)
-	return safeffigen.linesForRefuted(safeffigen.DirectorySource.make(line.output, text: declarations.clone()), listing: plan.reading.listing.clone(), library: readLibrary(line, reading: plan.reading), request: request, bare: keptOrRead(kept, options: options, path: line.output), refuted: names.clone())
+	return safeffigen.linesForRefuted(safeffigen.DirectorySource.make(line.output, text: declarations.clone()), listing: plan.reading.listing.clone(), library: readLibrary(line, reading: plan.reading), request: request, bare: plan.bare, refuted: names.clone())
 end 'refutedLines'
 
 // pathInProgram is the path by which a compile of the program at place reads the file at path, which lies below it.
@@ -666,23 +668,23 @@ function comparedAdditions(plans DeclarationsPlans, place ProgramPlace, options 
 	if errs.count() > 0 then return CheckedAdditions.uncompiled(errs)
 	var entries = CheckedDirectories.create(0)
 	for plan in plans 'entries'
-		entries.push(comparedEntry(ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options), line: plan.line, reading: plan.reading, options: checked))
+		entries.push(comparedEntry(ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options), plan: plan, options: checked))
 	end 'entries'
 	return CheckedAdditions.compared(entries)
 end 'comparedAdditions'
 
-// comparedEntry compares the foreign type of a line, which program is of (ComparedProgram.ofEntry), with the line's library file
-// alone, no directory of the host searched, and with the header as reading has it. bare is as plannedFrom takes it.
-function comparedEntry(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options, bare KeptBare = Option.none) returns CheckedDirectory
+// comparedEntry compares the foreign type of a plan's line, which program is of (ComparedProgram.ofEntry), with the line's
+// library file alone, no directory of the host searched, and with the header as the plan read it.
+function comparedEntry(program ComparedProgram, plan DeclarationsPlan, options Options) returns CheckedDirectory
 	if program.types.isEmpty() then return CheckedDirectory.noForeignType
 	// The entry's own directory, which a copy of the program that is compiled elsewhere does not move.
-	let directory = project.parentDir(line.output)
+	let directory = project.parentDir(plan.line.output)
 	var types = DeclaredLibraryTypes.create(0)
 	for declared in program.types 'types'
 		types.push(declared.lookedUpIn(directory))
 	end 'types'
-	let findings = lookedUp(types, search: entrySearch(line, library: reading.library, options: options), disk: LibraryDisk.new())
-	return CheckedDirectory.compared(findings, headers: entryHeaders(program, line: line, reading: reading, options: options, bare: bare))
+	let findings = lookedUp(types, search: entrySearch(plan.line, library: plan.reading.library, options: options), disk: LibraryDisk.new())
+	return CheckedDirectory.compared(findings, headers: entryHeaders(program, plan: plan))
 end 'comparedEntry'
 
 // entrySearch takes the library file of line alone, and searches no directory of the host.
@@ -693,15 +695,15 @@ function entrySearch(line GenerationLine, library NamedLibrary, options Options)
 	return LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: line.headers.asker)
 end 'entrySearch'
 
-// entryHeaders is the comparison of program with the header of line.
-function entryHeaders(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options, bare KeptBare) returns HeaderReport
-	let files = [reading.header.clone()]
-	let compared = match reading.listing.declarations.refusal 'refusal'
+// entryHeaders is the comparison of program with the header of the plan's line.
+function entryHeaders(program ComparedProgram, plan DeclarationsPlan) returns HeaderReport
+	let files = [plan.reading.header.clone()]
+	let compared = match plan.reading.listing.declarations.refusal 'refusal'
 		some(refusal) gives HeaderReading.unread(refusal.clone())
-		none gives HeaderReading.compared(programAnswers(program, listing: reading.listing.clone(), headers: files, bare: keptOrRead(bare, options: options, path: line.output)))
+		none gives HeaderReading.compared(programAnswers(program, listing: plan.reading.listing.clone(), headers: files, bare: plan.bare))
 	end 'refusal'
-	var report = HeaderReport.make(program.target.clone(), defines: line.headers.defines.clone(), files: files, reading: compared)
-	report.library = reading.listing.declarations.library()
+	var report = HeaderReport.make(program.target.clone(), defines: plan.line.headers.defines.clone(), files: files, reading: compared)
+	report.library = plan.reading.listing.declarations.library()
 	return report
 end 'entryHeaders'
 
@@ -835,7 +837,7 @@ end 'isWritable'
 function comparisonOf(plan DeclarationsPlan, place ProgramPlace, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, marks safeffigen.OpenMarks, options Options) returns Comparison
 	let line = plan.line.clone()
 	if present.written.openMarks().isEmpty() 'comparable'
-		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options)
+		let asItIs = checkedDirectory(place, files: project.SourceFiles.disk(), named: [line.library.clone()], headers: line.headers, options: options, kept: Option.some(share(plan.bare)))
 		// What differs is mended before anything is added; what only does not compile may lack what is added.
 		if additions.isEmpty() or asItIs.differs() then return Comparison.checked(asItIs, isAsAdded: false)
 	end 'comparable'
@@ -843,5 +845,5 @@ function comparisonOf(plan DeclarationsPlan, place ProgramPlace, additions safef
 	let written = plan.written()
 	if not written.isSome() then panic("driver: declarations that lack nothing are compared as they would be")
 	let files = project.SourceFiles.overDisk([project.SourceFile.make(pathInProgram(place, path: line.output), text: written.unwrap())])
-	return Comparison.checked(checkedDirectory(place, files: files, named: [line.library.clone()], headers: line.headers, options: options), isAsAdded: true)
+	return Comparison.checked(checkedDirectory(place, files: files, named: [line.library.clone()], headers: line.headers, options: options, kept: Option.some(share(plan.bare))), isAsAdded: true)
 end 'comparisonOf'
