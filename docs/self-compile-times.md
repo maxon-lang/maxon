@@ -1958,6 +1958,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 12:08:03 | a375ef58 | The arguments of a call that share a type parameter are typed, and refused, as the elements of an array literal are | 515380 | 9162 | 8960 | 9019 | 25654464 | 1949.1 | 2053.1 | eric-pc x64-windows | Lint +30.5% since 04ea43cf | 5123 | 119634 | 3.4 | 0.3 | 1.0 | 28883 | — | 258032881183 (index 96.969625, 5f9597f1) |
 | 2026-12-27 12:14:53 | 5149da38 | The errors of a shared file of C declarations say what its lines settle | 515676 | 9326 | 9410 | 9090 | 25670208 | 1946.5 | 2051.7 | eric-pc x64-windows | Lint +32.7% since 04ea43cf | 5160 | 119634 | 2.9 | 1.1 | 0.2 | 29372 | — | 258141196017 (index 97.027752, a375ef58) |
 | 2026-12-27 12:20:15 | 5ebd7e66 | A thread back from a blocking call reads as running before it looks at a service's handle | 515687 | 9260 | 9107 | 9090 | 25671104 | 1947.2 | 2051.9 | eric-pc x64-windows | Lint +31.0% since 04ea43cf | 5122 | 119638 | 1.5 | 0.9 | 0.9 | 29000 | — | 258146816658 (index 97.066760, 5149da38) |
+| 2026-12-27 12:27:25 | 5b1fb468 | A question about one frame of a stack is answered however deep the frame lies, and a list that ends before the stack says so | 515879 | 9314 | 8995 | 8959 | 25686592 | 1944.6 | 2048.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5109 | 119638 | 6.9 | 3.5 | 1.1 | 29347 | — | 258317257361 (index 97.140982, 5ebd7e66) |
 
 ## Accepted rises
 
@@ -3075,6 +3076,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 12:08:03 | a375ef58 | eric-pc x64-windows | 6 | 49351328 | 11031.7 | 14937 | 1137.5 | 1.998 | 2.19 | 1.83 | — | 31524439 | 2.000 |
 | 2026-12-27 12:14:53 | 5149da38 | eric-pc x64-windows | 6 | 49351328 | 11031.7 | 15437 | 1135.6 | 1.998 | 1.90 | 1.79 | — | 31524439 | 2.000 |
 | 2026-12-27 12:20:15 | 5ebd7e66 | eric-pc x64-windows | 6 | 49352306 | 11031.7 | 15968 | 1138.2 | 1.998 | 2.21 | 1.83 | — | 31524439 | 2.000 |
+| 2026-12-27 12:27:25 | 5b1fb468 | eric-pc x64-windows | 6 | 49352306 | 11031.7 | 15062 | 1133.5 | 1.998 | 2.35 | 1.85 | — | 31524439 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
