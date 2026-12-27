@@ -1917,6 +1917,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 06:44:40 | 945c785b | The doors and the machine model read the door's bounds from one description | 507978 | 9182 | 8682 | 8772 | 25294528 | 1923.1 | 2018.1 | eric-pc x64-windows | Lint +20.9% since 96e129da | 5043 | 119544 | 3.6 | 2.2 | 1.4 | 26434 | — | 248597445148 (index 94.940374, 6d2f6198) |
 | 2026-12-27 06:46:59 | 3f4ca65e | What a closure may keep of its lent parameters is sought in one walk of it | 508017 | 9126 | 9124 | 8574 | 25295872 | 1936.1 | 2032.6 | eric-pc x64-windows | Lint +18.9% since 96e129da | 5099 | 119544 | 0.6 | 1.2 | 1.3 | 26008 | — | 248926874526 (index 94.920011, 945c785b) |
 | 2026-12-27 06:50:32 | 303dfad7 | A library directory with no source files is no unparsed module, so a compile copies its project once | 508017 | 9122 | 8794 | 8481 | 25296064 | 1923.1 | 2019.5 | eric-pc x64-windows | Lint +19.0% since 96e129da | 5090 | 119544 | 2.2 | 1.9 | 0.7 | 26022 | — | 249164394094 (index 94.782309, 3f4ca65e) |
+| 2026-12-27 07:02:21 | f2a9cb16 | The capture of a held thread is one piece of code over any memory, and the words of its stacks are recorded where they are read | 508017 | 9110 | 8623 | 8791 | 25296000 | 1916.0 | 2020.8 | eric-pc x64-windows | Lint +19.3% since 96e129da | 5048 | 119544 | 3.6 | 1.4 | 1.1 | 26093 | — | 248504672658 (index 94.562875, 303dfad7) |
 
 ## Accepted rises
 
@@ -2993,6 +2994,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 06:44:40 | 945c785b | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 14937 | 1133.4 | 1.998 | 2.26 | 1.84 | — | 32733127 | 2.000 |
 | 2026-12-27 06:46:59 | 3f4ca65e | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 15078 | 1134.7 | 1.998 | 2.19 | 1.84 | — | 32733127 | 2.000 |
 | 2026-12-27 06:50:32 | 303dfad7 | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 15093 | 1133.4 | 1.998 | 2.45 | 1.88 | — | 32733127 | 2.000 |
+| 2026-12-27 07:02:21 | f2a9cb16 | eric-pc x64-windows | 6 | 50731025 | 10997.6 | 14828 | 1135.1 | 1.998 | 2.25 | 1.85 | — | 32733127 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
