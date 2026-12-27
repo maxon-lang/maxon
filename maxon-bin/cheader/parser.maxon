@@ -96,14 +96,12 @@ type CParser
 	// claimed are the tokens of the declaration that is read whose macros of SAL are said of a place inside another.
 	var claimed as CTokenSpans
 	var declared as CDeclaredCounts
-	// usedSize and castToPointer say of a constant that is read whether a `sizeof` stands in it, and whether it casts to a
-	// pointer.
+	// usedSize says of a constant that is read whether a `sizeof` stands in it.
 	var usedSize as bool
-	var castToPointer as bool
 
 	static function make(consumes unit HeaderUnit) returns CParser
 		let cTarget = unit.cTarget
-		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), variables: CVariables.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), claimed: CTokenSpans.create(0), declared: CDeclaredCounts.none(), usedSize: false, castToPointer: false}
+		return CParser{types: CTypes.new(cTarget), words: wordsOf(unit.spellings, cTarget: cTarget), unit: unit, cursor: 0, scope: 0, meanings: table.IntMap.new(), tags: table.IntMap.new(), hiddenNames: HiddenNames.create(0), hiddenTags: HiddenTags.create(0), packing: Option.none, packStack: PushedPacks.create(0), packPlace: noPlace, typeDepths: Words32.create(0), recordDepths: Words32.create(0), required: Words32.create(0), functions: CFunctions.create(0), variables: CVariables.create(0), givenNames: CGivenNames.new(), functionIds: CNameIds.new(), claimed: CTokenSpans.create(0), declared: CDeclaredCounts.none(), usedSize: false}
 	end 'make'
 
 	function kindAt(at Count) returns CTokenKind
@@ -332,16 +330,16 @@ extension CParser implements ConstantNames
 		return CReadType.make(read, next: next)
 	end 'typeInside'
 
-	function castAt(mutates self, at Count) returns Option with CastType throws Stop
+	function castAt(mutates self, at Count, readsPointers bool) returns Option with CastType throws Stop
 		if not self.startsType(at) then return Option.none
 		let read = try self.typeInside(at)
 		if self.kindAt(read.next) != CTokenKind.rightParen then throw Stop.at(self.placeAt(read.next), why: "{self.shownAt(read.next)} where the type of a cast ends")
+		let next = table.successor(read.next)
 		let integer = self.integerOf(read.typeId)
-		if not integer.isSome() 'other'
-			if types.pointedAt(types.resolved(read.typeId).typeId).isSome() then castToPointer = true
-			throw Stop.at(self.placeAt(at), why: "a cast to {types.textOf(read.typeId)}, which is no integer")
-		end 'other'
-		return Option.some(CastType.make(integer.unwrap(), next: table.successor(read.next)))
+		if integer.isSome() then return Option.some(CastType.make(integer.unwrap(), next: next))
+		if readsPointers and types.pointedAt(read.typeId).isSome() then return Option.some(CastType.toPointer(read.typeId, next: next))
+		let kind = "a type that the reader does not compute" if types.undecidedOf(read.typeId).isSome() else "which is no integer"
+		throw Stop.at(self.placeAt(at), why: "a cast to {types.textOf(read.typeId)}, {kind}")
 	end 'castAt'
 
 	// integerOf is the integer type that a value of the type is, an enum that of its values, or none for any other type.
@@ -381,8 +379,8 @@ extension CParser implements ConstantNames
 		return match meaning 'meaning'
 			enumerator(number) gives Option.some(NamedValue.make(number.clone(), next: table.successor(at)))
 			unsure(why) throws Stop.at(place, why: self.reasonText(why))
+			functionName throws Stop.at(place, why: "'{shortened(text)}', a function, whose address the reader does not compute")
 			typedefName or
-			functionName or
 			object throws Stop.at(place, why: "'{shortened(text)}', which is no constant")
 		end 'meaning'
 	end 'valueAt'

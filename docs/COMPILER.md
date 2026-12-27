@@ -6661,7 +6661,8 @@ that only C writes, is cleared first, so that C and the program find the same by
 
 What a call consumes gets its owner at the start of the function, so that it ends on every way out. A pointer of C's has the number of its
 worker, which the code compares with that of the called value where it writes the address, by itself, in a record or in an array: a call with
-another's pointer ends there with `pointerOfAnother`, before the worker is asked. C's null `ForeignPointer` has the number 0, which fits every worker.
+another's pointer ends there with `pointerOfAnother`, before the worker is asked. C's null `ForeignPointer` and one that
+`ForeignPointer.constant` makes have the number 0, which fits every worker.
 
 A call that fails changes nothing. The blocks that C may write come first and lie together, with that of a result that is a record, and
 one copy takes them out of the shared memory once C has returned (`rt.foreign.taken`), since the worker can change that memory at any time. Every

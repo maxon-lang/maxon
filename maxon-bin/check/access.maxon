@@ -293,7 +293,7 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let obj = ast.memberExprObj(ms.tree(), id: e)
 	let param = typeParamNamed(c, p: p, ms: ms, e: obj)
 	if param != ast.noType then return memberOfTypeParam(c, p: p, ms: ms, e: e, param: param, errs: errs)
-	let primitive = primitiveNamed(c, p: p, ms: ms, e: obj)
+	let primitive = primitiveNamed(p, ms: ms, e: obj)
 	if primitive != ast.noType 'primitive'
 		let mark = errs.count()
 		match consumes extensionStaticOf(c, p: p, ms: ms, nt: primitive, member: ast.memberExprName(ms.tree(), id: e), e: e, errs: errs) 'static'
@@ -321,12 +321,10 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'value'
 		return checkTypeMember(c, p: p, ms: ms, e: e, obj: obj, nt: named, errs: errs)
 	end 'type'
-	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr 'headIsSized'
-		match consumes ast.sizedLimitValue(ast.nameExprName(ms.tree(), id: obj), member: ast.memberExprName(ms.tree(), id: e)) 'limit'
-			some(v) then return checkLimitMember(c, p: p, ms: ms, e: e, value: v)
-			none then break
-		end 'limit'
-	end 'headIsSized'
+	match consumes ast.sizedLimitRead(p, res: ast.resolutionOf(p, ms: ms), tree: ms.tree(), head: obj, member: ast.memberExprName(ms.tree(), id: e)) 'limit'
+		some(v) then return checkLimitMember(c, p: p, ms: ms, e: e, value: v)
+		none then break
+	end 'limit'
 	match consumes payloadCaseNamed(c, p: p, ms: ms, obj: obj) 'payloadCase'
 		some(read) then return checkCaseRead(c, p: p, ms: ms, e: e, read: read, errs: errs)
 		none then break
@@ -454,6 +452,7 @@ function failMethodRead(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	end 'assigned'
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	var words = diag.methodAsFunctionValue(spelled) if entry.isStatic else diag.instanceMethodAsFunctionValue(spelled, method: member)
+	if entry.hasWrittenNumber() then words = diag.writtenNumberMethodAsValue(spelled)
 	if ast.isServiceFactory(ms.types, reads: p.types, f: entry) then words = "'{spelled}' is a factory of a service, which only a spawn calls, and is not a function value: wrap the spawn in a closure, such as 'function(...) gives spawn {spelled}(...)', which gives the service's owner"
 	checkFail(c.modID, off: off, code: diag.errMethodAsFunctionValue, msg: words, errs: errs)
 end 'failMethodRead'
@@ -637,11 +636,12 @@ function failBareInstanceStatic(mutates c Checker, p ast.Project, ms ast.ModuleS
 	checkFail(c.modID, off: off, code: diag.errTypeArgumentCount, msg: "'{qualified}' is one for each instance of '{typeName}', since its value names the type's parameters, and nothing here says which: read it through an instance, as 'Items.{member}' after `typealias Items = {typeName} with ...`", errs: errs)
 end 'failBareInstanceStatic'
 
-// writtenType is a type's name as the source writes it: the path of its module comes first where another module declares it.
+// writtenType is a type's name as the source writes it: the path of its module comes first where another module declares it, but
+// for a type of the library's, which a program names bare.
 function writtenType(c Checker, p ast.Project, ms ast.ModuleState, obj ast.NodeID) returns String
 	let written = writtenName(ms.tree(), e: obj)
 	match consumes ast.nodeDecl(p, ms: ms, node: obj as Count) 'bound'
-		some(ref) then return written if ref.module == c.modID else ast.inModule(p, modID: ref.module, name: written)
+		some(ref) then return written if ref.module == c.modID or ast.isLibraryModule(p, modID: ref.module) else ast.inModule(p, modID: ref.module, name: written)
 		none then return written
 	end 'bound'
 end 'writtenType'

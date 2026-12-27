@@ -1,0 +1,74 @@
+// A macro that casts a number to a pointer is written as `ForeignPointer.constant` of that number: what a written file holds
+// compiles with it, and `only:` takes one of an included header by the typedef of its cast or by its name.
+
+let PointerCaseDirName = "cli-safeffi-generate-pointer-constants"
+
+// DestructorHeader has SQLite's two destructors and the parameters of its sqlite3_bind_text after the statement, on a function
+// that the checked library exports.
+let DestructorHeader = "typedef void (*sqlite3_destructor_type)(void *);\n#define SQLITE_STATIC ((sqlite3_destructor_type)0)\n#define SQLITE_TRANSIENT ((sqlite3_destructor_type)-1)\nint total(int column, const char *text, int bytes, void (*destructor)(void *));\n"
+
+let PassingProgram = "function main() returns ExitCode\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\t_ = try lib.total(1, text: \"name\", bytes: -1, destructor: SQLITE_TRANSIENT) otherwise panic(\"total failed\")\n\t_ = try lib.total(2, text: \"name\", bytes: -1, destructor: SQLITE_STATIC) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn 0\nend 'main'\n"
+
+let PointerFlags = ["--library=../total.dll", "--type=Total", "--output=decls.maxon"]
+
+let HandlesHeader = "#include \"part.h\"\nint total(handle a, int b);\n"
+
+let HandlesPart = "typedef void *handle;\ntypedef struct window__ *window_t;\n#define PART_HANDLE ((handle)-1)\n#define PART_WINDOW ((window_t)-2)\n#define PART_VOID ((void *)-3)\n#define PART_FAR ((handle)0x100000)\n"
+
+let FarReason = "is a pointer to an address outside -2147483648 to 65535, which a program gets from C"
+
+function pointerCase(name String, headers harness.TreeFileArray, program String = safeffiProgram(StringArray.create(0))) returns SafeffiCase
+	return SafeffiCase.staged("{PointerCaseDirName}-{name}", program: program, libraries: ["total.dll"], headers: headers)
+end 'pointerCase'
+
+function writtenDeclarations(generating SafeffiCase) returns String
+	return harness.withoutCarriageReturns(try File.readText(generating.treeCase.tree.join("decls.maxon")) otherwise panic("the gate could not run — decls.maxon cannot be read"))
+end 'writtenDeclarations'
+
+test 'a written file passes a function pointer constant where its destructor is settled as a ForeignPointer'
+	let generating = pointerCase("destructor", headers: [harness.TreeFile.make("main.h", content: DestructorHeader)], program: PassingProgram)
+	let ran = generating.generate("main.h", flags: PointerFlags.clone())
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}: {ran.stderr}")
+	var declarations = writtenDeclarations(generating)
+	for line in ["let SQLITE_STATIC = ForeignPointer.none\n", "let SQLITE_TRANSIENT = ForeignPointer.constant(-1)\n"] 'constants'
+		try Expect.isTrue(declarations.contains(line), message: "`{line}` is not written:\n{declarations}")
+	end 'constants'
+	for settlement in [["destructor DecideCallback", "destructor ForeignPointer"], ["(mutates Total, DecidePointer)", "(mutates Total, ForeignPointer)"]] 'marks'
+		let mark = try settlement.get(0) otherwise panic("the gate could not run — a settlement of no text")
+		let choice = try settlement.get(1) otherwise panic("the gate could not run — a settlement of no replacement")
+		try Expect.isTrue(declarations.contains(mark), message: "`{mark}` is not written:\n{declarations}")
+		declarations = declarations.replace(mark, with: choice)
+	end 'marks'
+	harness.writeStagedFile(generating.treeCase.tree.join("decls.maxon"), content: declarations)
+	let checked = harness.spawnCompiler([harness.CheckCommandName, "--target=x64-windows", "."], staged: generating.treeCase.tree)
+	try Expect.isTrue(checked.succeeded(), message: "the program that passes the constants does not compile: {checked.status.description()}:\n{checked.stdout}{checked.stderr}")
+	let compared = harness.spawnCompiler([SafeffiCommandWord, SafeffiVerb, ".", X64WindowsFlag, "--library=../total.dll", "--header=main.h"], staged: generating.treeCase.tree)
+	try Expect.isTrue(harness.withoutCarriageReturns(compared.stdout).contains("; 2 constants agree\n"), message: "`maxon safeffi check` of the settled file: {compared.stdout}{compared.stderr}")
+	generating.discard()
+end 'a written file passes a function pointer constant where its destructor is settled as a ForeignPointer'
+
+test 'safeffi generate with --only= writes the pointer constants of an included header that are cast to a type that is used'
+	let headers = [harness.TreeFile.make("main.h", content: HandlesHeader), harness.TreeFile.make("part.h", content: HandlesPart)]
+	let generating = pointerCase("only", headers: headers)
+	var flags = PointerFlags.clone()
+	flags.push("--only=total")
+	let ran = generating.generate("main.h", flags: flags.clone())
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}: {ran.stderr}")
+	let said = harness.withoutCarriageReturns(ran.stdout)
+	try Expect.isTrue(said.contains("not written: 2 constants of headers that main.h includes. --only= writes those whose name a pattern gives:\n- part.h 2: \"PART_*\"\n"), message: "standard output does not count what was left out: {said}")
+	try Expect.isTrue(said.contains(FarReason) and said.contains("PART_FAR"), message: "standard output does not say why PART_FAR is left out: {said}")
+	let first = writtenDeclarations(generating)
+	try Expect.isTrue(first.contains("let PART_HANDLE = ForeignPointer.constant(-1)\n"), message: "the constant of a used type is not written:\n{first}")
+	for absent in ["PART_WINDOW", "PART_VOID", "PART_FAR"] 'unasked'
+		try Expect.isFalse(first.contains(absent), message: "`{absent}` is written:\n{first}")
+	end 'unasked'
+	flags.push("--only=PART_*")
+	let followed = generating.generate("main.h", flags: flags)
+	try Expect.isTrue(harness.withoutCarriageReturns(followed.stdout).contains("added 2 declarations of main.h to decls.maxon, for x64-windows:\n    PART_WINDOW, PART_VOID\n"), message: "the run that follows the patterns {followed.status.description()}: {followed.stdout}{followed.stderr}")
+	let added = writtenDeclarations(generating)
+	for line in ["let PART_WINDOW = ForeignPointer.constant(-2)\n", "let PART_VOID = ForeignPointer.constant(-3)\n"] 'asked'
+		try Expect.isTrue(added.contains(line), message: "`{line}` is not added:\n{added}")
+	end 'asked'
+	try Expect.isFalse(added.contains("let PART_FAR"), message: "a constant of an address of memory is written:\n{added}")
+	generating.discard()
+end 'safeffi generate with --only= writes the pointer constants of an included header that are cast to a type that is used'

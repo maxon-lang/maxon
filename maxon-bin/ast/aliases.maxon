@@ -59,6 +59,34 @@ function boundValue(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.E
 	return Option.some(v)
 end 'boundValue'
 
+// writtenNumberBounds are the numbers that the library's `ForeignPointer.constant` takes, as the alias of its parameter writes
+// them. It reads the declaration alone, so that a program which is not checked answers too.
+export function writtenNumberBounds(p Project) returns IntBounds
+	let found = libraryDeclNamed(p, module: libraryForeignModule, name: writtenNumberRange)
+	if not found.isSome() then panic("the library's {libraryForeignModule} declares no {writtenNumberRange}")
+	let ref = found.unwrap()
+	match moduleDecl(p, ref: ref) 'decl'
+		aliasDecl(alias) then return inclusiveBounds(ref.module, tree: p.moduleAt(modIndex(ref.module)).tree, alias: alias)
+		funcDecl or
+		constDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		extensionDecl then panic("{writtenNumberRange} is no typealias")
+	end 'decl'
+end 'writtenNumberBounds'
+
+// inclusiveBounds are the two numbers of a range alias that is written with `to`.
+function inclusiveBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns IntBounds
+	if not alias.inclusive then panic("{alias.name} is no range that includes its upper bound")
+	var errs = diag.ErrorList.create(0)
+	let lo = boundValue(modID, tree: tree, b: alias.low, errs: errs)
+	let hi = boundValue(modID, tree: tree, b: alias.high, errs: errs)
+	if not lo.isSome() or not hi.isSome() then panic("{alias.name} has a bound that names no number")
+	return IntBounds.make(lo.unwrap(), hi: hi.unwrap())
+end 'inclusiveBounds'
+
 // boundSpelling is a bound that names a sized integer's limit as the source writes it.
 function boundSpelling(b Bound) returns String
 	if b.negative then return "-{b.sized}.{b.limit}"
@@ -469,15 +497,32 @@ export function nestedAliasOwner(name String) returns Option with String
 	end 'dot'
 end 'nestedAliasOwner'
 
-// sizedLimitValue is the value that `name.member` is in an expression, as in `u64.max`, or none when name is no sized
-// integer or member is neither of its limits.
-export function sizedLimitValue(name String, member String) returns Option with I128
+// languageHead is the name that heads a member where the language's own meaning of it holds, `u16` of `u16.max` and `bool`
+// of a static that an extension of `bool` adds: no local, parameter, field, type parameter or declaration of the program has
+// the name. It is none otherwise.
+export function languageHead(p Project, res Resolution, tree Tree, head NodeID) returns Option with String
+	if tree.kindOf(head) != NodeKind.nameExpr or res.valueHeads.has(head as Count) or res.typeParamSlots.has(head as Count) then return Option.none
+	var slot as Count
+	if res.decls.find(head as Count, slot: slot) 'declared'
+		let module = res.decls.valueAt(slot).module
+		if module != diag.stdlibID and not isLibraryModule(p, modID: module) then return Option.none
+	end 'declared'
+	return Option.some(nameExprName(tree, id: head).clone())
+end 'languageHead'
+
+// sizedLimitRead is the value that `head.member` reads of a sized integer's limit, as `u64.max` does, or none where head is
+// not the language's (languageHead), or names no sized integer, or member is neither of its limits.
+export function sizedLimitRead(p Project, res Resolution, tree Tree, head NodeID, member String) returns Option with I128
+	var name = ""
+	match consumes languageHead(p, res: res, tree: tree, head: head) 'language'
+		some(word) then name = word
+		none then return Option.none
+	end 'language'
 	match consumes sizedBounds(name) 'range'
 		some(r) then return limitOf(r, member: member)
 		none then return Option.none
 	end 'range'
-	return Option.none
-end 'sizedLimitValue'
+end 'sizedLimitRead'
 
 function limitOf(r IntBounds, member String) returns Option with I128
 	if member == lowestLimitMember then return Option.some(r.lo.clone())

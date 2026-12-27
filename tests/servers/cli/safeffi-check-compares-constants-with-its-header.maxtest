@@ -47,10 +47,30 @@ end 'safeffi check names a float of other bits, another text, a negative number 
 
 test 'safeffi check says that it did not compare a constant that the header gives no value'
 	let declared = ["let HERE = (1.5 as CDouble) + 1.5", "let THERE = 1 as CInt"]
-	let header = "#define HERE 3.0\n#define THERE ((void *)1)\n"
-	let said = "window.maxon:1:1: 'HERE' is not decided: its value is not known before the program runs (total.h:1)\nwindow.maxon:2:1: 'THERE' is not decided: the macro is a pointer (total.h:2)\n1 agrees; 2 constants not decided\n"
+	let header = "#define HERE 3.0\nextern int anchor;\n#define THERE ((void *)&anchor)\n"
+	let said = "window.maxon:1:1: 'HERE' is not decided: its value is not known before the program runs (total.h:1)\nwindow.maxon:2:1: 'THERE' is not decided: the macro is no constant: the address that '&' takes, which the reader does not compute (total.h:3)\n1 agrees; 2 constants not decided\n"
 	expectConstants("no-value", declarations: declared, text: header, exitCode: 1, said: said)
 end 'safeffi check says that it did not compare a constant that the header gives no value'
+
+test 'safeffi check compares a pointer constant by its number, through `constant`, `none` and the name of such a one'
+	let declared = ["let TRANSIENT = ForeignPointer.constant(-1)", "let NOTHING = ForeignPointer.none", "let ZERO = ForeignPointer.constant(0)", "let AGAIN = TRANSIENT", "let EMPTY = NOTHING", "let Minus = -2", "let NAMED = ForeignPointer.constant(Minus)", "let LEAST = ForeignPointer.constant(-2147483648)", "let MOST = ForeignPointer.constant(0xFFFF)", "let SUM = ForeignPointer.constant(Minus - 1)"]
+	let header = "#define TRANSIENT ((void (*)(void *))-1)\n#define NOTHING ((void *)0)\n#define ZERO ((char *)0)\n#define AGAIN ((void *)-1L)\n#define EMPTY ((void *)0)\n#define NAMED ((void *)-2)\n#define LEAST ((void *)-2147483648LL)\n#define MOST ((void *)0xffff)\n#define SUM ((void *)-3)\n"
+	expectConstants("pointers-agree", declarations: declared, text: header, exitCode: 0, said: "1 agrees; 9 constants agree\n")
+end 'safeffi check compares a pointer constant by its number, through `constant`, `none` and the name of such a one'
+
+test 'safeffi check names a pointer constant of another number, and a number that stands for a pointer or a pointer for a number'
+	let declared = ["let OTHER = ForeignPointer.constant(-2)", "let NUMBER = 1 as CInt", "let POINTED = ForeignPointer.constant(3)", "let NOTHING = ForeignPointer.none", "let FAR = ForeignPointer.constant(-1)"]
+	let header = "#define OTHER ((void *)-1)\n#define NUMBER ((void *)1)\n#define POINTED 3\n#define NOTHING ((void *)1)\n#define FAR ((void *)0x100000)\n"
+	let said = "window.maxon:1:1: 'OTHER' differs from total.h:1: it is the pointer -2 here and the pointer -1 there\nwindow.maxon:2:1: 'NUMBER' differs from total.h:2: it is the number 1 here and the pointer 1 there\nwindow.maxon:3:1: 'POINTED' differs from total.h:3: it is the pointer 3 here and the number 3 there\nwindow.maxon:4:1: 'NOTHING' differs from total.h:4: it is the pointer 0 here and the pointer 1 there\nwindow.maxon:5:1: 'FAR' differs from total.h:5: it is the pointer -1 here and the pointer 1048576 there\n1 agrees; 5 constants differ\n"
+	expectConstants("pointers-differ", declarations: declared, text: header, exitCode: 1, said: said)
+end 'safeffi check names a pointer constant of another number, and a number that stands for a pointer or a pointer for a number'
+
+test 'safeffi check says that it did not compare a pointer constant whose macro has no number'
+	let declared = ["let HIDDEN = ForeignPointer.constant(-1)"]
+	let header = "extern int anchor;\n#define HIDDEN ((void *)&anchor)\n"
+	let said = "window.maxon:1:1: 'HIDDEN' is not decided: the macro is no constant: the address that '&' takes, which the reader does not compute (total.h:2)\n1 agrees; 1 constant not decided\n"
+	expectConstants("pointers-unread", declarations: declared, text: header, exitCode: 1, said: said)
+end 'safeffi check says that it did not compare a pointer constant whose macro has no number'
 
 test 'safeffi check compares an enum constant, and holds its number type to the whole range of C'
 	let declared = ["typealias color = int(0 to 5) implements CInt", "let RED = 1 as color", "let GREEN = 5 as color"]

@@ -714,14 +714,11 @@ function callPrint(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return p.builtins.voidTy
 end 'callPrint'
 
-// primitiveNamed is the primitive type with no declaration that e names where no local shadows the name, or none: String or
-// Character, whose methods the table gives, or the family that `int`, `float` or `bool` names, whose static functions only
-// extensions add.
-function primitiveNamed(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// primitiveNamed is the primitive type that e, the head of a member, names, or none: the language's own
+// (languageFamily), or the one that a typealias of that name is of.
+function primitiveNamed(p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
 	if ms.tree().kindOf(e) != ast.NodeKind.nameExpr then return ast.noType
-	let name = ast.nameExprName(ms.tree(), id: e)
-	if lookupLocal(c, name: name) != ast.noLocal then return ast.noType
-	let family = familyNamed(p, name: name)
+	let family = languageFamily(p, res: ast.resolutionOf(p, ms: ms), tree: ms.tree(), head: e)
 	if family != ast.noType then return family
 	return primitiveAliasNamed(p, ms: ms, e: e)
 end 'primitiveNamed'
@@ -804,13 +801,18 @@ function implicitSelfRefusal(p ast.Project, ms ast.ModuleState, qualifier ast.Ty
 	return "Unsupported: '{alias}.{name}' is a static let of the family of '{alias}' whose type is the family's own, which is not the type of '{alias}'; write '{family}.{name}' and convert the result to '{alias}'"
 end 'implicitSelfRefusal'
 
-// familyNamed is the type that a primitive's word names as the qualifier of a static, or noType.
-function familyNamed(p ast.Project, name String) returns ast.TypeID
-	return match primitiveWithMembers(name) 'primitive'
-		some(primitive) gives primitive.familyIn(p.builtins)
-		none gives ast.noType
-	end 'primitive'
-end 'familyNamed'
+// languageFamily is the type that head names where it is a primitive's word and the word is the language's
+// (ast.languageHead): String or Character, whose methods the table gives, or the family of `int`, `float` or `bool`, whose
+// static functions only extensions add. It is noType otherwise.
+function languageFamily(p ast.Project, res ast.Resolution, tree ast.Tree, head ast.NodeID) returns ast.TypeID
+	match consumes ast.languageHead(p, res: res, tree: tree, head: head) 'language'
+		some(word) then return match primitiveWithMembers(word) 'primitive'
+			some(primitive) gives primitive.familyIn(p.builtins)
+			none gives ast.noType
+		end 'primitive'
+		none then return ast.noType
+	end 'language'
+end 'languageFamily'
 
 // primitiveAliasNamed is the type that the typealias e names, where it is an integer, a float or bool, which qualifies a
 // static of its family as the family's name does (`Port.limit`, `Port.fromString(text)`), or noType, as for a typealias the
@@ -833,7 +835,7 @@ end 'primitiveAliasNamed'
 function callMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let obj = ast.memberExprObj(ms.tree(), id: callee)
 	let name = ast.memberExprName(ms.tree(), id: callee).clone()
-	let primitive = primitiveNamed(c, p: p, ms: ms, e: obj)
+	let primitive = primitiveNamed(p, ms: ms, e: obj)
 	if primitive != ast.noType 'primitive'
 		return callPrimitiveStatic(c, p: p, ms: ms, call: call, t: primitive, name: name, errs: errs)
 	end 'primitive'
@@ -1050,7 +1052,7 @@ end 'headOwnerType'
 // namesTypeHead is whether e, the head of a member, names a type, whose member is its static one, rather than a value.
 // A name that is refused is left to the typing of the expression to report.
 function namesTypeHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
-	if typeParamNamed(c, p: p, ms: ms, e: e) != ast.noType or primitiveNamed(c, p: p, ms: ms, e: e) != ast.noType then return true
+	if typeParamNamed(c, p: p, ms: ms, e: e) != ast.noType or primitiveNamed(p, ms: ms, e: e) != ast.noType then return true
 	var dropped = diag.ErrorList.create(0)
 	return headOwnerType(c, p: p, ms: ms, e: e, errs: dropped) != ast.noType
 end 'namesTypeHead'

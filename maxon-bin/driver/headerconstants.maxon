@@ -18,12 +18,15 @@ typealias ConstantAnswers = Array with ConstantAnswer
 union ConstantVerdict
 	agrees
 	differs(text String)
+	// unwritable differs from a pointer whose number no `ForeignPointer.constant` takes, so that no declaration is right.
+	unwritable(text String)
 	undecided(why String)
 end 'ConstantVerdict'
 
 typealias ConstantPlaces = table.StringMap with Count
 
-function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations) returns ConstantAnswers
+// writable are the numbers that a program's pointer constant may have (ast.writtenNumberBounds).
+function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations, writable ast.IntBounds) returns ConstantAnswers
 	var named = ConstantPlaces.new()
 	for (i, constant) in constants.enumerated() 'constants'
 		named.insert(constant.name.clone(), value: i as Count)
@@ -34,7 +37,7 @@ function constantAnswers(program ComparedProgram, constants safeffigen.HeaderCon
 		if named.find(here.declared.name, slot: slot) 'named'
 			let there = table.itemAt(constants, at: named.valueAt(slot))
 			if there.isType == (here.kind == ConstantKind.enumType) 'alike'
-				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value))
+				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value, writable: writable))
 				answers.push(ConstantAnswer.make(here.kind, answer: answer, place: Option.some(there.place)))
 				continue 'declarations'
 			end 'alike'
@@ -60,12 +63,12 @@ function lackedBy(consumes declared PlacedName, status HeaderStatus, kind Header
 	return answer
 end 'lackedBy'
 
-function verdictOf(here ComparedConstant, there safeffigen.HeaderValue) returns ConstantVerdict
+function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, writable ast.IntBounds) returns ConstantVerdict
 	let fact = try here.gathered() otherwise (missing) 'missing'
 		panic("{missing.text()}")
 	end 'missing'
 	return match fact 'fact'
-		value(value) gives valueVerdict(value, there: there)
+		value(value) gives valueVerdict(value, there: there, writable: writable)
 		integers(range) gives enumVerdict(Option.some(range.clone()), there: there)
 		otherType gives enumVerdict(Option.none, there: there)
 		ungathered(why) gives panic("driver: a fact that is not gathered, given as one: {why}")
@@ -73,12 +76,13 @@ function verdictOf(here ComparedConstant, there safeffigen.HeaderValue) returns 
 end 'verdictOf'
 
 // valueVerdict is whether a constant of the program has the value that C has by its name, whatever the types of the two.
-function valueVerdict(here ProgramValue, there safeffigen.HeaderValue) returns ConstantVerdict
+function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, writable ast.IntBounds) returns ConstantVerdict
 	match there 'there'
 		unread(why) then return ConstantVerdict.undecided(why.clone())
 		number or
 		floating or
 		text or
+		pointer or
 		enumType then break
 	end 'there'
 	match here 'known'
@@ -87,11 +91,39 @@ function valueVerdict(here ProgramValue, there safeffigen.HeaderValue) returns C
 		boolean or
 		floating or
 		text or
-		character then break
+		character or
+		pointer then break
 	end 'known'
 	if isSameValue(here, there: there) then return ConstantVerdict.agrees
-	return ConstantVerdict.differs("it is {here.shown()} here and {shownThere(there)} there")
+	let pointerThere = pointerOf(there)
+	let text = "it is {here.shown(pointerThere.isSome())} here and {shownThere(there, besidePointer: isPointerValue(here))} there"
+	if pointerThere.isSome() and not writable.holds(pointerThere.unwrap()) then return ConstantVerdict.unwritable(text)
+	return ConstantVerdict.differs(text)
 end 'valueVerdict'
+
+function isPointerValue(value ProgramValue) returns bool
+	return match value 'value'
+		pointer gives true
+		number or
+		boolean or
+		floating or
+		text or
+		character or
+		unknown gives false
+	end 'value'
+end 'isPointerValue'
+
+// pointerOf is the address of a value that is a pointer, or none.
+function pointerOf(value safeffigen.HeaderValue) returns Option with ast.I128
+	return match value 'value'
+		pointer(address) gives Option.some(address.clone())
+		number or
+		floating or
+		text or
+		enumType or
+		unread gives Option.none
+	end 'value'
+end 'pointerOf'
 
 function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bool
 	return match there 'there'
@@ -101,6 +133,7 @@ function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bo
 			floating or
 			text or
 			character or
+			pointer or
 			unknown gives false
 		end 'here'
 		floating(bits) gives match here 'here'
@@ -109,6 +142,7 @@ function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bo
 			boolean or
 			text or
 			character or
+			pointer or
 			unknown gives false
 		end 'here'
 		text(bytes) gives match here 'here'
@@ -117,6 +151,16 @@ function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bo
 			boolean or
 			floating or
 			character or
+			pointer or
+			unknown gives false
+		end 'here'
+		pointer(address) gives match here 'here'
+			pointer(held) gives held.eq(address)
+			number or
+			boolean or
+			floating or
+			text or
+			character or
 			unknown gives false
 		end 'here'
 		enumType or
@@ -124,9 +168,10 @@ function isSameValue(here ProgramValue, there safeffigen.HeaderValue) returns bo
 	end 'there'
 end 'isSameValue'
 
-function shownThere(there safeffigen.HeaderValue) returns String
+function shownThere(there safeffigen.HeaderValue, besidePointer bool) returns String
 	return match there 'there'
-		number(value) gives value.toString()
+		number(value) gives shownNumber(value, besidePointer: besidePointer)
+		pointer(address) gives shownPointer(address)
 		floating(bits) gives ast.floatText(bits)
 		text(bytes) gives "{bytes:q}"
 		enumType or
@@ -141,7 +186,8 @@ function enumVerdict(here Option with ast.IntBounds, there safeffigen.HeaderValu
 		enumType(range, otherSign) gives rangeVerdict(here, range: range, otherSign: otherSign)
 		number or
 		floating or
-		text gives panic("driver: a constant of C is compared as an enum")
+		text or
+		pointer gives panic("driver: a constant of C is compared as an enum")
 	end 'there'
 end 'enumVerdict'
 
@@ -160,13 +206,15 @@ end 'holdsAll'
 function constantAnswer(consumes declared PlacedName, at cheader.HeaderPosition, verdict ConstantVerdict) returns HeaderAnswer
 	let status = match verdict 'status'
 		agrees gives HeaderStatus.agrees
-		differs gives HeaderStatus.differs
+		differs or
+		unwritable gives HeaderStatus.differs
 		undecided gives HeaderStatus.notDecided
 	end 'status'
 	var answer = HeaderAnswer.make(declared, status: status, header: Option.some(at.clone()))
 	match verdict 'finding'
 		agrees then break
 		differs(text) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.difference, text: differenceText(at, text: text), place: Option.some(at.clone())))
+		unwritable(text) then answer.findings.push(HeaderFinding.unwritable(differenceText(at, text: text), place: at.clone()))
 		undecided(why) then answer.findings.push(HeaderFinding.make(HeaderFindingKind.undecided, text: notDecidedText(at, why: why), place: Option.some(at.clone())))
 	end 'finding'
 	return answer

@@ -18,6 +18,9 @@ export union CMacroValue implements Cloneable
 	floating(bits Count, isSingle bool)
 	// text is the bytes of a string of UTF-8 with no zero.
 	text(bytes String)
+	// pointer is a number that is cast to a pointer, to a function too: the address that C computes of it, as a signed number,
+	// and the typedef that the outermost cast writes it by. isHex is whether the one number of the macro is hexadecimal.
+	pointer(address ast.I128, typedef Option with CTypedefId, isHex bool)
 	// refused is why the macro is no constant that a program can have, after the name of the macro.
 	refused(why String)
 	hasParameters
@@ -146,18 +149,35 @@ function expandListed(mutates r Reader, name SpellingId, macro Macro, place Plac
 	return CMacroBody.expanded(r.expanded.clone(), isHex: isHexBody(r, macro: macro))
 end 'expandListed'
 
-// isHexBody is whether the body of a macro is one hexadecimal literal, with its suffix, a sign or parentheses.
+// HexReading is whether the tokens of a number, fed one by one, write one hexadecimal literal, with its suffix: a sign and
+// parentheses say nothing of the base, and any other token does.
+type HexReading
+	var literals as Count
+	var isHex as bool
+
+	static function start() returns HexReading
+		return HexReading{literals: 0, isHex: false}
+	end 'start'
+
+	function read(mutates self, kind CTokenKind, text String)
+		if kind == CTokenKind.leftParen or kind == CTokenKind.rightParen or kind == CTokenKind.plus or kind == CTokenKind.minus then return
+		literals = table.successor(literals)
+		isHex = kind == CTokenKind.number and (text.startsWith("0x") or text.startsWith("0X"))
+	end 'read'
+
+	function writesOne() returns bool
+		return literals == 1 and isHex
+	end 'writesOne'
+end 'HexReading'
+
+// isHexBody is whether the body of a macro writes one hexadecimal literal (HexReading).
 function isHexBody(r Reader, macro Macro) returns bool
-	var literals = 0 as Count
-	var isHex = false
+	var reading = HexReading.start()
 	for index in macro.bodyStart as Count upto macro.bodyEnd as Count 'items'
 		let item = try r.macros.items.get(index) otherwise panic("cheader: an item past its macro's body")
-		if item.kind == CTokenKind.leftParen or item.kind == CTokenKind.rightParen or item.kind == CTokenKind.plus or item.kind == CTokenKind.minus then continue 'items'
-		literals = table.successor(literals)
-		let text = r.spellings.textOf(item.text)
-		isHex = item.kind == CTokenKind.number and (text.startsWith("0x") or text.startsWith("0X"))
+		reading.read(item.kind, text: r.spellings.textOf(item.text))
 	end 'items'
-	return literals == 1 and isHex
+	return reading.writesOne()
 end 'isHexBody'
 
 // signBit is the bit of a double that says it is negative.
@@ -294,14 +314,17 @@ extension CParser
 			if self.isDeclaration(from) then return CMacroValue.refused("names another declaration")
 		end 'name'
 		usedSize = false
-		castToPointer = false
-		let rules = ConstantRules.constant(unit.cTarget)
+		let rules = ConstantRules.macroValue(unit.cTarget)
 		var value = CMacroValue.refused("is no constant")
 		try 'reading'
 			let read = self.constantAt(from, rules: rules.clone())
-			if read.next == until then value = CMacroValue.integer(read.number.value.clone(), written: self.typeOfConstant(from, until: until, integer: read.number.integer, rules: rules), isHex: isHex)
+			if read.next == until 'whole'
+				match read.pointer 'held'
+					some(typeId) then value = CMacroValue.pointer(read.number.value.clone(), typedef: types.typedefOf(typeId), isHex: try self.writesOneHexAddress(from, until: until))
+					none then value = CMacroValue.integer(read.number.value.clone(), written: self.typeOfConstant(from, until: until, integer: read.number.integer, rules: rules), isHex: isHex)
+				end 'held'
+			end 'whole'
 		end 'reading' otherwise (stop) 'stopped'
-			if castToPointer then return CMacroValue.refused("is a pointer")
 			let fault = match stop 'stop'
 				at or
 				ending gives stop.fault()
@@ -310,6 +333,21 @@ extension CParser
 		end 'stopped'
 		return value
 	end 'integerValue'
+
+	// writesOneHexAddress is whether the tokens of a pointer write one hexadecimal literal under their casts (HexReading).
+	function writesOneHexAddress(mutates self, from Count, until Count) returns bool throws Stop
+		var reading = HexReading.start()
+		var at = from
+		while at < until 'tokens'
+			if self.kindAt(at) == CTokenKind.leftParen and self.startsType(table.successor(at)) 'cast'
+				at = table.successor((try self.typeInside(table.successor(at))).next)
+				continue 'tokens'
+			end 'cast'
+			reading.read(self.kindAt(at), text: self.textAt(at))
+			at = table.successor(at)
+		end 'tokens'
+		return reading.writesOne()
+	end 'writesOneHexAddress'
 
 	// isDeclaration is whether the name at a token is one that a typedef, a function or an object declares.
 	function isDeclaration(at Count) returns bool

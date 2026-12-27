@@ -1,0 +1,129 @@
+// The pointer constants of the headers of the host's own system are written by the numbers that C has, and the written file
+// compares with those headers. A host with no header to read fails, naming what is missing.
+
+let SystemHeadersCaseDirName = "cli-safeffi-generate-system-pointer-constants"
+
+let SystemDeclarations = "system.maxon"
+
+#if os(Windows)
+	function environmentPath(name String) returns String
+		let value = try Process.environmentVariable(name) otherwise panic("the gate could not run — no {name}")
+		return value.replace("\\", with: "/")
+	end 'environmentPath'
+
+	// entriesOf are the names of what the directory at path holds, or none where it is no directory.
+	function entriesOf(path String) returns StringArray
+		var names = StringArray.create(0)
+		let directory = try FilePath.from(path) otherwise panic("the gate could not run — {path} is no path")
+		if not Directory.isDirectory(directory) then return names
+		let entries = try Directory.list(directory) otherwise panic("the gate could not run — {path} cannot be listed")
+		for entry in entries 'entries'
+			names.push(entry.filename())
+		end 'entries'
+		return names
+	end 'entriesOf'
+
+	// latestSdk is the directory of the headers of the newest Windows SDK, whose names sort as their versions do.
+	function latestSdk() returns String
+		let includes = "{environmentPath("ProgramFiles(x86)")}/Windows Kits/10/Include"
+		var latest = ""
+		for version in entriesOf(includes) 'versions'
+			if version > latest then latest = version.clone()
+		end 'versions'
+		if latest == "" then panic("the gate could not run — no Windows SDK in {includes}")
+		return "{includes}/{latest}"
+	end 'latestSdk'
+
+	// latestMsvc is the `include` directory of the newest MSVC that a Visual Studio of either place holds.
+	function latestMsvc() returns String
+		var latest = ""
+		var found = ""
+		for programs in [environmentPath("ProgramFiles"), environmentPath("ProgramFiles(x86)")] 'places'
+			let studios = "{programs}/Microsoft Visual Studio"
+			for release in entriesOf(studios) 'releases'
+				for edition in entriesOf("{studios}/{release}") 'editions'
+					let tools = "{studios}/{release}/{edition}/VC/Tools/MSVC"
+					for version in entriesOf(tools) 'versions'
+						if version <= latest then continue 'versions'
+						latest = version.clone()
+						found = "{tools}/{version}/include"
+					end 'versions'
+				end 'editions'
+			end 'releases'
+		end 'places'
+		if found == "" then panic("the gate could not run — no Visual Studio holds MSVC, whose headers <windows.h> includes")
+		return found
+	end 'latestMsvc'
+
+	// windowsHeaderDirectories are the directories of <windows.h> and of what it includes: the Windows SDK's and the C library,
+	// which is the SDK's UCRT with MSVC's own headers.
+	function windowsHeaderDirectories() returns StringArray
+		let sdk = latestSdk()
+		return ["{sdk}/um", "{sdk}/shared", "{sdk}/ucrt", latestMsvc()]
+	end 'windowsHeaderDirectories'
+
+	test 'INVALID_HANDLE_VALUE and HKEY_CURRENT_USER of the Windows SDK are written and compare with it'
+		let generating = SafeffiCase.staged("{SystemHeadersCaseDirName}-windows", program: safeffiProgram(StringArray.create(0)), libraries: StringArray.create(0))
+		let library = "--library={environmentPath("SystemRoot")}/System32/advapi32.dll"
+		var headers = StringArray.create(0)
+		for directory in windowsHeaderDirectories() 'directories'
+			headers.push("--include={directory}")
+		end 'directories'
+		try expectSystemConstants(generating, header: "windows.h", library: library, headers: headers, only: ["--only=RegCloseKey", "--only=INVALID_HANDLE_VALUE"], settlements: [["hKey DecidePointer", "hKey ForeignPointer"]], lines: ["let HKEY_CURRENT_USER = ForeignPointer.constant(-0x7FFFFFFF)\n", "let INVALID_HANDLE_VALUE = ForeignPointer.constant(-1)\n"])
+		generating.discard()
+	end 'INVALID_HANDLE_VALUE and HKEY_CURRENT_USER of the Windows SDK are written and compare with it'
+#endif
+
+#if os(Linux)
+	let MmanPlaces = ["/usr/include/x86_64-linux-gnu", "/usr/include/aarch64-linux-gnu", "/usr/include"]
+#endif
+
+#if os(macOS)
+	let MmanPlaces = ["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include", "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include"]
+#endif
+
+#if os(Linux) or os(macOS)
+	// mmanDirectories are those of MmanPlaces that are there, one of which holds <sys/mman.h>.
+	function mmanDirectories() returns StringArray
+		var found = StringArray.create(0)
+		var isHeaderThere = false
+		for place in MmanPlaces 'places'
+			let directory = try FilePath.from(place) otherwise panic("the gate could not run — {place} is no path")
+			if not Directory.isDirectory(directory) then continue 'places'
+			found.push(place.clone())
+			if File.exists(directory.join("sys/mman.h")) then isHeaderThere = true
+		end 'places'
+		if not isHeaderThere then panic("the gate could not run — no sys/mman.h in {MmanPlaces.joined(", ")}")
+		return found
+	end 'mmanDirectories'
+
+	test 'MAP_FAILED in <sys/mman.h> of the system is written and compares with it'
+		let generating = SafeffiCase.staged("{SystemHeadersCaseDirName}-mman", program: safeffiProgram(StringArray.create(0)), libraries: StringArray.create(0))
+		var headers = StringArray.create(0)
+		for directory in mmanDirectories() 'directories'
+			headers.push("--include={directory}")
+		end 'directories'
+		try expectSystemConstants(generating, header: "sys/mman.h", library: "--library={cLibraryOf(generating)}", headers: headers, only: ["--only=munlockall"], settlements: Settlements.create(0), lines: ["let MAP_FAILED = ForeignPointer.constant(-1)\n"])
+		generating.discard()
+	end 'MAP_FAILED in <sys/mman.h> of the system is written and compares with it'
+#endif
+
+// expectSystemConstants generates the declarations of a header of the system, holds them to the lines, settles their marks and
+// checks them against the header.
+function expectSystemConstants(generating SafeffiCase, header String, library String, headers StringArray, only StringArray, settlements Settlements, lines StringArray) throws TestFailure
+	var arguments = [SafeffiCommandWord, SafeffiGenerateVerb, header.clone(), library.clone(), "--type=System", "--output={SystemDeclarations}"]
+	arguments.append(headers.clone())
+	arguments.append(only.clone())
+	let ran = harness.spawnCompiler(arguments, staged: generating.treeCase.tree)
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	let declarations = harness.withoutCarriageReturns(try File.readText(generating.treeCase.tree.join(SystemDeclarations)) otherwise panic("the gate could not run — {SystemDeclarations} cannot be read"))
+	for line in lines 'lines'
+		try Expect.isTrue(declarations.contains(line), message: "`{line}` is not written:\n{declarations}")
+	end 'lines'
+	try rewrite(generating, name: SystemDeclarations, settlements: settlements)
+	var checking = [SafeffiCommandWord, SafeffiVerb, ".", library.clone(), "--header={header}"]
+	checking.append(headers.clone())
+	let compared = harness.spawnCompiler(checking, staged: generating.treeCase.tree)
+	let said = harness.withoutCarriageReturns(compared.stdout)
+	try Expect.isTrue(said.contains("constants agree\n") and not said.contains("constants differ") and not said.contains("not decided"), message: "`maxon safeffi check` of the written file: {compared.status.description()}: {said}{compared.stderr}")
+end 'expectSystemConstants'

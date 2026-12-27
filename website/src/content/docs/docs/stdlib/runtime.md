@@ -890,12 +890,13 @@ can, so C was not called. `keep` and `release` of a foreign value fail with `For
 
 An address of C's, as a `void *` parameter takes it and a field of a record holds it. It implements `Equatable`. A C function that returns one gives it,
 and so does `pointer()` of a foreign pointer. A program passes it on, compares it and copies it with `clone()`, and cannot read the address,
-which means nothing outside the worker it came from.
+which means nothing outside the worker it came from. `none` and a pointer that `constant` makes belong to every worker.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `ForeignPointer.none` | `ForeignPointer` | A `public static let`: C's null pointer, which belongs to every worker. |
-| `equals(other Self)` | `bool` | Whether the two are the same address of the same worker, or both null. |
+| `ForeignPointer.constant(number)` | `ForeignPointer` | A pointer constant of C's, `(void *)number`, as SQLite's `SQLITE_TRANSIENT` is `-1`. The number is written in the source, from -2147483648 to 65535: a literal, the name of a constant or of an enum's case, or arithmetic over them, and a negative one stands for all its bits. `constant(0)` is `none`. The address of memory is one that C gives. |
+| `equals(other Self)` | `bool` | Whether the two are the same address of the same worker. Two whose address is one that `constant` takes, null among them, are equal when the addresses are, whatever workers gave them. |
 
 ### Kept
 

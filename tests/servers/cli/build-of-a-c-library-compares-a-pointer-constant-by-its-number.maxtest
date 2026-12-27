@@ -1,0 +1,61 @@
+// A macro that casts a number to a pointer is written as `ForeignPointer.constant` of that number, and `build` and `check`
+// compare the program's constant with the header's by it.
+
+let TransientHeader = "#define TRANSIENT ((void (*)(void *))-1)\nint total(int a, int b);\n"
+
+let ChangedTransientHeader = "#define TRANSIENT ((void (*)(void *))-2)\nint total(int a, int b);\n"
+
+let SharedPointerHeader = "#ifdef _WIN32\n#define HANDLE_OF ((void *)-1)\n#else\n#define HANDLE_OF ((void *)-2)\n#endif\nint total(int a, int b);\n"
+
+let TransientDeclared = "let TRANSIENT = ForeignPointer.constant(-1)\n"
+
+test 'a build writes a pointer constant, and one of another number than the header has is refused by build and check'
+	let project = ForeignBuild.stagedIn("pointer-constant", header: TransientHeader)
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	try project.expectDeclares(TransientDeclared, what: "the file of the first build")
+	try project.expectRuns("5\n", what: "the first build")
+	project.write(ForeignHeaderName, content: ChangedTransientHeader)
+	let differs = "it is the pointer -1 here and the pointer -2 there"
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: ["'TRANSIENT'", differs.clone()], what: "the build after the header changed the number")
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: ["'TRANSIENT'", differs], what: "the check after the header changed the number")
+	// The agreement that the first build left holds the number that was compared, so another number is compared anew.
+	project.write(ForeignHeaderName, content: TransientHeader)
+	project.rewrite("agreeing ")
+	_ = try project.built("the build over the first header")
+	try project.decide("ForeignPointer.constant(-1)", to: "ForeignPointer.constant(-3)")
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: ["it is the pointer -3 here and the pointer -1 there"], what: "the build after the program changed the number")
+	project.discard()
+end 'a build writes a pointer constant, and one of another number than the header has is refused by build and check'
+
+test 'a shared file whose pointer constant has another number on another target is given the lines for each'
+	let project = sharedBuild("shared-pointer-constant", header: SharedPointerHeader, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	try project.expectDeclares("let HANDLE_OF = ForeignPointer.constant(-1)\n", what: "the file written by Windows")
+	_ = try project.expectOnePaste(SharedWindowsTarget, reader: SharedLinuxTarget, wanted: ["'HANDLE_OF'", "it is the pointer -1 here and the pointer -2 there"])
+	try project.expectDeclares("ForeignPointer.constant(-2)", what: "the pasted file")
+	project.discard()
+end 'a shared file whose pointer constant has another number on another target is given the lines for each'
+
+test 'a shared file whose pointer constant has no number on one target says there that it did not compare it'
+	let header = "#ifdef _WIN32\n#define HANDLE_OF ((void *)-1)\n#else\nextern int anchor;\n#define HANDLE_OF ((void *)&anchor)\n#endif\nint total(int a, int b);\n"
+	let project = sharedBuild("shared-pointer-without-number", header: header, entries: windowsAndLinux(), libraries: [SharedWindowsLibrary, SharedLinuxLibrary])
+	_ = try project.builtFor(SharedWindowsTarget, what: "the first build")
+	let said = try project.builtFor(SharedLinuxTarget, what: "the build for the target whose header gives no number")
+	try expectOnce(said, needle: "'HANDLE_OF' is not decided: the macro is no constant: the address that '&' takes, which the reader does not compute", what: "the build for Linux")
+	project.discard()
+end 'a shared file whose pointer constant has no number on one target says there that it did not compare it'
+
+test 'a pointer constant whose number in the header no constant holds is to be deleted'
+	let header = "#define FARMEM ((void *)0x100000)\n#define MASKED ((void *)(unsigned)-1)\nint total(int a, int b);\n"
+	let project = ForeignBuild.stagedIn("pointer-constant-far", header: header)
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	let written = project.declarations()
+	project.write(ForeignDeclarationsName, content: "{written}let FARMEM = ForeignPointer.constant(1)\nlet MASKED = 5 as CInt\n")
+	let deleted = "; no constant holds that pointer, so delete the declaration: C gives such an address"
+	let wanted = ["it is the pointer 1 here and the pointer 1048576 there{deleted}", "it is the number 5 here and the pointer 4294967295 there{deleted}"]
+	let said = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the build with constants of pointers that no constant holds")
+	try Expect.isFalse(said.contains("build again"), message: "it says to build again:\n{said}")
+	project.write(ForeignDeclarationsName, content: written)
+	try project.expectRuns("5\n", what: "the build after the deletion")
+	project.discard()
+end 'a pointer constant whose number in the header no constant holds is to be deleted'

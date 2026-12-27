@@ -472,7 +472,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	end 'alike'
 	if fit == WitnessFit.fits 'matches'
 		noteLendRequired(c, p: p, ms: ms, site: site, own: own, sig: sig, method: m)
-		if refusesBuiltInWitness(c, p: p, ms: ms, site: site, own: own, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, errs: errs) then return false
+		if refusesUnjudgedWitness(c, p: p, ms: ms, site: site, own: own, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, errs: errs) then return false
 		if refusesExpandedUse(c, p: p, ms: ms, node: site, fid: m, use: ExpandedUse.witness(typeName.clone(), ifaceName: ifaceName.clone()), errs: errs) then return false
 		holdToRequirement(c, p: p, ms: ms, site: site, req: req, method: m, typeName: typeName, errs: errs)
 		noteRequirementMet(c, p: p, ms: ms, site: site, own: own, req: req, method: m)
@@ -599,7 +599,7 @@ function lackedConditionText(p ast.Project, ms ast.ModuleState, m ast.FuncID, co
 end 'lackedConditionText'
 
 // builtInsBarExtension is whether a requirement of iface is met on the built-in type t by a built-in method that no extension
-// with no 'where' may use (refusesBuiltInWitness): one whose row bounds the type's parameters, one checked where it is called,
+// with no 'where' may use (refusesUnjudgedWitness): one whose row bounds the type's parameters, one checked where it is called,
 // or, outside the library tiers, a door of the raw surface.
 function builtInsBarExtension(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, iface ast.TypeID) returns bool
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
@@ -614,20 +614,25 @@ function builtInsBarExtension(c Checker, p ast.Project, ms ast.ModuleState, t as
 	return false
 end 'builtInsBarExtension'
 
-// refusesBuiltInWitness refuses the method m, which meets a requirement of a conformance of own under conditions, where a call
+// refusesUnjudgedWitness refuses the method m, which meets a requirement of a conformance of own under conditions, where a call
 // of it through the bound would skip what a direct call of it is judged by, and is whether it did: a call through a bound is
 // checked against the requirement alone. A door of the raw surface, outside the library tiers, is refused in its own words
 // (E3185); a built-in method checked where it is called is E3016, but for a comparison the library's
-// elementwise method runs, which is judged by that method's 'where' against the conditions.
-function refusesBuiltInWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, own ast.TypeID, m ast.FuncID, conditions ast.ParamBoundList, typeName String, ifaceName String, mutates errs diag.ErrorList) returns bool
+// elementwise method runs, which is judged by that method's 'where' against the conditions. A method whose number the source
+// writes (ast.ParamFlag.writtenNumber) is judged by what a call writes, which no requirement says.
+function refusesUnjudgedWitness(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, own ast.TypeID, m ast.FuncID, conditions ast.ParamBoundList, typeName String, ifaceName String, mutates errs diag.ErrorList) returns bool
 	let sigName = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).name.clone()
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).hasWrittenNumber() 'written'
+		failAt(c, p: p, ms: ms, node: site, code: diag.errConstantOperand, msg: "'{typeName}' meets {ifaceName}'s requirement '{sigName}' with a method whose number is written in the source, which a call through {ifaceName} does not write: give the requirement another name, and meet it with a method of your own", errs: errs)
+		return true
+	end 'written'
 	if not checksLibraryTier(c, p: p) and refusesRawWitness(c, p: p, ms: ms, site: site, m: m, errs: errs) then return true
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).intrinsic
 	if ast.elementwiseMethod(op).isSome() then return refusesElementwiseWitness(c, p: p, ms: ms, site: site, own: own, conditions: conditions, sigName: sigName, typeName: typeName, ifaceName: ifaceName, errs: errs)
 	if not ast.intrinsicJudgedAtCall(op) then return false
 	failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: "'{typeName}' says it implements {ifaceName}, but its built-in method '{sigName}' is checked where it is called, which a call through {ifaceName} skips: wrap '{typeName}' in a type of your own whose method calls it", errs: errs)
 	return true
-end 'refusesBuiltInWitness'
+end 'refusesUnjudgedWitness'
 
 // refusesElementwiseWitness refuses the built-in comparison sigName of own as a method that meets a requirement under
 // conditions where they do not give the 'where' of the library's elementwise method, which the comparison runs for an

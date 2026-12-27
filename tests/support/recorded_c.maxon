@@ -16,6 +16,11 @@
 // through words as other libraries' are:
 //   clang --target=arm64-apple-macos13 -std=c11 -O1 -mcpu=generic -ffreestanding -fno-stack-protector -fno-asynchronous-unwind-tables
 //     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -c
+// What addsConstants adds was built by clang 21.1.5 of LLVM for Windows, cross compiling, for macOS too, with the commands above and
+// -fno-builtin. mx_address_of_field, mx_address_of_element and mx_asks_pointer are zig 0.15.2's clang 20.1.2's, with those
+// and -fomit-frame-pointer -fno-sanitize=all. It alone has x64 code for Windows too, of:
+//   clang --target=x86_64-pc-windows-msvc -std=c11 -O1 -ffreestanding -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables
+//     -fno-unwind-tables -fno-jump-tables -fno-vectorize -fno-slp-vectorize -ffunction-sections -c
 // A name in angle brackets is a relocation of the four bytes before it, to the word that the loader fills with the address of the name,
 // which Linux's names begin with no underscore and macOS's begin with one that is not written here.
 //
@@ -63,6 +68,8 @@
 //   typedef struct { int64_t seconds; long nanoseconds; } Span;
 //   typedef struct { uint32_t mode, argument, element, field; } Seen;
 //   typedef struct { uint32_t before; float value; } Weight;
+//   typedef struct { const char *given, *kept; char room[48]; } Statement;
+//   typedef struct { void *first, *second; } Pointers;
 //   extern int mx_number, mx_code, mx_live;
 //   extern int *__errno_location(void);
 //   extern void abort(void), exit(int), free(void *);
@@ -119,16 +126,17 @@
 //   void mx_fiber_starts(Fiber *fiber);
 //   void mx_fiber_set(Fiber *fiber, char *end);
 
-// RecordedFunction is a function recorded here: its name, and its bytes for x64 Linux, arm64 Linux and arm64 macOS in lines of
-// hexadecimal digits.
+// RecordedFunction is a function recorded here: its name, and its bytes for x64 Linux, arm64 Linux, arm64 macOS and, where it has
+// them, x64 Windows, in lines of hexadecimal digits.
 export type RecordedFunction
 	export let name as String
 	export let x64 as StringArray
 	export let arm64 as StringArray
 	export let apple as StringArray
+	export let windows as StringArray
 
-	static function of(name String, x64 StringArray, arm64 StringArray, apple StringArray) returns Self
-		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone(), apple: apple.clone()}
+	static function of(name String, x64 StringArray, arm64 StringArray, apple StringArray, windows StringArray = StringArray.create(0)) returns Self
+		return Self{name: name.clone(), x64: x64.clone(), arm64: arm64.clone(), apple: apple.clone(), windows: windows.clone()}
 	end 'of'
 
 	// reaches is whether the code of any of the processors has a relocation to a name.
@@ -163,6 +171,11 @@ export type RecordedC
 	function addsApart(mutates self, name String, x64 StringArray, arm64 StringArray, apple StringArray)
 		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: apple))
 	end 'addsApart'
+
+	// addsForEverySystem is a function whose code is the same on arm64 Linux and arm64 macOS, which a DLL of a test has too.
+	function addsForEverySystem(mutates self, name String, x64 StringArray, arm64 StringArray, windows StringArray)
+		functions.push(RecordedFunction.of(name, x64: x64, arm64: arm64, apple: arm64, windows: windows))
+	end 'addsForEverySystem'
 
 	function named(name String) returns RecordedFunction
 		for entry in functions 'functions'
@@ -212,6 +225,7 @@ export function recordedC() returns RecordedC
 	addsSmallRecords(image)
 	addsKeptAndLeft(image)
 	addsKnownRegisters(image)
+	addsConstants(image)
 	return image
 end 'recordedC'
 
@@ -1699,3 +1713,41 @@ function addsKnownRegisters(mutates image RecordedC)
 	// }
 	image.addsApart("mx_holds_registers", x64: ["b8fcffffffc3"], arm64: ["fd7bbea9f30b00f9f30300aafd03009108000058<mx_reads_registers>00000058<mx_calls_with_known_registers>09fd60d328d800b908fc60d320f000b920e002910a000058<mx_kept>29dc00b9291040f928f400b9410100f9", "20013fd6e00313aa01000058<mx_calls_with_known_registers>f30b40f9fd7bc2a820001fd6"], apple: ["f44fbea9fd7b01a908000090<mx_reads_registers>09000090<mx_calls_with_known_registers>080140f9<mx_reads_registers>290140f9<mx_calls_with_known_registers>f40300aa20400391fd430091f30301aa0afd60d328d800b928fd60d329f000b909000090<mx_kept>290140f9<mx_kept>", "2adc00b92a1040f928f400b9210100f940013fd6681240f960a2039100013fd6fd7b41a9e00314aaf44fc2a800000014<mx_calls_with_known_registers>"])
 end 'addsKnownRegisters'
+
+// Pointer constants: the contract of SQLite's sqlite3_bind_text over its destructor, and C's own constants given back.
+function addsConstants(mutates image RecordedC)
+	// void mx_bind_text(Statement *statement, const char *text, void (*destructor)(void *)) {
+	// 	statement->given = text;
+	// 	statement->kept = text;
+	// 	if (destructor != (void (*)(void *))-1) return;
+	// 	char *to = statement->room;
+	// 	while ((*to++ = *text++)) {}
+	// 	statement->kept = statement->room;
+	// }
+	image.addsForEverySystem("mx_bind_text", x64: ["488937488977084883faff7401c3488d471031c96666662e0f1f8400000000000fb6140e88140848ffc184d275f248894708c3"], arm64: ["5f0400b1010400a940000054c0035fd608400091e90308aa2a1440382a150038caffff35080400f9c0035fd6"], windows: ["488911488951084983f8ff7401c3488d41104531c066662e0f1f840000000000460fb60c0246880c0049ffc04584c975ef48894108c3"])
+	// bool mx_kept_the_pointer(const Statement *statement) { return statement->kept == statement->given; }
+	image.addsForEverySystem("mx_kept_the_pointer", x64: ["488b4708483b070f94c0c3"], arm64: ["092040a91f0109ebe0179f1ac0035fd6"], windows: ["488b4108483b010f94c0c3"])
+	// const char *mx_column_text(const Statement *statement) { return statement->kept; }
+	image.addsForEverySystem("mx_column_text", x64: ["488b4708c3"], arm64: ["000440f9c0035fd6"], windows: ["488b4108c3"])
+	// void *mx_pointer(int64_t number) { return (void *)number; }
+	image.addsForEverySystem("mx_pointer", x64: ["4889f8c3"], arm64: ["c0035fd6"], windows: ["4889c8c3"])
+	// void *mx_handle(int64_t number) { return (void *)number; }
+	image.addsForEverySystem("mx_handle", x64: ["4889f8c3"], arm64: ["c0035fd6"], windows: ["4889c8c3"])
+	// int64_t mx_address(const void *pointer) { return (int64_t)pointer; }
+	image.addsForEverySystem("mx_address", x64: ["4889f8c3"], arm64: ["c0035fd6"], windows: ["4889c8c3"])
+	// void mx_sets_pointer(void **pointer, int64_t number) { *pointer = (void *)number; }
+	image.addsForEverySystem("mx_sets_pointer", x64: ["488937c3"], arm64: ["010000f9c0035fd6"], windows: ["488911c3"])
+	// void mx_sets_pointers(Pointers *pointers, int64_t first, int64_t second) {
+	// 	pointers->first = (void *)first;
+	// 	pointers->second = (void *)second;
+	// }
+	image.addsForEverySystem("mx_sets_pointers", x64: ["48893748895708c3"], arm64: ["010800a9c0035fd6"], windows: ["4889114c894108c3"])
+	// void mx_gives_pointer(void (*given)(void *), int64_t number) { given((void *)number); }
+	image.addsForEverySystem("mx_gives_pointer", x64: ["4889f84889f7ffe0"], arm64: ["e20300aae00301aa40001fd6"], windows: ["4889c84889d148ffe0"])
+	// int64_t mx_address_of_field(const Pointers *pointers, int64_t index) { return (int64_t)(index ? pointers->second : pointers->first); }
+	image.addsForEverySystem("mx_address_of_field", x64: ["31c04885f60f95c0488b04c7c3"], arm64: ["3f0000f1e8079f1a005868f8c0035fd6"], windows: ["31c04885d20f95c0488b04c1c3"])
+	// int64_t mx_address_of_element(void *const *pointers, int64_t index) { return (int64_t)pointers[index]; }
+	image.addsForEverySystem("mx_address_of_element", x64: ["488b04f7c3"], arm64: ["007861f8c0035fd6"], windows: ["488b04d1c3"])
+	// int64_t mx_asks_pointer(void *(*asks)(int64_t), int64_t number) { return (int64_t)asks(number); }
+	image.addsForEverySystem("mx_asks_pointer", x64: ["4889f84889f7ffe0"], arm64: ["e20300aae00301aa40001fd6"], windows: ["4889c84889d148ffe0"])
+end 'addsConstants'

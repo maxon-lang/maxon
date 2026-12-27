@@ -70,6 +70,19 @@ test 'two libraries whose headers give a constant different values are refused, 
 	project.discard()
 end 'two libraries whose headers give a constant different values are refused, and nothing is written'
 
+test 'a header of one of two libraries of a directory that moves a pointer out of what a constant holds is answered'
+	let near = "#define FARMEM ((void *)-1)\nint total(int a, int b);\n"
+	let project = stagedPair("pair-far-pointer", first: near, second: near)
+	_ = try project.built("the build over two headers that agree")
+	project.write(SecondHeaderName, content: "#define FARMEM ((void *)0x100000)\nint total(int a, int b);\n")
+	let advice = "no constant holds that pointer, so delete the declaration there, C gives such an address, and where the two headers differ, give each library a directory of its own"
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: ["'FARMEM' differs", "`Second`", ForeignDeclarationsName, advice], what: "the build after one header moved the pointer")
+	project.write(harness.StagedProjectFileName, content: bothEntries(secondEntry(ElsewhereDeclarationsName)))
+	_ = try project.built("the build with a directory for each library")
+	try project.expectRuns("5\n", what: "the build with a directory for each library")
+	project.discard()
+end 'a header of one of two libraries of a directory that moves a pointer out of what a constant holds is answered'
+
 test 'two entries of one foreign type in one directory are refused, and nothing is written'
 	let project = stagedPair("pair-one-name", first: OneTotalHeader, second: PlainSecondHeader)
 	project.write(harness.StagedProjectFileName, content: bothEntries(secondEntry(name: "Total")))

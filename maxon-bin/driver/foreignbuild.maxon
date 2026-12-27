@@ -829,10 +829,11 @@ end 'unwrittenDifference'
 
 // addNeighbourDifference adds that entry's header differs from a declaration that another entry's file holds for both. A file
 // that is not there has no line to name, so that is said at the project file.
-function addNeighbourDifference(mutates errs diag.ErrorList, said String, at ast.ErrorLocation, entry projectfile.ForeignEntry, neighbour projectfile.ForeignEntry)
+function addNeighbourDifference(mutates errs diag.ErrorList, said String, at ast.ErrorLocation, entry projectfile.ForeignEntry, neighbour projectfile.ForeignEntry, isUnwritable bool)
 	let path = try FilePath.from(neighbour.output) otherwise panic("driver: {neighbour.output}, which was planned, is no path")
 	if File.exists(path) 'there'
-		errs.push(differenceAt(at, message: diag.foreignDiffersNeighbour(said, entry: entry.name, other: neighbour.name, projectFile: entry.projectFileName(), output: neighbour.output)))
+		let message = diag.foreignDiffersUnwritableNeighbour(said, entry: entry.name, other: neighbour.name, projectFile: entry.projectFileName(), output: neighbour.output) if isUnwritable else diag.foreignDiffersNeighbour(said, entry: entry.name, other: neighbour.name, projectFile: entry.projectFileName(), output: neighbour.output)
+		errs.push(differenceAt(at, message: message))
 		return
 	end 'there'
 	errs.push(atProjectFile(entry, code: diag.errForeignDiffers, message: diag.foreignDiffersNeighbourUnwritten(said, entry: entry.name, other: neighbour.name, projectFile: entry.projectFileName(), output: neighbour.output)))
@@ -884,7 +885,7 @@ function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.For
 		end 'kind'
 		let held = holderOf(subject.at, neighbours: neighbours)
 		if isDifference and held.isSome() 'neighbours'
-			addNeighbourDifference(errs, said: said, at: subject.at, entry: entry, neighbour: held.unwrap())
+			addNeighbourDifference(errs, said: said, at: subject.at, entry: entry, neighbour: held.unwrap(), isUnwritable: finding.isUnwritable)
 			continue 'findings'
 		end 'neighbours'
 		var message as String
@@ -903,7 +904,8 @@ function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.For
 			// Nothing of it is on disk to correct or to delete: what it takes from its directory is what differs.
 			message = unwrittenDifference(said, entry: entry, neighbours: neighbours)
 		end 'unwritten' else 'written'
-			message = "{diag.foreignDiffers(said, entry: entry.name, projectFile: entry.projectFileName())}{targetAdvice(entry)}"
+			let advice = diag.foreignDiffersUnwritable(said) if finding.isUnwritable else diag.foreignDiffers(said, entry: entry.name, projectFile: entry.projectFileName())
+			message = "{advice}{targetAdvice(entry)}"
 		end 'written'
 		addRefutedAt(errs, name: subject, isFunction: isFunction, message: message, settled: settled, refuted: refuted)
 	end 'findings'

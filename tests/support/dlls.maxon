@@ -1,6 +1,6 @@
 // DLLs that a test writes from bytes, since no test has a C compiler: each a PE32+ image for x64 of one section, with one function,
 // `which_copy`, that returns a number of the test's choice, which tells one copy from another, that is another DLL's, or whose code the
-// test writes. What runs when Windows loads it is the test's choice too.
+// test writes, or with the functions of code of the test's. What runs when Windows loads it is the test's choice too.
 
 // DllStart is what the entry point of a DLL does as it is loaded.
 export union DllStart
@@ -101,6 +101,9 @@ let longCodeAt = 0x140
 
 let exportDirectoryBytes = 0x28
 
+// Where dllExporting puts the export table after its code.
+let exportTableAlignment = 16
+
 let importDirectoryBytes = 0x28
 
 // dllOf is the image of a DLL whose which_copy returns a number.
@@ -125,7 +128,85 @@ end 'forwardingDllOf'
 // dllRunning is the image of a DLL whose which_copy is the code given, which has room for what its section has left.
 export function dllRunning(code ByteArray) returns ByteArray
 	var image = imageOf(DllStart.nothing)
-	let needed = past(longCodeAt, by: code.count())
+	sectionGrown(image, needed: past(longCodeAt, by: code.count()))
+	put(image, at: fileBlock + exportAddressesAt, bytes: 4, value: codeAddress + longCodeAt)
+	putCode(image, at: longCodeAt, code: code)
+	return image
+end 'dllRunning'
+
+// DllExport is a function of the code of a DLL: the name that it is exported by, and where in the code it starts.
+export type DllExport
+	export let name as String
+	export let at as Count
+
+	export static function of(name String, at Count) returns Self
+		return Self{name: name.clone(), at: at}
+	end 'of'
+end 'DllExport'
+
+export typealias DllExports = Array with DllExport
+
+// dllExporting is the image of a DLL of the code given that exports its functions by their names, which_copy only where it is one of them.
+// The export table follows the code, since an address inside the table's own room is read as a forwarder.
+export function dllExporting(code ByteArray, exported DllExports) returns ByteArray
+	var image = imageOf(DllStart.nothing)
+	// Windows looks a name up by halving, so the names stand in order.
+	var names = StringArray.create(0)
+	for one in exported 'exported'
+		names.push(one.name.clone())
+	end 'exported'
+	names.sort()
+	let tableAt = past(longCodeAt, by: past(code.count(), by: exportTableAlignment - code.count() mod exportTableAlignment))
+	let addressesAt = past(tableAt, by: exportDirectoryBytes)
+	let addressBytes = imageBytesOf(names.count(), by: 4)
+	let namesAt = past(addressesAt, by: addressBytes)
+	let ordinalsAt = past(namesAt, by: addressBytes)
+	var textAt = past(ordinalsAt, by: imageBytesOf(names.count(), by: 2))
+	var needed = textAt
+	for name in names 'room'
+		needed = past(needed, by: past(name.toByteArray().count(), by: 1))
+	end 'room'
+	sectionGrown(image, needed: needed)
+	putCode(image, at: longCodeAt, code: code)
+	for (i, name) in names.enumerated() 'entries'
+		let place = i as Count
+		putImageAddress(image, at: past(addressesAt, by: imageBytesOf(place, by: 4)), address: past(longCodeAt, by: placeOfExport(name, exported: exported)))
+		putImageAddress(image, at: past(namesAt, by: imageBytesOf(place, by: 4)), address: textAt)
+		put(image, at: past(fileBlock, by: past(ordinalsAt, by: imageBytesOf(place, by: 2))), bytes: 2, value: place as ImageWord)
+		putText(image, at: past(fileBlock, by: textAt), text: name)
+		textAt = past(textAt, by: past(name.toByteArray().count(), by: 1))
+	end 'entries'
+	let table = past(fileBlock, by: tableAt)
+	put(image, at: past(table, by: 12), bytes: 4, value: codeAddress + dllNameAt)
+	put(image, at: past(table, by: 16), bytes: 4, value: 1)
+	put(image, at: past(table, by: 20), bytes: 4, value: names.count() as ImageWord)
+	put(image, at: past(table, by: 24), bytes: 4, value: names.count() as ImageWord)
+	putImageAddress(image, at: past(tableAt, by: 28), address: addressesAt)
+	putImageAddress(image, at: past(tableAt, by: 32), address: namesAt)
+	putImageAddress(image, at: past(tableAt, by: 36), address: ordinalsAt)
+	put(image, at: exportDirectoryAt, bytes: 4, value: past(codeAddress, by: tableAt) as ImageWord)
+	put(image, at: exportDirectoryAt + 4, bytes: 4, value: (try needed - tableAt otherwise panic("the export table ends before it starts")) as ImageWord)
+	return image
+end 'dllExporting'
+
+// putImageAddress writes, at a place in the section, the address in the image of another.
+function putImageAddress(mutates image ByteArray, at Count, address Count)
+	put(image, at: past(fileBlock, by: at), bytes: 4, value: past(codeAddress, by: address) as ImageWord)
+end 'putImageAddress'
+
+function imageBytesOf(n Count, by Count) returns Count
+	return try n * by otherwise panic("a part of the image is past its end")
+end 'imageBytesOf'
+
+function placeOfExport(name String, exported DllExports) returns Count
+	for one in exported 'exported'
+		if one.name == name then return one.at
+	end 'exported'
+	panic("the DLL exports no function {name}")
+end 'placeOfExport'
+
+// sectionGrown gives the section of the image room for needed bytes, a block of the file at a time.
+function sectionGrown(mutates image ByteArray, needed Count)
 	if needed > pageBytes then panic("the code is longer than the DLL has room for")
 	var room = fileBlock as Count
 	while room < needed 'blocks'
@@ -135,10 +216,7 @@ export function dllRunning(code ByteArray) returns ByteArray
 	put(image, at: optionalHeaderAt + 4, bytes: 4, value: room as ImageWord)
 	put(image, at: sectionHeaderAt + 8, bytes: 4, value: room as ImageWord)
 	put(image, at: sectionHeaderAt + 16, bytes: 4, value: room as ImageWord)
-	put(image, at: fileBlock + exportAddressesAt, bytes: 4, value: codeAddress + longCodeAt)
-	putCode(image, at: longCodeAt, code: code)
-	return image
-end 'dllRunning'
+end 'sectionGrown'
 
 // imageOf is the image of a DLL whose which_copy has no code yet.
 function imageOf(start DllStart) returns ByteArray

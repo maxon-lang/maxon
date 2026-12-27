@@ -913,11 +913,15 @@ define one name the later definition is the one that C has.
 | a number or a `bool` | C's number is the same, whatever type either is written with. A negative number of C is not the unsigned number of its bits |
 | a float | the bits are the same, a `float` of C and a `CFloat` each rounded to the nearest `float` |
 | a `String` | the bytes are the same |
+| a [`ForeignPointer` constant](LANGUAGE_REFERENCE.md#foreign-libraries): `ForeignPointer.constant` of a number, `ForeignPointer.none`, or the name of such a constant | C's macro casts a number to a pointer or a function pointer, and [the numbers](#pointer-constants) are the same. `none`'s number is 0 |
 | a number `typealias` with an enum's name | it holds every number of C's enum type, of either sign where the header leaves that open |
 
-A `Character` is no number of C's, whose `'a'` is 97. A constant differs by a line like a function's,
+A `Character` is no number of C's, whose `'a'` is 97, and a number is no pointer: `let LIMIT = 1 as CInt` differs from
+`#define LIMIT ((void *)1)`, and `ForeignPointer.constant(1)` from `#define LIMIT 1`, as
+`it is the number 1 here and the pointer 1 there`. A constant differs by a line like a function's,
 `window.maxon:1:1: 'LIMIT' differs from total.h:1: it is 7 here and 9 there`, and is not decided where the reader has no
-value for the macro or does not decide its enum, or where the value here is not known before the program runs.
+value for the macro (the address of an object or a function is none) or does not decide its enum, or where the value here
+is not known before the program runs.
 
 A foreign type of which no function is in the given headers is another library's: it gets the line `not compared: no given
 header declares any function of <type>`, and is no failure. A given header that declares nothing that is compared is named
@@ -1023,7 +1027,8 @@ the file's first comment names, and they are the same whatever host writes them.
 With `--only=`, or the `only:` of a project's C library, the constants of the header itself are written as without it:
 each of its macros and enumerations. Of the headers that it includes, a macro or an enumerator is written only where a
 pattern gives its C name, or where it is of a type that a written function uses: the alias of a typedef that the header
-casts it to, or an enumeration, which is then written with all its constants. A pattern that gives the name of an
+casts it to; the typedef that the header casts a [pointer constant](#pointer-constants) to, as `HANDLE` in
+`((HANDLE)(LONG_PTR)-1)`; or an enumeration, which is then written with all its constants. A pattern that gives the name of an
 enumeration asks for it with its constants, and a pattern may give constants alone. Standard output says how many were not
 written, header by header, the one with the most first, each with up to three patterns for the names of the most of them.
 Of more than ten headers, the others are summed:
@@ -1066,8 +1071,26 @@ the library's allocator, or with the C library's `malloc`, naming both libraries
 character data handler does, is a `ForeignPointer` too: a call of `memcpy` copies its bytes into a `mutates Array with
 CUint8` of that length. A `String` reaches C in UTF-8. A function that reads its text in the system's code page, as
 `fopen` and zlib's `gzopen` do on Windows, gets another name for a text that is not ASCII: call its wide counterpart
-with a `WideText` (`gzopen_w`). A pointer constant, such as SQLite's `SQLITE_TRANSIENT`, is left out ("is a pointer"),
-since Maxon cannot write one.
+with a `WideText` (`gzopen_w`).
+
+#### Pointer constants
+
+A macro that casts a number to a pointer or to a function pointer, through integer types and typedefs or not, is written
+as a [`ForeignPointer` constant](LANGUAGE_REFERENCE.md#foreign-libraries): SQLite's
+`#define SQLITE_TRANSIENT ((sqlite3_destructor_type)-1)` is `let SQLITE_TRANSIENT = ForeignPointer.constant(-1)`. The
+number is the address that the target's compiler computes, each step of the cast by the target's widths, read as a signed
+number, so that `((HANDLE)(LONG_PTR)-1)` is -1 and `((HANDLE)(DWORD)-1)` is 4294967295 where `DWORD` has 32 bits. An
+address of 0 is `ForeignPointer.none`. One outside -2147483648 to 65535 is an address of memory, which a program gets
+from C: the macro is left out, and the report says why. A macro whose value is an integer that C computes through a
+pointer, as `((void *)0 == 0)` and `((LONG_PTR)(void *)-1)`, is a number constant. A macro is left out, with the reason,
+where it takes the address of an object, a function or a string, or does arithmetic on a pointer: the reader computes
+neither.
+
+A pointer constant is a `ForeignPointer`. A function takes it where its parameter is written as one, as a kept function's
+`pointer()` is taken: where the header declares a function pointer (`void (*)(void *)`), choose `ForeignPointer` at its
+`DecideCallback`. A parameter that is declared as a `foreign pointer` takes what its own worker gave alone, so a constant
+for one, as `HWND_TOPMOST`, needs that parameter declared as a `ForeignPointer`, which takes the constant and
+`window.pointer()` too.
 
 **With `--tests`**, two files of [tests](LANGUAGE_REFERENCE.md#testing) are written beside the declarations, named after them, and all three
 files are written or none: for `total.maxon`, `total.maxtest` and `total_calls.maxtest`. Both compile only once every mark

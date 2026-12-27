@@ -6593,6 +6593,10 @@ file whose absolute path, with `/` separators, sorts first byte by byte; each ot
 name. Directories are separate scopes, so a name two directories declare is two names. Locals and parameters
 keep block scope and may shadow a top-level name.
 
+At the head of a member, the name of a built-in type (`u16.max`, `float.fromString`) means that type where the
+program has nothing of the name. A local, a parameter or a field named `u16` is what `u16.max` reads there, and
+so is a top-level binding of that name.
+
 A bare name resolves the same way for every kind of declaration, and the first step that has a declaration
 decides:
 
@@ -8386,7 +8390,8 @@ last comparison rested on has changed. It writes what the declarations lack: the
 otherwise the functions that the header has gained, with what they use. **No line that is there is changed.** Before it
 places the executable it compares the declarations with the header and the library, and where one is not what C has it fails,
 naming it, and leaves the executable of the build before ([E3937](../maxon-bin/diag/codes.tsv#e3937)): correct the
-declaration, or delete it and build again, which writes it from the header. A file that
+declaration, or delete it and build again, which writes it from the header. Where the header's value is a pointer outside
+-2147483648 to 65535, delete the declaration: no `ForeignPointer.constant` holds it, and C gives such an address. A file that
 [several targets share](#one-file-for-several-targets) is not deleted, and where the header differs between two targets of an
 entry that is for both, give each target an entry of its own. A constant or an enumerator of the written file that the header
 does not have may be your own: where the file is of one target, every command that compares says on standard error that
@@ -8398,7 +8403,10 @@ the build too, unless the library needs one that is not of the system's own and 
 own. Where the header does not settle a type, the file holds a mark such as `DecidePointer`, and the program does not
 compile until you replace it with one of the choices written above it.
 [`maxon safeffi generate`](CLI_REFERENCE.md#writing-foreign-declarations) describes what is written, what is left out and
-the choices. `maxon run`, `maxon test` and `maxon execute` of a directory treat the libraries of the build they compile as
+the choices. A header's macro that casts a number to a pointer, as SQLite's `SQLITE_TRANSIENT` and Windows'
+`INVALID_HANDLE_VALUE` do, is written as a `ForeignPointer.constant` of the address that the target's compiler computes, and
+`build`, `run`, `test`, `check`, `lint` and `safeffi check` compare a `ForeignPointer` constant of the program's with it by
+that number ([Pointer constants](CLI_REFERENCE.md#pointer-constants)). `maxon run`, `maxon test` and `maxon execute` of a directory treat the libraries of the build they compile as
 `maxon build` does ([C libraries](CLI_REFERENCE.md#c-libraries)). `maxon check`, `maxon lint`, `maxon safeffi check` and the language server
 say what the declarations of the root lack ([E3938](../maxon-bin/diag/codes.tsv#e3938)) or have otherwise than C, and
 write nothing
@@ -8493,7 +8501,8 @@ a constant that the header has and the file declares only under a condition that
 again: every command that compares says so, with the file and the condition to change.
 
 **What the writer cannot know** is what another target's header says. A type that differs between targets otherwise than a
-`long` does (as `wchar_t`, or `char` on arm64 Linux), a constant that does (as `sizeof(long)`), and a function, a constant or
+`long` does (as `wchar_t`, or `char` on arm64 Linux), a constant that does (as `sizeof(long)`, or a
+[pointer constant](CLI_REFERENCE.md#pointer-constants) cast through a type of another width), and a function, a constant or
 an enumerator that one header lacks are written as the writing target has them, and the build of the other target fails with
 [E3937](../maxon-bin/diag/codes.tsv#e3937). Where the declaration would be written otherwise for that target, or that
 target's header does not have it, one error gives the lines of the file to replace and the lines to paste there, which give
@@ -10334,6 +10343,59 @@ compare it with `==`: it reads nothing through it. It keeps the number of its wo
 foreign pointer, in a record or an array too. `ForeignPointer.none` belongs to every worker. Taking an address ends
 nothing: the foreign pointer it came from still has to be ended.
 
+**A pointer constant of C's** is `ForeignPointer.constant(<number>)`, C's `(void *)<number>`, as SQLite's
+`SQLITE_TRANSIENT` is `-1` and Windows' `INVALID_HANDLE_VALUE` is too. The number is written in the source, from
+-2147483648 to 65535: a literal, the name of a constant or of an enum's case, or arithmetic over them. A number that the
+program works out, a local or a parameter among them, is refused (E3992), and so is one outside the range: the address of
+memory is one that C gives. A negative number stands for all its bits, so `constant(-1)` is the pointer whose bits are all
+set; C's `(HANDLE)(DWORD)-1`, which sets the low 32 alone, is 4294967295, no number that `constant` takes. `constant(0)`
+is `none`. A constant belongs to every worker, and may be the value of a top-level or a static `let`. The function is
+called with its number written out: it is no function value and meets no requirement of an interface.
+
+**`==` asks for the address, and for the worker too where the address is outside -2147483648 to 65535.** Two pointers
+whose address is inside that range are equal when the addresses are, so a constant equals the one that any worker's C
+gives back: a result, a value set through a parameter, a field of a record or an argument of a callback. That comparison
+is C's own answer on every target, whatever the system maps there. So two small handles 64 and 64 of two workers are
+equal too, though each may only be passed to the worker that gave it, as every pointer may. A pointer of C's that happens
+to be such a number is passed back to its own worker alone: a program that wants to pass it to every worker passes the
+constant.
+
+**A text that C keeps.** A `String` or a `WideText` argument is C's [for the one call](#for-one-call). A C function that
+keeps the pointer, and copies the text only when asked to, takes the constant that asks: SQLite's `sqlite3_bind_text`
+copies it when its destructor is `SQLITE_TRANSIENT`.
+
+```maxon
+#if os(Windows)
+	let sqlite = "winsqlite3.dll"
+#elseif os(macOS)
+	let sqlite = "/usr/lib/libsqlite3.dylib"
+#else
+	let sqlite = "libsqlite3.so.0"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	foreign type Database has library sqlite
+		foreign function sqlite3_bind_text(statement ForeignPointer, column CInt, text String, bytes CInt, destructor ForeignPointer) returns CInt
+	end 'Database'
+
+	let transient = ForeignPointer.constant(-1)
+
+	function bind(mutates database Database, statement ForeignPointer, name String) throws ForeignError
+		_ = try database.sqlite3_bind_text(statement, column: 1, text: name, bytes: -1, destructor: transient)
+	end 'bind'
+#endif
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+
+**A constant as a typed handle.** A function that returns a foreign pointer may return a constant in its place, as
+`CreateFileW` returns `INVALID_HANDLE_VALUE`: compare its address, `file.pointer() == ForeignPointer.constant(-1)`. A
+declared foreign pointer's own `==` asks for the worker whatever the address. A constant is no value of a foreign pointer,
+so a parameter that C gives constants, as the `HKEY_CURRENT_USER` of `RegOpenKeyExW` or the `HWND_TOPMOST` of
+`SetWindowPos`, is declared a `ForeignPointer`, and takes `pointer()` of a handle.
+
 ```maxon
 foreign pointer File
 
@@ -10486,7 +10548,8 @@ A closure given so borrows, as one given to `sortBy` does, a parameter, `self`, 
 reads a part of it: [Closures](#closures) says how the function keeps such a local.
 
 - C never gets null for one. Where C may be given null, or where it stores the function, declare the parameter a
-  `ForeignPointer`, and pass `ForeignPointer.none` or the address of a [kept function](#kept-functions). An `Option` of a function
+  `ForeignPointer`, and pass `ForeignPointer.none`, a constant of C's (`ForeignPointer.constant`, as `SIG_IGN` is) or the
+  address of a [kept function](#kept-functions). An `Option` of a function
   type, a function in a record, in an array or as a result, and `sets` or `consumes` on one are **E3934**.
 - A function that changes what it captured says so, as anywhere: its type ends in `mutates captures`, and the parameter is
   `mutates compare Counting`. C may not call such a function again while it runs. That ends the worker, and the call fails with
@@ -11048,7 +11111,7 @@ the first in the array is called.
 | a ranged alias that names no C type | a typealias that `implements` a C type that holds the range |
 | an enum, a union, a tuple, a service or a foreign type | a number that names a C type, a `bool`, or a `type` of these |
 | a function type whose first parameter is not `mutates` the foreign type, or another part of which C cannot give or take | the type that [Functions That C Calls](#functions-that-c-calls) describes |
-| a function in an `Option`, a record or an array, as a result, or with `sets` or `consumes`; a `Kept` | a `ForeignPointer`, which takes `pointer()` of a [kept function](#kept-functions), or `ForeignPointer.none` |
+| a function in an `Option`, a record or an array, as a result, or with `sets` or `consumes`; a `Kept` | a `ForeignPointer`, which takes `pointer()` of a [kept function](#kept-functions), `ForeignPointer.none` or a `ForeignPointer.constant` |
 | a function whose type `mutates captures`, lent, and `mutates` on any other | `mutates` with the one, and no word with the other |
 | `mutates` on a foreign pointer | lend it, end it with `consumes`, or take a new one with `sets` |
 | `mutates`, `sets` or `consumes` on a text, and a `WideText` result | an `Array` of `CUint8` or `CUint16` that C fills as `mutates`, or a `ForeignPointer` result |

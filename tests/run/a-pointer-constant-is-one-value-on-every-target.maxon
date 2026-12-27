@@ -1,0 +1,67 @@
+// `ForeignPointer.constant(n)` takes a number written in the source, from -2147483648 to 65535: a literal, the name of a constant
+// or of an enum's case, or arithmetic over them, whatever alias the number has. It may be the value of a top-level or a static
+// `let`, a field's default and a parameter's, an extension of `ForeignPointer` calls it by its bare name too, and it is
+// `ForeignPointer.none` for 0. Nothing here calls C.
+//> 0 is none: true true
+//> -1 is not none: true, and equals itself: true true true
+//> the ends of the range: true true false
+//> by a name, arithmetic and a cast: true true true
+//> in a record, a static and a default: true true true
+//> in an array: true false, its clone: true
+//> by an enum's case and in an extension: true true true
+
+typealias Code = int(-10 to 10)
+
+typealias Pointers = Array with ForeignPointer
+
+let transient = ForeignPointer.constant(-1)
+
+let nothing = ForeignPointer.constant(0)
+
+let invalid = -1
+
+let failed = ForeignPointer.constant(invalid)
+
+let coded = -1 as Code
+
+enum Hook
+	ignored = 1
+	failed = -1
+end 'Hook'
+
+extension ForeignPointer
+	static function invalidHandle() returns Self
+		return constant(-1)
+	end 'invalidHandle'
+
+	static function ignoredHook() returns Self
+		return Self.constant(Hook.ignored)
+	end 'ignoredHook'
+end 'ForeignPointer'
+
+type Signals
+	export let ignored = ForeignPointer.constant(1)
+	static let failure = ForeignPointer.constant(-1)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Signals'
+
+function givenOr(pointer ForeignPointer = ForeignPointer.constant(64)) returns ForeignPointer
+	return pointer.clone()
+end 'givenOr'
+
+function main() returns ExitCode
+	print("0 is none: {nothing == ForeignPointer.none} {ForeignPointer.constant(0) == ForeignPointer.none}\n")
+	let local = ForeignPointer.constant(-1)
+	print("-1 is not none: {transient != ForeignPointer.none}, and equals itself: {transient == failed} {transient == local} {local == ForeignPointer.constant(-1)}\n")
+	print("the ends of the range: {ForeignPointer.constant(u16.max) == ForeignPointer.constant(0xFFFF)} {ForeignPointer.constant(-2147483648) == ForeignPointer.constant(i32.min)} {ForeignPointer.constant(65535) == ForeignPointer.constant(-2147483648)}\n")
+	print("by a name, arithmetic and a cast: {ForeignPointer.constant(invalid) == transient} {ForeignPointer.constant(0 - 1) == transient} {ForeignPointer.constant(coded) == transient}\n")
+	let signals = Signals.create()
+	print("in a record, a static and a default: {signals.ignored == ForeignPointer.constant(1)} {Signals.failure == transient} {givenOr() == ForeignPointer.constant(64)}\n")
+	let pointers = [transient.clone(), signals.ignored.clone()] as Pointers
+	print("in an array: {pointers.contains(local)} {pointers.contains(ForeignPointer.none)}, its clone: {local.clone() == transient}\n")
+	print("by an enum's case and in an extension: {ForeignPointer.constant(Hook.failed) == transient} {ForeignPointer.invalidHandle() == transient} {ForeignPointer.ignoredHook() == signals.ignored}\n")
+	return 0
+end 'main'

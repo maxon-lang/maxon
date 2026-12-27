@@ -177,7 +177,8 @@ last comparison rested on has changed. It writes what the declarations lack: the
 otherwise the functions that the header has gained, with what they use. **No line that is there is changed.** Before it
 places the executable it compares the declarations with the header and the library, and where one is not what C has it fails,
 naming it, and leaves the executable of the build before ([E3937](/docs/cli/error-codes/#e3937--foreigndiffers)): correct the
-declaration, or delete it and build again, which writes it from the header. A file that
+declaration, or delete it and build again, which writes it from the header. Where the header's value is a pointer outside
+-2147483648 to 65535, delete the declaration: no `ForeignPointer.constant` holds it, and C gives such an address. A file that
 [several targets share](#one-file-for-several-targets) is not deleted, and where the header differs between two targets of an
 entry that is for both, give each target an entry of its own. A constant or an enumerator of the written file that the header
 does not have may be your own: where the file is of one target, every command that compares says on standard error that
@@ -189,7 +190,10 @@ the build too, unless the library needs one that is not of the system's own and 
 own. Where the header does not settle a type, the file holds a mark such as `DecidePointer`, and the program does not
 compile until you replace it with one of the choices written above it.
 [`maxon safeffi generate`](/docs/cli/#writing-foreign-declarations) describes what is written, what is left out and
-the choices. `maxon run`, `maxon test` and `maxon execute` of a directory treat the libraries of the build they compile as
+the choices. A header's macro that casts a number to a pointer, as SQLite's `SQLITE_TRANSIENT` and Windows'
+`INVALID_HANDLE_VALUE` do, is written as a `ForeignPointer.constant` of the address that the target's compiler computes, and
+`build`, `run`, `test`, `check`, `lint` and `safeffi check` compare a `ForeignPointer` constant of the program's with it by
+that number ([Pointer constants](/docs/cli/#pointer-constants)). `maxon run`, `maxon test` and `maxon execute` of a directory treat the libraries of the build they compile as
 `maxon build` does ([C libraries](/docs/cli/project-structure/#c-libraries)). `maxon check`, `maxon lint`, `maxon safeffi check` and the language server
 say what the declarations of the root lack ([E3938](/docs/cli/error-codes/#e3938--foreignlacks)) or have otherwise than C, and
 write nothing
@@ -284,7 +288,8 @@ a constant that the header has and the file declares only under a condition that
 again: every command that compares says so, with the file and the condition to change.
 
 **What the writer cannot know** is what another target's header says. A type that differs between targets otherwise than a
-`long` does (as `wchar_t`, or `char` on arm64 Linux), a constant that does (as `sizeof(long)`), and a function, a constant or
+`long` does (as `wchar_t`, or `char` on arm64 Linux), a constant that does (as `sizeof(long)`, or a
+[pointer constant](/docs/cli/#pointer-constants) cast through a type of another width), and a function, a constant or
 an enumerator that one header lacks are written as the writing target has them, and the build of the other target fails with
 [E3937](/docs/cli/error-codes/#e3937--foreigndiffers). Where the declaration would be written otherwise for that target, or that
 target's header does not have it, one error gives the lines of the file to replace and the lines to paste there, which give

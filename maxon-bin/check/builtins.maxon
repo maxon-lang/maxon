@@ -184,28 +184,80 @@ function checkRawForeignCallbackTypeArgs(mutates c Checker, p ast.Project, ms as
 	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Raw.foreignCallbackType' requires a function value that C could call, but its argument is {castWord(p, ms: ms, t: t, side: CastSide.target)}", errs: errs)
 end 'checkRawForeignCallbackTypeArgs'
 
-// checkConstantOperand refuses the argument at index of a call of a __Raw intrinsic unless it is a constant inside bounds: what
-// the constant evaluator of a module's let folds to one value (a literal, the name of a constant, arithmetic over them), with no
-// local or parameter in it, as the machine takes the operand as an immediate and the frame as a size. It records the value for
-// the lowering. A fold that fails is left to the range analysis of the body, which reports the failure of the same expression.
-function checkConstantOperand(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, index Count, bounds ast.ConstantBounds, mutates errs diag.ErrorList)
-	let operand = try ordered.get(index) otherwise panic("ordered: index out of range")
+// WrittenOperand is what an argument that the source is to write is: what the constant evaluator of a module's let folds to one
+// number (a literal, the name of a constant or of an enum's case, arithmetic over them), with no local or parameter in it; one
+// that the program works out; or one whose fold fails, which the range analysis of the body reports, as the failure of the same
+// expression.
+union WrittenOperand
+	value(number ast.I128)
+	computed
+	unfolded
+end 'WrittenOperand'
+
+function writtenOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, operand ast.NodeID) returns WrittenOperand
 	var reads = ConstReads.create()
 	var texts = WrittenTexts.new()
 	constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: operand, texts: texts, out: reads)
-	if not reads.locals and not ast.writesCode(ms.tree(), e: operand) 'closed'
-		var folded = diag.ErrorList.create(0)
-		let span = rangeConstant(c, p: p, ms: ms, value: operand, errs: folded)
-		if folded.count() > 0 then return
-		if isOneValue(span) and span.lo.fitsU64() and not span.lo.isNeg() and bounds.holds(span.lo.magnitude()) 'inside'
-			c.typing.operands.insert(operand as Count, value: span.lo.magnitude())
-			return
-		end 'inside'
-	end 'closed'
+	if reads.locals or ast.writesCode(ms.tree(), e: operand) then return WrittenOperand.computed
+	var folded = diag.ErrorList.create(0)
+	let span = rangeConstant(c, p: p, ms: ms, value: operand, errs: folded)
+	if folded.count() > 0 then return WrittenOperand.unfolded
+	return match constantNumber(c, p: p, ms: ms, e: operand, t: ast.nodeType(c.typing, node: operand), s: span).span() 'number'
+		some(held) gives WrittenOperand.value(held.low.clone()) if held.low.eq(held.high) else WrittenOperand.computed
+		none gives WrittenOperand.computed
+	end 'number'
+end 'writtenOperand'
+
+// writtenAdvice is how a refusal of an operand says to write it.
+let writtenAdvice = "write a literal, the name of a constant or of an enum's case, or arithmetic over them (a parameter or a local is no constant, even where it holds one value)"
+
+// takesWrittenNumber holds the argument value of a parameter whose number the source writes (ast.ParamFlag.writtenNumber) to
+// the range of the library's alias. Its own alias is not held to the parameter's: what is asked of it is its value.
+function takesWrittenNumber(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
+	let t = ast.nodeType(c.typing, node: value)
+	if t == ast.noType then return false
+	let held = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.writtenNumberRange)
+	if held == ast.noType then panic("the library declares no {ast.writtenNumberRange}")
+	let range = heldSpan(ms.types, reads: p.types, t: held)
+	// What is no number, an enum's case apart, is refused as for any parameter of a number.
+	if not ast.isIntType(ms.types, reads: p.types, t: t) 'other'
+		if not coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: call), src: t, target: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), errs: errs) then return false
+	end 'other'
+	let bounds = "a constant from {range.lo} to {range.hi}"
+	var refusal = ""
+	match writtenOperand(c, p: p, ms: ms, operand: value) 'written'
+		value(number) then refusal = "" if number.ge(range.lo) and number.le(range.hi) else "is {number.toString()}, and must be {bounds}"
+		unfolded then return true
+		computed then refusal = "must be {bounds}: {writtenAdvice}"
+	end 'written'
+	if refusal == "" then return true
+	failAt(c, p: p, ms: ms, node: value, code: diag.errConstantOperand, msg: "the argument '{spec.name}' of '{callee}' {refusal}; the address of real memory is one that C gives", errs: errs)
+	return false
+end 'takesWrittenNumber'
+
+// checkConstantOperand refuses the argument at index of a call of a __Raw intrinsic unless it is written in the source
+// (writtenOperand) and inside bounds, as the machine takes the operand as an immediate and the frame as a size. It records the
+// value for the lowering.
+function checkConstantOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, index Count, bounds ast.ConstantBounds, mutates errs diag.ErrorList)
+	let operand = try ordered.get(index) otherwise panic("ordered: index out of range")
+	var refusal = ""
+	match writtenOperand(c, p: p, ms: ms, operand: operand) 'written'
+		value(number) then refusal = "" if recordsOperand(c, operand: operand, number: number, bounds: bounds) else "is {number.toString()}, and must be {bounds.text()}"
+		unfolded then return
+		computed then refusal = "must be {bounds.text()}: it is fixed when the code is made, so {writtenAdvice}"
+	end 'written'
+	if refusal == "" then return
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
 	let name = try entry.params.get(index) otherwise panic("params: index out of range")
-	failAt(c, p: p, ms: ms, node: operand, code: diag.errConstantOperand, msg: "the argument '{name.name}' of '__Raw.{entry.name}' must be {bounds.text()}: it is fixed when the code is made, so write a literal, the name of a constant or arithmetic over them (a parameter or a local is no constant, even where it holds one value)", errs: errs)
+	failAt(c, p: p, ms: ms, node: operand, code: diag.errConstantOperand, msg: "the argument '{name.name}' of '__Raw.{entry.name}' {refusal}", errs: errs)
 end 'checkConstantOperand'
+
+// recordsOperand records the value of the operand for the lowering, where it is one inside bounds.
+function recordsOperand(mutates c Checker, operand ast.NodeID, number ast.I128, bounds ast.ConstantBounds) returns bool
+	if not number.fitsU64() or number.isNeg() or not bounds.holds(number.magnitude()) then return false
+	c.typing.operands.insert(operand as Count, value: number.magnitude())
+	return true
+end 'recordsOperand'
 
 // literalText is the text of a plain string literal.
 function literalText(ms ast.ModuleState, node ast.NodeID) returns String

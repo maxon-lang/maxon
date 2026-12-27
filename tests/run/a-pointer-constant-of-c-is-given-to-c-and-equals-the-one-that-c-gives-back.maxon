@@ -1,0 +1,214 @@
+// `ForeignPointer.constant(n)` is a pointer constant of C's, `(void *)n`. C gets its number: SQLite's bind copies a text for the constant
+// -1 and else keeps the pointer that it was given. C reads the number of one in a record and in an array that the program lends it,
+// and gets it as the result of a callback. One that C gives back equals it, as a result, set, in a record and to a callback, by
+// any path that the two come. Pointers whose address is from -2147483648 to 65535 are equal by the address alone, whatever worker gave
+// them, and any other by the worker too. Which worker a pointer may be passed to is the worker's that gave it, as for every pointer; a
+// constant that the program writes may be passed to every one. A declared pointer's own `==` keeps the worker.
+// with: foreigners
+// with: constants_library
+// with: dlls
+// with: sharedobjects
+// with: dylibs
+// with: arm64_callees
+// with: library_code
+// with: recorded_c
+// with: recorded_library
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> bound with the constant: the name 7, a copy of C's own: true
+//> bound with it by a local: the name 8, by a parameter: the name 9, by its name: the name 10
+//> bound without it, C keeps the pointer that it was given: true
+//> C gets the numbers: -1 -2147483648 65535 1 0
+//> C gives -1: true true true true
+//> C gives -2147483648: true true true true
+//> C gives 65535: true true true true
+//> C gives 1: true true true true
+//> C's null: true true true true
+//> another number: false false false false
+//> to a callback: true true
+//> a declared pointer's address: true
+//> C reads them in a record: -1 -2147483648
+//> C reads them in an array: -1 65535 0
+//> C gets the results of a callback: -1 -2147483648 0
+//> two workers, one number: true true true true true true
+//> two workers, outside the range: false false
+//> two workers, memory of each: false
+//> two declared pointers of two workers: false, their addresses: true
+//> one of the first worker at the second: pointerOfAnother(mx_address), pointerOfAnother(mx_address)
+//> the constant at each: -1 -1
+//> left behind: 0
+
+foreign pointer Handle
+
+typealias Pointers = Array with ForeignPointer
+
+type Pair
+	export var first as ForeignPointer
+	export var second as ForeignPointer
+
+	static function empty() returns Self
+		return Self{first: ForeignPointer.none, second: ForeignPointer.none}
+	end 'empty'
+end 'Pair'
+
+typealias OfPointer = function(mutates Constants, ForeignPointer)
+
+typealias AsksPointer = function(mutates Constants, CInt64) returns ForeignPointer
+
+foreign type Constants has library constantsLibraries
+	foreign function _strdup(text String) returns ForeignPointer
+	foreign function mx_bind_text(statement ForeignPointer, text String, destructor ForeignPointer)
+	foreign function mx_kept_the_pointer(statement ForeignPointer) returns bool
+	foreign function mx_column_text(statement ForeignPointer) returns String
+	foreign function mx_pointer(number CInt64) returns ForeignPointer
+	foreign function mx_handle(number CInt64) returns Handle
+	foreign function mx_address(pointer ForeignPointer) returns CInt64
+	foreign function mx_sets_pointer(sets pointer ForeignPointer, number CInt64)
+	foreign function mx_sets_pointers(mutates pointers Pair, first CInt64, second CInt64)
+	foreign function mx_gives_pointer(given OfPointer, number CInt64)
+	foreign function mx_address_of_field(pointers Pair, index CInt64) returns CInt64
+	foreign function mx_address_of_element(pointers Pointers, index CInt64) returns CInt64
+	foreign function mx_asks_pointer(asks AsksPointer, number CInt64) returns CInt64
+end 'Constants'
+
+// The bytes of a statement of C's, which mx_bind_text writes: two pointers and room for a short text.
+let statementRoom = "0123456789012345678901234567890123456789012345678901234567890123456789"
+
+let transient = ForeignPointer.constant(-1)
+
+let lowest = -2147483648
+
+function opened() returns Constants
+	return try Constants.open() otherwise panic("a worker did not start")
+end 'opened'
+
+function boundBy(mutates c Constants, statement ForeignPointer, number CInt64, destructor ForeignPointer) returns String throws ForeignError
+	try c.mx_bind_text(statement, text: "the name {number}", destructor: destructor)
+	// Another text where the worker had the first.
+	_ = try c._strdup("another text altogether, longer than a name")
+	return try c.mx_column_text(statement)
+end 'boundBy'
+
+function binds(mutates c Constants) throws ForeignError
+	let statement = try c._strdup(statementRoom)
+	let other = try c._strdup(statementRoom)
+	try c.mx_bind_text(statement, text: "the name {7}", destructor: ForeignPointer.constant(-1))
+	try c.mx_bind_text(other, text: "another name, of another statement", destructor: ForeignPointer.constant(-1))
+	print("bound with the constant: {try c.mx_column_text(statement)}, a copy of C's own: {not try c.mx_kept_the_pointer(statement)}\n")
+	let local = ForeignPointer.constant(-1)
+	let byLocal = try boundBy(c, statement: statement, number: 8, destructor: local)
+	let byParameter = try boundBy(c, statement: statement, number: 9, destructor: transient)
+	try c.mx_bind_text(statement, text: "the name {10}", destructor: transient)
+	print("bound with it by a local: {byLocal}, by a parameter: {byParameter}, by its name: {try c.mx_column_text(statement)}\n")
+	try c.mx_bind_text(statement, text: "a text that C keeps", destructor: ForeignPointer.none)
+	print("bound without it, C keeps the pointer that it was given: {try c.mx_kept_the_pointer(statement)}\n")
+end 'binds'
+
+// asGiven is whether C's (void *)number equals constant: as a result, set, in a record and in an array.
+function asGiven(mutates c Constants, number CInt64, constant ForeignPointer) returns String throws ForeignError
+	let result = try c.mx_pointer(number)
+	var set as ForeignPointer
+	try c.mx_sets_pointer(set, number: number)
+	var pair = Pair.empty()
+	try c.mx_sets_pointers(pair, first: number, second: number)
+	let local = constant.clone()
+	let pointers = [result.clone()] as Pointers
+	return "{result == constant} {set == local} {pair.first == constant and pair.second == local} {pointers.contains(constant)}"
+end 'asGiven'
+
+function heard(given ForeignPointer)
+	print("to a callback: {given == transient} {given == ForeignPointer.constant(-1)}\n")
+end 'heard'
+
+function givesBack(mutates c Constants) throws ForeignError
+	let one = try c.mx_address(ForeignPointer.constant(1))
+	print("C gets the numbers: {try c.mx_address(transient)} {try c.mx_address(ForeignPointer.constant(lowest))} {try c.mx_address(ForeignPointer.constant(65535))} {one} {try c.mx_address(ForeignPointer.constant(0))}\n")
+	print("C gives -1: {try asGiven(c, number: -1, constant: ForeignPointer.constant(-1))}\n")
+	print("C gives -2147483648: {try asGiven(c, number: -2147483648, constant: ForeignPointer.constant(lowest))}\n")
+	print("C gives 65535: {try asGiven(c, number: 65535, constant: ForeignPointer.constant(65535))}\n")
+	print("C gives 1: {try asGiven(c, number: 1, constant: ForeignPointer.constant(1))}\n")
+	print("C's null: {try asGiven(c, number: 0, constant: ForeignPointer.none)}\n")
+	print("another number: {try asGiven(c, number: -2, constant: transient)}\n")
+	try c.mx_gives_pointer(function(_, given) gives heard(given), number: -1)
+	let handle = try c.mx_handle(-1)
+	print("a declared pointer's address: {handle.pointer() == transient}\n")
+	handle.abandon()
+end 'givesBack'
+
+// askedConstant is the constant that C asks for by a number.
+function askedConstant(number CInt64) returns ForeignPointer
+	if number == 1 then return transient.clone()
+	if number == 2 then return ForeignPointer.constant(lowest)
+	return ForeignPointer.none
+end 'askedConstant'
+
+function lends(mutates c Constants) throws ForeignError
+	var pair = Pair.empty()
+	pair.first = transient.clone()
+	pair.second = ForeignPointer.constant(lowest)
+	print("C reads them in a record: {try c.mx_address_of_field(pair, index: 0)} {try c.mx_address_of_field(pair, index: 1)}\n")
+	let pointers = [transient.clone(), ForeignPointer.constant(65535), ForeignPointer.none] as Pointers
+	print("C reads them in an array: {try c.mx_address_of_element(pointers, index: 0)} {try c.mx_address_of_element(pointers, index: 1)} {try c.mx_address_of_element(pointers, index: 2)}\n")
+	print("C gets the results of a callback: {try c.mx_asks_pointer(function(_, number) gives askedConstant(number), number: 1)} {try c.mx_asks_pointer(function(_, number) gives askedConstant(number), number: 2)} {try c.mx_asks_pointer(function(_, number) gives askedConstant(number), number: 0)}\n")
+end 'lends'
+
+function sameAcross(mutates a Constants, mutates b Constants, number CInt64) returns bool throws ForeignError
+	let first = try a.mx_pointer(number)
+	let second = try b.mx_pointer(number)
+	let again = try a.mx_pointer(number)
+	if first != again then panic("one worker's own pointer is unequal to itself")
+	return first == second
+end 'sameAcross'
+
+function addressed(mutates c Constants, pointer ForeignPointer) returns String
+	let number = try c.mx_address(pointer) otherwise (e) 'failed'
+		return callText(e)
+	end 'failed'
+	return "{number}"
+end 'addressed'
+
+function acrossWorkers(mutates a Constants, mutates b Constants) throws ForeignError
+	let low = try sameAcross(a, b: b, number: -2147483648)
+	let minusOne = try sameAcross(a, b: b, number: -1)
+	let one = try sameAcross(a, b: b, number: 1)
+	let small = try sameAcross(a, b: b, number: 64)
+	let high = try sameAcross(a, b: b, number: 65535)
+	let echoed = try a.mx_pointer(-1)
+	print("two workers, one number: {low} {minusOne} {one} {small} {high} {echoed == transient}\n")
+	print("two workers, outside the range: {try sameAcross(a, b: b, number: -2147483649)} {try sameAcross(a, b: b, number: 65536)}\n")
+	let ofFirst = try a._strdup("memory")
+	let ofSecond = try b._strdup("memory")
+	print("two workers, memory of each: {ofFirst == ofSecond}\n")
+	let firstHandle = try a.mx_handle(-1)
+	let secondHandle = try b.mx_handle(-1) otherwise panic("the second worker gave no handle")
+	print("two declared pointers of two workers: {firstHandle == secondHandle}, their addresses: {firstHandle.pointer() == secondHandle.pointer()}\n")
+	firstHandle.abandon()
+	secondHandle.abandon()
+	let smallHandle = try a.mx_pointer(64)
+	print("one of the first worker at the second: {addressed(b, pointer: smallHandle)}, {addressed(b, pointer: echoed)}\n")
+	print("the constant at each: {addressed(a, pointer: transient)} {addressed(b, pointer: transient)}\n")
+end 'acrossWorkers'
+
+function calls(mutates a Constants) throws ForeignError
+	try binds(a)
+	try givesBack(a)
+	try lends(a)
+	var b = opened()
+	try acrossWorkers(a, b: b) otherwise (e) 'failed'
+		print("failed across workers: {callText(e)}\n")
+	end 'failed'
+	b.close()
+end 'calls'
+
+function main() returns ExitCode
+	let top = constantsLibraryPlaced()
+	var a = opened()
+	try calls(a) otherwise (e) 'failed'
+		print("failed: {callText(e)}\n")
+	end 'failed'
+	a.close()
+	recordedLibraryRemoved(top)
+	print("left behind: 0\n")
+	return 0
+end 'main'

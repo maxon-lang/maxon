@@ -102,6 +102,11 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A local, a parameter, a field or a top-level binding named as a sized type is what `u16.max` and `u16.min` read,
+  where 0.7.0 read the limit of the type and said nothing: with `let u16 = Limits.of(1)`, `u16.max` is that record's
+  field `max`, and with `let u16 = 5` the member is refused, as of any integer.
+  Fix: where the limit is meant, give the local, parameter, field or binding another name.
+
 - A program writes no name that starts with `__`, whatever it names, but for `__DebugStream`, `__EnumLookupError`,
   `__file__` and `__line__` (`E3185`). 0.7.0 refused the raw types and calls of its tables alone, and accepted the rest:
   an error of a built-in such as `__ManagedFileError`, `__Raw` written as a type, and an `extension` of such a type,

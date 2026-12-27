@@ -5,22 +5,40 @@ let noWorker = 0
 
 let nullAddress = 0
 
+// The addresses that a program may write as a constant, and by which two pointers are equal whatever workers gave them. A
+// comparison with a constant is of two addresses, C's own answer on every target: what a system maps decides only whether two
+// workers can have different things at one address of this range.
+typealias ConstantAddress = int(-2147483648 to 65535)
+
+function isConstantAddress(address FullRangeInt) returns bool
+	_ = try address as ConstantAddress otherwise return false
+	return true
+end 'isConstantAddress'
+
 /// An address of C's, as a `void *` parameter takes it and a field of a record holds it. A foreign pointer's `pointer()`
 /// gives one, and so does a C function that returns one. A program passes it on, compares it and copies it with `clone()`,
 /// and cannot read the address: it means nothing outside the worker it came from. A call of another foreign value with it
-/// fails with `ForeignError.pointerOfAnother`.
+/// fails with `ForeignError.pointerOfAnother`. `none` and a pointer that `constant` makes belong to every worker.
 public type ForeignPointer implements core.Equatable
 	let worker as Count
-	let address as Count
+	let address as FullRangeInt
 	/// C's null pointer, which belongs to every worker.
 	public static let none = Self.of(noWorker, address: nullAddress)
 
-	static function of(worker Count, address Count) returns Self
+	static function of(worker Count, address FullRangeInt) returns Self
 		return Self{worker: worker, address: address}
 	end 'of'
 
-	/// Whether the two are the same address of the same worker, or both null.
+	/// A pointer constant of C's, `(void *)number`, as SQLite's `SQLITE_TRANSIENT` is -1. The number is written in the source,
+	/// from -2147483648 to 65535: a literal, the name of a constant or of an enum's case, or arithmetic over them, and a negative one stands for all its
+	/// bits. `constant(0)` is `none`. The address of memory is one that C gives.
+	public static function constant(number FullRangeInt) returns Self
+		return Self{worker: noWorker, address: number}
+	end 'constant'
+
+	/// Whether the two are the same address of the same worker. Two whose address is one that `constant` takes, null among them,
+	/// are equal when the addresses are, whatever workers gave them.
 	public function equals(other Self) returns bool
-		return worker == other.worker and address == other.address
+		return address == other.address and (worker == other.worker or isConstantAddress(address))
 	end 'equals'
 end 'ForeignPointer'

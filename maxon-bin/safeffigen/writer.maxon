@@ -40,10 +40,10 @@ type Writer
 	var gained as Reach
 	var isAdding as bool
 
-	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary, consumes others TargetLibraries, consumes present DirectoryDeclarations, isAdding bool) returns Writer
+	static function of(consumes listing cheader.HeaderWithMacros, request GenerationRequest, consumes found FoundLibrary, consumes others TargetLibraries, consumes present DirectoryDeclarations, isAdding bool, bare ast.Project) returns Writer
 		var read = listing
 		let macros = exchange(read.macros, value: cheader.COwnMacros.create(0))
-		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present)
+		let shapes = Shapes.of(read.declarations, macros: macros, request: request, present: present, constantNumbers: ast.writtenNumberBounds(bare))
 		return Writer{shapes: shapes, request: request.clone(), found: found, others: others, reach: Reach.new(), functionIds: FunctionIds.create(0), leftMacros: MacroIds.create(0), order: ItemOrder.create(0), setAside: ItemKeys.new(), partialEnums: EnumMarks.new(), unasked: Items.create(0), libraryName: "", file: ForeignFile.empty(), present: present, gained: Reach.new(), isAdding: isAdding}
 	end 'of'
 
@@ -69,10 +69,11 @@ type Writer
 		// What a written function uses is found before the constants are chosen, which it decides.
 		var used = 0 as Count
 		if not asksAll then used = expandItems(shapes, reach: reach, first: 0, present: present, partial: EnumMarks.new(), values: values)
+		let usedTypedefs = reach.seenTypedefs.clone()
 		self.findEnums(asksAll, values: values)
 		let expanded = expandItems(shapes, reach: reach, first: used, present: present, partial: partialEnums, values: values)
 		// After the items, which hold every enum that the file has: a macro may repeat an enumerator of any of them.
-		self.findMacros(values, asksAll: asksAll, used: used)
+		self.findMacros(values, asksAll: asksAll, used: used, usedTypedefs: usedTypedefs)
 		_ = expandItems(shapes, reach: reach, first: expanded, present: present, partial: partialEnums, values: values)
 	end 'find'
 
@@ -204,14 +205,15 @@ type Writer
 	end 'leaveOut'
 
 	// findMacros makes items of the macros of the library's headers that are constants: each that is asked for, and each whose
-	// type is among the first used items, those of the written functions. One that is neither and cannot be written is not said.
-	function findMacros(mutates self, values EnumeratorValues, asksAll bool, used Count)
+	// type the written functions use, which is among the first used items or, for a pointer, among usedTypedefs. One that is
+	// neither and cannot be written is not said.
+	function findMacros(mutates self, values EnumeratorValues, asksAll bool, used Count, usedTypedefs TypedefMarks)
 		for at in 0 upto shapes.macros.count() 'macros'
 			let macro = table.itemAt(shapes.macros, at: at).clone()
 			if not shapes.d.isByGiven(macro.place) then continue 'macros'
 			// `#define RED RED` beside an enumerator is that enumerator.
 			if values.has(macro.name) and isNumber(macro.value, text: values.getOr(macro.name, fallback: "")) then continue 'macros'
-			let isAsked = asksAll or shapes.d.isInGiven(macro.place) or self.isAsked(macro.name)
+			let isAsked = asksAll or shapes.d.isInGiven(macro.place) or self.isAsked(macro.name) or isCastToOneOf(macro.value, typedefs: usedTypedefs)
 			let item = Item.make(ItemKey.of(ItemKind.macro, number: at), name: macro.name, made: MadeName.inFunction(macro.name, part: ""), place: macro.place)
 			try 'constant'
 				_ = try shapes.macroText(macro, name: "", reach: reach)
@@ -775,16 +777,30 @@ function isConstantValue(value cheader.CMacroValue) returns bool
 		integer or
 		floating or
 		text or
+		pointer or
 		refused gives true
 		hasParameters gives false
 	end 'value'
 end 'isConstantValue'
+
+// isCastToOneOf is whether a macro of the value is a pointer that its cast writes by one of the typedefs.
+function isCastToOneOf(value cheader.CMacroValue, typedefs TypedefMarks) returns bool
+	return match value 'value'
+		pointer(_, typedef, _) gives typedef.isSome() and typedefs.has(typedef.clone().unwrap() as Count)
+		integer or
+		floating or
+		text or
+		refused or
+		hasParameters gives false
+	end 'value'
+end 'isCastToOneOf'
 
 function isNumber(value cheader.CMacroValue, text String) returns bool
 	return match value 'value'
 		integer(number, _, _) gives number.toString() == text
 		floating or
 		text or
+		pointer or
 		refused or
 		hasParameters gives false
 	end 'value'

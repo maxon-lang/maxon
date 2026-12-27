@@ -71,12 +71,17 @@ union ProgramValue
 	floating(bits Count)
 	text(bytes String)
 	character(text String)
+	// pointer is a `ForeignPointer` that is a constant of C's, by its number, which `none`'s is 0 of.
+	pointer(address ast.I128)
 	// unknown is a value that the check does not know before the program runs.
 	unknown
 
-	function shown() returns String
+	// shown is the value as a difference says it. besidePointer is whether the other value of the difference is a pointer,
+	// where a number is told apart from one.
+	function shown(besidePointer bool) returns String
 		return match self 'value'
-			number(value) gives value.toString()
+			number(value) gives shownNumber(value, besidePointer: besidePointer)
+			pointer(address) gives shownPointer(address)
 			boolean(value) gives "{value}"
 			floating(bits) gives ast.floatText(bits)
 			text(bytes) gives "{bytes:q}"
@@ -85,6 +90,14 @@ union ProgramValue
 		end 'value'
 	end 'shown'
 end 'ProgramValue'
+
+function shownNumber(value ast.I128, besidePointer bool) returns String
+	return "the number {value.toString()}" if besidePointer else value.toString()
+end 'shownNumber'
+
+function shownPointer(address ast.I128) returns String
+	return "the pointer {address.toString()}"
+end 'shownPointer'
 
 // ConstantFact is what was gathered of a top-level `let` or `typealias`.
 union ConstantFact
@@ -316,6 +329,7 @@ function constantFact(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) return
 end 'constantFact'
 
 function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value ast.ConstValue) returns ProgramValue
+	if ast.isForeignPointerAddress(p, ms: ms, t: value.ty) then return pointerValue(value)
 	let number = oneNumber(value.number)
 	if number.isSome() then return ProgramValue.number(number.unwrap())
 	// A bool has no number, and only a literal's value is known.
@@ -341,6 +355,14 @@ function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value 
 		value gives ProgramValue.unknown
 	end 'folded'
 end 'programValue'
+
+// pointerValue is the number of a constant `ForeignPointer`, as the check knows the address that it holds, or unknown.
+function pointerValue(value ast.ConstValue) returns ProgramValue
+	let part = try value.parts.get(ast.pointerAddressField) otherwise return ProgramValue.unknown
+	let number = oneNumber(part.number)
+	if not number.isSome() then return ProgramValue.unknown
+	return ProgramValue.pointer(number.unwrap())
+end 'pointerValue'
 
 // writtenFloat is the float that a literal writes under casts and signs, which is how the declarations written of a header hold
 // one, or none for any other expression.

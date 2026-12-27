@@ -3010,7 +3010,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2078: specs/first-class-functions/error.a-compiler-owned-surface-static-is-not-a-function-value.maxon:3:24: 'stdlib.system.file.__ManagedFile.openRead' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives stdlib.system.file.__ManagedFile.openRead(...)'
+error E2078: specs/first-class-functions/error.a-compiler-owned-surface-static-is-not-a-function-value.maxon:3:24: '__ManagedFile.openRead' is a method, and a method is not a function value: wrap the call in a closure, such as 'function(...) gives __ManagedFile.openRead(...)'
 ```
 
 <!-- test: error.an-unknown-static-of-int-is-refused-for-what-it-lacks -->

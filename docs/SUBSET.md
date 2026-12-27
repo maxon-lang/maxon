@@ -2644,7 +2644,8 @@ whose precondition nothing at run time tests (a `Table`'s and a `SideTable`'s `g
 analysis of a direct call proves, and which have no checked form) (the generated `intrinsicJudgedAtCall`, from the
 facts `checked`, `constant=`, `needsAvx2`, `on=`, `runtimeOnly` and `atCall`, and from a row that requires something,
 throws nothing and is no other row's twin), is `E3016` whatever the conditions, whose message says to wrap the type in one of the program's own whose
-method calls it (`refusesBuiltInWitness`). Outside the library tiers a raw member that meets one is
+method calls it (`refusesUnjudgedWitness`). `ForeignPointer.constant`, whose number is written in the source, meets no
+requirement either (`E3992`). Outside the library tiers a raw member that meets one is
 `E3185` at the conformance, in the words of its call (`rawDoorOf` decides it, for the call too). A hidden one does not
 exist outside the library tiers: a call of it is a call of a member the type lacks, and it meets no requirement
 (`ast.methodConcealed`). The built-in elementwise methods (`equals`, `contains`, `containsSequence`) compare the elements by their own

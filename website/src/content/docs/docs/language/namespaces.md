@@ -236,6 +236,10 @@ file whose absolute path, with `/` separators, sorts first byte by byte; each ot
 name. Directories are separate scopes, so a name two directories declare is two names. Locals and parameters
 keep block scope and may shadow a top-level name.
 
+At the head of a member, the name of a built-in type (`u16.max`, `float.fromString`) means that type where the
+program has nothing of the name. A local, a parameter or a field named `u16` is what `u16.max` reads there, and
+so is a top-level binding of that name.
+
 A bare name resolves the same way for every kind of declaration, and the first step that has a declaration
 decides:
 
