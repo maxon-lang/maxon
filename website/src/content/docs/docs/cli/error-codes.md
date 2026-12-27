@@ -674,7 +674,7 @@ The compiler reports it as:
 
 ### E3011 — `unknownType`
 
-A named type resolves to no type: nothing declares it, and it is none of the types the compiler makes for a service or an interface (its handle, owner or request union, or a message's sendError or awaitError) that the one named has. The message says why such a member is missing. Declare the type, or name one that exists.
+A named type resolves to no type: nothing declares it, and it is none of the types the compiler makes for a service or an interface (its handle, owner or request union, or a message's sendError or awaitError) that the one named has. The message says why such a member is missing. Declare the type, or name one that exists. A standard library whose `ForeignPointer` declares `constant`, and whose module `foreign` declares no range of integers `ConstantAddress` for the numbers it takes, is refused at that type: declare the range, or run the compiler with its own standard library.
 
 The compiler reports it as:
 
@@ -718,7 +718,7 @@ A type argument does not meet the bound its type parameter declares where that i
 
 ### E3018 — `semanticUnknownField`
 
-A field access names a field the type does not have.
+A field access names a field the type does not have. The standard library's `ForeignPointer` is refused at its declaration where its fields are not `worker` and `address`, in this order and no others, which the compiler reads by their places: declare those two, or run the compiler with its own standard library.
 
 The compiler reports it as:
 

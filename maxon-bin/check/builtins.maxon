@@ -216,17 +216,18 @@ let writtenAdvice = "write a literal, the name of a constant or of an enum's cas
 function takesWrittenNumber(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, value ast.NodeID, callee String, spec ast.ParamSpec, mutates errs diag.ErrorList) returns bool
 	let t = ast.nodeType(c.typing, node: value)
 	if t == ast.noType then return false
-	let held = ast.libraryTypeNamed(p, ms: ms, module: ast.libraryForeignModule, name: ast.writtenNumberRange)
-	if held == ast.noType then panic("the library declares no {ast.writtenNumberRange}")
-	let range = heldSpan(ms.types, reads: p.types, t: held)
+	let written = ast.writtenNumberBounds(p)
+	// A library without the range is refused where it declares the type (requireReadForeignPointer).
+	if not written.isSome() then return true
+	let range = written.unwrap()
 	// What is no number, an enum's case apart, is refused as for any parameter of a number.
 	if not ast.isIntType(ms.types, reads: p.types, t: t) 'other'
 		if not coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: call), src: t, target: spec.ty, wrong: argumentMismatch(spec, callee: callee, element: false), errs: errs) then return false
 	end 'other'
-	let bounds = "a constant from {range.lo} to {range.hi}"
+	let bounds = "a constant from {range.lo.toString()} to {range.hi.toString()}"
 	var refusal = ""
 	match writtenOperand(c, p: p, ms: ms, operand: value) 'written'
-		value(number) then refusal = "" if number.ge(range.lo) and number.le(range.hi) else "is {number.toString()}, and must be {bounds}"
+		value(number) then refusal = "" if range.holds(number) else "is {number.toString()}, and must be {bounds}"
 		unfolded then return true
 		computed then refusal = "must be {bounds}: {writtenAdvice}"
 	end 'written'

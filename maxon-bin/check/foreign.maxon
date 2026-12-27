@@ -11,6 +11,25 @@ function refusesForeignTarget(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	return true
 end 'refusesForeignTarget'
 
+// requireReadForeignPointer refuses a standard library whose ForeignPointer, where tid is that type, is not what the compiler
+// reads of it: its fields, which the lowering reads by their places, and, where it declares `constant`, the range of the
+// numbers that takes. A check of a call takes the range as given.
+function requireReadForeignPointer(c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+	if not isLibraryType(p, ms: ms, t: tid, module: ast.libraryForeignModule, name: ast.foreignPointerName) then return
+	let off = offsetOf(c, p: p, ms: ms, node: td.id)
+	if not hasPointerFields(p, ms: ms, tid: tid) then checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "the compiler reads the fields '{ast.pointerWorkerName}' and '{ast.pointerAddressName}' of '{td.name}', in this order and no others: declare them so, or run the compiler with its own standard library", errs: errs)
+	for method in td.methods 'methods'
+		if method.name != ast.writtenNumberMember or ast.writtenNumberBounds(p).isSome() then continue 'methods'
+		checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "'{td.name}.{ast.writtenNumberMember}' takes the numbers of '{ast.writtenNumberRange}', and the standard library's module '{ast.libraryForeignModule}' declares no range of integers of that name: declare it, or run the compiler with its own standard library", errs: errs)
+	end 'methods'
+end 'requireReadForeignPointer'
+
+function hasPointerFields(p ast.Project, ms ast.ModuleState, tid ast.TypeID) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() != ast.pointerFieldCount then return false
+	if ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(ast.pointerWorkerField).name != ast.pointerWorkerName then return false
+	return ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(ast.pointerAddressField).name == ast.pointerAddressName
+end 'hasPointerFields'
+
 // supplyForeignEnd gives the foreign type tid its `close`, which ends its worker and is its destructor, its `lastError`, its
 // `keep` and `release`, and its `missingFunctions`. They stand before the other types' declarations ask what a value of it lacks.
 function supplyForeignEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates declared ast.FuncIDList)

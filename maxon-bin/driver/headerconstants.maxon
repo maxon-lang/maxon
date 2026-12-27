@@ -25,8 +25,8 @@ end 'ConstantVerdict'
 
 typealias ConstantPlaces = table.StringMap with Count
 
-// writable are the numbers that a program's pointer constant may have (ast.writtenNumberBounds).
-function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations, writable ast.IntBounds) returns ConstantAnswers
+// numbers are those that a program's pointer constant may have beside 0 (ast.writtenNumberBounds).
+function constantAnswers(program ComparedProgram, constants safeffigen.HeaderConstants, d cheader.HeaderDeclarations, numbers Option with ast.IntBounds) returns ConstantAnswers
 	var named = ConstantPlaces.new()
 	for (i, constant) in constants.enumerated() 'constants'
 		named.insert(constant.name.clone(), value: i as Count)
@@ -37,7 +37,7 @@ function constantAnswers(program ComparedProgram, constants safeffigen.HeaderCon
 		if named.find(here.declared.name, slot: slot) 'named'
 			let there = table.itemAt(constants, at: named.valueAt(slot))
 			if there.isType == (here.kind == ConstantKind.enumType) 'alike'
-				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value, writable: writable))
+				let answer = constantAnswer(here.declared.clone(), at: d.positionOf(there.place), verdict: verdictOf(here, there: there.value, numbers: numbers))
 				answers.push(ConstantAnswer.make(here.kind, answer: answer, place: Option.some(there.place)))
 				continue 'declarations'
 			end 'alike'
@@ -63,12 +63,12 @@ function lackedBy(consumes declared PlacedName, status HeaderStatus, kind Header
 	return answer
 end 'lackedBy'
 
-function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, writable ast.IntBounds) returns ConstantVerdict
+function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, numbers Option with ast.IntBounds) returns ConstantVerdict
 	let fact = try here.gathered() otherwise (missing) 'missing'
 		panic("{missing.text()}")
 	end 'missing'
 	return match fact 'fact'
-		value(value) gives valueVerdict(value, there: there, writable: writable)
+		value(value) gives valueVerdict(value, there: there, numbers: numbers)
 		integers(range) gives enumVerdict(Option.some(range.clone()), there: there)
 		otherType gives enumVerdict(Option.none, there: there)
 		ungathered(why) gives panic("driver: a fact that is not gathered, given as one: {why}")
@@ -76,7 +76,7 @@ function verdictOf(here ComparedConstant, there safeffigen.HeaderValue, writable
 end 'verdictOf'
 
 // valueVerdict is whether a constant of the program has the value that C has by its name, whatever the types of the two.
-function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, writable ast.IntBounds) returns ConstantVerdict
+function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, numbers Option with ast.IntBounds) returns ConstantVerdict
 	match there 'there'
 		unread(why) then return ConstantVerdict.undecided(why.clone())
 		number or
@@ -97,7 +97,7 @@ function valueVerdict(here ProgramValue, there safeffigen.HeaderValue, writable 
 	if isSameValue(here, there: there) then return ConstantVerdict.agrees
 	let pointerThere = pointerOf(there)
 	let text = "it is {here.shown(pointerThere.isSome())} here and {shownThere(there, besidePointer: isPointerValue(here))} there"
-	if pointerThere.isSome() and not writable.holds(pointerThere.unwrap()) then return ConstantVerdict.unwritable(text)
+	if pointerThere.isSome() and not ast.isWritablePointer(pointerThere.unwrap(), numbers: numbers) then return ConstantVerdict.unwritable(text)
 	return ConstantVerdict.differs(text)
 end 'valueVerdict'
 

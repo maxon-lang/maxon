@@ -59,33 +59,62 @@ function boundValue(modID diag.ModuleID, tree Tree, b Bound, mutates errs diag.E
 	return Option.some(v)
 end 'boundValue'
 
-// writtenNumberBounds are the numbers that the library's `ForeignPointer.constant` takes, as the alias of its parameter writes
-// them. It reads the declaration alone, so that a program which is not checked answers too.
-export function writtenNumberBounds(p Project) returns IntBounds
+// writtenNumberBounds are the numbers that the library's `ForeignPointer.constant` takes, as the range alias of its module
+// writes them, or none where the library declares no such range of integers. It reads the declaration alone, so that a
+// program which is not checked answers too.
+export function writtenNumberBounds(p Project) returns Option with IntBounds
 	let found = libraryDeclNamed(p, module: libraryForeignModule, name: writtenNumberRange)
-	if not found.isSome() then panic("the library's {libraryForeignModule} declares no {writtenNumberRange}")
+	if not found.isSome() then return Option.none
 	let ref = found.unwrap()
 	match moduleDecl(p, ref: ref) 'decl'
-		aliasDecl(alias) then return inclusiveBounds(ref.module, tree: p.moduleAt(modIndex(ref.module)).tree, alias: alias)
+		aliasDecl(alias) then return integerAliasBounds(ref.module, tree: p.moduleAt(modIndex(ref.module)).tree, alias: alias)
 		funcDecl or
 		constDecl or
 		typeDecl or
 		enumDecl or
 		unionDecl or
 		interfaceDecl or
-		extensionDecl then panic("{writtenNumberRange} is no typealias")
+		extensionDecl then return Option.none
 	end 'decl'
 end 'writtenNumberBounds'
 
-// inclusiveBounds are the two numbers of a range alias that is written with `to`.
-function inclusiveBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns IntBounds
-	if not alias.inclusive then panic("{alias.name} is no range that includes its upper bound")
+// isWritablePointer is whether a program can write the address as a pointer constant: C's null as `ForeignPointer.none`, and
+// any other where it is one of numbers, which writtenNumberBounds gives.
+export function isWritablePointer(address I128, numbers Option with IntBounds) returns bool
+	if address.isZero() then return true
+	return match numbers 'numbers'
+		some(range) gives range.holds(address)
+		none gives false
+	end 'numbers'
+end 'isWritablePointer'
+
+// integerAliasBounds are the bounds of a typealias of a range of integers, or none for any other, one that names no number
+// or holds none included: its own declaration reports that.
+function integerAliasBounds(modID diag.ModuleID, tree Tree, alias AliasDecl) returns Option with IntBounds
+	if aliasNamesInstance(alias) or alias.number != "" or alias.high.id == (0 as NodeID) then return Option.none
 	var errs = diag.ErrorList.create(0)
-	let lo = boundValue(modID, tree: tree, b: alias.low, errs: errs)
-	let hi = boundValue(modID, tree: tree, b: alias.high, errs: errs)
-	if not lo.isSome() or not hi.isSome() then panic("{alias.name} has a bound that names no number")
-	return IntBounds.make(lo.unwrap(), hi: hi.unwrap())
-end 'inclusiveBounds'
+	match consumes writtenBounds(modID, tree: tree, alias: alias, errs: errs) 'written'
+		some(bounds) then return Option.none if bounds.lo.gt(bounds.hi) else Option.some(bounds.clone())
+		none then return Option.none
+	end 'written'
+end 'integerAliasBounds'
+
+// writtenBounds are the lowest and the highest number of a range of integers, or none after it reported why a bound names
+// none. The lowest is above the highest where the range holds no number.
+function writtenBounds(modID diag.ModuleID, tree Tree, alias AliasDecl, mutates errs diag.ErrorList) returns Option with IntBounds
+	var lo as I128
+	match consumes boundValue(modID, tree: tree, b: alias.low, errs: errs) 'low'
+		some(v) then lo = v
+		none then return Option.none
+	end 'low'
+	var hi as I128
+	match consumes boundValue(modID, tree: tree, b: alias.high, errs: errs) 'high'
+		some(v) then hi = v
+		none then return Option.none
+	end 'high'
+	if not alias.inclusive then hi = hi.sub(I128.one())
+	return Option.some(IntBounds.make(lo, hi: hi))
+end 'writtenBounds'
 
 // boundSpelling is a bound that names a sized integer's limit as the source writes it.
 function boundSpelling(b Bound) returns String
@@ -125,17 +154,11 @@ export function declareRangeAlias(mutates ms ModuleState, p Project, ref DeclRef
 		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: diag.mismatchedRangeBoundTypes(boundSpelling(ad.low), high: boundSpelling(ad.high)), module: ref.module, offset: rangeOff)
 		return
 	end 'mismatched'
-	var lo as I128
-	match consumes boundValue(ref.module, tree: ms.parsed.tree, b: ad.low, errs: errs) 'low'
-		some(v) then lo = v
-		none then return
-	end 'low'
-	var hi as I128
-	match consumes boundValue(ref.module, tree: ms.parsed.tree, b: ad.high, errs: errs) 'high'
-		some(v) then hi = v
-		none then return
-	end 'high'
-	if not ad.inclusive then hi = hi.sub(I128.one())
+	let written = writtenBounds(ref.module, tree: ms.parsed.tree, alias: ad, errs: errs)
+	if not written.isSome() then return
+	let bounds = written.unwrap()
+	let lo = bounds.lo.clone()
+	let hi = bounds.hi.clone()
 	if lo.gt(hi) 'empty'
 		diag.pushSiteError(errs, code: diag.errTypeMismatch, message: diag.emptyIntegerRange(lo.toString(), high: hi.toString()), module: ref.module, offset: rangeOff)
 		return

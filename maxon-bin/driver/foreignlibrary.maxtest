@@ -1,0 +1,119 @@
+// A standard library that is not what the compiler reads: one whose ForeignPointer lacks a declaration or a field, or has
+// another, and one with a file that does not parse.
+
+let comparesConstant = "function main() returns ExitCode\n\tlet made = ForeignPointer.constant(-1)\n\treturn 0 if made == ForeignPointer.none else 1\nend 'main'\n"
+
+let unreadFields = "the compiler reads the fields 'worker' and 'address' of 'ForeignPointer', in this order and no others"
+
+let unreadRange = "'ForeignPointer.constant' takes the numbers of 'ConstantAddress', and the standard library's module 'foreign' declares no range of integers of that name"
+
+// libraryPointers is the path of the checkout's file that declares ForeignPointer, as a compile reads it.
+function libraryPointers() returns String
+	let library = checkoutHome().library.clone()
+	if not library.isSome() then panic("the checkout has no library")
+	return FilePath.joinedSpelling(FilePath.joinedSpelling(library.unwrap(), name: "foreign"), name: "pointers.maxon")
+end 'libraryPointers'
+
+// altered is text with each from replaced by to, and fails where it holds none, so that no case passes by altering nothing.
+function altered(text String, from String, to String) returns String
+	if not text.contains(from) then panic("the library's pointers hold no '{from}'")
+	return text.replace(from, with: to)
+end 'altered'
+
+// saidBeside is what a compile of program says where the library's file of ForeignPointer holds pointers.
+function saidBeside(pointers String, program String) returns diag.ErrorList
+	var made = TestDirectory.make("foreignlibrary", of: "pointers")
+	writeSource(FilePath.joinedSpelling(made.path, name: "main.maxon"), text: program)
+	var held = project.SourceFileList.create(0)
+	held.push(project.SourceFile.make(libraryPointers(), text: pointers.clone()))
+	var errs = diag.ErrorList.create(0)
+	_ = compiledDeclarations(programOfDirectory(made.root.clone()), files: project.SourceFiles.overDisk(held), options: made.process.options(checkoutHome()), errs: errs)
+	made.ended()
+	return errs
+end 'saidBeside'
+
+function errorsSaid(errs diag.ErrorList) returns String
+	var lines = StringArray.create(0)
+	for e in errs 'errors'
+		lines.push(e.format())
+	end 'errors'
+	return lines.joined(separator: "\n")
+end 'errorsSaid'
+
+// mustSayOnly fails unless errs is one error, of code and holding wanted.
+function mustSayOnly(errs diag.ErrorList, code String, wanted String, label String)
+	let said = errorsSaid(errs)
+	if errs.count() != 1 or not said.contains(code) or not said.contains(wanted) then panic("{label}: wanted {code} alone, '{wanted}', and it says:\n{said}")
+end 'mustSayOnly'
+
+function mustSayAmong(errs diag.ErrorList, wanted String, label String)
+	let said = errorsSaid(errs)
+	if not said.contains(wanted) then panic("{label}: wanted '{wanted}', and it says:\n{said}")
+end 'mustSayAmong'
+
+// plannedBeside is the new file of declarations of `total` and of macros, planned beside a staged library with one more
+// module, called module, whose file holds text.
+function plannedBeside(module String, text String, macros String) returns safeffigen.ForeignFile
+	var made = TestDirectory.make("foreignlibrary", of: module)
+	let home = stagedHome(made)
+	let added = made.root.join("stdlib").join(module)
+	table.madeDirectory(added.clone())
+	writeIn(added, name: "Added.maxon", content: text)
+	writeIn(made.root, name: "total.h", content: "int total(int a, int b);\n{macros}")
+	var options = engineOptions(made.process, cTarget: cheader.CTarget.x64Windows)
+	options.home = home.clone()
+	let plan = plannedFor(engineLine(made.root.clone(), tests: false), options: options)
+	made.ended()
+	return match plan.lack 'lack'
+		file(generated, _) gives generated.clone()
+		additions panic("the plan adds to a file that is not there")
+	end 'lack'
+end 'plannedBeside'
+
+// mustWrite fails unless generated writes each of texts and says each of notes of what it leaves out.
+function mustWrite(generated safeffigen.ForeignFile, texts StringArray, notes StringArray)
+	for wanted in texts 'texts'
+		if not generated.text.contains(wanted) then panic("the plan writes no '{wanted}':\n{generated.text}")
+	end 'texts'
+	var said = StringArray.create(0)
+	for note in generated.leftNotes() 'said'
+		said.push(note.sentence())
+	end 'said'
+	let all = said.joined(separator: "\n")
+	for wanted in notes 'notes'
+		if not all.contains(wanted) then panic("the plan does not say '{wanted}':\n{all}")
+	end 'notes'
+end 'mustWrite'
+
+test 'a standard library whose ForeignPointer lacks what the compiler reads of it is refused where it declares the type'
+	let pointers = String.from(fileBytes(libraryPointers()))
+	let renamed = altered(altered(pointers, from: "typealias ConstantAddress", to: "typealias PointerWord"), from: "as ConstantAddress", to: "as PointerWord")
+	mustSayOnly(saidBeside(renamed, program: comparesConstant), code: "E3011", wanted: unreadRange, label: "no range of the name")
+	mustSayAmong(saidBeside(altered(pointers, from: "int(-2147483648 to 65535)", to: "float(0.0 to 1.0)"), program: comparesConstant), wanted: unreadRange, label: "a range of floats")
+	mustSayAmong(saidBeside(altered(pointers, from: "to 65535)", to: "to u64.most)"), program: comparesConstant), wanted: unreadRange, label: "a bound that names no number")
+	let more = altered(pointers, from: "\tlet worker as Count\n", to: "\tlet worker as Count\n\tlet extra = 0 as Count\n")
+	mustSayOnly(saidBeside(more, program: comparesConstant), code: "E3018", wanted: unreadFields, label: "a third field")
+	var fewer = altered(pointers, from: "\tlet worker as Count\n", to: "")
+	fewer = altered(fewer, from: "worker: worker, ", to: "")
+	fewer = altered(fewer, from: "worker: noWorker, ", to: "")
+	fewer = altered(fewer, from: "(worker == other.worker or isConstantAddress(address))", to: "isConstantAddress(address)")
+	mustSayOnly(saidBeside(fewer, program: comparesConstant), code: "E3018", wanted: unreadFields, label: "no field of the worker")
+	// A `constant` that takes nothing has no number for the source to write: the call of it is what is refused.
+	let takesNothing = altered(altered(pointers, from: "constant(number FullRangeInt)", to: "constant()"), from: "address: number\}", to: "address: 0\}")
+	mustSayOnly(saidBeside(takesNothing, program: comparesConstant), code: "E3036", wanted: "expects 0 argument", label: "a constant with no parameter")
+end 'a standard library whose ForeignPointer lacks what the compiler reads of it is refused where it declares the type'
+
+test 'the range of the numbers of a pointer constant is read where it is written with upto'
+	let pointers = altered(String.from(fileBytes(libraryPointers())), from: "to 65535)", to: "upto 65536)")
+	requireClean(saidBeside(pointers, program: comparesConstant), what: "a range written with upto")
+	let past = comparesConstant.replace("constant(-1)", with: "constant(65536)")
+	mustSayOnly(saidBeside(pointers, program: past), code: "E3992", wanted: "from -2147483648 to 65535", label: "a number past the range")
+	let generated = plannedBeside("foreign", text: "typealias ConstantAddress = int(-2147483648 upto 65536)\n", macros: "#define TOTAL_KEPT ((void *)-1)\n#define TOTAL_PAST ((void *)65536)\n")
+	mustWrite(generated, texts: ["let TOTAL_KEPT = ForeignPointer.constant(-1)\n"], notes: ["TOTAL_PAST: is a pointer to an address outside -2147483648 to 65535"])
+end 'the range of the numbers of a pointer constant is read where it is written with upto'
+
+test 'declarations are planned beside a library with no range and a file that does not parse, with a pointer constant left out'
+	let generated = plannedBeside("broken", text: "public function broken(\n", macros: "#define TOTAL_KEPT ((void *)-1)\n#define TOTAL_NULL ((void *)0)\n")
+	mustWrite(generated, texts: ["let TOTAL_NULL = ForeignPointer.none\n", "foreign function total("], notes: ["TOTAL_KEPT: is a pointer to an address, and the standard library declares no numbers that `ForeignPointer.constant` takes"])
+	if generated.text.contains("ForeignPointer.constant(") then panic("the plan writes a pointer constant that no program can:\n{generated.text}")
+end 'declarations are planned beside a library with no range and a file that does not parse, with a pointer constant left out'

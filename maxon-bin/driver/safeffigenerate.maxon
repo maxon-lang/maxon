@@ -88,20 +88,15 @@ function bareOptions(options Options) returns Options
 end 'bareOptions'
 
 // bareProgramAt is a program that declares nothing, as a file at path reads it: what it sees bare no declaration of that file may
-// take the name of.
+// take the name of. A file of the library that does not parse, as one that is being edited, is read as far as the parser
+// recovers, and what it refuses is left to the compile that reads the module.
 function bareProgramAt(options Options, path String) returns ast.Project
-	var errs = diag.ErrorList.create(0)
+	var unsaid = diag.ErrorList.create(0)
 	var p = projectFor(bareOptions(options))
-	project.loadSourceInto(p, path: path, text: bareProgram, errs: errs)
-	return indexedBare(p, errs: errs)
+	project.loadSourceInto(p, path: path, text: bareProgram, errs: unsaid)
+	p.indexNames()
+	return p
 end 'bareProgramAt'
-
-function indexedBare(consumes p ast.Project, errs diag.ErrorList) returns ast.Project
-	if not errs.isEmpty() then panic("driver: the program that declares nothing is not parsed")
-	var indexed = p
-	indexed.indexNames()
-	return indexed
-end 'indexedBare'
 
 // KeptBare is a bareProgramAt that its caller keeps, since each reads the whole library.
 typealias KeptBare = Option with frozen with ast.Project
@@ -116,18 +111,19 @@ end 'keptOrRead'
 // bareProgramThrough is bareProgramAt with every place that it reads read through walk first, so that what changes as it is made is
 // seen by a later look at them.
 function bareProgramThrough(options Options, path String, mutates walk project.Walk) returns ast.Project
-	var errs = diag.ErrorList.create(0)
+	var unsaid = diag.ErrorList.create(0)
 	var p = projectFor(bareOptions(options))
 	let first = p.moduleCount()
-	let memory = project.discoverSourceThrough(p, path: path, text: bareProgram, walk: walk, errs: errs)
+	let memory = project.discoverSourceThrough(p, path: path, text: bareProgram, walk: walk, errs: unsaid)
 	for m in 0 upto p.moduleCount() 'modules'
 		if m == ast.modIndex(p.rootModule) then continue 'modules'
 		for file in p.moduleAt(m).filePaths 'files'
 			_ = walk.digest(file)
 		end 'files'
 	end 'modules'
-	project.parseModules(p, first: first, memory: memory, errs: errs)
-	return indexedBare(p, errs: errs)
+	project.parseModules(p, first: first, memory: memory, errs: unsaid)
+	p.indexNames()
+	return p
 end 'bareProgramThrough'
 
 // bareLibraryAt are the files that bareProgramAt reads: those of every module of its program but its own, which is no file.

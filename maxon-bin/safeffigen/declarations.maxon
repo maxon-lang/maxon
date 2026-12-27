@@ -85,7 +85,7 @@ extension Shapes
 			integer(value, written, isHex) then return numberConstant(name, value: value, isHex: isHex, typeText: try self.constantType(written, reach: reach))
 			floating(bits, isSingle) then return "let {name} = {ast.floatText(bits)} as {ast.ForeignScalar.CFloat.name if isSingle else ast.ForeignScalar.CDouble.name}\n"
 			text(bytes) then return "let {name} = {literalText(bytes)}\n"
-			pointer(address, _, isHex) then return try pointerConstant(name, address: address, isHex: isHex, held: constantNumbers)
+			pointer(address, _, isHex) then return try pointerConstant(name, address: address, isHex: isHex, numbers: constantNumbers)
 			refused(why) then throw LeftOut.because(why.clone())
 			hasParameters then throw LeftOut.because("a macro with parameters")
 		end 'value'
@@ -243,11 +243,19 @@ function numberConstant(name String, value ast.I128, isHex bool, typeText String
 end 'numberConstant'
 
 // pointerConstant is a constant of a pointer that a number is cast to.
-function pointerConstant(name String, address ast.I128, isHex bool, held ast.IntBounds) returns String throws LeftOut
+function pointerConstant(name String, address ast.I128, isHex bool, numbers Option with ast.IntBounds) returns String throws LeftOut
+	if not ast.isWritablePointer(address, numbers: numbers) then throw LeftOut.because(unwritableAddress(numbers))
 	if address.isZero() then return "let {name} = {pointerText}.{ast.pointerNoneName}\n"
-	if not held.holds(address) then throw LeftOut.because("is a pointer to an address outside {held.lo.toString()} to {held.hi.toString()}, which a program gets from C")
 	return "let {name} = {pointerText}.{ast.writtenNumberMember}({integerText(address, isHex: isHex)})\n"
 end 'pointerConstant'
+
+// unwritableAddress is why a pointer whose address is not writable is left out.
+function unwritableAddress(numbers Option with ast.IntBounds) returns String
+	return match numbers 'numbers'
+		some(range) gives "is a pointer to an address outside {range.lo.toString()} to {range.hi.toString()}, which a program gets from C"
+		none gives "is a pointer to an address, and the standard library declares no numbers that `{pointerText}.{ast.writtenNumberMember}` takes"
+	end 'numbers'
+end 'unwritableAddress'
 
 function integerText(value ast.I128, isHex bool) returns String
 	if not isHex then return value.toString()
