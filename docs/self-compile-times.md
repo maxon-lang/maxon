@@ -2037,6 +2037,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 21:30:53 | 2cbdfc41 | A landing plants only the rows of the machine model's planted faults that its change touches | 522978 | 9523 | 9185 | 9059 | 25932288 | 1980.9 | 2083.4 | eric-pc x64-windows | Instructions +2.78% since b8fb05af | 5165 | 120435 | 5.7 | 0.8 | 0.2 | 29541 | — | 258469375921 (index 96.807108, 6eb1e83a) |
 | 2026-12-27 21:36:42 | 8862781d | The fold orders the blocks of a function with a loop only where their layout does not tell | 523017 | 9525 | 9488 | 9072 | 25933376 | 1979.3 | 2082.3 | eric-pc x64-windows | Instructions +2.66% since b8fb05af | 5163 | 120435 | 1.9 | 1.9 | 0.3 | 29880 | — | 257861341474 (index 96.695709, 2cbdfc41) |
 | 2026-12-27 21:49:45 | 87dff424 | A call that a signal breaks off on Linux or macOS is made again, a timed one for the time left | 523022 | 10458 | 9895 | 13772 | 25933568 | 1977.8 | 2079.8 | eric-pc x64-windows | busy machine | 5268 | 120500 | 126.1 | 0.7 | 1.1 | 61703 | — | 257707344961 (index 96.895725, 8862781d) |
+| 2026-12-27 22:11:07 | cd413bcd | A program with no scheduler takes a CPU profile of itself, and is given no scheduler, no monitor and no heap for it | 523498 | 10821 | 10838 | 9035 | 25939072 | 1989.1 | 2089.5 | eric-pc x64-windows | unsettled, Instructions +2.69% since b8fb05af | 5121 | 120723 | 4.0 | 2.5 | 0.6 | 29986 | — | 258263719469 (index 96.730992, per 1000 lines) |
 
 ## Accepted rises
 
@@ -3236,6 +3237,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 21:30:53 | 2cbdfc41 | eric-pc x64-windows | 6 | 49770801 | 11163.7 | 15484 | 1158.5 | 1.998 | 2.21 | 1.82 | — | 31651350 | 2.000 |
 | 2026-12-27 21:36:42 | 8862781d | eric-pc x64-windows | 6 | 49772912 | 11166.8 | 16062 | 1156.1 | 1.998 | 2.51 | 1.93 | — | 31651350 | 2.000 |
 | 2026-12-27 21:49:45 | 87dff424 | eric-pc x64-windows | 6 | 49772906 | 11166.9 | 16156 | 1166.1 | 1.998 | 2.51 | 1.90 | — | 31651350 | 2.000 |
+| 2026-12-27 22:11:07 | cd413bcd | eric-pc x64-windows | 6 | 49796032 | 11168.8 | 15359 | 1153.6 | 1.998 | 2.26 | 1.84 | — | 31651362 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
