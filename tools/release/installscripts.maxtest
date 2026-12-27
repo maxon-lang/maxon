@@ -25,7 +25,7 @@ union Installer
 	function request(root FilePath, version Option with String) returns ProcessRequest
 		var request = match self 'installer'
 			shell gives shellInstall(version)
-			powershell(program) gives powershellInstall(program, version: version)
+			powershell(program) gives powershellInstall(program, directory: parentDirectory(root), version: version)
 		end 'installer'
 		request.environment.upsert("MAXON_INSTALL", value: root.path.clone())
 		return request
@@ -55,14 +55,18 @@ function shellInstall(version Option with String) returns ProcessRequest
 	return request
 end 'shellInstall'
 
-function powershellInstall(program String, version Option with String) returns ProcessRequest
-	let script = standInPath(repositoryRoot, name: "website/public/install.ps1").path.replace("'", with: "''")
+// The installer runs from a copy in the directory, which is the test's own: a path that the child resolved from another place than
+// this process does would find no installer there, where in a checkout it can find another checkout's.
+function powershellInstall(program String, directory FilePath, version Option with String) returns ProcessRequest
+	let copy = directory.join("install.ps1")
+	try copyFile(standInPath(repositoryRoot, name: "website/public/install.ps1"), to: copy, mode: FilePermission.normal) otherwise panic("cannot copy install.ps1")
+	let script = copy.path.replace("'", with: "''")
 	var words = "-Force -NoPathUpdate -NoClaudePlugin"
 	match version 'version'
 		some(number) then words = "-Version {number} {words}"
 		none then break
 	end 'version'
-	return ProcessRequest.of(program, arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "& '{script}' {words}; exit $LASTEXITCODE"], directory: repositoryRoot)
+	return ProcessRequest.of(program, arguments: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "& '{script}' {words}; exit $LASTEXITCODE"], directory: directory.path)
 end 'powershellInstall'
 
 // The compiler that the installed release holds: a script, and on Windows a program that runs, since install.ps1 starts it.
