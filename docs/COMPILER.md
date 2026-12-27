@@ -3178,7 +3178,10 @@ reads (`ast.TestsMet`, `ast.Module.testsMet`), and no note means no second check
   module is noted, whatever the lookup finds (`resolve.meetTestName`, which the lookups of bare and of qualified names go through). A local of the
   name looks nothing up, and a call of a method of the enclosing type is of the method whatever else has the name.
 - **A declaration that others see.** One that a file of tests exports, and an extension in one, whose members and conformances code finds
-  without a name of it, may change what any module means: the second check is of the whole program.
+  without a name of it, may change what any module means: the second check is of the whole program. An extension of an unexported type, enum
+  or union of the same file is as the type's own body, and calls for none (`resolve.extendsTypeOfItsFile`): what a build reads holds no value
+  of it, and a generic function that the tests pass one to is checked against its bounds alone. One in a module of the library calls for
+  it all the same, since the names of its members bring the module to those that write them.
 - **A module that files of tests alone bring.** A module sees the extensions of the modules it names, and those at home of the modules it reaches, and it keeps apart what a build does not see, which only files of tests bring there
   (`ast.ExtensionSource.lackedByBuild`). The module is noted where what a build reads of it is bound to a member that such an
   extension adds, or where one may meet a requirement of an interface, which is looked up by the requirement's name (`check.noteUnbuiltMembers`); and

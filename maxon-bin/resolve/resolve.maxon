@@ -334,13 +334,14 @@ end 'enterSiblings'
 
 // enterTestNames files the names that the module's files of tests declare, those of the typealiases and static lets of their
 // types among them, which a bare name may find (ast.indexFileScopeMembers). One that another module sees, an extension,
-// whose members and conformances code finds without naming it, and a member that hides another type's (nestsUnderOther) may change
-// what any module means.
+// whose members and conformances code finds without naming it, but one of a type of its own file (extendsTypeOfItsFile), and a member
+// that hides another type's (nestsUnderOther) may change what any module means.
 function enterTestNames(mutates r Resolver, p ast.Project)
 	let own = ast.modIndex(r.modID)
 	if not ast.holdsTests(p.moduleAt(own)) then return
 	for d in p.moduleAt(own).decls 'decls'
 		if not ast.isInTests(p.moduleAt(own), offset: d.offset(r.tree)) then continue 'decls'
+		if extendsTypeOfItsFile(r, p: p, d: d) then continue 'decls'
 		if d.isExtension() or d.level() != ast.Visibility.unexported or nestsUnderOther(p, name: d.name()) 'shown'
 			r.met = ast.TestsMet.anywhere
 			continue 'decls'
@@ -349,6 +350,54 @@ function enterTestNames(mutates r Resolver, p ast.Project)
 		r.testNames.insert(ast.nestedAliasMember(d.name()).clone(), value: true)
 	end 'decls'
 end 'enterTestNames'
+
+// extendsTypeOfItsFile is whether d, of a file of tests, is an extension of an unexported type, enum or union of the same file. A build
+// holds no value of one that it does not name, and its generic functions are checked against their bounds and not against what the
+// tests pass them, so the extension changes no more than the type's own body does. One in the library is left out: the names of its
+// members lead the modules that write them to its module (ast.NameIndex.extensionHostsOf).
+function extendsTypeOfItsFile(r Resolver, p ast.Project, d ast.Decl) returns bool
+	let own = ast.modIndex(r.modID)
+	if p.moduleAt(own).tier.isLibrary then return false
+	return match d 'extension'
+		extensionDecl(xd) gives not xd.isInt and declaresBeside(r, p: p, name: ast.extensionOwnerName(r.tree, xd: xd), at: d.offset(r.tree))
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		funcDecl or
+		constDecl or
+		aliasDecl gives false
+	end 'extension'
+end 'extendsTypeOfItsFile'
+
+// declaresBeside is whether the file of the resolver's module that holds the offset at declares an unexported type, enum or union of
+// the name.
+function declaresBeside(r Resolver, p ast.Project, name String, at diag.U32) returns bool
+	return match consumes ast.declarationNamed(p, module: r.modID, name: name) 'declared'
+		some(ref) gives holdsValues(ast.declKindOf(p, ref: ref)) and ast.declLevel(p, ref: ref) == ast.Visibility.unexported and isInFileOf(p.moduleAt(ast.modIndex(r.modID)), offset: ast.moduleDecl(p, ref: ref).offset(r.tree), other: at)
+		none gives false
+	end 'declared'
+end 'declaresBeside'
+
+// isInFileOf is whether one file of the module holds both offsets.
+function isInFileOf(m ast.Module, offset diag.U32, other diag.U32) returns bool
+	return ast.findFileIndex(m.files, offset: offset) == ast.findFileIndex(m.files, offset: other)
+end 'isInFileOf'
+
+// holdsValues is whether a declaration of the kind is a type whose values are its own: one of an interface is of a type that
+// conforms to it, and one of a typealias of what the typealias names.
+function holdsValues(kind ast.DeclKind) returns bool
+	return match kind 'kind'
+		typeDecl or
+		enumDecl or
+		unionDecl gives true
+		interfaceDecl or
+		aliasDecl or
+		funcDecl or
+		constDecl or
+		extensionDecl gives false
+	end 'kind'
+end 'holdsValues'
 
 // nestsUnderOther is whether name is a member's, `Owner.member`, and another declaration has the owner's name: such a member hides the
 // library's of that spelling from an extension of the other type, in any module (hiddenInProgram).
