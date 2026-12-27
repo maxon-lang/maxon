@@ -1,0 +1,166 @@
+// The value of a program that the comparison with headers takes: what an edit changes in its digest, and what it leaves.
+
+let totalsFile = "foreign type Totals has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function measured(mutates cell shapes.Cell, size CSize) returns CInt\n\tforeign function visited(each Visit)\nend 'Totals'\n"
+
+let typesFile = "typealias Visit = function(mutates Totals, CInt) returns CInt\n"
+
+let namesFile = "// The names of the header.\nlet limit = 40 as CInt\nlet label = \"rows\"\nlet ratio = 0.5\nlet isOpen = true\nlet computed = limit + 2\ntypealias Mode = int(0 to 2)\n"
+
+let shapesFile = "export type Cell\n\texport var row as CInt\n\texport var column as CInt16\n\n\texport static function create() returns Self\n\t\treturn Self\{row: 0, column: 0\}\n\tend 'create'\nend 'Cell'\n\nexport type Unreached\n\texport var weight as CInt\n\n\texport static function create() returns Self\n\t\treturn Self\{weight: 0\}\n\tend 'create'\nend 'Unreached'\n"
+
+typealias ProgramFiles = table.StringMap with String
+
+// totalsProgram is the text of each file of the program, by its path below the program's directory.
+function totalsProgram() returns ProgramFiles
+	var files = ProgramFiles.new()
+	files.insert("totals.maxon", value: totalsFile.clone())
+	files.insert("types.maxon", value: typesFile.clone())
+	files.insert("names.maxon", value: namesFile.clone())
+	files.insert("shapes/shapes.maxon", value: shapesFile.clone())
+	return files
+end 'totalsProgram'
+
+// edited is the program with one text of one file replaced, which the file holds.
+function edited(file String, from String, to String) returns ProgramFiles
+	var files = totalsProgram()
+	let text = files.getOr(file, fallback: "").clone()
+	if not text.contains(from) then panic("{file} does not hold {from}")
+	files.insert(file.clone(), value: text.replace(from, with: to))
+	return files
+end 'edited'
+
+// programIn is the program of files, which are written to dir, compiled for x64-linux with its files of tests where withTests.
+function programIn(dir FilePath, files ProgramFiles, withTests bool) returns ast.Project
+	try Directory.createAll(dir.join("shapes")) otherwise panic("a directory cannot be made")
+	for at in files.inKeyOrder() 'files'
+		writeIn(dir, name: files.keyAt(at), content: files.valueAt(at))
+	end 'files'
+	var process = TestProcess.start()
+	let place = programOfDirectory(dir)
+	var options = declarationsOptions(place, options: engineOptions(process, cTarget: cheader.CTarget.x64Linux))
+	options.checksTests = withTests
+	var errs = diag.ErrorList.create(0)
+	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: options, errs: errs)
+	process.ended()
+	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
+	return p
+end 'programIn'
+
+function gatheredOf(files ProgramFiles, withTests bool) returns ComparedProgram
+	let dir = newFilesDirectory("compared-program")
+	let p = programIn(dir, files: files, withTests: withTests)
+	let program = ComparedProgram.of(p, types: foreignLibraryTypes(p))
+	_ = Directory.removeTree(dir)
+	return program
+end 'gatheredOf'
+
+function digestOf(files ProgramFiles) returns String
+	return gatheredOf(files, withTests: false).digest().hex()
+end 'digestOf'
+
+test 'programs that differ in comments, in lines or in what does not cross have one digest'
+	let digest = digestOf(totalsProgram())
+	var laid = totalsProgram()
+	laid.insert("totals.maxon", value: "// Of the rows.\n\n\n{totalsFile.replace("\n\tforeign function visited", with: "\n\n\t// Each in turn.\n\tforeign function visited")}")
+	laid.insert("names.maxon", value: "\n// Others.\n\n{namesFile}")
+	laid.insert("shapes/shapes.maxon", value: "// Moved.\n\n{shapesFile}")
+	table.assertEqStr(digestOf(laid), expected: digest, label: "a comment and lines")
+	table.assertEqStr(digestOf(edited("shapes/shapes.maxon", from: "weight", to: "mass")), expected: digest, label: "a type that no function reaches")
+	table.assertEqStr(digestOf(edited("shapes/shapes.maxon", from: "row: 0,", to: "row: 1,")), expected: digest, label: "a body")
+	var added = totalsProgram()
+	added.insert("shapes/aaa.maxon", value: "export type First\n\texport var n as CInt\n\n\texport static function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\nend 'First'\n")
+	table.assertEqStr(digestOf(added), expected: digest, label: "a type before the others")
+end 'programs that differ in comments, in lines or in what does not cross have one digest'
+
+// ProgramEdit is a text of a file, and the other that stands in its place.
+type ProgramEdit
+	var file as String
+	var from as String
+	var to as String
+
+	static function make(consumes file String, consumes from String, consumes to String) returns ProgramEdit
+		return ProgramEdit{file: file, from: from, to: to}
+	end 'make'
+end 'ProgramEdit'
+
+typealias ProgramEdits = Array with ProgramEdit
+
+// expectApart holds that the program and what each edit makes of it have digests of their own.
+function expectApart(edits ProgramEdits)
+	var digests = [digestOf(totalsProgram())]
+	for edit in edits 'edits'
+		let digest = digestOf(edited(edit.file, from: edit.from, to: edit.to))
+		if digests.contains(digest) then panic("{edit.file}: '{edit.to}' for '{edit.from}' gives the digest of another program")
+		digests.push(digest)
+	end 'edits'
+end 'expectApart'
+
+test 'each edit of what crosses gives another digest'
+	var edits = ProgramEdits.create(0)
+	edits.push(ProgramEdit.make("shapes/shapes.maxon", from: "column as CInt16", to: "column as CInt"))
+	edits.push(ProgramEdit.make("shapes/shapes.maxon", from: "column", to: "place"))
+	edits.push(ProgramEdit.make("types.maxon", from: "Totals, CInt)", to: "Totals, CUint)"))
+	edits.push(ProgramEdit.make("types.maxon", from: "returns CInt", to: "returns CInt64"))
+	edits.push(ProgramEdit.make("totals.maxon", from: "total(a CInt, b CInt)", to: "total(a CInt, b CUint)"))
+	edits.push(ProgramEdit.make("totals.maxon", from: "total(a CInt, b CInt)", to: "total(a CInt)"))
+	edits.push(ProgramEdit.make("totals.maxon", from: "total(a CInt, b CInt)", to: "totals(a CInt, b CInt)"))
+	edits.push(ProgramEdit.make("totals.maxon", from: "mutates cell", to: "cell"))
+	edits.push(ProgramEdit.make("totals.maxon", from: "total.dll", to: "totals.dll"))
+	expectApart(edits)
+end 'each edit of what crosses gives another digest'
+
+test 'each edit of a constant or of a range gives another digest'
+	var edits = ProgramEdits.create(0)
+	edits.push(ProgramEdit.make("names.maxon", from: "int(0 to 2)", to: "int(0 to 3)"))
+	edits.push(ProgramEdit.make("names.maxon", from: "int(0 to 2)", to: "float(0.0 to 2.0)"))
+	edits.push(ProgramEdit.make("names.maxon", from: "limit = 40", to: "limit = 41"))
+	edits.push(ProgramEdit.make("names.maxon", from: "\"rows\"", to: "\"lines\""))
+	edits.push(ProgramEdit.make("names.maxon", from: "0.5", to: "0.25"))
+	edits.push(ProgramEdit.make("names.maxon", from: "isOpen = true", to: "isOpen = false"))
+	edits.push(ProgramEdit.make("names.maxon", from: "limit + 2", to: "limit + 3"))
+	expectApart(edits)
+end 'each edit of a constant or of a range gives another digest'
+
+// An enum of the program does not cross: a number does, whose values may be the enum's.
+test 'a changed enum whose value a constant has gives another digest'
+	let raws = "enum Speed\n\tslow = 1\n\tfast = 2\nend 'Speed'\n\nlet fastest = Speed.fast.rawValue\n"
+	var first = totalsProgram()
+	first.insert("speeds.maxon", value: raws.clone())
+	var second = totalsProgram()
+	second.insert("speeds.maxon", value: raws.replace("fast = 2", with: "fast = 3"))
+	if digestOf(first) == digestOf(second) then panic("the value of an enum's member is not in the digest")
+end 'a changed enum whose value a constant has gives another digest'
+
+test 'what a file of tests declares is not compared, whether the program is compiled with its tests or not'
+	var files = totalsProgram()
+	files.insert("names.maxtest", value: "let rows = 3 as CInt\n\ntypealias Rows = int(0 to 9)\n\ntest 'the rows are there'\n\tif rows != 3 then panic(\"no rows\")\nend 'the rows are there'\n")
+	let bare = gatheredOf(totalsProgram(), withTests: false)
+	let tested = gatheredOf(files, withTests: true)
+	var names = StringArray.create(0)
+	for constant in tested.constants 'constants'
+		names.push(constant.declared.name.clone())
+	end 'constants'
+	if names.contains("rows") or names.contains("Rows") or not names.contains("limit") then panic("compared: {names.joined(separator: ", ")}")
+	table.assertEqStr(tested.digest().hex(), expected: bare.digest().hex(), label: "the program with its tests")
+end 'what a file of tests declares is not compared, whether the program is compiled with its tests or not'
+
+// factRefusal is what the comparison is told that asks for the fact of a constant, empty where it gets it.
+function factRefusal(consumes fact ConstantFact) returns String
+	let constant = ComparedConstant.make(PlacedName.make("limit", at: ast.ErrorLocation.make("names.maxon", line: 2, col: 1)), kind: ConstantKind.constant, fact: fact)
+	let gathered = try constant.gathered() otherwise (missing) 'missing'
+		return missing.text()
+	end 'missing'
+	return match gathered 'gathered'
+		value or
+		integers or
+		otherType gives ""
+		ungathered panic("a fact that was not gathered is given as one")
+	end 'gathered'
+end 'factRefusal'
+
+test 'a fact that was not gathered is refused by its name, and no other is'
+	let refused = factRefusal(ConstantFact.ungathered("the compile holds no value of it"))
+	table.assertEqStr(refused, expected: "driver: the comparison asks for 'limit', which was not gathered of the program: the compile holds no value of it", label: "the refusal")
+	table.assertEqStr(factRefusal(ConstantFact.value(ProgramValue.unknown)), expected: "", label: "a value that is not known")
+	table.assertEqStr(factRefusal(ConstantFact.otherType), expected: "", label: "a type of no integer")
+end 'a fact that was not gathered is refused by its name, and no other is'

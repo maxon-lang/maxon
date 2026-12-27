@@ -141,6 +141,22 @@ test 'a position in a digest is refused, naming its record and field'
 	expectDigestRefusal(inner, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.nodes: the type NodeID is a position")
 end 'a position in a digest is refused, naming its record and field'
 
+test 'a digest writes a map by names in the order of the names, and a list of texts'
+	let src = "type Facts\n\tvar names as table.StringMap with StringArray\nend 'Facts'"
+	let got = digested(src, rows: "digest\tast\tFacts")
+	Expect.contains(got, needle: "(mutates h table.Hasher, v table.StringMap with (Array with String))\n\th.addCount(v.count())\n\tfor slot in v.inKeyOrder() 'slots'\n\t\th.addText(v.keyAt(slot))\n\t\tdigestArrayOfString(h, v: v.valueAt(slot))\n\tend 'slots'\n")
+	Expect.contains(got, needle: "\tfor item in v 'items'\n\t\th.addText(item)\n\tend 'items'\n")
+	expectDigestRefusal("typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar nodes as table.StringMap with NodeID\nend 'Facts'", rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:3: ast.Facts.nodes: the type NodeID is a position")
+end 'a digest writes a map by names in the order of the names, and a list of texts'
+
+test 'a digest writes an Option by its case, in the module of what it may hold'
+	let src = "type Place\n\tvar at as Count\nend 'Place'\n\ntype Facts\n\tvar place as Option with Place\nend 'Facts'"
+	let got = digested(src, rows: "digest\tast\tFacts")
+	Expect.contains(got, needle: "\tdigestOptionOfPlace(h, v: v.place)\n")
+	Expect.contains(got, needle: "function digestOptionOfPlace(mutates h table.Hasher, v Option with Place)\n\tmatch v 'v'\n\t\tsome(p0) then digestOptionOfPlaceSome(h, p0: p0)\n\t\tnone then h.addCount(1)\n\tend 'v'\n")
+	expectDigestRefusal("typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar node as Option with NodeID\nend 'Facts'", rows: "digest\tast\tFacts", says: "core.Option.some.value: the type NodeID is a position")
+end 'a digest writes an Option by its case, in the module of what it may hold'
+
 test 'a basis writes a position as its store does, which a digest of the same record refuses'
 	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
 	let got = digested(src, rows: "basis\tast\tFacts\nplace\tast.Facts.node\town")

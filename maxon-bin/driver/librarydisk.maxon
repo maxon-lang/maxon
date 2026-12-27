@@ -1,0 +1,137 @@
+// The disk as the lookup of `safeffi check` asks it for libraries. Every question of the search about a path goes through LibraryDisk,
+// so that what a lookup rested on is known with its answer.
+
+// LibraryBytes are the bytes of a file that may be a library, or why it is not read.
+union LibraryBytes
+	read(bytes ByteArray)
+	unread(reason String)
+end 'LibraryBytes'
+
+// libraryBytesOf reads the file at path, no further than the size that the system gives of it. A FIFO and a device have none,
+// and the open of one can wait, or its read not end, so such a file is refused unopened.
+function libraryBytesOf(path String) returns LibraryBytes
+	let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
+	let info = try File.info(named) otherwise (e) 'unseen'
+		return LibraryBytes.unread(unreadableReason(e))
+	end 'unseen'
+	if info.isDirectory then return LibraryBytes.unread("it is a directory")
+	if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
+	let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
+		return LibraryBytes.unread(unreadableReason(e))
+	end 'unread'
+	return LibraryBytes.read(bytes)
+end 'libraryBytesOf'
+
+// libraryContentIn is what the bytes of a file are as a library.
+function libraryContentIn(bytes ByteArray) returns LibraryContent
+	let file = try objects.readLibrary(bytes) otherwise (refusal) 'refused'
+		let otherClass = match refusal 'refusal'
+			otherClass gives true
+			notALibrary gives false
+			damaged gives false
+			damagedText gives false
+		end 'refusal'
+		return LibraryContent.unread(refusal.describe(), otherClass: otherClass)
+	end 'refused'
+	return LibraryContent.read(file)
+end 'libraryContentIn'
+
+// isAnythingThere is whether something stands at path: anything but what the system says is not there, as a link to nothing is not.
+function isAnythingThere(path String) returns bool
+	let at = try FilePath.from(path) otherwise return false
+	_ = try File.info(at) otherwise (e) 'unseen'
+		return e != FileAccessError.notFound
+	end 'unseen'
+	return true
+end 'isAnythingThere'
+
+// physicalPath is the path that the filesystem names the file at path by, and path itself where it says none.
+function physicalPath(path String) returns String
+	let at = try FilePath.from(path) otherwise return path.clone()
+	let physical = try at.resolvedPhysically() otherwise return path.clone()
+	return physical.path.clone()
+end 'physicalPath'
+
+// heldFile is what a path holds whose file has these bytes.
+function heldFile(path String, bytes ByteArray) returns cheader.PathHeld
+	let at = try FilePath.from(path) otherwise panic("driver: a file that was read is at no path")
+	let physical = try at.resolvedPhysically() otherwise return cheader.PathHeld.unread
+	return cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical.path.clone())
+end 'heldFile'
+
+// FoundFile is a file that a library is looked for in, read.
+type FoundFile
+	var path as String
+	var content as LibraryContent
+	// shadowed is whether dyld may take, before this file, a library of the system that is in no file.
+	var shadowed as bool
+
+	static function read(path String, consumes content LibraryContent) returns Self
+		return Self{path: path.clone(), content: content, shadowed: false}
+	end 'read'
+
+	static function behindSystem(path String) returns Self
+		return Self{path: path.clone(), content: refusedContent(behindSystemReason), shadowed: true}
+	end 'behindSystem'
+
+	// unjudged is a place where the command cannot tell which file the loader takes, so that it reads none.
+	static function unjudged(path String, reason String) returns Self
+		return Self{path: path.clone(), content: refusedContent(reason), shadowed: false}
+	end 'unjudged'
+end 'FoundFile'
+
+type LibraryDisk
+	// asked are the paths that were asked for, with what each held.
+	var asked as cheader.AskedRecord
+
+	static function new() returns Self
+		return Self{asked: cheader.AskedRecord.new()}
+	end 'new'
+
+	function bytes(mutates self, path String) returns LibraryBytes
+		let found = libraryBytesOf(path)
+		let held = match found 'found'
+			read(bytes) gives heldFile(path, bytes: bytes)
+			unread gives cheader.PathHeld.unread if isAnythingThere(path) else heldForNoFile(path)
+		end 'found'
+		asked.note(path, held: held)
+		return found
+	end 'bytes'
+
+	function content(mutates self, path String) returns LibraryContent
+		return match self.bytes(path) 'bytes'
+			read(bytes) gives libraryContentIn(bytes)
+			unread(reason) gives refusedContent(reason)
+		end 'bytes'
+	end 'content'
+
+	// file is what is at path, whatever that is.
+	function file(mutates self, path String) returns FoundFile
+		return FoundFile.read(path, content: self.content(path))
+	end 'file'
+
+	// fileAt is the file at path, or none where the search goes past what is there: nothing, or a directory.
+	function fileAt(mutates self, path String) returns Option with FoundFile
+		if fileIsThere(path) then return Option.some(self.file(path))
+		asked.note(path, held: heldForNoFile(path))
+		return Option.none
+	end 'fileAt'
+
+	// isTaken is whether a macOS program takes what is at the path beside it for its library, which is then to be read.
+	function isTaken(mutates self, path String) returns bool
+		if isAnythingThere(path) then return true
+		asked.note(path, held: heldForNoFile(path))
+		return false
+	end 'isTaken'
+end 'LibraryDisk'
+
+// heldForNoFile is what a path holds that is taken for one with no file: absent where the reader of headers would find nothing there
+// either, by which a build judges later that an absent path still is (absenceChange).
+function heldForNoFile(path String) returns cheader.PathHeld
+	return match DiskHeaders.make().read(path, most: 0) 'answer'
+		missing gives cheader.PathHeld.absent
+		file or
+		tooLarge or
+		unreadable gives cheader.PathHeld.unread
+	end 'answer'
+end 'heldForNoFile'

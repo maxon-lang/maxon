@@ -1,0 +1,63 @@
+// What a directory of declarations declares, apart from how it is written.
+
+let presentDeclared = "foreign type Total has library \"libtotal.so\"\n\tforeign function total(a CInt) returns CInt\nend 'Total'\n"
+
+let presentBeside = "let limit = 4 as CInt\n\ntype Pair\n\tvar a as CInt\nend 'Pair'\n"
+
+let presentTests = "test 'total is called'\n\t_ = 1\nend 'total is called'\n"
+
+function readPresent(declarations String, beside String, tests String) returns PresentDeclarations
+	let others = [DirectorySource.make("beside.maxon", text: beside.clone()), DirectorySource.make("decls_calls.maxtest", text: tests.clone())]
+	return match consumes presentDeclarations(DirectorySource.make("decls.maxon", text: declarations.clone()), others: others, typeName: "Total", target: ast.Target.linuxX64()) 'read'
+		read(present) gives present
+		unparsed(path, _) panic("{path} does not parse")
+		noType panic("no foreign type is there")
+		typeElsewhere panic("the foreign type is of another target")
+	end 'read'
+end 'readPresent'
+
+function presentDigest(declarations String, beside String, tests String) returns String
+	return readPresent(declarations, beside: beside, tests: tests).declared.digest().hex()
+end 'presentDigest'
+
+test 'the digest of what a directory declares holds no comment, line, body or place'
+	let digest = presentDigest(presentDeclared, beside: presentBeside, tests: presentTests)
+	let laid = presentDigest("// Read again.\n\n\n{presentDeclared}", beside: "\n// Beside.\n{presentBeside.replace("= 4", with: "= 5")}", tests: presentTests.replace("_ = 1", with: "_ = 2"))
+	table.assertEqStr(laid, expected: digest, label: "comments, lines and bodies")
+end 'the digest of what a directory declares holds no comment, line, body or place'
+
+test 'each name that a directory declares is in the digest of it'
+	var digests = StringArray.create(0)
+	digests.push(presentDigest(presentDeclared, beside: presentBeside, tests: presentTests))
+	digests.push(presentDigest(presentDeclared.replace("function total", with: "function totals"), beside: presentBeside, tests: presentTests))
+	digests.push(presentDigest(presentDeclared.replace("a CInt", with: "a CUint"), beside: presentBeside, tests: presentTests))
+	digests.push(presentDigest(presentDeclared.replace("libtotal.so\"", with: "libtotal.so\" + suffix"), beside: "{presentBeside}\nlet suffix = \"\"\n", tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: presentBeside.replace("limit", with: "most"), tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: presentBeside.replace("var a", with: "var b"), tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: "{presentBeside}\n#if os(Windows)\n\tlet other = 1\n#endif\n", tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: presentBeside, tests: presentTests.replace("total is called", with: "total is called twice")))
+	digests.push(presentDigest(presentDeclared.replace("foreign function total(a CInt)", with: "foreign function total(a CInt, b CUint)"), beside: presentBeside, tests: presentTests))
+	digests.push(presentDigest(presentDeclared.replace("foreign function total(a CInt)", with: "foreign function total(a CUint, b CInt)"), beside: presentBeside, tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: "{presentBeside}\nextension Total\n\tfunction twice() returns CInt\n\t\treturn 2\n\tend 'twice'\nend 'Total'\n", tests: presentTests))
+	digests.push(presentDigest(presentDeclared, beside: "{presentBeside}\nextension Total\n\tfunction thrice() returns CInt\n\t\treturn 2\n\tend 'thrice'\nend 'Total'\n", tests: presentTests))
+	var seen = StringArray.create(0)
+	for (i, digest) in digests.enumerated() 'digests'
+		if seen.contains(digest) then panic("edit {i} gives the digest of another directory")
+		seen.push(digest.clone())
+	end 'digests'
+end 'each name that a directory declares is in the digest of it'
+
+test 'a note of a library that no string names is left out where a string names it'
+	let beside = readPresent(presentDeclared, beside: presentBeside, tests: presentTests)
+	var file = ForeignFile.empty()
+	file.assumptions.push(ForeignNote.ofLibrary("total", library: "libtotal.so", text: "is of a library that a string names"))
+	file.assumptions.push(ForeignNote.ofLibrary("other", library: "libother.so", text: "is of a library that none names"))
+	file.assumptions.push(ForeignNote.ofFile("holds of every directory"))
+	let none = StringArray.create(0)
+	let additions = ForeignAdditions.of(file, added: ForeignFunctions.create(0), members: none.clone(), blocks: none.clone(), declarationNames: none.clone(), head: none.clone())
+	var left = StringArray.create(0)
+	for note in additions.withoutNamed(beside.written).asked.assumptions 'notes'
+		left.push(note.sentence())
+	end 'notes'
+	table.assertEqStr(left.joined(separator: "\n"), expected: "other: is of a library that none names\nholds of every directory", label: "the notes that are left")
+end 'a note of a library that no string names is left out where a string names it'

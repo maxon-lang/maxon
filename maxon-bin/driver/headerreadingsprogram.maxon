@@ -1,0 +1,297 @@
+// What the comparison with a library and with C's headers knows of a program: ComparedProgram, gathered here from the checked project.
+// Past it nothing of the comparison has the project, so what a rule needs is a field here, and with that in the digest.
+
+// PlacedName is a declaration of the program and where it stands.
+type PlacedName
+	var name as String
+	var at as ast.ErrorLocation
+
+	static function make(consumes name String, consumes at ast.ErrorLocation) returns PlacedName
+		return PlacedName{name: name, at: at}
+	end 'make'
+end 'PlacedName'
+
+typealias PlacedNames = Array with PlacedName
+
+// ComparedFunction is a `foreign function` with what crosses for it.
+type ComparedFunction
+	var declared as PlacedName
+	var parameters as Crossings
+	var result as Option with Crossing
+
+	static function make(consumes declared PlacedName, consumes parameters Crossings, consumes result Option with Crossing) returns ComparedFunction
+		return ComparedFunction{declared: declared, parameters: parameters, result: result}
+	end 'make'
+end 'ComparedFunction'
+
+typealias ComparedFunctions = Array with ComparedFunction
+
+// ComparedType is a foreign type that names libraries, with its functions in the order of the declaration.
+type ComparedType
+	var declared as PlacedName
+	var libraries as StringArray
+	var functions as ComparedFunctions
+
+	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates source CrossingSource) returns ComparedType
+		let held = ForeignDeclaration.of(p, t: t)
+		let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
+		source.enter(p, ms: ms, entered: t)
+		var functions = ComparedFunctions.create(0)
+		for declared in held.functions(p) 'functions'
+			let f = entry.findMethod(declared.name).unwrap()
+			let parameters = source.parameters(p, ms: ms, f: f)
+			functions.push(ComparedFunction.make(declared.clone(), parameters: parameters, result: source.result(p, ms: ms, f: f)))
+		end 'functions'
+		return ComparedType{declared: held.declared(p), libraries: held.libraries(p), functions: functions}
+	end 'of'
+
+	// lookedUpIn is the type as the lookup in its libraries takes it, for a program that is taken to be in directory.
+	function lookedUpIn(directory String) returns DeclaredLibraryType
+		var names = PlacedNames.create(0)
+		for function_ in functions 'functions'
+			names.push(function_.declared.clone())
+		end 'functions'
+		return DeclaredLibraryType.make(declared.clone(), directory: directory.clone(), libraries: libraries.clone(), functions: names)
+	end 'lookedUpIn'
+end 'ComparedType'
+
+typealias ComparedTypes = Array with ComparedType
+
+enum ConstantKind
+	constant
+	enumType
+end 'ConstantKind'
+
+// ProgramValue is the value of a constant of the program.
+union ProgramValue
+	number(value ast.I128)
+	boolean(value bool)
+	floating(bits Count)
+	text(bytes String)
+	character(text String)
+	// unknown is a value that the check does not know before the program runs.
+	unknown
+
+	function shown() returns String
+		return match self 'value'
+			number(value) gives value.toString()
+			boolean(value) gives "{value}"
+			floating(bits) gives ast.floatText(bits)
+			text(bytes) gives "{bytes:q}"
+			character(text) gives "'{text}'"
+			unknown gives panic("driver: a value that is not known is shown")
+		end 'value'
+	end 'shown'
+end 'ProgramValue'
+
+// ConstantFact is what was gathered of a top-level `let` or `typealias`.
+union ConstantFact
+	value(value ProgramValue)
+	// integers is an integer type of this range.
+	integers(range ast.IntBounds)
+	otherType
+	// ungathered is a declaration of which the compile holds nothing, and why.
+	ungathered(why String)
+end 'ConstantFact'
+
+// FactNotGathered is what the comparison asks for and ComparedProgram does not have, so that no declaration passes for one that
+// agrees where nothing is known of it.
+union FactNotGathered implements Error
+	notGathered(name String, why String)
+
+	function text() returns String
+		return match self 'fact'
+			notGathered(name, why) gives "driver: the comparison asks for '{name}', which was not gathered of the program: {why}"
+		end 'fact'
+	end 'text'
+end 'FactNotGathered'
+
+// ComparedConstant is a top-level `let` or `typealias` that a constant or an enum of C may have the name of.
+type ComparedConstant
+	var declared as PlacedName
+	var kind as ConstantKind
+	var fact as ConstantFact
+
+	static function make(consumes declared PlacedName, kind ConstantKind, consumes fact ConstantFact) returns ComparedConstant
+		return ComparedConstant{declared: declared, kind: kind, fact: fact}
+	end 'make'
+
+	// gathered is the fact, for the comparison alone, which asks for no other than one it needs.
+	function gathered() returns ConstantFact throws FactNotGathered
+		return match fact 'fact'
+			ungathered(why) throws FactNotGathered.notGathered(declared.name.clone(), why: why.clone())
+			value or
+			integers or
+			otherType gives fact.clone()
+		end 'fact'
+	end 'gathered'
+end 'ComparedConstant'
+
+typealias ComparedConstants = Array with ComparedConstant
+
+type ComparedProgram
+	var target as ast.Target
+	// wideUnit is the alias of the module 'foreign' for a wchar_t's width, and wideBytes that width.
+	var wideUnit as String
+	var wideBytes as Count
+	var types as ComparedTypes
+	// constants are those of each directory that declares one of the types, in the order of their declarations, but for those of
+	// files of tests: a build has none, and compares as `maxon test` does.
+	var constants as ComparedConstants
+
+	// of gathers what is compared of the foreign types of p, in their order, and beside them. p compiled with no error.
+	static function of(p ast.Project, types ast.TypeIDList) returns ComparedProgram
+		let ms = ast.ModuleState.ofProject()
+		var reads = ast.TargetReads.none()
+		let scope = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
+		var source = CrossingSource.of(scope.clone())
+		var compared = ComparedTypes.create(0)
+		for t in types 'types'
+			compared.push(ComparedType.of(p, ms: ms, t: t, source: source))
+		end 'types'
+		return ComparedProgram{target: p.targetReadBy(reads).clone(), wideUnit: scope.wideUnit(), wideBytes: scope.textUnitBytes(true), types: compared, constants: comparedConstants(p, ms: ms, types: types)}
+	end 'of'
+
+	// ofEntry is of the one foreign type called typeName that the file at output declares, or of no type where it declares none.
+	static function ofEntry(p ast.Project, typeName String, output String) returns ComparedProgram
+		var types = ast.TypeIDList.create(0)
+		for t in foreignLibraryTypes(p) 'declared'
+			let declared = ForeignDeclaration.of(p, t: t).declared(p)
+			if declared.name != typeName then continue 'declared'
+			let authored = project.authoredPath(p, path: declared.at.file)
+			if project.samePlace(authored.unwrap() if authored.isSome() else declared.at.file, b: output) then types.push(t)
+		end 'declared'
+		return ComparedProgram.of(p, types: types)
+	end 'ofEntry'
+
+	// digest is of all of it but the places, which say only where a line about it points.
+	function digest() returns table.Digest
+		var h = table.Hasher.new()
+		digestComparedProgram(h, v: self)
+		return h.digest()
+	end 'digest'
+end 'ComparedProgram'
+
+// comparedConstants are the constants and number types of the modules that declare one of the types, each module once.
+function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ComparedConstants
+	var modules = DeclaringModules.create(0)
+	var constants = ComparedConstants.create(0)
+	for t in types 'types'
+		let module = ForeignDeclaration.of(p, t: t).module
+		if modules.contains(module) then continue 'types'
+		modules.push(module)
+		addConstantsOf(constants, p: p, ms: ms, module: module)
+	end 'types'
+	return constants
+end 'comparedConstants'
+
+typealias DeclaringModules = Array with diag.ModuleID
+
+function addConstantsOf(mutates constants ComparedConstants, p ast.Project, ms ast.ModuleState, module diag.ModuleID)
+	let m = ast.modIndex(module)
+	for (i, declaration) in p.moduleAt(m).decls.enumerated() 'declarations'
+		let found = programName(declaration)
+		if not found.isSome() then continue 'declarations'
+		let named = found.unwrap()
+		if ast.isInTests(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(named.node)) then continue 'declarations'
+		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("a declaration past its range"))
+		let fact = match named.kind 'kind'
+			constant gives constantFact(p, ms: ms, ref: ref)
+			enumType gives typeFact(p, ms: ms, ref: ref)
+		end 'kind'
+		constants.push(ComparedConstant.make(PlacedName.make(named.name.clone(), at: declaredAt(p, m: m, node: named.node)), kind: named.kind, fact: fact))
+	end 'declarations'
+end 'addConstantsOf'
+
+// ProgramName is a top-level declaration of the program that a constant or an enum of C may have the name of.
+type ProgramName
+	var name as String
+	var node as ast.NodeID
+	var kind as ConstantKind
+
+	static function make(consumes name String, node ast.NodeID, kind ConstantKind) returns ProgramName
+		return ProgramName{name: name, node: node, kind: kind}
+	end 'make'
+end 'ProgramName'
+
+function programName(declaration ast.Decl) returns Option with ProgramName
+	return match declaration 'declaration'
+		constDecl(c) gives Option.some(ProgramName.make(c.name.clone(), node: c.id, kind: ConstantKind.constant))
+		aliasDecl(a) gives Option.some(ProgramName.make(a.name.clone(), node: a.id, kind: ConstantKind.enumType))
+		funcDecl or
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		interfaceDecl or
+		extensionDecl gives Option.none
+	end 'declaration'
+end 'programName'
+
+function constantFact(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ConstantFact
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ref) otherwise return ConstantFact.ungathered("the compile holds no value of it")
+	return ConstantFact.value(programValue(p, ms: ms, ref: ref, value: value))
+end 'constantFact'
+
+function programValue(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, value ast.ConstValue) returns ProgramValue
+	let number = oneNumber(value.number)
+	if number.isSome() then return ProgramValue.number(number.unwrap())
+	// A bool has no number, and only a literal's value is known.
+	if ast.typeKind(ms.types, reads: p.types, t: value.ty) == ast.TypeKind.primBool 'bool'
+		let node = ast.constantValueNode(p, ref: ref)
+		if p.moduleAt(ast.modIndex(ref.module)).tree.kindOf(node) != ast.NodeKind.boolLit 'computed'
+			return ProgramValue.unknown
+		end 'computed'
+		return ProgramValue.boolean(ast.boolLitValue(p.moduleAt(ast.modIndex(ref.module)).tree, id: node))
+	end 'bool'
+	if ast.isFloatType(ms.types, reads: p.types, t: value.ty) 'float'
+		var bits = writtenFloat(p.moduleAt(ast.modIndex(ref.module)).tree, e: ast.constantValueNode(p, ref: ref))
+		if value.hasFolded then bits = Option.some(value.folded.value.lo)
+		if not bits.isSome() then return ProgramValue.unknown
+		return ProgramValue.floating(crossingBits(p, ms: ms, t: value.ty, bits: bits.unwrap()))
+	end 'float'
+	if not value.hasFolded then return ProgramValue.unknown
+	return match value.folded.kind 'folded'
+		integer gives ProgramValue.number(value.folded.value.clone())
+		string gives ProgramValue.text(value.folded.text.clone())
+		character gives ProgramValue.character(value.folded.text.clone())
+		float or
+		value gives ProgramValue.unknown
+	end 'folded'
+end 'programValue'
+
+// writtenFloat is the float that a literal writes under casts and signs, which is how the declarations written of a header hold
+// one, or none for any other expression.
+function writtenFloat(tree ast.Tree, e ast.NodeID) returns Option with Count
+	let kind = tree.kindOf(e)
+	if kind == ast.NodeKind.floatLit then return Option.some(ast.floatLitBits(tree, id: e))
+	if kind == ast.NodeKind.castExpr then return writtenFloat(tree, e: ast.castExprE(tree, id: e))
+	if kind != ast.NodeKind.unaryExpr or ast.unaryExprOp(tree, id: e) != "-" then return Option.none
+	let negated = writtenFloat(tree, e: ast.unaryExprE(tree, id: e))
+	if not negated.isSome() then return Option.none
+	return Option.some(ast.floatNegate(negated.unwrap()))
+end 'writtenFloat'
+
+// oneNumber is the integer that the check knows a constant to be, or none where it knows a range or nothing.
+function oneNumber(number ast.ConstNumber) returns Option with ast.I128
+	return match number 'number'
+		between(low, high) gives Option.some(low.clone()) if low.eq(high) else Option.none
+		noNumber or
+		rawsRefused gives Option.none
+	end 'number'
+end 'oneNumber'
+
+// crossingBits are the bits of a float constant as C gets it, which a `CFloat` rounds.
+function crossingBits(p ast.Project, ms ast.ModuleState, t ast.TypeID, bits Count) returns Count
+	let scalar = ast.foreignScalarName(p, ms: ms, t: t)
+	if scalar.isSome() and scalar.unwrap() == ast.ForeignScalar.CFloat.name then return ast.floatSingleNearest(bits)
+	return bits
+end 'crossingBits'
+
+function typeFact(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns ConstantFact
+	let declared = ast.declType(p, ms: ms, ref: ref)
+	if not declared.isSome() then return ConstantFact.ungathered("the compile holds no type of it")
+	let t = declared.unwrap()
+	if ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.intRange then return ConstantFact.otherType
+	var reads = ast.TargetReads.none()
+	return ConstantFact.integers(ast.rangeOf(ast.typeEntry(ms.types, reads: p.types, t: t), targetReads: reads))
+end 'typeFact'

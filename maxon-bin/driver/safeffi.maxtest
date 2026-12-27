@@ -17,14 +17,14 @@ let farFile = "window.maxon"
 
 // declaring is one foreign type in file that names libraries and declares functions, the first on line 2.
 function declaring(libraries StringArray, functions StringArray, file String) returns DeclaredLibraryTypes
-	var declared = DeclaredFunctions.create(0)
+	var declared = PlacedNames.create(0)
 	var line = 2 as Count
 	for name in functions 'functions'
-		declared.push(DeclaredFunction.make(name.clone(), at: ast.ErrorLocation.make(file.clone(), line: line, col: 2)))
+		declared.push(PlacedName.make(name.clone(), at: ast.ErrorLocation.make(file.clone(), line: line, col: 2)))
 		line = table.successor(line)
 	end 'functions'
 	var types = DeclaredLibraryTypes.create(0)
-	types.push(DeclaredLibraryType.make(ast.noType, name: "Totals", at: ast.ErrorLocation.make(file.clone(), line: 1, col: 1), libraries: libraries.clone(), functions: declared))
+	types.push(DeclaredLibraryType.make(PlacedName.make("Totals", at: ast.ErrorLocation.make(file.clone(), line: 1, col: 1)), directory: project.parentDir(file), libraries: libraries.clone(), functions: declared))
 	return types
 end 'declaring'
 
@@ -744,6 +744,30 @@ test 'two --library= files that answer for a re-exported library are an error, a
 	let inNeeded = "window.maxon:4:2: 'total_of_every_row' is found in {checkedLibraries}/libtotal-macho-arm64.dylib, a needed library of libforward-macho-arm64.dylib\n"
 	mustRead(saidBy(findings), wanted: "{elsewhere}{inNeeded}libforward-macho-arm64.dylib ({forward}): 2 of 3 functions found\n  re-exports {reexport}, which was not read: {files} it; name one of them\n{needed}1 not found; 2 needed libraries not read\nsafeffi check: {files} {reexport}; name one of them")
 	mustHold(not findings.complete(), what: "two files that answer for a re-exported library")
+	made.ended()
+end
+
+// askedIn are what the lookups of `total_again` asked the disk for below dir, by the last names.
+function askedIn(dir String) returns StringArray
+	let below = "{FilePath.toSlash(dir)}/"
+	let library = "{dir}/{machoForwardLibrary}"
+	let findings = findingsOf(macosOn(ast.TargetArch.arm64), libraries: [machoForwardLibrary], functions: ["total_again"], named: [library.clone()], places: StringArray.create(0))
+	var lines = StringArray.create(0)
+	for asked in findings.asked 'asked'
+		if not FilePath.toSlash(asked.path).startsWith(below) then panic("{asked.path} was asked for")
+		lines.push(FilePath.toSlash(askedLine(asked)).replace(below, with: ""))
+	end 'asked'
+	return lines
+end 'askedIn'
+
+test 'a lookup gives each library that it read, with those that are re-exported and needed, and those that were not there'
+	let read = askedIn(checkedLibraries)
+	if read != ["read {machoForwardLibrary}", "read {machoRowLibrary}", "read {machoNeededByForward}"] then panic("asked for: {read.joined(separator: ", ")}")
+	var made = TestDirectory.make("safeffi", of: "asked")
+	let alone = made.madeBelow("alone")
+	_ = copyOf(machoForwardLibrary, directory: alone, name: machoForwardLibrary)
+	let absent = askedIn(alone)
+	if absent != ["read {machoForwardLibrary}", "absent {machoRowLibrary}", "absent {machoNeededByForward}"] then panic("asked for: {absent.joined(separator: ", ")}")
 	made.ended()
 end
 

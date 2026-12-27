@@ -358,10 +358,17 @@ function mustHaveDigest(path String, digest table.Digest)
 	if not text.isSome() or not digest.equals(project.contentDigest(text.unwrap())) then panic("{path} has not the digest of its file")
 end 'mustHaveDigest'
 
-// askedLine says what was asked, and holds the digest of a file that was read.
+function mustBeRead(path String, digest table.Digest, identity String)
+	mustHaveDigest(path, digest: digest)
+	let at = try FilePath.from(path) otherwise panic("{path} is no path")
+	let named = try at.resolvedPhysically() otherwise panic("{path} has no name of the filesystem's")
+	if identity != named.path then panic("{path} is known as {identity}, not {named.path}")
+end 'mustBeRead'
+
+// askedLine says what was asked, and holds the digest and the name of a file that was read.
 function askedLine(asked cheader.AskedPath) returns String
 	match asked.held 'held'
-		read(digest) then mustHaveDigest(asked.path, digest: digest)
+		read(digest, identity) then mustBeRead(asked.path, digest: digest, identity: identity)
 		absent or
 		unread then break
 	end 'held'
@@ -391,11 +398,10 @@ test 'the reading of a plan gives each path it rested on, in order, with a heade
 	process.ended()
 	var lines = StringArray.create(0)
 	for asked in plan.reading.askedPaths() 'asked'
-		if asked.path.endsWith("engine_second.h") or asked.path.endsWith("engine_gone.h") then lines.push(askedLine(asked))
+		if asked.path.endsWith("engine_second.h") or asked.path.endsWith("engine_gone.h") or asked.path == library then lines.push(askedLine(asked))
 	end 'asked'
-	let expected = ["absent engine_second.h", "absent {one.path}/engine_second.h", "read {two.path}/engine_second.h", "absent {one.path}/engine_gone.h", "absent {two.path}/engine_gone.h"]
+	let expected = ["absent engine_second.h", "absent {one.path}/engine_second.h", "read {two.path}/engine_second.h", "absent {one.path}/engine_gone.h", "absent {two.path}/engine_gone.h", "read {library}"]
 	if lines != expected then panic("the reading rested on:\n{lines.joined(separator: "\n")}")
-	mustHaveDigest(library, digest: plan.reading.libraryDigest)
 	_ = Directory.removeTree(dir)
 end 'the reading of a plan gives each path it rested on, in order, with a header found in the second include directory'
 
@@ -434,7 +440,7 @@ function comparedIn(dir FilePath, line GenerationLine) returns CheckedDirectory
 	var errs = diag.ErrorList.create(0)
 	let p = compiledDeclarations(place, files: project.SourceFiles.disk(), options: checked, errs: errs)
 	if errs.count() > 0 then panic("the program does not compile: {joinErrors(errs)}")
-	let compared = comparedEntry(p, line: plan.line, reading: plan.reading.clone(), options: checked)
+	let compared = comparedEntry(ComparedProgram.ofEntry(p, typeName: line.typeName, output: line.output), line: plan.line, reading: plan.reading.clone(), options: checked)
 	process.ended()
 	return compared
 end 'comparedIn'
@@ -479,6 +485,40 @@ function comparedWithGone(dir FilePath, library String, cTarget cheader.CTarget)
 	writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: library, functions: "{totalDeclared}\tforeign function total_gone(a CInt) returns CInt\n"))
 	return comparedIn(dir, line: entryLine(dir, typeName: "Total", library: library, output: "decls.maxon", cTarget: cTarget))
 end 'comparedWithGone'
+
+test 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
+	let dir = newFilesDirectory("engine-compared-paths")
+	writeIn(dir, name: "total.h", content: "int total_again(int a, int b);\n")
+	let library = "libforward-macho-arm64.dylib"
+	writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: library, functions: "\tforeign function total_again(a CInt, b CInt) returns CInt\n"))
+	let line = entryLine(dir, typeName: "Total", library: library, output: "decls.maxon", cTarget: cheader.CTarget.arm64Macos)
+	let findings = match comparedIn(dir, line: line) 'compared'
+		compared(findings, _) gives findings.clone()
+		uncompiled or
+		noForeignType panic("nothing was compared")
+	end 'compared'
+	var process = TestProcess.start()
+	let reading = plannedFor(line, options: engineOptions(process, cTarget: line.cTarget)).reading.clone()
+	process.ended()
+	var lines = StringArray.create(0)
+	for asked in reading.comparedPaths(findings) 'asked'
+		lines.push(askedLine(asked))
+	end 'asked'
+	var expected = StringArray.create(0)
+	for asked in reading.askedPaths() 'read'
+		expected.push(askedLine(asked))
+	end 'read'
+	if not expected.contains("read {line.library}") or not expected.contains("read {line.header}") then panic("the reading rested on:\n{expected.joined(separator: "\n")}")
+	// The host's own loader looks for a needed library by the host's rules.
+	var named = 0 as Count
+	for asked in findings.asked 'looked'
+		expected.push(askedLine(asked))
+		if asked.path.endsWith("librow-cpp-macho-arm64.dylib") or asked.path.endsWith("libtotal-macho-arm64.dylib") then named = table.successor(named)
+	end 'looked'
+	if named < 2 then panic("the lookup asked for:\n{expected.joined(separator: "\n")}")
+	if lines != expected then panic("the comparison rested on:\n{lines.joined(separator: "\n")}\nnot:\n{expected.joined(separator: "\n")}")
+	_ = Directory.removeTree(dir)
+end 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
 
 test 'a function that the library lacks is a difference, unless a library that it needs was not read'
 	let dir = newFilesDirectory("engine-lacks")

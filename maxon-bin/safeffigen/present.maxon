@@ -49,7 +49,9 @@ typealias FieldsByName = table.StringMap with StringArray
 
 typealias NameSet = table.StringMap with bool
 
-export type PresentDeclarations implements Cloneable
+// DirectoryDeclarations is what the directory declares: all that decides whether it lacks anything, and all that is digested of it.
+// Where and how that is written is DirectoryText's, so that an edit of a line or of a comment leaves the digest.
+export type DirectoryDeclarations implements Cloneable
 	var tops as DeclaredByName
 	// fields are those of each `type` of the directory.
 	var fields as FieldsByName
@@ -68,22 +70,17 @@ export type PresentDeclarations implements Cloneable
 	// type there.
 	var branchNames as NameSet
 	var branchFunctions as NameSet
-	// sources are the texts of the files of sources, the declarations first.
-	var sources as StringArray
-	// marks are those of the files beside the declarations, and declarationMarks those of the declarations.
-	var marks as OpenMarks
-	var declarationMarks as OpenMarks
-	// endsAt is where members are added to the declarations, and indent what each of their lines starts with: after the line of
-	// the last function of the foreign type that the target compiles, or with none the start of the line of its `end`. Where
-	// isInLine it is the `end` itself, which something stands before on its line.
-	export var endsAt as Count
-	export var indent as String
-	export var isInLine as bool
 
 	// none is what a new file is written beside.
-	export static function none() returns PresentDeclarations
-		return PresentDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), branchNames: NameSet.new(), branchFunctions: NameSet.new(), sources: StringArray.create(0), marks: OpenMarks.create(0), declarationMarks: OpenMarks.create(0), endsAt: 0, indent: "", isInLine: false}
+	export static function none() returns DirectoryDeclarations
+		return DirectoryDeclarations{tops: DeclaredByName.new(), fields: FieldsByName.new(), functions: NameSet.new(), members: NameSet.new(), tests: NameSet.new(), typeNames: NameSet.new(), libraryNames: NameSet.new(), signatures: SignaturesByName.new(), branchNames: NameSet.new(), branchFunctions: NameSet.new()}
 	end 'none'
+
+	export function digest() returns table.Digest
+		var h = table.Hasher.new()
+		digestDirectoryDeclarations(h, v: self)
+		return h.digest()
+	end 'digest'
 
 	function declares(name String) returns bool
 		return tops.has(name)
@@ -143,35 +140,6 @@ export type PresentDeclarations implements Cloneable
 		end 'tops'
 		return all
 	end 'names'
-
-	// namesString is whether a source writes text as a string.
-	function namesString(text String) returns bool
-		for source in sources 'sources'
-			if source.contains(literalText(text)) then return true
-		end 'sources'
-		return false
-	end 'namesString'
-
-	// holdsComment is whether a source has a comment that says text on one line.
-	function holdsComment(text String) returns bool
-		let line = commentLine(text)
-		for source in sources 'sources'
-			if source.contains(line) then return true
-		end 'sources'
-		return false
-	end 'holdsComment'
-
-	// openMarks are the marks that stand in the files as they were read.
-	export function openMarks() returns OpenMarks
-		var all = declarationMarks.clone()
-		all.append(marks.clone())
-		return all
-	end 'openMarks'
-
-	// marksBeside are those of the files beside the declarations.
-	export function marksBeside() returns OpenMarks
-		return marks.clone()
-	end 'marksBeside'
 
 	// declare keeps the first kind that a source gives a name: one that a file of sources declares is no `other`.
 	function declare(mutates self, name String, kind Declared)
@@ -267,9 +235,15 @@ export type PresentDeclarations implements Cloneable
 		self.takeNames(x.methods, statics: x.statics, aliases: x.aliases)
 	end 'takeExtension'
 
+	// takeModule is take of m, which is kept for its marks.
+	function takeModule(mutates self, consumes m ast.ParsedModule, mutates modules ParsedModules, typeName String, isTests bool)
+		self.take(m, typeName: typeName, isTests: isTests)
+		modules.push(m)
+	end 'takeModule'
+
 	// takeBranches keeps what the module m, read with every branch of its conditions, declares.
 	function takeBranches(mutates self, m ast.ParsedModule, typeName String, isTests bool)
-		var every = PresentDeclarations.none()
+		var every = DirectoryDeclarations.none()
 		every.take(m, typeName: typeName, isTests: isTests)
 		for at in every.tops.inTableOrder() 'tops'
 			branchNames.insert(every.tops.keyAt(at).clone(), value: true)
@@ -296,6 +270,90 @@ export type PresentDeclarations implements Cloneable
 		end 'decls'
 		return found.marks.clone()
 	end 'marksOf'
+end 'DirectoryDeclarations'
+
+// DirectoryText is how the directory is written, which the text of what is added alone rests on.
+export type DirectoryText implements Cloneable
+	// sources are the texts of the files of sources, the declarations first.
+	var sources as StringArray
+	// marks are those of the files beside the declarations, and declarationMarks those of the declarations.
+	var marks as OpenMarks
+	var declarationMarks as OpenMarks
+	// endsAt is where members are added to the declarations, and indent what each of their lines starts with: after the line of
+	// the last function of the foreign type that the target compiles, or with none the start of the line of its `end`. Where
+	// isInLine it is the `end` itself, which something stands before on its line.
+	export var endsAt as Count
+	export var indent as String
+	export var isInLine as bool
+
+	static function none() returns DirectoryText
+		return DirectoryText{sources: StringArray.create(0), marks: OpenMarks.create(0), declarationMarks: OpenMarks.create(0), endsAt: 0, indent: "", isInLine: false}
+	end 'none'
+
+	// namesString is whether a source writes text as a string.
+	function namesString(text String) returns bool
+		for source in sources 'sources'
+			if source.contains(literalText(text)) then return true
+		end 'sources'
+		return false
+	end 'namesString'
+
+	// holdsComment is whether a source has a comment that says text on one line.
+	function holdsComment(text String) returns bool
+		let line = commentLine(text)
+		for source in sources 'sources'
+			if source.contains(line) then return true
+		end 'sources'
+		return false
+	end 'holdsComment'
+
+	// openMarks are the marks that stand in the files as they were read.
+	export function openMarks() returns OpenMarks
+		var all = declarationMarks.clone()
+		all.append(marks.clone())
+		return all
+	end 'openMarks'
+
+	// marksBeside are those of the files beside the declarations.
+	export function marksBeside() returns OpenMarks
+		return marks.clone()
+	end 'marksBeside'
+
+	function takeMarks(mutates self, consumes found OpenMarks, isDeclarations bool)
+		if isDeclarations then declarationMarks = found.clone()
+		if not isDeclarations then marks.append(found)
+	end 'takeMarks'
+
+	// placeEnd finds where members are added to the foreign type of the declarations, whose tree is given.
+	function placeEnd(mutates self, declarations DirectorySource, tree ast.Tree, foreignType ast.TypeDecl)
+		let text = declarations.text.clone()
+		var last = Option.none as Option with Count
+		for method in foreignType.methods 'methods'
+			let at = tree.reportStartOf(method.id) if isForeignFunction(method) else tree.startOf(method.closer)
+			if not last.isSome() or (at as Count) > last.clone().unwrap() then last = Option.some(at as Count)
+		end 'methods'
+		if last.isSome() 'after'
+			let at = last.unwrap()
+			isInLine = false
+			endsAt = endOfDeclarationLine(declarations, from: at)
+			indent = indentationAt(text, at: at)
+			return
+		end 'after'
+		let closer = tree.startOf(foreignType.closer) as Count
+		let start = lineStartOf(text, at: closer)
+		isInLine = not text.sliceBytes(start, endPos: closer).trim().isEmpty()
+		endsAt = closer if isInLine else start
+		indent = "{indentationAt(text, at: closer)}\t"
+	end 'placeEnd'
+end 'DirectoryText'
+
+export type PresentDeclarations implements Cloneable
+	export var declared as DirectoryDeclarations
+	export var written as DirectoryText
+
+	static function none() returns PresentDeclarations
+		return PresentDeclarations{declared: DirectoryDeclarations.none(), written: DirectoryText.none()}
+	end 'none'
 end 'PresentDeclarations'
 
 // MarkPlaces gathers the marks of one file.
@@ -399,25 +457,25 @@ export function presentDeclarations(declarations DirectorySource, others Directo
 	for source in sources 'sources'
 		let isTests = source.path.endsWith(ast.testFileExtension)
 		match consumes parsedSource(source, target: target) 'source'
-			parsed(m) then present.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
+			parsed(m) then present.declared.takeModule(m, modules: modules, typeName: typeName, isTests: isTests)
 			refused(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
 		end 'source'
 		if source.text.contains(conditionStart) 'conditional'
 			match consumes everyBranchOf(source) 'every'
-				parsed(m) then present.takeBranches(m, typeName: typeName, isTests: isTests)
+				parsed(m) then present.declared.takeBranches(m, typeName: typeName, isTests: isTests)
 				refused(errors) then return ReadPresent.unparsed(source.path.clone(), errors: errors)
 			end 'every'
 		end 'conditional'
-		if not isTests then present.sources.push(source.text.clone())
+		if not isTests then present.written.sources.push(source.text.clone())
 	end 'sources'
 	let own = try modules.get(0) otherwise panic("safeffigen: the declarations are not parsed")
 	let foreignType = foreignTypeOf(own, typeName: typeName)
 	if not foreignType.isSome() then return withoutType(declarations, typeName: typeName)
-	present.placeEnd(declarations, tree: own.tree, foreignType: foreignType.unwrap())
+	present.written.placeEnd(declarations, tree: own.tree, foreignType: foreignType.unwrap())
 	// After every file is taken: a name that one of them declares is no mark in another.
 	for (at, m) in modules.enumerated() 'marks'
-		let found = present.marksOf(m, source: try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source"))
-		present.takeMarks(found, isDeclarations: at == 0)
+		let found = present.declared.marksOf(m, source: try sources.get(at as ElementIndex) otherwise panic("safeffigen: a module with no source"))
+		present.written.takeMarks(found, isDeclarations: at == 0)
 	end 'marks'
 	return ReadPresent.read(present)
 end 'presentDeclarations'
@@ -428,8 +486,8 @@ export union MarkedText
 	unparsed(errors diag.ErrorList)
 end 'MarkedText'
 
-// marksOfDeclarations are the marks of the declarations as source has them, beside what present was read from.
-export function marksOfDeclarations(source DirectorySource, present PresentDeclarations, target ast.Target) returns MarkedText
+// marksOfDeclarations are the marks of the declarations as source has them, in the directory that present is of.
+export function marksOfDeclarations(source DirectorySource, present DirectoryDeclarations, target ast.Target) returns MarkedText
 	return match consumes parsedSource(source, target: target) 'source'
 		parsed(m) gives MarkedText.marked(present.marksOf(m, source: source))
 		refused(errors) gives MarkedText.unparsed(errors)
@@ -468,41 +526,6 @@ function baseTypeName(tree ast.Tree, typeRef ast.NodeID) returns String
 	if tree.listLen(arguments) == 0 then return ast.typeRefName(tree, id: typeRef).clone()
 	return baseTypeName(tree, typeRef: tree.listAt(arguments, index: 0) as ast.NodeID)
 end 'baseTypeName'
-
-extension PresentDeclarations
-	// takeModule is take of m, which is kept for its marks.
-	function takeModule(mutates self, consumes m ast.ParsedModule, mutates modules ParsedModules, typeName String, isTests bool)
-		self.take(m, typeName: typeName, isTests: isTests)
-		modules.push(m)
-	end 'takeModule'
-
-	function takeMarks(mutates self, consumes found OpenMarks, isDeclarations bool)
-		if isDeclarations then declarationMarks = found.clone()
-		if not isDeclarations then marks.append(found)
-	end 'takeMarks'
-
-	// placeEnd finds where members are added to the foreign type of the declarations, whose tree is given.
-	function placeEnd(mutates self, declarations DirectorySource, tree ast.Tree, foreignType ast.TypeDecl)
-		let text = declarations.text.clone()
-		var last = Option.none as Option with Count
-		for method in foreignType.methods 'methods'
-			let at = tree.reportStartOf(method.id) if isForeignFunction(method) else tree.startOf(method.closer)
-			if not last.isSome() or (at as Count) > last.clone().unwrap() then last = Option.some(at as Count)
-		end 'methods'
-		if last.isSome() 'after'
-			let at = last.unwrap()
-			isInLine = false
-			endsAt = endOfDeclarationLine(declarations, from: at)
-			indent = indentationAt(text, at: at)
-			return
-		end 'after'
-		let closer = tree.startOf(foreignType.closer) as Count
-		let start = lineStartOf(text, at: closer)
-		isInLine = not text.sliceBytes(start, endPos: closer).trim().isEmpty()
-		endsAt = closer if isInLine else start
-		indent = "{indentationAt(text, at: closer)}\t"
-	end 'placeEnd'
-end 'PresentDeclarations'
 
 // lineStartOf is where the line of the byte at at starts.
 function lineStartOf(text String, at Count) returns Count

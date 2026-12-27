@@ -15,10 +15,31 @@ end 'HeaderFiles'
 
 // PathHeld is what was found at a path that was asked for.
 export union PathHeld
-	read(digest table.Digest)
+	// read is a file of these bytes (fileDigest), with its identity as FileAnswer has it.
+	read(digest table.Digest, identity String)
 	absent
 	// unread is something that is there and was not read.
 	unread
+
+	export function isSame(other PathHeld) returns bool
+		return match self 'held'
+			read(digest, identity) gives match other 'file'
+				read(otherDigest, otherIdentity) gives digest.equals(otherDigest) and identity == otherIdentity
+				absent or
+				unread gives false
+			end 'file'
+			absent gives match other 'nothing'
+				absent gives true
+				read or
+				unread gives false
+			end 'nothing'
+			unread gives match other 'something'
+				unread gives true
+				read or
+				absent gives false
+			end 'something'
+		end 'held'
+	end 'isSame'
 end 'PathHeld'
 
 export type AskedPath
@@ -31,6 +52,31 @@ export type AskedPath
 end 'AskedPath'
 
 export typealias AskedPaths = Array with AskedPath
+
+// AskedRecord is the paths that were asked for, in the order of asking: each once, and again where it then held something else, so
+// that no later look at the paths finds both.
+export type AskedRecord
+	export var paths as AskedPaths
+	// last is the place among paths of the last answer for a path.
+	var last as table.StringMap with Count
+
+	export static function new() returns AskedRecord
+		return AskedRecord{paths: AskedPaths.create(0), last: table.StringMap.new()}
+	end 'new'
+
+	export function note(mutates self, path String, consumes held PathHeld)
+		var slot as Count
+		if last.find(path, slot: slot) and table.itemAt(paths, at: last.valueAt(slot)).held.isSame(held) then return
+		last.insert(path.clone(), value: paths.count())
+		paths.push(AskedPath.make(path.clone(), held: held))
+	end 'note'
+
+	export function append(mutates self, asked AskedPaths)
+		for each in asked 'asked'
+			self.note(each.path, held: each.held.clone())
+		end 'asked'
+	end 'append'
+end 'AskedRecord'
 
 // fileDigest is the digest of a file of these bytes, the one that project.contentDigest makes of its text.
 export function fileDigest(bytes ByteArray) returns table.Digest

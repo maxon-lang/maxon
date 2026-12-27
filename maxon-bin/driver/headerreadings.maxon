@@ -32,16 +32,6 @@ enum HeaderCondition
 	flexibleTail
 end 'HeaderCondition'
 
-// PlacedName is a declaration of the program and where it stands.
-type PlacedName
-	var name as String
-	var at as ast.ErrorLocation
-
-	static function make(consumes name String, consumes at ast.ErrorLocation) returns PlacedName
-		return PlacedName{name: name, at: at}
-	end 'make'
-end 'PlacedName'
-
 // mostFindingBytes is how much of what is said of a function is shown.
 let mostFindingBytes = 4096 as Count
 
@@ -263,64 +253,54 @@ function absentText(lookup HeaderLookup, d cheader.HeaderDeclarations) returns S
 	end 'lookup'
 end 'absentText'
 
-// ForeignFunction is a `foreign function` of the program and what the headers have by its name.
-type ForeignFunction
-	var func as ast.FuncID
-	var declared as PlacedName
+// AskedFunction is a `foreign function` of the program and what the headers have by its name.
+type AskedFunction
+	var here as ComparedFunction
 	var lookup as HeaderLookup
 
-	static function make(func ast.FuncID, consumes declared PlacedName, consumes lookup HeaderLookup) returns ForeignFunction
-		return ForeignFunction{func: func, declared: declared, lookup: lookup}
+	static function make(consumes here ComparedFunction, consumes lookup HeaderLookup) returns AskedFunction
+		return AskedFunction{here: here, lookup: lookup}
 	end 'make'
-end 'ForeignFunction'
+end 'AskedFunction'
 
-typealias ForeignFunctions = Array with ForeignFunction
+typealias AskedFunctions = Array with AskedFunction
 
-// foreignFunctionsOf are the `foreign function`s of the foreign type t, in the order of its declaration.
-function foreignFunctionsOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, d cheader.HeaderDeclarations, functions FunctionBySymbol) returns ForeignFunctions
-	let ref = ast.originDecl(p, ms: ms, t: t).unwrap()
-	let declaration = ast.moduleDecl(p, ref: ref).record().unwrap()
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
-	var list = ForeignFunctions.create(0)
-	for method in declaration.methods 'methods'
-		match ast.bodyOf(method) 'body'
-			foreign(_) then list.push(ForeignFunction.make(entry.findMethod(method.name).unwrap(), declared: PlacedName.make(method.name.clone(), at: declaredAt(p, m: ast.modIndex(ref.module), node: method.id)), lookup: headerLookup(method.name, d: d, functions: functions)))
-			written(_) then break
-		end 'body'
-	end 'methods'
-	return list
-end 'foreignFunctionsOf'
-
-// headerAnswers compares each `foreign function` of the foreign types, in their order, which is that of their declarations, and each
-// constant beside them with what the headers declare. p compiled with no error, for the target of the headers' reading, headers are
-// the ones that were read, as they were given, and bare is a program that declares nothing.
+// headerAnswers is programAnswers of the foreign types of p, which compiled with no error.
 function headerAnswers(p ast.Project, types ast.TypeIDList, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project) returns HeaderAnswers
+	return programAnswers(ComparedProgram.of(p, types: types), listing: listing, headers: headers, bare: bare)
+end 'headerAnswers'
+
+// programAnswers compares each `foreign function` of the program, and each constant beside them, with what the headers declare. The
+// headers were read for the program's target, headers are the ones that were read, as they were given, and bare is a program that
+// declares nothing.
+function programAnswers(program ComparedProgram, consumes listing cheader.HeaderWithMacros, headers StringArray, bare ast.Project) returns HeaderAnswers
 	let declarations = listing.declarations.clone()
-	let ms = ast.ModuleState.ofProject()
 	let functions = functionsBySymbol(declarations)
-	var reads = ast.TargetReads.none()
-	if declarations.cTarget != cheader.cTargetOf(p.targetReadBy(reads)) then panic("driver: headers of another target than the program's")
-	var run = HeaderRun.of(ast.ForeignScope.of(p, module: p.rootModule, reads: reads))
+	if declarations.cTarget != cheader.cTargetOf(program.target) then panic("driver: headers of another target than the program's")
+	var run = HeaderRun.of(program)
 	var answers = HeaderAnswers.new()
 	var met = CFunctionIds.create(0)
-	for t in types 'types'
-		let asked = foreignFunctionsOf(p, ms: ms, t: t, d: declarations, functions: functions)
-		var answer = HeaderTypeAnswer.make(placedType(p, ms: ms, t: t).unwrap())
-		for held in asked 'met'
-			let id = held.lookup.met()
-			if not id.isSome() then continue 'met'
-			met.push(id.unwrap())
-			answer.isCompared = true
-		end 'met'
-		if answer.isCompared then answer.functions = functionAnswers(asked, p: p, ms: ms, library: t, run: run, d: declarations)
+	for here in program.types 'types'
+		var asked = AskedFunctions.create(0)
+		var answer = HeaderTypeAnswer.make(here.declared.clone())
+		for declared in here.functions 'functions'
+			let lookup = headerLookup(declared.declared.name, d: declarations, functions: functions)
+			let id = lookup.met()
+			if id.isSome() 'met'
+				met.push(id.unwrap())
+				answer.isCompared = true
+			end 'met'
+			asked.push(AskedFunction.make(declared.clone(), lookup: lookup))
+		end 'functions'
+		if answer.isCompared then answer.functions = functionAnswers(asked, run: run, d: declarations)
 		answers.types.push(answer)
 	end 'types'
 	var typeNames = ast.StringList.create(0)
-	for held in answers.types 'named'
+	for held in program.types 'named'
 		typeNames.push(held.declared.name.clone())
 	end 'named'
 	let constants = safeffigen.headerConstants(listing, typeNames: typeNames, bare: bare)
-	answers.constants = constantAnswers(p, types: types, constants: constants, d: declarations)
+	answers.constants = constantAnswers(program, constants: constants, d: declarations)
 	var places = cheader.CPlaces.create(0)
 	for id in met 'met'
 		places.push(declarations.functionAt(id).place)
@@ -334,16 +314,15 @@ function headerAnswers(p ast.Project, types ast.TypeIDList, consumes listing che
 		end 'unused'
 	end 'headers'
 	return answers
-end 'headerAnswers'
+end 'programAnswers'
 
 typealias CFunctionIds = Array with cheader.CFunctionId
 
-function functionAnswers(asked ForeignFunctions, p ast.Project, ms ast.ModuleState, library ast.TypeID, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswerList
-	var source = CrossingSource.of(p, ms: ms, library: library)
+function functionAnswers(asked AskedFunctions, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswerList
 	var answers = HeaderAnswerList.create(0)
 	for held in asked 'functions'
 		match held.lookup 'lookup'
-			found(id) then answers.push(comparedAnswer(held, there: d.functionAt(id), parameters: source.parameters(p, ms: ms, f: held.func), result: source.result(p, ms: ms, f: held.func), run: run, d: d))
+			found(id) then answers.push(comparedAnswer(held.here, there: d.functionAt(id), run: run, d: d))
 			renamed(id) then answers.push(absentAnswer(held, d: d, place: Option.some(d.positionOf(d.functionAt(id).place))))
 			macro(place) then answers.push(absentAnswer(held, d: d, place: Option.some(place.clone())))
 			nowhere then answers.push(absentAnswer(held, d: d, place: Option.none))
@@ -352,12 +331,12 @@ function functionAnswers(asked ForeignFunctions, p ast.Project, ms ast.ModuleSta
 	return answers
 end 'functionAnswers'
 
-function comparedAnswer(asked ForeignFunction, there cheader.CFunction, parameters Crossings, result Option with Crossing, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswer
-	let reading = compareFunction(asked.declared, parameters: parameters, result: result, run: run, d: d, there: there)
-	var answer = HeaderAnswer.make(asked.declared.clone(), status: reading.status(), header: Option.some(reading.position.clone()))
+function comparedAnswer(here ComparedFunction, there cheader.CFunction, mutates run HeaderRun, d cheader.HeaderDeclarations) returns HeaderAnswer
+	let reading = compareFunction(here.declared, parameters: here.parameters, result: here.result, run: run, d: d, there: there)
+	var answer = HeaderAnswer.make(here.declared.clone(), status: reading.status(), header: Option.some(reading.position.clone()))
 	answer.findings = reading.printed(run)
 	run.learn(reading)
-	answer.names = namesOfBoth(parameters, d: d, there: there)
+	answer.names = namesOfBoth(here.parameters, d: d, there: there)
 	return answer
 end 'comparedAnswer'
 
@@ -370,8 +349,8 @@ function namesOfBoth(here Crossings, d cheader.HeaderDeclarations, there cheader
 	return names
 end 'namesOfBoth'
 
-function absentAnswer(asked ForeignFunction, d cheader.HeaderDeclarations, consumes place Option with cheader.HeaderPosition) returns HeaderAnswer
-	var answer = HeaderAnswer.make(asked.declared.clone(), status: HeaderStatus.inNoHeader, header: Option.none)
+function absentAnswer(asked AskedFunction, d cheader.HeaderDeclarations, consumes place Option with cheader.HeaderPosition) returns HeaderAnswer
+	var answer = HeaderAnswer.make(asked.here.declared.clone(), status: HeaderStatus.inNoHeader, header: Option.none)
 	answer.findings.push(HeaderFinding.make(HeaderFindingKind.absent, text: absentText(asked.lookup, d: d), place: place))
 	return answer
 end 'absentAnswer'

@@ -187,27 +187,27 @@ end 'cValueName'
 // PointerUse is that a foreign pointer of the program stands for a pointer of C to pointee, which the header writes as text, at a use
 // in a function.
 type PointerUse
-	var ty as ast.TypeID
 	var pointee as cheader.CTypeId
 	var text as String
 	var user as PlacedName
 
-	static function make(ty ast.TypeID, pointee cheader.CTypeId, consumes text String, user PlacedName) returns PointerUse
-		return PointerUse{ty: ty, pointee: pointee, text: text, user: user.clone()}
+	static function make(pointee cheader.CTypeId, consumes text String, user PlacedName) returns PointerUse
+		return PointerUse{pointee: pointee, text: text, user: user.clone()}
 	end 'make'
 end 'PointerUse'
 
-typealias PointerUses = Array with PointerUse
+// PointerUses are the first use of each foreign pointer, by the identity of its type.
+typealias PointerUses = table.IntMap with PointerUse
 
 // RecordDifference is that a record of the program is not C's, by value or by its bytes, as told at the function named user.
 type RecordDifference
-	var ty as ast.TypeID
+	var identity as Count
 	var record as cheader.CRecordId
 	var byValue as bool
 	var user as String
 
-	static function make(ty ast.TypeID, record cheader.CRecordId, byValue bool, consumes user String) returns RecordDifference
-		return RecordDifference{ty: ty, record: record, byValue: byValue, user: user}
+	static function make(identity Count, record cheader.CRecordId, byValue bool, consumes user String) returns RecordDifference
+		return RecordDifference{identity: identity, record: record, byValue: byValue, user: user}
 	end 'make'
 end 'RecordDifference'
 
@@ -227,22 +227,23 @@ type HeaderRun
 	// told are the conditions and the notes about records that a line has said, each with the function that it was said under.
 	var told as ToldLines
 
-	static function of(from ast.ForeignScope) returns HeaderRun
-		return HeaderRun{wideUnit: from.wideUnit(), wideBytes: from.textUnitBytes(true), pointers: PointerUses.create(0), differences: RecordDifferences.create(0), told: ToldLines.new()}
+	static function of(program ComparedProgram) returns HeaderRun
+		return HeaderRun{wideUnit: program.wideUnit.clone(), wideBytes: program.wideBytes, pointers: PointerUses.new(), differences: RecordDifferences.create(0), told: ToldLines.new()}
 	end 'of'
 
 	// differenceAt names the function where the difference of a record was told, or is none.
-	function differenceAt(ty ast.TypeID, record cheader.CRecordId, byValue bool) returns Option with String
+	function differenceAt(identity Count, record cheader.CRecordId, byValue bool) returns Option with String
 		for difference in differences 'differences'
-			if difference.ty == ty and difference.record == record and difference.byValue == byValue then return Option.some(difference.user.clone())
+			if difference.identity == identity and difference.record == record and difference.byValue == byValue then return Option.some(difference.user.clone())
 		end 'differences'
 		return Option.none
 	end 'differenceAt'
 
 	// learn takes what a reading found that later functions refer to.
 	function learn(mutates self, reading FunctionReading)
-		for use in reading.pointers 'pointers'
-			if not firstUse(pointers, ty: use.ty).isSome() then pointers.push(use.clone())
+		for slot in reading.pointers.inKeyOrder() 'pointers'
+			let identity = reading.pointers.keyAt(slot)
+			if not pointers.has(identity) then pointers.insert(identity, value: reading.pointers.valueAt(slot).clone())
 		end 'pointers'
 		differences.append(reading.differences.clone())
 	end 'learn'
@@ -257,13 +258,6 @@ type HeaderRun
 	end 'firstSaid'
 end 'HeaderRun'
 
-function firstUse(pointers PointerUses, ty ast.TypeID) returns Option with PointerUse
-	for use in pointers 'pointers'
-		if use.ty == ty then return Option.some(use.clone())
-	end 'pointers'
-	return Option.none
-end 'firstUse'
-
 // FunctionReading gathers what the comparison of one function finds.
 type FunctionReading
 	var declared as PlacedName
@@ -274,7 +268,7 @@ type FunctionReading
 	var differences as RecordDifferences
 
 	static function of(declared PlacedName, position cheader.HeaderPosition) returns FunctionReading
-		return FunctionReading{declared: declared.clone(), position: position.clone(), lines: ReadingLines.create(0), pointers: PointerUses.create(0), differences: RecordDifferences.create(0)}
+		return FunctionReading{declared: declared.clone(), position: position.clone(), lines: ReadingLines.create(0), pointers: PointerUses.new(), differences: RecordDifferences.create(0)}
 	end 'of'
 
 	// again is a reading of the same function that has found nothing yet but the uses of its foreign pointers.

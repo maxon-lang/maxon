@@ -64,7 +64,8 @@ end 'isByteType'
 
 // CrossingValue is a value of the program as C has it, by value or behind an address.
 type CrossingValue
-	var ty as ast.TypeID
+	// identity tells the type from every other of the program that crosses (CrossingSource.identityOf).
+	var identity as Count
 	var name as String
 	// declared is a record's declaration, and none for a value that is no record of the program's.
 	var declared as Option with PlacedName
@@ -73,8 +74,8 @@ type CrossingValue
 	var alignment as Count
 	var parts as CrossingParts
 
-	static function make(ty ast.TypeID, consumes name String, consumes declared Option with PlacedName, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
-		return CrossingValue{ty: ty, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
+	static function make(identity Count, consumes name String, consumes declared Option with PlacedName, value ast.CValue, consumes parts CrossingParts) returns CrossingValue
+		return CrossingValue{identity: identity, name: name, declared: declared, isRecord: value.isRecord, size: value.size, alignment: value.alignment, parts: parts}
 	end 'make'
 
 	// isAddress is whether the value is a ForeignPointer.
@@ -103,11 +104,12 @@ end 'CrossingValue'
 
 // CrossingPointer is a type that the program declares with `foreign pointer`.
 type CrossingPointer
-	var ty as ast.TypeID
+	// identity is as that of a CrossingValue.
+	var identity as Count
 	var name as String
 
-	static function make(ty ast.TypeID, consumes name String) returns CrossingPointer
-		return CrossingPointer{ty: ty, name: name}
+	static function make(identity Count, consumes name String) returns CrossingPointer
+		return CrossingPointer{identity: identity, name: name}
 	end 'make'
 end 'CrossingPointer'
 
@@ -163,17 +165,32 @@ type CrossingFunction
 	end 'make'
 end 'CrossingFunction'
 
-// CrossingSource is where the types of one foreign type's functions are read.
+// CrossingSource is where the types of the foreign types' functions are read, those of one foreign type after another.
 type CrossingSource
 	var library as ast.TypeID
 	var from as ast.ForeignScope
 	var reads as ast.TargetReads
+	// met is the identity of each type met so far.
+	var met as table.IntMap with Count
 
-	static function of(p ast.Project, ms ast.ModuleState, library ast.TypeID) returns CrossingSource
-		var reads = ast.TargetReads.none()
-		let from = ast.scopeOf(p, ms: ms, library: library, reads: reads)
-		return CrossingSource{library: library, from: from, reads: reads}
+	static function of(consumes from ast.ForeignScope) returns CrossingSource
+		return CrossingSource{library: ast.noType, from: from, reads: ast.TargetReads.none(), met: table.IntMap.new()}
 	end 'of'
+
+	// enter goes on to the functions of the foreign type entered.
+	function enter(mutates self, p ast.Project, ms ast.ModuleState, entered ast.TypeID)
+		library = entered
+		from = ast.scopeOf(p, ms: ms, library: entered, reads: reads)
+	end 'enter'
+
+	// identityOf is a number that no other type has: how many were met before it, which no place in the project enters.
+	function identityOf(mutates self, t ast.TypeID) returns Count
+		var slot as Count
+		if met.find(t as Count, slot: slot) then return met.valueAt(slot)
+		let identity = met.count()
+		met.insert(t as Count, value: identity)
+		return identity
+	end 'identityOf'
 
 	// parameters are those of the foreign function f, in order.
 	function parameters(mutates self, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns Crossings
@@ -208,8 +225,8 @@ type CrossingSource
 	function form(mutates self, p ast.Project, ms ast.ModuleState, crossing ast.ForeignCrossing, t ast.TypeID, conv ast.Convention) returns CrossingForm
 		return match crossing 'crossing'
 			byValue(value) gives self.whole(p, ms: ms, value: value, t: t)
-			address(_, _) gives CrossingForm.behind(crossingValue(p, ms: ms, from: from, t: ast.heldCrossing(p, ms: ms, t: t)), direction: directionOf(conv))
-			elements(_) gives CrossingForm.elements(crossingValue(p, ms: ms, from: from, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)), direction: directionOf(conv))
+			address(_, _) gives CrossingForm.behind(self.value(p, ms: ms, t: ast.heldCrossing(p, ms: ms, t: t)), direction: directionOf(conv))
+			elements(_) gives CrossingForm.elements(self.value(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)), direction: directionOf(conv))
 			text(wide, _) gives CrossingForm.text(wide)
 			pointer(_) gives self.pointer(p, ms: ms, t: t, conv: conv)
 			callback gives CrossingForm.callback(self.callback(p, ms: ms, t: t))
@@ -217,16 +234,24 @@ type CrossingSource
 		end 'crossing'
 	end 'form'
 
-	function whole(p ast.Project, ms ast.ModuleState, value ast.CValue, t ast.TypeID) returns CrossingForm
-		if value.isRecord then return CrossingForm.record(crossingValue(p, ms: ms, from: from, t: t))
+	function whole(mutates self, p ast.Project, ms ast.ModuleState, value ast.CValue, t ast.TypeID) returns CrossingForm
+		if value.isRecord then return CrossingForm.record(self.value(p, ms: ms, t: t))
 		return CrossingForm.address if value.scalarType() == ast.CType.pointer else CrossingForm.number(value.scalarType())
 	end 'whole'
 
-	function pointer(p ast.Project, ms ast.ModuleState, t ast.TypeID, conv ast.Convention) returns CrossingForm
+	function pointer(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID, conv ast.Convention) returns CrossingForm
 		let held = ast.heldCrossing(p, ms: ms, t: t)
-		let pointer = CrossingPointer.make(held, name: ast.typeName(ms.types, reads: p.types, t: held))
+		let pointer = CrossingPointer.make(self.identityOf(held), name: ast.typeName(ms.types, reads: p.types, t: held))
 		return CrossingForm.pointerSet(pointer) if conv == ast.Convention.convSets else CrossingForm.pointer(pointer)
 	end 'pointer'
+
+	// value is a value of the type t, a number, a bool, a ForeignPointer or a record, as C lays it out.
+	function value(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingValue
+		let held = ast.valueInC(p, ms: ms, from: from, t: t)
+		var parts = CrossingParts.create(0)
+		addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.noBrand)))
+		return CrossingValue.make(self.identityOf(t), name: ast.typeName(ms.types, reads: p.types, t: t), declared: placedType(p, ms: ms, t: t), value: held, parts: parts)
+	end 'value'
 
 	function callback(mutates self, p ast.Project, ms ast.ModuleState, t ast.TypeID) returns CrossingFunction
 		let layout = ast.CallbackLayout.of(p, ms: ms, t: t, reads: reads)
@@ -289,14 +314,6 @@ function crossingTypeText(p ast.Project, ms ast.ModuleState, t ast.TypeID, brand
 	let alias = ast.declName(p, ref: ast.brandDecl(brand))
 	return name if alias == name else "{alias} ({name})"
 end 'crossingTypeText'
-
-// crossingValue is a value of the type t, a number, a bool, a ForeignPointer or a record, as C lays it out.
-function crossingValue(p ast.Project, ms ast.ModuleState, from ast.ForeignScope, t ast.TypeID) returns CrossingValue
-	let value = ast.valueInC(p, ms: ms, from: from, t: t)
-	var parts = CrossingParts.create(0)
-	addCrossingParts(parts, p: p, ms: ms, from: from, t: t, at: CrossingPart.whole(crossingTypeText(p, ms: ms, t: t, brand: ast.noBrand)))
-	return CrossingValue.make(t, name: ast.typeName(ms.types, reads: p.types, t: t), declared: placedType(p, ms: ms, t: t), value: value, parts: parts)
-end 'crossingValue'
 
 // placedType is the type t and where it is declared, or none where no source declares it.
 function placedType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with PlacedName
