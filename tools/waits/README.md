@@ -43,7 +43,8 @@ The list is closed: the members of `UnsignalledState` in `tests/support/looks.ma
 with its comment, and the lines of `states.tsv`, `<state><tab><why nothing reports it>`, for a test that names no support file: a
 spec case, a file of tests (`.maxtest`). Any other test calls `lookUntil`, and its state is a member: the step refuses `no event`
 for a loop of its own. A state is added only when its event was looked for on every host that the test runs on, and a line of
-`states.tsv` goes with the last row that names it. The row of `lookUntil` itself names the union.
+`states.tsv` goes with the last row that names it. The row of `lookUntil` itself names the union, as does that of
+`sleepersUntil` in `tests/support/runtime/looks.maxon`, which looks for one of its states where a test may make no box.
 
 ## What the step does not see
 

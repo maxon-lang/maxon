@@ -69,17 +69,17 @@
 	// lookUntil looks until the state has come, for at most withinNanos, and is whether it has. The clock is read before each look, so that
 	// the last is one that the bound came before, however long this program did not run (the runtime's looked). A look whose thread holds a lock of the
 	// runtime's may neither park nor block (switchToScheduler, enterBlocking), so it yields its thread between looks instead of sleeping;
-	// one whose thread is no green thread (a test's thread, startTestThread) has none to park, so it sleeps its thread.
+	// one whose thread is no green thread (a test's thread, startTestThread) has none to park, so it sleeps its thread. Under the heap's lock it
+	// is a fatal error, since the state is a box (sleepersUntil).
 	export function lookUntil(state UnsignalledState, withinNanos Count) returns bool
 		let deadline = eventDeadline(withinNanos)
 		// Both words are read with no stop between them and the read of the context (stopHeldOff), so they are the running thread's,
-		// whose count of locks holds this one. The later use of the context is a thread's with no green thread, which no stop moves. A thread
-		// that has the heap's lock counts no other lock but as one of that kind.
-		locksHeldStep(heapLockHeld)
+		// whose count of locks holds this one. The later use of the context is a thread's with no green thread, which no stop moves.
+		locksHeldStep(1)
 		let context = __Raw.threadContext()
-		let holdsLock = __Raw.loadWord(context, offset: contextLocksOffset) != heapLockHeld
+		let holdsLock = __Raw.loadWord(context, offset: contextLocksOffset) != 1
 		let isGreen = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
-		locksHeldStep(__Raw.wrappingSub(0, right: heapLockHeld))
+		locksHeldStep(stepDown)
 		var last = monotonicNanos() >= deadline
 		while not hasCome(state) 'looks'
 			if last then return false
@@ -96,6 +96,20 @@
 		end 'looks'
 		return true
 	end 'lookUntil'
+
+	// sleepersUntil looks, for at most withinNanos, until this many threads sleep on the runtime's lock at an address, and is whether they do. It is
+	// for a thread that holds the page heap's lock or the central record's (lockHeap), under which a box may be neither made nor freed: either may
+	// take a page, and so a lock. So it makes no state, and yields its thread between looks.
+	export function sleepersUntil(lockAddress Count, sleepers Count, withinNanos Count) returns bool
+		let deadline = eventDeadline(withinNanos)
+		var last = monotonicNanos() >= deadline
+		while lockSleepers(lockAddress) < sleepers 'looks'
+			if last then return false
+			osyield()
+			last = monotonicNanos() >= deadline
+		end 'looks'
+		return true
+	end 'sleepersUntil'
 
 	// asleepOnRing is whether a sender comes to sleep on the lock of the list of a receiver, a service's record.
 	export function asleepOnRing(receiver Count) returns bool
