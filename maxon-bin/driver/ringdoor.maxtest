@@ -176,19 +176,17 @@ test 'an entry committed between the last look and the wait is read, and a ring 
 end 'an entry committed between the last look and the wait is read, and a ring that holds its fill is not waited for'
 
 #if os(Linux) or os(macOS)
-	#if os(Linux)
-		let doorDirectory = "/dev/shm/"
-	#else
-		let doorDirectory = "/tmp/"
-	#endif
-
 	// requireLeftoverRemoved leaves the FIFO that a killed reader would, with its arm, and holds the producer to removing it.
 	function requireLeftoverRemoved(mutates run DoorRun)
-		let path = "{doorDirectory}{run.segment.segmentName()}.wake"
+		var fifo as FilePath
+		match consumes scratch.ringDoorFile(run.segment.segmentName()) 'door'
+			some(named) then fifo = named
+			none then panic("ring door: this system's doorbell is a FIFO")
+		end 'door'
+		let path = fifo.path.clone()
 		let program = try FilePath.from("/usr/bin/mkfifo") otherwise panic("ring door: mkfifo is not a path")
 		let made = try Subprocess.run(Executable.path(program), arguments: [path.clone()], deadline: testRunDeadlineMs as WaitDeadlineMs) otherwise panic("ring door: mkfifo did not run")
 		if target.shellExitCodeOf(made.status) != 0 then panic("ring door: mkfifo failed: {made.stderr}")
-		let fifo = try FilePath.from(path) otherwise panic("ring door: {path} is not a path")
 		try run.segment.writeWord(doorFillWord, value: 1) otherwise panic("ring door: a word past the segment")
 		run.write(1)
 		if File.exists(fifo) then panic("ring door: the producer left a FIFO that nothing reads")

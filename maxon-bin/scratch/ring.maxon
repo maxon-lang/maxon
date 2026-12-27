@@ -1,0 +1,211 @@
+// The one door to a ring of the debug stream that a command publishes: its segment, and its doorbell's FIFO, are things outside
+// the process that a POSIX system keeps after it is killed, and that no listing finds. So a mark stands for them in the
+// compiler's folder of temporary files, named after the segment and holding it and its maker's identity, from before the ring is
+// made until after it is gone, and every claim of a name removes the rings whose makers have ended (sweepEndedRings).
+
+// The end of the name of a ring's mark, which is otherwise the name of its segment.
+let ringMarkSuffix = ".ring"
+
+let ringMarkLineEnd = "\n"
+
+// The lines of a ring's mark: its segment, then its maker's identity.
+let ringMarkLines = 2 as Count
+
+// How many serials a claim tries from its own before it reports their names all held.
+typealias RingTry = int(0 to 16)
+
+let ringNames = 16 as RingTry
+
+// RingClaim is what claimRing answers: the name of a ring that is this process's, or why it has none.
+export union RingClaim
+	claimed(ring ClaimedRing)
+	refused(reason String)
+end 'RingClaim'
+
+// ClaimedRing is the name of a ring that this process holds by its mark. The claim holds the process's exit until the ring
+// stands (made), and the registry removes the ring and the mark at every end of the process that runs Maxon code, so that a
+// maker that cannot say when its ring is gone leaves the claim to that end.
+export type ClaimedRing
+	export var name as String
+	var mark as String
+	var registry as Registry.handle
+
+	static function make(consumes name String, consumes mark String, registry Registry.handle) returns ClaimedRing
+		return ClaimedRing{name: name, mark: mark, registry: registry.clone()}
+	end 'make'
+
+	// made ends the claim's making, whether or not the ring could be made: an order that came meanwhile waited for it, and
+	// removes what was made.
+	export function made()
+		placingEnded(registry)
+	end 'made'
+
+	// release removes the mark of a ring whose segment and doorbell are gone, and lets the registry's hold of it go.
+	export function release()
+		printUnremoved(removedEvery([mark.clone()], ordered: false), lead: commandline.programName)
+		try registry.dropHold(mark.clone()) otherwise panic("scratch: the registry ended before the process")
+	end 'release'
+end 'ClaimedRing'
+
+// claimRing removes the rings that ended processes left and claims the name of this process's ring of serial, or of a later
+// serial where a mark already holds that name. The mark is made and held by registry before the caller makes the ring, so that
+// no ring is left that no mark names, and an order that comes before the claim makes nothing.
+export function claimRing(registry Registry.handle, serial SegmentSerial) returns RingClaim
+	sweepEndedRings()
+	var maker as ProcessIdentity
+	match consumes ownIdentity() 'identity'
+		some(own) then maker = own
+		none then return RingClaim.refused("the identity of this process could not be read, which the ring's mark holds")
+	end 'identity'
+	let area = try ast.temporaryFolderPath() otherwise return RingClaim.refused("there is no directory of temporary files for the ring's mark")
+	try ast.makeTemporaryFolder() otherwise return RingClaim.refused("the directory {area.path}, which holds the ring's mark, could not be made")
+	for attempt in 0 upto ringNames 'serials'
+		let name = segmentName(serialAfter(serial, attempt: attempt))
+		let mark = area.join("{name}{ringMarkSuffix}")
+		writingBegun(registry)
+		try writeNewFile(mark, bytes: "{name}{ringMarkLineEnd}{maker}{ringMarkLineEnd}".toByteArray(), mode: FilePermission.normal) otherwise (e) 'unmade'
+			placingEnded(registry)
+			let refusal = unwrittenMark(e)
+			if refusal == FileWriteError.alreadyExists then continue 'serials'
+			return RingClaim.refused("the ring's mark {mark.path} could not be written: {ast.writeRefusal(refusal)}")
+		end 'unmade'
+		try registry.keepHold(mark.path.clone()) otherwise panic("scratch: the registry ended before the process")
+		return RingClaim.claimed(ClaimedRing.make(name, mark: mark.path.clone(), registry: registry))
+	end 'serials'
+	return RingClaim.refused("every name of this process's ring from {segmentName(serial)} on is held by a mark in {area.path}")
+end 'claimRing'
+
+// unwrittenMark is why the write of a new mark was refused, which is all that the write of a new file fails by.
+function unwrittenMark(e ReplaceError) returns FileWriteError
+	return match e 'why'
+		unwritten(refusal) gives refusal
+		unrenamed or
+		directoryThere or
+		unmovedAside or
+		stranded gives panic("scratch.claimRing: the write of a new file failed as only a replacement fails")
+	end 'why'
+end 'unwrittenMark'
+
+function serialAfter(serial SegmentSerial, attempt RingTry) returns SegmentSerial
+	let later = (serial as Count) + (attempt as Count)
+	return try later as SegmentSerial otherwise panic("scratch.claimRing: the serial {later} is past SegmentSerial")
+end 'serialAfter'
+
+// ownIdentity is this process's identity, none where the system does not open it.
+export function ownIdentity() returns Option with ProcessIdentity
+	var own = try Process.open(Process.id()) otherwise return Option.none
+	let identity = own.identity()
+	own.close()
+	return Option.some(identity)
+end 'ownIdentity'
+
+// sweepEndedRings removes, with its mark, every ring whose maker, a process of this pid space, has ended, naming on standard
+// error each mark that stays.
+function sweepEndedRings()
+	let area = try ast.temporaryFolderPath() otherwise return
+	let entries = try Directory.list(area) otherwise (e) 'unlistable'
+		match e 'why'
+			notFound then break
+			accessDenied or
+			listFailed then printError("{commandline.programName}: could not list {area.path} to find the rings that processes which have ended left\n")
+		end 'why'
+		return
+	end 'unlistable'
+	for entry in entries 'entries'
+		if not isRingMark(entry) then continue 'entries'
+		for stuck in removedEndedRing(entry, removal: project.removeAfterRun) 'stuck'
+			printError("{commandline.programName}: could not remove {stuck.path}, the mark of a ring that a process which has ended left\n")
+		end 'stuck'
+	end 'entries'
+end 'sweepEndedRings'
+
+function isRingMark(path FilePath) returns bool
+	return ringSegmentOf(path).isSome()
+end 'isRingMark'
+
+// ringSegmentOf is the segment that the ring's mark at path is named after, none for a path that names no ring's mark.
+function ringSegmentOf(path FilePath) returns Option with String
+	let name = path.filename()
+	if not name.startsWith(segmentPrefix()) then return Option.none
+	let segment = try name.cutSuffix(ringMarkSuffix) otherwise return Option.none
+	return Option.some(segment.clone())
+end 'ringSegmentOf'
+
+// segmentPrefix is what starts the name of every segment, ahead of its pid space and id, which the library alone spells.
+function segmentPrefix() returns String
+	let first = segmentName(0)
+	let owned = "{entryNameOf("", pid: Process.id())}-0"
+	return (try first.cutSuffix(owned) otherwise panic("scratch: the segment name {first} does not end in {owned}")).clone()
+end 'segmentPrefix'
+
+// ringMaker is the identity that the mark at path holds, none for a mark that is not there, cannot be read or is not whole, as
+// one is that its maker still writes.
+function ringMaker(path FilePath) returns Option with ProcessIdentity
+	var segment as String
+	match consumes ringSegmentOf(path) 'named'
+		some(found) then segment = found
+		none then return Option.none
+	end 'named'
+	let content = try File.readText(path) otherwise return Option.none
+	let text = try content.cutSuffix(ringMarkLineEnd) otherwise return Option.none
+	let lines = text.split(ringMarkLineEnd)
+	if lines.count() != ringMarkLines then return Option.none
+	if lines.get(0) != segment then return Option.none
+	let spelled = lines.get(1)
+	return Option.some(try ProcessIdentity.fromString(spelled) otherwise return Option.none)
+end 'ringMaker'
+
+// ringMakerEnded is whether the maker of the ring of the mark at path has ended: by the identity the mark holds, and where it
+// holds none, by the id in its name. A mark of another pid space is never judged.
+function ringMakerEnded(path FilePath, maker Option with ProcessIdentity) returns bool
+	let state = ownerState(path.filename(), prefix: segmentPrefix())
+	if state == OwnerState.unjudged then return false
+	return match maker 'maker'
+		some(identity) gives try identity.hasEnded() otherwise false
+		none gives state == OwnerState.ended
+	end 'maker'
+end 'ringMakerEnded'
+
+// removedEndedRing removes, where its maker has ended, what the ring's mark at path leads to and then the mark, with removal, and
+// is the entries of it that stayed. It judges under the mark's lock, which keeps another sweep of the ring out, and once before:
+// the open of a lock makes the file it names, so the mark of a running maker, which removes it by itself, is never opened.
+function removedEndedRing(path FilePath, removal EndedRemoval) returns FilePathArray
+	let seen = ringMaker(path)
+	if not ringMakerEnded(path, maker: seen) then return FilePathArray.create(0)
+	let attempt = try FileLock.tryAcquire(path, kind: FileLockKind.exclusive) otherwise return FilePathArray.create(0)
+	match consumes attempt 'attempt'
+		heldByAnother then return FilePathArray.create(0)
+		acquired(lock) then return removedLockedRing(path, seen: seen, lock: lock, removal: removal)
+	end 'attempt'
+end 'removedEndedRing'
+
+function removedLockedRing(path FilePath, seen Option with ProcessIdentity, consumes lock FileLock, removal EndedRemoval) returns FilePathArray
+	#if os(Windows)
+		// Windows keeps every other handle from the bytes of a locked file. No ring outlives its maker there, so the mark leads to
+		// nothing, and the reading before the lock judges it.
+		let ended = ringMakerEnded(path, maker: seen)
+	#else
+		let ended = ringMakerEnded(path, maker: ringMaker(path))
+	#endif
+	var stuck = FilePathArray.create(0)
+	if ended 'ended'
+		withdrawMarked(path)
+		stuck = removal(path.clone())
+	end 'ended'
+	try lock.release() otherwise ignore
+	return stuck
+end 'removedLockedRing'
+
+// ringDoorFile is the FIFO of the doorbell of the ring of the segment published under segment, as the runtime names it
+// (docs/internals/debug-stream.md, "The doorbell"): none on a system whose doorbell is an event, which goes with its last handle.
+export function ringDoorFile(segment String) returns Option with FilePath
+	#if os(Linux)
+		return Option.some(FilePath.init("/dev/shm/{segment}.wake"))
+	#endif
+	#if os(macOS)
+		return Option.some(FilePath.init("/tmp/{segment}.wake"))
+	#endif
+	#if os(Windows) or os(Wasi)
+		return Option.none
+	#endif
+end 'ringDoorFile'

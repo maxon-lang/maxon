@@ -301,7 +301,8 @@
 	// the fill alone can end the wait before its bound.
 	function streamHeard(mutates hold ProgramHold) throws TestFailure
 		let built = BuiltProgram.build("waits-stream", source: "{streamingSource}{standSource}", options: ["--debugstream"])
-		let ring = match consumes openTrace(built.exe.path) 'opened'
+		let scratches = spawn scratch.Registry.create()
+		let ring = match consumes openTrace(built.exe.path, scratches: scratches.handle) 'opened'
 			opened(r) gives r
 			refused(reason) gives panic("{reason}")
 		end 'opened'
@@ -312,10 +313,13 @@
 		end 'start'
 		var unasked = ClientLine.unasked()
 		let came = child.next(unasked, ask: HostWait.within(waitsBoundMs), started: Clock.nowMs(), capped: true)
-		try Expect.isTrue(came.contains(WakeSource.ring), message: "the ring's fill ends the wait of a session that reads the stream")
 		hold.letGo()
-		try Expect.isTrue(child.awaitOwnEnd(waitsBoundMs).holds(0), message: "the program ends by itself")
+		let ended = child.awaitOwnEnd(waitsBoundMs).holds(0)
 		built.discard()
+		_ = await (try scratches.handle.removeAll() otherwise panic("waits test: the registry ended"))
+		scratches.stop()
+		try Expect.isTrue(came.contains(WakeSource.ring), message: "the ring's fill ends the wait of a session that reads the stream")
+		try Expect.isTrue(ended, message: "the program ends by itself")
 	end 'streamHeard'
 
 	function come(source WakeSource) returns Arrival

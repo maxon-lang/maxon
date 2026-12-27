@@ -82,6 +82,19 @@ public function programEndHeldLine(point String) returns String
 	return "maxon: signals: held at {point}{LineFeed}"
 end 'programEndHeldLine'
 
+// signalledAtProgramEnd sends signal to the compiler on words once it holds at point, a program's end, and is how it ended: its
+// standard error begins with the line that says it holds.
+public function signalledAtProgramEnd(staged CommandCase, words StringArray, point String, signal Signal, what String) returns HeldRun throws TestFailure
+	var compiler = spawnedToEnd(words, staged: staged, what: what, overrides: programEndHold(point))
+	let output = serverOutput(compiler, what: what)
+	let errors = serverErrorReader(compiler, what: what)
+	let heldLine = programEndHeldLine(point)
+	let (kept, said) = waitedFor(errors, needle: heldLine)
+	try Expect.equal(withoutCarriageReturns(said), expected: heldLine, message: "{what} says where it holds")
+	sendCompilerSignal(compiler, signal: signal, what: what)
+	return try finishedAfterRelease(compiler, stdout: output, kept: kept, heard: said, what: what, hold: "it held at `{point}`", boundMs: OrderBoundMs)
+end 'signalledAtProgramEnd'
+
 // finishedAfterRelease waits for build, which the test held while hold and has just let go, to end within boundMs, and is what
 // it wrote.
 public function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String, hold String, boundMs WaitDeadlineMs = ExitBoundMs) returns HeldRun throws TestFailure

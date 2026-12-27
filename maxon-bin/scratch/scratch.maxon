@@ -95,10 +95,21 @@ export service Registry has stopPolicy Drain
 		self.settler = Option.some(writer.clone())
 	end 'settleBy'
 
-	// keepHold keeps path, the file of a hold that its maker sends before it makes it, until the process ends.
+	// keepHold keeps path, the file of a hold, until the process ends or its maker drops it (dropHold). Its maker sends it before
+	// it makes the file, or once it has while the registry counts it as placing.
 	export function keepHold(mutates self, path String)
 		if not self.holds.contains(path) then self.holds.push(path.clone())
 	end 'keepHold'
+
+	// dropHold lets go of the hold of path, which its maker has removed.
+	export function dropHold(mutates self, path String)
+		for at in 0 upto holds.count() 'holds'
+			if (try holds.get(at) otherwise panic("scratch.Registry.dropHold: the index is below the count")) == path 'found'
+				_ = try holds.remove(at) otherwise panic("scratch.Registry.dropHold: the hold was just found")
+				return
+			end 'found'
+		end 'holds'
+	end 'dropHold'
 
 	// release removes every hold, naming after lead each that stayed: the end of a process whose command returned.
 	export function release(mutates self, lead String)
@@ -555,8 +566,24 @@ function markedWitness(path FilePath) returns Option with String
 	return Option.some(segment.clone())
 end 'markedWitness'
 
-// withdrawWitness withdraws the segment that the run's mark at path names, which a POSIX system keeps after its compiler ends.
-// It goes before the mark, which alone leads to it, so that a removal cut short never leaves the segment without the mark.
+// withdrawMarked withdraws what the mark at path leads to, which a POSIX system keeps after its maker ends: the segment that a
+// run's mark names, or a ring's segment and the FIFO of its doorbell. It goes before the mark, which alone leads to them, so that
+// a removal cut short never leaves them without the mark.
+function withdrawMarked(path FilePath)
+	match consumes ringSegmentOf(path) 'ring'
+		some(segment) then withdrawRing(segment)
+		none then withdrawWitness(path)
+	end 'ring'
+end 'withdrawMarked'
+
+function withdrawRing(segment String)
+	try SharedSegment.withdraw(segment) otherwise ignore
+	match consumes ringDoorFile(segment) 'door'
+		some(fifo) then try File.delete(fifo) otherwise ignore
+		none then return
+	end 'door'
+end 'withdrawRing'
+
 function withdrawWitness(path FilePath)
 	match consumes markedWitness(path) 'marked'
 		some(segment) then try SharedSegment.withdraw(segment) otherwise ignore
@@ -566,12 +593,15 @@ end 'withdrawWitness'
 
 // removedRunnerAtOnce is the removal of an entry that the sweep of the runners of ended processes finds.
 export function removedRunnerAtOnce(entry FilePath) returns FilePathArray
-	withdrawWitness(entry)
+	withdrawMarked(entry)
 	return Directory.removeTree(entry)
 end 'removedRunnerAtOnce'
 
+// removedEndedAtOrder is the removal of an entry that removeEndedScratches finds. A ring's mark goes as a sweep of the rings
+// takes it (removedEndedRing), which judges its maker by more than the id.
 function removedEndedAtOrder(entry FilePath) returns FilePathArray
-	withdrawWitness(entry)
+	if isRingMark(entry) then return removedEndedRing(entry, removal: project.removeAtOrder)
+	withdrawMarked(entry)
 	return project.removeAtOrder(entry)
 end 'removedEndedAtOrder'
 
@@ -580,7 +610,7 @@ function removedEvery(consumes paths StringArray, ordered bool) returns StringAr
 	var stuck = StringArray.create(0)
 	for path in paths 'paths'
 		let at = FilePath.init(path)
-		withdrawWitness(at)
+		withdrawMarked(at)
 		for entry in project.removeAtOrder(at) if ordered else project.removeAfterRun(at) 'stuck'
 			stuck.push(entry.path.clone())
 		end 'stuck'

@@ -1,0 +1,79 @@
+// What `maxon monitor` makes for its program outside itself, its ring's segment, doorbell FIFO and mark, is removed by a
+// monitor that a signal ends before it exits, and what a killed one leaves is removed by the next command that opens a ring.
+
+let MonitorRingCaseDirName = "cli-monitor-removes-its-ring"
+
+let MonitorRingCommandWord = "monitor"
+
+// monitoredSleeper is a case whose built program, which writes no debug stream, so that the doorbell is never rung, keeps the
+// name of its ring and sleeps, with the executable.
+function monitoredSleeper(label String, port NetworkPort) returns (harness.CommandCase, FilePath)
+	let staged = harness.CommandCase.stagedProgram("{MonitorRingCaseDirName}-{label}", program: harness.ringSleepingProgram(port, path: harness.RingNameFileName))
+	let executable = harness.buildStagedSource(staged.tree.join(harness.StagedProgramFileName), staged: staged.root, what: "the monitored sleeper")
+	return (staged, executable)
+end 'monitoredSleeper'
+
+test 'a monitor removes the ring that a killed monitor left'
+	let what = "a killed `maxon monitor`"
+	let meeting = harness.Rendezvous.open()
+	let (staged, executable) = monitoredSleeper("killed", port: meeting.port())
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [MonitorRingCommandWord, "{executable.path}"], ending: harness.CompilerEnding.signalled(Signal.kill), meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	#if not os(Windows)
+		try Expect.isTrue(harness.ringSegmentStands(ring) and harness.ringDoorStands(ring), message: "{what} left no segment and FIFO, so the case holds the later monitor to nothing")
+	#endif
+	let quick = harness.quickExecutable(staged)
+	let ran = staged.run([MonitorRingCommandWord, "{quick.path}"])
+	try Expect.isTrue(ran.succeeded(), message: "the later `maxon monitor` did not succeed. It wrote to stderr: {ran.stderr}")
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: "a later `maxon monitor`, after {what},")
+	try staged.expectTemporaryAreaEmpty("a later `maxon monitor`")
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'a monitor removes the ring that a killed monitor left'
+
+// monitorRemovesAtSignal sends a monitor the signal while its program sleeps, and holds it to end as that signal ends it, its program
+// gone and nothing of its ring left.
+function monitorRemovesAtSignal(signal Signal, label String) throws TestFailure
+	let what = "`maxon monitor`, sent {signal},"
+	let meeting = harness.Rendezvous.open()
+	let (staged, executable) = monitoredSleeper(label, port: meeting.port())
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [MonitorRingCommandWord, "{executable.path}"], ending: harness.CompilerEnding.signalled(signal), meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	try harness.expectEndedAsSignalled(ended, signal: signal, what: what)
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: what)
+	try harness.expectNothingOutlived(ended, staged: staged, what: what)
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'monitorRemovesAtSignal'
+
+#if not os(Windows)
+	// MAXON_PROGRAM_END_HOLD holds the monitor once it has waited for its program and before it goes on (CLI_REFERENCE.md,
+	// "Environment").
+	test 'a monitor that SIGINT reaches as its program ends ends by it and removes its ring'
+		let what = "`maxon monitor`, sent interrupt as its program ended,"
+		var program = harness.ringKeptStatements(harness.RingNameFileName)
+		program.push("return 0")
+		let staged = harness.CommandCase.stagedProgram("{MonitorRingCaseDirName}-at-end", program: "{harness.functionSource("main", statements: program)}\n")
+		let executable = harness.buildStagedSource(staged.tree.join(harness.StagedProgramFileName), staged: staged.root, what: "the monitored program")
+		let held = try harness.signalledAtProgramEnd(staged, words: [MonitorRingCommandWord, "{executable.path}"], point: "waited", signal: Signal.interrupt, what: what)
+		let ring = harness.keptRing(staged)
+		try harness.expectEndedBySignal(held.status, signal: Signal.interrupt, errors: held.stderr, what: what)
+		try harness.expectRingGone(staged.temporaryArea, name: ring, what: what)
+		try staged.expectTemporaryAreaEmpty(what)
+		staged.discard()
+	end 'a monitor that SIGINT reaches as its program ends ends by it and removes its ring'
+#endif
+
+#if os(Windows)
+	test 'a monitor that a Ctrl-Break ends removes its ring'
+		try monitorRemovesAtSignal(Signal.interrupt, label: "break")
+	end 'a monitor that a Ctrl-Break ends removes its ring'
+#else
+	test 'a monitor that SIGTERM ends removes its ring'
+		try monitorRemovesAtSignal(Signal.terminate, label: "terminate")
+	end 'a monitor that SIGTERM ends removes its ring'
+
+	test 'a monitor that SIGINT ends removes its ring'
+		try monitorRemovesAtSignal(Signal.interrupt, label: "interrupt")
+	end 'a monitor that SIGINT ends removes its ring'
+#endif

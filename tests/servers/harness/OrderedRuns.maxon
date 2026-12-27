@@ -14,11 +14,13 @@ public let ConsoleExitCode = 0xC000013A
 
 // CompilerEnding is how a case ends the compiler: by the order, the end of its standard input (ExitOnStdinEofFlag), which is
 // what the death of the parent that holds it gives, or by a signal. The one signal of a Windows process is the interrupt, a Ctrl-Break
-// that its console gives to it and to its program both. Or the case ends nothing: the compiler, under the order, ends by itself
-// once it has read typed, its input held open.
+// that its console gives to it and to its program both, and a kill, which gives it no chance to end in order. Or the compiler is
+// first given typed, the commands of a session, and then signalled. Or the case ends nothing: the compiler, under the order, ends
+// by itself once it has read typed, its input held open.
 public union CompilerEnding
 	inputClosed
 	signalled(signal Signal)
+	signalledAfter(typed StringArray, signal Signal)
 	byItself(typed StringArray)
 end 'CompilerEnding'
 
@@ -51,6 +53,16 @@ public function expectEndedBySignal(status TerminationStatus, signal Signal, err
 	end 'status'
 	try Expect.equal(said, expected: "ended by the signal {number}", message: "{what} did not end by {signal}. It wrote to stderr: {errors}")
 end 'expectEndedBySignal'
+
+// expectEndedAsSignalled holds a compiler to the end that signal gives it: by that signal, or on Windows, whose console ends a
+// process with a code, by that code.
+public function expectEndedAsSignalled(ended EndedCompiler, signal Signal, what String) throws TestFailure
+	#if os(Windows)
+		try Expect.isTrue(ended.status.exitCode().holds(ConsoleExitCode), message: "{what} exits as a console's event ends it, and it {ended.status.description()}. It wrote to stderr: {ended.errors}")
+	#else
+		try expectEndedBySignal(ended.status, signal: signal, errors: ended.errors, what: what)
+	#endif
+end 'expectEndedAsSignalled'
 
 // watchedToStart watches signals while a case starts a compiler that it is to signal, and the case cancels the watch once it has. A
 // compiler goes on ignoring a signal that it was started with ignored, as a shell's background job has SIGINT, and a child is given
@@ -168,11 +180,13 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		inputClosed then words.push(ExitOnStdinEofFlag)
 		byItself(_) then words.push(ExitOnStdinEofFlag)
 		signalled(_) then break
+		signalledAfter(_, _) then break
 	end 'flag'
 	words.append(arguments.clone())
 	var compiler = spawnedToEnd(words, staged: staged, what: what)
 	match ending 'typing'
 		byItself(typed) then typeLines(compiler, lines: typed, what: what)
+		signalledAfter(typed, _) then typeLines(compiler, lines: typed, what: what)
 		inputClosed then break
 		signalled(_) then break
 	end 'typing'
@@ -188,6 +202,7 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 	match ending 'end'
 		inputClosed then compiler.closeStdin()
 		signalled(signal) then sendCompilerSignal(compiler, signal: signal, what: what)
+		signalledAfter(_, signal) then sendCompilerSignal(compiler, signal: signal, what: what)
 		byItself(_) then break
 	end 'end'
 	let status = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
@@ -214,6 +229,12 @@ function typeLines(mutates compiler StreamingSubprocess, lines StringArray, what
 end 'typeLines'
 
 public function sendCompilerSignal(mutates compiler StreamingSubprocess, signal Signal, what String)
+	if signal == Signal.kill 'kill'
+		try compiler.kill() otherwise (e) 'unkilled'
+			panic("{what} could not be killed: {e}")
+		end 'unkilled'
+		return
+	end 'kill'
 	#if os(Windows)
 		// When the runner has no console, createChild gives this test a hidden one. Its two children share it.
 		// The compiler leads its own group. Ctrl-Break goes to that group, whereas signal targets a single process.

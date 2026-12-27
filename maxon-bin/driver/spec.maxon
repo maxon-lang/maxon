@@ -2611,22 +2611,34 @@ function tracesLog(test SpecTest) returns bool
 end 'tracesLog'
 
 // checkTracedRun is checkSpecRun of a test that reads the debug stream, maxon's capture mode: the runner publishes a segment of
-// its own, named by serial (the test's place in the run), runs the program with MAXON_DEBUGSTREAM naming it, decodes the log
-// family's events the ring holds once the program has ended, and holds the log-trace block to them, both as maxon's runner
-// normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
+// its own, named by serial (the test's place in the run) or a later one that is free, runs the program with MAXON_DEBUGSTREAM
+// naming it, decodes the log family's events the ring holds once the program has ended, and holds the log-trace block to them,
+// both as maxon's runner normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
 function checkTracedRun(test SpecTest, text String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
-	let name = segmentName(try serial as SegmentSerial otherwise panic("checkTracedRun: the serial {serial} of a traced test is past SegmentSerial, int(0 to 99999), the serials a segment's name can spell"))
-	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
-		return TestResult.failed("the debug stream's segment {name} could not be published ({e})")
-	end 'noRing'
+	let first = try serial as SegmentSerial otherwise panic("checkTracedRun: the serial {serial} of a traced test is past SegmentSerial, int(0 to 99999), the serials a segment's name can spell")
+	return match consumes debugger.openRing(options.base.scratches, serial: first) 'ringed'
+		opened(segment, ring) gives releasedAfter(runTraced(test, text: text, segment: segment, name: ring.name, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment), ring: ring)
+		refused(reason) gives TestResult.failed(reason)
+	end 'ringed'
+end 'checkTracedRun'
+
+// releasedAfter is result, of the run whose ring that was: a worker runs many traced tests and leaves no mark of one behind.
+function releasedAfter(consumes result TestResult, consumes ring scratch.ClaimedRing) returns TestResult
+	ring.release()
+	return result
+end 'releasedAfter'
+
+// runTraced runs the program of a traced test with the ring of name, whose segment it drops as it returns.
+function runTraced(test SpecTest, text String, consumes segment SharedSegment, name String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
 	var tracing = environment.clone()
 	tracing.push("{debugger.debugStreamVariable}={name}")
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return TestResult.failed(e.text())
 	end 'noNames'
 	let run = runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: tracing, directory: options.workingDirectory)
-	return checkedSpecRun(test, text: text, run: run, options: options, build: build, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
-end 'checkTracedRun'
+	var held = segment
+	return checkedSpecRun(test, text: text, run: run, options: options, build: build, traced: tracedResult(test, text: text, segment: held, names: names, options: options))
+end 'runTraced'
 
 // tracedResult holds a traced run's log-trace block to the events the ring holds once the program has ended.
 function tracedResult(test SpecTest, text String, mutates segment SharedSegment, names StringArray, options CorpusOptions) returns TestResult

@@ -1,0 +1,76 @@
+// What `maxon debug --trace` makes for its program outside itself, its ring's segment, doorbell FIFO and mark, is removed by a
+// session that a signal ends before it exits, and what a killed one leaves is removed by the next command that opens a ring.
+
+let DebugRingCaseDirName = "cli-debug-trace-removes-its-ring"
+
+let DebugRingTraceFlag = "--trace"
+
+let DebugRingDebugStreamFlag = "--debugstream"
+
+let DebugRingRunCommand = "run"
+
+let DebugRingBatchFlag = "--batch"
+
+let DebugRingSessionCommands = "--commands=run;quit"
+
+// tracedSleeper is a case whose built program, which writes no event, so that the doorbell is never rung, keeps the name of its
+// ring and sleeps, with the executable.
+function tracedSleeper(label String, port NetworkPort) returns (harness.CommandCase, FilePath)
+	let staged = harness.CommandCase.stagedProgram("{DebugRingCaseDirName}-{label}", program: harness.ringSleepingProgram(port, path: harness.RingNameFileName))
+	let executable = harness.buildStagedSource(staged.tree.join(harness.StagedProgramFileName), staged: staged.root, what: "the traced sleeper", extraArguments: [DebugRingDebugStreamFlag])
+	return (staged, executable)
+end 'tracedSleeper'
+
+// sessionSignalled runs a traced session of the sleeper, sends it the signal while the program sleeps, and is how it ended.
+function sessionSignalled(staged harness.CommandCase, executable FilePath, signal Signal, consumes meeting harness.Rendezvous, what String) returns harness.EndedCompiler
+	return harness.endedWhileItsProgramSleeps(staged, arguments: [harness.DebugCommandName, DebugRingTraceFlag, "{executable.path}"], ending: harness.CompilerEnding.signalledAfter([DebugRingRunCommand], signal: signal), meeting: meeting, what: what)
+end 'sessionSignalled'
+
+test 'a traced session removes the ring that a killed traced session left'
+	if not (try harness.sessionsRun()) then return
+	let what = "a killed `maxon debug --trace`"
+	let meeting = harness.Rendezvous.open()
+	let (staged, executable) = tracedSleeper("killed", port: meeting.port())
+	let ended = sessionSignalled(staged, executable: executable, signal: Signal.kill, meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	#if not os(Windows)
+		try Expect.isTrue(harness.ringSegmentStands(ring) and harness.ringDoorStands(ring), message: "{what} left no segment and FIFO, so the case holds the later session to nothing")
+	#endif
+	let quick = harness.quickExecutable(staged, extraArguments: [DebugRingDebugStreamFlag])
+	let ran = staged.run([harness.DebugCommandName, DebugRingBatchFlag, DebugRingTraceFlag, DebugRingSessionCommands, "{quick.path}"])
+	try Expect.isTrue(ran.succeeded(), message: "the later `maxon debug --trace` did not succeed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: "a later `maxon debug --trace`, after {what},")
+	try staged.expectTemporaryAreaEmpty("a later `maxon debug --trace`")
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'a traced session removes the ring that a killed traced session left'
+
+// sessionRemovesAtSignal sends a traced session the signal while its program sleeps, and holds it to end as that signal ends it, its
+// program gone and nothing of its ring left.
+function sessionRemovesAtSignal(signal Signal, label String) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	let what = "`maxon debug --trace`, sent {signal},"
+	let meeting = harness.Rendezvous.open()
+	let (staged, executable) = tracedSleeper(label, port: meeting.port())
+	let ended = sessionSignalled(staged, executable: executable, signal: signal, meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	try harness.expectEndedAsSignalled(ended, signal: signal, what: what)
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: what)
+	try harness.expectNothingOutlived(ended, staged: staged, what: what)
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'sessionRemovesAtSignal'
+
+#if os(Windows)
+	test 'a traced session that a Ctrl-Break ends removes its ring'
+		try sessionRemovesAtSignal(Signal.interrupt, label: "break")
+	end 'a traced session that a Ctrl-Break ends removes its ring'
+#else
+	test 'a traced session that SIGTERM ends removes its ring'
+		try sessionRemovesAtSignal(Signal.terminate, label: "terminate")
+	end 'a traced session that SIGTERM ends removes its ring'
+
+	test 'a traced session that SIGINT ends removes its ring'
+		try sessionRemovesAtSignal(Signal.interrupt, label: "interrupt")
+	end 'a traced session that SIGINT ends removes its ring'
+#endif

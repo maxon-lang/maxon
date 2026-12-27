@@ -13,23 +13,10 @@
 		return "function main() returns ExitCode\n\treturn {BuiltProgramExitCode}\nend 'main'\n"
 	end 'builtSource'
 
-	// signalledAtEnd sends signal to the compiler on words once it holds at point, a program's end, and is how it ended: its standard
-	// error begins with the line that says it holds.
-	function signalledAtEnd(staged harness.CommandCase, words StringArray, point String, signal Signal, what String) returns harness.HeldRun throws TestFailure
-		var compiler = harness.spawnedToEnd(words, staged: staged, what: what, overrides: harness.programEndHold(point))
-		let output = harness.serverOutput(compiler, what: what)
-		let errors = harness.serverErrorReader(compiler, what: what)
-		let heldLine = harness.programEndHeldLine(point)
-		let (kept, said) = harness.waitedFor(errors, needle: heldLine)
-		try Expect.equal(harness.withoutCarriageReturns(said), expected: heldLine, message: "{what} says where it holds")
-		harness.sendCompilerSignal(compiler, signal: signal, what: what)
-		return try harness.finishedAfterRelease(compiler, stdout: output, kept: kept, heard: said, what: what, hold: "it held at `{point}`", boundMs: harness.OrderBoundMs)
-	end 'signalledAtEnd'
-
 	// endsBySignal holds a command that was signalled at point to ending by that signal, with nothing done, said or left.
 	function endsBySignal(staged harness.CommandCase, words StringArray, point String, signal Signal) throws TestFailure
 		let what = "`maxon {harness.joined(words, separator: " ")}`, sent {signal} while it held at `{point}`,"
-		let held = try signalledAtEnd(staged, words: words, point: point, signal: signal, what: what)
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: signal, what: what)
 		try harness.expectEndedBySignal(held.status, signal: signal, errors: held.stderr, what: what)
 		try Expect.equal(held.stdout, expected: "", message: "{what} goes no further")
 		try Expect.equal(harness.withoutCarriageReturns(held.stderr), expected: harness.programEndHeldLine(point), message: "{what} says nothing but where it holds")
@@ -70,7 +57,7 @@
 		test 'run takes a SIGINT sent to it alone as its task ends for the task, and builds'
 			let what = "`maxon run builds`, sent SIGINT while it held at `told`,"
 			let staged = stagedDescribingTask("int-limit")
-			let held = try signalledAtEnd(staged, words: [harness.RunCommandName, "builds"], point: "told", signal: Signal.interrupt, what: what)
+			let held = try harness.signalledAtProgramEnd(staged, words: [harness.RunCommandName, "builds"], point: "told", signal: Signal.interrupt, what: what)
 			try Expect.isTrue(held.status.isSuccess(), message: "{what} goes on to build, and it {held.status.description()}. It wrote to stderr: {held.stderr}")
 			try Expect.equal(held.stdout, expected: "", message: "{what} says nothing")
 			try Expect.equal(harness.withoutCarriageReturns(held.stderr), expected: harness.programEndHeldLine("told"), message: "{what} says nothing on standard error but where it holds")
@@ -88,7 +75,7 @@
 		let words = [harness.ExecuteCommandName, harness.StagedProgramFileName]
 		let what = "`maxon execute`, sent SIGTERM while it held at `{point}`,"
 		let staged = harness.CommandCase.stagedProgram("{EndSignalCaseDirName}-execute-{point}", program: builtSource())
-		let held = try signalledAtEnd(staged, words: words, point: point, signal: Signal.terminate, what: what)
+		let held = try harness.signalledAtProgramEnd(staged, words: words, point: point, signal: Signal.terminate, what: what)
 		try Expect.isTrue(held.status.exitCode().holds(BuiltProgramExitCode as ExitInt), message: "{what} exits with its program's code, and it {held.status.description()}. It wrote to stderr: {held.stderr}")
 		try Expect.equal(held.stdout, expected: "", message: "{what} says nothing")
 		try Expect.equal(harness.withoutCarriageReturns(held.stderr), expected: harness.programEndHeldLine(point), message: "{what} says nothing on standard error but where it holds")

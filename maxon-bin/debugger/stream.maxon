@@ -166,7 +166,8 @@ end 'publishTraceSegment'
 
 // freshTraceSegment publishes name. A POSIX system keeps the name of a publisher that was killed, and only an ended process of
 // this id and pid space can have left a name segmentName made, so a name already taken is withdrawn and published once
-// more; a second refusal is the caller's.
+// more; a second refusal is the caller's. The marks' sweep (scratch.claimRing) does not reach a name whose mark is not in this
+// process's folder of temporary files, as one left under another TMPDIR, or whose mark a cleaner of temporary files removed.
 function freshTraceSegment(name String) returns SharedSegment throws SharedMemoryError
 	return try SharedSegment.publish(name, bytes: traceSegmentBytes) otherwise (e) 'taken'
 		match e 'why'
@@ -179,6 +180,69 @@ function freshTraceSegment(name String) returns SharedSegment throws SharedMemor
 		return try SharedSegment.publish(name, bytes: traceSegmentBytes)
 	end 'taken'
 end 'freshTraceSegment'
+
+// RingOpening is a ring this process published under a name it claimed (scratch.claimRing), or why it has none.
+export union RingOpening
+	opened(segment SharedSegment, ring scratch.ClaimedRing)
+	refused(reason String)
+end 'RingOpening'
+
+// openRing publishes the segment of a ring of serial for a reader that waits on no doorbell.
+export function openRing(scratches scratch.Registry.handle, serial SegmentSerial) returns RingOpening
+	return match consumes publishedRing(scratches, serial: serial) 'published'
+		opened(segment, ring) gives madeRing(segment, ring: ring)
+		refused(reason) gives RingOpening.refused(reason)
+	end 'published'
+end 'openRing'
+
+function madeRing(consumes segment SharedSegment, consumes ring scratch.ClaimedRing) returns RingOpening
+	ring.made()
+	return RingOpening.opened(segment, ring: ring)
+end 'madeRing'
+
+// publishedRing claims a ring's name and publishes its segment there. The claim of an opened one is still in its making, which
+// the caller ends (ClaimedRing.made) once what else it makes under the name is there.
+function publishedRing(scratches scratch.Registry.handle, serial SegmentSerial) returns RingOpening
+	var ring as scratch.ClaimedRing
+	match consumes scratch.claimRing(scratches, serial: serial) 'claim'
+		claimed(own) then ring = own
+		refused(reason) then return RingOpening.refused(reason)
+	end 'claim'
+	let segment = try publishTraceSegment(ring.name) otherwise (e) 'noRing'
+		let reason = "the debug stream's segment {ring.name} could not be published ({e})"
+		ring.made()
+		ring.release()
+		return RingOpening.refused(reason)
+	end 'noRing'
+	return RingOpening.opened(segment, ring: ring)
+end 'publishedRing'
+
+#if not bootstrap(true)
+	// BellRingOpening is openRing's answer with the ring's doorbell, which its reader waits on.
+	export union BellRingOpening
+		opened(segment SharedSegment, door __RingDoor, ring scratch.ClaimedRing)
+		refused(reason String)
+	end 'BellRingOpening'
+
+	// openBellRing is openRing with the doorbell of the ring made beside its segment.
+	export function openBellRing(scratches scratch.Registry.handle, serial SegmentSerial) returns BellRingOpening
+		return match consumes publishedRing(scratches, serial: serial) 'published'
+			opened(segment, ring) gives belled(segment, ring: ring)
+			refused(reason) gives BellRingOpening.refused(reason)
+		end 'published'
+	end 'openBellRing'
+
+	function belled(consumes segment SharedSegment, consumes ring scratch.ClaimedRing) returns BellRingOpening
+		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
+			let reason = "the doorbell of the debug stream's segment {ring.name} could not be made ({e})"
+			ring.made()
+			ring.release()
+			return BellRingOpening.refused(reason)
+		end 'noDoor'
+		ring.made()
+		return BellRingOpening.opened(segment, door: door, ring: ring)
+	end 'belled'
+#endif
 
 // traceNowMs is the clock the producer stamps its entries by, in milliseconds.
 function traceNowMs() returns SegmentWord
@@ -649,23 +713,23 @@ let notBuiltWithDebugStreamReason = "program-not-built-with-debugstream"
 
 // openTrace reads the executable's table of names and publishes the segment its run writes. A build without --debugstream
 // carries no table, and its run would write nothing: that is decided here, from the image, never by waiting for a producer,
-// since a program that has logged nothing yet is no different from one that cannot.
-function openTrace(exe String) returns TraceOpening
+// since a program that has logged nothing yet is no different from one that cannot. The session drops its ring with no word of
+// it, so the ring's mark is left to scratches, which removes it at the process's end.
+function openTrace(exe String, scratches scratch.Registry.handle) returns TraceOpening
 	let carried = try traceNamesOf(exe) otherwise (e) 'unread'
 		return TraceOpening.refused(e.text())
 	end 'unread'
 	if not carried.isSome() then return TraceOpening.refused("the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`")
 	let names = carried.unwrap()
-	let name = segmentName(0)
-	let segment = try publishTraceSegment(name) otherwise (e) 'noRing'
-		return TraceOpening.refused("the debug stream's segment {name} could not be published ({e})")
-	end 'noRing'
 	#if bootstrap(true)
-		return TraceOpening.opened(TraceRing.make(segment, names: names, name: name))
+		match consumes openRing(scratches, serial: 0) 'ringed'
+			opened(segment, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone()))
+			refused(reason) then return TraceOpening.refused(reason)
+		end 'ringed'
 	#else
-		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
-			return TraceOpening.refused("the doorbell of the debug stream's segment {name} could not be made ({e})")
-		end 'noDoor'
-		return TraceOpening.opened(TraceRing.make(segment, names: names, name: name, door: door))
+		match consumes openBellRing(scratches, serial: 0) 'ringed'
+			opened(segment, door, ring) then return TraceOpening.opened(TraceRing.make(segment, names: names, name: ring.name.clone(), door: door))
+			refused(reason) then return TraceOpening.refused(reason)
+		end 'ringed'
 	#endif
 end 'openTrace'

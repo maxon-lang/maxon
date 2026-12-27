@@ -113,12 +113,30 @@ A producer's ring into a FIFO whose reader has gone is refused (`ENXIO` at the o
 signal since the runtime ignores `SIGPIPE`), and one into a FIFO already holding rings does nothing (`EAGAIN`). A reader
 that dies armed therefore costs its producer one ring. The reader removes the FIFO when the first ring reaches it, since the
 producer then holds it open, and on the drop of the doorbell otherwise. A reader that is killed before either leaves a FIFO
-that nothing reads: its producer removes it on the ring that finds it so, and where none rings the next publisher of the same
-name replaces it. A producer that cannot open the doorbell, since it has no file descriptor left, arms it again for its next
+that nothing reads: its producer removes it on the ring that finds it so, and otherwise it goes with its segment
+([What a ring leaves behind](#what-a-ring-leaves-behind)). A producer that cannot open the doorbell, since it has no file descriptor left, arms it again for its next
 commit; its reader wakes at that commit, once the doorbell opens, or at the program's end.
 
 The doorbell is the library tier's `__RingDoor` and `__RingWatch` (`stdlib/system/sharedmemory`); a watch's `untilFilled`
 waits for a fill, may be one member of an `awaitAny` and is awaited again after another member wins.
+
+## What a ring leaves behind
+
+A POSIX system keeps a segment's name and a doorbell's FIFO after their reader is killed, and no directory lists a segment, so
+`maxon monitor`, `debug --trace` and a traced spec run mark each ring they make (`scratch.claimRing`, `maxon-bin/scratch`). The
+mark is the file `<segment name>.ring` in the compiler's folder of temporary files (`<TMPDIR>/maxon-tmp`); it holds the
+segment's name and its maker's identity, `<pid>@<start>` (`ProcessIdentity`), one to a line. It is made, exclusively, before
+the segment and removed after the segment and the FIFO, and a name that a mark holds is not taken: the next serial is. The maker
+removes all three at its end, a signal's included (`monitor`, `spec-test`, `debug` and `dap` take SIGINT, SIGTERM and SIGHUP, or
+a console's events, as the order to end), but for a traced session of `debug` or `dap`, whose segment and FIFO go with the
+session and whose mark goes with the process.
+
+What a killed one leaves is removed by the next command that opens a ring and has the same temporary folder. Each mark of its
+pid space whose maker has ended is locked (`FileLock`, so that one sweep takes it), judged again, and removed with what it leads
+to, the mark last. A maker has ended where its identity no longer opens or has ended, so an id that now belongs to another program
+keeps no ring; a mark that is empty or cut short is judged by the id in its name alone, and a mark of another pid space is never
+judged. A Windows section and event go with their last handle, and there the sweep removes the marks. A ring whose mark is gone,
+as after a cleaner of temporary files, stays until a command of the same id takes its name.
 
 ## The monitor
 
@@ -128,7 +146,7 @@ magic written last so a half-written header is never seen — before it spawns t
 `stdlib/system/pidspace/PidSpace.maxon`, which makes every name of this process that another may meet, so the name carries the pid space and fits the 31 bytes every system takes). On Linux and macOS a segment's
 name outlives a publisher that is killed, and only an ended process of this id and pid space can have left one of these names,
 so `publishTraceSegment` meets a name already taken (`createFailed`) by withdrawing it (`SharedSegment.withdraw`) and publishing
-once more; a second refusal refuses the trace. On Windows a section ends with its last handle, so no name is left behind. It
+once more; a second refusal refuses the trace. Such a name is one that no mark in this monitor's temporary folder leads to. On Windows a section ends with its last handle, so no name is left behind. It
 refuses a producer announcing another schema version. Only the program
 the monitor spawns reports into the ring; the processes that program starts report none.
 

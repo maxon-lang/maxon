@@ -5590,7 +5590,8 @@ per-allocation trace).
 `maxon monitor [--filter=log|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
 the debugger's reader of the stream, which `maxon debug --trace` drains too): it
 publishes the segment (`md<space>-<pid>-<serial>`, the library's `segmentName`: the tag of the process's pid space, its id in ten digits and a serial of at most five, 31 bytes at most) and seeds its header, the magic last, before it starts the program with
-`MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it waits for the ring's
+`MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own (the ring is marked, so that what a killed
+reader leaves is removed: docs/internals/debug-stream.md, "What a ring leaves behind"); while the program runs it waits for the ring's
 doorbell and for the program's end, drains the ring's committed entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`
 on standard output (`log_phase_begin <name> gt=0x<green> P<processor> unit=<unit>`, `log_event <name> cat=.. lvl=.. ...
 a0=.. a1=..`, `log_text cat=.. lvl=.. ... <text>`), a name the table lacks as `name=<id>`; once the program has ended it

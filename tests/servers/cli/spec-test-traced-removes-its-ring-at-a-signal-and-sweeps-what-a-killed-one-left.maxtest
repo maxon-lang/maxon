@@ -1,0 +1,90 @@
+// What a traced case of `maxon spec-test` makes for its program outside the worker that runs it, its ring's segment and mark,
+// is removed by a run that a signal ends before it exits, and what a killed one leaves is removed by the next command that opens
+// a ring.
+
+let SpecRingCaseDirName = "cli-spec-test-traced-removes-its-ring"
+
+let SpecRingSleeperName = "sleeps"
+
+let SpecRingQuickName = "ends"
+
+let SpecRingLogTraceDirective = "LogTrace"
+
+// Past every bound of the case, so that only what the case does to the run ends its program.
+let SpecRingDeadlineMs = 600000
+
+// The segment's name is `md<space>-<pid>-<serial>`, the pid the worker's.
+let SpecRingNameSeparator = "-"
+
+// The program runs in the run's directory, beside the specs directory.
+let SpecRingFromRunDirectory = "../"
+
+function tracedSpec(specName String, source String) returns harness.TreeFile
+	return harness.specFile(specName, cases: [harness.specCase("{specName}.traced", directives: [SpecRingLogTraceDirective], source: source, blocks: [harness.exitCodeBlock(0)])])
+end 'tracedSpec'
+
+// tracedRunStaged is a case of two traced spec files: one whose program keeps the name of its ring and sleeps, and one whose
+// program ends at once.
+function tracedRunStaged(label String, port NetworkPort) returns harness.CommandCase
+	let sleeper = tracedSpec(SpecRingSleeperName, source: harness.ringSleepingProgram(port, path: "{SpecRingFromRunDirectory}{harness.RingNameFileName}"))
+	let quick = tracedSpec(SpecRingQuickName, source: harness.functionSource("main", statements: ["return 0"]))
+	return harness.CommandCase.stagedIn("{SpecRingCaseDirName}-{label}", files: [sleeper, quick])
+end 'tracedRunStaged'
+
+function runOfSpec(specName String) returns StringArray
+	return [harness.SpecTestCommandWord, "{harness.DeadlineMsFlag}{SpecRingDeadlineMs}", "{harness.SpecsDirName}/{specName}.md"]
+end 'runOfSpec'
+
+// awaitWorker waits for the end of the worker whose ring is named name, which a killed run does not wait for.
+function awaitWorker(name String, what String)
+	let parts = name.split(SpecRingNameSeparator)
+	let spelled = (try parts.get(1) otherwise panic("{what}: '{name}' names no process")).clone()
+	let pid = try Process.idFromName(spelled) otherwise panic("{what}: '{name}' names no process")
+	var worker = try Process.open(pid) otherwise return
+	_ = try worker.waitExit(WaitDeadline.within(harness.OrderBoundMs)) otherwise panic("{what}: its worker {pid} did not end")
+	worker.close()
+end 'awaitWorker'
+
+test 'a traced case removes the ring that a killed spec run left'
+	let what = "a killed traced `maxon spec-test`"
+	let meeting = harness.Rendezvous.open()
+	let staged = tracedRunStaged("killed", port: meeting.port())
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: runOfSpec(SpecRingSleeperName), ending: harness.CompilerEnding.signalled(Signal.kill), meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	awaitWorker(ring, what: what)
+	let ran = staged.run(runOfSpec(SpecRingQuickName))
+	try Expect.isTrue(ran.succeeded(), message: "the later traced `maxon spec-test` did not succeed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: "a later traced `maxon spec-test`, after {what},")
+	try staged.expectTemporaryAreaEmpty("a later traced `maxon spec-test`")
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'a traced case removes the ring that a killed spec run left'
+
+// specRemovesAtSignal sends a traced spec run the signal while its case's program sleeps, and holds it to end as that signal ends
+// it, the program gone and nothing of the ring left.
+function specRemovesAtSignal(signal Signal, label String) throws TestFailure
+	let what = "a traced `maxon spec-test`, sent {signal},"
+	let meeting = harness.Rendezvous.open()
+	let staged = tracedRunStaged(label, port: meeting.port())
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: runOfSpec(SpecRingSleeperName), ending: harness.CompilerEnding.signalled(signal), meeting: meeting, what: what)
+	let ring = harness.keptRing(staged)
+	try harness.expectEndedAsSignalled(ended, signal: signal, what: what)
+	try harness.expectRingGone(staged.temporaryArea, name: ring, what: what)
+	try harness.expectNothingOutlived(ended, staged: staged, what: what)
+	try harness.expectRingHeld(ended.heldWhileRunning, name: ring, what: what)
+	staged.discard()
+end 'specRemovesAtSignal'
+
+#if os(Windows)
+	test 'a traced spec run that a Ctrl-Break ends removes its ring'
+		try specRemovesAtSignal(Signal.interrupt, label: "break")
+	end 'a traced spec run that a Ctrl-Break ends removes its ring'
+#else
+	test 'a traced spec run that SIGTERM ends removes its ring'
+		try specRemovesAtSignal(Signal.terminate, label: "terminate")
+	end 'a traced spec run that SIGTERM ends removes its ring'
+
+	test 'a traced spec run that SIGINT ends removes its ring'
+		try specRemovesAtSignal(Signal.interrupt, label: "interrupt")
+	end 'a traced spec run that SIGINT ends removes its ring'
+#endif

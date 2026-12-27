@@ -1,0 +1,98 @@
+// What a command that reads a debug stream (`monitor`, `debug --trace`, a traced spec run) makes outside itself for its
+// program: the ring's segment, the doorbell's FIFO beside it where the command makes one, and the ring's mark in the compiler's
+// folder of the temporary area. The program a case runs keeps the segment's name in a file, by which the case then asks after all
+// three.
+
+// RingMarkSuffix ends the name of a ring's mark, which is otherwise its segment's (maxon-bin/scratch).
+let RingMarkSuffix = ".ring"
+
+// RingNameFileName is the file a case's program keeps the name of its ring in (ringKeptStatements).
+public let RingNameFileName = "ring.txt"
+
+// segmentIsPublished is whether a segment is published under name, which publish refuses then. What it publishes here goes at
+// once.
+public function segmentIsPublished(name String) returns bool
+	_ = try SharedSegment.publish(name, bytes: 8) otherwise return true
+	return false
+end 'segmentIsPublished'
+
+// ringSegmentStands is whether the segment of name is still there. A Windows section goes with its last handle.
+public function ringSegmentStands(name String) returns bool
+	#if os(Windows)
+		return false
+	#endif
+	#if os(Linux)
+		return File.exists(spelledPath("/dev/shm/{name}"))
+	#endif
+	#if os(macOS)
+		return segmentIsPublished(name)
+	#endif
+end 'ringSegmentStands'
+
+// ringDoorStands is whether the FIFO of the doorbell of the ring of name is still there. A Windows doorbell is an event, which
+// goes with its last handle.
+public function ringDoorStands(name String) returns bool
+	#if os(Windows)
+		return false
+	#endif
+	#if os(Linux)
+		return File.exists(spelledPath("/dev/shm/{name}.wake"))
+	#endif
+	#if os(macOS)
+		return File.exists(spelledPath("/tmp/{name}.wake"))
+	#endif
+end 'ringDoorStands'
+
+public function ringMarkName(name String) returns String
+	return "{name}{RingMarkSuffix}"
+end 'ringMarkName'
+
+public function ringMarkIn(area FilePath, name String) returns FilePath
+	return area.join(CompilerTemporaryFolderName).join(ringMarkName(name))
+end 'ringMarkIn'
+
+// ringKeptStatements keep the name of the ring the program was started with in the file at path, from the program's directory.
+public function ringKeptStatements(path String) returns StringArray
+	return ["let ring = try Process.environmentVariable(\"MAXON_DEBUGSTREAM\") otherwise panic(\"no ring is named\")", "try File.writeText(try FilePath.from(\"{path}\") otherwise panic(\"no path\"), content: ring) otherwise panic(\"the ring's name is not kept\")"]
+end 'ringKeptStatements'
+
+// ringSleepingProgram is a sleepingProgram that first keeps the name of its ring at path.
+public function ringSleepingProgram(port NetworkPort, path String) returns String
+	var statements = ringKeptStatements(path)
+	statements.append(sleepingStatements(port))
+	statements.push("return 0")
+	return "{sourceText([functionSource("main", statements: statements), "", cameToSource()])}\n"
+end 'ringSleepingProgram'
+
+let QuickDirName = "quick"
+
+// quickExecutable is a program of staged that ends at once, built in a directory of its own, for the command that comes after.
+public function quickExecutable(staged CommandCase, extraArguments StringArray = StringArray.create(0)) returns FilePath
+	let dir = stagingDir("{staged.root.join(QuickDirName).path}")
+	let source = dir.join(StagedProgramFileName)
+	writeStagedFile(source, content: "{functionSource("main", statements: ["return 0"])}\n")
+	return buildStagedSource(source, staged: dir, what: "a program that ends at once", extraArguments: extraArguments)
+end 'quickExecutable'
+
+// keptRing is the name of the ring that the program of staged kept in RingNameFileName.
+public function keptRing(staged CommandCase) returns String
+	return fileText(staged.tree.join(RingNameFileName)).trim().clone()
+end 'keptRing'
+
+// expectRingHeld holds the files a command held while its program ran to the mark of the ring of name among them.
+public function expectRingHeld(held FilePathArray, name String, what String) throws TestFailure
+	var marked = false
+	for file in held 'held'
+		if file.filename() == ringMarkName(name) then marked = true
+	end 'held'
+	try Expect.isTrue(marked, message: "{what} held no mark of its ring {name} while its program ran")
+end 'expectRingHeld'
+
+// expectRingGone holds the ring of name to nothing left: its segment, its doorbell's FIFO and its mark in area.
+public function expectRingGone(area FilePath, name String, what String) throws TestFailure
+	var left = StringArray.create(0)
+	if ringSegmentStands(name) then left.push("the segment {name}")
+	if ringDoorStands(name) then left.push("its doorbell's FIFO")
+	if File.exists(ringMarkIn(area, name: name)) then left.push("its mark")
+	try Expect.equal(joined(left, separator: ", "), expected: "", message: "{what} left the ring {name}")
+end 'expectRingGone'

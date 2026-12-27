@@ -29,8 +29,8 @@ end 'MonitorStop'
 // MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the families the filter takes (all
 // of them by default) as the ring gives it, `[+SSSS.mmm] <line>` on standard output, and the summary on standard error once the
 // program has ended, and exits with the program's code. log is a --debugstream build's events and sched an --async-trace build's.
-// The program's standard input is input.
-function monitorCommand(args StringArray, consumes input projectfile.ProgramInput) returns ExitCode
+// The program's standard input is input. The ring is claimed through scratches, so that an end by a signal removes it too.
+function monitorCommand(args StringArray, consumes input projectfile.ProgramInput, scratches scratch.Registry.handle) returns ExitCode
 	var at = 1 as Count
 	var filter = commandline.TraceFilter.all
 	while at < args.count() and args.get(at).startsWith(commandline.filterFlag) 'filters'
@@ -61,25 +61,57 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return refusedTrace(e)
 	end 'noNames'
-	let name = segmentName(0)
-	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
-		printError("{commandline.programName} {commandline.monitorCommandName}: the shared segment {name} could not be published ({e})\n")
-		return monitorFailedExitCode
-	end 'noRing'
-	#if not bootstrap(true)
-		let door = try __RingDoor.open(segment) otherwise (e) 'noDoor'
-			printError("{commandline.programName} {commandline.monitorCommandName}: the doorbell of the debug stream's segment {name} could not be made ({e})\n")
-			return monitorFailedExitCode
-		end 'noDoor'
+	#if bootstrap(true)
+		match consumes debugger.openRing(scratches, serial: 0) 'ringed'
+			opened(segment, ring) then return followedProgram(exe, path: path, arguments: arguments, monitored: MonitoredRing.make(segment, name: ring.name.clone()), names: names, filter: filter, input: input)
+			refused(reason) then return refusedRing(reason)
+		end 'ringed'
+	#else
+		match consumes debugger.openBellRing(scratches, serial: 0) 'ringed'
+			opened(segment, door, ring) then return followedProgram(exe, path: path, arguments: arguments, monitored: MonitoredRing.make(segment, name: ring.name.clone(), door: door), names: names, filter: filter, input: input)
+			refused(reason) then return refusedRing(reason)
+		end 'ringed'
 	#endif
-	var child = try projectfile.spawnForwarded(path, arguments: arguments, environment: debugger.streamEnvironment(name), directory: WorkingDirectory.inherit, input: input) otherwise (e) 'unstarted'
+end 'monitorCommand'
+
+// MonitoredRing is the ring a monitor follows: its name, its segment and, but with the seed's library, its doorbell.
+type MonitoredRing
+	var segment as SharedSegment
+	var name as String
+	#if not bootstrap(true)
+		var door as __RingDoor
+	#endif
+
+	#if bootstrap(true)
+		static function make(consumes segment SharedSegment, consumes name String) returns MonitoredRing
+			return MonitoredRing{segment: segment, name: name}
+		end 'make'
+	#else
+		static function make(consumes segment SharedSegment, consumes name String, consumes door __RingDoor) returns MonitoredRing
+			return MonitoredRing{segment: segment, name: name, door: door}
+		end 'make'
+	#endif
+end 'MonitoredRing'
+
+// refusedRing reports why the monitor has no ring, and gives the monitor's exit code for it.
+function refusedRing(reason String) returns ExitCode
+	printError("{commandline.programName} {commandline.monitorCommandName}: {reason}\n")
+	return monitorFailedExitCode
+end 'refusedRing'
+
+// followedProgram runs the program at path with the ring on, follows it to its end and gives the monitor's exit code. It drops
+// the ring's doorbell and segment as it returns. A signal that came to the monitor as the program ended is the order before it
+// goes on: the program, which a key may have ended too, never ends the monitor by its own signal.
+function followedProgram(exe String, path FilePath, arguments StringArray, consumes monitored MonitoredRing, names StringArray, filter commandline.TraceFilter, consumes input projectfile.ProgramInput) returns ExitCode
+	var ring = monitored
+	var child = try projectfile.spawnForwarded(path, arguments: arguments, environment: debugger.streamEnvironment(ring.name), directory: WorkingDirectory.inherit, input: input) otherwise (e) 'unstarted'
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e.displayReason()})\n")
 		return monitorFailedExitCode
 	end 'unstarted'
 	#if bootstrap(true)
-		var fault = followedToExit(child, segment: segment, names: names, filter: filter)
+		var fault = followedToExit(child, segment: ring.segment, names: names, filter: filter)
 	#else
-		var fault = try followedToExit(child, door: door, segment: segment, names: names, filter: filter) otherwise (e) 'unfollowed'
+		var fault = try followedToExit(child, door: ring.door, segment: ring.segment, names: names, filter: filter) otherwise (e) 'unfollowed'
 			printError("{commandline.programName} {commandline.monitorCommandName}: could not follow {exe}: {e.text()}\n")
 			return monitorGaveUp(child)
 		end 'unfollowed'
@@ -89,12 +121,14 @@ function monitorCommand(args StringArray, consumes input projectfile.ProgramInpu
 		return monitorGaveUp(child)
 	end 'failed'
 	child.release()
-	if not fault.isSome() then fault = endTrace(segment, names: names, filter: filter)
+	input.programWaited()
+	input.programEnded(Option.none)
+	if not fault.isSome() then fault = endTrace(ring.segment, names: names, filter: filter)
 	match fault 'fault'
 		some(e) then return refusedTrace(e)
 		none then return (target.shellExitCodeOf(status) as Count and 255) as ExitCode
 	end 'fault'
-end 'monitorCommand'
+end 'followedProgram'
 
 // monitorGaveUp ends the program of a monitor that cannot follow it, which would run on with nobody to end it, and gives the
 // monitor's exit code, having said why where the program could not be ended.
