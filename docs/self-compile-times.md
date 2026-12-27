@@ -1893,6 +1893,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 03:51:30 | ab602268 | A chain that a check further down has made short enough takes no second entry check | 502314 | 9203 | 8493 | 8639 | 25010724 | 1892.7 | 1986.6 | eric-pc x64-windows | Lint +17.3% since 96e129da | 5044 | 119481 | 3.5 | 2.0 | 0.3 | 25420 | — | 245168386822 (index 94.951505, 2ee08403) |
 | 2026-12-27 03:55:17 | 63b8a153 | An agreement keeps whether a library that it read is itself a link | 502365 | 9172 | 8762 | 8655 | 25011428 | 1886.8 | 1985.5 | eric-pc x64-windows | Lint +18.4% since 96e129da | 5023 | 119481 | 1.7 | 1.6 | 1.2 | 25652 | — | 244721861512 (index 94.837786, ab602268) |
 | 2026-12-27 04:16:41 | eab4a588 | The link takes macOS's look at the held zombies for seldom, so a program of many types keeps few entry checks there too | 502370 | 9180 | 8562 | 8294 | 25011428 | 1891.5 | 1985.7 | eric-pc x64-windows | Lint +17.9% since 96e129da | 5071 | 119481 | 0.2 | 0.4 | 0.6 | 25551 | — | 244728036620 (index 95.044261, 63b8a153) |
+| 2026-12-27 04:42:19 | 42eb1300 | A lent function value outlives no call, by way of a tuple, a chosen value or a function value over T | 502946 | 9121 | 8437 | 8462 | 25057252 | 1894.5 | 1986.8 | eric-pc x64-windows | Lint +19.7% since 96e129da | 5057 | 119481 | 5.7 | 1.6 | 0.3 | 25953 | — | 245370692807 (index 95.345713, eab4a588) |
 
 ## Accepted rises
 
@@ -2945,6 +2946,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 03:51:30 | ab602268 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 15156 | 1128.6 | 1.998 | 1.87 | 1.77 | — | 32105395 | 2.000 |
 | 2026-12-27 03:55:17 | 63b8a153 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 15625 | 1134.9 | 1.998 | 2.51 | 1.93 | — | 32105395 | 2.000 |
 | 2026-12-27 04:16:41 | eab4a588 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 14968 | 1128.9 | 1.998 | 2.15 | 1.83 | — | 32105395 | 2.000 |
+| 2026-12-27 04:42:19 | 42eb1300 | eric-pc x64-windows | 6 | 49701324 | 10944.0 | 14750 | 1138.7 | 1.998 | 2.24 | 1.82 | — | 32106515 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
