@@ -84,10 +84,15 @@ export type Fold
 	// absorbed is, by block, whether compact lays it out at the end of its one predecessor, which only jumps to it.
 	var absorbed as Array with bool
 	// rank is the number of each block in an order that has every block after the blocks that dominate it, which no rewrite
-	// changes, since each edge the fold makes stands for one that was there. graph finds it where a block goes back to an
-	// earlier one.
+	// changes, since each edge the fold makes stands for one that was there.
 	var rank as Array with Count
 	var graph as ir.Graph
+	// asLaidOut is whether rank is the order the blocks are laid out in though one goes back to an earlier one. It is such
+	// an order where each block but the first has an edge from a block before it: those edges lead from the entry to it by
+	// blocks before it alone, and what dominates it is on every way to it. The flow is reducible, so an edge from an earlier
+	// block is then no way back of a loop, but one from a later block may be none either: graph finds the order that tells
+	// (findOrder).
+	var asLaidOut as bool
 	// By parameter, by its place in blockParams: its block, whether it is gone and whether it is queued.
 	var paramBlock as Array with Count
 	var paramGone as Array with bool
@@ -114,6 +119,9 @@ export type Fold
 	var regCount as Count
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
+	// failFrom and failTo are the block of each check that has a block to fail to, and that block.
+	var failFrom as Array with Count
+	var failTo as Array with Count
 	var regs as ir.RegList
 	var successors as ir.SuccessorVisitor
 	// lowParams is the array that findLowWordParams fills for the function next, which then goes in defs.lowWord.
@@ -141,7 +149,7 @@ export type Fold
 	var differing as ir.RegList
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: table.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), rank: Array.create(0), graph: ir.Graph.new(), asLaidOut: false, failFrom: Array.create(0), failTo: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new(), landings: ir.Landings.new(), anchors: ir.PastAnchors.new(), indexed: false, lost: Array.create(0), lostWork: ir.RegList.create(0), differing: ir.RegList.create(0)}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -211,10 +219,15 @@ export type Fold
 		dyingTop = 0
 		pairFrom.clear()
 		pairTo.clear()
+		failFrom.clear()
+		failTo.clear()
 		try livePreds.set(0, value: 1) otherwise panic("livePreds: index out of range")
 		var shifts = false
 		var goesBack = false
+		var entersLate = false
 		for b in 0 upto blocks 'blocks'
+			// The edges counted so far are those from the blocks before b.
+			entersLate = entersLate or table.itemAt(livePreds, at: b) == 0
 			for i in 0 upto f.blockAt(b).paramCount 'params'
 				let e = sum(f.blockAt(b).params, b: i)
 				try paramBlock.set(e, value: b) otherwise panic("paramBlock: index out of range")
@@ -237,6 +250,8 @@ export type Fold
 				if fail != ir.noBlock 'fails'
 					table.countUp(livePreds, at: ir.blockIndex(fail))
 					goesBack = goesBack or ir.blockIndex(fail) <= b
+					failFrom.push(b)
+					failTo.push(ir.blockIndex(fail))
 				end 'fails'
 			end 'instrs'
 			regs.clear()
@@ -268,13 +283,17 @@ export type Fold
 		let found = exchange(lowParams, value: none)
 		lowParams = exchange(defs.lowWord, value: found)
 		preds.build(pairTo, targets: pairFrom, nodes: blocks)
-		if goesBack 'graph'
-			ir.addBlockEdges(graph, f: f, edges: successors)
-			graph.buildOrder(blocks)
-		end 'graph'
+		asLaidOut = goesBack and not entersLate
+		let walked = goesBack and entersLate
+		if walked 'graph'
+			self.findOrder()
+		end 'graph' else 'laid'
+			for b in 0 upto blocks 'rank'
+				put(rank, at: b, v: b)
+			end 'rank'
+		end 'laid'
 		for b in 0 upto blocks 'unentered'
-			put(rank, at: b, v: graph.rpoAt(b) if goesBack else b)
-			let entered = graph.reachedAt(b) if goesBack else table.itemAt(livePreds, at: b) > 0
+			let entered = graph.reachedAt(b) if walked else table.itemAt(livePreds, at: b) > 0
 			if not entered then markOnce(blockDead, stack: dying, top: dyingTop, i: b)
 		end 'unentered'
 		self.drainDying(f)
@@ -286,6 +305,22 @@ export type Fold
 			self.push(item(b, kind: itemTerm))
 		end 'queue'
 	end 'start'
+
+	// findOrder makes rank the reverse postorder of the blocks, by the edges f had at the start.
+	function findOrder(mutates self)
+		graph.clearEdges()
+		for e in 0 upto pairFrom.count() 'edges'
+			graph.addEdge(pairFrom.get(e), dest: table.itemAt(pairTo, at: e))
+		end 'edges'
+		for e in 0 upto failFrom.count() 'fails'
+			graph.addEdge(failFrom.get(e), dest: table.itemAt(failTo, at: e))
+		end 'fails'
+		graph.buildOrder(blocks)
+		for b in 0 upto blocks 'rank'
+			put(rank, at: b, v: graph.rpoAt(b))
+		end 'rank'
+		asLaidOut = false
+	end 'findOrder'
 
 	// addUses records that the instruction k reads each of its registers.
 	function addUses(mutates self, f ir.IrFunction, k Count)
@@ -1209,7 +1244,12 @@ export type Fold
 		var same = true
 		var constant = true
 		var c = 0 as ir.Word
-		if not self.edgesInto(f, b: b) then return
+		var fromBefore = self.edgesInto(f, b: b)
+		if not fromBefore and asLaidOut 'laid'
+			self.findOrder()
+			fromBefore = self.edgesInto(f, b: b)
+		end 'laid'
+		if not fromBefore then return
 		for edge in 0 upto into.count() 'edges'
 			let arg = self.find(f.argAt(sum(try into.get(edge) otherwise panic("into: index out of range"), b: i)))
 			if arg == p then continue 'edges'
