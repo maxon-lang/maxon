@@ -705,9 +705,16 @@ export type Inliner
 	// sites is how many calls the inliner has replaced, over every module it was given.
 	export var sites as Count
 	var splicer as Splicer
+	// ignored are the arguments of the calls being replaced that the copy of the callee does not read.
+	var ignored as ir.RegList
+	// What dropIgnored reads of each register, how many times it is read and the instruction plus 1 that gives it, and its edits.
+	var reads as Array with Count
+	var defAt as Array with Count
+	var scratch as ir.RegList
+	var editor as Editor
 
 	export static function new() returns Inliner
-		return Inliner{sites: 0, splicer: Splicer.new()}
+		return Inliner{sites: 0, splicer: Splicer.new(), ignored: ir.RegList.create(0), reads: Array.create(0), defAt: Array.create(0), scratch: ir.RegList.create(0), editor: Editor.new()}
 	end 'new'
 
 	// rebuild lays f out again with every call that plan copies replaced by a copy of its callee: the block of the call
@@ -715,6 +722,7 @@ export type Inliner
 	// function's own blocks keep their numbers; the added ones come after them.
 	function rebuild(mutates self, mutates f ir.IrFunction, copies Marks, mutates looks Looks, own Leaves, ownFns ir.IrFunctionList, named NamedModules)
 		splicer.begin(f)
+		ignored.clear()
 		for b in 0 upto splicer.ownBlocks 'blocks'
 			let start = f.blockAt(b).first
 			let stop = f.blockAt(b).endAt
@@ -738,12 +746,56 @@ export type Inliner
 			splicer.endBlock(f, t: term)
 		end 'blocks'
 		splicer.finish(f)
+		self.dropIgnored(f)
 	end 'rebuild'
+
+	// noteIgnored adds to ignored the arguments of call, in f, that callee has no read of.
+	function noteIgnored(mutates self, f ir.IrFunction, call ir.Instr, callee ir.IrFunction)
+		for p in 0 upto ir.callArgsCount(call) 'params'
+			var read = false
+			for k in 0 upto callee.instrs.count() 'instrs'
+				if callee.instrAt(k).op == ir.Opcode.opLoadParam and ir.loadParamParam(callee.instrAt(k)) == p then read = true
+			end 'instrs'
+			if not read then ignored.push(callArg(f, call: call, at: p))
+		end 'params'
+	end 'noteIgnored'
+
+	// dropIgnored removes from f what computed the ignored arguments and nothing else reads. It runs before the threading, which
+	// passes an edge by a block that holds nothing: so a hook that is not on leaves the code of a function that never called it.
+	function dropIgnored(mutates self, mutates f ir.IrFunction)
+		if ignored.count() == 0 then return
+		ir.countReads(f, counts: reads, scratch: scratch)
+		table.resetCounts(defAt, n: f.regs.count())
+		for k in 0 upto f.instrs.count() 'defs'
+			let dst = f.instrAt(k).dst
+			if dst != ir.noReg then table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+		end 'defs'
+		editor.begin(f)
+		var next = 0 as Count
+		while next < ignored.count() 'work'
+			let r = ir.regIndex(ignored.get(next))
+			next = table.successor(next)
+			let at = table.itemAt(defAt, at: r)
+			if at == noPlace or table.itemAt(reads, at: r) != 0 then continue 'work'
+			let k = table.predecessor(at)
+			if editor.isRemoved(k) or not passable(f.instrAt(k)) then continue 'work'
+			editor.remove(k)
+			scratch.clear()
+			ir.instrReads(f, x: f.instrAt(k), out: scratch)
+			for i in 0 upto scratch.count() 'operands'
+				let operand = scratch.get(i)
+				table.setItemAt(reads, at: ir.regIndex(operand), value: table.predecessor(table.itemAt(reads, at: ir.regIndex(operand))))
+				ignored.push(operand)
+			end 'operands'
+		end 'work'
+		editor.finish(f)
+	end 'dropIgnored'
 
 	// splice puts a copy of callee in place of call, which calls it: it ends the block being written with a jump to the copy
 	// and starts the block the copy returns to as the block being written, which the fold of the round merges where the jump
 	// is the only way in. span is the call's, whose site the copy is.
 	function splice(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word)
+		self.noteIgnored(f, call: call, callee: callee)
 		var names = splicer.open(f, call: call, callee: callee, span: span)
 		let entry = splicer.enterCopy(f, callee: callee, names: names, pieces: callee.blocks.count(), span: span)
 		var blocks = ir.BlockIDList.create(0)

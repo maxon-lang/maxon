@@ -221,6 +221,43 @@ test 'a leaf that does nothing is copied into a cold block and one that does som
 	if calls != 2 then panic("the cold block holds {calls} calls, not 2")
 end 'a leaf that does nothing is copied into a cold block and one that does something is not'
 
+// readsForCall is a function of handle decl that reads the word at an address, by an acquire where ordered says so, and calls callee with the
+// sum of the two.
+function readsForCall(decl ast.FuncID, callee ast.FuncID, ordered bool) returns ir.IrFunction
+	var b = ir.Builder.new()
+	var given as ir.Reg
+	let entry = startGiven(b, decl: decl, name: "reads", given: given)
+	let read = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(entry, i: ir.newLoadAcquire(read, addr: given) if ordered else ir.newLoadRaw(read, addr: given, width: ir.RawWidth.width64))
+	let sum = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(entry, i: ir.newBin(sum, op: ir.BinOp.binAdd, left: read, right: given, unsigned: true, fail: ir.noBlock))
+	emitCalls(b, block: entry, callees: [callee] as ast.FuncIDList, given: sum)
+	b.terminate(entry, t: ir.newRet(given))
+	return b.finish()
+end 'readsForCall'
+
+// A hook that is not on leaves nothing of what was read for its arguments, as if the source had no call there. An acquire orders the
+// thread's memory beside its read, so it stays.
+test 'what is read for the arguments of a call goes where the copy of the called reads none of them'
+	let hook = 1 as ast.FuncID
+	var plain = ir.FnBuilder.new(hook, name: "hook", paramCount: 1)
+	let zero = plain.constant(0)
+	plain.finish(ir.newRet(zero))
+	let fns = ir.oneFunction(plain.f)
+	var own = Leaves.of(0)
+	own.classify(fns.get(0), place: 0, kind: InlineKind.leaf)
+	let named = NamedModules.make(LoweredLists.create(0), leaves: LeavesList.create(0), places: ast.ModulePlaces.new())
+	for ordered in [false, true] 'orders'
+		var f = readsForCall(2 as ast.FuncID, callee: hook, ordered: ordered)
+		ir.markOrigins(f)
+		var o = Optimizer.new(false, arch: ast.TargetArch.x64)
+		if not inlineInto(o, f: f, own: own, ownFns: fns, named: named) then panic("ordered {ordered}: the hook is not copied")
+		expectOps(f, op: ir.Opcode.opLoadRaw, count: 0, label: "ordered {ordered}")
+		expectOps(f, op: ir.Opcode.opLoadAcquire, count: 1 if ordered else 0, label: "ordered {ordered}")
+		expectOps(f, op: ir.Opcode.opBin, count: 0, label: "ordered {ordered}")
+	end 'orders'
+end 'what is read for the arguments of a call goes where the copy of the called reads none of them'
+
 // DepthRead is what a function does with the depth of the stack its calls take: gives it on, as an entry of the runtime that wipes what its
 // calls left does, reads it for the entry check alone (__Raw.askWholeStack), or reads the thread's context in its place.
 enum DepthRead
