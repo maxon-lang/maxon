@@ -8481,7 +8481,7 @@ same routines and the same image.
   the stubs are written from.
 - **How a run ends.** `ModelEnd` is `exited` with its code; `signal`, a signal whose default action ended the process; `gap`,
   where the program met what the model has no meaning for; or `found`, what an oracle found (`hang`, `readyOwed`, `timerOwed`, `runTwice`,
-  `livelock`, `probe`, `stopOwed`, `rawRace`, `stackEnd`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
+  `livelock`, `probe`, `stopOwed`, `rawRace`, `stackEnd`, `runtimeState`: see "The oracles"). A `livelock` is the run that took the steps it was given and was not over: the steps
   are 4 times the `steps` of the test's `// model-harness:` line, and `model.stepBound`, 4,000,000,000, for a test that states
   none; it names the function the run was in and where in it (the block of a function, the step of a routine, 0 in an
   intrinsic). A signal and a gap name the function they ended in. `ModelOutcome` carries the end, the bytes the process
@@ -8511,14 +8511,18 @@ same routines and the same image.
   more than the time the run took.
 - **The oracles.** What the model's threads can get wrong ends the run as `ModelEnd.found` with an `interp.OracleFailure` of the
   interpreter's `Oracle` (`maxon-bin/interp/oracles.maxon`, one set for the interpreter and the model). Each judges by state, never
-  by the clock or the monitor's deadline: a thread kept from its processor is late and has lost nothing. Three of them need no
+  by the clock or the monitor's deadline: a thread kept from its processor is late and has lost nothing. Four of them need no
   question to the runtime: `runTwice`, where a switch of stacks goes to a stack that holds neither frames the model parked nor the
-  start of a green thread, or starts a stack that a thread is running on (two threads would run on one stack); `livelock`,
+  start of a green thread, starts or moves to a stack that a thread is running on (two threads would run on one stack), or leaves a
+  stack where the frames of another are parked; `livelock`,
   where the run has taken its step limit (see "How a run ends") and is not over, which a thread that can run still keeps from
-  ending; and `stackEnd`, where a frame, a routine's or a stub's among them, or a push goes below the low end of the stack of a green thread,
+  ending; `stackEnd`, where a frame, a routine's or a stub's among them, or a push goes below the low end of the stack of a green thread,
   which has the memory of others below it and no guard page, and which names the function, the stack and the two stack pointers. Below a
-  thread's own stack and its signal stack the store faults. A finding is never a gap and no directive excuses it: the corpus and the scheduler lane fail the run, and
-  `interp --model` exits 4.
+  thread's own stack and its signal stack the store faults; and `runtimeState`, where a word of the runtime's own state that the model
+  goes by is one that no run can have, which only a program or a runtime that wrote over it leaves: the span of a stack record that
+  says a stack larger than memory, an area that would start at no address or at an odd one, and a return of another green thread held to
+  a stop on a stack that moves. The finding says the word and whose it is, and the function that read it. A finding is never a gap and
+  no directive excuses it: the corpus and the scheduler lane fail the run, and `interp --model` exits 4.
 - **The probe.** At each instant where every thread waits and no signal is about to be delivered (a wake on its way), before the
   clock moves, the model calls `rt.schedOwed` (`runtime/deadlock.maxon`): Go's `checkdead` asked not only whether anything can run
   again but whether anything waits that a thread was to have taken. It is a root of the model's link alone

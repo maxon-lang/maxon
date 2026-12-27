@@ -127,7 +127,8 @@ function giveWordsBack(mutates m Machine, record Count, limit Count)
 	m.storeWord(stackWordPlace(m), value: record)
 	m.storeWord(ir.wrapAdd(stackWordPlace(m), b: ir.wordBytes), value: limit)
 	let span = m.peekWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
-	m.thread.stack = StackSpan.none() if span == 0 else StackSpan.make(spanLow(span), high: ir.wrapSub(span, b: span mod stackClassUnit))
+	let stack = stackOf(m, span: span, record: record)
+	m.thread.stack = stack
 end 'giveWordsBack'
 
 // setStackLimit is rt.setStackLimit: it gives the limit before.
@@ -348,10 +349,11 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	let frame = m.thread.regs.of(backend.doorFrame)
 	let context = m.peekWord(m.thread.threadPointer)
 	let green = m.peekWord(ir.wrapAdd(context, b: contextGreenOffset))
-	let span = m.peekWord(ir.wrapAdd(green, b: ir.wrapAdd(greenSwitchOffset, b: stackRecordSpanOffset)))
+	let switched = ir.wrapAdd(green, b: greenSwitchOffset)
+	let span = m.peekWord(ir.wrapAdd(switched, b: stackRecordSpanOffset))
+	let stack = stackOf(m, span: span, record: switched)
 	if m.halted() then return
-	let high = ir.wrapSub(spanEnd(span), b: distance)
-	let stack = StackSpan.make(spanLow(span), high: spanEnd(span))
+	let high = ir.wrapSub(stack.high, b: distance)
 	let live = stack.heldFor(m.liveStackPointers())
 	if live.isSome() 'twice'
 		m.found(interp.Oracle.runTwice, what: "a move to {stack.text()}, which a thread runs on at {live.unwrap():x}")
@@ -361,7 +363,11 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	m.framesDropped(dropped)
 	let move = StackMove.make(lowestInUse(frame), high: high, distance: distance)
 	m.framesGoWith(lowered, move: move)
-	m.stops.moveWith(green, move: move)
+	let other = m.stops.moveWith(green, move: move)
+	if other.isSome() 'foreign'
+		m.found(interp.Oracle.runtimeState, what: "the stack of the green thread {green:x} moves over [{move.lowest:x}, {move.high:x}), where a return of the green thread {other.unwrap():x} is held")
+		return
+	end 'foreign'
 	m.moves = table.successor(m.moves)
 	m.thread.regs.set(backend.doorFrame, value: move.moved(frame))
 end 'stackWent'
@@ -423,19 +429,31 @@ function doorOut(mutates m Machine)
 	if context != 0 then doorLeaves(m, context: context, frame: frame)
 end 'doorOut'
 
-// spanBytes, spanEnd and spanLow are the size, the end and the lowest address of the stack of a span, as the runtime's functions of these
-// names have them.
-function spanBytes(span Count) returns Count
-	return try stackClassUnit shl (span mod stackClassUnit) otherwise panic("model: a stack of a class past memory")
-end 'spanBytes'
+// stackOf is the stack that the span of the stack record at record says, as the runtime's spanLow and spanEnd give it, and the span of no
+// address for a span of 0. A span whose stack memory cannot hold ends the run, and says none too.
+function stackOf(mutates m Machine, span Count, record Count) returns StackSpan
+	if span == 0 then return StackSpan.none()
+	let class = span mod stackClassUnit
+	let high = ir.wrapSub(span, b: class)
+	// A class that the shift has no room for is a stack larger than any.
+	let bytes = try stackClassUnit shl class otherwise u64.max as Count
+	if bytes > high 'past'
+		let place = m.placeName()
+		let whose = m.recordText(record)
+		m.found(interp.Oracle.runtimeState, what: "{place} reads the span {span:x} of {whose}, which says a stack of class {class}: no memory holds one")
+		return StackSpan.none()
+	end 'past'
+	return StackSpan.make(ir.wrapSub(high, b: bytes), high: high)
+end 'stackOf'
 
-function spanEnd(span Count) returns Count
-	return ir.wrapSub(span, b: span mod stackClassUnit)
-end 'spanEnd'
-
-function spanLow(span Count) returns Count
-	return ir.wrapSub(spanEnd(span), b: spanBytes(span))
-end 'spanLow'
+extension Machine
+	// recordText names the stack record at record: as that of the green thread that the running thread's context runs, where it is that one.
+	function recordText(mutates self, record Count) returns String
+		let green = self.peekWord(ir.wrapAdd(self.threadContext(), b: contextGreenOffset))
+		if green != 0 and record == ir.wrapAdd(green, b: greenSwitchOffset) then return "the stack record of the green thread {green:x}"
+		return "the stack record at {record:x}"
+	end 'recordText'
+end 'Machine'
 
 // callAlignment is the alignment of the stack pointer at a call.
 let callAlignment = 16 as Count
@@ -457,15 +475,17 @@ end 'doorLeaves'
 // onStackByDoorBounds is whether a door's frame is on the stack of a green thread, by the words and the test of the backend's DoorBounds.
 function onStackByDoorBounds(mutates m Machine, green Count, frame Count) returns bool
 	let stack = match backend.doorBounds() 'bounds'
-		span(at) gives stackOfSpan(doorWord(m, address: ir.wrapAdd(green, b: at)))
+		span(at) gives stackOfDoorSpan(m, address: ir.wrapAdd(green, b: at))
 		ends(low, high) gives StackSpan.make(doorWord(m, address: ir.wrapAdd(green, b: low)), high: doorWord(m, address: ir.wrapAdd(green, b: high)))
 	end 'bounds'
 	return not m.halted() and ir.wrapSub(ir.wrapSub(stack.high, b: frame), b: 1) < ir.wrapSub(stack.high, b: stack.low)
 end 'onStackByDoorBounds'
 
-function stackOfSpan(span Count) returns StackSpan
-	return StackSpan.make(spanLow(span), high: spanEnd(span))
-end 'stackOfSpan'
+// stackOfDoorSpan is stackOf of the span that a door reads at address, a word of the stack record that the address lies in.
+function stackOfDoorSpan(mutates m Machine, address Count) returns StackSpan
+	let span = doorWord(m, address: address)
+	return stackOf(m, span: span, record: ir.wrapSub(address, b: stackRecordSpanOffset))
+end 'stackOfDoorSpan'
 
 // doorWord is a word of a green thread's record that a door reads. Another thread may have the green thread go over to another stack
 // meanwhile: the word is that of one stack or the other.
@@ -537,6 +557,10 @@ function stackSwitch(mutates m Machine)
 	if m.halted() then return
 	let left = StackSpan.make(m.peekWord(ir.wrapAdd(from, b: switchStackLowOffset)), high: m.peekWord(ir.wrapAdd(from, b: switchStackBaseOffset)))
 	m.leftStack(left.low, high: left.high)
+	if m.parked.holds(sp) 'occupied'
+		m.found(interp.Oracle.runTwice, what: "a switch leaves a stack at {sp:x}, where the frames of another are parked")
+		return
+	end 'occupied'
 	m.parked.park(sp, chain: m.thread.takeChain())
 	let liveSps = m.liveStackPointers()
 	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
