@@ -1945,6 +1945,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 09:58:56 | 4769216a | fuzz: some programs end on a path that holds values over calls with arguments on the stack | 513368 | 10397 | 9338 | 9098 | 25523392 | 1940.6 | 2045.1 | eric-pc x64-windows | busy machine | 5269 | 119617 | 3.2 | 6.0 | 0.1 | 42787 | — | 251170809097 (index 94.179215, 04ea43cf) |
 | 2026-12-27 10:13:38 | 48d8511c | Share frozen UnitSections across links instead of cloning CodeSection arrays | 513395 | 9330 | 9336 | 9195 | 25525504 | 1946.4 | 2042.5 | eric-pc x64-windows | Lint +89.9% since 04ea43cf | 5039 | 119617 | 5.6 | 0.8 | 1.5 | 41873 | — | 250870721576 (index 94.205476, 04ea43cf) |
 | 2026-12-27 10:24:32 | ac6e1feb | The frame that a walk finds is Cloneable by its own declaration, so the lint of maxon-bin/ makes no second check without tests | 513395 | 9332 | 9081 | 8757 | 25525632 | 1951.4 | 2051.4 | eric-pc x64-windows | Lint +24.5% since 04ea43cf | 5070 | 119624 | 1.0 | 1.6 | 1.2 | 27469 | — | 250899584539 (index 94.193183, 48d8511c) |
+| 2026-12-27 10:37:01 | b8fb05af | Share the frozen library prefix across compiles on SharedRuntime | 513703 | 9144 | 9039 | 8917 | 25537792 | 1943.5 | 2046.0 | eric-pc x64-windows | Lint +31.4% since 04ea43cf | 5119 | 119624 | 1.5 | 2.5 | 1.3 | 28991 | — | 257224277025 (index 96.632096, ac6e1feb) |
 
 ## Accepted rises
 
@@ -3049,6 +3050,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 09:58:56 | 4769216a | eric-pc x64-windows | 6 | 49378411 | 11037.7 | 16906 | 1134.4 | 1.998 | 1.74 | 1.77 | — | 31529481 | 2.000 |
 | 2026-12-27 10:13:38 | 48d8511c | eric-pc x64-windows | 6 | 49355010 | 11032.1 | 14984 | 1134.8 | 1.998 | 2.10 | 1.80 | — | 31529481 | 2.000 |
 | 2026-12-27 10:24:32 | ac6e1feb | eric-pc x64-windows | 6 | 49354732 | 11032.0 | 15500 | 1135.3 | 1.998 | 2.27 | 1.84 | — | 31529481 | 2.000 |
+| 2026-12-27 10:37:01 | b8fb05af | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15609 | 1137.7 | 1.998 | 2.03 | 1.83 | — | 31520236 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
