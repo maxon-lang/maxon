@@ -1899,6 +1899,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 04:57:30 | 7666fadf | A branch on a comparison that others read too goes by the flags | 503262 | 9143 | 8764 | 8333 | 25017024 | 1901.5 | 1997.8 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5073 | 119481 | 0.6 | 2.5 | 1.4 | 25423 | — | 244942077104 (index 95.085712, cd5c1c8f) |
 | 2026-12-27 05:08:52 | 3d0edff0 | An import between two of the compiler's modules that the table of layers does not allow fails a test, which names both and the row | 503262 | 9062 | 8626 | 8536 | 25016960 | 1914.7 | 2012.5 | eric-pc x64-windows | Lint +17.0% since 96e129da | 5053 | 119481 | 3.6 | 1.3 | 0.6 | 25382 | — | 245572951850 (index 95.168381, 7666fadf) |
 | 2026-12-27 05:13:08 | 8570f107 | A name in the library clause of a foreign type that nothing declares is refused | 503265 | 8984 | 8474 | 8431 | 25017152 | 1904.9 | 2002.9 | eric-pc x64-windows | Lint +17.5% since 96e129da | 5054 | 119481 | 3.4 | 0.7 | 1.4 | 25504 | — | 245325455698 (index 95.158337, 3d0edff0) |
+| 2026-12-27 05:14:20 | d48212ef | A model harness line says `moves <n>`, and a harness's deliberate faults are kept in a plants file beside it (task 821) | 503283 | 8968 | 8582 | 8623 | 25018112 | 1902.0 | 1999.7 | eric-pc x64-windows | Lint +17.2% since 96e129da | 4982 | 119481 | 2.0 | 1.6 | 0.2 | 25429 | — | 245225080233 (index 95.125184, 8570f107) |
 
 ## Accepted rises
 
@@ -2957,6 +2958,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 04:57:30 | 7666fadf | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15515 | 1137.5 | 1.998 | 2.18 | 1.81 | — | 32106517 | 2.000 |
 | 2026-12-27 05:08:52 | 3d0edff0 | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15500 | 1131.5 | 1.998 | 2.45 | 1.89 | — | 32106517 | 2.000 |
 | 2026-12-27 05:13:08 | 8570f107 | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15484 | 1138.5 | 1.998 | 2.41 | 1.88 | — | 32106517 | 2.000 |
+| 2026-12-27 05:14:20 | d48212ef | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15031 | 1131.6 | 1.998 | 2.37 | 1.86 | — | 32106517 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
