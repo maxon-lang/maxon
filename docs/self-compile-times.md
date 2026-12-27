@@ -2041,6 +2041,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 22:27:45 | 2608f618 | A test that waits for a compiler's own end reports its standard error and the dump of its runtime state at the bound | 523498 | 9454 | 9347 | 9266 | 25939072 | 1983.4 | 2084.7 | eric-pc x64-windows | busy machine | 5426 | 120723 | 3.0 | 8.6 | 1.4 | 30638 | — | 258178114272 (index 96.698930, per 1000 lines) |
 | 2026-12-27 22:31:10 | 5ac35231 | The case of a ticker that has not read its mark tells the next ticker by the hold at its start | 523498 | 10959 | 10712 | 13997 | 25939072 | 1983.5 | 2086.4 | eric-pc x64-windows | busy machine | 8027 | 120723 | 44.3 | 17.1 | 0.4 | 49648 | — | 257982411873 (index 96.625630, per 1000 lines) |
 | 2026-12-27 22:42:20 | 6d355486 | A word of a unit's data can hold the address of code | 523822 | 9759 | 9705 | 9284 | 25947712 | 1962.4 | 2062.3 | eric-pc x64-windows | Instructions +2.78% since b8fb05af | 5204 | 120723 | 4.9 | 4.2 | 0.5 | 29903 | — | 258602668908 (index 96.809255, per 1000 lines) |
+| 2026-12-27 22:48:10 | 746ca060 | Every bounded wait of the server tests for a compiler reports the dump of its runtime state where it does not exit | 523822 | 9463 | 9171 | 9154 | 25947712 | 1983.0 | 2085.9 | eric-pc x64-windows | Instructions +2.87% since b8fb05af | 5118 | 120723 | 3.8 | 3.0 | 1.8 | 30187 | — | 258513713983 (index 96.897645, 6d355486) |
 
 ## Accepted rises
 
@@ -3244,6 +3245,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 22:27:45 | 2608f618 | eric-pc x64-windows | 6 | 49796032 | 11168.8 | 17359 | 1160.5 | 1.998 | 2.42 | 1.86 | — | 31651362 | 2.000 |
 | 2026-12-27 22:31:10 | 5ac35231 | eric-pc x64-windows | 6 | 49796032 | 11168.8 | 23281 | 1154.2 | 1.998 | 1.92 | 1.81 | — | 31651362 | 2.000 |
 | 2026-12-27 22:42:20 | 6d355486 | eric-pc x64-windows | 6 | 49796102 | 11168.8 | 15578 | 1161.0 | 1.998 | 2.45 | 1.87 | — | 31651362 | 2.000 |
+| 2026-12-27 22:48:10 | 746ca060 | eric-pc x64-windows | 6 | 49796102 | 11168.8 | 15078 | 1158.0 | 1.998 | 2.07 | 1.78 | — | 31651362 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
