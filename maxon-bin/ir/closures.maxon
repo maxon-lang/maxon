@@ -37,10 +37,22 @@ function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'captures'
 	let index = l.b.body(body)
 	let d = newReg(l, kind: IrKind.kindManaged)
-	let instr = l.b.closureInstr(d, body: index, captures: captures)
+	if not liesInFrame(l, p: p, e: e) 'heap'
+		let made = l.b.closureInstr(d, body: index, captures: captures)
+		emit(l, i: made)
+		return d
+	end 'heap'
+	let instr = l.b.frameClosureInstr(d, body: index, captures: captures)
 	emit(l, i: instr)
+	l.scopeAt(table.predecessor(l.scopes.count())).drops.push(PendingDrop.ofFramedClosure(d, body: index, ty: fnTy))
 	return d
 end 'visitClosureExpr'
+
+// liesInFrame is whether the box of the closure e lies in the frame (ast.Typing.framedClosures): then its statement ends it, and it
+// is nothing's to take or keep.
+function liesInFrame(l Lowerer, p ast.Project, e ast.NodeID) returns bool
+	return p.typingAt(l.mi).framedClosures.has(e as Count)
+end 'liesInFrame'
 
 // functionValue makes a closure of a function named as a value, which captures nothing.
 function functionValue(mutates l Lowerer, fn ast.FuncID) returns Reg

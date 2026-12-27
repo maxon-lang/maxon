@@ -1131,7 +1131,9 @@ returned
 
 A capturing closure's value is one word, the address of a refcounted record holding its code and what it
 captured. The record holds a reference of its own to every managed capture and releases it when the last
-holder of the closure drops it, so a closure may be returned, stored, copied and handed to `async`.
+holder of the closure drops it, so a closure may be returned, stored, copied and handed to `async`. The record
+of a closure written at a call that only lends it lies in the frame of the function that writes it, and makes no
+allocation: it releases what it holds when the statement ends.
 
 <!-- test: closure-capture.the-environment-releases-a-captured-string -->
 The record's destructor releases the captured String when the closure is dropped.

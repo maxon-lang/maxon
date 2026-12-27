@@ -625,9 +625,34 @@ end 'execCallValue'
 // execClosure makes a closure of a body of the function that runs: it owns each capture that the body says it owns, which
 // must be in flight, and holds the others as they are, a scalar or a borrow.
 function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.closureBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
-	let start = ir.closureCapturesStart(x)
-	let count = ir.closureCapturesCount(x)
+	try makeClosure(vm, f: f, x: x, start: ir.closureCapturesStart(x), count: ir.closureCapturesCount(x))
+end 'execClosure'
+
+// execFrameClosure is execClosure of a closure whose box lies in the frame, which its owner, the frame, ends (execEndClosure). Each
+// run makes an object of its own, so that a share of the one before, which a run of native code finds written over, is a use after
+// its end.
+function execFrameClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try makeClosure(vm, f: f, x: x, start: ir.frameClosureCapturesStart(x), count: ir.frameClosureCapturesCount(x))
+end 'execFrameClosure'
+
+// execEndClosure ends a closure whose box lies in the frame: whatever it was lent to has let go of each share it took, and it drops
+// what it owns. It is no free of the program's, as the end of a frame box is none (endFrameBoxes).
+function execEndClosure(mutates vm Vm, x ir.Instr) throws Halt
+	let o = try live(vm, o: vm.ref(ir.endClosureSrc(x)), what: "the end of a function value in the frame")
+	let shared = vm.h.oDataAt(o)
+	let owners = vm.h.sharedAt(shared).count
+	if owners != 1 or vm.h.sharedAt(shared).holders.count() > 0 'shared'
+		let message = "{objectText(vm, o: o)}, which lies in the frame, has {owners} owners as its statement ends, and {vm.h.sharedAt(shared).holders.count()} place(s) hold it: what it was lent to keeps a share"
+		throw violation(vm, kind: countWrong, message: message)
+	end 'shared'
+	vm.h.sharedAt(shared).count = 0
+	vm.h.markEnded(o, site: vm.site())
+	try freeCaptures(vm, o: o)
+end 'execEndClosure'
+
+// makeClosure makes the closure of execClosure, or of execFrameClosure, from the count captures that start in the pool.
+function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, count Count) throws Halt
+	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.madeBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
 	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
 	let site = vm.site()
 	let o = vm.h.newClosure(body, captures: count, owned: owned.clone(), site: site)
@@ -646,7 +671,7 @@ function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		end 'scalar'
 	end 'captures'
 	vm.setRef(x.dst, o: o)
-end 'execClosure'
+end 'makeClosure'
 
 // execFuncValue makes a closure of a function named as a value, which captures nothing.
 function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)

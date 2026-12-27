@@ -1,0 +1,209 @@
+// A function value stays a box on the heap, one allocation each, wherever it is not a closure written at a call that only
+// lends it: a named function, a closure bound first, chosen or left to a default; one that the callee may keep, give back or
+// stand a type parameter for; one whose call gives a result or an error that may borrow; one that changes its captures; one
+// written in a side of a `try` that lends a place; and one given to a call of a function value.
+// native-only: heapCounts
+//> a named function: 3, 1
+//> bound first: 4, 1
+//> chosen by a conditional: 4, 1
+//> chosen by a match: 4, 1
+//> chosen by a try: 4, 1
+//> left to its default: 9, 1
+//> stored by a consumes parameter: 1 4, 1
+//> returned borrowed: 4, 1
+//> stands for a type parameter: 2, 1
+//> returned as a type parameter's value: 4, 1
+//> a result that may borrow: 4 4, 1 more than a bound one
+//> an error that may borrow: 8, 1 more than a bound one
+//> changes its captures: 1, 1
+//> through a function value: 4, 1
+//> in a try that lends a place: 3, 1
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Readers = Array with Reader
+
+typealias Bumper = function() returns Tally mutates captures
+
+typealias Probe = function(Tally) returns bool
+
+typealias Words = Array with Tally
+
+typealias Names = Array with String
+
+typealias Named = function(String) returns bool
+
+typealias WordsView = ArrayView with Tally
+
+typealias Walk = ArrayIterator with Tally
+
+union Missing implements Error
+	among(rest Walk)
+end 'Missing'
+
+enum Unmade implements Error
+	nothing
+end 'Unmade'
+
+function found(names Names, test Named) returns borrowed String throws Unmade
+	for name in names 'each'
+		if test(name) then return name
+	end 'each'
+	throw Unmade.nothing
+end 'found'
+
+function apply(f Reader) returns Tally
+	return f()
+end 'apply'
+
+function defaulted(f Reader = function() gives 9) returns Tally
+	return f()
+end 'defaulted'
+
+function stored(mutates list Readers, consumes f Reader)
+	list.push(f)
+end 'stored'
+
+function givenBack(f Reader) returns borrowed Reader
+	return f
+end 'givenBack'
+
+function counted(x T, n Tally) uses T returns Tally
+	return n
+end 'counted'
+
+function same(x T) uses T returns borrowed T
+	return x
+end 'same'
+
+function leading(items Words, keep Probe) returns WordsView
+	var n = 0 as Tally
+	while n < items.count() as Tally and keep(n) 'run'
+		n = n + 1
+	end 'run'
+	return try items.slice(0, endIndex: n as ElementIndex) otherwise panic("a run lies in its array")
+end 'leading'
+
+function walked(items Words) returns Walk
+	return try items.createIterator() otherwise panic("an array has a cursor")
+end 'walked'
+
+function missing(items Words, keep Probe) returns Tally throws Missing
+	if keep(0) then throw Missing.among(walked(items))
+	return 0
+end 'missing'
+
+function bumped(mutates f Bumper) returns Tally
+	return f()
+end 'bumped'
+
+function bump(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("a tally")
+	return n
+end 'bump'
+
+function unmade() returns Reader throws Unmade
+	throw Unmade.nothing
+end 'unmade'
+
+function three() returns Tally
+	return 3
+end 'three'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function written(n Tally)
+	var before = HeapStats.threadAllocations()
+	var r = apply(three)
+	print("a named function: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	let bound = function() gives n
+	r = apply(bound)
+	print("bound first: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply((function() gives n) if n > 2 else (function() gives 0))
+	print("chosen by a conditional: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply(match n 'which'
+		4 gives function() gives n
+		default gives function() gives 0
+	end 'which')
+	print("chosen by a match: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply(try unmade() otherwise function() gives n)
+	print("chosen by a try: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = defaulted()
+	print("left to its default: {r}, {since(before)}\n")
+end 'written'
+
+function kept(n Tally)
+	var list = Readers.create(2, zeroed: false)
+	var before = HeapStats.threadAllocations()
+	stored(list, f: function() gives n)
+	let made = since(before)
+	let first = try list.get(0) otherwise panic("one was stored")
+	print("stored by a consumes parameter: {list.count()} {first()}, {made}\n")
+	before = HeapStats.threadAllocations()
+	var r = givenBack(function() gives n)()
+	print("returned borrowed: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	before = HeapStats.threadAllocations()
+	r = counted(function() gives n, n: 2)
+	print("stands for a type parameter: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = same(function() gives n)()
+	print("returned as a type parameter's value: {r}, {since(before)}\n")
+end 'kept'
+
+// What the call makes for its result or its error is counted alike with a closure written in it and with one bound before it.
+function borrowing(n Tally)
+	let items = [1, 2, 3, 4, 5] as Words
+	let below = function(i Tally) gives i < n
+	var before = HeapStats.threadAllocations()
+	let bound = leading(items, keep: below).count()
+	let boundView = since(before)
+	before = HeapStats.threadAllocations()
+	let length = leading(items, keep: function(i) gives i < n).count()
+	let writtenView = since(before)
+	print("a result that may borrow: {bound} {length}, {try writtenView - boundView otherwise panic("a box saved")} more than a bound one\n")
+	before = HeapStats.threadAllocations()
+	var r = try missing(items, keep: below) otherwise 8
+	let boundError = since(before)
+	before = HeapStats.threadAllocations()
+	r = try missing(items, keep: function(i) gives i < n) otherwise 8
+	let writtenError = since(before)
+	print("an error that may borrow: {r}, {try writtenError - boundError otherwise panic("a box saved")} more than a bound one\n")
+end 'borrowing'
+
+function values(n Tally)
+	var tally = 0 as Tally
+	var before = HeapStats.threadAllocations()
+	var r = bumped(function() gives bump(tally))
+	print("changes its captures: {r}, {since(before)}\n")
+	let run = apply
+	before = HeapStats.threadAllocations()
+	r = run(function() gives n)
+	print("through a function value: {r}, {since(before)}\n")
+end 'values'
+
+function lentBack(n Tally)
+	var names = Names.create(0)
+	names.push("a-{n}")
+	let before = HeapStats.threadAllocations()
+	let length = (try found(names, test: function(name) gives name.byteLength() as Tally < n) otherwise "none").byteLength()
+	let made = since(before)
+	print("in a try that lends a place: {length}, {made}\n")
+end 'lentBack'
+
+function main() returns ExitCode
+	written(4)
+	kept(4)
+	borrowing(4)
+	values(4)
+	lentBack(4)
+	return 0
+end 'main'

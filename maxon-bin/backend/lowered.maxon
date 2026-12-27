@@ -478,7 +478,7 @@ export typealias BoxStores = Array with BoxStore
 
 // closureBoxBytes is how many bytes the box of a closure holds with captures captures.
 export function closureBoxBytes(captures Count) returns Count
-	return try closureCapturesOffset + captures * closureCaptureBytes otherwise panic("backend: a closure past memory")
+	return try ir.closureBoxWords(captures) * wordBytes otherwise panic("backend: a closure past memory")
 end 'closureBoxBytes'
 
 // closureCaptureOffset is where the box of a closure holds its capture at index, which is the value of place index.
@@ -510,6 +510,27 @@ export function bodyClosureStores(f ir.IrFunction, symbol String, index Count, c
 	if ownsCaptures(f.bodyAt(index)) then return closureStores(body, drop: captureDropSymbol(body), captures: captures)
 	return closureStores(body, drop: "", captures: captures)
 end 'bodyClosureStores'
+
+// framedClosureStores are bodyClosureStores of a closure whose box lies in the frame, whose drop word is the symbol lost
+// (ir.Rt.rtFramedClosureLost): only its EndClosure ends it, so a drop that finds itself the last owner's is a fault of the compiler.
+export function framedClosureStores(f ir.IrFunction, symbol String, index Count, captures Count, lost String) returns BoxStores
+	return closureStores(bodySymbol(symbol, f: f, index: index), drop: lost, captures: captures)
+end 'framedClosureStores'
+
+// endClosureRoutine is the routine that drops what the closure that x ends owns, called with the closure, or none where it owns
+// nothing. symbol is the link name of f. No count is stepped: the function that made the closure is its one owner by then.
+export function endClosureRoutine(f ir.IrFunction, x ir.Instr, symbol String) returns Option with String
+	let index = ir.endClosureBody(f, x: x)
+	if not ownsCaptures(f.bodyAt(index)) then return Option.none
+	return Option.some(captureDropSymbol(bodySymbol(symbol, f: f, index: index)))
+end 'endClosureRoutine'
+
+// framedCaptures are the registers that the closure x makes in the frame captures.
+export function framedCaptures(f ir.IrFunction, x ir.Instr) returns ir.RegList
+	var captures = ir.RegList.create(0)
+	f.regsInto(ir.frameClosureCapturesStart(x), count: ir.frameClosureCapturesCount(x), out: captures)
+	return captures
+end 'framedCaptures'
 
 // ifaceStores are the stores that fill the box of an interface value: the address of its table, and the value it holds.
 export function ifaceStores(tableSymbol String) returns BoxStores

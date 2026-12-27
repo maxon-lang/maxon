@@ -317,6 +317,20 @@ type Fn
 		return b.clone().finish()
 	end 'ret'
 
+	// copied is another share of the function value in closure.
+	function copied(mutates self, closure ir.Reg) returns ir.Reg
+		let share = self.reg(ir.IrKind.kindManaged)
+		let copying = b.copy(share, src: closure, ty: ast.noType)
+		self.emit(copying)
+		return share
+	end 'copied'
+
+	// endClosure ends the closure in the frame of the body at index body.
+	function endClosure(mutates self, closure ir.Reg, body Count)
+		let ending = b.endClosureInstr(closure, body: body, ty: ast.noType)
+		self.emit(ending)
+	end 'endClosure'
+
 	// idle ends the function with a return of 0.
 	function idle(mutates self) returns ir.IrFunction
 		let zero = self.konst(0)
@@ -687,6 +701,45 @@ test 'an argument that overlaps what a mutating closure captured'
 	callClosureOf(b, body: bodyFn, v: captured, argument: value)
 	expectViolation("closure", out: runMain(p, main: b.endWith(s)), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to", b: "", c: "", d: ""))
 end 'an argument that overlaps what a mutating closure captured'
+
+// FramedStep is what is done with a closure in the frame, or with the share of it made last, as a callee's copy of what it is lent.
+enum FramedStep
+	shares
+	dropsShare
+	ends
+end 'FramedStep'
+
+// runFramed runs a main that makes a closure in the frame, of a body that captures nothing, and then takes the steps.
+function runFramed(steps Array with FramedStep) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	var body = closureFn(p)
+	let at = b.b.body(body.idle())
+	let closure = b.reg(ir.IrKind.kindManaged)
+	var share = closure
+	let making = b.b.frameClosureInstr(closure, body: at, captures: ir.RegList.create(0))
+	b.emit(making)
+	for step in steps 'steps'
+		match step 'step'
+			shares then share = b.copied(closure)
+			dropsShare then b.drop(share)
+			ends then b.endClosure(closure, body: at)
+		end 'step'
+	end 'steps'
+	return runMain(p, main: b.idle())
+end 'runFramed'
+
+test 'a closure in the frame ends once every share that a callee made is gone'
+	expectClean("ended", out: runFramed([FramedStep.shares, FramedStep.dropsShare, FramedStep.ends]), exit: 0)
+end 'a closure in the frame ends once every share that a callee made is gone'
+
+test 'a closure in the frame that ends while something shares it is a wrong count'
+	expectViolation("kept", out: runFramed([FramedStep.shares, FramedStep.ends]), kind: "reference count", fragments: says("which lies in the frame, has 2 owners as its statement ends", b: "", c: "", d: ""))
+end 'a closure in the frame that ends while something shares it is a wrong count'
+
+test 'a closure in the frame that is used after its end is a use after free'
+	expectViolation("late", out: runFramed([FramedStep.ends, FramedStep.shares]), kind: "use after free", fragments: says("after it was freed at", b: "", c: "", d: ""))
+end 'a closure in the frame that is used after its end is a use after free'
 
 // A borrow is taken when its argument is evaluated and used when the call runs. Changing what it borrows in between leaves it
 // pointing at what moved.

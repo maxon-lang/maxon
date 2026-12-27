@@ -47,6 +47,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 		none gives f.lendsResult
 	end 'declared'
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
+	if v.problems.count() == 0 then v.closuresStayFramed(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
 	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
@@ -182,7 +183,7 @@ end 'clearDefined'
 // derives is whether the instruction x of f gives an address that from says, given the registers flags already holds as such.
 function derives(f IrFunction, x Instr, from Derivation, flags Array with bool, calls CallUses, mutates reads RegList) returns bool
 	return match from 'from'
-		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameCopy or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
+		ofFrame gives offsetsAddress(x, flags: flags) or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameCopy or x.op == Opcode.opFrameClosure or (x.op == Opcode.opStrMake and regFlag(flags, r: strMakeBytes(x)))
 		ofCaller gives offsetsAddress(x, flags: flags) or x.op == Opcode.opLoadParam or (x.op == Opcode.opLoadField and regFlag(flags, r: loadFieldObj(x))) or (x.op == Opcode.opBuffer and regFlag(flags, r: bufferSrc(x)))
 		ofData gives x.op == Opcode.opDatum or tagsAddress(x, flags: flags) or projectsDatum(f, x: x, flags: flags, calls: calls, reads: reads)
 	end 'from'
@@ -282,6 +283,7 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opAsync or
 		opStart or
 		opClosure or
+		opFrameClosure or
 		opBox or
 		opFrameBox or
 		opDrop or
@@ -392,6 +394,7 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opTagWord or
 		opAlloc or
 		opFuncValue or
+		opEndClosure or
 		opFrameArea or
 		opFrameWipe or
 		opIsType or
@@ -714,6 +717,15 @@ type Verifier
 		end 'blocks'
 	end 'frameStaysHome'
 
+	// closuresStayFramed checks the closures in the function's frame (framedFaults).
+	function closuresStayFramed(mutates self, f IrFunction, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable)
+		if f.bodies.count() == 0 then return
+		calls.prepare(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads)
+		for fault in framedFaults(f, calls: calls) 'faults'
+			self.problem(fault)
+		end 'faults'
+	end 'closuresStayFramed'
+
 	// datumsStayFrozen checks that no use of a datum (derivedRegs of the data) writes into it, changes what it reaches or takes it, and that a
 	// function that lends nothing does not return one: a copy of a constant that an optimization took for the constant itself
 	// is lent only to what reads it. A terminator's read, but a return, is out of sight.
@@ -868,8 +880,8 @@ type Verifier
 				let made = flow.defs.instrAt(regIndex(f.argAt(callValueArgsStart(f.instrs.get(k)) as Count)))
 				if made != noDef 'shown'
 					let at = made as Count
-					if f.instrAt(at).op == Opcode.opClosure 'closure'
-						let body = closureBody(f, x: f.instrAt(at))
+					if f.instrAt(at).op == Opcode.opClosure or f.instrAt(at).op == Opcode.opFrameClosure 'closure'
+						let body = madeBody(f, x: f.instrAt(at))
 						self.expectFloats(f, k: k, args: f.bodyAt(body).floatParams, wide: f.bodyAt(body).wideArgs, result: f.bodyAt(body).floatResult, shift: 0, of: "its closure's body")
 					end 'closure' else if f.instrAt(at).op == Opcode.opFuncValue 'named'
 						var wide = table.WideArgs.none

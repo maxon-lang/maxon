@@ -1,0 +1,83 @@
+// FramedStep is an instruction about the one closure of a function's frame: what makes it, what ends it, what fills its frame box
+// again, and what moves it to a slot.
+enum FramedStep
+	makes
+	makesOnHeap
+	ends
+	fills
+	moves
+end 'FramedStep'
+
+typealias FramedSteps = Array with FramedStep
+
+// closureStep appends the step to block. The closure, in the register closure, is of a body that captures nothing.
+function closureStep(mutates b BpFn, block BlockID, closure Reg, step FramedStep)
+	let none = RegList.create(0)
+	let made = match step 'step'
+		makes gives b.b.frameClosureInstr(closure, body: 0, captures: none)
+		makesOnHeap gives b.b.closureInstr(closure, body: 0, captures: none)
+		ends gives b.b.endClosureInstr(closure, body: 0, ty: ast.noType)
+		fills gives newFrameWipe(1, box: 0)
+		moves gives newStoreSlot(b.b.f.newSlot(IrKind.kindManaged), src: closure, borrow: false)
+	end 'step'
+	b.b.emit(block, i: made)
+end 'closureStep'
+
+// framedFunction is a function of one body, whose entry takes the steps of first, and then goes on in a second block, which takes those
+// of last and returns, or goes back to the entry, where loops says so.
+function framedFunction(mutates p ast.Project, first FramedSteps, last FramedSteps, loops bool = false) returns IrFunction
+	var b = BpFn.new(p)
+	_ = b.b.body(idleBody())
+	let closure = b.b.f.newReg(IrKind.kindManaged)
+	let entry = b.block()
+	let next = b.block()
+	let more = b.konst(entry, value: 1)
+	for (i, steps) in [first.clone(), last.clone()].enumerated() 'blocks'
+		for step in steps 'steps'
+			closureStep(b, block: blockOf(i as Count), closure: closure, step: step)
+		end 'steps'
+	end 'blocks'
+	b.b.terminate(entry, t: newJump(next))
+	if loops 'loops'
+		let past = b.block()
+		b.b.terminate(next, t: newBranch(more, ifTrue: entry, ifFalse: past))
+		b.b.terminate(past, t: newRet(more))
+	end 'loops' else 'once'
+		b.b.terminate(next, t: newRet(more))
+	end 'once'
+	return b.b.finish()
+end 'framedFunction'
+
+// idleBody is a body that captures nothing and returns 0.
+function idleBody() returns IrFunction
+	var body = Builder.new()
+	body.start(ast.noFunc, name: "body", paramCount: 1)
+	let entry = body.newBlock()
+	let zero = body.f.newReg(IrKind.kindScalar)
+	body.emit(entry, i: newConst(zero, value: 0))
+	body.terminate(entry, t: newRet(zero))
+	return body.finish()
+end 'idleBody'
+
+test 'a closure in the frame that each path ends once is kept, in a loop too'
+	var p = irProject()
+	let f = framedFunction(p, first: [FramedStep.makes], last: [FramedStep.ends], loops: true)
+	let faults = framedFaults(f, calls: CallUses.new())
+	if faults.count() > 0 then panic("the verifier refuses it: {faults.get(0)}")
+end 'a closure in the frame that each path ends once is kept, in a loop too'
+
+// expectFramedRefused requires the verifier to refuse framedFunction of first and last, for the reason fragment names.
+function expectFramedRefused(first FramedSteps, last FramedSteps, fragment String)
+	var p = irProject()
+	let f = framedFunction(p, first: first, last: last)
+	bpRefused(fragment, p: p, f: f, fragment: fragment)
+end 'expectFramedRefused'
+
+// One that moves to a slot is what a temporary of a try that lends a place does, which the scope around the try takes.
+test 'a closure in the frame that is ended never, twice or too late, or that moves to a slot, is refused'
+	expectFramedRefused([FramedStep.makes], last: FramedSteps.create(0), fragment: "b1 leaves the function before it ends %0, a closure in its frame")
+	expectFramedRefused([FramedStep.makes, FramedStep.ends], last: [FramedStep.ends], fragment: "ends %0, a closure in the frame, which a path to it has not made or has ended already")
+	expectFramedRefused([FramedStep.makes, FramedStep.fills], last: [FramedStep.ends], fragment: "instruction 2 fills the frame boxes of %0 again before it is ended")
+	expectFramedRefused([FramedStep.makes, FramedStep.moves], last: [FramedStep.ends], fragment: "instruction 2, a StoreSlot, takes or changes %0, a closure in the frame")
+	expectFramedRefused([FramedStep.makesOnHeap], last: [FramedStep.ends], fragment: "ends %0, which is no closure in the frame of the body it names")
+end 'a closure in the frame that is ended never, twice or too late, or that moves to a slot, is refused'

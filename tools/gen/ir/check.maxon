@@ -42,7 +42,7 @@ function kindFields(k Kind) returns StringArray
 		callee gives ["c"]
 		routine gives ["c"]
 		errorReg gives ["imm"]
-		body gives ["imm"]
+		body gives ["imm", "c"]
 		datum gives ["c"]
 		frameBox gives ["imm"]
 		cases gives ["first"]
@@ -179,7 +179,7 @@ function checkCount(o Op, x Operand, at Count, mutates usedFields StringArray, m
 	let field = x.required(OperandCell.count)
 	if x.isProof() then return
 	if x.kind == Kind.frameBox 'words'
-		if not kindInFieldBefore(o, at: at, field: field, kind: Kind.int) then throw Problem.boxWordsAlone(x.line, op: o.name.clone(), x: x.name.clone(), field: field)
+		if not kindInFieldBefore(o, at: at, field: field, kind: Kind.int) and not listCountedBefore(o, at: at, field: field) then throw Problem.boxWordsAlone(x.line, op: o.name.clone(), x: x.name.clone(), field: field)
 		return
 	end 'words'
 	if not isListKind then throw Problem.countNoList(x.line, op: o.name.clone(), x: x.name.clone())
@@ -235,10 +235,26 @@ function kindInFieldBefore(o Op, at Count, field String, kind Kind) returns bool
 	return false
 end 'kindInFieldBefore'
 
-// boxWordsOf is the int operand before a frameBox operand whose words it spans, which the check has found.
-function boxWordsOf(o Op, x Operand) returns borrowed Operand
+// listCountedBefore is whether a list of registers before the operand at i has its count in the field.
+function listCountedBefore(o Op, at Count, field String) returns bool
 	for (j, y) in o.operands.enumerated() 'before'
-		if y.kind == Kind.int and y.required(OperandCell.field) == x.required(OperandCell.count) then return try o.operands.get(j) otherwise panic("ir: an operand past its operation")
+		if j >= at then return false
+		if countedIn(y, field: field) then return true
+	end 'before'
+	return false
+end 'listCountedBefore'
+
+// countedIn is whether the operand is a list of registers whose count the field holds.
+function countedIn(x Operand, field String) returns bool
+	return x.kind == Kind.regs and x.required(OperandCell.count) == field
+end 'countedIn'
+
+// boxWordsOf is the int operand before a frameBox operand whose words it spans, or the list of the captures of the closure whose
+// box it spans, which the check has found.
+function boxWordsOf(o Op, x Operand) returns borrowed Operand
+	let field = x.required(OperandCell.count)
+	for (j, y) in o.operands.enumerated() 'before'
+		if (y.kind == Kind.int and y.required(OperandCell.field) == field) or countedIn(y, field: field) then return try o.operands.get(j) otherwise panic("ir: an operand past its operation")
 	end 'before'
 	panic("ir: {o.name}.{x.name} spans the words of no operand")
 end 'boxWordsOf'

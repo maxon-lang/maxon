@@ -1533,7 +1533,9 @@ A function value is one word: the address of a refcounted record holding the fun
 captured. The record takes a reference of its own to every managed capture and releases it when the last
 holder of the closure drops it. So a capturing closure may be stored in a field, a container or a union
 payload, returned, merged through a ternary, a `match` or an `otherwise`, and handed to a callee that keeps
-it, exactly as a closure that captures nothing may.
+it, exactly as a closure that captures nothing may. The record of a closure written at a call that only lends it
+lies in the frame of the function that writes it, which releases it when the statement ends; every other lies on
+the heap.
 
 <!-- test: first-class-function.capturing-closure-in-field -->
 A capturing closure stored into a function-typed FIELD is called through it; the field owns the closure.
@@ -5741,7 +5743,7 @@ mismatch` under wasmtime**, because `call_indirect` checks the declared functype
 own EXACTLY and a `bool` would be a wasm `i32` on one side and an `i64` on the other. It is the same
 fact `interface-conformance/interface-impl-ignore-param-name` needs through a witness table, reached by
 a route no `.rdata`-slot guard could see: a
-capturing closure's code address is stored into its heap record at run time, in no `.rdata` slot at all.
+capturing closure's code address is stored into its record at run time, in no `.rdata` slot at all.
 The captured `bump` is what keeps it a genuine closure rather than a closure the compiler could lower
 as a plain function, and the `if loud` is what makes the answer depend on the argument actually
 arriving: pass the wrong word and `7 + 4` does not come back.

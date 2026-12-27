@@ -1,0 +1,129 @@
+// A closure lent to a callee that runs a coroutine or a parallel loop over it, and awaits them, lives in its caller's frame
+// too, as one lent by a coroutine does: a cancel leaves what it captured dropped once, and it stays where it is while the
+// stack of the calls below it grows and moves. The count made for a callee is read as the callee starts.
+// unsupported-targets: wasm32-wasi
+// native-only: heapCounts
+//> awaited in the callee: 4, 0
+//> awaited in the callee, 50 turns: 1275, 0
+//> a parallel loop in the callee: 32, 0
+//> the callee waits: 4, 0
+//> lent in a coroutine: 4, 0
+//> cancelled
+//> in a cancelled coroutine: 7, 0
+//> the cancelled coroutine leaves 0
+//> lent over a stack that grows: 8002000 4 4, 0
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Tallies = Array with Tally
+
+let cancelledSleepMs = 3600000 as Milliseconds
+
+let grownDepth = 4000 as Tally
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function apply(f Reader) returns Tally
+	return f()
+end 'apply'
+
+function napped(f Reader) returns Tally
+	sleep(1)
+	return f()
+end 'napped'
+
+function awaiting(before HeapCount, f Reader) returns (Tally, HeapCount)
+	let made = since(before)
+	let p = async napped(f)
+	return (await p, made)
+end 'awaiting'
+
+function fanned(before HeapCount, f Reader) returns (Tally, HeapCount)
+	let made = since(before)
+	var parts = Tallies.filled(8, value: 0)
+	parallel part in parts 'parts'
+		let g = f
+		part = g()
+	end 'parts'
+	var sum = 0 as Tally
+	for part in parts 'sum'
+		sum = try sum + part otherwise panic("a sum")
+	end 'sum'
+	return (sum, made)
+end 'fanned'
+
+function waiting(f Reader) returns Tally
+	sleep(1)
+	return f()
+end 'waiting'
+
+function lends(n Tally) returns (Tally, HeapCount)
+	sleep(1)
+	let before = HeapStats.threadAllocations()
+	let r = waiting(function() gives n)
+	return (r, since(before))
+end 'lends'
+
+function sleepsLong(f Reader) returns Tally
+	sleep(cancelledSleepMs)
+	return f()
+end 'sleepsLong'
+
+function cancelled(n Tally) returns Tally
+	var owned = "owned-{n}"
+	let before = HeapStats.threadAllocations()
+	let r = sleepsLong(function() gives owned.byteLength())
+	print("in a cancelled coroutine: {r}, {since(before)}\n")
+	return r
+end 'cancelled'
+
+// Each level lends a closure of its own and passes its caller's on, so the box that the first caller made is read from
+// stacks that have grown since it was made.
+function deep(f Reader, depth Tally) returns Tally
+	if depth == 0 then return f()
+	let below = deep(f, depth: depth - 1)
+	return try below + apply(function() gives depth) otherwise panic("a sum")
+end 'deep'
+
+function grown(n Tally) returns (Tally, Tally, HeapCount)
+	sleep(1)
+	let before = HeapStats.threadAllocations()
+	let first = deep(function() gives n, depth: grownDepth)
+	let second = apply(function() gives n)
+	return (try first - n otherwise panic("a sum"), second, since(before))
+end 'grown'
+
+function main() returns ExitCode
+	let n = 4 as Tally
+	let waited = awaiting(HeapStats.threadAllocations(), f: function() gives n)
+	print("awaited in the callee: {waited.0}, {waited.1}\n")
+	var sum = 0 as Tally
+	var made = 0 as HeapCount
+	for i in 1 upto 51 'turns'
+		let turn = awaiting(HeapStats.threadAllocations(), f: function() gives i)
+		sum = try sum + turn.0 otherwise panic("a sum")
+		made = try made + turn.1 otherwise panic("a count")
+	end 'turns'
+	print("awaited in the callee, 50 turns: {sum}, {made}\n")
+	let fan = fanned(HeapStats.threadAllocations(), f: function() gives n)
+	print("a parallel loop in the callee: {fan.0}, {fan.1}\n")
+	let before = HeapStats.threadAllocations()
+	let direct = waiting(function() gives n)
+	print("the callee waits: {direct}, {since(before)}\n")
+	let coroutine = async lends(n)
+	let lent = await coroutine
+	print("lent in a coroutine: {lent.0}, {lent.1}\n")
+	let live = HeapStats.allocationsLive()
+	let sleeper = async cancelled(1)
+	Scheduler.yield()
+	print("cancelled\n")
+	sleeper.cancel()
+	print("the cancelled coroutine leaves {try HeapStats.allocationsLive() - live otherwise panic("fewer boxes than before")}\n")
+	let tall = async grown(n)
+	let far = await tall
+	print("lent over a stack that grows: {far.0} {far.1} {n}, {far.2}\n")
+	return 0
+end 'main'

@@ -1,0 +1,161 @@
+// What the verifier holds a closure in the frame (FrameClosure) to. The function that makes it owns it alone, and lends it until the
+// one EndClosure of each path ends it, before the frame boxes are filled again and before the function is left. What a callee does with
+// what it is lent may stand here too, where a copy of the callee does: it keeps a borrow for a while, or makes a share and lets go of
+// it. Only what takes the closure from its frame is refused.
+
+// FramedState is what may hold of a closure in the frame at a point, on some path there.
+type FramedState
+	var closed as bool
+	var open as bool
+
+	static function none() returns Self
+		return Self{closed: false, open: false}
+	end 'none'
+
+	static function ended() returns Self
+		return Self{closed: true, open: false}
+	end 'ended'
+
+	static function made() returns Self
+		return Self{closed: false, open: true}
+	end 'made'
+
+	// join adds what holds on another path, and says whether that is news.
+	function join(mutates self, other FramedState) returns bool
+		let news = (other.closed and not closed) or (other.open and not open)
+		closed = closed or other.closed
+		open = open or other.open
+		return news
+	end 'join'
+end 'FramedState'
+
+// framedFaults is a line for each rule of the closures in f's frame that f breaks. calls answers for the calls of f.
+function framedFaults(f IrFunction, calls CallUses) returns ast.StringList
+	var faults = ast.StringList.create(0)
+	addEndsOfOthers(f, faults: faults)
+	for x in f.instrs 'closures'
+		if x.op != Opcode.opFrameClosure then continue 'closures'
+		addFramedUses(f, closure: x.dst, calls: calls, faults: faults)
+		addFramedEnds(f, made: x, faults: faults)
+	end 'closures'
+	return faults
+end 'framedFaults'
+
+// addEndsOfOthers refuses an EndClosure of anything but a closure in the frame of f, of the body that it names.
+function addEndsOfOthers(f IrFunction, mutates faults ast.StringList)
+	for (k, x) in f.instrs.enumerated() 'instrs'
+		if x.op == Opcode.opEndClosure and not makesFramed(f, closure: endClosureSrc(x), body: endClosureBody(f, x: x)) then faults.push("instruction {k} ends %{endClosureSrc(x)}, which is no closure in the frame of the body it names")
+	end 'instrs'
+end 'addEndsOfOthers'
+
+// makesFramed is whether f makes the closure in its frame, of the body at index body.
+function makesFramed(f IrFunction, closure Reg, body Count) returns bool
+	for x in f.instrs 'instrs'
+		if x.op == Opcode.opFrameClosure and x.dst == closure then return frameClosureBody(f, x: x) == body
+	end 'instrs'
+	return false
+end 'makesFramed'
+
+function addFramedUses(f IrFunction, closure Reg, calls CallUses, mutates faults ast.StringList)
+	var reads = RegList.create(0)
+	for (k, x) in f.instrs.enumerated() 'instrs'
+		reads.clear()
+		instrReads(f, x: x, out: reads)
+		for (i, r) in reads.enumerated() 'reads'
+			if r != closure or x.op == Opcode.opEndClosure or staysFramed(x.op, use: operandUse(f, x: x, operand: Operand.read(i as Count), calls: calls)) then continue 'reads'
+			faults.push("instruction {k}, a {opcodeName(x.op)}, takes or changes %{closure}, a closure in the frame")
+		end 'reads'
+	end 'instrs'
+	for (b, block) in f.blocks.enumerated() 'blocks'
+		if not leavesFunction(block.term) then continue 'blocks'
+		reads.clear()
+		termReads(f, t: block.term, out: reads)
+		if reads.contains(closure) then faults.push("b{b} gives its caller %{closure}, a closure in the frame")
+	end 'blocks'
+end 'addFramedUses'
+
+// leavesFunction is whether the block that term ends returns or throws.
+function leavesFunction(term Term) returns bool
+	return term.kind == TermKind.termRet or term.kind == TermKind.termThrow
+end 'leavesFunction'
+
+// staysFramed is whether an operation op leaves a closure in the frame that it does use to where it is. What the call of a function
+// value changes is what the closure holds by address.
+function staysFramed(op Opcode, use OperandUse) returns bool
+	return match use 'use'
+		reads or
+		projects or
+		observes or
+		lent or
+		keeps or
+		unstated gives true
+		changes gives op == Opcode.opCallValue
+		writes or
+		takes gives false
+	end 'use'
+end 'staysFramed'
+
+// FramedPaths is a walk of the paths from a function's entry: what may hold of the closure where each block starts, and the blocks to
+// walk, or to walk again.
+type FramedPaths
+	var states as Array with FramedState
+	var work as Array with Count
+
+	static function of(f IrFunction) returns Self
+		var out = Self{states: Array.filled(f.blocks.count(), value: FramedState.none()), work: Array.create(0)}
+		out.reach(0, state: FramedState.ended())
+		return out
+	end 'of'
+
+	// reach has a path enter the block b in the state.
+	function reach(mutates self, b Count, state FramedState)
+		if (try states.get(b) otherwise panic("ir: a block past the function's")).join(state) then work.push(b)
+	end 'reach'
+end 'FramedPaths'
+
+// addFramedEnds follows the paths of f from its entry, with what may hold at each point of the closure that the instruction made makes.
+function addFramedEnds(f IrFunction, made Instr, mutates faults ast.StringList)
+	let closure = made.dst
+	var paths = FramedPaths.of(f)
+	var next = SuccessorVisitor.new()
+	while paths.work.count() > 0 'blocks'
+		let b = paths.work.pop()
+		var state = (try paths.states.get(b) otherwise panic("ir: a block past the function's")).clone()
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			let fail = failTarget(x)
+			if fail != noBlock then paths.reach(blockIndex(fail), state: state)
+			if state.open and sharesBoxes(x, y: made) then addFault(faults, text: "instruction {k} fills the frame boxes of %{closure} again before it is ended")
+			if x.op == Opcode.opFrameClosure and x.dst == closure then state = FramedState.made()
+			if x.op == Opcode.opEndClosure and endClosureSrc(x) == closure 'ends'
+				if state.closed then addFault(faults, text: "instruction {k} ends %{closure}, a closure in the frame, which a path to it has not made or has ended already")
+				state = FramedState.ended()
+			end 'ends'
+		end 'instrs'
+		if state.open and leavesFunction(f.blockAt(b).term) then addFault(faults, text: "b{b} leaves the function before it ends %{closure}, a closure in its frame")
+		visitBlock(next, f: f, b: b)
+		for target in next.out 'edges'
+			paths.reach(blockIndex(target), state: state)
+		end 'edges'
+	end 'blocks'
+end 'addFramedEnds'
+
+// addFault adds the fault text once: a block is walked again as more is known of the paths to it.
+function addFault(mutates faults ast.StringList, consumes text String)
+	if not faults.contains(text) then faults.push(text)
+end 'addFault'
+
+// sharesBoxes is whether the instructions x and y name a frame box in common.
+function sharesBoxes(x Instr, y Instr) returns bool
+	var first as Count
+	var count as Count
+	var otherFirst as Count
+	var otherCount as Count
+	if not instrFrameBoxes(x, first: first, count: count) then return false
+	if not instrFrameBoxes(y, first: otherFirst, count: otherCount) then return false
+	return first < pastBoxes(otherFirst, count: otherCount) and otherFirst < pastBoxes(first, count: count)
+end 'sharesBoxes'
+
+function pastBoxes(first Count, count Count) returns Count
+	return try first + count otherwise panic("ir: a frame box past memory")
+end 'pastBoxes'

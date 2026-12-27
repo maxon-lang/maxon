@@ -1,0 +1,120 @@
+// A closure that a coroutine takes, written in an async call, or that a coroutine's arguments are made with, written inside
+// one, is a box on the heap: it may be run or dropped once the frame that wrote it is gone. What a coroutine allocates is
+// counted alike with a closure written in the call and with one bound before it.
+// unsupported-targets: wasm32-wasi
+// native-only: heapCounts
+//> started by async: 4, 1 more than a bound one
+//> awaited where it starts: 4, 1 more than a bound one
+//> in an argument of an async call: 2, 1 more than a bound one
+//> two levels inside one: 2, 1 more than a bound one
+//> in the subject of an async call: a-4 b-4, 1 more than a bound one
+//> in an argument of a coroutine that outlives its caller: 3 3
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Probe = function(String) returns bool
+
+typealias Names = Array with String
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function extra(written HeapCount, bound HeapCount) returns HeapCount
+	return try written - bound otherwise panic("a box saved")
+end 'extra'
+
+function apply(f Reader) returns Tally
+	sleep(1)
+	return f()
+end 'apply'
+
+function total(names Names) returns Tally
+	sleep(1)
+	return names.count() as Tally
+end 'total'
+
+function firstOf(names Names, test Probe) returns borrowed Names
+	_ = test("x")
+	return names
+end 'firstOf'
+
+function lengthy(names Names, test Probe) returns Names
+	var kept = Names.create(0)
+	for name in names 'each'
+		if test(name) then kept.push(name.clone())
+	end 'each'
+	return kept
+end 'lengthy'
+
+function made(n Tally) returns Names
+	return ["a-{n}", "b-{n}", "c"]
+end 'made'
+
+function starts(n Tally)
+	let bound = function() gives n
+	var before = HeapStats.threadAllocations()
+	let first = async apply(bound)
+	_ = await first
+	let boundCost = since(before)
+	before = HeapStats.threadAllocations()
+	let second = async apply(function() gives n)
+	let r = await second
+	print("started by async: {r}, {extra(since(before), bound: boundCost)} more than a bound one\n")
+	before = HeapStats.threadAllocations()
+	_ = await async apply(bound)
+	let boundAwaited = since(before)
+	before = HeapStats.threadAllocations()
+	let awaited = await async apply(function() gives n)
+	print("awaited where it starts: {awaited}, {extra(since(before), bound: boundAwaited)} more than a bound one\n")
+end 'starts'
+
+function inside(n Tally)
+	let longer = function(name String) gives name.byteLength() > 1
+	var before = HeapStats.threadAllocations()
+	let first = async total(lengthy(made(n), test: longer))
+	_ = await first
+	let boundCost = since(before)
+	before = HeapStats.threadAllocations()
+	let second = async total(lengthy(made(n), test: function(name) gives name.byteLength() > 1))
+	let r = await second
+	print("in an argument of an async call: {r}, {extra(since(before), bound: boundCost)} more than a bound one\n")
+	before = HeapStats.threadAllocations()
+	let third = async total(lengthy(lengthy(made(n), test: longer), test: longer))
+	_ = await third
+	let boundDeep = since(before)
+	before = HeapStats.threadAllocations()
+	let fourth = async total(lengthy(lengthy(made(n), test: function(name) gives name.byteLength() >= 1), test: longer))
+	let deeper = await fourth
+	print("two levels inside one: {deeper}, {extra(since(before), bound: boundDeep)} more than a bound one\n")
+end 'inside'
+
+function subject(n Tally)
+	let longer = function(name String) gives name.byteLength() > 1
+	var before = HeapStats.threadAllocations()
+	let first = async lengthy(made(n), test: longer).joined(" ")
+	_ = await first
+	let boundCost = since(before)
+	before = HeapStats.threadAllocations()
+	let second = async lengthy(made(n), test: function(name) gives name.byteLength() > 1).joined(" ")
+	let r = await second
+	print("in the subject of an async call: {r}, {extra(since(before), bound: boundCost)} more than a bound one\n")
+end 'subject'
+
+// The coroutine holds the closure that lent it its argument after the function that wrote the closure has returned.
+function begun(n Tally) returns Promise with Tally
+	return async total(firstOf(made(n), test: function(name) gives name.byteLength() as Tally == n))
+end 'begun'
+
+function main() returns ExitCode
+	starts(4)
+	inside(4)
+	subject(4)
+	let p = begun(1)
+	let q = begun(2)
+	let first = await p
+	let second = await q
+	print("in an argument of a coroutine that outlives its caller: {first} {second}\n")
+	return 0
+end 'main'

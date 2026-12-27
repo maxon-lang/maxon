@@ -287,6 +287,14 @@ let otherUncountedDoorTail = ", which allocUncounted gave: a box of the runtime'
 
 let foreignHoldText = "holds "
 
+let framedClosureLateText = "a function value was called after the statement that lent it had ended; this is a fault of the compiler, not of the program"
+
+let framedClosureSite = "the end of a statement"
+
+let framedOwnersText = "a function value that lies in the frame of the function that lent it has "
+
+let framedOwnersTail = " owners as its statement ends, where that function is the one; this is a fault of the compiler, not of the program"
+
 // uncountedKindText is the fatal error of a count door given a box whose record names a kind with no count of owners: every box
 // that reaches a count door is recorded with its true kind, so the record or the box's maker is wrong.
 let uncountedKindText = "a count door is given a box of a kind that holds no count of owners: "
@@ -947,6 +955,23 @@ end 'sanitizeShare'
 function sanitizeRelease(box Count) returns Count
 	return __Raw.atomicAdd(box, offset: countWord(box, site: releaseSite, freed: doubleFreeViolationName, text: releaseOfFreedText, lowers: true), value: stepDown)
 end 'sanitizeRelease'
+
+// framedClosureCalledLate is the code of such a closure once it has ended, in a build given --sanitize.
+function framedClosureCalledLate(_ Count)
+	runtimeFatal(framedClosureLateText)
+end 'framedClosureCalledLate'
+
+// sanitizeFramedClosureEnd is the end of a closure whose box lies in the frame, in a build given --sanitize: every owner it was given
+// after its maker has let go of it by now. The next run of the code that made it writes its code word anew.
+function sanitizeFramedClosureEnd(box Count)
+	let owners = __Raw.loadAcquire(box, offset: closureCountOffset)
+	if owners != firstOwner 'shared'
+		let slot = sanitizerOpen(countWrongViolationName, site: framedClosureSite, what: framedOwnersText)
+		writeNumber(slot, n: owners, unsigned: true)
+		sanitizerClose(slot, tail: framedOwnersTail)
+	end 'shared'
+	__Raw.storeWord(box, offset: closureCodeOffset, value: __Raw.codeAddress("framedClosureCalledLate"))
+end 'sanitizeFramedClosureEnd'
 
 // sanitizeRead is the check of a read, of a build given --sanitize (opt.sanitize), whose value holds the poison, address being
 // what it read: it reports a read in a quarantined box, or in the room an array left when it grew, and returns for every other

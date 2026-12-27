@@ -1597,6 +1597,26 @@ function wasmClosure(mutates e WasmFn, mutates u CodeUnit, p ast.Project, f ir.I
 	wasmFillBox(e, f: f, box: x.dst, stores: bodyClosureStores(f, symbol: symbol, index: ir.closureBody(f, x: x), captures: count), values: captures)
 end 'wasmClosure'
 
+function wasmFrameClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol String)
+	let captures = framedCaptures(f, x: x)
+	e.frameAddress(wasmBoxOffset(e, box: ir.frameClosureBox(x)))
+	e.set(x.dst)
+	wasmFillBox(e, f: f, box: x.dst, stores: framedClosureStores(f, symbol: symbol, index: ir.frameClosureBody(f, x: x), captures: captures.count(), lost: lostClosureSymbol), values: captures)
+end 'wasmFrameClosure'
+
+function wasmEndClosure(mutates e WasmFn, f ir.IrFunction, x ir.Instr, symbol String)
+	match consumes endClosureRoutine(f, x: x, symbol: symbol) 'routine'
+		some(routine) then wasmCallWithClosure(e, symbol: routine, closure: ir.endClosureSrc(x))
+		none then return
+	end 'routine'
+end 'wasmEndClosure'
+
+function wasmCallWithClosure(mutates e WasmFn, symbol String, closure ir.Reg)
+	e.get(closure)
+	e.body.localSet(e.tempA)
+	wasmDropValue(e, symbol: symbol, strings: false)
+end 'wasmCallWithClosure'
+
 function wasmFuncValue(mutates e WasmFn, mutates u CodeUnit, p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
 	let callee = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.funcValueCallee(f, x: x))
 	wasmAllocBox(e, u: u, p: p, f: f, dst: x.dst, bytes: closureBoxBytes(0), kind: ir.functionValueBoxKind, ty: ast.noType)
@@ -2075,6 +2095,8 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, owned: ownedBefore(f, defs: defs, first: f.blockAt(b).first, at: k))
 		opClosure then wasmClosure(e, u: u, p: p, f: f, x: x, symbol: symbol)
 		opFuncValue then wasmFuncValue(e, u: u, p: p, ms: ms, f: f, x: x)
+		opFrameClosure then wasmFrameClosure(e, f: f, x: x, symbol: symbol)
+		opEndClosure then wasmEndClosure(e, f: f, x: x, symbol: symbol)
 		opCallValue then wasmCallValue(e, f: f, x: x)
 		opBox then wasmBox(e, u: u, p: p, f: f, x: x)
 		opFrameBox then wasmFrameBox(e, f: f, x: x)

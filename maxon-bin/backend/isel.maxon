@@ -835,6 +835,12 @@ export type Selector
 		self.fillBox(f, box: box, stores: stores, values: values)
 	end 'closureBox'
 
+	// callWithClosure calls the code symbol with the closure in the IR register closure as its one argument.
+	function callWithClosure(mutates self, symbol String, closure ir.Reg)
+		self.addArg(vregOf(closure), float: false)
+		self.callSymbol(symbol)
+	end 'callWithClosure'
+
 	// fillBox makes the stores of stores into the box at box: a word, the address of a symbol, or the value of the IR register
 	// that the place of the store names in values.
 	function fillBox(mutates self, f ir.IrFunction, box MReg, stores BoxStores, values ir.RegList)
@@ -2137,6 +2143,25 @@ function emitFuncValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let code = sel.calleeSymbol(ir.funcValueCallee(fn, x: ins))
 	sel.closureBox(fn, box: vregOf(ins.dst), stores: closureStores(code, drop: "", captures: 0), values: ir.RegList.create(0))
 end 'emitFuncValue'
+
+// emitFrameClosure makes a closure whose box is the function's frame boxes (framedClosureStores).
+function emitFrameClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let captures = framedCaptures(fn, x: ins)
+	let box = vregOf(ins.dst)
+	sel.frameAddressInto(box, disp: sel.frameAreaAt(fn, box: ir.frameClosureBox(ins), words: ir.closureBoxWords(captures.count())))
+	let stores = framedClosureStores(fn, symbol: sel.fnSymbol, index: ir.frameClosureBody(fn, x: ins), captures: captures.count(), lost: ir.rtSymbol(ir.Rt.rtFramedClosureLost))
+	sel.fillBox(fn, box: box, stores: stores, values: captures)
+end 'emitFrameClosure'
+
+// emitEndClosure ends a closure that emitFrameClosure made: a build given --sanitize checks that nothing shares it, and it drops
+// what it owns (endClosureRoutine).
+function emitEndClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	if sel.sanitized then sel.callWithClosure(ir.rtSymbol(ir.Rt.rtSanitizeFramedClosureEnd), closure: ir.endClosureSrc(ins))
+	match consumes endClosureRoutine(fn, x: ins, symbol: sel.fnSymbol) 'routine'
+		some(symbol) then sel.callWithClosure(symbol, closure: ir.endClosureSrc(ins))
+		none then return
+	end 'routine'
+end 'emitEndClosure'
 
 // emitBodyAddress gives the address of the code of a body of the function, which the runtime calls by the internal
 // convention: a parallel loop's chunk and the drop of its errors. Of a behaviour's body it gives the thunk the scheduler

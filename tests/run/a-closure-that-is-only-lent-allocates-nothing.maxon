@@ -1,0 +1,341 @@
+// A closure written at a call that only lends it to its callee lives in the caller's frame: making it, calling it, copying it
+// in the callee, lending it on and dropping it allocate nothing, whatever it captures and however the call is reached.
+// native-only: heapCounts
+//> direct: 4, 0
+//> captureless: 7, 0
+//> in parentheses: 4, 0
+//> two in one call: 11, 0
+//> one inside another: 5, 0
+//> captures a closure: 9, 0
+//> static method: 4, 0
+//> method: 5, 0
+//> bound: 5, 0
+//> interface: 5, 0
+//> generic function: 4, 0
+//> method of a generic type: 6, 0
+//> binary search of the library: 3 true, 0
+//> sort by the library: 5 4 3 2 1, 0
+//> lent on twice: 4, 0
+//> copied by the callee: 8, 0
+//> a borrowed result lent from another argument: a-4, 0
+//> borrows and owns: 11, 0
+//> the variable changes between calls: 3 30, 0
+//> loop of 100: 10100, 0
+//> recursion through the closure: 55, 0
+//> behind a condition that is false: 1, 0
+//> behind a condition that is true: 4, 0
+//> on one side of an and: false true, 0
+//> in one branch of a conditional: 4 1, 0
+//> in the condition of a while: 3, 0
+//> returns: 10, 0, 0 left
+//> throws and is handled: 99, 0, 0 left
+//> throws and is passed on: 99, 0, 0 left
+//> a later argument throws: 99, 0, 0 left
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Probe = function(Tally) returns bool
+
+typealias Words = Array with Tally
+
+typealias Names = Array with String
+
+interface Runs
+	function run(f Reader) returns Tally
+end 'Runs'
+
+type Runner implements Runs
+	export var base as Tally
+
+	static function make(base Tally) returns Self
+		return Self{base: base}
+	end 'make'
+
+	static function call(f Reader) returns Tally
+		return f()
+	end 'call'
+
+	function run(f Reader) returns Tally
+		return try f() + self.base otherwise panic("a sum")
+	end 'run'
+end 'Runner'
+
+type Bag uses T
+	var item as T
+	export typealias Visit = function(T) returns Tally
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function visit(visitor Visit) returns Tally
+		return visitor(self.item)
+	end 'visit'
+end 'Bag'
+
+typealias TallyBag = Bag with Tally
+
+type Cell
+	export var held as Tally
+
+	static function make(held Tally) returns Self
+		return Self{held: held}
+	end 'make'
+end 'Cell'
+
+enum Oops implements Error
+	late
+end 'Oops'
+
+function viaBound(runner T, f Reader) uses T returns Tally where T implements Runs
+	return runner.run(f)
+end 'viaBound'
+
+function viaGeneric(runner T, f Reader) uses T returns Tally where T implements Runs
+	return f()
+end 'viaGeneric'
+
+function apply(f Reader) returns Tally
+	return f()
+end 'apply'
+
+function both(first Reader, second Reader) returns Tally
+	return try first() + second() otherwise panic("a sum")
+end 'both'
+
+function lentOnce(f Reader) returns Tally
+	return apply(f)
+end 'lentOnce'
+
+function lentTwice(f Reader) returns Tally
+	return lentOnce(f)
+end 'lentTwice'
+
+function copies(f Reader) returns Tally
+	let g = f
+	let h = g
+	return try g() + h() otherwise panic("a sum")
+end 'copies'
+
+function firstNamed(names Names, keep Probe) returns borrowed String
+	return try names.get(0 if keep(0) else 1) otherwise panic("two names")
+end 'firstNamed'
+
+function mayThrow(f Reader, at Tally) returns Tally throws Oops
+	if at == 0 then throw Oops.late
+	return f()
+end 'mayThrow'
+
+function twice(f Reader, n Tally) returns Tally
+	return try f() + n otherwise panic("a sum")
+end 'twice'
+
+function checked(n Tally) returns Tally throws Oops
+	if n == 0 then throw Oops.late
+	return n
+end 'checked'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function left(before HeapCount) returns HeapCount
+	return try HeapStats.allocationsLive() - before otherwise panic("fewer boxes than before")
+end 'left'
+
+function calls(n Tally) returns Tally
+	var before = HeapStats.threadAllocations()
+	var r = apply(function() gives n)
+	print("direct: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply(function() gives 7)
+	print("captureless: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply((function() gives n))
+	print("in parentheses: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = both(function() gives n, second: function() gives 7)
+	print("two in one call: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = apply(function() gives apply(function() gives try n + 1 otherwise panic("a sum")))
+	print("one inside another: {r}, {since(before)}\n")
+	let inner = function() gives try n + 5 otherwise panic("a sum")
+	before = HeapStats.threadAllocations()
+	r = apply(function() gives inner())
+	print("captures a closure: {r}, {since(before)}\n")
+	return r
+end 'calls'
+
+function signatures(n Tally)
+	var before = HeapStats.threadAllocations()
+	var r = Runner.call(function() gives n)
+	print("static method: {r}, {since(before)}\n")
+	let runner = Runner.make(1)
+	before = HeapStats.threadAllocations()
+	r = runner.run(function() gives n)
+	print("method: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = viaBound(runner, f: function() gives n)
+	print("bound: {r}, {since(before)}\n")
+	let runs = Runner.make(1) as Runs
+	before = HeapStats.threadAllocations()
+	r = runs.run(function() gives n)
+	print("interface: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = viaGeneric(runner, f: function() gives n)
+	print("generic function: {r}, {since(before)}\n")
+	let bag = TallyBag.make(2)
+	before = HeapStats.threadAllocations()
+	r = bag.visit(function(item) gives try item + n otherwise panic("a sum"))
+	print("method of a generic type: {r}, {since(before)}\n")
+	let items = [1, 2, 3, 4, 5] as Words
+	before = HeapStats.threadAllocations()
+	let found = items.binarySearchBy(function(item) gives item.compare(n))
+	print("binary search of the library: {found.0} {found.1}, {since(before)}\n")
+	var sorted = [3, 1, 5, 2, 4] as Words
+	before = HeapStats.threadAllocations()
+	sorted.sortBy(function(a, b) gives b.compare(a) if n > 1 else a.compare(b))
+	let sorting = since(before)
+	print("sort by the library: {sorted.joined(" ")}, {sorting}\n")
+	before = HeapStats.threadAllocations()
+	r = lentTwice(function() gives n)
+	print("lent on twice: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = copies(function() gives n)
+	print("copied by the callee: {r}, {since(before)}\n")
+	var names = Names.create(0)
+	names.push("a-{n}")
+	names.push("b-{n}")
+	before = HeapStats.threadAllocations()
+	let name = firstNamed(names, keep: function(i) gives i < n)
+	print("a borrowed result lent from another argument: {name}, {since(before)}\n")
+end 'signatures'
+
+function borrowsAndOwns(borrowed String, n Tally)
+	var owned = "owned {n}"
+	let before = HeapStats.threadAllocations()
+	let r = apply(function() gives owned.byteLength() + borrowed.byteLength())
+	print("borrows and owns: {r}, {since(before)}\n")
+end 'borrowsAndOwns'
+
+function changes(mutates cell Cell)
+	let before = HeapStats.threadAllocations()
+	let first = apply(function() gives cell.held)
+	cell.held = 30
+	let second = apply(function() gives cell.held)
+	let made = since(before)
+	print("the variable changes between calls: {first} {second}, {made}\n")
+end 'changes'
+
+function loop(turns Tally)
+	var sum = 0 as Tally
+	let before = HeapStats.threadAllocations()
+	for i in 0 upto turns 'turns'
+		let added = copies(function() gives try i + 1 otherwise panic("a sum"))
+		sum = try sum + added otherwise panic("a sum")
+	end 'turns'
+	let made = since(before)
+	print("loop of {turns}: {sum}, {made}\n")
+end 'loop'
+
+function descend(depth Tally) returns Tally
+	if depth == 0 then return 0
+	let below = depth - 1
+	return apply(function() gives try descend(below) + depth otherwise panic("a sum"))
+end 'descend'
+
+function sometimes(flag bool, n Tally) returns Tally
+	if flag 'lends'
+		return apply(function() gives n)
+	end 'lends'
+	return 1
+end 'sometimes'
+
+function branches(n Tally)
+	var before = HeapStats.threadAllocations()
+	var r = sometimes(false, n: n)
+	print("behind a condition that is false: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	r = sometimes(true, n: n)
+	print("behind a condition that is true: {r}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	let skipped = n > 100 and apply(function() gives n) == n
+	let reached = n > 1 and apply(function() gives n) == n
+	print("on one side of an and: {skipped} {reached}, {since(before)}\n")
+	before = HeapStats.threadAllocations()
+	let lent = apply(function() gives n) if n > 1 else 1
+	let other = apply(function() gives n) if n > 100 else 1
+	print("in one branch of a conditional: {lent} {other}, {since(before)}\n")
+	var turns = 0 as Tally
+	before = HeapStats.threadAllocations()
+	while apply(function() gives turns) < 3 'again'
+		turns = try turns + 1 otherwise panic("a turn")
+	end 'again'
+	print("in the condition of a while: {turns}, {since(before)}\n")
+end 'branches'
+
+// Each of these owns a String that its closure takes, so the closure's end is what frees it: the count made is read once the
+// String is there, and the boxes left once the function that held it is gone.
+function returning(n Tally, mutates made HeapCount) returns Tally
+	var owned = "returned {n}"
+	let before = HeapStats.threadAllocations()
+	let r = apply(function() gives owned.byteLength())
+	made = since(before)
+	return r
+end 'returning'
+
+function handling(n Tally, mutates made HeapCount) returns Tally
+	var owned = "handled {n}"
+	let before = HeapStats.threadAllocations()
+	let r = try mayThrow(function() gives owned.byteLength(), at: n) otherwise 99
+	made = since(before)
+	return r
+end 'handling'
+
+function passing(n Tally) returns Tally throws Oops
+	var owned = "passed {n}"
+	return try mayThrow(function() gives owned.byteLength(), at: n)
+end 'passing'
+
+function laterArgument(n Tally) returns Tally throws Oops
+	var owned = "later {n}"
+	return twice(function() gives owned.byteLength(), n: try checked(n))
+end 'laterArgument'
+
+function endings()
+	var made = 0 as HeapCount
+	var before = HeapStats.allocationsLive()
+	var r = returning(1, made: made)
+	print("returns: {r}, {made}, {left(before)} left\n")
+	before = HeapStats.allocationsLive()
+	r = handling(0, made: made)
+	print("throws and is handled: {r}, {made}, {left(before)} left\n")
+	// What the String itself allocates is what a function that passes the same error on allocates with no closure.
+	var start = HeapStats.threadAllocations()
+	let plain = "passed {0 as Tally}"
+	let textCost = since(start)
+	before = HeapStats.allocationsLive()
+	start = HeapStats.threadAllocations()
+	r = try passing(0) otherwise 99
+	print("throws and is passed on: {r}, {try since(start) - textCost otherwise panic("a text is free")}, {left(before)} left\n")
+	before = HeapStats.allocationsLive()
+	start = HeapStats.threadAllocations()
+	r = try laterArgument(0) otherwise 99
+	print("a later argument throws: {r}, {try since(start) - textCost otherwise panic("a text is free")}, {left(before)} left\n")
+end 'endings'
+
+function main() returns ExitCode
+	_ = calls(4)
+	signatures(4)
+	borrowsAndOwns("lent", n: 4)
+	var cell = Cell.make(3)
+	changes(cell)
+	loop(100)
+	let before = HeapStats.threadAllocations()
+	let r = descend(10)
+	print("recursion through the closure: {r}, {since(before)}\n")
+	branches(4)
+	endings()
+	return 0
+end 'main'

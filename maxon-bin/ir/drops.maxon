@@ -414,7 +414,10 @@ function emitDrop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'lazy' else if d.leavesCall 'call'
 		let worker = load(l, slot: d.slot)
 		emitCallRuntime(l, dst: noReg, symbol: Rt.rtForeignLeave, args: argsOf1(worker), routine: ast.noFunc)
-	end 'call' else if d.inSlot 'slot'
+	end 'call' else if d.ends 'framed'
+		let instr = l.b.endClosureInstr(d.reg, body: d.slot, ty: d.ty)
+		emit(l, i: instr)
+	end 'framed' else if d.inSlot 'slot'
 		emitDropSlot(l, p: p, ms: ms, slot: d.slot, ty: d.ty)
 	end 'slot' else 'reg'
 		emitDropReg(l, p: p, ms: ms, src: d.reg, ty: d.ty, shell: d.shell)
@@ -472,7 +475,10 @@ function disownTemp(mutates l Lowerer, v Reg) returns bool
 	var found = scope.drops.count()
 	var i = 0 as Count
 	for d in scope.drops 'each'
-		if not d.inSlot and d.reg == v then found = i
+		if not d.inSlot and d.reg == v 'found'
+			d.requireOwnScope("taken off the temporaries of its statement")
+			found = i
+		end 'found'
 		i = table.successor(i)
 	end 'each'
 	let was = found < i
@@ -579,6 +585,7 @@ function promoteTempsToParent(mutates l Lowerer, p ast.Project, mutates ms ast.M
 	l.scopeAt(top).drops.clear()
 	l.scopeAt(top).ladders.clear()
 	for d in drops 'each'
+		d.requireOwnScope("made by a side of a try that lends a place, whose temporaries the scope around it takes")
 		if d.lazy or d.inSlot 'alreadySlot'
 			l.scopeAt(parent).drops.push(d.clone())
 		end 'alreadySlot' else 'reg'

@@ -1819,7 +1819,13 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		let out = expr(o, p: p, ms: ms, e: ast.unaryExprE(ms.tree(), id: e), s: s)
 		return failed(o, p: p, ms: ms, e: e, s: out)
 	end 'unary'
-	if k == ast.NodeKind.asyncExpr then return asyncExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.asyncExpr or k == ast.NodeKind.tryExpr 'handing'
+		let around = o.handing
+		if handsTemporariesOn(o, ms: ms, e: e, k: k) then o.handing = table.successor(around)
+		let out = asyncExprOwn(o, p: p, ms: ms, e: e, s: s) if k == ast.NodeKind.asyncExpr else tryExprOwn(o, p: p, ms: ms, e: e, s: s)
+		o.handing = around
+		return out
+	end 'handing'
 	if k == ast.NodeKind.awaitExpr then return awaitExprOwn(o, p: p, ms: ms, e: e, s: s)
 	if k == ast.NodeKind.spawnExpr 'spawn'
 		// What the factory makes moves into the service.
@@ -1870,7 +1876,6 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		_ = expr(o, p: p, ms: ms, e: ast.panicExprMessage(ms.tree(), id: e), s: s)
 		return OwnState.unreachable()
 	end 'panic'
-	if k == ast.NodeKind.tryExpr then return tryExprOwn(o, p: p, ms: ms, e: e, s: s)
 	if k == ast.NodeKind.closureExpr then return closureOwn(o, p: p, ms: ms, e: e, s: s)
 	panic("ownership: the node {e} of kind {k.name} is no expression")
 end 'visitKindOwn'
@@ -2101,6 +2106,7 @@ function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		let arg = call.ordered.get(i)
 		if arg != 0 and onlyLends(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
 	end 'args'
+	frameClosures(o, p: p, ms: ms, e: e, call: call)
 	return passArguments(o, p: p, ms: ms, site: site, e: e, call: call, receiver: receiver, fails: callErrorType(p, ms: ms, info: call) != ast.noType and not ast.isLentCursorCall(ms.tree(), call: e), s: s)
 end 'userCall'
 
@@ -2110,6 +2116,45 @@ function onlyLends(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast
 	if call.paramSpecAt(i).conv != ast.Convention.convLet or call.paramSpecAt(i).has(ast.ParamFlag.lazy) then return false
 	return not mayKeep(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg).isSome()
 end 'onlyLends'
+
+// handsTemporariesOn is whether what the expression e, of kind k, makes on the way outlives the scope that lowering makes it in: an
+// async call that a later statement awaits, whose coroutine may take the temporaries of its arguments (ir.takeTemporaries), and a try
+// that lends a place, which gives those of each side to the scope around it (ir.promoteTempsToParent).
+function handsTemporariesOn(o Ownership, ms ast.ModuleState, e ast.NodeID, k ast.NodeKind) returns bool
+	if k == ast.NodeKind.asyncExpr then return o.awaitedStart != e
+	return isLentTryOwn(o, ms: ms, e: e)
+end 'handsTemporariesOn'
+
+// frameClosures records each closure written as an argument of the call e, whose signature call is, that lies in the frame of the
+// function that makes the call (framesClosure).
+function frameClosures(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo)
+	for i in 0 upto call.ordered.count() 'args'
+		let arg = call.orderedAt(i)
+		if arg != 0 and ms.tree().kindOf(arg) == ast.NodeKind.closureExpr and framesClosure(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then o.c.typing.framedClosures.insert(arg as Count, value: true)
+	end 'args'
+end 'frameClosures'
+
+// framesClosure is whether the closure arg, written at the call e as the argument at i, is gone with everything that shares it when the
+// statement ends, so that its box may lie in the frame of the function that makes the call. The callee is held to that by what it
+// declares: a parameter of a function type that it is only lent leaves no call (localBorrows), not by a function value that the callee
+// gives it to either (mayKeep), whose code may be a closure over a type parameter. So the call has a signature, and is not one of
+// C, which may hold what it is given for longer; the parameter only borrows the closure, whose state is not its own; and nothing that
+// the call gives may lie in the closure or hold it. The statement must end it too: it hands none of its temporaries on
+// (Ownership.handing), as the reader of what a declaration holds, which is lowered where it is read, might.
+function framesClosure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns bool
+	if o.handing > 0 or o.fn == ast.noFunc then return false
+	if not (call.kind.runsItsFunction() or call.kind == ast.CallKind.callBound) or call.intrinsic != ast.Intrinsic.intrNone then return false
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()))
+	if declared.foreignMember().isSome() or not ast.hasTypeKind(ms.types, reads: p.types, t: declared.paramAt(i).ty, kind: ast.TypeKind.funcTy) then return false
+	if ast.isMutatingFunction(ms.types, reads: p.types, t: ownType(o, node: arg)) or not onlyLends(o, p: p, ms: ms, e: e, call: call, i: i, arg: arg) then return false
+	if call.result == ast.ResultConv.resultBorrowed and ast.lendsFrom(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, call: call, position: table.successor(i)) then return false
+	return not mayLieInLent(o, p: p, ms: ms, t: ownType(o, node: e)) and not mayLieInLent(o, p: p, ms: ms, t: callErrorType(p, ms: ms, info: call))
+end 'framesClosure'
+
+// mayLieInLent is whether a value of the type t, which a call gives, may hold a borrow of what the call was lent, or a function value of it.
+function mayLieInLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
+	return holdsBorrowOf(o, p: p, ms: ms, t: t) or ast.carriesFunction(ms.types, reads: p.types, t: t)
+end 'mayLieInLent'
 
 // borrowNestedConstants makes the closure written at e, which is only lent, borrow each constant that it captures from the
 // closure around it, as it borrows any capture of a capture: it cannot outlive that closure's call, so it needs no copy.

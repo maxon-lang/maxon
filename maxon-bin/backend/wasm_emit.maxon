@@ -293,9 +293,12 @@ type WasmModule
 	// written last made and the unit does not define yet.
 	var adapters as ThunkSet
 	var dueAdapters as ast.FuncIDList
+	// dueLostClosure is whether that function made the unit's first closure in a frame, whose drop word is a routine that the unit
+	// does not define yet (wasmLostClosure).
+	var dueLostClosure as bool
 
 	static function new() returns WasmModule
-		return WasmModule{tables: NamedTables.new(), datums: NamedDatums.new(), due: ir.WitnessTableList.create(0), adapters: ThunkSet.new(), dueAdapters: ast.FuncIDList.create(0)}
+		return WasmModule{tables: NamedTables.new(), datums: NamedDatums.new(), due: ir.WitnessTableList.create(0), adapters: ThunkSet.new(), dueAdapters: ast.FuncIDList.create(0), dueLostClosure: false}
 	end 'new'
 end 'WasmModule'
 
@@ -311,6 +314,7 @@ function wasmPrepare(mutates u CodeUnit, mutates m WasmModule, p ast.Project, mu
 			let callee = ir.funcValueCallee(f, x: x)
 			if firstSeen(m.adapters, symbol: wasmAdapterSymbol(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: callee))) then m.dueAdapters.push(callee)
 		end 'funcValue'
+		if x.op == ir.Opcode.opFrameClosure and firstSeen(m.adapters, symbol: lostClosureSymbol) then m.dueLostClosure = true
 	end 'instrs'
 end 'wasmPrepare'
 
@@ -496,6 +500,22 @@ function wasmAdapter(mutates u CodeUnit, p ast.Project, ms ast.ModuleState, fid 
 	RoutineOp.jumpSymbol(callee).emit(u, a: ast.TargetArch.wasm32)
 end 'wasmAdapter'
 
+// lostClosureSymbol is the link name of the drop word of a closure in a frame (wasmLostClosure). It starts with a word and a space, as
+// a routine's does, so no function is named like it.
+let lostClosureSymbol = "lost closure"
+
+// wasmLostClosure writes the routine that the drop word of a closure in a frame holds: the drop of a function value calls that word as
+// a routine, whose type rt.framedClosureLost, a function of the runtime's source, does not have.
+function wasmLostClosure(mutates u CodeUnit)
+	let a = ast.TargetArch.wasm32
+	u.beginSection(SectionKind.routine)
+	u.defineFunction(lostClosureSymbol, instance: true)
+	routinePrologue(u, a: a, locals: 0)
+	RoutineOp.load(rArg, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtFramedClosureLost)).emit(u, a: a)
+	rEpilogue(u, a: a)
+end 'wasmLostClosure'
+
 // wasmFunctionTree writes f and the tables, function values and bodies its code makes, as selectFunctionTree does: a behaviour's body
 // is left out, since a program of WebAssembly's has none.
 function wasmFunctionTree(mutates u CodeUnit, mutates m WasmModule, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, symbol String, instance bool, throwing bool)
@@ -505,6 +525,7 @@ function wasmFunctionTree(mutates u CodeUnit, mutates m WasmModule, p ast.Projec
 	for i in 0 upto adapters.count() 'adapters'
 		wasmAdapter(u, p: p, ms: ms, fid: adapters.get(i))
 	end 'adapters'
+	if exchange(m.dueLostClosure, value: false) then wasmLostClosure(u)
 	for i in 0 upto f.bodies.count() 'bodies'
 		// No program of WebAssembly's has a foreign library.
 		if not isClosureBody(f.bodies.get(i)) then continue 'bodies'

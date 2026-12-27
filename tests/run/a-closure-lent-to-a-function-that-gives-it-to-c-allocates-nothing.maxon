@@ -1,0 +1,148 @@
+// A closure lent to a function that gives it to C lives in its caller's frame: C calls it there, one that captures nothing
+// among them, for more calls than a library value has places for callbacks, and what it captured is dropped once. A closure
+// written in the call of a foreign function itself is a box on the heap, as one bound before the call is.
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> captured: 9 5 1 -3, 0
+//> captures nothing: -3 1 5 9, 0
+//> owns what it captured: 9 5 1 -3, 0
+//> lent on to the function that gives it: 9 5 1 -3, 0
+//> 1100 calls: 0 made, 0 left
+//> written in the foreign call: 9 5 1 -3, 1 more than a bound one
+//> captures nothing, in the foreign call: -3 1 5 9, 1 more than a bound one
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+typealias CIntArray = Array with CInt
+
+type Cell
+	export let value as CInt
+end 'Cell'
+
+typealias Compare = function(mutates Libc, Cell, Cell) returns CInt
+
+typealias Tally = int(0 to u64.max)
+
+foreign type Libc has library library
+	foreign function qsort(mutates values CIntArray, count CSize = 4, width CSize = 4, compare Compare)
+end 'Libc'
+
+function order(a Cell, b Cell) returns CInt
+	if a.value < b.value then return -1
+	return 1 if a.value > b.value else 0
+end 'order'
+
+function unsorted() returns CIntArray
+	return [5, -3, 9, 1]
+end 'unsorted'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+// sorted gives C the function that it is lent, and returns what was made before it began.
+function sorted(mutates c Libc, before HeapCount, mutates values CIntArray, compare Compare) returns HeapCount throws ForeignError
+	let made = since(before)
+	try c.qsort(values, compare: compare)
+	return made
+end 'sorted'
+
+function sortedThrough(mutates c Libc, before HeapCount, mutates values CIntArray, compare Compare) returns HeapCount throws ForeignError
+	return try sorted(c, before: before, values: values, compare: compare)
+end 'sortedThrough'
+
+function captured(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	let down = 0 as CInt
+	let made = try sorted(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(b, b: a) if down == 0 else 0)
+	print("captured: {values.joined(" ")}, {made}\n")
+end 'captured'
+
+function capturesNothing(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	let made = try sorted(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(a, b: b))
+	print("captures nothing: {values.joined(" ")}, {made}\n")
+end 'capturesNothing'
+
+function owns(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	var owned = "down {values.count()}"
+	let made = try sorted(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(b, b: a) if owned.byteLength() > 0 else 0)
+	print("owns what it captured: {values.joined(" ")}, {made}\n")
+end 'owns'
+
+function lentOn(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	let made = try sortedThrough(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(b, b: a))
+	print("lent on to the function that gives it: {values.joined(" ")}, {made}\n")
+end 'lentOn'
+
+function round(mutates c Libc, turn Tally) returns HeapCount throws ForeignError
+	var values = unsorted()
+	var owned = "turn {turn}"
+	let first = try sorted(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(a, b: b))
+	let second = try sorted(c, before: HeapStats.threadAllocations(), values: values, compare: function(_, a, b) gives order(b, b: a) if owned.byteLength() > 0 else 0)
+	return try first + second otherwise panic("a count")
+end 'round'
+
+function rounds(mutates c Libc) throws ForeignError
+	_ = try round(c, turn: 0)
+	let before = HeapStats.allocationsLive()
+	var made = 0 as HeapCount
+	for turn in 0 upto 550 'turns'
+		let counted = try round(c, turn: turn)
+		made = try made + counted otherwise panic("a count")
+	end 'turns'
+	print("1100 calls: {made} made, {try HeapStats.allocationsLive() - before otherwise panic("fewer boxes than before")} left\n")
+end 'rounds'
+
+// Each pair makes the same calls of C but for where the closure is made.
+function inTheCall(mutates c Libc) throws ForeignError
+	var values = unsorted()
+	let down = 0 as CInt
+	let bound = function(mutates _ Libc, a Cell, b Cell) returns CInt gives order(b, b: a) if down == 0 else 0
+	try c.qsort(values, compare: bound)
+	values = unsorted()
+	var before = HeapStats.threadAllocations()
+	try c.qsort(values, compare: bound)
+	let boundCost = since(before)
+	values = unsorted()
+	before = HeapStats.threadAllocations()
+	try c.qsort(values, compare: function(_, a, b) gives order(b, b: a) if down == 0 else 0)
+	print("written in the foreign call: {values.joined(" ")}, {try since(before) - boundCost otherwise panic("a box saved")} more than a bound one\n")
+	let plain = function(mutates _ Libc, a Cell, b Cell) returns CInt gives order(a, b: b)
+	values = unsorted()
+	try c.qsort(values, compare: plain)
+	values = unsorted()
+	before = HeapStats.threadAllocations()
+	try c.qsort(values, compare: plain)
+	let plainCost = since(before)
+	values = unsorted()
+	before = HeapStats.threadAllocations()
+	try c.qsort(values, compare: function(_, a, b) gives order(a, b: b))
+	print("captures nothing, in the foreign call: {values.joined(" ")}, {try since(before) - plainCost otherwise panic("a box saved")} more than a bound one\n")
+end 'inTheCall'
+
+function all(mutates c Libc) throws ForeignError
+	try captured(c)
+	try capturesNothing(c)
+	try owns(c)
+	try lentOn(c)
+	try rounds(c)
+	try inTheCall(c)
+end 'all'
+
+function main() returns ExitCode
+	var c = try Libc.open() otherwise panic("open")
+	try all(c) otherwise (e) 'failed'
+		print("a sort failed: {e}\n")
+	end 'failed'
+	c.close()
+	return 0
+end 'main'

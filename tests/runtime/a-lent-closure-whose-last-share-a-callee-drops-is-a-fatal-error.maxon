@@ -1,0 +1,38 @@
+// A closure lent from a caller's frame has the caller's share until its statement ends, so no drop of a callee's copy finds
+// itself the last. The callee here forces the count down to 1 under a copy of its own: the drop of the copy takes the last
+// share, and the program ends at once, by name, with nothing freed.
+// expect-exit: 2
+// expect-stderr: a function value that lies in the frame of the function that lent it lost its last owner in what it was lent to
+// unsupported-targets: wasm32-wasi
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	foreign type Host has library library
+	end 'Host'
+
+	// A function value of a type that C could call has a word that __Raw.foreignCallbackType gives: the address of its box.
+	typealias Probe = function(mutates Host) returns CInt
+
+	function forced(f Probe)
+		let record = allocUncounted(foreignCallbackTypeBytes)
+		let held = f
+		let box = __Raw.foreignCallbackType(held, record: record)
+		__Raw.storeWord(box, offset: closureCountOffset, value: 1)
+		freeUncounted(record)
+	end 'forced'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let answer = 7 as CInt
+		forced(function(_) gives answer)
+	#endif
+	panic("a lent closure lost its last share and the program went on")
+end 'main'

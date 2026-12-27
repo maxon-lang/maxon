@@ -583,10 +583,29 @@ function: it is awaited or cancelled there (**E3212**).
 
 **A closure that owns what it holds can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
-a union payload, and passed to `async`. A plain function is a record that
-lives for the whole program. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
+a union payload, and passed to `async`. A function named as a value is such a record too, with
+nothing captured. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
 type that [`mutates captures`](#function-types-and-function-values).
 A module-level `let` may hold a function value: a function name or a closure that captures nothing.
+
+**A closure that is only lent allocates nothing.** The record of a closure written as an argument of a call that can only
+borrow it lies in the frame of the function that writes it, and the closure ends with the statement, which drops what it
+owns. The callee calls it, copies it, lends it on or gives it to C as it does any lent function value, and
+`scores.sortBy(function(a, b) gives b.compare(a))` makes no allocation for the closure. That is so where all of these hold:
+
+- the closure is written in the call, in parentheses or not;
+- the call is of a function or a method, static or generic ones and those of a bound or an interface among them, and is
+  no `foreign function`;
+- the parameter is declared with a function type and only borrows the value;
+- the closure's type does not `mutate captures`;
+- neither the result nor the error of the call can hold a borrow or a function value, and a `returns borrowed` result
+  is not lent from that parameter;
+- the call is not started by `async`, awaited where it starts or not, and stands neither in an argument of an `async`
+  call that a later statement awaits nor in a side of a `try` that lends a place.
+
+Every other function value is a record on the heap, among them a named function, a closure bound to a name first,
+chosen by a conditional, a `match` or a `try`, or left to a default, and one given to a call of a function value, to a
+`consumes` parameter or where a type parameter stands.
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
 record, and neither would ever be released, so storing a closure — directly, or inside a value holding it —

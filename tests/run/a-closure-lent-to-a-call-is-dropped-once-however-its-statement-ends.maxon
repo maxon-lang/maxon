@@ -1,0 +1,218 @@
+// A closure lent to a call ends with the statement that writes it, on every way out of that statement, and what it captured
+// is dropped once: from a loop's condition or subject, through a match's arm, past a return, a break or a continue, where the
+// callee or a later argument throws, and through a lent try. A callee's copy of one is gone before the closure ends.
+// It reads no heap count, so it also runs under the interpreter.
+//> copies: 6 8 10
+//> recursion: 120
+//> condition of a while: 3
+//> subject of a for: 4 4
+//> arm of a match: 9
+//> left by break and continue: 12
+//> returns: owned-1
+//> throws and is handled: none
+//> throws and is passed on: late
+//> a later argument throws: late
+//> lent try: b1 o1 o2
+//> lent try in a loop: first-0 other-1 first-2
+//> a view in the fallback of a lent try: true a a true a
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns String
+
+typealias Probe = function(String) returns bool
+
+typealias Counter = function() returns Tally
+
+typealias Names = Array with String
+
+typealias NamesView = ArrayView with String
+
+typealias Tallies = Array with Tally
+
+enum Oops implements Error
+	late
+end 'Oops'
+
+function apply(f Counter) returns Tally
+	return f()
+end 'apply'
+
+function read(f Reader) returns String
+	return f()
+end 'read'
+
+function mayRead(f Reader, at Tally) returns String throws Oops
+	if at == 0 then throw Oops.late
+	return f()
+end 'mayRead'
+
+function readWith(f Reader, suffix String) returns String
+	return "{f()}{suffix}"
+end 'readWith'
+
+function suffixOf(n Tally) returns String throws Oops
+	if n == 0 then throw Oops.late
+	return "-{n}"
+end 'suffixOf'
+
+function copiedTwice(f Counter) returns Tally
+	let g = f
+	let h = g
+	return try g() + h() otherwise panic("a sum")
+end 'copiedTwice'
+
+function copies()
+	var seen = Names.create(0)
+	for i in 3 upto 6 'turns'
+		seen.push("{copiedTwice(function() gives i)}")
+	end 'turns'
+	print("copies: {seen.joined(" ")}\n")
+end 'copies'
+
+function factorial(n Tally) returns Tally
+	if n == 0 then return 1
+	let below = n - 1
+	return apply(function() gives try factorial(below) * n otherwise panic("a product"))
+end 'factorial'
+
+function several(f Counter) returns Tallies
+	return [f(), f()]
+end 'several'
+
+function conditions()
+	var turns = 0 as Tally
+	while apply(function() gives turns) < 3 'again'
+		turns = try turns + 1 otherwise panic("a turn")
+	end 'again'
+	print("condition of a while: {turns}\n")
+	let base = 4 as Tally
+	var walked = Names.create(0)
+	for x in several(function() gives base) 'each'
+		walked.push("{x}")
+	end 'each'
+	print("subject of a for: {walked.joined(" ")}\n")
+end 'conditions'
+
+function matched(n Tally) returns Tally
+	var owned = "matched-{n}"
+	match read(function() gives owned.clone()) 'which'
+		"matched-1" then return owned9()
+		default then return 0
+	end 'which'
+end 'matched'
+
+function owned9() returns Tally
+	return 9
+end 'owned9'
+
+function loops() returns Tally
+	var sum = 0 as Tally
+	let step = 6 as Tally
+	for i in 0 upto 3 'outer'
+		for x in several(function() gives step) 'each'
+			if i == 1 then continue 'outer'
+			if i == 2 then break 'outer'
+			sum = try sum + x otherwise panic("a sum")
+		end 'each'
+	end 'outer'
+	return sum
+end 'loops'
+
+function returning(n Tally) returns String
+	var owned = "owned-{n}"
+	return read(function() gives owned.clone())
+end 'returning'
+
+function handling(n Tally) returns String
+	var owned = "owned-{n}"
+	return try mayRead(function() gives owned.clone(), at: n) otherwise "none"
+end 'handling'
+
+function passing(n Tally) returns String throws Oops
+	var owned = "owned-{n}"
+	return try mayRead(function() gives owned.clone(), at: n)
+end 'passing'
+
+function laterArgument(n Tally) returns String throws Oops
+	var owned = "owned-{n}"
+	return readWith(function() gives owned.clone(), suffix: try suffixOf(n))
+end 'laterArgument'
+
+function passed() throws Oops
+	print("{try passing(0)}\n")
+end 'passed'
+
+function later() throws Oops
+	print("{try laterArgument(0)}\n")
+end 'later'
+
+function endings()
+	print("returns: {returning(1)}\n")
+	print("throws and is handled: {handling(0)}\n")
+	try passed() otherwise (e) 'thrown'
+		print("throws and is passed on: {e}\n")
+	end 'thrown'
+	try later() otherwise (e) 'thrownLater'
+		print("a later argument throws: {e}\n")
+	end 'thrownLater'
+end 'endings'
+
+function found(names Names, test Probe) returns borrowed String throws Oops
+	for name in names 'each'
+		if test(name) then return name
+	end 'each'
+	throw Oops.late
+end 'found'
+
+function lentTry(key String, other String) returns String
+	let names = ["a1", "b1"]
+	let held = try found(names, test: function(x) gives x == key) otherwise other
+	return held.clone()
+end 'lentTry'
+
+function lentTryLoop()
+	var seen = Names.create(0)
+	for i in 0 upto 3 'turns'
+		let key = "first-{i}"
+		let other = "other-{i}"
+		let names = ["first-0", "first-2"]
+		seen.push((try found(names, test: function(x) gives x == key) otherwise other).clone())
+	end 'turns'
+	print("lent try in a loop: {seen.joined(" ")}\n")
+end 'lentTryLoop'
+
+function atFirst(names Names, no bool) returns borrowed String throws Oops
+	if no then throw Oops.late
+	return try names.get(0) otherwise throw Oops.late
+end 'atFirst'
+
+function sliced(names Names, test Probe) returns NamesView
+	print("{test("a")} ")
+	return names.slice(0, endIndex: names.count())
+end 'sliced'
+
+function firstOf(names NamesView) returns borrowed String
+	return try names.get(0) otherwise panic("empty")
+end 'firstOf'
+
+function viewInFallback(names Names, key String)
+	for i in 0 upto 3 'turns'
+		let held = try atFirst(names, no: i != 1) otherwise firstOf(sliced(names, test: function(x) gives x == key))
+		print("{held}{"" if i == 2 else " "}")
+	end 'turns'
+	print("\n")
+end 'viewInFallback'
+
+function main() returns ExitCode
+	copies()
+	print("recursion: {factorial(5)}\n")
+	conditions()
+	print("arm of a match: {matched(1)}\n")
+	print("left by break and continue: {loops()}\n")
+	endings()
+	print("lent try: {lentTry("b1", other: "o0")} {lentTry("no", other: "o1")} {lentTry("none", other: "o2")}\n")
+	lentTryLoop()
+	print("a view in the fallback of a lent try: ")
+	viewInFallback(["a", "b"], key: "a")
+	return 0
+end 'main'

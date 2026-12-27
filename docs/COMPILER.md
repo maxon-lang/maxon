@@ -5713,7 +5713,10 @@ what a later pass such as reference counting or an optimization changes.
   lends its result or as a value that holds it, and none is stored through an address its caller gave (a parameter or what one
   leads to), such as the area a result held in place is written to (`Verifier.frameStaysHome`). A frame area is left out, being
   also what `__Raw.frameBuffer` gives the program, as is a word that a function lending nothing returns, which raw memory's
-  `__Raw.addressOf` may make of a slot. On the IR the optimizer leaves it also checks that a register holding a module
+  `__Raw.addressOf` may make of a slot. A closure in the frame (`frameclosure`) it holds to its one owner (`ir.framedFaults`,
+  `maxon-bin/ir/framedclosures.maxon`): one `endclosure` of its body ends it on each path that made it, before its frame boxes
+  are filled again and before the function is left, and no instruction keeps or takes it; in IR as lowered, only calls are
+  given it, besides its `endclosure`. On the IR the optimizer leaves it also checks that a register holding a module
   constant (`datum`), or a projection of one (a use `ir.operandUse` calls `projects`), is never written, changed or taken, and
   is not returned by a function that does not lend its result (`Verifier.datumsStayFrozen`), and, of a function the fold ran
   on (one with no refusal), that no block but the entry has as its one edge in the jump of another block, which the fold
@@ -5804,7 +5807,7 @@ what a later pass such as reference counting or an optimization changes.
 | collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat`, `wordat` (see "The primitives in the IR") |
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
 | calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
-| function values | `closure`, `funcvalue` (see "Function values in the IR") |
+| function values | `closure`, `frameclosure`, `endclosure`, `funcvalue` (see "Function values in the IR") |
 | interface values | `box`, `framebox`, `framecopy`, `callwitness`, `istype` (see "Interface values in the IR") |
 | ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops"), `own`, `ownslot`, `ownat` (see "Arrays of their own") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
@@ -6368,14 +6371,17 @@ services run in parallel.
 ### Function values in the IR
 
 A function value is one word, the address of a **closure**: a box of a count of the values that share it, the address of
-the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, a word each
-(`maxon-bin/backend/abi.tsv`'s `closure*Offset` rows). A function named as a value is a closure too, with nothing captured and nothing
+the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, two words each
+(`maxon-bin/backend/abi.tsv`'s `closure*` rows). A function named as a value is a closure too, with nothing captured and nothing
 to drop: one representation means a call through any value is the same indirect call, at the price of an allocation where
-a function is named as a value; a static, immortal box for it would save that and is not built.
+a function is named as a value; a static, immortal box for it would save that and is not built. The box is on the heap,
+except that of a closure that is only lent, which lies in the frame of the function that makes it (below).
 
 | Instruction | Does |
 |---|---|
-| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure may change |
+| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, in a box on the heap, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure may change |
+| `%r = frameclosure body [%a, %b] in frame box n` | a closure of the body `body`, holding its captures as `closure` does, whose box is the function's frame boxes from `n` on, as many as its words fill (three, and two for each capture): it starts with a count of 1, and its drop word is `rt.framedClosureLost`. Each run of the instruction fills the boxes again |
+| `endclosure %r body T` | the statement that lent `%r`, a `frameclosure` of `body` and of the function type `T`, has ended: what the closure owns is dropped, by the body's `captures` routine, and nothing is done where it owns nothing. No count is stepped and nothing is freed |
 | `%r = funcvalue f` | a new closure of the function `f`, which captures nothing |
 | `%r = callvalue(%c, %x, %y)` | calls the code that the closure `%c` holds with `%c` first and then the arguments |
 
@@ -6393,6 +6399,45 @@ the same two routines (`backend.dropClosure`, `copyClosure`), and the drop routi
 body (`backend.emitCaptureDrop`), named `captures` and the body's symbol, since its types are the body's and no function
 type names them. Natively the count is stepped by one locked add (`lock xadd`), as a frozen value's is: a function value
 is immutable, so a copy of it may reach another thread, as the argument of a message will.
+
+**A closure that is only lent lies in the frame.** `check.framesClosure` decides it once for each closure written as an
+argument of a call (`ast.Typing.framedClosures`), and lowering makes a `frameclosure` of those and a `closure` of every
+other. A closure lies in the frame where all of these hold, and keeps a box on the heap where one does not or the check
+cannot tell:
+
+- it is a closure expression written at the call, in parentheses or not: no named function, no closure bound to a local
+  first, chosen by a conditional, a `match` or a `try`, or left to a default. The call stands in a function's body, not in
+  the value a declaration holds;
+- the call says what it runs by a signature: a function, a method or a static, a generic one and a call through a bound or
+  an interface among them. A call through a function value is none, and neither is a `foreign function`, whose library may
+  hold a function that captures nothing for good;
+- the parameter is declared with a function type, not a type parameter, and only borrows what it is given: it is not
+  `mutates`, `consumes`, `sets` or `lazy`, and the closure's type does not mutate its captures;
+- nothing the call gives may lie in the closure or hold it: a `returns borrowed` result is not lent from that parameter
+  (`ast.lendsFrom`), and neither the result's type nor the error's can hold a borrow or a function value;
+- the statement that makes it hands none of its temporaries on: the call is not started by `async`, awaited where it
+  starts or not, and stands, at no depth, in an argument of an `async` call that a later statement awaits, whose coroutine
+  takes the temporaries (`ir.takeTemporaries`), or in a side of a `try` that lends a place, whose temporaries the scope
+  around it takes.
+
+The callee is held to it by what it declares: a lent function value leaves no call (SUBSET.md, "A lent function value
+does not outlive its call"), not by a function value that the callee gives it to either, whose code may be a closure
+over a type parameter: the call is refused where the type of that value shows a place to leave it (`ast.wayOut`), and
+otherwise the closure, at the instance where it may keep it (`ir.requireLentEnds`). Whatever the callee does with it,
+calls it, copies it, lends it on, holds it in a coroutine that it awaits or in the iterations of a parallel loop, or
+gives it to C for a call, it has let go of each share before it returns, and a copy steps the count of the box in the
+frame as it does that of a box on the heap. The closure ends where its statement's temporaries are dropped, on every way
+out: the end of the statement, a `return`, a `throw` and a callee that fails. A panic ends nothing, and a cancelled
+coroutine runs on to its drops. A call is given the box's address, so the box lies where every frame box that a callee
+is lent does, which stays put while the function runs, whatever the stack does.
+
+At its `endclosure` the function that made the closure is its one owner, which each way of running a program checks as it
+can. A drop that finds itself the last owner's calls the box's drop word before it frees, and `rt.framedClosureLost` ends
+the program with a fatal error that says the fault is the compiler's; a build without `--sanitize` has that guard alone.
+The interpreter and the machine model stop a run where another owner is left at `endclosure`, and the interpreter one
+that uses the closure after it. A build given `--sanitize` calls `rt.sanitizeFramedClosureEnd` there, which reports a
+count other than 1 and writes over the address of the code, so that a later call, while the frame holds the words, is a
+fatal error.
 
 ### Interface values in the IR
 
@@ -6442,8 +6487,9 @@ the address it is, and the interpreter passes the address of the box's cell to a
 | `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
 | `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
 
-A value only borrowed as an interface value is boxed in the caller's frame, so passing one to a `let` parameter allocates
-nothing, and a callee that passes its parameter on to another borrow passes the same box. Each `framebox` has a frame box of
+A value only borrowed as an interface value is boxed in the caller's frame, as a closure that is only lent is (see
+"Function values in the IR"), so passing one to a `let` parameter allocates nothing, and a callee that passes its
+parameter on to another borrow passes the same box. Each `framebox` has a frame box of
 its own, which the backend reserves below the function's registers (`IrFunction.frameBoxes`), and which a `framebox` reached
 again, in a loop, fills again. A `returns borrowed` result is the address of words that are written again, the call
 site's area or a box of the lender's, so a local bound to a lent interface value copies the box's words to a frame box of
@@ -6637,8 +6683,9 @@ copies none of these functions into a caller (`linkReplacedSymbols`).
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
 gives it to C for one call (`rt.foreign.callbackLent`, undone by the record of the request on every way out: `foreignLeave`), or until its
-release or the worker's end (`rt.foreign.callbackKept`, `rt.foreign.callbackReleased`). A function that captures nothing has one slot, found
-again by its code, and keeps it, as Go's `compileCallback` does (`syscall_windows.go` of its runtime). A closure's slot is free again after its last
+release or the worker's end (`rt.foreign.callbackKept`, `rt.foreign.callbackReleased`). A function that captures nothing, in a box on the heap, has one slot, found
+again by its code, and keeps it, as Go's `compileCallback` does (`syscall_windows.go` of its runtime). The slot of any other, of a closure that
+captures or of one whose box lies in a frame, whatever it captures (its drop word is never 0), is free again after its last
 binding and its last run, and the slot that has been free for longest is given out first, once each was taken, so that an address that C still
 has after its binding ended is told as such for as long as there are others: `callbackEnded`, with the name of the callback type. With no
 slot left the binding gives `callbacksFull`, before C is called. A kept function value belongs to the table, which drops it once. A release while the function runs ends the
