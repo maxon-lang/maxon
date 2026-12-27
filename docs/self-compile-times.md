@@ -1995,6 +1995,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 16:17:24 | 96c80f2d | The machine model holds x64's release stores in store buffers, so fuzz --scheduler sees a store that a later load passes | 517867 | 9310 | 9229 | 9199 | 25796608 | 1964.7 | 2068.2 | eric-pc x64-windows | Lint +34.3% since 04ea43cf | 5188 | 119995 | 3.6 | 2.6 | 0.2 | 29845 | — | 259864118396 (index 97.766363, 43474c37) |
 | 2026-12-27 16:21:56 | 15ba6b28 | Debug Test is judged by the code that judges maxon test | 517951 | 9312 | 9161 | 9128 | 25798912 | 1965.6 | 2066.7 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5146 | 119995 | 2.0 | 1.5 | 0.3 | 29565 | — | 260021430914 (index 97.780038, 96c80f2d) |
 | 2026-12-27 16:24:20 | d7b0b345 | The list of a spent stack has the recursion with both its ends, wherever the stack pointer is | 518002 | 9343 | 9233 | 9020 | 25813824 | 1961.3 | 2065.8 | eric-pc x64-windows | Lint +34.6% since 04ea43cf | 5212 | 120010 | 1.2 | 1.8 | 2.1 | 29911 | — | 259953714127 (index 97.855374, 15ba6b28) |
+| 2026-12-27 16:32:27 | bd5057f4 | The reference's example of a run through WSL gives each run a token of its own | 518002 | 9325 | 9679 | 8999 | 25813824 | 1969.8 | 2068.5 | eric-pc x64-windows | Lint +34.2% since 04ea43cf | 5159 | 120012 | 1.7 | 1.8 | 1.4 | 29839 | — | 260115757595 (index 97.997241, d7b0b345) |
 
 ## Accepted rises
 
@@ -3149,6 +3150,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 16:17:24 | 96c80f2d | eric-pc x64-windows | 6 | 49408517 | 11037.2 | 15859 | 1134.3 | 1.998 | 2.62 | 1.92 | — | 31543906 | 2.000 |
 | 2026-12-27 16:21:56 | 15ba6b28 | eric-pc x64-windows | 6 | 49408517 | 11037.2 | 15625 | 1130.8 | 1.998 | 2.28 | 1.87 | — | 31543906 | 2.000 |
 | 2026-12-27 16:24:20 | d7b0b345 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15734 | 1140.2 | 1.998 | 2.50 | 1.92 | — | 31543906 | 2.000 |
+| 2026-12-27 16:32:27 | bd5057f4 | eric-pc x64-windows | 6 | 49409957 | 11037.4 | 15671 | 1138.6 | 1.998 | 2.23 | 1.85 | — | 31543906 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
