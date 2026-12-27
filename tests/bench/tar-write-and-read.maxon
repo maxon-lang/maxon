@@ -157,12 +157,13 @@ function readFile(mutates reader MemoryTarReader, entry ArchiveEntry, mutates ta
 	tally.ends = plus(tally.ends, b: last)
 end 'readFile'
 
-function lap(phase String, since InstantNanos) returns InstantNanos
-	let now = Clock.nowNanos()
-	let elapsed = try now - since otherwise panic("the clock went backwards")
-	print("{phase} ns {elapsed}\n")
-	return now
-end 'lap'
+function since(begun InstantNanos) returns DurationNanos
+	return try (Clock.nowNanos() - begun) as DurationNanos otherwise panic("the clock went backwards")
+end 'since'
+
+function sum(a DurationNanos, b DurationNanos) returns DurationNanos
+	return try a + b otherwise panic("a sum of times overflowed")
+end 'sum'
 
 // One kind of archive, written and read `passes` times, each a phase.
 type Measured
@@ -176,15 +177,23 @@ type Measured
 		return Self{name: name.clone(), files: files, passes: passes, archive: ByteArray.create(0), tally: Tally.create()}
 	end 'of'
 
-	function measure(mutates self, content ByteArray, since InstantNanos) returns InstantNanos
+	// The time of the two phases. The reader takes its archive, where Go's borrows it, so the copy that keeps the archive
+	// for the next pass is made off the clock.
+	function measure(mutates self, content ByteArray) returns DurationNanos
+		let begun = Clock.nowNanos()
 		for _ in 0 upto self.passes 'writes'
 			self.archive = written(self.files, content: content)
 		end 'writes'
-		let between = lap("write-{self.name}", since: since)
+		let writing = since(begun)
+		var reading = 0 as DurationNanos
 		for _ in 0 upto self.passes 'reads'
-			read(self.archive.clone(), tally: self.tally)
+			let copy = self.archive.clone()
+			let opened = Clock.nowNanos()
+			read(copy, tally: self.tally)
+			reading = sum(reading, b: since(opened))
 		end 'reads'
-		return lap("read-{self.name}", since: between)
+		print("write-{self.name} ns {writing}\nread-{self.name} ns {reading}\n")
+		return sum(writing, b: reading)
 	end 'measure'
 
 	function report()
@@ -198,11 +207,8 @@ function main() returns ExitCode
 	let content = pool()
 	var small = Measured.of("small", files: Files.small(), passes: smallPasses)
 	var large = Measured.of("large", files: Files.large(), passes: largePasses)
-	let started = Clock.nowNanos()
-	var since = small.measure(content, since: started)
-	since = large.measure(content, since: since)
-	let elapsed = try since - started otherwise panic("the clock went backwards")
-	print("work ns {elapsed}\n")
+	let smallTime = small.measure(content)
+	print("work ns {sum(smallTime, b: large.measure(content))}\n")
 	small.report()
 	large.report()
 	return 0

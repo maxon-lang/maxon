@@ -30,12 +30,17 @@ type ZipReadWindow
 		return self.copyFrom(self.placeOf(offset), most: count)
 	end 'exactly'
 
-	// Bytes of `store` from `offset`, at least one unless the store ends there, and at most `most`.
+	// Bytes of `store` from `offset`, at least one unless the store ends there, and at most `most`. The caller goes on
+	// behind them: where they are all that the window holds, it gives them up uncopied and stands empty at their end.
 	function upTo(mutates self, mutates store Store, offset Count, most Count) uses Store returns ByteArray throws archiveentry.ArchiveError where Store implements stream.ByteStore
 		if not self.holds(offset, count: 1) 'more'
 			self.moveTo(offset)
 			_ = try self.readMore(store, least: 1)
 		end 'more'
+		if offset == self.start and self.held.count() <= most 'whole'
+			self.start = self.past()
+			return exchange(self.held, value: ByteArray.create(0))
+		end 'whole'
 		return self.copyFrom(self.placeOf(offset), most: most)
 	end 'upTo'
 
@@ -92,7 +97,11 @@ type ZipReadWindow
 			throw archiveentry.ArchiveError.unread(e)
 		end 'unread'
 		if chunk.isEmpty() then return false
-		self.held.append(chunk)
+		if self.held.isEmpty() 'first'
+			self.held = chunk
+		end 'first' else 'behind'
+			self.held.append(chunk)
+		end 'behind'
 		let twice = try self.ahead * 2 otherwise panic("ZipReadWindow.readMore: twice a read is few bytes")
 		self.ahead = twice if twice < ZipReadAheadBytes else ZipReadAheadBytes
 		return true

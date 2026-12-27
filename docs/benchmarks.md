@@ -219,7 +219,8 @@ failed build. `--note=<text>` appends rows to the harness's log in `docs/`; a ru
   neither the results file nor the report holds them. Both inflate one stream, which each program makes byte for byte
   with a small compressor of its own.
 - `tar-write-and-read`: the two write the same archive, byte for byte. Maxon's `TarReader.readContent` gives each piece of a
-  content in an array of its own, where Go's `Read` fills the caller's one buffer.
+  content in an array of its own, where Go's `Read` fills the caller's one buffer. Maxon's `BytesSource` takes the archive it
+  reads, where Go's `bytes.Reader` borrows it, so Maxon's program copies the archive before each pass, off the clock.
 - `string-building`: Go strings are immutable, so the append is a concatenation; `map-operations` uses Go's built-in `map`,
   Maxon's is the library's `Map`.
 
