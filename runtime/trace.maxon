@@ -267,6 +267,10 @@ let mostNestedDoors = 64 as Count
 // chainEnded is no frame record's address: a walk that comes to it ends or goes on at a door.
 let chainEnded = 0 as Count
 
+// behindDoor is chainEnded where nothing of the program's lies between the call that a walk has come to and the door that it goes on at, so
+// that a list leaves none out there. frameBehind alone gives it, and has a frame pointer that is the same number be chainEnded.
+let behindDoor = 1 as Count
+
 // noDoor is what the list of nested doors ends with (contextNestedDoorOffset).
 let noDoor = 0 as Count
 
@@ -567,7 +571,7 @@ end 'isStubStart'
 // filled the line and are written out. A list without a line leaves the head out. Go's traceback1 and traceback2.
 function traceFrames(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count)
 	let context = __Raw.threadContext()
-	let from = fp if calledByProgram(registers, low: low, high: high) else frameBehind(context, g: g, place: first, frame: fp, low: low, high: high)
+	let from = frameBehind(context, g: g, place: first, frame: fp, called: calledByProgram(g, registers: registers, low: low, high: high), low: low, high: high)
 	var calls = 1 as Count
 	var frame = from
 	var least = low
@@ -618,17 +622,12 @@ end 'traceFrames'
 
 // leavesOut is whether a list whose last call is at place may leave a caller out where its walk goes on from a frame pointer
 // (nextFrameRecord), and is the one that tells it of every list, however the walk began. A frame record there leads to the caller. A walk
-// that goes on to where the thread left the green thread's stack leaves none out where the chain led to that call's own frame record, or the
-// list of doors names the way. Any other ends, and has every caller where it came to the bound, or to the 0 of the deepest frame, which the
-// program's code made: the system's may have a 0 there anywhere.
+// that goes on at a door leaves none out where the chain led to the bound, or nothing of the program's can lie before that door (behindDoor).
+// That the list of doors names the way says nothing of the calls below the door. Any other walk ends, and has every caller where it came to
+// the bound, or to the 0 of the deepest frame, which the program's code made: the system's may have a 0 there anywhere.
 function leavesOut(context Count, g Count, place Count, frame Count, low Count, high Count) returns bool
 	if isRecord(frame, low: low, high: high) then return false
-	if goesOnOver(context, g: g, low: low, high: high) 'over'
-		if frame == high then return false
-		var torn as bool
-		_ = doorOver(context, g: g, sp: low, torn: torn)
-		return torn
-	end 'over'
+	if goesOnOver(context, g: g, low: low, high: high) then return frame != high and frame != behindDoor
 	return high == noStackTop or (frame != high and (frame != 0 or not inCode(place)))
 end 'leavesOut'
 
@@ -753,7 +752,7 @@ function likelyReturn(g Count, registers Count, fp Count, low Count, high Count)
 		var word = stoppedStackPointer(registers)
 		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
 		if reach < past then past = reach
-		while word >= low and word < past 'words'
+		while returnReadable(word, link: noSavedLink, low: low, high: past) 'words'
 			let held = returnHeld(g, slot: word)
 			if inCode(placeOfCall(held)) 'found'
 				returned = held
@@ -932,7 +931,7 @@ function nextFrameRecord(context Count, g Count, mutates frame Count, mutates lo
 	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
 	frame = __Raw.loadWord(record, offset: 0)
 	low = __Raw.wrappingAdd(record, right: frameRecordBytes)
-	frame = frameBehind(context, g: g, place: placeOfCall(returnHeld(g, slot: slot)), frame: frame, low: low, high: high)
+	frame = frameBehind(context, g: g, place: placeOfCall(returnHeld(g, slot: slot)), frame: frame, called: false, low: low, high: high)
 	return true
 end 'nextFrameRecord'
 
@@ -949,18 +948,30 @@ end 'goesOnOver'
 
 // frameBehind is the frame pointer that a walk goes on from behind a call at place. The system's code may have any address of the live stack
 // there, and what lies at it need be no frame record. So behind such code a walk whose door is certain goes by the frame pointer only where the
-// records lead to that door's own, and else at the door itself (chainEnded).
-function frameBehind(context Count, g Count, place Count, frame Count, low Count, high Count) returns Count
-	if inCode(place) or not goesOnOver(context, g: g, low: low, high: high) then return frame
+// records lead to that door's own, and else at the door itself (behindDoor), which called that code. called says that the program called it
+// with no door (calledByProgram), and the frame pointer is then the program's own. A place in a door's own code has nothing of the
+// program's before that door, and its frame pointer may be of the stack that the door is leaving.
+function frameBehind(context Count, g Count, place Count, frame Count, called bool, low Count, high Count) returns Count
+	let given = chainEnded if frame == behindDoor else frame
+	let outside = not inCode(place)
+	if (called if outside else not inDoor(place)) or not goesOnOver(context, g: g, low: low, high: high) then return given
 	var torn as bool
 	var door = doorOver(context, g: g, sp: low, torn: torn)
-	if torn then return frame
+	if torn then return given
+	if not outside then return given if given == high or isRecord(given, low: low, high: high) else behindDoor
 	if door == noDoor 'outermost'
-		let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-		door = high if g != noGreen and leftGreenStack(context, g: g) else __Raw.wrappingSub(called, right: frameRecordBytes)
+		let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+		door = high if g != noGreen and leftGreenStack(context, g: g) else __Raw.wrappingSub(left, right: frameRecordBytes)
 	end 'outermost'
-	return frame if leadsToRecord(frame, record: door, low: low, high: high) else chainEnded
+	return given if leadsToRecord(given, record: door, low: low, high: high) else behindDoor
 end 'frameBehind'
+
+// inDoor is whether an address is in the code of a door.
+function inDoor(address Count) returns bool
+	if inStub(address, start: traceFactsHostCallStartOffset, past: traceFactsHostCallEndOffset) then return true
+	if inStub(address, start: traceFactsOnWorkerStackStartOffset, past: traceFactsOnWorkerStackEndOffset) then return true
+	return inStub(address, start: traceFactsMoveStackStartOffset, past: traceFactsMoveStackEndOffset)
+end 'inDoor'
 
 // leadsToRecord is whether the chain of frame records from frame comes to a record.
 function leadsToRecord(frame Count, record Count, low Count, high Count) returns bool
@@ -973,16 +984,55 @@ function leadsToRecord(frame Count, record Count, low Count, high Count) returns
 	return at == record
 end 'leadsToRecord'
 
-// calledByProgram is whether code outside the program's, which registers say was stopped at the stack pointer low, seems to have been called by
-// the program's with no door: a call of an address that holds no code. Its caller's frame is then in the frame pointer.
-function calledByProgram(registers Count, low Count, high Count) returns bool
-	if registers == noRegisters or registers == savedRegisters or high == noStackTop then return false
-	#if arch(arm64)
-		return inCode(placeOfCall(__Raw.loadWord(signalLinkAddress(registers), offset: 0)))
-	#else
-		return stoppedStackPointer(registers) == low and inCode(placeOfCall(__Raw.loadWord(low, offset: 0)))
+// calledByProgram is whether code outside the program's, which registers say was stopped at the stack pointer low, was called by the
+// program's with no door: a call of an address that holds no code. Its caller's frame is then in the frame pointer. A return into the program
+// does not say it alone, since one of an earlier call may lie at the stack pointer. The program makes such a call through a register, and
+// nothing has run since, so a register still holds the address that the code was stopped at. Code that ran on from there holds it in none.
+function calledByProgram(g Count, registers Count, low Count, high Count) returns bool
+	#if os(Windows) or os(Linux) or os(macOS)
+		if registers == noRegisters or registers == savedRegisters or high == noStackTop then return false
+		#if arch(arm64)
+			let slot = signalLinkAddress(registers)
+		#else
+			let slot = stoppedStackPointer(registers)
+			if slot != low or not returnReadable(slot, link: noSavedLink, low: low, high: high) then return false
+		#endif
+		let caller = placeOfCall(returnHeld(g, slot: slot))
+		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
+		if not inCode(caller) or inDoor(caller) or stoppedRegister(registers, register: SignalRegister.fp) == stopped then return false
+		let general = generalRegisters(registers)
+		for number in 0 upto generalRegisterCount 'registers'
+			if __Raw.loadWord(general, offset: frameWordsBytes(number)) == stopped then return true
+		end 'registers'
 	#endif
+	return false
 end 'calledByProgram'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	#if arch(arm64)
+		// generalRegisterCount is how many registers lie from generalRegisters up: x0 to x28, and x64's sixteen.
+		let generalRegisterCount = 29 as Count
+	#else
+		let generalRegisterCount = 16 as Count
+	#endif
+
+	// generalRegisters is where registers hold the general registers of the stopped code, in whatever order the system has.
+	function generalRegisters(registers Count) returns Count
+		#if os(Windows)
+			return __Raw.wrappingAdd(registers, right: windowsContextRaxOffset)
+		#endif
+		#if os(Linux)
+			#if arch(arm64)
+				return __Raw.wrappingAdd(registers, right: linuxArm64UcontextRegistersOffset)
+			#else
+				return __Raw.wrappingAdd(registers, right: linuxX64UcontextRegistersOffset)
+			#endif
+		#endif
+		#if os(macOS)
+			return __Raw.wrappingAdd(__Raw.loadWord(registers, offset: macosUcontextMcontextOffset), right: macosMcontextRegistersOffset)
+		#endif
+	end 'generalRegisters'
+#endif
 
 // isRecord is whether a frame record can lie at an address, whole inside the stack between low and high and word-aligned.
 function isRecord(record Count, low Count, high Count) returns bool

@@ -5004,7 +5004,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
     from are so told each by its own end. A stack pointer below the low end of the thread's own stack that is on no other of its stacks is of that
-    one where the thread is on it (`placeIn`), as in the runtime's lists ("Stack traces", "What a walk trusts"), and near its low end where the
+    one where the thread is on it (`placeIn`), unless it is in the guard below the signal stack, as in the runtime's lists ("Stack traces", "What a walk trusts"), and near its low end where the
     context names no green thread. A stack of no record never moves and is measured from the end of memory. The CPU
     profile tells one stack from another by the same place of its outermost frame, so a green thread is one row of its
     stacks wherever its stack lies, and a later green thread on the same memory another.
@@ -11171,8 +11171,8 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 
 - **What the link tells it.** Where live code names `g.traceFacts`, the link writes it into the read-only data: how far below
   it the listing is, the build ID (the first eight bytes of the SHA-256 of the code, the sidecar's word), and how far below it
-  `rt.asyncPreempt`, `rt.returnPreempt` and `rt.stackSwitch` start and end and `rt.greenStart` starts (0 in a link without
-  them). A word of it makes no routine live, so the trace asks the record, never a routine's address: `rt.stackSwitch` is the
+  `rt.asyncPreempt`, `rt.returnPreempt`, `rt.stackSwitch` and the three doors of the worker's stack start and end and `rt.greenStart`
+  starts (0 in a link without them). A word of it makes no routine live, so the trace asks the record, never a routine's address: `rt.stackSwitch` is the
   link's witness that a program runs the scheduler. The door calls the listing through this record, not by
   name, so the stack depths that the link counts (`__Raw.calleeStackDepth`) hold nothing behind it, and the link reaches the
   listing the record stands for. `rt.fatalTraceback` is a row of `schedulerSwaps` (`maxon-bin/ir/linkswaps.maxon`), so a
@@ -11182,7 +11182,7 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   stack pointer and the stack's floor, since the stack pointer of a stack overflow is in the guard, or further down where code of the
   system's took a frame of many pages and touched none on the way. One below the guard is of the thread's own stack where a call has left
   the green thread's, or where the context names no green thread and the guard is within `stackFaultReach`, and the address is not of the thread's
-  signal stack (`failedStackHolds`, `pastLowEnd`): a thread names its green thread no more before it switches off that one's stack, which may lie
+  signal stack or of the guard below that (`failedStackHolds`, `pastLowEnd`): a thread names its green thread no more before it switches off that one's stack, which may lie
   below the guard. A sample of the CPU profiler's takes no stack pointer below the guard for the own stack's (`stackHolds`). The guard is where the maker of the stack put
   it: for a macOS worker's, pthread is asked for the bounds of the stack, which it makes larger than it is told to. On Windows that floor is the
   listing's own frame record: the stack is committed down to there, since the handler stays on it. A green thread's stack has no
@@ -11213,11 +11213,15 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   or on the thread's own, in a program with the scheduler or without. It holds for the place of the failure and for the system's code that called a
   callback. The record is the call's that the code is in where its return address is not 0, which the end of a call clears first, and
   where its stack pointer lies above the last address read and in the same stack (`goesOnOver`): the door by which a fault's handler lists has made one on
-  the signal stack or further down. Where a return into the program's code lies at the stack pointer, on arm64 in the link register, the program called an
-  address that holds no code, and the frame pointer is its own (`calledByProgram`).
+  the signal stack or further down. The program may also have called an address that holds no code, with no door, and then the frame pointer is
+  its own (`calledByProgram`). A return into the program's code at the stack pointer, on arm64 in the link register, does not say so alone, since a
+  word of an earlier call may lie there. It is so where a register still holds the address of the failure, as the one that the program called
+  through does: nothing has run since that call. Where none does the door goes first.
 - **What is not seen.** Where the thread is in no door's call, or the list of doors is torn, an aligned address of the live stack in the system's
   frame pointer is taken for a frame record, and what is then listed up to the next record that is one may be wrong. So it is where such an address leads
-  to the door's record all the same. A record that a failure left with a 0 for its caller's reads as the thread's deepest.
+  to the door's record all the same. Where the program called code outside its own with no door and that code ran on
+  before it failed, nothing tells it from the code that the door called: the list goes on at the door, and does not say that the calls between
+  are missing. A record that a failure left with a 0 for its caller's reads as the thread's deepest.
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). It may have let
   go of it already, since a park changes the status before it empties the thread's word (`leaveGreen`), and another thread may have taken
@@ -11256,8 +11260,12 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
 - **A list that leaves callers out** says so at the place, in the same words. One function decides it for every list, at each step of the walk and at its end,
   whether a panic, a fault, a full stack or a dump asked for it and whichever stack it is of (`leavesOut`). The walk may end with no frame
   record at the frame pointer, or with a stack pointer in no stack of the thread, and then has every caller only at the bound of the stack or
-  at the 0 that the entry of each thread and the start of each green thread have for the deepest frame. Or it goes on at the call that left the
-  green thread's stack, and then leaves none out where the frame records led to that call's own or the list of doors is whole. Of a place among
+  at the 0 that the entry of each thread and the start of each green thread have for the deepest frame. Or it goes on at a door, and is
+  then silent only where nothing of the program's can lie between the last call and that door (`behindDoor`): where the frame records led to
+  the bound of the stack, where the last call is of the door's own code, or where it is outside the program's code and the door called that
+  code. Behind a call of the program's own code, behind the code outside it that the program called with no door, and where the list of doors
+  is torn, it says so: a whole list of doors names the
+  door, and says nothing of the calls below it. Of a place among
   the calls left out of a long list it says so too.
 - **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first sets a
   bit in the status of each green thread that runs on no thread but the listing's own (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that

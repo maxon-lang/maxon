@@ -512,6 +512,31 @@ function failsAstray(torn String) returns String
 	return "{leavingMain("1")}function between(n Count) returns Count\n{torn}{strayRecord}\tpanic(\"astray\")\nend 'between'\n"
 end 'failsAstray'
 
+// failsDeep is a function that a door runs, and two more calls, the last of which panics with its own frame record broken, so that the frame
+// records end below a function that the list of doors says nothing of.
+function failsDeep() returns String
+	return "function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"middle\"), arg1: n), right: 1)\nend 'between'\n\nfunction middle(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"inner\"), arg1: n), right: 1)\nend 'middle'\n\nfunction inner(n Count) returns Count\n{strayRecord}\tpanic(\"astray\")\nend 'inner'\n"
+end 'failsDeep'
+
+// leavesTwice is a function that uses a door in the call of the one that runs it.
+let leavesTwice = "function leaves(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress(\"between\"), arg1: n), right: 1)\nend 'leaves'\n\n"
+
+test 'a list says that a caller may be missing where the frame records of the program\'s code end below a whole door, on whichever stack'
+	let green = runtimeTraced("deep-astray", source: "{leavingMain("1")}{failsDeep()}")
+	requireInOrderWithout(green.named, parts: ["::inner at ", "::middle at ", missingCaller, "::leaving at ", "::main at "], left: "::between at ", what: "deep-astray")
+	let nested = runtimeTraced("deep-astray-nested", source: "{leavingMain("1").replace("\"between\"", with: "\"leaves\"")}{leavesTwice}{failsDeep()}")
+	requireInOrderWithout(nested.named, parts: ["::inner at ", "::middle at ", missingCaller, "::leaves at ", "::leaving at ", "::main at "], left: "::between at ", what: "deep-astray-nested")
+	let alone = runtimeTraced("deep-astray-alone", source: "{mainEnding("leaves(1)")}\n{leavesTwice}{failsDeep()}")
+	requireInOrderWithout(alone.named, parts: ["\nmain thread:", "::inner at ", "::middle at ", missingCaller, "::leaves at ", "::main at "], left: "::between at ", what: "deep-astray-alone")
+	let thread = runtimeTraced("deep-astray-thread", source: "{failsOnThreadSource.replace("runtimeFatal(\"raised on a thread\")", with: "_ = leaves(1)")}\n{leavesTwice}{failsDeep()}")
+	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::inner at ", "::middle at ", missingCaller, "::leaves at ", "::failsAtOnce at "], left: "::between at ", what: "deep-astray-thread")
+end 'a list says that a caller may be missing where the frame records of the program\'s code end below a whole door, on whichever stack'
+
+test 'a call of an address with no code, in a function that a door runs, lists that function and every caller'
+	let run = runtimeTraced("no-code", source: "{leavingMain("16")}function between(nowhere Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(nowhere, arg1: 1), right: 1)\nend 'between'\n")
+	requireInOrderWithout(run.named, parts: ["outside 0x", "::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "no-code")
+end 'a call of an address with no code, in a function that a door runs, lists that function and every caller'
+
 test 'a list says that a caller may be missing where its frame records end early, on whichever stack, and a panic\'s too'
 	let named = runtimeTraced("astray", source: failsAstray(""))
 	requireInOrderWithout(named.named, parts: ["::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "astray")

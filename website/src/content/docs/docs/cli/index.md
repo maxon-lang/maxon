@@ -2092,7 +2092,7 @@ hold:
   the scheduler, the stop is outside the program's code and neither a likely caller nor the call by which the program left its code
   tells where it came from. A likely caller may stand before it. A list of any thread also holds it where the frames in memory end before
   the thread's first, as after a write over the stack: behind the last call where nothing leads on, and between two calls where the
-  program knows only a caller further out.
+  program knows only a caller further out, such as the one that called the system's code or the runtime.
 - `...212 left out...`: a list of more than 100 calls shows the innermost 50, the number left out and the outermost 50.
 
 Calls that were inlined share one offset; each has a [line of names](#names) of its own.

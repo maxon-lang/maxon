@@ -84,6 +84,10 @@
 		let above = listed(room, frame: systemPlace, link: systemPlace)
 		__Raw.storeWord(room, offset: wordBytes, value: systemPlace)
 		says("a return into the program above the stack pointer", line: above, wanted: likelyFromDoor(stop, returned: returned))
+		__Raw.storeWord(room, offset: 0, value: returnOfNone())
+		let stale = listed(room, frame: __Raw.wrappingAdd(room, right: falseRecordOffset), link: systemPlace)
+		__Raw.storeWord(room, offset: 0, value: systemPlace)
+		says("a return of an earlier call at the stack pointer", line: stale, wanted: likelyFromDoor(stop, returned: returned))
 		__Raw.storeWord(record, offset: systemRecordPcOffset, value: noReturn)
 		let ended = listed(room, frame: systemPlace, link: systemPlace)
 		__Raw.storeWord(record, offset: systemRecordPcOffset, value: returned)
@@ -105,21 +109,54 @@
 		let keptReturn = __Raw.loadWord(own, offset: frameReturnOffset)
 		__Raw.storeWord(own, offset: 0, value: systemPlace)
 		__Raw.storeWord(own, offset: frameReturnOffset, value: systemPlace)
-		__Raw.storeWord(room, offset: 0, value: returned)
-		let line = listed(room, frame: own, link: returned)
+		let called = __Raw.loadWord(callersFrame(), offset: frameReturnOffset)
+		__Raw.storeWord(room, offset: 0, value: called)
+		let line = listedCall(room, frame: own, returned: called)
+		let bounded = readsWithin(room, returned: called)
+		let stray = listedCall(room, frame: 2 * systemPlace, returned: called)
 		__Raw.storeWord(own, offset: 0, value: keptFrame)
 		__Raw.storeWord(own, offset: frameReturnOffset, value: keptReturn)
 		let wanted = traceLine(keep(traceListBytes))
-		var past = traceCall(wanted, at: traceCall(wanted, at: 0, place: systemPlace), place: placeOfCall(returned))
-		__Raw.storeByte(wanted, offset: past, value: likelyMark)
-		past = traceCall(wanted, at: __Raw.wrappingAdd(past, right: 1), place: systemPlace)
+		let past = traceCall(wanted, at: placeAndLikely(wanted, likely: called), place: systemPlace)
 		says("a callback of the system's code that calls an address with no code", line: line, wanted: doorsPut(wanted, at: past, stop: stop, returned: returned))
+		let left = traceLine(keep(traceListBytes))
+		print("a word at the stack pointer that ends past the stack is not read: {"yes" if bounded else "no"}\n")
+		says("such a callback whose frame pointer is no address", line: stray, wanted: doorsPut(left, at: traceMissing(left, at: placeAndLikely(left, likely: called)), stop: stop, returned: returned))
 		return 0
 	end 'judgesCallback'
 
 	// listed is the line of the list of the running thread, as stopped in the system's code. The process keeps it.
 	function listed(room Count, frame Count, link Count) returns Count
-		let registers = stoppedWith(systemPlace, stackPointer: room, framePointer: frame, link: link)
+		return listedWith(stoppedWith(systemPlace, stackPointer: room, framePointer: frame, link: link), room: room, frame: frame)
+	end 'listed'
+
+	// readsWithin is whether the return at a stack pointer is taken where its word ends at the bound of the stack, and not where it ends past
+	// it. arm64 has it in the link register.
+	function readsWithin(room Count, returned Count) returns bool
+		#if arch(arm64)
+			return true
+		#else
+			let registers = calledRegisters(room, frame: room, returned: returned)
+			let cut = __Raw.wrappingAdd(room, right: wordBytes / 2)
+			let whole = __Raw.wrappingAdd(room, right: wordBytes)
+			if calledByProgram(noGreen, registers: registers, low: room, high: cut) or not calledByProgram(noGreen, registers: registers, low: room, high: whole) then return false
+			return likelyReturn(noGreen, registers: registers, fp: systemPlace, low: room, high: cut) == noReturn and likelyReturn(noGreen, registers: registers, fp: systemPlace, low: room, high: whole) == returned
+		#endif
+	end 'readsWithin'
+
+	// calledRegisters are those at the first instruction of what a call through a register went to, which returns to returned.
+	function calledRegisters(room Count, frame Count, returned Count) returns Count
+		let registers = stoppedWith(systemPlace, stackPointer: room, framePointer: frame, link: returned)
+		__Raw.storeWord(generalRegisters(registers), offset: 0, value: systemPlace)
+		return registers
+	end 'calledRegisters'
+
+	// listedCall is listed with calledRegisters.
+	function listedCall(room Count, frame Count, returned Count) returns Count
+		return listedWith(calledRegisters(room, frame: frame, returned: returned), room: room, frame: frame)
+	end 'listedCall'
+
+	function listedWith(registers Count, room Count, frame Count) returns Count
 		var low as Count
 		var high as Count
 		_ = runningStack(room, low: low, high: high)
@@ -127,7 +164,7 @@
 		let line = traceLine(keep(traceListBytes))
 		traceFrames(line, at: 0, g: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset), first: systemPlace, registers: registers, fp: frame, low: low, high: high)
 		return line
-	end 'listed'
+	end 'listedWith'
 
 	// fromDoor is the line of a list that goes on from the stopped place at the door that returns to returned.
 	function fromDoor(stop Count, returned Count) returns Count
@@ -140,17 +177,23 @@
 		return __Raw.wrappingAdd(__Raw.codeAddress("says"), right: 1)
 	end 'returnOfNone'
 
-	// likelyFromDoor is fromDoor with the likely caller that x64's list takes from the words above the stack pointer, and arm64's does not.
+	// likelyFromDoor is fromDoor with the likely caller that x64's list takes from the words at the stack pointer, and arm64's does not.
 	function likelyFromDoor(stop Count, returned Count) returns Count
 		let line = traceLine(keep(traceListBytes))
-		var past = traceCall(line, at: 0, place: systemPlace)
 		#if arch(x64)
-			past = traceCall(line, at: past, place: placeOfCall(returnOfNone()))
-			__Raw.storeByte(line, offset: past, value: likelyMark)
-			past = __Raw.wrappingAdd(past, right: 1)
+			let past = placeAndLikely(line, likely: returnOfNone())
+		#else
+			let past = traceCall(line, at: 0, place: systemPlace)
 		#endif
 		return doorsPut(line, at: past, stop: stop, returned: returned)
 	end 'likelyFromDoor'
+
+	// placeAndLikely puts the stopped place in a line, and a likely caller.
+	function placeAndLikely(line Count, likely Count) returns Count
+		let past = traceCall(line, at: traceCall(line, at: 0, place: systemPlace), place: placeOfCall(likely))
+		__Raw.storeByte(line, offset: past, value: likelyMark)
+		return __Raw.wrappingAdd(past, right: 1)
+	end 'placeAndLikely'
 
 	function placeAndMissing() returns Count
 		let line = traceLine(keep(traceListBytes))
@@ -162,14 +205,14 @@
 	function doorsPut(line Count, at Count, stop Count, returned Count) returns Count
 		let context = __Raw.threadContext()
 		let root = __Raw.loadWord(context, offset: contextStackRootOffset)
-		let green = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+		let running = __Raw.loadWord(context, offset: contextGreenOffset)
 		var past = traceCall(line, at: at, place: placeOfCall(returned))
 		var record = __Raw.loadWord(stop, offset: stopCallerOffset)
 		for _ in 0 upto mostListed 'records'
 			if record == 0 or record == root then return ended(line, past: past)
-			let leaves = green and record == workerFrame(context)
+			let leaves = running != noGreen and record == workerFrame(context)
 			let slot = __Raw.wrappingAdd(context, right: contextSystemRecordOffset + systemRecordPcOffset) if leaves else __Raw.wrappingAdd(record, right: frameReturnOffset)
-			past = traceCall(line, at: past, place: placeOfCall(__Raw.loadWord(slot, offset: 0)))
+			past = traceCall(line, at: past, place: placeOfCall(returnHeld(running, slot: slot)))
 			record = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if leaves else __Raw.loadWord(record, offset: 0)
 		end 'records'
 		panic("the callers of a door have no end")

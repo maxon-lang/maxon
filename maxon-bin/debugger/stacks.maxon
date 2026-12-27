@@ -141,18 +141,22 @@ type StackRecords
 	// none on Windows, which has no signal stack
 	var signalLow as Option with Count
 	var signalBytes as Count
+	// the page below a signal stack that its overflow faults in
+	var signalGuard as Count
 
 	// read is the records a sidecar describes, none for a sidecar that lacks a figure of them.
 	static function read(reader mxdbg.MxdbgReader) returns Option with StackRecords
 		var lacks = false
 		let signalWord = figureOf(reader, name: mxdbg.ContextSignalStackOffsetFigureName, lacks: lacks)
-		let signalLow = match programTarget(reader).system 'system'
+		let system = programTarget(reader).system
+		let signalLow = match system 'system'
 			linux or
 			macos gives Option.some(signalWord)
 			windows gives Option.none as Option with Count
 			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
-		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackSpan: plus(figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.StackRecordSpanOffsetFigureName, lacks: lacks)), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
+		let signalGuard = figureOf(reader, name: mxdbg.MacosPageBytesFigureName if system == ast.TargetSystem.macos else mxdbg.LinuxPageBytesFigureName, lacks: lacks)
+		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackSpan: plus(figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.StackRecordSpanOffsetFigureName, lacks: lacks)), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks), signalGuard: signalGuard}
 		if lacks then return Option.none
 		return Option.some(records)
 	end 'read'
@@ -193,6 +197,13 @@ type StackRecords
 		if own.holds(sp) then return own
 		return StackEnds.unrecorded()
 	end 'endsHolding'
+
+	// inSignalGuard is whether sp is in the guard of the signal stack of the thread of a context, which is of no stack.
+	function inSignalGuard(memory M, context Count, sp Count) uses M returns bool where M implements ProgramMemory
+		if not signalLow.isSome() then return false
+		let low = memory.knownWord(plus(context, by: signalLow.clone().unwrap()))
+		return low != 0 and sp < low and sp >= minus(low, by: signalGuard)
+	end 'inSignalGuard'
 
 	// ownEnds is the own stack of the thread of a context.
 	function ownEnds(memory M, context Count, thread Count) uses M returns StackEnds where M implements ProgramMemory
