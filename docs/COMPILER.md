@@ -8714,10 +8714,11 @@ same routines and the same image.
   coin of its seed, unless the seed draws one processor, whose threads share a buffer. A run in turn holds none, so the corpus never does.
   No flag chooses it: the seed replays it.
 
-  **What is seen.** The thread sees its own store at once. The others see the last store to the word that has gone out, all of them the
-  same one, so all of them see the stores of a run in one order; what goes out of one thread goes out in the order it was made; and a
-  read-modify-write of a word that others hold stores to goes before those. `storebuffer.maxtest` holds all of it to the litmus tests of
-  the literature: store buffering, message passing, IRIW, 2+2W, n5 and n6.
+  **What is seen.** The thread sees its own store at once, and its own later plain store over one that it still holds. The others see the
+  last store to the word that has gone out, all of them the same one, so all of them see the stores of a run in one order; what goes out of
+  one thread goes out in the order it was made; and a read-modify-write of a word that others hold stores to goes before those.
+  `storebuffer.maxtest` holds the order of the stores to the litmus tests of the literature: store buffering, message passing, IRIW, 2+2W,
+  n5 and n6.
 
   **Plain stores are not held**, and no run can tell: another thread's access of what a plain store wrote is a race unless the storer's
   clock came to that thread first (see "The race oracle"), and a clock leaves a thread with a release store, which goes out after what
@@ -8734,11 +8735,20 @@ same routines and the same image.
   seed's draw where another thread loads its word, once its buffer is full, and at the latest after a number of steps that the seed draws,
   so that a thread that spins on the word goes on.
 
-  **What it does not say.** A switch between threads empties nothing: each thread stands for a processor, so more threads than the
-  process has processors may hold stores at a time, which no machine shows of such a process. arm64 is not modelled: there a release
-  store and a later acquiring load stay in order. What follows a finding (the dump that the report asks for) holds none, and neither does
-  a probe, which finds every thread waiting and so every buffer empty. A hold by a debugger or a profiler empties none, though the stop
-  that it makes does natively, since a hold changes nothing of the run; its reads find memory as it is with every buffer empty.
+  **What it does not say.** A switch between threads empties nothing, so each thread that holds stands for a processor of its own. No more
+  threads hold stores at a time than the process has processors: before a thread that holds none takes one while that many others hold,
+  the one whose store is the oldest has all of its stores go out, as the switch that gave its processor away would. A thread that holds
+  none still runs while that many hold, so it may find the stores of all of them yet to go out, which no machine shows of such a process.
+  arm64 is not modelled: there a release store and a later acquiring load stay in order. What follows a finding (the dump that the
+  report asks for) holds none, and neither does a probe, which finds every thread waiting and so every buffer empty. A hold by a debugger
+  or a profiler empties none, though the stop that it makes does natively, since a hold changes nothing of the run; its reads find memory
+  as it is with every buffer empty.
+
+  **What shows it in the runtime.** Rows of `.plants` put a release store back where the runtime takes `storeSequential`, and each is red
+  only with stores held: the tail of a run queue (`runqPut`) and the mark that a processor runs as a blocking call ends (`exitBlocking`,
+  `acquireProc`). The model does not show the other three. In `subprocessWaitExit` the look at a run that has ended opens the child's file
+  under `/proc`, a gap of `files`. With a release store put back in `publishWhen`, the timers' harnesses find nothing. What `dsCommit`'s
+  store is ordered for is read by another process.
 - **Signals.** `rt_sigaction`, `rt_sigprocmask` and `sigaltstack` keep each thread's mask and alternate stack and the process's
   actions (`signals.maxon`). `kill` of the process's own id sends a signal to the process, which the main thread takes unless it
   blocks it, else the first thread that does not; `kill` of another process is a gap of `processes`; `tgkill` sends it to the

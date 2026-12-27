@@ -1,0 +1,108 @@
+// A send through the handle of a service that has ended is refused, however late the thread that ends the service sees that the sender's
+// processor runs again. A sender's thread comes back from a blocking call, marks its processor running and looks at the handle; the end
+// of the service steps the handle and then looks at the processors (the grace period of runtime/servicetable.maxon). A mark that comes
+// after the look would have the sender find the service live and the grace period find its processor in the call, so that the record goes
+// to a new service while the send is still at it. The sender makes calls that keep their processor, whose end takes it back
+// (exitBlocking), and calls that lose it, whose end takes an idle one (acquireProc), and after each sends a few messages. Another green
+// thread ends the service meanwhile and gives its record to a new one, over and over. Each service is shut down before its handle is
+// published, so a send that takes a place has taken it in the next service.
+//> no send took a place in the next service of a record
+// model-harness: processors 2 3, steps 283107, judges reuses
+
+let testCalls = 64 as Count
+
+// The messages after a call read the gate with no locked operation, so together they are the stretch in which a late mark can matter.
+let testMessages = 8 as Count
+
+// The services that end one after the other, as many as last for the sender's calls.
+let testServices = 64 as Count
+
+function main() returns ExitCode
+	let published = alloc(wordBytes)
+	__Raw.storeWord(published, offset: 0, value: testStarts(tableTake()))
+	let sender = testSpawn(__Raw.codeAddress("testSends"), published: published)
+	let ender = testSpawn(__Raw.codeAddress("testEnds"), published: published)
+	_ = greenAwait(sender)
+	_ = greenAwait(ender)
+	free(published)
+	print("no send took a place in the next service of a record\n")
+	return 0
+end 'main'
+
+function testSpawn(code Count, published Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: published)
+	greenReady(g)
+	return g
+end 'testSpawn'
+
+// testStarts makes a service of a record, shut down as by its last message, and gives its handle.
+function testStarts(record Count) returns Count
+	initServiceRecord(record, state: 1, pending: 0, name: 0)
+	_ = __Raw.atomicAdd(record, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
+	return handleOf(record)
+end 'testStarts'
+
+// testSends sends in one way after a call that keeps its processor and in another after one that loses it, so that the race oracle's report
+// tells which of the two marks came late.
+function testSends(g Count) returns Count
+	let published = greenArgument(g, index: 0)
+	for call in 0 upto testCalls 'calls'
+		let loses = call mod 2 == 1
+		enterBlocking()
+		if loses then testTakesProcessor()
+		exitBlocking()
+		let handle = __Raw.loadAcquire(published, offset: 0)
+		for _ in 0 upto testMessages 'messages'
+			let answer = serviceTryReserve(handle) if loses else serviceReserve(handle)
+			if answer != sendStopped then panic("a send to a service that was shut down took a place in the next service of its record")
+		end 'messages'
+	end 'calls'
+	return 0
+end 'testSends'
+
+// testTakesProcessor takes the processor of the caller's blocking call as the monitor does (retake), where the monitor has not.
+function testTakesProcessor()
+	let proc = __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	if __Raw.compareExchange(proc, offset: procStatusOffset, expected: procSyscall, desired: procIdle) != procSyscall then return
+	let scheduler = schedulerOfThread()
+	stepCount(proc, offset: procSyscallTickOffset)
+	_ = __Raw.atomicAdd(scheduler, offset: schedSyscallNoProcOffset, value: 1)
+	handOffProc(scheduler, proc: proc)
+end 'testTakesProcessor'
+
+// testEnds ends the service and starts the next on its record once the grace period has passed. The record is released as a thread with no
+// processor does it, a batch of one, so that it is the next the table has to give. A grace period that has not passed is looked at again
+// in the next step and never waited for: the sender may be stopped in a send.
+function testEnds(g Count) returns Count
+	let published = greenArgument(g, index: 0)
+	var record = serviceRecord(__Raw.loadWord(published, offset: 0))
+	var reused = false
+	for _ in 0 upto testServices 'services'
+		if record != noServiceRecord 'ends'
+			serviceOwnEnded(record)
+			_ = __Raw.atomicAdd(record, offset: serviceChildrenOffset, value: serviceReleased)
+			tableReleaseWithNoProcessor(record)
+		end 'ends'
+		record = testTakes()
+		if record != noServiceRecord 'starts'
+			reused = true
+			__Raw.storeRelease(published, offset: 0, value: testStarts(record))
+		end 'starts'
+	end 'services'
+	if reused then writeText(standardError(), text: "judged reuses\n")
+	return 0
+end 'testEnds'
+
+// testTakes is the table's ready record, or noServiceRecord: the first look seals the record that has just ended, and the second finds
+// whether its grace period has passed.
+function testTakes() returns Count
+	let table = serviceTable()
+	lockTable(table)
+	var record = popReady(table)
+	if record == noServiceRecord then record = popReady(table)
+	unlock(table, offset: svcTableLockOffset)
+	return record
+end 'testTakes'
+
+// unsupported-targets: wasm32-wasi

@@ -8,8 +8,9 @@
 // races and goes on is a run of x64's only up to the first of them.
 //
 // Memory has each held store at once, as it would be if every buffer emptied in the order of the stores, so that a thread's own plain
-// loads need no look at its buffer. What is kept here is what the other threads still see of the word: its value, and in the race oracle
-// its clock, as the last store that has gone out left them. All of them see that one value, which is x64's one order of all stores.
+// loads need no look at its buffer, and its plain writes go over the stores that it holds. What is kept here is what the other threads
+// still see of the word: its value, and in the race oracle its clock, as the last store that has gone out left them. All of them see that
+// one value, which is x64's one order of all stores.
 //
 // A reader from outside, a debugger or a profiler that holds a thread, empties no buffer, though the stop that it makes does natively: a
 // hold changes neither the steps of a run nor its draws. It reads memory as it is with every buffer empty.
@@ -56,9 +57,11 @@ typealias HeldWords = Array with HeldWord
 
 // StoreBuffers are the buffers of every thread, in one list in the order of the stores, so that those of one thread are in the order that
 // they go out in. A store goes out as its thread empties its buffer, as another thread reads its word, one time in outRate, and at the
-// latest once the run has taken longest steps from it, without which a thread that waits for it might wait for good.
+// latest once the run has taken longest steps from it, without which a thread that waits for it might wait for good. No more threads
+// hold stores at a time than the process has processors (holdsRelease).
 type StoreBuffers
 	var on as bool
+	var processors as ProcessorCount
 	var draws as interp.Rng
 	var outRate as OneIn
 	var longest as Count
@@ -68,7 +71,7 @@ type StoreBuffers
 	var words as HeldWords
 
 	static function none() returns StoreBuffers
-		return StoreBuffers{on: false, draws: interp.Rng.stream(calibrationSeed, lo: storeStream), outRate: fairOneIn, longest: 0, step: 0, due: highestAddress, held: HeldStores.create(0), words: HeldWords.create(0)}
+		return StoreBuffers{on: false, processors: oneProcessor, draws: interp.Rng.stream(calibrationSeed, lo: storeStream), outRate: fairOneIn, longest: 0, step: 0, due: highestAddress, held: HeldStores.create(0), words: HeldWords.create(0)}
 	end 'none'
 
 	// drawn is the buffers of a searched run, which hold stores by a fair coin of the seed's. The threads of a process that has one
@@ -76,13 +79,14 @@ type StoreBuffers
 	static function drawn(seed ir.Word, processors ProcessorCount) returns StoreBuffers
 		var draws = interp.Rng.stream(seed, lo: storeStream)
 		if not coin(draws, oneIn: fairOneIn) or processors == oneProcessor then return StoreBuffers.none()
-		return StoreBuffers.holding(draws)
+		return StoreBuffers.holding(draws, processors: processors)
 	end 'drawn'
 
-	// holding is buffers that hold stores, for as long as draws say.
-	static function holding(consumes draws interp.Rng) returns StoreBuffers
+	// holding is buffers that hold stores, for as long as draws say, of a process that has a number of processors.
+	static function holding(consumes draws interp.Rng, processors ProcessorCount) returns StoreBuffers
 		var buffers = StoreBuffers.none()
 		buffers.on = true
+		buffers.processors = processors
 		buffers.draws = draws
 		buffers.outRate = rateOf(buffers.draws)
 		buffers.longest = logUniform(buffers.draws, least: shortestAge, most: longestAge)
@@ -123,6 +127,15 @@ type StoreBuffers
 		end 'stores'
 		return firsts
 	end 'firstsOf'
+
+	// holders is how many threads hold a store.
+	function holders() returns Count
+		var threads = Counts.create(0)
+		for store in held 'stores'
+			if not threads.contains(store.thread) then threads.push(store.thread)
+		end 'stores'
+		return threads.count()
+	end 'holders'
 
 	function holdsOf(thread Count) returns bool
 		return not self.placesOf(thread).isEmpty()
@@ -276,6 +289,9 @@ extension Memory
 		try self.reach(address, count: bytesPerWord, access: Access.write)
 		let thread = races.thread
 		let mine = stores.placesOf(thread)
+		// Past the processors a thread runs only where another was switched out, which empties that one's buffer: it is the one whose store
+		// is the oldest.
+		if mine.isEmpty() and stores.holders() >= stores.processors as Count then self.drains(table.itemAt(stores.held, at: 0).thread)
 		if mine.count() >= mostHeld then self.letOut(table.itemAt(mine, at: 0))
 		let index = self.heldIndex(address)
 		let handed = races.handedAt(index)
@@ -301,8 +317,8 @@ extension Memory
 		table.setItemAt(stores.words, at: at, value: word)
 	end 'contends'
 
-	// loadsHeld is what an atomic load sees where a store is held to its word, none where it is to be read from memory: the last of its
-	// thread's own, or else what has gone out, once the seed has said which go out first.
+	// loadsHeld is what an atomic load sees where a store is held to its word, none where it is to be read from memory: what its thread
+	// wrote last where its thread holds a store to the word, or else what has gone out, once the seed has said which go out first.
 	function loadsHeld(mutates self, address Count, count Count, how AccessClass) returns Option with Count throws Fault
 		if not inOneWord(address, count: count) 'part'
 			self.drainsWithin(address, length: count)
@@ -313,7 +329,10 @@ extension Memory
 		if own.isSome() 'own'
 			// What another handed over by the word it does not read, and has nothing of.
 			try self.touch(address, count: count, access: Access.read, how: AccessClass.relaxed)
-			return Option.some(partOfWord(own.unwrap(), address: address, count: count))
+			// Memory has the thread's last write of the word, a plain one over its held store among them, unless another thread holds a store
+			// to the word, with which such a write of the thread's races.
+			if table.itemAt(stores.words, at: stores.wordOf(word).unwrap()).contended then return Option.some(partOfWord(own.unwrap(), address: address, count: count))
+			return Option.some(try self.wordAt(address, count: count))
 		end 'own'
 		while stores.wordOf(word).isSome() and coin(stores.draws, oneIn: stores.outRate) 'out'
 			let firsts = stores.firstsOf(word)
@@ -385,7 +404,7 @@ function callEmpties(number Count, args Words, outcome SyscallOutcome) returns b
 	end 'outcome'
 end 'callEmpties'
 
-// answerEmpties is callEmpties of a call that returned, with the errno that it failed with. A call that it does not name empties nothing.
+// answerEmpties is callEmpties of a call that returned, with the errno that it failed with.
 function answerEmpties(number Count, args Words, errno Option with Count) returns bool
 	return match callName(number) 'call'
 		// The lock is taken before anything is looked at.
@@ -426,17 +445,8 @@ function answerEmpties(number Count, args Words, errno Option with Count) return
 		"mprotect" gives not errno.isSome() and argumentAt(args, at: 1) != 0
 		"kill" gives not errno.isSome() and argumentAt(args, at: 1) != noSignal
 		"tgkill" gives not errno.isSome() and argumentAt(args, at: 2) != noSignal
-		// These read the state of the thread, the process or the processor, set what only the thread reads, or return at once where what
-		// they set is set already.
-		"arch_prctl" or
-		"clock_gettime" or
-		"getpid" or
-		"getpriority" or
-		"getrandom" or
-		"gettid" or
-		"rt_sigprocmask" or
-		"setpriority" or
-		"sigaltstack" gives false
+		// Every other call, one that this does not know among them. A call that only reads the state of the thread, the process or the
+		// processor, sets what only the thread reads, or returns at once where what it sets is set already, is one that empties nothing.
 		default gives false
 	end 'call'
 end 'answerEmpties'
