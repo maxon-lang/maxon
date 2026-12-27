@@ -8,6 +8,10 @@ let TimedOutDirName = "mcp-progress-of-a-timed-out-call"
 
 let DebugDirName = "mcp-progress-of-a-debug-start"
 
+let DebugGatesDirName = "mcp-progress-of-a-debug-start-gates"
+
+let QuickCallDirName = "mcp-progress-of-a-quick-call"
+
 let SpecDirName = "mcp-progress-of-a-spec-call"
 
 let SpecGatesDirName = "mcp-progress-of-a-spec-call-gates"
@@ -128,11 +132,13 @@ test 'a progress token that is no string and no integer is refused'
 end 'a progress token that is no string and no integer is refused'
 
 test 'a call that ends before its first notice is due is told nothing'
-	var session = McpSession.start()
+	let dir = noNoticeProgressDir(QuickCallDirName)
+	var session = McpSession.start(environment: progressEnvironment(dir))
 	session.handshake()
 	session.send(progressToolCall(TextTokenCallId, tool: VersionTool, argumentsJson: "\{\}", tokenJson: "\"quick\""))
 	let answer = session.response()
 	let code = session.close()
+	discardStagedDirs([dir.clone()])
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 	try Expect.equal(responseId(answer), expected: TextTokenCallId, message: "the first line is not the answer: {harness.jsonText(answer)}")
 end 'a call that ends before its first notice is due is told nothing'
@@ -213,31 +219,36 @@ test 'a timed-out call is told nothing after its answer'
 	try Expect.contains(toolCallText(answer), needle: DeadlineMarker)
 end 'a timed-out call is told nothing after its answer'
 
-function startedDebug(mutates session McpSession, mutates told Told) returns Count throws McpClientError
+// heldBuildSource is a checkout's compiler whose build of the program to debug is held at meeting, and then fails.
+function heldBuildSource(meeting harness.Rendezvous) returns String
+	let statements = ["_ = cameTo(\"{meeting.port()}\", said: \"building\", held: true)", "return 1"]
+	return "{harness.functionSource("main", statements: statements)}\n\n{harness.cameToSource()}"
+end 'heldBuildSource'
+
+function toldOfTheHeldBuild(mutates session McpSession, mutates meeting harness.Rendezvous, argumentsJson String, mutates told Told) throws McpClientError
 	try session.tryHandshake()
-	let arguments = argumentsOf([sourceMember(sleepingProgramSource(0))])
-	try session.trySend(progressToolCall(TextTokenCallId, tool: DebugStartTool, argumentsJson: arguments, tokenJson: told.token))
-	var building = 0 as Count
-	var doc = try session.tryResponse()
-	while told.hear(doc) 'notices'
-		if told.message.contains("building the program") then building = try building + 1 otherwise panic("more notices than a count holds")
-		doc = try session.tryResponse()
-	end 'notices'
-	if isProgress(doc) or responseId(doc) != TextTokenCallId then throw McpClientError.failed("expected the answer of debug_start: {harness.jsonText(doc)}")
-	return building
-end 'startedDebug'
+	try session.trySend(progressToolCall(TextTokenCallId, tool: DebugStartTool, argumentsJson: argumentsJson, tokenJson: told.token))
+	try awaitMessage(session, told: told, needle: "building the program")
+	try programsCame(meeting, count: 1)
+	meeting.letAllGo()
+	_ = try answerAfterNotices(session, told: told, id: TextTokenCallId)
+end 'toldOfTheHeldBuild'
 
 test 'a debug_start is told that it is building the program'
-	let dir = fastProgressDir(DebugDirName)
+	var meeting = harness.Rendezvous.open()
+	let checkout = stagedSlotCheckout(DebugDirName, source: heldBuildSource(meeting))
+	let caseDir = harness.testScratchDir().join(DebugDirName)
+	let dir = fastProgressDir(DebugGatesDirName)
 	var session = McpSession.start(environment: progressEnvironment(dir))
 	var told = Told.of("\"debug\"")
-	let building = try startedDebug(session, told: told) otherwise (e) 'failed'
-		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	try toldOfTheHeldBuild(session, meeting: meeting, argumentsJson: pathArgument(checkout), told: told) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [caseDir.clone(), dir.clone()])
 	end 'failed'
+	meeting.close()
 	let code = session.close()
-	discardStagedDirs([dir.clone()])
+	discardStagedDirs([caseDir.clone(), dir.clone()])
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
-	try Expect.isTrue(building > 0, message: "no notice of the debug_start said that it builds: the last said '{told.message}'")
 end 'a debug_start is told that it is building the program'
 
 test 'a spec call waiting on canra.dev is told how long it has run'
