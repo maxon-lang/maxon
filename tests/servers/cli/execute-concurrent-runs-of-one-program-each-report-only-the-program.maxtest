@@ -11,10 +11,10 @@ let RunBoundMs = 120000 as WaitDeadlineMs
 type StartedRun
 	var process as StreamingSubprocess
 	var stdout as ChildOutputReader
-	var stderr as ChildOutputReader
+	var errors as harness.ErrorRead
 
-	static function of(consumes process StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader) returns StartedRun
-		return Self{process: process, stdout: stdout, stderr: stderr}
+	static function of(consumes process StreamingSubprocess, consumes stdout ChildOutputReader, consumes errors harness.ErrorRead) returns StartedRun
+		return Self{process: process, stdout: stdout, errors: errors}
 	end 'of'
 end 'StartedRun'
 
@@ -37,20 +37,21 @@ function started(program FilePath, environment Environment, what String) returns
 	var process = harness.spawnServer(harness.testedCompilerPath(), arguments: [harness.ExecuteCommandName, "{program.path}"], environment: environment, what: what)
 	process.closeStdin()
 	let stdout = harness.serverOutput(process, what: what)
-	let stderr = try process.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
-	return StartedRun.of(process, stdout: stdout, stderr: stderr)
+	let errors = harness.ErrorRead.beside(process, what: what)
+	return StartedRun.of(process, stdout: stdout, errors: errors)
 end 'started'
 
-// reported reads both streams of run to their end, as the run's pipes hold only what a few lines fill, then waits for its end.
+// reported waits for run's end and then reads its standard output, a pipe that holds the few lines a run prints.
 function reported(mutates run StartedRun, what String) returns RunReport
-	let stdout = try run.stdout.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
-	let stderr = try run.stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
 	let status = try run.process.wait(WaitDeadline.within(RunBoundMs)) otherwise (e) 'unended'
+		let report = run.errors.unended(RunBoundMs, since: "the last run's start", failure: e)
 		run.process.release()
-		panic("{what} did not end within {RunBoundMs} ms: {e.displayReason()}")
+		panic("{report}")
 	end 'unended'
+	let stdout = try run.stdout.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+	let stderr = run.errors.text()
 	run.process.release()
-	return RunReport.of(status, stdout: String.from(stdout), stderr: String.from(stderr))
+	return RunReport.of(status, stdout: String.from(stdout), stderr: stderr)
 end 'reported'
 
 test 'several runs of one program at once each exit 0, print what the program prints and leave its standard error empty'

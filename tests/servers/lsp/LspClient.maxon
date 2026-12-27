@@ -604,6 +604,9 @@ end 'WatchedFileChange'
 
 public type LspClient
 	var server as StreamingSubprocess
+	var said as harness.ErrorRead
+	// exited is whether the server's end was waited for already, which gave its standard error.
+	var exited as bool
 	var replies as harness.FramedReader
 	var nextRequestId as LspRequestIdNumber
 	var watchesFiles as bool
@@ -631,7 +634,8 @@ public type LspClient
 		let what = "`{binary.path} {LspServerCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: argv, environment: environment, what: what)
 		let replies = harness.serverOutput(spawned, what: what)
-		return Self{server: spawned, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0), otherReplies: StringArray.create(0)}
+		let errors = harness.ErrorRead.beside(spawned, what: what)
+		return Self{server: spawned, said: errors, exited: false, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0), otherReplies: StringArray.create(0)}
 	end 'start'
 
 	public function declareNoFileWatching(mutates self)
@@ -648,6 +652,7 @@ public type LspClient
 		self.server.closeStdin()
 		try self.server.wait(WaitDeadline.within(ServerExitDeadlineMs)) otherwise (failure) 'notExited'
 			harness.requireDeadlineKill(failure, what: "the language server")
+			if not self.exited then printError("{self.said.unended(ServerExitDeadlineMs, since: "its stdin closing", failure: failure)}\n")
 		end 'notExited'
 		self.server.release()
 	end 'release'
@@ -791,9 +796,10 @@ public type LspClient
 
 	// Block until the server exits, and report how. A server that never exits is a defect this reports
 	// rather than a harness failure, so the deadline throws instead of panicking.
-	public function waitForExit() returns ProcessExitCode throws LspClientError
+	public function waitForExit(mutates self) returns ProcessExitCode throws LspClientError
+		self.exited = true
 		let status = try self.server.wait(WaitDeadline.within(ServerExitDeadlineMs)) otherwise (e) 'neverExited'
-			throw LspClientError.transportFailed("the server did not exit within {ServerExitDeadlineMs} ms: {e.displayReason()}")
+			throw LspClientError.transportFailed(self.said.unended(ServerExitDeadlineMs, since: "its session's end", failure: e))
 		end 'neverExited'
 		return match status 'status'
 			exited(code) gives code as ProcessExitCode

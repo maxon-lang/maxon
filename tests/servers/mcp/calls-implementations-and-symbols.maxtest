@@ -43,13 +43,15 @@ let UriScheme = "file://"
 // LspProbe is a `maxon lsp` session over the two files of a staged program.
 type LspProbe
 	var server as StreamingSubprocess
+	var errors as harness.ErrorRead
 	var replies as harness.FramedReader
 	var next as RequestId
 
 	static function over(root FilePath) returns Self
 		var server = harness.spawnServer(harness.testedCompilerPath(), arguments: [LspCommandWord], environment: Environment.inherit, what: "`maxon lsp`")
 		let output = harness.serverOutput(server, what: "`maxon lsp`")
-		var probe = Self{server: server, replies: harness.FramedReader.over(output), next: LspInitializeId}
+		let errors = harness.ErrorRead.beside(server, what: "`maxon lsp`")
+		var probe = Self{server: server, errors: errors, replies: harness.FramedReader.over(output), next: LspInitializeId}
 		_ = probe.asked("initialize", params: "\{\"capabilities\":\{\},\"rootUri\":{harness.quotedText(uriOf(root))}\}")
 		probe.told("initialized", params: "\{\}")
 		for name in [harness.FirstSiblingFileName, harness.SecondSiblingFileName] 'documents'
@@ -90,7 +92,9 @@ type LspProbe
 		_ = self.asked("shutdown", params: "null")
 		self.told("exit", params: "null")
 		self.server.closeStdin()
-		_ = try self.server.wait(WaitDeadline.within(harness.ChildRunDeadlineMs)) otherwise panic("`maxon lsp` did not exit")
+		_ = try self.server.wait(WaitDeadline.within(harness.ChildRunDeadlineMs)) otherwise (e) 'unended'
+			panic("{self.errors.unended(harness.ChildRunDeadlineMs, since: "its stdin closing", failure: e)}")
+		end 'unended'
 		self.server.release()
 	end 'close'
 end 'LspProbe'

@@ -89,15 +89,19 @@ function pausedInTheCall(executable FilePath, caseDir FilePath) returns WaitingS
 		try session.writeStdinLine(command) otherwise panic("{what} did not take its `{command}`")
 	end 'commands'
 	session.closeStdin()
-	var reader = harness.serverOutput(session, what: what)
-	let stdout = try reader.readToEnd() otherwise panic("the output of {what} could not be read")
+	let reader = harness.serverOutput(session, what: what)
+	let reading = async harness.textToEnd(reader, stream: "standard output of {what}")
+	var errors = harness.ErrorRead.beside(session, what: what)
 	let status = try session.wait(WaitDeadline.within(harness.ChildRunDeadlineMs)) otherwise (e) 'unended'
+		let report = errors.unended(harness.ChildRunDeadlineMs, since: "its stdin closing", failure: e)
+		_ = await reading
 		session.release()
-		panic("{what} did not end: {e.displayReason()}")
+		panic("{report}")
 	end 'unended'
-	let stderr = harness.serverErrors(session)
+	let stdout = await reading
+	let stderr = errors.text()
 	session.release()
-	return WaitingSession.ran(status, stdout: String.from(stdout), stderr: stderr)
+	return WaitingSession.ran(status, stdout: stdout, stderr: stderr)
 end 'pausedInTheCall'
 
 // A thread that has called into the system stands, to the session, outside the image, where nothing of its registers says what

@@ -1,0 +1,48 @@
+// DumpGraceMs bounds how long a compiler that outlived its bound has to write the dump of its runtime's state and end.
+let DumpGraceMs = 30000 as WaitDeadlineMs
+
+// ErrorsEndBoundMs bounds the wait for the end of an ended compiler's standard error, which a process that outlived it may hold open.
+let ErrorsEndBoundMs = 10000 as DurationMs
+
+// ErrorRead is the standard error of a compiler that a case waits for within a bound, read from the start, since a dump may be more
+// than the pipe holds. A wait of that compiler whose deadline comes asks it first for the dump of its runtime's state, which says
+// where each of its threads and green threads stood.
+public type ErrorRead
+	var what as String
+	var pending as Option with BoundedWork with String
+
+	// beside takes the standard error of compiler.
+	public static function beside(mutates compiler StreamingSubprocess, what String) returns Self
+		return Self.over(serverErrorReader(compiler, what: what), compiler: compiler, what: what)
+	end 'beside'
+
+	// over reads on from reader, the standard error of compiler, which the case has taken and may have read some of.
+	public static function over(consumes reader ChildOutputReader, mutates compiler StreamingSubprocess, what String) returns Self
+		compiler.setDumpGrace(WaitDeadline.within(DumpGraceMs))
+		return Self{what: what.clone(), pending: Option.some(BoundedWork.of(async Self.read(reader, what: what.clone())))}
+	end 'over'
+
+	static function read(consumes reader ChildOutputReader, what String) returns Timed with String
+		return Timed.came(textToEnd(reader, stream: "standard error of {what}"))
+	end 'read'
+
+	// text is what a compiler that has exited wrote to its standard error, given once.
+	public function text(mutates self) returns String
+		match consumes exchange(self.pending, value: Option.none as Option with BoundedWork with String) 'pending'
+			some(work) then return ErrorRead.textOf(work)
+			none panic("the standard error of {self.what} was given already")
+		end 'pending'
+	end 'text'
+
+	static function textOf(consumes work BoundedWork with String) returns String
+		var ending = work
+		if not ending.endedWithin(ErrorsEndBoundMs) then return "(another process still holds its standard error open)"
+		return ending.value()
+	end 'textOf'
+
+	// unended is what a case says of the compiler where it did not exit within boundMs of since.
+	public function unended(mutates self, boundMs WaitDeadlineMs, since String, failure MxSubprocessError) returns String
+		let written = self.text()
+		return "{self.what} did not exit within {boundMs} ms of {since}: {failure.displayReason()}. It wrote to stderr, the dump of its runtime's state at the bound included: {written}"
+	end 'unended'
+end 'ErrorRead'

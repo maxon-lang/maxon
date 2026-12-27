@@ -176,7 +176,7 @@ public function tracedUnderOrder(caseDir FilePath, arguments StringArray, hold S
 	var environment = cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}"))
 	if hold != "" then environment.upsert(TraceHoldVariable, value: hold.clone())
 	var compiler = spawnServer(testedCompilerPath(), arguments: words, environment: Environment.inheritUpdating(environment), what: what)
-	var errors = errorsWithDump(compiler, what: what)
+	var errors = serverErrorReader(compiler, what: what)
 	if hold != "" 'held'
 		let heldLine = "trace: held at {hold}"
 		var said = ""
@@ -192,13 +192,12 @@ public function tracedUnderOrder(caseDir FilePath, arguments StringArray, hold S
 		try Expect.isTrue(said.contains(heldLine), message: "{what} ended its standard error before it said `{heldLine}`; it said: {said}")
 		compiler.closeStdin()
 	end 'held'
-	let reading = async textToEnd(errors, stream: "standard error of {what}")
+	var rest = ErrorRead.over(errors, compiler: compiler, what: what)
 	let status = try compiler.wait(WaitDeadline.within(OrderedTraceBoundMs)) otherwise (e) 'unended'
-		let dumped = await reading
+		let report = rest.unended(OrderedTraceBoundMs, since: "its release", failure: e)
 		compiler.release()
-		panic("{unendedReport(what, boundMs: OrderedTraceBoundMs, since: "its release", failure: e, errors: dumped)}")
+		panic("{report}")
 	end 'unended'
-	_ = await reading
 	if hold == "" then compiler.closeStdin()
 	compiler.release()
 	return status

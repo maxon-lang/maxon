@@ -106,12 +106,14 @@ public function finishedAfterRelease(mutates build StreamingSubprocess, consumes
 end 'finishedAfterRelease'
 
 function finishedReading(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader, heard String, what String, hold String, boundMs WaitDeadlineMs) returns HeldRun throws TestFailure
+	var rest = ErrorRead.over(stderr, compiler: build, what: what)
 	let status = try build.wait(WaitDeadline.within(boundMs)) otherwise (failure) 'notExited'
-		try abandoned(build, reason: "{what} did not end within {boundMs} ms of the test letting go of it, held while {hold} ({failure.displayReason()}). It had said on standard error: {heard}")
+		let report = rest.unended(boundMs, since: "the test letting go of it, held while {hold}", failure: failure)
+		try abandoned(build, reason: "{report}. It had said before: {heard}")
 		panic("harness: an abandoned build throws")
 	end 'notExited'
 	let said = textToEnd(stdout, stream: "standard output of {what}")
-	let complained = textToEnd(stderr, stream: "standard error of {what}")
+	let complained = rest.text()
 	build.release()
 	return HeldRun.of(status, stdout: said, stderr: "{heard}{complained}")
 end 'finishedReading'

@@ -86,6 +86,7 @@ end 'dapRunGatedSession'
 // (`configurationDone` answers before its `stopped` event), so nothing read is dropped.
 public type DapClient
 	var process as StreamingSubprocess
+	var errors as harness.ErrorRead
 	var reader as harness.FramedReader
 	var nextSequenceNumber as DapSequenceNumber
 	var stashed as StringArray
@@ -97,19 +98,20 @@ public type DapClient
 		let what = "`{binary.path} {DapCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: environment, what: what)
 		let out = harness.serverOutput(spawned, what: what)
-		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), asked: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
+		let errors = harness.ErrorRead.beside(spawned, what: what)
+		return Self{process: spawned, errors: errors, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), asked: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
 	end 'start'
 
-	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time. Its standard error is
-	// read only once it has exited: a read of a live adapter's would wait for it.
+	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time.
 	public function release(mutates self) returns DapAdapterExit
 		self.process.closeStdin()
 		let status = try self.process.wait(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
 			_ = self.process.endTree()
+			let report = self.errors.unended(AdapterExitDeadlineMs, since: "its stdin closing", failure: failure)
 			self.process.release()
-			return DapAdapterExit.failed("the adapter did not exit within {AdapterExitDeadlineMs} ms of its stdin closing ({failure.displayReason()}), so it was ended")
+			return DapAdapterExit.failed(report)
 		end 'unexited'
-		self.adapterErrors = harness.serverErrors(self.process)
+		self.adapterErrors = self.errors.text()
 		self.process.release()
 		if not status.isSuccess() then return DapAdapterExit.failed("the adapter {status.description()} when its stdin closed, where a session that ended cleanly exits 0")
 		return DapAdapterExit.clean
@@ -126,10 +128,11 @@ public type DapClient
 	public function endOf(mutates self, signal Signal) returns TerminationStatus
 		let status = try self.process.wait(WaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
 			_ = self.process.endTree()
+			let report = self.errors.unended(AdapterExitDeadlineMs, since: "{signal}", failure: failure)
 			self.process.release()
-			panic("the adapter did not exit within {AdapterExitDeadlineMs} ms of {signal}: {failure.displayReason()}")
+			panic("{report}")
 		end 'unexited'
-		self.adapterErrors = harness.serverErrors(self.process)
+		self.adapterErrors = self.errors.text()
 		self.process.release()
 		return status
 	end 'endOf'
