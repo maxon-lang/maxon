@@ -21,10 +21,16 @@
 
 	let testMostRounds = 16 as Count
 
-	// 100 ms at profileRate, which is 100 a second, are 10 samples a round.
-	let testComputeNanos = 100000000 as Count
+	// A round's green thread computes until its thread has this many samples more: Linux looks at a thread's clock at its own tick,
+	// so on a busy machine no span of processor time is sure of one.
+	let testRoundSamples = 5 as Count
 
 	let testLeast = 15 as Count
+
+	let testTurnNanos = 1000000 as Count
+
+	// testSampledNanos bounds the processor time of a round, within the runner's deadline.
+	let testSampledNanos = 5000000000 as Count
 
 	// What a round's green thread leaves of its thread: the context, the number and the timer's word.
 	let testContextOffset = 0 as Count
@@ -41,13 +47,30 @@
 	function testEndsComputing(g Count) returns Count
 		let words = greenArgument(g, index: 0)
 		_ = schedPin()
-		computeFor(testComputeNanos)
+		testSampled(cpuProfileMade(schedulerOfThread()))
 		let context = __Raw.threadContext()
 		__Raw.storeWord(words, offset: testContextOffset, value: context)
 		__Raw.storeWord(words, offset: testNumberOffset, value: threadNumber(context))
 		__Raw.storeWord(words, offset: testTimerOffset, value: timerOf(context))
 		return 0
 	end 'testEndsComputing'
+
+	// testSampled computes until the round's samples have come.
+	function testSampled(profile Count)
+		let start = clockNanosOf(linuxClockThreadCpu)
+		let before = testTaken(profile)
+		let enough = __Raw.wrappingAdd(before, right: testRoundSamples)
+		while __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start) < testSampledNanos 'computes'
+			computeFor(testTurnNanos)
+			if testTaken(profile) >= enough then return
+		end 'computes'
+		panic("{testSampledNanos} ns of processor time brought the thread from {before} samples to {testTaken(profile)}, with {samplesTaken(profile)} of any thread and {samplesLostOf(profile)} lost")
+	end 'testSampled'
+
+	// testTaken is how many samples the profile has of the green threads.
+	function testTaken(profile Count) returns Count
+		return samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testEndsComputing"))
+	end 'testTaken'
 #endif
 
 function main() returns ExitCode
@@ -59,7 +82,7 @@ function main() returns ExitCode
 		let profile = sourcedRingProfileBegun()
 		// Threads are numbered as they are made.
 		let lastBefore = __Raw.loadAcquire(scheduler, offset: schedMachinesOffset)
-		// Main holds its own thread, so that the green threads that end run on others.
+		// Main holds a thread, so that the green threads that end run on others.
 		_ = schedPin()
 		let words = keep(testWordsBytes)
 		var born = 0 as Count
@@ -70,18 +93,21 @@ function main() returns ExitCode
 			rounds = __Raw.wrappingAdd(rounds, right: 1)
 			fillWords(words, bytes: testWordsBytes, word: 0)
 			_ = lotAwaited(lotStarted(__Raw.codeAddress("testEndsComputing"), argument: words, count: 1), count: 1)
+			let context = __Raw.loadWord(words, offset: testContextOffset)
 			let number = __Raw.loadWord(words, offset: testNumberOffset)
 			let timer = __Raw.loadWord(words, offset: testTimerOffset)
 			if number > lastBefore then born = __Raw.wrappingAdd(born, right: 1)
 			timed = timed and timer != 0
-			if not lookUntil(UnsignalledState.goneFromContext(__Raw.loadWord(words, offset: testContextOffset), number: number), withinNanos: testLeavesNanos) then panic("the thread never ended")
+			// Main may have come to hold another thread than its own, and then one green thread runs on main's.
+			if not endsWithItsGreen(context) then continue 'rounds'
+			if not lookUntil(UnsignalledState.goneFromContext(context, number: number), withinNanos: testLeavesNanos) then panic("the thread never ended")
 			if timer != 0 then deleted = deleted and failed(__Raw.syscall1(linuxSysTimerDelete, arg1: __Raw.wrappingSub(timer, right: 1)))
 		end 'rounds'
 		_ = schedUnpin()
 		reportIs("threads started while the profile ran", ok: born == testBornRounds)
 		reportIs("each had a timer", ok: timed)
 		reportIs("each timer is deleted with its thread", ok: timed and deleted)
-		reportIs("the threads are sampled", ok: samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testEndsComputing")) >= testLeast)
+		reportIs("the threads are sampled", ok: testTaken(profile) >= testLeast)
 		ringProfileEnded(profile)
 	#endif
 	return 0

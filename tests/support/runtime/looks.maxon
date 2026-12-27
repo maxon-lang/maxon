@@ -58,6 +58,9 @@
 		// A thread is gone from its context, or another has it: the word that says so is the last that the thread stores, past any that could
 		// wake a waiter.
 		goneFromContext(thread Count, number Count)
+		// No thread has a processor handed to it that it has not taken: one that the scheduler starts takes it once it has met the CPU profile
+		// (workerMain), and tells nobody. One that is woken has one for a moment too.
+		birthsOver
 		// A thread of this process is out of the system's table: its exit comes after the last store that it makes (Linux).
 		threadLeftSystem(id Count)
 		// A signal's handler stands at its hold: it takes no lock (handlerHold), so its mark wakes nobody.
@@ -135,6 +138,7 @@
 			sleepsInCall(pid) gives isInCall(pid)
 			storedAtNoCall(address, was) gives __Raw.loadAcquire(address, offset: 0) != was
 			goneFromContext(thread, number) gives __Raw.loadAcquire(thread, offset: contextEndOffset) == threadEndGone or threadNumber(thread) != number
+			birthsOver gives noProcHandedOver(schedulerOfThread())
 			threadLeftSystem(id) gives hasThreadLeft(id)
 			handlerHeld(mark) gives testHeld(schedulerOfThread(), bits: mark)
 			threadWaits(thread) gives isWaiting(thread)
@@ -145,6 +149,20 @@
 	export function threadNumber(context Count) returns Count
 		return __Raw.loadWord(threadBlock(context), offset: threadBlockMachineOffset)
 	end 'threadNumber'
+
+	// endsWithItsGreen is whether the thread of a context ends once a green thread has finished pinned to it, as each does but main's (retireMain).
+	export function endsWithItsGreen(context Count) returns bool
+		return context != __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
+	end 'endsWithItsGreen'
+
+	function noProcHandedOver(scheduler Count) returns bool
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if __Raw.loadAcquire(thread, offset: contextNextProcOffset) != noProc then return false
+			thread = __Raw.loadAcquire(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return true
+	end 'noProcHandedOver'
 
 	function exitIsOver(open Count) returns bool
 		let record = processHold(open)

@@ -408,11 +408,17 @@ function testRenewed(context Count)
 	endTestThread(context)
 end 'testRenewed'
 
+// What testAfterMain says at testDoneOffset where it came to run on main's thread.
+let testOnMains = 2 as Count
+
 // testAfterMain outlives main on another thread than main's, which then stops for the drain's end.
 function testAfterMain(g Count) returns Count
 	let row = greenArgument(g, index: 0)
 	let main = __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
-	if __Raw.threadContext() == main then panic("the green thread that outlives main runs on main's thread")
+	if __Raw.threadContext() == main 'mains'
+		__Raw.storeRelease(row, offset: testDoneOffset, value: testOnMains)
+		return 0
+	end 'mains'
 	__Raw.storeRelease(row, offset: testDoneOffset, value: set)
 	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRowNanos)
 	while __Raw.loadAcquire(main, offset: contextStoppedOffset) == unset and monotonicNanos() < deadline 'running'
@@ -424,10 +430,15 @@ end 'testAfterMain'
 
 function testDrain()
 	let row = keep(testRowBytes)
-	_ = testStarted(__Raw.codeAddress("testAfterMain"), row: row)
-	while __Raw.loadAcquire(row, offset: testDoneOffset) == unset 'starting'
-		procyield(testReadPause)
-	end 'starting'
+	// Main may run on another thread than its own, which then may take the green thread.
+	while __Raw.loadAcquire(row, offset: testDoneOffset) != set 'places'
+		__Raw.storeRelease(row, offset: testDoneOffset, value: unset)
+		_ = testStarted(__Raw.codeAddress("testAfterMain"), row: row)
+		while __Raw.loadAcquire(row, offset: testDoneOffset) == unset 'starting'
+			procyield(testReadPause)
+		end 'starting'
+		if __Raw.loadAcquire(row, offset: testDoneOffset) == testOnMains then sleepMs(0)
+	end 'places'
 end 'testDrain'
 
 // The mark is macOS's.

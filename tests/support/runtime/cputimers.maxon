@@ -1,6 +1,7 @@
 // SIGPROF as the thread that takes it counts it: the action of SIGPROF is the runtime's handler of the preemption signal, whose code a
 // thread of the test sets (contextSignalCodeOffset) to one that counts the signal in a record of the thread's own, by what sent it.
 // Linux alone has the timers that send it.
+// with: runtime/looks
 
 #if os(Linux)
 	// A record counts the periods of the timer that the thread's context names, those of any other timer of timer_create, and the signals of
@@ -101,6 +102,9 @@
 		if failed(__Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitSigpending, arg3: limit, arg4: 0)) then panic("the limit of queued signals was not lowered")
 	end 'refuseTimers'
 
+	// birthsNanos bounds timersLeft's wait, within the runner's 10 seconds.
+	let birthsNanos = 8000 * nanosPerMilli
+
 	// No test sets a period above this.
 	let testSecondsMost = 1000 as Count
 
@@ -124,8 +128,14 @@
 	end 'timevalMicros'
 
 	// timersLeft is how many timers of timer_create the process has that no thread's context names: each of the ids below a new timer's,
-	// since Linux gives none again. It takes the running thread's timer away, and nothing may arm or delete one meanwhile.
+	// since Linux gives none again. It takes the running thread's timer away, and nothing may arm or delete one meanwhile: no
+	// profile runs, no thread of the test's joins one, and a thread that the scheduler started before the last stop is waited for here.
 	export function timersLeft() returns Count
+		// Counted as holding a lock, so that the look yields: a sleep's end has a processor handed to an idle thread, which the next look would find.
+		locksHeldStep(1)
+		let born = lookUntil(UnsignalledState.birthsOver, withinNanos: birthsNanos)
+		locksHeldStep(stepDown)
+		if not born then panic("a thread that the scheduler started was never born")
 		_ = schedPin()
 		if not ownTimerMade(1) then panic("the thread was refused a timer")
 		let probe = __Raw.wrappingSub(timerOf(__Raw.threadContext()), right: 1)

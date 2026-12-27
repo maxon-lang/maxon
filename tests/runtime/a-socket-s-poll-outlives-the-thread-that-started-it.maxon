@@ -1,8 +1,9 @@
 // A socket's poll goes on past the end of the thread that started it: Windows cancels what a thread has under way as it exits, but for
 // a handle bound to a completion port. A green thread pinned to its thread starts the poll of a socket and finishes, and once its thread
-// has exited another waits on that poll and is readied by it. Main keeps to its own thread, which never exits.
+// has exited another waits on that poll and is readied by it. Main holds a thread, so that the one that exits is another.
 // with: runtime/calls
 // with: runtime/drains
+// with: runtime/looks
 // with: runtime/members
 // with: runtime/polls
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
@@ -17,7 +18,10 @@ function main() returns ExitCode
 	giveClaimBack(scheduler)
 	let entry = pairEntry(record)
 	let thread = newWord()
-	_ = greenAwait(startParty(__Raw.codeAddress("testPoller"), argument: entry, second: thread))
+	// Main may have come to hold another thread than its own, and then one green thread runs on main's, which never exits, and starts no poll.
+	while __Raw.loadWord(thread, offset: 0) == 0 'started'
+		_ = greenAwait(startParty(__Raw.codeAddress("testPoller"), argument: entry, second: thread))
+	end 'started'
 	let handle = __Raw.loadWord(thread, offset: 0)
 	enterBlocking()
 	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: waitForever))
@@ -39,6 +43,7 @@ end 'main'
 // testPoller starts the poll for a wait to read and leaves main a handle of the thread that it ends.
 function testPoller(g Count) returns Count
 	_ = schedPin()
+	if not endsWithItsGreen(__Raw.threadContext()) then return 0
 	if not pollWant(greenArgument(g, index: 0), mode: eventRead) then panic("the poll was refused")
 	__Raw.storeWord(greenArgument(g, index: 1), offset: 0, value: ownThreadHandle())
 	return 0
