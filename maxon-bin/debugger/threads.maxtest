@@ -79,14 +79,14 @@ test 'a green thread that the list of a frozen world holds has the status it had
 	end 'statuses'
 end 'a green thread that the list of a frozen world holds has the status it had'
 
-test 'a green thread is found by its id and its record, and run by the OS thread whose context names it'
+test 'a green thread is found by its id and its record, and run by the OS thread that runs it'
 	let layout = contractLayout()
 	var greens = GreenRecords.create(0)
 	greens.push(GreenRecord.at(0x100, bytes: greenBytes(layout, id: 1, status: layout.running, sp: 0), layout: layout))
 	greens.push(GreenRecord.at(0x200, bytes: greenBytes(layout, id: 2, status: layout.waiting, sp: 0x6000), layout: layout))
 	var os = OsGreens.create(0)
-	os.push(OsGreen.make(7, green: 0x100))
-	os.push(OsGreen.make(8, green: 0))
+	os.push(OsGreen.make(7, named: 0x100, runs: 0x100))
+	os.push(OsGreen.make(8, named: 0, runs: 0))
 	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: os, greens: greens)
 	let runner = threads.runner(0x100)
 	if not runner.isSome() or runner.unwrap() != 7 then panic("the running green thread has no runner 7")
@@ -97,7 +97,7 @@ test 'a green thread is found by its id and its record, and run by the OS thread
 	let id = threads.idOfRecord(0x200)
 	if not id.isSome() or id.unwrap() != 2 then panic("the record of green thread 2 has no id 2")
 	if threads.idOfRecord(0x300).isSome() then panic("an address no green thread's record is at has an id")
-end 'a green thread is found by its id and its record, and run by the OS thread whose context names it'
+end 'a green thread is found by its id and its record, and run by the OS thread that runs it'
 
 // The image of the places' tests: main, the program's, and monitorMain, the runtime's, over the offsets 0 to 16 and 16 to 32, and
 // the memory of the threads under it, at systemMemoryBase: the key of the context slot, 0, the contexts the threads' slots name,
@@ -210,7 +210,7 @@ function systemStands() returns ThreadStands
 	let engine = systemEngine()
 	var os = OsGreens.create(0)
 	for t in [recordedThread, unrecordedThread, runtimeThread, programBelowThread, contextlessThread] 'os'
-		os.push(OsGreen.make(t, green: 0))
+		os.push(OsGreen.make(t, named: 0, runs: 0))
 	end 'os'
 	let view = threadsView(engine, threads: ProgramThreads.make(layout.clone(), scheduler: 0, os: os, greens: GreenRecords.create(0)))
 	var stands = ThreadStands.create(0)
@@ -342,3 +342,266 @@ test 'a green thread that has not run stands in rt.greenStart, which nothing cal
 	let unrun = parkedNames(parkedStubEnd, recorded: mainReturn)
 	if unrun != "rt.greenStart" then panic("a green thread that has not run walks as '{unrun}'")
 end 'a green thread that has not run stands in rt.greenStart, which nothing called'
+
+// The cases of which OS thread runs a green thread, on an x64 Linux program over the walk's functions: green thread 1, whose
+// context two OS threads, a and b, may name. A walk of it from its switch record is parkedListing, from a thread that runs it
+// runningListing, and a walk of an OS thread's own stack is schedulerListing.
+let aThread = 1 as Count
+
+let bThread = 2 as Count
+
+let aBase = 0x2010 as Count
+
+let bBase = 0x2018 as Count
+
+let aContext = 0x2100 as Count
+
+let bContext = 0x2200 as Count
+
+let aOwnSwitch = 0x2180 as Count
+
+let bOwnSwitch = 0x2280 as Count
+
+let sceneGreen = 0x2600 as Count
+
+let sceneScheduler = 0x3000 as Count
+
+let sceneMemoryWords = 2048 as Count
+
+// The stacks: a thread's own of 1024 bytes under its root, the green thread's of the smallest class under greenHigh, and b's
+// signal stack, whose signal frame is at sceneSignalFrame.
+let aOwnRoot = 0x3800 as Count
+
+let bOwnRoot = 0x3C00 as Count
+
+let greenHigh = 0x4800 as Count
+
+// The span of a stack that the green thread has gone over to, which holds no word of the one above.
+let movedSpan = 0x6800 as Count
+
+let bSignalStack = 0x5000 as Count
+
+let sceneSignalFrame = 0x5400 as Count
+
+// The handler's frame pointer, whose record returns into the trampoline, which leaves the stack pointer at the signal frame.
+let handlerFp = 0x53F0 as Count
+
+let greenRunSp = 0x46C0 as Count
+
+let greenParkFp = 0x4700 as Count
+
+let greenWaitFp = 0x4720 as Count
+
+let greenMainFp = 0x4740 as Count
+
+let greenSwitchSp = 0x46E0 as Count
+
+let parkedListing = "runtime::wait main rt.entry"
+
+let runningListing = "runtime::park runtime::wait main rt.entry"
+
+let schedulerListing = "runtime::park rt.threadStart"
+
+// The place in runtime::park where a thread's registers or its system record stand.
+let inPark = walkParkStart + 8
+
+// sceneWords is the memory of the cases with the green thread's record at a status and on a stack of a span, its frames on
+// the stack that ends at greenHigh, and each OS thread's on its own.
+function sceneWords(status Count, span Count) returns project.CountList
+	var words = project.CountList.create(0)
+	for i in 0 upto sceneMemoryWords 'zero'
+		words.push(0)
+	end 'zero'
+	let layout = contractLayout()
+	placeWalkWord(words, address: walkMainContextAt, value: sceneScheduler)
+	placeWalkWord(words, address: plus(sceneScheduler, by: layout.allGreens), value: sceneGreen)
+	placeWalkWord(words, address: aBase, value: aContext)
+	placeWalkWord(words, address: bBase, value: bContext)
+	for (context, root) in [(aContext, aOwnRoot), (bContext, bOwnRoot)] 'threads'
+		placeWalkWord(words, address: plus(context, by: figureNamed(mxdbg.ContextStackGuardOffsetFigureName)), value: minus(root, by: 0x400))
+		placeWalkWord(words, address: plus(context, by: figureNamed(mxdbg.ContextStackRootOffsetFigureName)), value: root)
+		let ownFp = minus(root, by: 0xE0)
+		placeWalkWord(words, address: minus(ownFp, by: 0x20), value: plus(walkThreadStartStart, by: 8))
+		placeRecord(words, at: ownFp, saved: 0, returnsTo: walkOutsideImage)
+	end 'threads'
+	placeWalkWord(words, address: plus(bContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: bSignalStack)
+	var record = greenBytes(layout, id: 1, status: status, sp: greenSwitchSp)
+	putWord(record, at: layout.stack, value: span)
+	putWord(record, at: layout.hold, value: layout.notHeld)
+	putWord(record, at: plus(layout.switchRecord, by: layout.switchRbp), value: greenWaitFp)
+	for at in 0 upto layout.recordBytes / wordBytes 'record'
+		placeWalkWord(words, address: plus(sceneGreen, by: at * wordBytes), value: word(record, at: at * wordBytes, width: wordBytes))
+	end 'record'
+	placeWalkWord(words, address: greenSwitchSp, value: walkWaitReturn)
+	placeWalkWord(words, address: plus(greenRunSp, by: 0x20), value: walkWaitReturn)
+	placeRecord(words, at: greenParkFp, saved: greenWaitFp, returnsTo: walkWaitReturn)
+	placeRecord(words, at: greenWaitFp, saved: greenMainFp, returnsTo: walkMainReturn)
+	placeRecord(words, at: greenMainFp, saved: 0, returnsTo: walkEntryReturn)
+	return words
+end 'sceneWords'
+
+// namesGreen makes a context name the green thread, its last switch onto the stack of a switch record.
+function namesGreen(mutates words project.CountList, context Count, onto Count)
+	placeWalkWord(words, address: plus(context, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: sceneGreen)
+	placeWalkWord(words, address: plus(context, by: figureNamed(mxdbg.ContextSwitchToOffsetFigureName)), value: onto)
+end 'namesGreen'
+
+function greenSwitchRecord() returns Count
+	return plus(sceneGreen, by: contractLayout().switchRecord)
+end 'greenSwitchRecord'
+
+// recordsCall writes a context's system record.
+function recordsCall(mutates words project.CountList, context Count, sp Count, fp Count, pc Count)
+	let record = contractRecord()
+	placeWalkWord(words, address: plus(context, by: plus(record.at, by: record.sp)), value: sp)
+	placeWalkWord(words, address: plus(context, by: plus(record.at, by: record.fp)), value: fp)
+	placeWalkWord(words, address: plus(context, by: plus(record.at, by: record.pc)), value: pc)
+end 'recordsCall'
+
+function sceneThread(thread Count, pc Count, sp Count, fp Count) returns ShownThread
+	return ShownThread.make(thread, registers: stoppedRegisters(ast.TargetArch.x64, pc: pc, sp: sp, fp: fp, link: 0))
+end 'sceneThread'
+
+// onScheduler is a thread stopped in runtime code on its own stack.
+function onScheduler(thread Count) returns ShownThread
+	let fp = minus(aOwnRoot if thread == aThread else bOwnRoot, by: 0xE0)
+	return sceneThread(thread, pc: inPark, sp: minus(fp, by: 0x40), fp: fp)
+end 'onScheduler'
+
+// onGreen is a thread stopped in runtime code on the green thread's stack.
+function onGreen(thread Count) returns ShownThread
+	return sceneThread(thread, pc: inPark, sp: greenRunSp, fp: greenWaitFp)
+end 'onGreen'
+
+function sceneEngine(words project.CountList, shown ShownThreads) returns DebugEngine with CodeHost
+	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: shown.clone(), stack: WordMemory.of(walkMemoryBase, words: words.clone()), codeEnd: walkCodeEnd)
+	host.bases.insert(aThread, value: aBase)
+	host.bases.insert(bThread, value: bBase)
+	return DebugEngine.make(host, reader: walkSidecar("x64-linux", prologue: x64FramedPrologue), textRva: 0, budgetMs: 1000)
+end 'sceneEngine'
+
+// sceneText is what `threads` and a backtrace say of the green thread: its status, the OS thread said to run it, the green
+// thread each shown OS thread is said to run, and the green thread's frames.
+function sceneText(words project.CountList, shown ShownThreads) returns String
+	let engine = sceneEngine(words, shown: shown)
+	let threads = programThreads(engine).unwrap()
+	let view = threadsView(engine, threads: threads)
+	let green = (try view.green.get(0) otherwise panic("`threads` lists no green thread")).clone()
+	var text = "{green.status} on {optionalThreadText(green.os)}; runs"
+	for thread in [aThread, bThread] 'threads'
+		var said = Option.none as Option with Count
+		for row in view.os 'rows'
+			if row.id == thread then said = row.green.clone()
+		end 'rows'
+		let stopped = greenOfThread(engine, thread: thread)
+		if optionalThreadText(stopped) != optionalThreadText(said) then panic("`threads` and a stop report differ on the green thread of thread {thread}")
+		text = "{text} {optionalThreadText(said)}"
+	end 'threads'
+	var names = StringArray.create(0)
+	for frame in greenFrames(engine, threads: threads, record: threads.recordWithId(1).unwrap()) 'frames'
+		names.push(engine.reader.nameOf(engine.reader.funcs, i: engine.reader.functionAt(lookupOffset(frame, textBase: 0)).unwrap()))
+	end 'frames'
+	return "{text}; {names.joined(separator: " ")}"
+end 'sceneText'
+
+function optionalThreadText(id Option with Count) returns String
+	if not id.isSome() then return "-"
+	return "{id.clone().unwrap()}"
+end 'optionalThreadText'
+
+function expectScene(what String, words project.CountList, shown ShownThreads, wanted String)
+	let said = sceneText(words, shown: shown)
+	if said != wanted then panic("{what}: '{said}', not '{wanted}'")
+end 'expectScene'
+
+// parkHoldReason is why the green thread cannot be held, "unwritable" where nothing refuses it before the write, which the
+// host of these cases refuses.
+function parkHoldReason(words project.CountList, shown ShownThreads) returns String
+	var engine = sceneEngine(words, shown: shown)
+	return changeHold(engine, id: 1, holding: true).reason.clone()
+end 'parkHoldReason'
+
+test 'a green thread that one thread names after it wrote the status of its park runs on none, and its calls come of its switch record'
+	var words = sceneWords(contractLayout().waiting, span: greenHigh)
+	namesGreen(words, context: aContext, onto: aOwnSwitch)
+	expectScene("the thread has left the stack", words: words, shown: [onScheduler(aThread)], wanted: "waiting on -; runs - -; {parkedListing}")
+	let held = parkHoldReason(words, shown: [onScheduler(aThread)])
+	if held != unwritableReason then panic("a parked green thread that a thread still names is refused a hold: {held}")
+end 'a green thread that one thread names after it wrote the status of its park runs on none, and its calls come of its switch record'
+
+test 'a green thread that two threads name, one that parked it and one before its switch onto it, runs on neither'
+	let layout = contractLayout()
+	var words = sceneWords(layout.running, span: greenHigh)
+	namesGreen(words, context: aContext, onto: aOwnSwitch)
+	namesGreen(words, context: bContext, onto: bOwnSwitch)
+	let wanted = "running on -; runs - -; {parkedListing}"
+	expectScene("a then b", words: words, shown: [onScheduler(aThread), onScheduler(bThread)], wanted: wanted)
+	expectScene("b then a", words: words, shown: [onScheduler(bThread), onScheduler(aThread)], wanted: wanted)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	expectScene("the switch is told and the stack pointer is b's own", words: words, shown: [onScheduler(aThread), onScheduler(bThread)], wanted: wanted)
+end 'a green thread that two threads name, one that parked it and one before its switch onto it, runs on neither'
+
+test 'a green thread that a thread is about to run cannot be held, whether or not that thread has written its status'
+	let layout = contractLayout()
+	for status in [layout.runnable, layout.running] 'statuses'
+		var words = sceneWords(status, span: greenHigh)
+		namesGreen(words, context: bContext, onto: bOwnSwitch)
+		let held = parkHoldReason(words, shown: [onScheduler(bThread)])
+		if held != threadIsRunningReason then panic("a green thread of the status {status} that a thread goes to run is not refused a hold: {held}")
+	end 'statuses'
+end 'a green thread that a thread is about to run cannot be held, whether or not that thread has written its status'
+
+test 'a green thread that two threads name, one on its stack, runs on that one, in either order of the list'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: aContext, onto: aOwnSwitch)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	let wanted = "running on {bThread}; runs - 1; {runningListing}"
+	expectScene("a then b", words: words, shown: [onScheduler(aThread), onGreen(bThread)], wanted: wanted)
+	expectScene("b then a", words: words, shown: [onGreen(bThread), onScheduler(aThread)], wanted: wanted)
+	if parkHoldReason(words, shown: [onScheduler(aThread), onGreen(bThread)]) != threadIsRunningReason then panic("a running green thread is not refused a hold")
+end 'a green thread that two threads name, one on its stack, runs on that one, in either order of the list'
+
+test 'a thread that switches off a green thread runs it until its stack pointer has left the stack'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: aContext, onto: aOwnSwitch)
+	expectScene("the switch is told", words: words, shown: [onGreen(aThread)], wanted: "running on {aThread}; runs 1 -; {runningListing}")
+end 'a thread that switches off a green thread runs it until its stack pointer has left the stack'
+
+test 'a green thread whose thread is off its stack for a call runs on that thread, by the thread\'s system record'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: aContext, onto: aOwnSwitch)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	recordsCall(words, context: bContext, sp: greenRunSp, fp: greenParkFp, pc: inPark)
+	let inSystem = sceneThread(bThread, pc: walkOutsideImage, sp: minus(bOwnRoot, by: 0x140), fp: 0)
+	expectScene("in a door", words: words, shown: [onScheduler(aThread), inSystem], wanted: "running on {bThread}; runs - 1; {runningListing}")
+end 'a green thread whose thread is off its stack for a call runs on that thread, by the thread\'s system record'
+
+// A move of a stack clears the record's pc and gives the green thread its new stack's span before it writes the record's stack
+// pointer anew: the thread's calls are then listed from its registers, which lead to none of the program's.
+test 'a green thread whose stack moves runs on the thread that moves it, whatever its record and its span say of each other'
+	var words = sceneWords(contractLayout().running, span: movedSpan)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	recordsCall(words, context: bContext, sp: greenRunSp, fp: greenParkFp, pc: 0)
+	expectScene("the records change", words: words, shown: [onScheduler(bThread)], wanted: "running on {bThread}; runs - 1; {schedulerListing}")
+end 'a green thread whose stack moves runs on the thread that moves it, whatever its record and its span say of each other'
+
+test 'a green thread whose thread is in a signal\'s handler runs on it where the signal stopped it on the green thread\'s stack'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	placeLinuxSigframe(words, arch: ast.TargetArch.x64, frame: sceneSignalFrame, pc: inPark, sp: greenRunSp, fp: greenWaitFp, link: 0)
+	placeWalkWord(words, address: minus(sceneSignalFrame, by: 8), value: walkSigreturnStart)
+	let handler = sceneThread(bThread, pc: plus(walkFaultStart, by: 8), sp: minus(sceneSignalFrame, by: 0x28), fp: handlerFp)
+	expectScene("in the handler", words: words, shown: [handler], wanted: "running on {bThread}; runs - 1; runtime::fault rt.sigreturn {runningListing}")
+end 'a green thread whose thread is in a signal\'s handler runs on it where the signal stopped it on the green thread\'s stack'
+
+// A handler that stopped a thread before its switch onto the green thread, and calls into the system, has a system record on
+// the signal stack, which names a call of the handler's and none of the green thread's.
+test 'a signal\'s handler that stopped a thread before its switch onto a green thread does not run it by its own call into the system'
+	var words = sceneWords(contractLayout().running, span: greenHigh)
+	namesGreen(words, context: bContext, onto: greenSwitchRecord())
+	placeLinuxSigframe(words, arch: ast.TargetArch.x64, frame: sceneSignalFrame, pc: inPark, sp: minus(bOwnRoot, by: 0x120), fp: minus(bOwnRoot, by: 0xE0), link: 0)
+	placeRecord(words, at: handlerFp, saved: 0, returnsTo: walkSigreturnStart)
+	recordsCall(words, context: bContext, sp: minus(sceneSignalFrame, by: 0x100), fp: handlerFp, pc: plus(walkFaultStart, by: 8))
+	let inSystem = sceneThread(bThread, pc: walkOutsideImage, sp: minus(sceneSignalFrame, by: 0x100), fp: 0)
+	expectScene("over the switch", words: words, shown: [inSystem], wanted: "running on -; runs - -; {parkedListing}")
+end 'a signal\'s handler that stopped a thread before its switch onto a green thread does not run it by its own call into the system'

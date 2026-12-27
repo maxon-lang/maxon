@@ -10137,9 +10137,16 @@ so the code at `run` must have released and freed what the behaviour holds by th
   threads are all idle but for held green threads is no deadlock, and the drain's end after `main` is not decided while one is
   listed (`drainDue`): it runs once its hold is lifted. A debugger that ends without lifting it ends the program too: Windows ends the
   debuggee with it, and on macOS the anchor of the debugger's run ends the program's group. One held while it waits, or before its first ready, is held
-  once it is readied. With no hold the check is a load of the scheduler, a load of the count and a compare. A debugger finds the context of an OS thread by the thread's base (its TEB on Windows, its TSD array on macOS) and `g.tlsOffset`, and the green thread it runs
-  by `contextGreenOffset`; the frames of one that is not running start at its switch record (`greenSwitchOffset`,
-  `switchSpOffset`, `switchRbpOffset`).
+  once it is readied. With no hold the check is a load of the scheduler, a load of the count and a compare. A debugger finds the context of an OS thread by the thread's base (its TEB on Windows, its TSD array on macOS) and `g.tlsOffset`, and the green thread that the context
+  names by `contextGreenOffset`. The name does not say that the thread runs it: `execute` writes it before the switch onto the
+  green thread, and `leaveGreen` empties it after the status of a park, by when another thread may run the green thread. A thread
+  runs the green thread that its context names where it is on that green thread's stack, at its registers or where a signal's
+  handler that it runs stopped it, or is off that stack for a call: its system record holds one whose stack pointer is not on the
+  signal stack, and its last switch went onto the green thread's switch record (`contextSwitchToOffset`). The record's `pc` is not
+  asked, nor the stack's bounds, since a move of the stack clears the one and changes the other while the thread is in the call.
+  The frames of a green thread that no thread runs start at its switch record (`greenSwitchOffset`,
+  `switchSpOffset`, `switchRbpOffset`). A hold is refused where a context names a green thread that does not wait: that thread
+  runs it or is about to, or has just yielded it, which its words do not tell from being about to run it.
 
 **The event queue** is how a green thread waits for the system. Nothing in it polls: a handle is registered once
 (`eventRegister`), a green thread that waits on it parks (`eventWait`), and the kernel queues an event, a completion

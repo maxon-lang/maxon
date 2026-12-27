@@ -133,20 +133,22 @@ end 'GreenRecord'
 
 typealias GreenRecords = Array with GreenRecord
 
-// OsGreen is an OS thread of the program and the green thread its context names it runs, 0 for none.
+// OsGreen is an OS thread of the program, the green thread its context names and the one it runs (runsNamed), 0 for none. A
+// context names a green thread from before its thread switches onto it until after the thread has switched back off.
 type OsGreen
 	var thread as Count
-	var green as Count
+	var named as Count
+	var runs as Count
 
-	static function make(thread Count, green Count) returns OsGreen
-		return OsGreen{thread: thread, green: green}
+	static function make(thread Count, named Count, runs Count) returns OsGreen
+		return OsGreen{thread: thread, named: named, runs: runs}
 	end 'make'
 end 'OsGreen'
 
 typealias OsGreens = Array with OsGreen
 
 // ProgramThreads is what a stopped program's threads are: the contract, the scheduler's record (0 for a program that has
-// none yet), each OS thread with the green thread it runs, and the green threads that live, at most one past what `threads`
+// none yet), each OS thread with its green threads, and the green threads that live, at most one past what `threads`
 // lists.
 type ProgramThreads
 	var layout as GreenLayout
@@ -158,13 +160,24 @@ type ProgramThreads
 		return ProgramThreads{layout: layout, scheduler: scheduler, os: os, greens: greens}
 	end 'make'
 
-	// runner is the OS thread that runs a green thread's record, none where no thread's context names it.
+	// runner is the OS thread that runs a green thread's record, none where no thread does.
 	function runner(address Count) returns Option with Count
 		for t in os 'threads'
-			if t.green == address then return Option.some(t.thread)
+			if t.runs == address then return Option.some(t.thread)
 		end 'threads'
 		return Option.none
 	end 'runner'
+
+	// taken is whether a thread has a green thread to run or runs it: one that goes to run it has passed execute's look at the
+	// hold. A thread that has parked one to wait names it for a moment yet, and will look again before it runs it. One that has
+	// just yielded one reads as one that goes to run it.
+	function taken(record GreenRecord) returns bool
+		if record.status == layout.waiting then return false
+		for t in os 'threads'
+			if t.named == record.address then return true
+		end 'threads'
+		return false
+	end 'taken'
 
 	// recordWithId is the live green thread of an id, none for an id no live green thread has.
 	function recordWithId(id Count) returns Option with GreenRecord
@@ -210,18 +223,49 @@ function schedulerRecord(engine DebugEngine with H, layout GreenLayout) uses H r
 	end 'context'
 end 'schedulerRecord'
 
-// osGreens are the program's OS threads, in the host's order, each with the green thread its context names: a thread that has
-// no context yet runs none.
+// osGreens are the program's OS threads, in the host's order, each with the green thread its context names and the one it
+// runs: a thread that has no context yet has none.
 function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
-		var green = 0 as Count
+		var named = 0 as Count
+		var runs = 0 as Count
 		let context = engine.frameWalk.contextOf(engine.host, base: engine.host.threadBase(t))
-		if context != 0 then green = engine.host.knownWord(plus(context, by: layout.contextGreen))
-		os.push(OsGreen.make(t, green: green))
+		if context != 0 then named = engine.host.knownWord(plus(context, by: layout.contextGreen))
+		if named != 0 and runsNamed(engine, thread: t, context: context, named: named, layout: layout) then runs = named
+		os.push(OsGreen.make(t, named: named, runs: runs))
 	end 'threads'
 	return os
 end 'osGreens'
+
+// runsNamed is whether a thread runs the green thread that its context names. The name alone does not say: execute writes it
+// before the switch onto the green thread, and leaveGreen empties it after the status of a park, by when another thread may
+// run the green thread.
+//
+// The thread runs it on its stack, at the registers or where a signal's handler stopped it, which the walk leads to, or off
+// that stack for a call: its system record holds one and its last switch went onto the green thread's. Neither the record's pc
+// nor the stack's bounds are asked, since a move of the stack clears the one and changes the other in such a call. A record
+// whose stack pointer is on the signal stack is of a handler's own call.
+function runsNamed(engine DebugEngine with H, thread Count, context Count, named Count, layout GreenLayout) uses H returns bool where H implements DebugHost
+	let called = engine.frameWalk.callSp(engine.host, context: context)
+	if called != 0 and engine.frameWalk.switchedTo(engine.host, context: context) == plus(named, by: layout.switchRecord) 'call'
+		if stackKeyAt(engine, thread: thread, sp: called) != StackName.signal(thread).key() then return true
+	end 'call'
+	let read = engine.host.registers(thread)
+	if not read.isSome() then return false
+	let registers = read.unwrap()
+	let green = StackName.green(engine.host.knownWord(plus(named, by: layout.id))).key()
+	if stackKeyAt(engine, thread: thread, sp: registers.stackPointer()) == green then return true
+	for frame in engine.framesFrom(contextSeed(registers), of: thread) 'frames'
+		if stackKeyAt(engine, thread: thread, sp: frame.sp) == green then return true
+	end 'frames'
+	return false
+end 'runsNamed'
+
+// stackKeyAt names the stack of a thread that holds a stack pointer, its green thread's the one its context names.
+function stackKeyAt(engine DebugEngine with H, thread Count, sp Count) uses H returns String where H implements DebugHost
+	return engine.frameWalk.placeOf(engine.host, base: engine.host.threadBase(thread), thread: thread, sp: sp).stack.key()
+end 'stackKeyAt'
 
 // liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past what
 // `threads` lists: a record that never held one has no id, and a finished one, a free one among them, is dead.
@@ -312,7 +356,7 @@ function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H r
 	var view = ThreadsView.make(threads.scheduler != 0)
 	for t in threads.os 'os'
 		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, stand: osStand(engine, thread: t.thread, view: engine.view.clone() if t.thread == engine.thread else StopView.hiding(0)))
-		if t.green != 0 then row.green = threads.idOfRecord(t.green)
+		if t.runs != 0 then row.green = threads.idOfRecord(t.runs)
 		view.os.push(row)
 	end 'os'
 	let listed = mostListedGreens if threads.greens.count() > mostListedGreens else threads.greens.count()
@@ -334,7 +378,7 @@ function greenOfThread(engine DebugEngine with H, thread Count) uses H returns O
 	if not read.isSome() then return Option.none
 	let threads = read.unwrap()
 	for t in threads.os 'os'
-		if t.thread == thread and t.green != 0 then return threads.idOfRecord(t.green)
+		if t.thread == thread and t.runs != 0 then return threads.idOfRecord(t.runs)
 	end 'os'
 	return Option.none
 end 'greenOfThread'
@@ -475,8 +519,8 @@ function selectionOf(engine DebugEngine with H, id Count) uses H returns GreenAn
 end 'selectionOf'
 
 // changeHold holds or lets go a green thread, a debugger's write into its record and the scheduler's count, while every
-// thread of the program is stopped: one an OS thread runs cannot be held, since execute checks the hold only before it runs
-// a green thread, and a second hold of a held one counts once.
+// thread of the program is stopped: one an OS thread has taken to run cannot be held (ProgramThreads.taken), since execute
+// checks the hold only before it runs a green thread, and a second hold of a held one counts once.
 function changeHold(mutates engine DebugEngine with H, id Count, holding bool) uses H returns GreenAnswer where H implements DebugHost
 	let action = GreenAction.park if holding else GreenAction.resume
 	let done = heldResult if holding else releasedResult
@@ -491,7 +535,7 @@ function holdAnswer(mutates engine DebugEngine with H, threads ProgramThreads, r
 	let holding = action == GreenAction.park
 	let isHeld = record.hold == layout.held
 	var refusal = ""
-	if holding and threads.runner(record.address).isSome() then refusal = threadIsRunningReason
+	if holding and threads.taken(record) then refusal = threadIsRunningReason
 	if not holding and not isHeld then refusal = notHeldReason
 	if refusal != "" then return GreenAnswer.make(action, id: Option.some(record.id), result: refusedAction, reason: refusal)
 	if holding == isHeld then return GreenAnswer.make(action, id: Option.some(record.id), result: done.clone(), reason: "")
