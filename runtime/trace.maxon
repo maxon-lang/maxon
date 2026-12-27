@@ -137,14 +137,13 @@ function stoppedRegister(registers Count, register SignalRegister) returns Count
 	#endif
 end 'stoppedRegister'
 
-// threadStack is whether the running thread's own stack holds an address of live stack, and what a walk of the records above it may
+// threadStack is whether the stack of context's thread holds an address of live stack, and what a walk of the records above it may
 // read, low up to high, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there,
 // but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
 // tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
 // is into the program's code.
-function threadStack(live Count, sets low Count, sets high Count) returns bool
+function threadStack(context Count, live Count, sets low Count, sets high Count) returns bool
 	#if os(Windows) or os(Linux) or os(macOS)
-		let context = __Raw.threadContext()
 		let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
 		let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
 		let top = __Raw.loadWord(context, offset: contextStackRootOffset)
@@ -189,7 +188,7 @@ function runningStack(live Count, sets low Count, sets high Count) returns Runni
 	if g != noGreen 'green'
 		if greenStackHolds(g, live: live, low: low, high: high) then return RunningStack.green
 	end 'green'
-	if not threadStack(live, low: low, high: high) then return RunningStack.neither
+	if not threadStack(context, live: live, low: low, high: high) then return RunningStack.neither
 	if g == noGreen or not leftGreenStack(context, g: g) then return RunningStack.thread
 	high = workerFrame(context)
 	return RunningStack.green
@@ -278,9 +277,9 @@ let notPreempted = 0 as Count
 
 // preemptedFrom is the stack pointer that the program's code was stopped with, where registers say that the thread stands in
 // rt.asyncPreempt with the frame pointer of that code: before the stub has made its frame record, which would lead to that code, and
-// after it has given the record up. No fault is taken there, so Windows, whose only stops are faults, never asks.
+// after it has given the record up.
 function preemptedFrom(registers Count) returns Count
-	#if os(Linux) or os(macOS)
+	#if os(Windows) or os(Linux) or os(macOS)
 		let stopped = stoppedRegister(registers, register: SignalRegister.pc)
 		if not inPreemptStub(stopped) then return notPreempted
 		let facts = __Raw.traceFactsAddress()
@@ -288,7 +287,13 @@ function preemptedFrom(registers Count) returns Count
 		let at = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: below)
 		let left = __Raw.wrappingSub(below, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
 		let sp = stoppedRegister(registers, register: SignalRegister.sp)
-		if at == 0 then return sp
+		if at == 0 'start'
+			#if os(Windows)
+				return __Raw.wrappingAdd(sp, right: wordBytes)
+			#else
+				return sp
+			#endif
+		end 'start'
 		#if arch(arm64)
 			// The release of the frame, and then the branch.
 			if left <= asyncPreemptArm64EpilogueBytes / 2 then return sp
@@ -371,7 +376,7 @@ function listAlone(registers Count, caller Count) returns Count
 	var fp as Count
 	var low as Count
 	var high as Count
-	_ = threadStack(failingStart(registers, own: caller, first: first, fp: fp), low: low, high: high)
+	_ = threadStack(__Raw.threadContext(), live: failingStart(registers, own: caller, first: first, fp: fp), low: low, high: high)
 	var line = traceLine(__Raw.frameBuffer(traceListBytes))
 	traceHeader(line)
 	while line != noLine 'lists'
@@ -442,7 +447,8 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 	var least = low
 	var most = high
 	var slot = 0 as Count
-	while nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'counted'
+	let context = __Raw.threadContext()
+	while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'counted'
 		calls = __Raw.wrappingAdd(calls, right: 1)
 	end 'counted'
 	let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
@@ -475,7 +481,7 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 				past = __Raw.wrappingAdd(past, right: leftOutEndBytes)
 			end 'cut'
 			pastHead = __Raw.wrappingAdd(pastHead, right: 1)
-			if not nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) then break 'calls'
+			if not nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) then break 'calls'
 			place = placeOfCall(returnHeld(g, slot: slot))
 		end 'calls'
 		if __Raw.loadWord(line, offset: traceSeenOffset) != unset or __Raw.loadWord(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
@@ -544,7 +550,7 @@ function leadsToRecordedCall(g Count, fp Count, low Count, high Count) returns b
 	var least = low
 	var most = high
 	var slot = 0 as Count
-	while nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'records'
+	while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'records'
 		if returnHeld(g, slot: slot) == called then return true
 	end 'records'
 	return false
@@ -573,7 +579,7 @@ function likelyReturn(g Count, registers Count, fp Count, low Count, high Count)
 	var most = high
 	var slot = 0 as Count
 	var listed = noReturn
-	if nextFrameRecord(g, frame: frame, low: least, high: most, slot: slot) 'framed'
+	if nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: least, high: most, slot: slot) 'framed'
 		if most == high then past = fp
 		listed = returnHeld(g, slot: slot)
 	end 'framed'
@@ -742,14 +748,13 @@ end 'frameWordsBytes'
 // above, as the 0 of the deepest frame is (emitDeepestFrame). A high below one record's room, as the 0 of a stack whose bound nothing
 // wrote, holds none.
 //
-// Where the chain ends on the running thread's own stack, below the frame record of the call that left the green thread's (runningStack),
+// Where the chain ends on context's thread's own stack, below the frame record of the call that left the green thread's (runningStack),
 // the walk goes on where the call left it, by the thread's system record, wherever the chain ended, since the system's code keeps in the
 // frame pointer what it likes: Go's unwinder, which goes from systemstack to the M's curg.
-function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
+function nextFrameRecord(context Count, g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
 	let record = frame
 	if not isRecord(record, low: low, high: high) 'ended'
 		slot = 0
-		let context = __Raw.threadContext()
 		if g == noGreen or context == noThread or not leftGreenStack(context, g: g) or high != workerFrame(context) then return false
 		let left = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
 		slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
@@ -778,12 +783,13 @@ function runningFrames(fp Count, into Count, most Count) returns Count
 	var low as Count
 	var high as Count
 	_ = runningStack(fp, low: low, high: high)
-	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	let context = __Raw.threadContext()
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	var frame = fp
 	var found = 0 as Count
 	var slot = 0 as Count
 	while found <= most 'frames'
-		if not nextFrameRecord(g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
+		if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then break 'frames'
 		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: returnHeld(g, slot: slot))
 		found = __Raw.wrappingAdd(found, right: 1)
 	end 'frames'

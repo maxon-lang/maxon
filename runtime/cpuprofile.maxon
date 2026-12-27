@@ -204,7 +204,7 @@
 	// handleProfileSignal gives SIGPROF its action, the first time.
 	function handleProfileSignal(profile Count)
 		if __Raw.loadWord(profile, offset: cpuProfileHandledOffset) == set then return
-		if not setAction(profileSignal, handler: __Raw.profileHandlerAddress(), flags: preemptActionFlags, blocked: everySignal) then panic("cannot set the action of SIGPROF")
+		if not setAction(profileSignal, handler: __Raw.profileHandlerAddress(), flags: preemptActionFlags, blocked: everySignal xor synchronousSignals) then panic("cannot set the action of SIGPROF")
 		__Raw.storeWord(profile, offset: cpuProfileHandledOffset, value: set)
 	end 'handleProfileSignal'
 
@@ -230,7 +230,7 @@
 	function setProfileRate(scheduler Count, profile Count, rate Count)
 		// No signal may find this thread with the spin word held. A SIGPROF that waits for the end of the block finds the thread with the mark
 		// of the profile that a stop has ended, or with none.
-		let blocked = everySignalBlocked()
+		let blocked = asynchronousSignalsBlocked()
 		let mark = profileMark(profile, rate: rate)
 		lockSamples(profile)
 		setProcessSource(rate)
@@ -484,7 +484,7 @@
 		let kind = rowKind(mapRowFields(map, row: row))
 		if kind == codeOutside then return placeAlone(place, flag: mxcpuSampleExternal, into: into, count: count)
 		if kind == codeOpaque then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
-		if not stackHolds(g, live: stackPointer, low: low, high: high) then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
+		if not stackHolds(context, g: g, live: stackPointer, low: low, high: high) then return placeAlone(place, flag: mxcpuSampleSystem, into: into, count: count)
 		__Raw.storeWord(into, offset: 0, value: place)
 		count = 1
 		// A return that was changed goes to code that has made the call it returns from, and so has its frame.
@@ -498,7 +498,7 @@
 			__Raw.storeWord(into, offset: wordBytes, value: returned)
 			count = 2
 		end 'own'
-		return sampleCallers(g, frame: frame, low: low, high: high, into: into, count: count)
+		return sampleCallers(context, g: g, frame: frame, low: low, high: high, into: into, count: count)
 	end 'sampleStack'
 
 	// placeAlone is the sample of an address with no caller.
@@ -509,8 +509,8 @@
 	end 'placeAlone'
 
 	// stackHolds is greenStackHolds of the running green thread's stack, or threadStack where the thread runs none.
-	function stackHolds(g Count, live Count, sets low Count, sets high Count) returns bool
-		if g == noGreen then return threadStack(live, low: low, high: high)
+	function stackHolds(context Count, g Count, live Count, sets low Count, sets high Count) returns bool
+		if g == noGreen then return threadStack(context, live: live, low: low, high: high)
 		return greenStackHolds(g, live: live, low: low, high: high)
 	end 'stackHolds'
 
@@ -523,20 +523,20 @@
 		let caller = g if g != noGreen and leftGreenStack(context, g: g) else noGreen
 		var low as Count
 		var high as Count
-		if not stackHolds(caller, live: __Raw.loadWord(record, offset: systemRecordSpOffset), low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
+		if not stackHolds(context, g: caller, live: __Raw.loadWord(record, offset: systemRecordSpOffset), low: low, high: high) then return placeAlone(stopped, flag: mxcpuSampleSystem, into: into, count: count)
 		__Raw.storeWord(into, offset: 0, value: placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(record, right: systemRecordPcOffset))))
 		count = 1
-		return sampleCallers(caller, frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into, count: count)
+		return sampleCallers(context, g: caller, frame: __Raw.loadWord(record, offset: systemRecordFpOffset), low: low, high: high, into: into, count: count)
 	end 'sampleOfCall'
 
 	// sampleCallers adds the return address of each frame record of a stack, from the one at frame up, and gives the flag of a stack that has
 	// more than a sample keeps. The return to rt.greenStart is no call's (placeOfCall).
-	function sampleCallers(g Count, frame Count, low Count, high Count, into Count, mutates count Count) returns Count
+	function sampleCallers(context Count, g Count, frame Count, low Count, high Count, into Count, mutates count Count) returns Count
 		var next = frame
 		var least = low
 		var most = high
 		var slot = 0 as Count
-		while nextFrameRecord(g, frame: next, low: least, high: most, slot: slot) 'records'
+		while nextFrameRecord(context, g: g, frame: next, low: least, high: most, slot: slot) 'records'
 			let returned = returnHeld(g, slot: slot)
 			if isStubStart(returned, start: traceFactsGreenStartOffset) then break 'records'
 			if count == mxcpuMostFrames then return mxcpuSampleTruncated

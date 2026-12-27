@@ -1,0 +1,89 @@
+// A walk of another thread's stack uses that thread's context for its worker stack bounds and its transition back to a green thread's
+// stack, and recovers the preempted code's stack pointer and instruction from rt.asyncPreempt on Windows too.
+// with: runtime/stops
+// unsupported-targets: wasm32-wasi
+//> other thread's worker stack bounds: yes
+//> other thread's green stack transition: yes
+//> preempted at stub entry: yes
+//> preempted inside stub prologue: yes
+//> preempted at stub return: yes
+
+let testStackBytes = stackGuardBytes + 16384 as Count
+
+function main() returns ExitCode
+	// A program that waits has the scheduler, so main runs on a green thread.
+	sleepMs(0)
+	let g = greenCurrent()
+	testReport("other thread's worker stack bounds", ok: testOtherThreadStack())
+	testReport("other thread's green stack transition", ok: testOtherThreadTransition(g))
+	testPreempted(g)
+	return 0
+end 'main'
+
+function testReport(what String, ok bool)
+	print("{what}: {"yes" if ok else "no"}\n")
+end 'testReport'
+
+function testOtherThreadStack() returns bool
+	let otherContext = keep(contextBytes)
+	let otherStack = keep(testStackBytes)
+	let top = __Raw.wrappingAdd(otherStack, right: testStackBytes)
+	__Raw.storeWord(otherContext, offset: contextStackGuardOffset, value: otherStack)
+	__Raw.storeWord(otherContext, offset: contextStackRootOffset, value: top)
+	let live = __Raw.wrappingAdd(otherStack, right: stackGuardBytes + 256)
+	var low as Count
+	var high as Count
+	let held = threadStack(otherContext, live: live, low: low, high: high)
+	return held and low == live and high == top
+end 'testOtherThreadStack'
+
+function testOtherThreadTransition(g Count) returns bool
+	let otherContext = keep(contextBytes)
+	let otherWorker = keep(testStackBytes)
+	let workerTop = __Raw.wrappingAdd(otherWorker, right: testStackBytes)
+	__Raw.storeWord(threadSwitch(otherContext), offset: switchSpOffset, value: workerTop)
+	let span = switchedStackSpan(g)
+	let savedSp = __Raw.wrappingAdd(spanLow(span), right: 256)
+	let savedFp = __Raw.wrappingAdd(spanLow(span), right: 512)
+	let savedPc = __Raw.codeAddress("main")
+	let record = __Raw.wrappingAdd(otherContext, right: contextSystemRecordOffset)
+	__Raw.storeWord(record, offset: systemRecordSpOffset, value: savedSp)
+	__Raw.storeWord(record, offset: systemRecordFpOffset, value: savedFp)
+	__Raw.storeWord(record, offset: systemRecordPcOffset, value: savedPc)
+	var frame = 0 as Count
+	var low = otherWorker
+	var high = workerFrame(otherContext)
+	var slot = 0 as Count
+	let ok = nextFrameRecord(otherContext, g: g, frame: frame, low: low, high: high, slot: slot)
+	return ok and slot == __Raw.wrappingAdd(record, right: systemRecordPcOffset) and frame == savedFp and low == savedSp and high == spanEnd(span)
+end 'testOtherThreadTransition'
+
+function testPreempted(g Count)
+	let stack = keep(testStackBytes)
+	let origSp = __Raw.wrappingSub(__Raw.wrappingAdd(stack, right: testStackBytes), right: 64)
+	let origFp = __Raw.wrappingAdd(origSp, right: 16)
+	let origPc = __Raw.codeAddress("main")
+	__Raw.storeWord(resumeSlot(origSp), offset: 0, value: origPc)
+	#if os(Windows)
+		let entrySp = resumeSlot(origSp)
+	#else
+		let entrySp = origSp
+	#endif
+	let entryRegs = stoppedWith(__Raw.asyncPreemptAddress(), stackPointer: entrySp, framePointer: origFp, link: 0)
+	testReport("preempted at stub entry", ok: preemptedFrom(entryRegs) == origSp and stoppedPlace(g, registers: entryRegs) == origPc and stoppedStackPointer(entryRegs) == origSp)
+	#if arch(arm64)
+		let frameBytes = asyncPreemptArm64FrameBytes
+		let endStep = 4 as Count
+		let returnSp = origSp
+	#else
+		let frameBytes = asyncPreemptX64FrameBytes
+		let endStep = 1 as Count
+		let returnSp = resumeSlot(origSp)
+	#endif
+	let prologueRegs = stoppedWith(__Raw.wrappingAdd(__Raw.asyncPreemptAddress(), right: 8), stackPointer: __Raw.wrappingSub(origSp, right: frameBytes), framePointer: origFp, link: 0)
+	testReport("preempted inside stub prologue", ok: preemptedFrom(prologueRegs) == origSp and stoppedPlace(g, registers: prologueRegs) == origPc)
+	let facts = __Raw.traceFactsAddress()
+	let preemptEnd = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))
+	let returnRegs = stoppedWith(__Raw.wrappingSub(preemptEnd, right: endStep), stackPointer: returnSp, framePointer: origFp, link: 0)
+	testReport("preempted at stub return", ok: preemptedFrom(returnRegs) == origSp and stoppedPlace(g, registers: returnRegs) == origPc)
+end 'testPreempted'
