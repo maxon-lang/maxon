@@ -1868,6 +1868,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 00:23:45 | ad92732e | maxon mcp serves MCP 2026-07-28, skills, debug session handles and described tools | 498245 | 8968 | 8616 | 8257 | 24938532 | 1886.2 | 1976.7 | eric-pc x64-windows | Lint +15.6% since 96e129da | 5000 | 118798 | 3.9 | 2.3 | 0.9 | 24861 | — | 244699534902 (index 96.785292, c7545727) |
 | 2026-12-27 00:32:39 | 32f04c98 | The vectors that awaited publication are published: canra/http-client v4, url v4, x509 v4 and json v6 | 498245 | 9441 | 8629 | 8665 | 24938532 | 1876.5 | 1972.8 | eric-pc x64-windows | Lint +17.6% since 96e129da | 5135 | 118798 | 3.3 | 0.5 | 0.3 | 25286 | — | 244922301363 (index 96.869254, ad92732e) |
 | 2026-12-27 00:40:48 | 2e443c30 | A failed program ends however the monitor runs on: the thread that froze the world keeps its processor and takes no ask | 498245 | 9012 | 8364 | 8326 | 24938852 | 1886.0 | 1976.2 | eric-pc x64-windows | Lint +16.5% since 96e129da | 4991 | 118828 | 1.0 | 1.1 | 0.5 | 25045 | — | 245162902022 (index 96.745681, 32f04c98) |
+| 2026-12-27 00:57:50 | 4013bb57 | Add fast decimal-to-double parsing from one source for library and compiler | 498425 | 8976 | 8403 | 8299 | 24943268 | 1888.7 | 1980.4 | eric-pc x64-windows | Lint +15.7% since 96e129da | 5023 | 118917 | 1.2 | 1.4 | 1.2 | 24895 | — | 244948064116 (index 96.618783, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2895,6 +2896,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 00:23:45 | ad92732e | eric-pc x64-windows | 6 | 50794895 | 10968.6 | 14921 | 1129.1 | 1.998 | 2.20 | 1.82 | — | 33261036 | 2.000 |
 | 2026-12-27 00:32:39 | 32f04c98 | eric-pc x64-windows | 6 | 50794895 | 10968.6 | 15250 | 1132.9 | 1.998 | 2.16 | 1.80 | — | 33261036 | 2.000 |
 | 2026-12-27 00:40:48 | 2e443c30 | eric-pc x64-windows | 6 | 50800010 | 10969.2 | 14718 | 1138.1 | 1.998 | 2.26 | 1.82 | — | 33261036 | 2.000 |
+| 2026-12-27 00:57:50 | 4013bb57 | eric-pc x64-windows | 6 | 49659945 | 10937.7 | 14968 | 1128.8 | 1.998 | 2.24 | 1.85 | — | 32112744 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
