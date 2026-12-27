@@ -40,7 +40,7 @@ type TracedRun
 	var stderr as String
 	var traces as CallTraces
 	var named as String
-	// stoppedFrame is the frame, by the sidecar, of the function that holds the first call of the failing thread.
+	// stoppedFrame is the frame, by the sidecar, of the function that holds the first call of the failing thread, 0 where that is outside the code.
 	var stoppedFrame as Count
 
 	static function make(consumes stderr String, consumes traces CallTraces, consumes named String, stoppedFrame Count) returns TracedRun
@@ -88,13 +88,15 @@ end 'tracedRun'
 function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, stderr String, what String) returns Count
 	let first = try traces.get(0).threads.get(0).get(0) otherwise panic("panic trace: {what} lists no call: {stderr}")
 	let offset = match first 'first'
-		call(at, _) gives at
-		outside or
+		call(at, _) gives Option.some(at)
+		outside gives Option.none
 		missing or
 		leftOut gives panic("panic trace: {what} starts with no call: {stderr}")
 	end 'first'
-	let f = reader.functionAt(offset)
-	if not f.isSome() then panic("panic trace: no function of the sidecar holds 0x{offset:x} of {what}: {stderr}")
+	if not offset.isSome() then return 0
+	let at = offset.unwrap()
+	let f = reader.functionAt(at)
+	if not f.isSome() then panic("panic trace: no function of the sidecar holds 0x{at:x} of {what}: {stderr}")
 	return reader.word(reader.funcs, i: f.unwrap(), field: mxdbg.MxdbgFuncFrameSize) as Count
 end 'stoppedFrameOf'
 
@@ -418,3 +420,42 @@ test 'a panic on the worker stack goes on from the door to the callers of the gr
 	requireInOrder(run.stderr, parts: ["panic at worker-stack.maxon:", "\nstack trace, build ", "\ngreen thread 0x", " running, id 1: 0x"], what: "a panic on the worker's stack")
 	requireInOrderWithout(run.named, parts: ["::failing at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "switchStacks", what: "worker-stack")
 end 'a panic on the worker stack goes on from the door to the callers of the green thread that left its own'
+
+// leavingMain is a main that runs between on the worker's stack, through leaving, with a word.
+function leavingMain(word String) returns String
+	return "function main() returns ExitCode\n\tsleepMs(1)\n\treturn 0 if leaving(__Raw.codeAddress(\"between\"), word: {word}) == 1 else 1\nend 'main'\n\nfunction leaving(code Count, word Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(code, arg1: word), right: 1)\nend 'leaving'\n\n"
+end 'leavingMain'
+
+// systemFaults is a test of the runtime that faults in code outside its own whose frame pointer is broken, called by a function on the
+// worker's stack: on Windows in a library's, and elsewhere where a signal's handler has the thread go on.
+#if os(Windows)
+	function systemFaults() returns String
+		return "{leavingMain("libraryFunction(libraryLoaded(\"ntdll.dll\"), name: \"RtlMoveMemory\")")}function between(moves Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callHost3(moves, arg1: 16, arg2: 4096, arg3: 64), right: 1)\nend 'between'\n"
+	end 'systemFaults'
+#else
+	#if os(Linux)
+		let sendsPreemption = "\t_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: thread, arg3: preemptionSignal)\n"
+	#else
+		let sendsPreemption = "\t_ = __Raw.callImport2(\"pthread_kill\", arg1: thread, arg2: preemptionSignal)\n"
+	#endif
+
+	function systemFaults() returns String
+		return "{leavingMain("7")}function between(n Count) returns Count\n\ttestHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"breaks\"))\n\treturn __Raw.wrappingAdd(__Raw.callHost1(__Raw.codeAddress(\"signalled\"), arg1: n), right: 1)\nend 'between'\n\nfunction signalled(_ Count) returns Count\n\tlet thread = __Raw.loadAcquire(__Raw.threadContext(), offset: contextThreadOffset)\n{sendsPreemption}\treturn 0\nend 'signalled'\n\nfunction breaks(signalContext Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextSignalCodeOffset, value: __Raw.codeAddress(\"preemptSignal\"))\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0, value: 16)\n\t__Raw.storeWord(signalRegisterAddress(signalContext, register: SignalRegister.fp), offset: 0, value: 8)\n\treturn 0\nend 'breaks'\n"
+	end 'systemFaults'
+#endif
+
+test 'a fault in the system\'s code that a function on the worker stack called lists that function before the callers of the green thread'
+	let run = runtimeTraced("system-fault", source: systemFaults())
+	requireInOrderWithout(run.named, parts: ["outside 0x", "rt.hostCall", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "a caller may be missing", what: "system-fault")
+end 'a fault in the system\'s code that a function on the worker stack called lists that function before the callers of the green thread'
+
+// fillingAreas is a test of the runtime whose recursion on the worker's stack fills that stack's area. Each level says that the blocks linked
+// so far take all that an area may, so the one after the first ends the program, long before the memory is taken.
+function fillingAreas() returns String
+	return "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(filling(n), right: 1)\nend 'between'\n\nfunction filling(n Count) returns Count\n\tlet first = __Raw.frameBuffer(4096)\n\tlet second = __Raw.frameBuffer(4096)\n\t__Raw.storeWord(first, offset: 0, value: second)\n\t__Raw.storeWord(second, offset: 0, value: first)\n\tlet block = __Raw.loadWord(threadSwitch(__Raw.threadContext()), offset: stackRecordAreaBlockOffset)\n\tif block != noAreaBlock then __Raw.storeWord(areaHeader(block), offset: areaTotalOffset, value: areaLimitBytes)\n\treturn __Raw.wrappingAdd(filling(__Raw.wrappingAdd(n, right: 1)), right: __Raw.loadWord(first, offset: 0))\nend 'filling'\n"
+end 'fillingAreas'
+
+test 'a recursion on the worker stack that fills its area lists its calls before the callers of the green thread'
+	let run = runtimeTraced("worker-overflow", source: fillingAreas())
+	requireInOrderWithout(run.named, parts: ["panic: stack overflow\n", "\ngreen thread 0x", " running, id 1: ", "::filling at ", "::filling at ", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "areaGrown", what: "worker-overflow")
+end 'a recursion on the worker stack that fills its area lists its calls before the callers of the green thread'

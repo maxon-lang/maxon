@@ -1,0 +1,147 @@
+// The code of the system keeps in the frame pointer what it likes, so a walk of the runtime's that starts there finds no frame record, and
+// goes on from the door that called that code. Where a function on the worker's stack used the door, that function and its callers are on
+// the walk, before the call that left the green thread's stack. A door that was used further down than where the walk starts is passed over.
+// Where the list of the doors is torn the walk goes on by the thread's system record alone, and what a list then leaves out is told.
+// The likely caller of the code that was stopped is looked for up to the record of that door, wherever the frame pointer points.
+// with: runtime/frames
+// with: runtime/stops
+// unsupported-targets: wasm32-wasi
+//> two doors in the first: the walk has every caller yes, and says that it has them yes
+//> from the first of them: the walk has every caller yes, and says that it has them yes
+//> above both: the walk has every caller yes, and says that it has them yes
+//> the likely caller of the stopped code is the one above it yes
+//> a list that begins at no address of a stack: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that begins on the green thread's stack: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that begins between two words: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that goes round: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that goes down: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that leaves the stack: the call that left the stack alone yes, and says that callers may be missing yes
+//> the program goes on yes
+
+let testFramesMost = 32 as Count
+
+let testFramesBytes = 256 as Count
+
+// A room holds the frame of the function that the first door runs, that of the function that the second runs, and that of the innermost.
+let testOuterOffset = 0 as Count
+
+let testMiddleOffset = 8 as Count
+
+let testInnerOffset = 16 as Count
+
+let testRoomBytes = 24 as Count
+
+// strayFrame is no address of a stack, as code of the system may leave the frame pointer.
+let strayFrame = 8 as Count
+
+function main() returns ExitCode
+	sleepMs(0)
+	stackStands()
+	let room = keep(testRoomBytes)
+	let answer = __Raw.onWorkerStack(__Raw.codeAddress("testOuter"), arg1: room)
+	print("the program goes on {testYesNo(answer == 3)}\n")
+	return 0
+end 'main'
+
+function testOuter(room Count) returns Count
+	__Raw.storeWord(room, offset: testOuterOffset, value: callersFrame())
+	return __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress("testMiddle"), arg1: room), right: 1)
+end 'testOuter'
+
+function testMiddle(room Count) returns Count
+	__Raw.storeWord(room, offset: testMiddleOffset, value: callersFrame())
+	return __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress("testInner"), arg1: room), right: 1)
+end 'testMiddle'
+
+function testInner(room Count) returns Count
+	__Raw.storeWord(room, offset: testInnerOffset, value: callersFrame())
+	testWhole("two doors in the first", from: __Raw.loadWord(room, offset: testInnerOffset))
+	testWhole("from the first of them", from: __Raw.loadWord(room, offset: testMiddleOffset))
+	testWhole("above both", from: __Raw.loadWord(room, offset: testOuterOffset))
+	testLikely(__Raw.loadWord(room, offset: testInnerOffset))
+	let context = __Raw.threadContext()
+	let door = __Raw.loadWord(context, offset: contextNestedDoorOffset)
+	let from = __Raw.loadWord(room, offset: testInnerOffset)
+	testTorn("begins at no address of a stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: strayFrame, from: from)
+	testTorn("begins on the green thread's stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset), from: from)
+	testTorn("begins between two words", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: __Raw.wrappingAdd(door, right: 1), from: from)
+	#if arch(arm64)
+		let link = __Raw.wrappingSub(door, right: nestedDoorBelowArm64)
+	#else
+		let link = __Raw.wrappingSub(door, right: nestedDoorBelowX64)
+	#endif
+	// Both doors lie below the frame of testOuter, so a walk from there passes over them and reads the word that each keeps.
+	let above = __Raw.loadWord(room, offset: testOuterOffset)
+	testTorn("goes round", word: link, torn: door, from: above)
+	testTorn("goes down", word: link, torn: __Raw.wrappingSub(door, right: wordBytes), from: above)
+	testTorn("leaves the stack", word: link, torn: __Raw.loadWord(context, offset: contextStackRootOffset), from: above)
+	return 1
+end 'testInner'
+
+// testWhole holds the walk from code whose stack pointer is at a frame record, and whose frame pointer is stray, to the one that begins with
+// that record: the same callers, but for the one that the record itself holds.
+function testWhole(name String, from Count)
+	let whole = __Raw.frameBuffer(testFramesBytes)
+	let count = testFrames(from, frame: from, into: whole)
+	let walked = __Raw.frameBuffer(testFramesBytes)
+	let same = testSame(walked, count: testFrames(from, frame: strayFrame, into: walked), as: __Raw.wrappingAdd(whole, right: wordBytes), of: __Raw.wrappingSub(count, right: 1))
+	print("{name}: the walk has every caller {testYesNo(same)}, and says that it has them {testYesNo(testLeads(from))}\n")
+end 'testWhole'
+
+// testLikely holds the likely caller of code of the system's that was stopped with its stack pointer at a frame record and a stray frame
+// pointer to the return that the record holds, which the link register of arm64 has too.
+function testLikely(from Count)
+	#if os(Windows) or os(Linux) or os(macOS)
+		let g = greenCurrent()
+		let returned = returnHeld(g, slot: __Raw.wrappingAdd(from, right: frameReturnOffset))
+		let registers = stoppedWith(strayFrame, stackPointer: from, framePointer: strayFrame, link: returned)
+		let likely = likelyReturn(g, registers: registers, fp: strayFrame, low: from, high: workerFrame(__Raw.threadContext()))
+		print("the likely caller of the stopped code is the one above it {testYesNo(likely == returned)}\n")
+	#endif
+end 'testLikely'
+
+// testTorn has a word of the list of doors be torn for one walk.
+function testTorn(name String, word Count, torn Count, from Count)
+	let context = __Raw.threadContext()
+	let kept = __Raw.loadWord(word, offset: 0)
+	let walked = __Raw.frameBuffer(testFramesBytes)
+	__Raw.storeWord(word, offset: 0, value: torn)
+	let count = testFrames(from, frame: strayFrame, into: walked)
+	let leads = testLeads(from)
+	__Raw.storeWord(word, offset: 0, value: kept)
+	let left = count > 1 and __Raw.loadWord(walked, offset: 0) == __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
+	print("a list that {name}: the call that left the stack alone {testYesNo(left)}, and says that callers may be missing {testYesNo(not leads)}\n")
+end 'testTorn'
+
+// testFrames writes the returns that a walk from a frame pointer finds, on the worker's stack from a stack pointer up and on, and gives
+// how many.
+function testFrames(sp Count, frame Count, into Count) returns Count
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	var at = frame
+	var low = sp
+	var high = workerFrame(context)
+	var slot = 0 as Count
+	var count = 0 as Count
+	while count < testFramesMost and nextFrameRecord(context, g: g, frame: at, low: low, high: high, slot: slot) 'records'
+		__Raw.storeWord(into, offset: frameWordsBytes(count), value: returnHeld(g, slot: slot))
+		count = __Raw.wrappingAdd(count, right: 1)
+	end 'records'
+	return count
+end 'testFrames'
+
+function testLeads(sp Count) returns bool
+	return leadsToRecordedCall(greenCurrent(), fp: strayFrame, low: sp, high: workerFrame(__Raw.threadContext()))
+end 'testLeads'
+
+function testSame(found Count, count Count, as Count, of Count) returns bool
+	if count != of or count < 2 then return false
+	for i in 0 upto count 'returns'
+		if __Raw.loadWord(found, offset: frameWordsBytes(i)) != __Raw.loadWord(as, offset: frameWordsBytes(i)) then return false
+	end 'returns'
+	return true
+end 'testSame'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'
