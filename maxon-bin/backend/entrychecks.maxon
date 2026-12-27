@@ -383,8 +383,8 @@ type CheckChoice
 	var keptStopped as CheckNeed
 	var keptUnstopped as CheckNeed
 	// needs is what the code of a section takes of the stack below its caller's down to the next checks, once it is settled. A cut rewrites it
-	// for the sections of its chain alone, so another's may be more than its calls now come to: a walk reads the calls of each section that it
-	// looks at.
+	// for the sections of its chain alone, so another's may be more than its calls now come to: a walk reads those of a chain again before it
+	// has a function on it keep its check.
 	var needs as Array with CheckNeed
 	var settled as BoolList
 	// looking is whether the walk under way has gone on past scannedRounds, depths then the calls of the sections that it has looked at since,
@@ -781,6 +781,9 @@ type CheckChoice
 	// cutUnder has functions under n keep their checks until n needs none, and gives what n then needs: each time the one that runs least of
 	// those on the deepest chain under n whose check leaves n the room, the deeper of equals, and that runs no more often than most. It gives
 	// up, with none, where a chain has no such function, keeping those of the chains before it. changes gains what it changed.
+	//
+	// The needs on a chain are read again before it takes a check: one from before a cut further down may make a chain that has the room look
+	// too deep. A need read again only falls, but for the growth that one settled before countGrowth gains once, so the rounds end.
 	function cutUnder(mutates self, n Count, most CallWeight, mutates changes CutChanges) returns Option with CheckNeed
 		var need = self.needOf(n)
 		var round = 0 as Count
@@ -792,6 +795,10 @@ type CheckChoice
 			end 'long'
 			round = table.successor(round)
 			let down = self.deepestUnder(n, toStops: need.isTooDeepToStop())
+			if self.readAgain(down, last: down.count(), changes: changes) 'stale'
+				need = self.needNow(n)
+				continue 'deep'
+			end 'stale'
 			var caller = n
 			var least = most
 			// cut counts the calls of down that lead to the function chosen, none while there is no such function.
@@ -814,21 +821,31 @@ type CheckChoice
 			self.keep(chosen)
 			changes.kept.push(chosen)
 			self.countAgain(chosen)
-			while cut > 0 'above'
-				cut = table.predecessor(cut)
-				let section = self.calleeAt(table.itemAt(down, at: cut))
-				let before = table.itemAt(needs, at: section).clone()
-				let now = self.needNow(section)
-				if now.isSame(before) then continue 'above'
-				changes.rewritten.push(section)
-				changes.before.push(before)
-				table.setItemAt(needs, at: section, value: now)
-				self.countAgain(section)
-			end 'above'
+			_ = self.readAgain(down, last: cut, changes: changes)
 			need = self.needNow(n)
 		end 'deep'
 		return Option.some(need)
 	end 'cutUnder'
+
+	// readAgain rewrites the needs of the first last sections that the calls of down go to, the lowest first, from what their calls take now, and
+	// says whether any was another. changes gains those that were.
+	function readAgain(mutates self, down project.CountList, last Count, mutates changes CutChanges) returns bool
+		var changed = false
+		var left = last
+		while left > 0 'above'
+			left = table.predecessor(left)
+			let section = self.calleeAt(table.itemAt(down, at: left))
+			let before = table.itemAt(needs, at: section).clone()
+			let now = self.needNow(section)
+			if now.isSame(before) then continue 'above'
+			changed = true
+			changes.rewritten.push(section)
+			changes.before.push(before)
+			table.setItemAt(needs, at: section, value: now)
+			self.countAgain(section)
+		end 'above'
+		return changed
+	end 'readAgain'
 
 	// deepestUnder is the calls from n down that take the most of the room that n is short of, down to a check: a call of n, then one of
 	// the section that it goes to, and so on. Of calls that take as much it follows the first, and none where a section's own code takes as much.
