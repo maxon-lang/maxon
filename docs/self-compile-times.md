@@ -1877,6 +1877,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 01:58:53 | d99304d1 | On arm64 macOS the gate's `selftest` runs with `cross1`, `fuzz` with `main`, and `cross2` alone, so that no job there passes its cap | 498727 | 9037 | 8697 | 8474 | 24928356 | 1889.3 | 1976.9 | eric-pc x64-windows | Lint +16.3% since 96e129da | 5050 | 118917 | 4.1 | 1.3 | 0.2 | 25026 | — | 245407093781 (index 96.496824, 333563d4) |
 | 2026-12-27 02:01:54 | b773edad | What a reading of C headers rested on is known: the paths it read, and those where it looked and found nothing | 499091 | 9205 | 8407 | 8530 | 24938788 | 1886.3 | 1976.8 | eric-pc x64-windows | Lint +16.8% since 96e129da | 5040 | 118917 | 4.1 | 1.2 | 0.2 | 25153 | — | 244885145469 (index 96.226106, d99304d1) |
 | 2026-12-27 02:12:32 | f42758c5 | A program whose two threads fail at once ends: the thread that has the exit claim needs no processor and waits for no lost lock | 499093 | 8972 | 8348 | 8347 | 24938724 | 1887.0 | 1976.3 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5057 | 119039 | 2.8 | 1.6 | 1.0 | 25248 | — | 245331389237 (index 96.203551, b773edad) |
+| 2026-12-27 02:25:09 | 15d15cce | Accelerate CRC-32 with PCLMULQDQ on x64 and CRC32 instructions on arm64 | 499423 | 9002 | 8509 | 8379 | 24948836 | 1881.7 | 1976.2 | eric-pc x64-windows | Lint +16.5% since 96e129da | 5059 | 119145 | 2.5 | 1.5 | 0.2 | 25119 | — | 245459456926 (index 96.185926, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2913,6 +2914,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 01:58:53 | d99304d1 | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 15375 | 1135.6 | 1.998 | 2.08 | 1.82 | — | 32105142 | 2.000 |
 | 2026-12-27 02:01:54 | b773edad | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14843 | 1133.7 | 1.998 | 2.28 | 1.83 | — | 32105142 | 2.000 |
 | 2026-12-27 02:12:32 | f42758c5 | eric-pc x64-windows | 6 | 49667160 | 10940.6 | 15265 | 1132.3 | 1.998 | 1.98 | 1.80 | — | 32105142 | 2.000 |
+| 2026-12-27 02:25:09 | 15d15cce | eric-pc x64-windows | 6 | 49678697 | 10942.5 | 14765 | 1129.5 | 1.998 | 1.66 | 1.69 | — | 32105273 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
