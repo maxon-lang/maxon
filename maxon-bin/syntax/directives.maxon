@@ -30,14 +30,28 @@ let hashElseText = "#else"
 
 let hashEndifText = "#endif"
 
-// Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
-// the source, which a formatting parser writes back, the names written in the branches the target leaves out (inactive), and
+// DirectiveLine is a directive line of a formatting walk: its tokens, the text a formatting parser writes for it, and
+// where it ends in the source.
+export type DirectiveLine
+	export var toks as Tokens
+	export var text as String
+	export var until as Count
+
+	static function make(consumes toks Tokens, consumes text String, until Count) returns DirectiveLine
+		return DirectiveLine{toks: toks, text: text, until: until}
+	end 'make'
+end 'DirectiveLine'
+
+export typealias DirectiveLines = Array with DirectiveLine
+
+// Resolved is the tokens of a module once its directives are resolved, each directive line of a formatting walk in the order
+// of the source (lines), the names written in the branches the target leaves out (inactive), and
 // the code lines the lexer read, of every branch (codeLines), and the known targets that choose the branch of some directive
 // otherwise than the target compiled for does (conditionalOtherwise), and whether an error took the rest of a file with the
 // names it declares (lostNames).
 export type Resolved
 	export var toks as Tokens
-	export var lines as ast.StringList
+	export var lines as DirectiveLines
 	export var inactive as ast.NameUses
 	// leftOut is the text of the directives and of the branches that the target leaves out, in the order of the text.
 	export var leftOut as ast.Extents
@@ -45,7 +59,7 @@ export type Resolved
 	export var conditionalOtherwise as ast.TargetSet
 	export var lostNames as bool
 
-	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
+	export static function make(consumes toks Tokens, consumes lines DirectiveLines) returns Resolved
 		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), codeLines: ast.LineSpans.create(0), conditionalOtherwise: ast.TargetSet.none(), lostNames: false}
 	end 'make'
 end 'Resolved'
@@ -138,6 +152,13 @@ function continuesOrCloses(kind TokenKind) returns bool
 	return kind == TokenKind.hashElseif or kind == TokenKind.hashElse or kind == TokenKind.hashEndif
 end 'continuesOrCloses'
 
+// joinsInCondition is whether a token of kind follows one of prev with no space between them on a directive line. No rule
+// reads the condition of a formatting walk, so only the joins of a condition's grammar are made: each is beside a
+// parenthesis, which leaves every token what it was, whatever the line holds.
+function joinsInCondition(prev TokenKind, kind TokenKind) returns bool
+	return prev == TokenKind.lParen or kind == TokenKind.rParen or (prev == TokenKind.name and kind == TokenKind.lParen)
+end 'joinsInCondition'
+
 // atOrBefore is whether the token at at stands no later than the one at last, where there is one.
 function atOrBefore(at Count, last Option with Count) returns bool
 	match last 'ends'
@@ -174,7 +195,7 @@ type DirectiveWalker
 	var src as Source
 	var raw as Tokens
 	var out as Tokens
-	var lines as ast.StringList
+	var lines as DirectiveLines
 	var inactive as ast.NameUses
 	var leftOut as ast.Extents
 	var conditionalOtherwise as ast.TargetSet
@@ -200,7 +221,7 @@ type DirectiveWalker
 	var stop as Option with Count
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool, recovers bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), branchBlocks: BranchBlocks.new(), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count, fileStart: 0 as Count, stop: Option.none}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: DirectiveLines.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), branchBlocks: BranchBlocks.new(), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count, fileStart: 0 as Count, stop: Option.none}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -404,14 +425,14 @@ type DirectiveWalker
 		return startsLine(self.kindAt(a - 1))
 	end 'atLineStart'
 
-	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records its
-	// text for the formatter. The indentation of a branch that the line opens is left out with it.
+	// endLine leaves the directive line that starts at the token first and ends at the newline at pos, and records it for
+	// the formatter. The indentation of a branch that the line opens is left out with it.
 	function endLine(mutates self, first Count, opens bool) throws SyntaxError
 		let newline = pos
 		if self.kindAt(newline) != TokenKind.newline 'text'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the line", got: self.describeAt(newline)), at: newline)
 		end 'text'
-		if formatting then lines.push(self.lineText(first, until: newline))
+		if formatting then lines.push(self.directiveLine(first, newline: newline))
 		self.leaveOut(first, until: newline)
 		pos = table.successor(newline)
 		if opens and self.kindAt(pos) == TokenKind.indent then self.openIndent(false)
@@ -430,25 +451,31 @@ type DirectiveWalker
 		return self.textOf(at)
 	end 'describeAt'
 
-	// lineText is the directive line from the token at first until the one at until, with one space between its tokens
-	// where the layout puts one, and its comments after it (Formatter.endLine).
-	function lineText(first Count, until Count) returns String
+	// directiveLine is the directive line from the token at first until the newline at newline. Its text is each token as
+	// the source writes it, with a space between two but where a condition joins them (joinsInCondition), and its comments
+	// after it (Formatter.endLine).
+	function directiveLine(first Count, newline Count) returns DirectiveLine
+		var toks = Tokens.create(0)
 		var text = ByteArray.create(0)
 		var prev = TokenKind.newline
+		var written = 0 as Count
 		var f = Formatter.new()
-		for i in first upto until 'each'
-			let kind = self.kindAt(i)
-			if i > first then f.takeComments(src.text, begin: (try raw.get(table.predecessor(i)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(i) otherwise panic("raw: index out of range")).start as Count)
-			if i > first and not (inTokenSet(tokenNoSpaceAfter, kind: prev) or inTokenSet(tokenNoSpaceBefore, kind: kind) or (kind == TokenKind.lParen and prev == TokenKind.name)) 'space'
-				text.push(byteSpace)
-			end 'space'
-			text.append(self.textOf(i).toByteArray())
-			prev = kind
+		for i in first upto newline 'each'
+			let t = (try raw.get(i) otherwise panic("raw: index out of range")).clone()
+			if i > first 'between'
+				f.takeComments(src.text, begin: written, until: lexemeStart(t))
+				if not joinsInCondition(prev, kind: t.kind) then text.push(byteSpace)
+			end 'between'
+			written = lexemeEnd(t)
+			table.appendRange(text, text: src.text, begin: lexemeStart(t), until: written)
+			prev = t.kind
+			toks.push(t)
 		end 'each'
-		f.endLine(src.text, begin: (try raw.get(table.predecessor(until)) otherwise panic("raw: index out of range")).endOffset(), until: (try raw.get(until) otherwise panic("raw: index out of range")).start as Count)
+		let until = (try raw.get(newline) otherwise panic("raw: index out of range")).start as Count
+		f.endLine(src.text, begin: written, until: until)
 		text.append(f.out)
-		return String.from(text)
-	end 'lineText'
+		return DirectiveLine.make(toks, text: String.from(text), until: until)
+	end 'directiveLine'
 
 	function walk(mutates self) throws SyntaxError
 		while pos < raw.count() 'tokens'
@@ -785,7 +812,7 @@ end 'buildTokens'
 
 // resolveBuildDirectives is resolveDirectives of a build under conditions, which the conditions of the directives read.
 function resolveBuildDirectives(src Source, consumes toks Tokens, conditions BuildConditions, formatting bool, recovers bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
-	if not holdsDirective(toks) then return Resolved.make(toks, lines: ast.StringList.create(0))
+	if not holdsDirective(toks) then return Resolved.make(toks, lines: DirectiveLines.create(0))
 	var w = DirectiveWalker.make(src, raw: toks, conditions: conditions, formatting: formatting, recovers: recovers)
 	var failed = false
 	try 'walk'
@@ -797,7 +824,7 @@ function resolveBuildDirectives(src Source, consumes toks Tokens, conditions Bui
 		errs.push(w.errors.pop())
 	end 'errors'
 	if failed then throw SyntaxError.refused
-	var resolved = Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
+	var resolved = Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: DirectiveLines.create(0)))
 	resolved.inactive = exchange(w.inactive, value: ast.NameUses.create(0))
 	resolved.leftOut = exchange(w.leftOut, value: ast.Extents.create(0))
 	resolved.conditionalOtherwise = w.conditionalOtherwise.clone()

@@ -114,9 +114,9 @@ type GapReader
 		held = true
 	end 'shebang'
 
-	function directive(mutates self, kind GapLine, consumes text String)
+	function directive(mutates self, kind GapLine)
 		self.flush()
-		lines.add(kind, text: text)
+		lines.add(kind, text: "")
 		held = true
 	end 'directive'
 
@@ -219,9 +219,9 @@ type Parser
 	// layoutOnly is set where only the layout of a program is wanted, which the formatter and the rewrites read: what the name
 	// of the file says about the declarations in it is then not asked.
 	var layoutOnly as bool
-	// directives is the text of each directive line of the source, in order, which a formatting parser writes where the line
+	// directives is each directive line of the source, in order, whose text a formatting parser writes where the line
 	// stands; directiveNext is the next one it writes.
-	var directives as ast.StringList
+	var directives as DirectiveLines
 	var directiveNext as Count
 	// libraryTier is whether the module is in the library tier, whose declarations may take the names reserved for it.
 	var libraryTier as bool
@@ -261,7 +261,7 @@ type Parser
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: DirectiveLines.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), brokenHeader: false, setApart: Offsets.create(0), recovers: false, lostNames: false}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -881,8 +881,8 @@ type Parser
 			reader.shebang(src.text.sliceBytes(at, endPos: trimmedEnd(src.text, begin: at, until: stop)).clone())
 			return stop
 		end 'shebang'
-		let stop = self.directiveLineEnd(at, lineStart: lineStart)
-		reader.directive(self.directiveKindAt(at, stop: stop), text: src.text.sliceBytes(at, endPos: stop).clone())
+		let stop = self.directiveLineEnd(at)
+		reader.directive(self.directiveKindAt(at, stop: stop))
 		return stop
 	end 'hashLine'
 
@@ -919,17 +919,14 @@ type Parser
 		return stop
 	end 'lineEndWithin'
 
-	// directiveLineEnd is where the directive line that starts at begin ends: at its newline, past the comments it holds.
-	function directiveLineEnd(begin Count, lineStart Count) returns Count
-		var stop = begin
-		while stop < lineStart and src.text.byteAt(stop) != ast.byteNewline 'scan'
-			if src.text.byteAt(stop) == byteSlash 'comment'
-				stop = commentEnd(src.text, at: stop, limit: lineStart)
-			end 'comment' else 'text'
-				stop = table.successor(stop)
-			end 'text'
-		end 'scan'
-		return stop
+	// directiveLineEnd is where the directive line that holds at ends. The resolver read its tokens, so it says: the first
+	// of the lines that are not yet written to end past at.
+	function directiveLineEnd(at Count) returns Count
+		for i in directiveNext upto directives.count() 'lines'
+			let until = directives.get(i).until
+			if until > at then return until
+		end 'lines'
+		panic("a gap holds a directive line that the directives were not resolved from")
 	end 'directiveLineEnd'
 
 	// isShebangAt is whether a file of the source starts at at with maxon's shebang line, which the layout keeps as it keeps a
@@ -973,8 +970,7 @@ type Parser
 			end 'plain'
 			self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: false)
 			format.indent(lineTabs)
-			let text = (try directives.get(directiveNext) otherwise panic("directives: index out of range")).clone()
-			format.out.append(text.toByteArray())
+			format.out.append((try directives.get(directiveNext) otherwise panic("directives: index out of range")).text.toByteArray())
 			format.out.push(ast.byteNewline)
 			directiveNext = table.successor(directiveNext)
 			if kind == GapLine.closes and (nextDirectiveOpens(gap.kinds, line: j) or not hasDirectiveAfter(gap.kinds, line: j)) 'afterClose'

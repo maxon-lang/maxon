@@ -324,7 +324,7 @@ function layoutParser(consumes src Source, consumes toks Tokens, formatting bool
 	p.layoutOnly = true
 	p.setApart = setApart
 	if formatting 'formatting'
-		p.directives = exchange(resolved.lines, value: ast.StringList.create(0))
+		p.directives = exchange(resolved.lines, value: DirectiveLines.create(0))
 		p.formatting = true
 	end 'formatting'
 	_ = parseProgram(p, order: ast.SourceOrder.forward)
@@ -340,7 +340,8 @@ function normalizeLines(text String) returns String
 	let length = text.byteLength()
 	var bytes = ByteArray.create(0)
 	var first = 0 as Count
-	if startsWithByteOrderMark(text, at: 0 as Count, limit: length) then first = byteOrderMarkLength
+	// The lexer skips a mark that starts what it is given, so a second one stays behind the first, for it to refuse.
+	if startsWithByteOrderMark(text, at: 0 as Count, limit: length) and not startsWithByteOrderMark(text, at: byteOrderMarkLength, limit: length) then first = byteOrderMarkLength
 	for at in first upto length 'bytes'
 		let c = text.byteAt(at)
 		if not (c == byteCR and table.successor(at) < length and text.byteAt(table.successor(at)) == ast.byteNewline) then bytes.push(c)
@@ -407,24 +408,40 @@ function firstTokenDifference(input Source, toks Tokens, out Source, again Token
 	return Option.none
 end 'firstTokenDifference'
 
+// directiveTokens is the tokens of the directive lines, in order, which are none of the program's once it is resolved.
+function directiveTokens(lines DirectiveLines) returns Tokens
+	var toks = Tokens.create(0)
+	for line in lines 'lines'
+		toks.append(line.toks.clone())
+	end 'lines'
+	return toks
+end 'directiveTokens'
+
 // verifyFormat checks the formatter's work, which a bug must never put in a file, as gofmt is tested: formatting out again
-// gives out, and out holds the tokens of input, the parser that wrote it. The tokens compared are those of the program once
-// its directives are resolved, as the branch of a directive is indented in the output whatever it was in the input.
+// gives out, and out holds the tokens of input, the parser that wrote it. The tokens compared are those of the directive
+// lines and those of the program once its directives are resolved, as the branch of a directive is indented in the output
+// whatever it was in the input.
 function verifyFormat(file String, input Parser, out String)
 	var errs = diag.ErrorList.create(0)
 	var difference = Option.none as Option with Count
+	var directiveDifference = Option.none as Option with Count
 	try 'again'
 		let again = formattingParser(file, text: out, errs: errs)
 		if String.from(again.format.out) != out then panic("formatting the formatted {file} changes it")
 		difference = firstTokenDifference(input.src, toks: input.toks, out: again.src, again: again.toks)
+		directiveDifference = firstTokenDifference(input.src, toks: directiveTokens(input.directives), out: again.src, again: directiveTokens(again.directives))
 	end 'again' otherwise 'refused'
 		if errs.count() == 0 then panic("the formatting of the formatted {file} failed with no error")
 	end 'refused'
 	if errs.count() > 0 then panic("the formatted {file} does not parse: {errs.get(0).format()}")
 	match difference 'difference'
 		some(i) then panic("formatting {file} changed its token {i}")
-		none then return
+		none then break
 	end 'difference'
+	match directiveDifference 'directives'
+		some(i) then panic("formatting {file} changed token {i} of its directive lines")
+		none then return
+	end 'directives'
 end 'verifyFormat'
 
 // Span is a range of a text, as offsets into it.
