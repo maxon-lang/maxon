@@ -30,7 +30,7 @@ with its witness. A closure writes what it captured only where its function type
 a captured name to a function that writes it, in a closure of a plain function type, is E3210.
 
 A function value is one word: the address of a reference-counted closure record holding its code and its
-captures. A plain function is an immortal static record. A closure that owns everything it captured may be
+captures. A plain function, and a closure that captures nothing, is an immortal static record. A closure that owns everything it captured may be
 returned, stored in a field, a container or a union payload, and shared: `var g = f` and `f.clone()` take another
 reference to the same record, except for a type that `mutates captures`, whose value has one owner and moves.
 A closure that borrows what it captured is refused where it would outlive the borrow, so a closure never
@@ -1133,7 +1133,8 @@ A capturing closure's value is one word, the address of a refcounted record hold
 captured. The record holds a reference of its own to every managed capture and releases it when the last
 holder of the closure drops it, so a closure may be returned, stored, copied and handed to `async`. The record
 of a closure written at a call that only lends it lies in the frame of the function that writes it, and makes no
-allocation: it releases what it holds when the statement ends.
+allocation: it releases what it holds when the statement ends. A closure that captures nothing holds nothing, and
+its record is part of the program's data.
 
 <!-- test: closure-capture.the-environment-releases-a-captured-string -->
 The record's destructor releases the captured String when the closure is dropped.

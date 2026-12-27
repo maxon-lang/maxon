@@ -1,8 +1,9 @@
-// FramedStep is an instruction about the one closure of a function's frame: what makes it, what ends it, what fills its frame box
-// again, and what moves it to a slot.
+// FramedStep is an instruction about the one closure of a function's frame: what makes it, with or with no capture, what ends it,
+// what fills its frame box again, and what moves it to a slot.
 enum FramedStep
 	makes
 	makesOnHeap
+	makesBare
 	ends
 	fills
 	moves
@@ -10,12 +11,14 @@ end 'FramedStep'
 
 typealias FramedSteps = Array with FramedStep
 
-// closureStep appends the step to block. The closure, in the register closure, is of a body that captures nothing.
-function closureStep(mutates b BpFn, block BlockID, closure Reg, step FramedStep)
+// closureStep appends the step to block. The closure, in the register closure, captures the word in captured, but for a bare one.
+function closureStep(mutates b BpFn, block BlockID, closure Reg, captured Reg, step FramedStep)
 	let none = RegList.create(0)
+	let one = regs1(captured)
 	let made = match step 'step'
-		makes gives b.b.frameClosureInstr(closure, body: 0, captures: none)
-		makesOnHeap gives b.b.closureInstr(closure, body: 0, captures: none)
+		makes gives b.b.frameClosureInstr(closure, body: 0, captures: one)
+		makesOnHeap gives b.b.closureInstr(closure, body: 0, captures: one)
+		makesBare gives b.b.frameClosureInstr(closure, body: 0, captures: none)
 		ends gives b.b.endClosureInstr(closure, body: 0, ty: ast.noType)
 		fills gives newFrameWipe(1, box: 0)
 		moves gives newStoreSlot(b.b.f.newSlot(IrKind.kindManaged), src: closure, borrow: false)
@@ -34,7 +37,7 @@ function framedFunction(mutates p ast.Project, first FramedSteps, last FramedSte
 	let more = b.konst(entry, value: 1)
 	for (i, steps) in [first.clone(), last.clone()].enumerated() 'blocks'
 		for step in steps 'steps'
-			closureStep(b, block: blockOf(i as Count), closure: closure, step: step)
+			closureStep(b, block: blockOf(i as Count), closure: closure, captured: more, step: step)
 		end 'steps'
 	end 'blocks'
 	b.b.terminate(entry, t: newJump(next))
@@ -48,7 +51,7 @@ function framedFunction(mutates p ast.Project, first FramedSteps, last FramedSte
 	return b.b.finish()
 end 'framedFunction'
 
-// idleBody is a body that captures nothing and returns 0.
+// idleBody is a closure's body that returns 0.
 function idleBody() returns IrFunction
 	var body = Builder.new()
 	body.start(ast.noFunc, name: "body", paramCount: 1)

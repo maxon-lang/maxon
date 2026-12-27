@@ -441,6 +441,18 @@ export type Selector
 		return self.symbolRef(f.datumAt(ir.datumItem(ins)).symbol)
 	end 'datumRef'
 
+	// boxRef is the box in the data of the function value that ins gives, of a function or a body that captures nothing, which
+	// the unit lays out the first time it is named.
+	function boxRef(mutates self, f ir.IrFunction, ins ir.Instr) returns Referent
+		var code as String
+		if ins.op == ir.Opcode.opFuncValue 'named'
+			code = self.calleeSymbol(ir.funcValueCallee(f, x: ins))
+		end 'named' else 'body'
+			code = bodySymbol(self.fnSymbol, f: f, index: ir.bodyValueBody(f, x: ins))
+		end 'body'
+		return self.symbolRef(self.u.defineStaticBox(code))
+	end 'boxRef'
+
 	// stackDepthRef is the word that the link fills in with the depths of the calls of the function being selected, which reads it: it asks
 	// for its whole depth.
 	function stackDepthRef(mutates self) returns Referent
@@ -2224,12 +2236,6 @@ function emitClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let stores = bodyClosureStores(fn, symbol: sel.fnSymbol, index: ir.closureBody(fn, x: ins), captures: count)
 	sel.closureBox(fn, box: vregOf(ins.dst), stores: stores, values: captures)
 end 'emitClosure'
-
-// emitFuncValue makes the box of a closure of a named function, which captures nothing and so has nothing to drop.
-function emitFuncValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let code = sel.calleeSymbol(ir.funcValueCallee(fn, x: ins))
-	sel.closureBox(fn, box: vregOf(ins.dst), stores: closureStores(code, drop: "", captures: 0), values: ir.RegList.create(0))
-end 'emitFuncValue'
 
 // emitFrameClosure makes a closure whose box is the function's frame boxes (framedClosureStores).
 function emitFrameClosure(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)

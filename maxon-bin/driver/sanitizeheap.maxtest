@@ -653,3 +653,43 @@ test 'a String freed twice with the free log on is a double free, though the log
 	let out = probeRun("twice-freed-string", source: twiceFreedStringSource, sanitizes: true, options: freeLogOption)
 	if target.shellExitCodeOf(out.status) != backend.sanitizerExitCode or not out.stderr.contains("\nsanitizer: double free at rt.free: ") then panic("sanitize heap: a String freed twice with the free log on ends with exit {target.shellExitCodeOf(out.status)}: {out.stdout}{out.stderr}")
 end 'a String freed twice with the free log on is a double free, though the log reads its freed bytes'
+
+// boxedSource is code of the runtime's tier that reaches the box of a function value of a type that C could call: probed, a named one,
+// and BODY of main, whose boxOf gives the address of a value's box through the word that __Raw.foreignCallbackType gives.
+let boxedSource = "#if os(Windows)\n\tlet library = \"ucrtbase.dll\"\n#elseif os(macOS)\n\tlet library = \"/usr/lib/libSystem.B.dylib\"\n#else\n\tlet library = \"libc.so.6\"\n#endif\n\nforeign type Host has library library\nend 'Host'\n\ntypealias Probe = function(mutates Host) returns CInt\n\ntypealias Probes = Array with Probe\n\nfunction probed(mutates _ Host) returns CInt\n\treturn 7\nend 'probed'\n\nlet kept = probed as Probe\n\nfunction boxOf(f Probe, record Count) returns Count\n\tlet held = f\n\treturn __Raw.foreignCallbackType(held, record: record)\nend 'boxOf'\n\nfunction main() returns ExitCode\n\tlet record = allocUncounted(foreignCallbackTypeBytes)\nBODY\tfreeUncounted(record)\n\treturn 0\nend 'main'\n"
+
+let bodyMark = "BODY"
+
+function boxedBody(body String) returns String
+	return boxedSource.replace(bodyMark, with: body)
+end 'boxedBody'
+
+let functionFreeLine = "sanitizer free: function value"
+
+test 'a function value that captures nothing is no box of the heap: a sanitized program frees none and reports no leak'
+	let body = "\tlet base = 2 as CInt\n\tvar probes = Probes.create(0)\n\tprobes.push(kept)\n\tprobes.push(probed)\n\tprobes.push(function(mutates _ Host) returns CInt gives 9)\n\tlet copy = probes.clone()\n\twriteText(__Raw.stdoutAddress(), text: itoa(copy.count(), unsigned: true))\n"
+	let out = probeRun("static-values", source: boxedBody(body), sanitizes: true, options: freeLogOption)
+	expectEnded(out, name: "static function values")
+	if out.stderr.contains(functionFreeLine) or out.stderr.contains("sanitizer: ") then panic("sanitize heap: a value that captures nothing is a box of the heap:\n{out.stderr}")
+	table.assertEqStr(out.stdout, expected: "3", label: "what static function values print")
+end 'a function value that captures nothing is no box of the heap: a sanitized program frees none and reports no leak'
+
+test 'a closure that captures and is leaked is reported beside named functions that are not'
+	let body = "\tlet base = 2 as CInt\n\tlet held = function(mutates _ Host) returns CInt gives base\n\tvar probes = Probes.create(0)\n\tprobes.push(kept)\n\tprobes.push(probed)\n\t__Raw.storeWord(boxOf(held, record: record), offset: closureCountOffset, value: 2)\n"
+	let out = probeRun("leaked-closure", source: boxedBody(body), sanitizes: true, options: "")
+	expectReport(out, name: "a leaked closure", start: "sanitizer: leak at the end of the program: 1 box", sections: ["\n1 function value of "] as StringArray)
+end 'a closure that captures and is leaked is reported beside named functions that are not'
+
+test 'a function value on the heap that is dropped once more than it is owned is a double free'
+	let body = "\tlet base = 2 as CInt\n\tlet held = function(mutates _ Host) returns CInt gives base\n\tlet box = boxOf(held, record: record)\n\t_ = __Raw.callCode1(__Raw.loadWord(record, offset: foreignCallbackTypeDropOffset), arg1: box)\n"
+	let out = probeRun("dropped-twice", source: boxedBody(body), sanitizes: true, options: "")
+	expectReport(out, name: "a drop too many", start: "sanitizer: double free at rt.release: ", sections: StringArray.create(0))
+end 'a function value on the heap that is dropped once more than it is owned is a double free'
+
+// markedBoxSource hands a count door a box outside the heap whose count is the mark of a box that nothing counts.
+let markedBoxSource = "function main() returns ExitCode\n\tlet box = __Raw.frameBuffer(16)\n\t__Raw.storeWord(box, offset: closureCountOffset, value: closureNeverCounted)\n\tsanitizeShare(box)\n\twriteText(__Raw.stdoutAddress(), text: \"ran\")\n\treturn 0\nend 'main'\n"
+
+test 'a count door given the box of a function value that captures nothing is a fatal error that writes nothing'
+	let out = probeRun("marked-box", source: markedBoxSource, sanitizes: true, options: "")
+	expectReport(out, name: "a door given a box that is never counted", start: "sanitizer: ownership at rt.share: a count door is given a box that is never counted", sections: StringArray.create(0))
+end 'a count door given the box of a function value that captures nothing is a fatal error that writes nothing'

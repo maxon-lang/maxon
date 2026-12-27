@@ -144,6 +144,28 @@ function layOutText(mutates data DataSection, text String) returns Count
 	return at
 end 'layOutText'
 
+// layOutStaticBox writes at the end of the data, as a piece of its own, the box of a function value that captures nothing and
+// runs the code that code names: the words of a closure's box (closureStores), its count the mark of a box that is never counted
+// (closureNeverCounted) and its drop word 0. It gives where the box is. The data is writable, since the loader writes the
+// address of the code where the image moves.
+function layOutStaticBox(mutates data DataSection, code String) returns Count
+	let at = data.startPiece(false)
+	if at mod wordBytes != 0 then panic("backend: the box of {code} starts a piece that is not aligned to a word")
+	for store in closureStores(code, drop: "", captures: 0) 'words'
+		if data.bytes.count() != target.sum(at, b: store.offset) then panic("backend: the words of the box of {code} are out of order")
+		if store.offset == closureCountOffset 'count'
+			target.pushU64(data.bytes, v: closureNeverCounted)
+			continue 'words'
+		end 'count'
+		match store.field 'field'
+			word(value) then target.pushU64(data.bytes, v: ir.bitsOfWord(value as ir.Word))
+			address(symbol) then pushCodePointer(data, symbol: symbol)
+			value(_) then panic("backend: the box of {code}, which captures nothing, holds a capture")
+		end 'field'
+	end 'words'
+	return at
+end 'layOutStaticBox'
+
 // pushPointer writes a word that the link fills in with the address of target, an offset of the data, and addend added.
 function pushPointer(mutates data DataSection, address Count, addend Count)
 	let pointer = DataPointer.make(data.bytes.count(), target: address, addend: addend)

@@ -178,8 +178,9 @@ export function readsDatum(p Project, ms ModuleState, typing Typing, tree Tree, 
 	return rawInData(p, ms: ms, typing: typing, tree: tree, origin: typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin())
 end 'readsDatum'
 
-// isImmortal is whether the value of e, of the module of typing and tree, is a text that lives in the executable, which is
-// never dropped: a literal, or the name of an enum or union case. A character literal is too, or two words that own nothing.
+// isImmortal is whether the value of e, of the module of typing and tree, lives in the executable, which is never dropped: a
+// text, which a literal or the name of an enum or union case is, or the box of a function value that captures nothing, which a
+// function named as a value and a closure with no capture are. A character literal is too, or two words that own nothing.
 // What a value stub gives never is, since a call's result is its caller's to drop. inStored is whether e is read in stored
 // code, as the value of a constant is.
 export function isImmortal(p Project, ms ModuleState, typing Typing, tree Tree, e NodeID, inStored bool) returns bool
@@ -187,8 +188,14 @@ export function isImmortal(p Project, ms ModuleState, typing Typing, tree Tree, 
 	let k = tree.kindOf(read)
 	if k == NodeKind.charLit then return true
 	if k == NodeKind.strLit then return tree.strIsPlain(strLitPartsRef(tree, id: read))
+	if k == NodeKind.closureExpr 'closure'
+		// A closure that the check refused has no facts.
+		var slot as Count
+		return typing.closures.find(read as Count, slot: slot) and typing.closures.valueAt(slot).capturesNothing()
+	end 'closure'
 	if isNameRead(tree, typing: typing, e: read) 'name'
 		let name = typing.names.expect(read as Count, what: "name")
+		if name.kind == NameKind.nameFunc then return true
 		if name.kind != NameKind.nameConst then return false
 		let code = constantCode(p, ms: ms, typing: typing, site: read, ref: name.decl)
 		if storedRead(p, ms: ms, code: code, inStored: inStored).callsStub() then return false
@@ -316,7 +323,8 @@ function formOf(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tr
 end 'formOf'
 
 // nameForm is the form of a name in a value: another constant's, or the argument a parameter of the literal factory being
-// read is bound to. A function named as a value is a closure, which shares a count, and a field of self is no constant.
+// read is bound to. A function named as a value is a box in another piece of the data, which no constant points into, and a field
+// of self is no constant.
 function nameForm(mutates w FormWalk, p Project, ms ModuleState, typing Typing, tree Tree, e NodeID) returns ConstForm
 	if not typing.names.has(e as Count) then return ConstForm.built
 	let name = typing.names.expect(e as Count, what: "name")

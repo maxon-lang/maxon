@@ -2135,13 +2135,16 @@ function frameClosures(mutates o Ownership, p ast.Project, mutates ms ast.Module
 end 'frameClosures'
 
 // framesClosure is whether the closure arg, written at the call e as the argument at i, is gone with everything that shares it when the
-// statement ends, so that its box may lie in the frame of the function that makes the call. The callee is held to that by what it
-// declares: a parameter of a function type that it is only lent leaves no call (localBorrows), not by a function value that the callee
-// gives it to either (mayKeep), whose code may be a closure over a type parameter. So the call has a signature, and is not one of
-// C, which may hold what it is given for longer; the parameter only borrows the closure, whose state is not its own; and nothing that
-// the call gives may lie in the closure or hold it. The statement must end it too: it hands none of its temporaries on
-// (Ownership.handing), as the reader of what a declaration holds, which is lowered where it is read, might.
+// statement ends, so that its box may lie in the frame of the function that makes the call. The box of one that captures nothing is
+// in the data, and never in a frame. The callee is held to the frame by what it declares: a parameter of a function type that it is
+// only lent leaves no call (localBorrows), not by a function value that the callee gives it to either (mayKeep), whose code may be a
+// closure over a type parameter. So the call has a signature, and is not one of C, which may hold what it is given for longer; the
+// parameter only borrows the closure, whose state is not its own; and nothing that the call gives may lie in the closure or hold it.
+// The statement must end it too: it hands none of its temporaries on (Ownership.handing), as the reader of what a declaration holds,
+// which is lowered where it is read, might.
 function framesClosure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.CallInfo, i Count, arg ast.NodeID) returns bool
+	var captured as Count
+	if not o.c.typing.closures.find(arg as Count, slot: captured) or o.c.typing.closures.valueAt(captured).capturesNothing() then return false
 	if o.handing > 0 or o.fn == ast.noFunc then return false
 	if not (call.kind.runsItsFunction() or call.kind == ast.CallKind.callBound) or call.intrinsic != ast.Intrinsic.intrNone then return false
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: call.signature()))

@@ -1,0 +1,146 @@
+// A function named as a value, and a closure that captures nothing, is one box in the program's data, which every place that
+// holds it shares: copying and dropping it, in records, unions, arrays, tuples and closures, changes nothing, and each call
+// through it runs the function.
+//> a record copied and dropped: 7 7 9
+//> an array of them copied, shrunk and cleared: 7 9 8 4, 0 left
+//> a union and a tuple of them: 9 16
+//> captured by a closure that outlives the call: 16
+//> kept from a module let, many times: 16000
+//> a function that gives words back: 6 then 7
+//> a raw value of an enum: 14 15
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Readers = Array with Reader
+
+typealias Raiser = function(mutates Tally) returns Tally
+
+typealias Unary = function(Tally) returns Tally
+
+type Cell
+	export var read as Reader
+
+	static function of(consumes read Reader) returns Self
+		return Self{read: read}
+	end 'of'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+union Held
+	one(read Reader)
+	none
+end 'Held'
+
+function seven() returns Tally
+	return 7
+end 'seven'
+
+function eight() returns Tally
+	return 8
+end 'eight'
+
+function twice(x Tally) returns Tally
+	return try x * 2 otherwise panic("a tally")
+end 'twice'
+
+function raise(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("a tally")
+	return n
+end 'raise'
+
+enum Dispatch
+	doubled = twice
+	raised = function(x Tally) gives try x + 1 otherwise panic("a tally")
+end 'Dispatch'
+
+let kept = seven as Reader
+
+let captureless = function() gives 9 as Tally
+
+function records()
+	let first = Cell.of(kept)
+	var cells = Cells.create(0)
+	cells.push(Cell.of(seven))
+	cells.push(Cell.of(captureless))
+	let copies = cells.clone()
+	_ = cells.pop()
+	let second = try copies.get(1) otherwise panic("two cells")
+	let again = try copies.get(0) otherwise panic("two cells")
+	print("a record copied and dropped: {first.read()} {again.read()} {second.read()}\n")
+end 'records'
+
+function arrays()
+	var list = Readers.create(0)
+	for _ in 0 upto 4 'fill'
+		list.push(seven)
+		list.push(function() gives 9)
+		list.push(eight)
+	end 'fill'
+	var copy = list.clone()
+	while copy.count() > 3 'shrink'
+		_ = copy.pop()
+	end 'shrink'
+	list.clear()
+	let a = try copy.get(0) otherwise panic("three are kept")
+	let b = try copy.get(1) otherwise panic("three are kept")
+	let c = try copy.get(2) otherwise panic("three are kept")
+	print("an array of them copied, shrunk and cleared: {a()} {b()} {c()} {copy.count() + 1}, {list.count()} left\n")
+end 'arrays'
+
+function unions()
+	let held = Held.one(captureless)
+	let other = held.clone()
+	let pair = (kept, function() gives 9 as Tally)
+	var total = 0 as Tally
+	match other 'other'
+		one(read) then total = read()
+		none then total = 0
+	end 'other'
+	print("a union and a tuple of them: {total} {try pair.0() + pair.1() otherwise panic("a sum")}\n")
+end 'unions'
+
+function adder(consumes first Reader, consumes second Reader) returns Reader
+	let one = first
+	let two = second
+	return function() gives try one() + two() otherwise panic("a sum")
+end 'adder'
+
+function captured()
+	let both = adder(seven, second: function() gives 9)
+	print("captured by a closure that outlives the call: {both()}\n")
+end 'captured'
+
+function many()
+	var list = Readers.create(0)
+	for _ in 0 upto 1000 'keep'
+		list.push(kept)
+		list.push(captureless)
+	end 'keep'
+	var sum = 0 as Tally
+	for read in list 'read'
+		sum = try sum + read() otherwise panic("a sum")
+	end 'read'
+	print("kept from a module let, many times: {sum}\n")
+end 'many'
+
+function raisedOnce(raiser Raiser) returns (Tally, Tally)
+	var n = 5 as Tally
+	let first = raiser(n)
+	return (first, raiser(n))
+end 'raisedOnce'
+
+function main() returns ExitCode
+	records()
+	arrays()
+	unions()
+	captured()
+	many()
+	let (first, second) = raisedOnce(raise)
+	print("a function that gives words back: {first} then {second}\n")
+	let doubled = Dispatch.doubled.rawValue
+	let raised = Dispatch.raised.rawValue
+	print("a raw value of an enum: {doubled(7)} {raised(14)}\n")
+	return 0
+end 'main'

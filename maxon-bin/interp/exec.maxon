@@ -646,6 +646,7 @@ end 'execFrameClosure'
 // what it owns. It is no free of the program's, as the end of a frame box is none (endFrameBoxes).
 function execEndClosure(mutates vm Vm, x ir.Instr) throws Halt
 	let o = try live(vm, o: vm.ref(ir.endClosureSrc(x)), what: "the end of a function value in the frame")
+	if isStaticClosure(vm, o: o) then throw violation(vm, kind: ownership, message: "{objectText(vm, o: o)} captures nothing and lies in the executable's data, which no frame ends")
 	let shared = vm.h.oDataAt(o)
 	let owners = vm.h.sharedAt(shared).count
 	if owners != 1 or vm.h.sharedAt(shared).holders.count() > 0 'shared'
@@ -659,7 +660,7 @@ end 'execEndClosure'
 
 // makeClosure makes the closure of execClosure, or of execFrameClosure, from the count captures that start in the pool.
 function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, count Count) throws Halt
-	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.madeBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
+	let body = madeBodyOf(vm, f: f, x: x)
 	let owned = vm.prog.fnCaptureOwnedAt(body).clone()
 	let site = vm.site()
 	let o = vm.h.newClosure(body, captures: count, owned: owned.clone(), site: site)
@@ -680,13 +681,24 @@ function makeClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr, start Count, co
 	vm.setRef(x.dst, o: o)
 end 'makeClosure'
 
-// execFuncValue makes a closure of a function named as a value, which captures nothing.
+// execFuncValue gives the one value of a function named as a value (staticClosure).
 function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let fn = functionOf(vm, id: ir.funcValueCallee(f, x: x))
-	let site = vm.site()
-	let o = vm.h.newClosure(fn, captures: 0, owned: BoolList.create(0), site: site)
+	let o = staticClosure(vm, fn: fn)
 	vm.setRef(x.dst, o: o)
 end 'execFuncValue'
+
+// execBodyValue is execFuncValue of a closure that captures nothing, of a body of the function that runs.
+function execBodyValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
+	let body = madeBodyOf(vm, f: f, x: x)
+	let o = staticClosure(vm, fn: body)
+	vm.setRef(x.dst, o: o)
+end 'execBodyValue'
+
+// madeBodyOf is the function that the body of the closure x makes or gives is, of the function that runs.
+function madeBodyOf(vm Vm, f ir.IrFunction, x ir.Instr) returns Count
+	return try vm.prog.fnChildrenAt(vm.curFn).get(ir.madeBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
+end 'madeBodyOf'
 
 // The box of an interface value is a record of the table, which the interpreter names by its index among the
 // program's tables, and the value.

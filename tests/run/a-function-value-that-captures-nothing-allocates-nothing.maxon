@@ -1,0 +1,300 @@
+// A function named as a value, and a closure that captures nothing, is one box in the program's data: naming it, writing it
+// and keeping it in any of these ways allocate nothing, and dropping it frees nothing. A closure that captures is a box on
+// the heap where it may outlive its call.
+// native-only: heapCounts
+//> captures, bound first: 8, 1 made, 0 left
+//> named, lent: 7, 0 made, 0 left
+//> captureless, lent: 9, 0 made, 0 left
+//> named, stored in a field: 8, 0 made, 0 left
+//> captureless, stored in a field: 10, 0 made, 0 left
+//> named, pushed to an array and dropped: 1 0, 0 made, 0 left
+//> captureless, pushed to an array and dropped: 1 0, 0 made, 0 left
+//> named, returned: 7, 0 made, 0 left
+//> captureless, returned: 9, 0 made, 0 left
+//> named, bound first: 7, 0 made, 0 left
+//> captureless, bound first: 9, 0 made, 0 left
+//> named, chosen by a conditional: 8, 0 made, 0 left
+//> captureless, chosen by a match: 10, 0 made, 0 left
+//> named, left to its default: 7, 0 made, 0 left
+//> captureless, left to its default: 9, 0 made, 0 left
+//> named, read from a module let 1000 times: 7000, 0 made, 0 left
+//> captureless, read from a module let 1000 times: 9000, 0 made, 0 left
+//> captureless in generic code, at two types: 22, 0 made, 0 left
+//> a function that gives words back: 6, 0 made, 0 left
+//> a function of the library: 1, 0 made, 0 left
+//> a raw value of an enum, a function: 14 15, 0 made, 0 left
+//> named, consumed: 7, 0 made, 0 left
+//> captureless, consumed: 9, 0 made, 0 left
+//> named, copied by a callee: 14, 0 made, 0 left
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Readers = Array with Reader
+
+typealias Raiser = function(mutates Tally) returns Tally
+
+typealias Nap = function(Milliseconds)
+
+typealias Unary = function(Tally) returns Tally
+
+type Cell
+	export var read as Reader
+
+	static function of(consumes read Reader) returns Self
+		return Self{read: read}
+	end 'of'
+end 'Cell'
+
+function seven() returns Tally
+	return 7
+end 'seven'
+
+function eight() returns Tally
+	return 8
+end 'eight'
+
+function twice(x Tally) returns Tally
+	return try x * 2 otherwise panic("a tally")
+end 'twice'
+
+function raise(mutates n Tally) returns Tally
+	n = try n + 1 otherwise panic("a tally")
+	return n
+end 'raise'
+
+enum Dispatch
+	doubled = twice
+	raised = function(x Tally) gives try x + 1 otherwise panic("a tally")
+end 'Dispatch'
+
+let namedKept = seven as Reader
+
+let capturelessKept = function() gives 9 as Tally
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.threadAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function left(before HeapCount) returns HeapCount
+	return try HeapStats.allocationsLive() - before otherwise panic("fewer boxes than before")
+end 'left'
+
+function report(label String, value String, allocations HeapCount, live HeapCount)
+	print("{label}: {value}, {since(allocations)} made, {left(live)} left\n")
+end 'report'
+
+// applied is never inlined, so that every value reaches a call as it is written.
+function applied(read Reader, n Tally) returns Tally
+	if n > 900000 'never'
+		return applied(read, n: n - 1)
+	end 'never'
+	return read()
+end 'applied'
+
+function defaultedNamed(read Reader = seven) returns Tally
+	return applied(read, n: 1)
+end 'defaultedNamed'
+
+function defaultedCaptureless(read Reader = function() gives 9) returns Tally
+	return applied(read, n: 1)
+end 'defaultedCaptureless'
+
+function givenNamed() returns Reader
+	return seven
+end 'givenNamed'
+
+function givenCaptureless() returns Reader
+	return function() gives 9
+end 'givenCaptureless'
+
+function consumed(consumes read Reader) returns Tally
+	return applied(read, n: 1)
+end 'consumed'
+
+function copied(read Reader) returns Tally
+	let again = read
+	return try again() + applied(read, n: 1) otherwise panic("a sum")
+end 'copied'
+
+function generic(item T) uses T returns Reader
+	return function() gives 11
+end 'generic'
+
+function raisedOnce(raiser Raiser) returns Tally
+	var n = 5 as Tally
+	return raiser(n)
+end 'raisedOnce'
+
+function napping(nap Nap) returns Tally
+	return 1
+end 'napping'
+
+function heldOnce(n Tally) returns Tally
+	let read = function() gives n
+	return applied(read, n: 1)
+end 'heldOnce'
+
+function capturing(n Tally)
+	let live = HeapStats.allocationsLive()
+	let before = HeapStats.threadAllocations()
+	let result = heldOnce(n)
+	report("captures, bound first", value: "{result}", allocations: before, live: live)
+end 'capturing'
+
+function lent()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	var result = applied(seven, n: 1)
+	report("named, lent", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = applied(function() gives 9, n: 1)
+	report("captureless, lent", value: "{result}", allocations: before, live: live)
+end 'lent'
+
+function stored()
+	var cell = Cell.of(namedKept)
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	cell.read = eight
+	var result = applied(cell.read, n: 1)
+	report("named, stored in a field", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	cell.read = function() gives 10
+	result = applied(cell.read, n: 1)
+	report("captureless, stored in a field", value: "{result}", allocations: before, live: live)
+end 'stored'
+
+function pushed()
+	var list = Readers.create(2, zeroed: false)
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	list.push(seven)
+	var held = list.count()
+	_ = list.pop()
+	report("named, pushed to an array and dropped", value: "{held} {list.count()}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	list.push(function() gives 9)
+	held = list.count()
+	_ = list.pop()
+	report("captureless, pushed to an array and dropped", value: "{held} {list.count()}", allocations: before, live: live)
+end 'pushed'
+
+function returned()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	var result = applied(givenNamed(), n: 1)
+	report("named, returned", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = applied(givenCaptureless(), n: 1)
+	report("captureless, returned", value: "{result}", allocations: before, live: live)
+end 'returned'
+
+function bound(n Tally)
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	let named = seven
+	var result = applied(named, n: 1)
+	report("named, bound first", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	let captureless = function() gives 9 as Tally
+	result = applied(captureless, n: 1)
+	report("captureless, bound first", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = applied(seven if n > 9 else eight, n: 1)
+	report("named, chosen by a conditional", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = applied(match n 'which'
+		4 gives function() gives 10 as Tally
+		default gives function() gives 0 as Tally
+	end 'which', n: 1)
+	report("captureless, chosen by a match", value: "{result}", allocations: before, live: live)
+end 'bound'
+
+function defaulted()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	var result = defaultedNamed()
+	report("named, left to its default", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = defaultedCaptureless()
+	report("captureless, left to its default", value: "{result}", allocations: before, live: live)
+end 'defaulted'
+
+function constants()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	var sum = 0 as Tally
+	for _ in 0 upto 1000 'named'
+		sum = try sum + applied(namedKept, n: 1) otherwise panic("a sum")
+	end 'named'
+	report("named, read from a module let 1000 times", value: "{sum}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	sum = 0
+	for _ in 0 upto 1000 'captureless'
+		sum = try sum + applied(capturelessKept, n: 1) otherwise panic("a sum")
+	end 'captureless'
+	report("captureless, read from a module let 1000 times", value: "{sum}", allocations: before, live: live)
+end 'constants'
+
+function others()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	let ofTally = generic(1 as Tally)
+	let ofBool = generic(true)
+	var result = try applied(ofTally, n: 1) + applied(ofBool, n: 1) otherwise panic("a sum")
+	report("captureless in generic code, at two types", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = raisedOnce(raise)
+	report("a function that gives words back", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = napping(sleep)
+	report("a function of the library", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	let doubled = Dispatch.doubled.rawValue
+	let raised = Dispatch.raised.rawValue
+	let first = doubled(7)
+	let second = raised(14)
+	report("a raw value of an enum, a function", value: "{first} {second}", allocations: before, live: live)
+end 'others'
+
+function taken()
+	var live = HeapStats.allocationsLive()
+	var before = HeapStats.threadAllocations()
+	var result = consumed(seven)
+	report("named, consumed", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = consumed(function() gives 9)
+	report("captureless, consumed", value: "{result}", allocations: before, live: live)
+	live = HeapStats.allocationsLive()
+	before = HeapStats.threadAllocations()
+	result = copied(seven)
+	report("named, copied by a callee", value: "{result}", allocations: before, live: live)
+end 'taken'
+
+function main() returns ExitCode
+	capturing(8)
+	lent()
+	stored()
+	pushed()
+	returned()
+	bound(4)
+	defaulted()
+	constants()
+	others()
+	taken()
+	return 0
+end 'main'

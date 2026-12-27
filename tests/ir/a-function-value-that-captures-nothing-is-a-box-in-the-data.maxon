@@ -1,0 +1,51 @@
+// A function named as a value and a closure that captures nothing are boxes in the program's data: no closure is made for
+// either, on the heap or in the frame, and a value that is one on every path to it is neither copied nor dropped. A closure that
+// captures something is made on the heap or in the frame.
+// expect-ir: named has some funcvalue
+// expect-ir: named has no alloc
+// expect-ir: captureless has some bodyvalue
+// expect-ir: captureless has no closure
+// expect-ir: captureless has no frameclosure
+// expect-ir: captures has some frameclosure
+// expect-ir: chosen has no copy
+// expect-ir: chosen has no drop
+
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+function seven() returns Tally
+	return 7
+end 'seven'
+
+function applied(read Reader, n Tally) returns Tally
+	if n > 900000 'never'
+		return applied(read, n: n - 1)
+	end 'never'
+	return read()
+end 'applied'
+
+function named(n Tally) returns Tally
+	return applied(seven, n: n)
+end 'named'
+
+function captureless(n Tally) returns Tally
+	return applied(function() gives 9, n: n)
+end 'captureless'
+
+function captures(n Tally) returns Tally
+	return applied(function() gives n, n: n)
+end 'captures'
+
+function chosen(n Tally) returns Tally
+	let first = seven if n > 2 else function() gives 9 as Tally
+	let second = first
+	return try applied(second, n: n) + applied(first, n: n) otherwise panic("a sum")
+end 'chosen'
+
+function main() returns ExitCode
+	print("{named(1)} {captureless(2)} {captures(3)} {chosen(4)}\n")
+	return 0
+end 'main'
+
+//> 7 9 3 14

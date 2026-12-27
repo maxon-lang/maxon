@@ -1,5 +1,6 @@
-// Function values: a closure, a function named as a value, and a call through one. A function value is the address of a
-// counted box that holds the code to call and what the closure captured (docs/COMPILER.md, "The IR").
+// Function values: a closure, a function named as a value, and a call through one. A function value is the address of a box that
+// holds the code to call and what the closure captured: a counted box, on the heap or in a frame, or, where it captures nothing, a
+// box in the program's data that is never counted (docs/COMPILER.md, "The IR").
 
 // closureBodyName is the name of the function that a closure's body becomes, numbered with the other bodies of the
 // enclosing function.
@@ -7,10 +8,10 @@ function closureBodyName(l Lowerer, p ast.Project, ms ast.ModuleState) returns S
 	return ast.closureName(irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f), index: l.b.f.bodies.count())
 end 'closureBodyName'
 
-// visitClosureExpr makes a closure. Its body is a function of its own, which reads what the closure captured from the
-// closure it is called with. The closure owns each managed value that the ownership pass marked consumed, which moves in,
-// or is copied in where it is a constant let's, and only holds the others: a scalar it copied, a borrow of what the code around it borrows, and the address of a
-// variable that a mutating closure may change.
+// visitClosureExpr makes a closure, or gives the box in the data of one that captures nothing. Its body is a function of its own,
+// which reads what the closure captured from the closure it is called with. The closure owns each managed value that the ownership
+// pass marked consumed, which moves in, or is copied in where it is a constant let's, and only holds the others: a scalar it
+// copied, a borrow of what the code around it borrows, and the address of a variable that a mutating closure may change.
 function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let info = closureInfoAt(p, module: l.module, node: e)
 	var body = lowerNested(l, p: p, ms: ms, fn: info.fn, name: closureBodyName(l, p: p, ms: ms))
@@ -37,6 +38,11 @@ function visitClosureExpr(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	end 'captures'
 	let index = l.b.body(body)
 	let d = newReg(l, kind: IrKind.kindManaged)
+	if info.capturesNothing() 'data'
+		let given = l.b.bodyValueInstr(d, body: index)
+		emit(l, i: given)
+		return d
+	end 'data'
 	if not liesInFrame(l, p: p, e: e) 'heap'
 		let made = l.b.closureInstr(d, body: index, captures: captures)
 		emit(l, i: made)
@@ -54,7 +60,7 @@ function liesInFrame(l Lowerer, p ast.Project, e ast.NodeID) returns bool
 	return p.typingAt(l.mi).framedClosures.has(e as Count)
 end 'liesInFrame'
 
-// functionValue makes a closure of a function named as a value, which captures nothing.
+// functionValue gives the box in the data of a function named as a value.
 function functionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
 	let called = codeByAddress(l, p: p, ms: ms, fn: fn)

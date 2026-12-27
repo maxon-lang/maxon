@@ -885,8 +885,7 @@ A function may be released while it runs: C may not call it from then on, and wh
 **C calls only what it was given.** A call by the address of a function that was released, or that was given for one call that has
 returned, ends the worker, and the call that C ran in fails with `callbackEnded`. A value gives C at most **1,024** functions at a
 time. A function that captures nothing takes one place, however often it is given, and it holds the place until the value closes. A closure
-that captures takes one for each time it is given or kept, until its call returns or it is released, and so does one that
-[is only lent](/docs/language/functions/#closures) from the frame of its function, whether or not it captures. The places of these are given again,
+that captures takes one for each time it is given or kept, until its call returns or it is released. The places of these are given again,
 the longest free first, so C reaches another closure by an old address only once all the others have been used. With none left, `keep` or the
 call fails with `callbacksFull`, and C is not called.
 

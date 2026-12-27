@@ -1533,9 +1533,9 @@ A function value is one word: the address of a refcounted record holding the fun
 captured. The record takes a reference of its own to every managed capture and releases it when the last
 holder of the closure drops it. So a capturing closure may be stored in a field, a container or a union
 payload, returned, merged through a ternary, a `match` or an `otherwise`, and handed to a callee that keeps
-it, exactly as a closure that captures nothing may. The record of a closure written at a call that only lends it
-lies in the frame of the function that writes it, which releases it when the statement ends; every other lies on
-the heap.
+it, exactly as a closure that captures nothing may. The record of a capturing closure written at a call that only
+lends it lies in the frame of the function that writes it, which releases it when the statement ends; every other
+lies on the heap. A closure that captures nothing is a record of the program's data, never allocated or freed.
 
 <!-- test: first-class-function.capturing-closure-in-field -->
 A capturing closure stored into a function-typed FIELD is called through it; the field owns the closure.

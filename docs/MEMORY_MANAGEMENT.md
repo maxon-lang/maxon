@@ -1,6 +1,6 @@
 # Memory Management
 
-This document describes how Maxon's compiler manages memory. A value has **one owner**, and the owner's scope ends it: the compiler decides at compile time where every value is dropped and emits the drop there. There is no garbage collector, no scope frames, no tracing and no reference count on ordinary values; the counts that remain are the one count of a frozen value, the count of a function value and the services' own bookkeeping. Memory safety is checked by the compiler (regions, ownership and exclusivity), not by run-time checks of the owner's access.
+This document describes how Maxon's compiler manages memory. A value has **one owner**, and the owner's scope ends it: the compiler decides at compile time where every value is dropped and emits the drop there. There is no garbage collector, no scope frames, no tracing and no reference count on ordinary values; the counts that remain are the one count of a frozen value, the count of a function value that captures something and the services' own bookkeeping. Memory safety is checked by the compiler (regions, ownership and exclusivity), not by run-time checks of the owner's access.
 
 ## Overview
 

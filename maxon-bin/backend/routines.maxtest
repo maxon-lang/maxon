@@ -193,7 +193,8 @@ function routineStepsText(u CodeUnit) returns String
 end 'routineStepsText'
 
 function sharedCopyOps() returns RoutineOps
-	let ops = [RoutineOp.moveImm(rWork, imm: 1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.move(rResult, src: rArg), RoutineOp.ret]
+	let uncounted = 0 as LabelID
+	let ops = [RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: uncounted), RoutineOp.moveImm(rWork, imm: 1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.bind(uncounted), RoutineOp.move(rResult, src: rArg), RoutineOp.ret]
 	return ops
 end 'sharedCopyOps'
 
@@ -201,7 +202,7 @@ end 'sharedCopyOps'
 function lastDropOps(consumes lastOwner RoutineOp) returns RoutineOps
 	let done = 0 as LabelID
 	let bare = 1 as LabelID
-	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done), RoutineOp.moveImm(rWork, imm: -1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
+	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done), RoutineOp.loadRelaxed(rWork, base: rArg, disp: closureCountOffset), RoutineOp.branchTest(MCond.sign, left: rWork, right: rWork, label: done), RoutineOp.moveImm(rWork, imm: -1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
 	return ops
 end 'lastDropOps'
 
@@ -245,15 +246,15 @@ let routineInstructionBytes = 4 as Count
 // The check of the last drop's stack, on its way past the growth, and its own instructions.
 let lastDropArm64Instructions = 12 as Count
 
-test 'the copy of a function value is three instructions on arm64, its drop twelve and its last drop twelve'
+test 'the copy of a function value is six instructions on arm64, its drop fifteen and its last drop twelve'
 	let copy = functionValueRoutine(ast.TargetArch.arm64, kind: RoutineKind.copyRoutine, sanitizes: false)
 	let drop = functionValueRoutine(ast.TargetArch.arm64, kind: RoutineKind.dropRoutine, sanitizes: false)
-	if copy.asm.code.count() != 3 * routineInstructionBytes then panic("the copy takes {copy.asm.code.count()} bytes")
+	if copy.asm.code.count() != 6 * routineInstructionBytes then panic("the copy takes {copy.asm.code.count()} bytes")
 	let dropped = (try drop.sections.get(1) otherwise panic("no last drop")).code
-	if dropped != 12 * routineInstructionBytes then panic("the drop takes {dropped} bytes")
+	if dropped != 15 * routineInstructionBytes then panic("the drop takes {dropped} bytes")
 	let last = try drop.asm.code.count() - startOfSymbol(drop, symbol: closureLastDropSymbol) otherwise panic("a symbol past the code")
 	if last != lastDropArm64Instructions * routineInstructionBytes then panic("the last drop takes {last} bytes")
-end 'the copy of a function value is three instructions on arm64, its drop twelve and its last drop twelve'
+end 'the copy of a function value is six instructions on arm64, its drop fifteen and its last drop twelve'
 
 // The bytes by which the walk of a stop knows a jump that a routine makes once it has given its frame back (x64JumpsOn and
 // arm64RecordGivenBack of runtime/green.maxon): x64's mov rsp, rbp and pop rbp before the jump's opcode, and arm64's

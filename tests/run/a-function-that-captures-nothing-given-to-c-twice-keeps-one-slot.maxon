@@ -1,0 +1,87 @@
+// A function that captures nothing, a named one or a closure written so, is one box in the program's data, which a library
+// value's slot holds as it is: kept twice, it has one address, and C calls it by that address while one binding is left.
+// with: foreigners
+// with: core_limit
+// with: dlls
+// with: callbackcode
+// with: sharedobjects
+// with: library_code
+// with: recorded_c
+// with: callinglibraries
+// with: recorded_library
+// with: dylibs
+// with: arm64_callees
+// with: library_search
+// unsupported-targets: wasm32-wasi
+// native-only: foreignLibrary
+//> a named function: 8 9, one address: true, after one release: 10
+//> a closure that captures nothing: 8 9, one address: true, after one release: 10
+//> left behind: 0
+
+let calling = "mx-calling.dll"
+
+type Cell
+	export let value as CInt
+
+	static function of(value CInt) returns Self
+		return Self{value: value}
+	end 'of'
+end 'Cell'
+
+typealias Cells = Array with Cell
+
+foreign type Keeper has library [calling, cLibrary]
+	foreign function which_copy(mutates f During, called ForeignPointer, n CInt) returns CInt
+	foreign function bsearch(key Cell, cells Cells, count CSize, width CSize, compare ForeignPointer) returns ForeignPointer
+end 'Keeper'
+
+typealias During = function(mutates Keeper, Cell, Cell) returns CInt mutates captures
+
+typealias Named = function(mutates Keeper, ForeignPointer, CInt) returns CInt
+
+typealias KeptNamed = Kept with Named
+
+typealias Way = function(mutates Keeper) returns KeptNamed
+
+function next(mutates _ Keeper, _ ForeignPointer, n CInt) returns CInt
+	return try n + 1 otherwise panic("past the greatest int")
+end 'next'
+
+function named(mutates c Keeper) returns KeptNamed
+	return try c.keep(next as Named) otherwise panic("keep")
+end 'named'
+
+function captureless(mutates c Keeper) returns KeptNamed
+	return try c.keep((function(mutates _ Keeper, _ ForeignPointer, n CInt) gives try n + 1 otherwise panic("past the greatest int")) as Named) otherwise panic("keep")
+end 'captureless'
+
+function called(mutates c Keeper, address ForeignPointer, n CInt) returns CInt
+	return try c.which_copy(function(_, _, _) gives 0, called: address, n: n) otherwise panic("a call failed")
+end 'called'
+
+function released(mutates c Keeper, consumes kept KeptNamed)
+	try c.release(kept) otherwise panic("a release failed")
+end 'released'
+
+function twice(mutates c Keeper, label String, way Way)
+	let a = way(c)
+	let b = way(c)
+	let first = called(c, address: a.pointer(), n: 7)
+	let second = called(c, address: b.pointer(), n: 8)
+	let isOne = a.pointer() == b.pointer()
+	released(c, kept: a)
+	let third = called(c, address: b.pointer(), n: 9)
+	released(c, kept: b)
+	print("{label}: {first} {second}, one address: {isOne}, after one release: {third}\n")
+end 'twice'
+
+function main() returns ExitCode
+	leaveNoCore()
+	let top = libraryPlaced(calling, image: libraryCalling(CallingC.callsSecond))
+	var c = try Keeper.open() otherwise panic("open")
+	twice(c, label: "a named function", way: named)
+	twice(c, label: "a closure that captures nothing", way: captureless)
+	c.close()
+	print("left behind: {Directory.removeTree(top).count()}\n")
+	return 0
+end 'main'

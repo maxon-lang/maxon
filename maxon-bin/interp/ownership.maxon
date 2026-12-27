@@ -413,6 +413,22 @@ function constantWordRef(mutates vm Vm, d ir.Datum, word ir.DatumWord, objects p
 	return handleWord(o)
 end 'constantWordRef'
 
+// staticClosure is the one value of the function fn that captures nothing, as native code holds it in a box of the executable's
+// data: made once, immortal, which no one owns, counts or frees, and which a copy and a drop leave as it is.
+function staticClosure(mutates vm Vm, fn Count) returns Count
+	var knownSlot as Count
+	if vm.h.staticClosures.find(fn, slot: knownSlot) then return vm.h.staticClosures.valueAt(knownSlot)
+	let o = vm.h.newClosure(fn, captures: 0, owned: BoolList.create(0), site: 0)
+	try vm.h.oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
+	vm.h.staticClosures.insert(fn, value: o)
+	return o
+end 'staticClosure'
+
+// isStaticClosure is whether o is the value of a function that captures nothing (staticClosure).
+function isStaticClosure(vm Vm, o Count) returns bool
+	return vm.h.oKindAt(o) == kindClosure and vm.h.oImmortalAt(o)
+end 'isStaticClosure'
+
 // isConstant is whether an object is part of a constant of the executable's data, which is never written or dropped: an
 // immortal object that is no string and no empty case.
 function isConstant(vm Vm, o Count) returns bool
@@ -580,7 +596,7 @@ end 'isSharedBox'
 // drop frees an object and everything it owns, or lowers the count of a shared one by the one owner that is dropping it. The
 // object must be in flight: its owner has given it up.
 function drop(mutates vm Vm, o Count) throws Halt
-	if isSharedBox(vm, o: o) then return
+	if isSharedBox(vm, o: o) or isStaticClosure(vm, o: o) then return
 	if isConstant(vm, o: o) 'constant'
 		throw violation(vm, kind: ownership, message: "{objectText(vm, o: o)} is a constant of the executable, which is never dropped")
 	end 'constant'

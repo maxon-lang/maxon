@@ -702,6 +702,35 @@ test 'an argument that overlaps what a mutating closure captured'
 	expectViolation("closure", out: runMain(p, main: b.endWith(s)), kind: "exclusivity", fragments: says("arguments 0 and 1 of the call to", b: "", c: "", d: ""))
 end 'an argument that overlaps what a mutating closure captured'
 
+// funcValueOf is the value of the function fn.
+function funcValueOf(mutates b Fn, fn ast.FuncID) returns ir.Reg
+	let value = b.reg(ir.IrKind.kindManaged)
+	let making = b.b.funcValueInstr(value, fn: fn)
+	b.emit(making)
+	return value
+end 'funcValueOf'
+
+// Two reads of one function give one object, which is immortal as the box in the executable's data is: a copy and any number of
+// drops of it change nothing, and a sweep between every two instructions gives none of it back.
+test 'a function named as a value is one immortal object'
+	var p = ir.irProject()
+	let named = idleFunction(p, name: "look", convs: ir.convs0())
+	var b = Fn.main(p)
+	let first = funcValueOf(b, fn: named.decl)
+	let second = funcValueOf(b, fn: named.decl)
+	let same = b.reg(ir.IrKind.kindScalar)
+	b.emit(ir.newCmp(same, op: ir.CmpOp.cmpEq, left: first, right: second, unsigned: true))
+	let copy = b.copied(first)
+	b.drop(copy)
+	b.drop(first)
+	b.drop(second)
+	b.drop(second)
+	callClosure(b, closure: first)
+	let main = b.ret(same)
+	let out = run(p, modules: modulesOf(main, others: others1(named)), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, sweeping: Sweeping.everyInstruction)
+	expectClean("one object", out: out, exit: 1)
+end 'a function named as a value is one immortal object'
+
 // FramedStep is what is done with a closure in the frame, or with the share of it made last, as a callee's copy of what it is lent.
 enum FramedStep
 	shares
@@ -709,15 +738,17 @@ enum FramedStep
 	ends
 end 'FramedStep'
 
-// runFramed runs a main that makes a closure in the frame, of a body that captures nothing, and then takes the steps.
+// runFramed runs a main that makes a closure in the frame, which captures a number, and then takes the steps.
 function runFramed(steps Array with FramedStep) returns Outcome
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	var body = closureFn(p)
-	let at = b.b.body(body.idle())
+	let bodyFn = capturing(body, captured: p.builtins.countTy)
+	let at = b.b.body(bodyFn)
+	let captured = b.konst(1)
 	let closure = b.reg(ir.IrKind.kindManaged)
 	var share = closure
-	let making = b.b.frameClosureInstr(closure, body: at, captures: ir.RegList.create(0))
+	let making = b.b.frameClosureInstr(closure, body: at, captures: ir.regs1(captured))
 	b.emit(making)
 	for step in steps 'steps'
 		match step 'step'

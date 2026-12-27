@@ -1484,10 +1484,11 @@ end 'dropArray'
 // routine the closure holds, and frees the box. Outside --sanitize it takes no frame and keeps the box in the argument's
 // register, so that the last owner's drop goes on to rt.free, or to the routine of emitClosureLastDrop where there is a drop
 // word to call, which WebAssembly, with no frame to go without, calls here. x64's argument register is the routines' second,
-// so no step with no frame uses the second.
+// so no step with no frame uses the second. A box that is never counted it leaves alone (closureNeverCounted).
 function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
 	if p.switches.sanitizes 'doors'
 		let done = beginNonEmpty(u, a: a, locals: holdLocals(p, locals: 0))
+		branchWhereMarked(u, a: a, box: rWork, done: done)
 		leaveUnlessLast(u, a: a, sanitizes: true, countOffset: closureCountOffset, done: done)
 		let release = branchOnArgWord(u, a: a, base: rArg, reg: rWork, disp: imm32Of(closureDropOffset), cond: MCond.equal)
 		RoutineOp.callRegister(rWork).emit(u, a: a)
@@ -1497,6 +1498,7 @@ function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
 	end 'doors'
 	let done = u.asm.newLabel()
 	RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done).emit(u, a: a)
+	branchWhereBelowZero(u, a: a, box: rArg, spare: rWork, done: done)
 	leaveOwner(u, a: a, box: rArg, countOffset: closureCountOffset, done: done)
 	// An argument register, which the entry check of the routine that calls the drop word keeps.
 	RoutineOp.load(rArgThird, base: rArg, disp: imm32Of(closureDropOffset)).emit(u, a: a)
@@ -1513,6 +1515,22 @@ function dropClosure(mutates u CodeUnit, a ast.TargetArch, p ast.Project)
 	RoutineOp.ret.emit(u, a: a)
 	if a != ast.TargetArch.wasm32 then emitClosureLastDrop(u, a: a)
 end 'dropClosure'
+
+// branchWhereBelowZero goes to done where the count of the function value's box that box holds is below 0, which of the boxes a
+// function value is, only one that is never counted has (closureNeverCounted). It loads the count into spare.
+function branchWhereBelowZero(mutates u CodeUnit, a ast.TargetArch, box RoutineReg, spare RoutineReg, done LabelID)
+	RoutineOp.loadRelaxed(spare, base: box, disp: imm32Of(closureCountOffset)).emit(u, a: a)
+	RoutineOp.branchTest(MCond.sign, left: spare, right: spare, label: done).emit(u, a: a)
+end 'branchWhereBelowZero'
+
+// branchWhereMarked goes to done where the count of the function value's box that box holds is the mark of one that is never
+// counted (closureNeverCounted), as a build given --sanitize asks: it compares the whole word, so that a count that a fault took
+// below 0 reaches the count doors. It works in the second and the third registers.
+function branchWhereMarked(mutates u CodeUnit, a ast.TargetArch, box RoutineReg, done LabelID)
+	RoutineOp.loadRelaxed(rSecond, base: box, disp: imm32Of(closureCountOffset)).emit(u, a: a)
+	RoutineOp.moveImm(rThird, imm: ir.wordOfBits(closureNeverCounted) as FullRangeInt).emit(u, a: a)
+	RoutineOp.branchCompare(MCond.equal, left: rSecond, right: rThird, label: done).emit(u, a: a)
+end 'branchWhereMarked'
 
 // beginSharedRoutine starts a routine that keeps its argument across a call, under a symbol that every unit which names it
 // defines, for the link to keep one of.
@@ -2064,13 +2082,25 @@ function padEntry(mutates u CodeUnit, a ast.TargetArch, start Count)
 	end 'pad'
 end 'padEntry'
 
+// callOnArgument calls the runtime's door with the routine's own argument, which its frame holds.
+function callOnArgument(mutates u CodeUnit, a ast.TargetArch, door ir.Rt)
+	RoutineOp.loadArgWord(0, base: rFrame, disp: routineArg).emit(u, a: a)
+	RoutineOp.callSymbol(ir.rtSymbol(door)).emit(u, a: a)
+end 'callOnArgument'
+
 // copyShared is another owner of a box that its owners share, a closure, a frozen value or a service: the same box, with its
-// count raised by 1. In a build given --sanitize the runtime's count door does it, by the count offset of the box's kind.
-function copyShared(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countOffset Count)
+// count raised by 1. In a build given --sanitize the runtime's count door does it, by the count offset of the box's kind, which a
+// function value's box that is never counted goes around (branchWhereMarked).
+function copyShared(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countOffset Count, mayBeMarked bool = false)
 	routinePrologue(u, a: a, locals: 0)
 	if sanitizes 'door'
-		RoutineOp.loadArgWord(0, base: rFrame, disp: routineArg).emit(u, a: a)
-		RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtSanitizeShare)).emit(u, a: a)
+		let uncounted = u.asm.newLabel()
+		if mayBeMarked 'mark'
+			RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
+			branchWhereMarked(u, a: a, box: rWork, done: uncounted)
+		end 'mark'
+		callOnArgument(u, a: a, door: ir.Rt.rtSanitizeShare)
+		if mayBeMarked then RoutineOp.bind(uncounted).emit(u, a: a)
 		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
 	end 'door' else 'inline'
 		RoutineOp.load(rWork, base: rFrame, disp: routineArg).emit(u, a: a)
@@ -2079,13 +2109,17 @@ function copyShared(mutates u CodeUnit, a ast.TargetArch, sanitizes bool, countO
 	routineReturn(u, a: a)
 end 'copyShared'
 
-// copyClosure is another function value of the closure that the argument is. Outside --sanitize it takes no frame.
+// copyClosure is another function value of the closure that the argument is. Outside --sanitize it takes no frame. A box that
+// is never counted is given as it is (closureNeverCounted).
 function copyClosure(mutates u CodeUnit, a ast.TargetArch, sanitizes bool)
 	if sanitizes 'doors'
-		copyShared(u, a: a, sanitizes: true, countOffset: closureCountOffset)
+		copyShared(u, a: a, sanitizes: true, countOffset: closureCountOffset, mayBeMarked: true)
 		return
 	end 'doors'
+	let uncounted = u.asm.newLabel()
+	branchWhereBelowZero(u, a: a, box: rArg, spare: rWork, done: uncounted)
 	joinOwner(u, a: a, box: rArg, spare: rWork, countOffset: closureCountOffset)
+	RoutineOp.bind(uncounted).emit(u, a: a)
 	RoutineOp.move(rResult, src: rArg).emit(u, a: a)
 	RoutineOp.ret.emit(u, a: a)
 end 'copyClosure'
@@ -2602,8 +2636,7 @@ function checkAsciiBit(mutates u CodeUnit, a ast.TargetArch)
 	RoutineOp.load(rWork, base: rFrame, disp: routineLocal0).emit(u, a: a)
 	RoutineOp.shrImm(rWork, shift: stringLengthShift).emit(u, a: a)
 	RoutineOp.argOfRole(1, src: rWork).emit(u, a: a)
-	RoutineOp.loadArgWord(0, base: rFrame, disp: routineArg).emit(u, a: a)
-	RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtCheckSimpleBytes)).emit(u, a: a)
+	callOnArgument(u, a: a, door: ir.Rt.rtCheckSimpleBytes)
 	RoutineOp.bind(clear).emit(u, a: a)
 end 'checkAsciiBit'
 

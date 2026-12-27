@@ -1630,10 +1630,16 @@ function wasmCallWithClosure(mutates e WasmFn, symbol String, closure ir.Reg)
 	wasmDropValue(e, symbol: symbol, strings: false)
 end 'wasmCallWithClosure'
 
+// wasmStaticBox gives the box in the data of a function value that captures nothing and runs the code that code names.
+function wasmStaticBox(mutates e WasmFn, mutates u CodeUnit, x ir.Instr, code String)
+	e.symbolValue(u.defineStaticBox(code), addend: 0)
+	e.set(x.dst)
+end 'wasmStaticBox'
+
+// wasmFuncValue is wasmStaticBox of a function's value, which runs its adapter (wasmAdapter).
 function wasmFuncValue(mutates e WasmFn, mutates u CodeUnit, p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
 	let callee = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.funcValueCallee(f, x: x))
-	wasmAllocBox(e, u: u, p: p, f: f, dst: x.dst, bytes: closureBoxBytes(0), kind: ir.functionValueBoxKind, ty: ast.noType)
-	wasmFillBox(e, f: f, box: x.dst, stores: closureStores(wasmAdapterSymbol(callee), drop: "", captures: 0), values: ir.RegList.create(0))
+	wasmStaticBox(e, u: u, x: x, code: wasmAdapterSymbol(callee))
 end 'wasmFuncValue'
 
 function wasmBox(mutates e WasmFn, mutates u CodeUnit, p ast.Project, f ir.IrFunction, x ir.Instr)
@@ -2111,6 +2117,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, owned: ownedBefore(f, defs: defs, first: f.blockAt(b).first, at: k))
 		opClosure then wasmClosure(e, u: u, p: p, f: f, x: x, symbol: symbol)
 		opFuncValue then wasmFuncValue(e, u: u, p: p, ms: ms, f: f, x: x)
+		opBodyValue then wasmStaticBox(e, u: u, x: x, code: bodySymbol(symbol, f: f, index: ir.bodyValueBody(f, x: x)))
 		opFrameClosure then wasmFrameClosure(e, f: f, x: x, symbol: symbol)
 		opEndClosure then wasmEndClosure(e, f: f, x: x, symbol: symbol)
 		opCallValue then wasmCallValue(e, f: f, x: x)

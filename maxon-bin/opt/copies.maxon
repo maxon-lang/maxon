@@ -79,11 +79,14 @@ export type Copies
 		return Copies{elided: 0, editor: Editor.new(), preds: Array.create(0), defAt: Array.create(0), involved: Array.create(0), repl: ir.RegList.create(0), replaced: false, paramBlock: Array.create(0), paramIndex: Array.create(0), readRegs: Array.create(0), readSites: Array.create(0), readOperands: Array.create(0), readers: table.Csr.new(), incoming: table.Csr.new(), edgeTargets: Array.create(0), edgeSources: Array.create(0), starts: Array.create(0), visited: Array.create(0), stamp: 0, pendingBlock: Array.create(0), pendingFrom: Array.create(0), drops: Array.create(0), made: ir.RegList.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), data: Array.create(0), web: Array.create(0), inWeb: Array.create(0), webStamp: 0, derived: ir.RegList.create(0), calls: ir.CallUses.new()}
 	end 'new'
 
-	// elide removes the copies of f that are of data, lent or moved, and gives whether it removed any. f is in SSA form.
+	// elide removes the copies of f that are of data, lent or moved, and the copies and drops of its static boxes, and gives
+	// whether it removed any. f is in SSA form.
 	export function elide(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable) returns bool
-		if not holdsOp(f, op: ir.Opcode.opCopy) then return false
+		let boxes = holdsOp(f, op: ir.Opcode.opFuncValue) or holdsOp(f, op: ir.Opcode.opBodyValue)
+		if not boxes and not holdsOp(f, op: ir.Opcode.opCopy) then return false
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
-		var changed = false
+		var changed = boxes and self.elideStaticBoxes(f)
+		if not holdsOp(f, op: ir.Opcode.opCopy) then return changed
 		// The parameters of a web whose copies went are data, and a copy of one, or of what it projects, is a copy of data.
 		if holdsOp(f, op: ir.Opcode.opDatum) 'data'
 			while self.elideData(f) 'rounds'
@@ -104,6 +107,32 @@ export type Copies
 		return self.apply(f) or changed
 	end 'elide'
 
+	// elideStaticBoxes removes the copies and the drops of each value that is a static box on every path to it
+	// (ir.Derivation.ofStaticBox), which nothing counts: a copy of one is the box, and its drop does nothing. It gives whether it
+	// removed any.
+	function elideStaticBoxes(mutates self, mutates f ir.IrFunction) returns bool
+		self.count(f)
+		data = ir.derivedRegs(f, from: ir.Derivation.ofStaticBox, calls: calls, join: ir.ParamJoin.every)
+		editor.begin(f)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opDrop and table.itemAt(data, at: ir.regIndex(ir.dropSrc(x))) then editor.remove(k)
+			if x.op == ir.Opcode.opCopy and table.itemAt(data, at: ir.regIndex(ir.copySrc(x))) then self.replaceBy(k, c: ir.regIndex(x.dst), x: self.copiedFrom(f, r: ir.regIndex(ir.copySrc(x))))
+		end 'instrs'
+		return self.apply(f)
+	end 'elideStaticBoxes'
+
+	// copiedFrom is the register that a chain of copies ending in r copies, r itself where no copy defines it.
+	function copiedFrom(f ir.IrFunction, r Count) returns Count
+		var at = r
+		while table.itemAt(defAt, at: at) != 0 'copies'
+			let k = table.predecessor(table.itemAt(defAt, at: at))
+			if f.instrAt(k).op != ir.Opcode.opCopy then break 'copies'
+			at = ir.regIndex(ir.copySrc(f.instrAt(k)))
+		end 'copies'
+		return at
+	end 'copiedFrom'
+
 	// elideData removes every copy of data whose web is one value that is only lent (dataWeb), with the web's drops, and
 	// gives whether it removed any.
 	function elideData(mutates self, mutates f ir.IrFunction) returns bool
@@ -118,15 +147,18 @@ export type Copies
 
 	// replace removes the copy k, whose reads read what it copied.
 	function replace(mutates self, f ir.IrFunction, k Count)
-		let c = ir.regIndex(f.instrAt(k).dst)
-		let x = ir.regIndex(ir.copySrc(f.instrAt(k)))
+		self.replaceBy(k, c: ir.regIndex(f.instrAt(k).dst), x: ir.regIndex(ir.copySrc(f.instrAt(k))))
+	end 'replace'
+
+	// replaceBy removes the copy k into c, whose reads read x.
+	function replaceBy(mutates self, k Count, c Count, x Count)
 		editor.remove(k)
 		try repl.set(c, value: ir.regOf(x)) otherwise panic("repl: index out of range")
 		try involved.set(c, value: true) otherwise panic("involved: index out of range")
 		try involved.set(x, value: true) otherwise panic("involved: index out of range")
 		replaced = true
 		elided = table.successor(elided)
-	end 'replace'
+	end 'replaceBy'
 
 	// apply renames the reads of the removed copies and writes the edits into f, and gives whether there were any.
 	function apply(mutates self, mutates f ir.IrFunction) returns bool

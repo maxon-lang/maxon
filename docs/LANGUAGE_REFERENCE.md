@@ -4402,7 +4402,8 @@ function: it is awaited or cancelled there (**E3212**).
 **A closure that owns what it holds can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A function named as a value is such a record too, with
-nothing captured. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
+nothing captured. A function value that captures nothing, a named function or a closure, is one record that is part of
+the program, so neither making it nor copying it allocates. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
 type that [`mutates captures`](#function-types-and-function-values).
 A module-level `let` may hold a function value: a function name or a closure that captures nothing.
 
@@ -4421,9 +4422,9 @@ owns. The callee calls it, copies it, lends it on or gives it to C as it does an
 - the call is not started by `async`, awaited where it starts or not, and stands neither in an argument of an `async`
   call that a later statement awaits nor in a side of a `try` that lends a place.
 
-Every other function value is a record on the heap, among them a named function, a closure bound to a name first,
-chosen by a conditional, a `match` or a `try`, or left to a default, and one given to a call of a function value, to a
-`consumes` parameter or where a type parameter stands.
+Every other closure that captures something is a record on the heap, among them one bound to a name first, chosen by a
+conditional, a `match` or a `try`, or left to a default, and one given to a call of a function value, to a `consumes`
+parameter or where a type parameter stands.
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
 record, and neither would ever be released, so storing a closure — directly, or inside a value holding it —
@@ -9649,8 +9650,8 @@ home has no key 2
 
 Maxon has no garbage collector and no manual `free`. A value is freed when its owner ends: a local at the end of its
 scope, a field with its record, an element with its collection. Because each value has one owner, ordinary values need
-no reference count. The values with a count of owners are frozen values, a service's record and function values, each
-stepped by one atomic add.
+no reference count. The values with a count of owners are frozen values, a service's record and the function values
+that capture something, each stepped by one atomic add.
 
 `let` means the name is never rebound **and** the value is never changed through it; `var` allows both (see
 [`let` Is a Read-Only Place](#let-is-a-read-only-place)).
@@ -10712,8 +10713,7 @@ A function may be released while it runs: C may not call it from then on, and wh
 **C calls only what it was given.** A call by the address of a function that was released, or that was given for one call that has
 returned, ends the worker, and the call that C ran in fails with `callbackEnded`. A value gives C at most **1,024** functions at a
 time. A function that captures nothing takes one place, however often it is given, and it holds the place until the value closes. A closure
-that captures takes one for each time it is given or kept, until its call returns or it is released, and so does one that
-[is only lent](#closures) from the frame of its function, whether or not it captures. The places of these are given again,
+that captures takes one for each time it is given or kept, until its call returns or it is released. The places of these are given again,
 the longest free first, so C reaches another closure by an old address only once all the others have been used. With none left, `keep` or the
 call fails with `callbacksFull`, and C is not called.
 

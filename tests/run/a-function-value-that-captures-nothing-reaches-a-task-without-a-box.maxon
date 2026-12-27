@@ -1,0 +1,154 @@
+// A named function or a closure that captures nothing, given to a coroutine, named by a message of a service or by the
+// iterations of a parallel loop, is the box in the program's data: each of these costs what it costs for a value copied.
+// unsupported-targets: wasm32-wasi
+// native-only: heapCounts
+//> given to async, named: 7, 0 more than a bound one
+//> given to async, captureless: 9, 0 more than a bound one
+//> named in a message of a service: 1, 0 more than a bound one
+//> captureless in a message of a service: 1, 0 more than a bound one
+//> named in a parallel loop: 56, 0 more than a bound one
+//> captureless in a parallel loop: 72, 0 more than a bound one
+typealias Tally = int(0 to u64.max)
+
+typealias Reader = function() returns Tally
+
+typealias Tallies = Array with Tally
+
+service Runner has stopPolicy Drain
+	var step as Reader
+	var kept as Reader
+
+	static function create() returns Self
+		return Self{step: seven, kept: seven}
+	end 'create'
+
+	export function copiedRun(mutates self) returns Tally
+		self.step = self.kept.clone()
+		return 1
+	end 'copiedRun'
+
+	export function namedRun(mutates self) returns Tally
+		self.step = seven
+		return 1
+	end 'namedRun'
+
+	export function capturelessRun(mutates self) returns Tally
+		self.step = function() gives 9
+		return 1
+	end 'capturelessRun'
+end 'Runner'
+
+function seven() returns Tally
+	return 7
+end 'seven'
+
+function since(before HeapCount) returns HeapCount
+	return try HeapStats.processAllocations() - before otherwise panic("a counter falls")
+end 'since'
+
+function extra(written HeapCount, bound HeapCount) returns HeapCount
+	return try written - bound otherwise panic("a box saved")
+end 'extra'
+
+function apply(f Reader) returns Tally
+	sleep(1)
+	return f()
+end 'apply'
+
+function started(read Reader) returns Tally
+	let first = async apply(read)
+	return await first
+end 'started'
+
+function named() returns Tally
+	let first = async apply(seven)
+	return await first
+end 'named'
+
+function captureless() returns Tally
+	let first = async apply(function() gives 9)
+	return await first
+end 'captureless'
+
+function fanned(read Reader) returns Tally
+	var parts = Tallies.filled(8, value: 0)
+	parallel part in parts 'parts'
+		let one = read
+		part = one()
+	end 'parts'
+	return total(parts)
+end 'fanned'
+
+function fannedNamed() returns Tally
+	var parts = Tallies.filled(8, value: 0)
+	parallel part in parts 'parts'
+		part = applied(seven)
+	end 'parts'
+	return total(parts)
+end 'fannedNamed'
+
+function fannedCaptureless() returns Tally
+	var parts = Tallies.filled(8, value: 0)
+	parallel part in parts 'parts'
+		part = applied(function() gives 9)
+	end 'parts'
+	return total(parts)
+end 'fannedCaptureless'
+
+function applied(read Reader) returns Tally
+	return read()
+end 'applied'
+
+function total(parts Tallies) returns Tally
+	var sum = 0 as Tally
+	for part in parts 'sum'
+		sum = try sum + part otherwise panic("a sum")
+	end 'sum'
+	return sum
+end 'total'
+
+function main() returns ExitCode
+	let boundSeven = seven as Reader
+	let boundNine = function() gives 9 as Tally
+	_ = started(boundSeven)
+	var before = HeapStats.processAllocations()
+	_ = started(boundSeven)
+	var bound = since(before)
+	before = HeapStats.processAllocations()
+	var result = named()
+	print("given to async, named: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	_ = started(boundNine)
+	before = HeapStats.processAllocations()
+	_ = started(boundNine)
+	bound = since(before)
+	before = HeapStats.processAllocations()
+	result = captureless()
+	print("given to async, captureless: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	let runner = spawn Runner.create()
+	_ = try await runner.copiedRun() otherwise panic("an open mailbox takes the send")
+	_ = try await runner.copiedRun() otherwise panic("an open mailbox takes the send")
+	before = HeapStats.processAllocations()
+	_ = try await runner.copiedRun() otherwise panic("an open mailbox takes the send")
+	bound = since(before)
+	before = HeapStats.processAllocations()
+	result = try await runner.namedRun() otherwise panic("an open mailbox takes the send")
+	print("named in a message of a service: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	before = HeapStats.processAllocations()
+	result = try await runner.capturelessRun() otherwise panic("an open mailbox takes the send")
+	print("captureless in a message of a service: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	runner.stop()
+	_ = fanned(boundSeven)
+	before = HeapStats.processAllocations()
+	_ = fanned(boundSeven)
+	bound = since(before)
+	before = HeapStats.processAllocations()
+	result = fannedNamed()
+	print("named in a parallel loop: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	before = HeapStats.processAllocations()
+	_ = fanned(boundNine)
+	bound = since(before)
+	before = HeapStats.processAllocations()
+	result = fannedCaptureless()
+	print("captureless in a parallel loop: {result}, {extra(since(before), bound: bound)} more than a bound one\n")
+	return 0
+end 'main'

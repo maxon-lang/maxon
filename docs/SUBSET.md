@@ -1492,16 +1492,18 @@ So:
 moved: binding it, storing it, passing it to `consumes` and returning it give another value that shares the closure (the
 closure's count says how many), and the place keeps its own, as Maxon's copies share (`var g = f`, `f.clone()`). Each
 value is dropped where its owner dies, and the last one frees the closure, which drops what it owns and nothing it borrows.
+A function value that captures nothing, a function named as a value or a closure with no capture, is a box in the program's
+data: it is never allocated, counted or freed.
 
 **A closure that is only lent lies in its caller's frame** (`check.framesClosure`), and makes no allocation. It is a closure
-written, in a function's body, at a call that says what it runs by a signature (a function, a method, a static, generic
+that captures something, written, in a function's body, at a call that says what it runs by a signature (a function, a method, a static, generic
 ones and calls through a bound or an interface among them; no `foreign function`, and no call of a function value), given
 to a parameter declared with a function type that only borrows it. Its type does not mutate its captures, neither the call's result nor its error
 can hold a borrow or a function value, a `returns borrowed` result is not lent from that parameter, and its statement hands
 no temporary on: the call is not started by `async`, awaited where it starts or not, and is in no argument of an `async`
 call that a later statement awaits and in no side of a `try` that lends a place. The statement's end, a `return`, a `throw`
 and a callee that fails end such a closure and drop what it owns, when every copy the callee made of it is gone. Every
-other function value is a box on the heap.
+other closure that captures something is a box on the heap.
 
 A value of a type that `mutates captures` has one owner, as a record has, since two values sharing its closure would be
 two names for one changing state: binding it, storing it, passing it to `consumes` and returning it move it (using it

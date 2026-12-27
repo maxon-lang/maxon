@@ -1,0 +1,86 @@
+// A named function's value is one box in the program's data, which threads copy and drop without writing it: its count word
+// holds the mark of a box that nothing counts, before and after eight threads copy and drop it a hundred thousand times each.
+// unsupported-targets: wasm32-wasi
+//> 9223372036854775808
+//> 800000
+//> 9223372036854775808
+
+#if os(Windows)
+	let library = "ucrtbase.dll"
+#elseif os(macOS)
+	let library = "/usr/lib/libSystem.B.dylib"
+#else
+	let library = "libc.so.6"
+#endif
+
+#if os(Windows) or os(Linux) or os(macOS)
+	foreign type Host has library library
+	end 'Host'
+
+	// A function value of a type that C could call has a word that __Raw.foreignCallbackType gives: the address of its box.
+	typealias Probe = function(mutates Host) returns CInt
+
+	typealias Rounds = Array with Count
+
+	let copiesPerThread = 100000 as Count
+
+	let threadCount = 8 as WorkerCount
+
+	type Holder
+		export var held as Probe
+		export var spare as Probe
+
+		static function of() returns Self
+			return Self{held: probed, spare: probed}
+		end 'of'
+	end 'Holder'
+
+	function probed(mutates _ Host) returns CInt
+		return 7
+	end 'probed'
+
+	// boxOf is the address of the box of a function value.
+	function boxOf(f Probe) returns Count
+		let record = allocUncounted(foreignCallbackTypeBytes)
+		let held = f
+		let box = __Raw.foreignCallbackType(held, record: record)
+		freeUncounted(record)
+		return box
+	end 'boxOf'
+
+	// copiedAndDropped copies the value that the holder keeps into its other field, which drops the value that was there.
+	function copiedAndDropped() returns Count
+		var holder = Holder.of()
+		for _ in 0 upto copiesPerThread 'copies'
+			holder.spare = holder.held.clone()
+		end 'copies'
+		return copiesPerThread
+	end 'copiedAndDropped'
+
+	function shared()
+		let box = boxOf(probed)
+		printCount(__Raw.loadWord(box, offset: closureCountOffset))
+		var done = Rounds.filled(threadCount as Count, value: 0)
+		parallel part in done has workers threadCount 'threads'
+			part = copiedAndDropped()
+		end 'threads'
+		var sum = 0 as Count
+		for part in done 'sum'
+			sum = __Raw.wrappingAdd(sum, right: part)
+		end 'sum'
+		printCount(sum)
+		printCount(__Raw.loadWord(box, offset: closureCountOffset))
+	end 'shared'
+
+	function printCount(n Count)
+		writeText(__Raw.stdoutAddress(), text: itoa(n, unsigned: true))
+		writeText(__Raw.stdoutAddress(), text: "\n")
+	end 'printCount'
+#endif
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		shared()
+	#endif
+	return 0
+end 'main'

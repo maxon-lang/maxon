@@ -2385,3 +2385,44 @@ test 'the build after a refusal for a runtime file saved is of the file as it th
 	if sidecar == sidecarBefore then panic("the sidecar places the runtime where it was before the save")
 	if executable != cleanExecutable or sidecar != cleanSidecar then panic("the build after the refusal differs from one that keeps nothing")
 end 'the build after a refusal for a runtime file saved is of the file as it then is'
+
+// staticBoxesIn is how many boxes of function values that capture nothing the executable at path holds: a word of the mark of a box
+// that nothing counts, the address of its code and no drop routine, each on a word boundary.
+function staticBoxesIn(path String) returns Count
+	let bytes = try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")
+	var found = 0 as Count
+	for word in 0 upto try bytes.count() / ast.wordBytes - 2 otherwise panic("{path} is shorter than a box") 'words'
+		let at = target.product(word, b: ast.wordBytes)
+		let count = target.readLittle(bytes, at: at, width: ast.wordBytes)
+		let code = target.readLittle(bytes, at: target.sum(at, b: ast.wordBytes), width: ast.wordBytes)
+		let drop = target.readLittle(bytes, at: target.sum(at, b: 2 * ast.wordBytes), width: ast.wordBytes)
+		if count == backend.closureNeverCounted and code != 0 and drop == 0 then found = target.sum(found, b: 1)
+	end 'words'
+	return found
+end 'staticBoxesIn'
+
+// namedInTwoModules holds the build of the program with options to running, printing what both modules' values answer, and holding one
+// box for the one function that both name.
+function namedInTwoModules(program LayeredProgram, options Options, printed String)
+	let built = settledBuild(program.root.path, output: program.exe, options: options)
+	table.assertEqStr(program.answerOf(built), expected: "exit 0: {printed}", label: "a function named by two modules")
+	let boxes = staticBoxesIn(program.exe)
+	if boxes != 1 then panic("the executable holds {boxes} boxes of function values, where one function is named")
+end 'namedInTwoModules'
+
+// modulesNamingOneFunction is a program whose main and top modules each name the one function of base.
+function modulesNamingOneFunction() returns BesideModules
+	return [BesideModule.make(layeredMain, text: "function main() returns ExitCode\n\tlet here = base.seven\n\tlet there = top.given()\n\tprint(\"\{here()\} \{there()\}\\n\")\n\treturn 0\nend 'main'\n"), BesideModule.make("top", text: "export function given() returns base.Reader\n\treturn base.seven\nend 'given'\n"), BesideModule.make("base", text: "export typealias Amount = int(0 to 1000000)\n\nexport typealias Reader = function() returns Amount\n\nexport function seven() returns Amount\n\treturn 7\nend 'seven'\n")] as BesideModules
+end 'modulesNamingOneFunction'
+
+test 'a function whose value two modules make has one box, after an edit of one of them and a build from the cache too'
+	var made = TestDirectory.make("cache-boxes", of: "two-modules")
+	let program = LayeredProgram.of(made, modules: modulesNamingOneFunction())
+	let options = cachedOptions(made, name: "cache")
+	namedInTwoModules(program, options: options, printed: "7 7\n")
+	program.edit("base", before: "return 7", after: "return 8")
+	namedInTwoModules(program, options: options, printed: "8 8\n")
+	program.touch("top", mark: 1)
+	namedInTwoModules(program, options: options, printed: "8 8\n")
+	made.ended()
+end 'a function whose value two modules make has one box, after an edit of one of them and a build from the cache too'

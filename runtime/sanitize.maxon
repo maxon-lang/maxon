@@ -287,6 +287,10 @@ let otherUncountedDoorTail = ", which allocUncounted gave: a box of the runtime'
 
 let foreignHoldText = "holds "
 
+let markedCountText = "a count door is given a box that is never counted, "
+
+let markedCountTail = ", which only a fault of the compiler counts"
+
 let framedClosureLateText = "a function value was called after the statement that lent it had ended; this is a fault of the compiler, not of the program"
 
 let framedClosureSite = "the end of a statement"
@@ -1094,10 +1098,14 @@ function liveRecord(root Count, box Count, site String, foreign String, freed St
 end 'liveRecord'
 
 // countWord is the offset of box's count of owners for a count door at site, which reports a box that is not live as the kind
-// freed with text, and, where the door lowers the count, a count of 0. A box outside the heap's pages is passed through.
+// freed with text, and, where the door lowers the count, a count of 0. A box outside the heap's pages is passed through, but for
+// one that is never counted (neverCounted), which a routine's own test keeps from every door.
 function countWord(box Count, site String, freed String, text String, lowers bool) returns Count
 	let root = sanitizerRoot(heapPages(runningHeap()))
-	if not heapAddress(root, address: box) then return constantCountOffset
+	if not heapAddress(root, address: box) 'outside'
+		if neverCounted(box) then reportForeign(site, text: markedCountText, box: box, tail: markedCountTail)
+		return constantCountOffset
+	end 'outside'
 	let record = liveRecord(root, box: box, site: site, foreign: foreignHoldText, freed: freed, text: text, tail: "")
 	let kind = (__Raw.loadAcquire(record, offset: recordStateOffset) shr kindShift) and kindMask
 	if not boxKindCounted(kind) then runtimeFatalNaming(uncountedKindText, name: boxKindName(kind))
@@ -1116,10 +1124,10 @@ function sanitizeHoldLive(box Count)
 end 'sanitizeHoldLive'
 
 // reportForeign reports a door given an address that no alloc door gave, the interpreter's kind for dropping a constant.
-function reportForeign(site String, text String, box Count)
+function reportForeign(site String, text String, box Count, tail String = foreignFreeTail)
 	let slot = sanitizerOpen(ownershipViolationName, site: site, what: text)
 	writeHexWord(slot, n: box)
-	sanitizerClose(slot, tail: foreignFreeTail)
+	sanitizerClose(slot, tail: tail)
 end 'reportForeign'
 
 // reportFreed reports a door's finding about a box, its detail text, the box's label and tail, with the free and allocation stacks.

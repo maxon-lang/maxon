@@ -1007,7 +1007,8 @@
   and a name a line (CLI_REFERENCE.md, "Stack traces"). The spec runner holds each trace to the program's build ID and code
   size, holds the names of the first thread to maxon's `Stack trace:` block, their places left out, and compares the rest of
   standard error. A frozen value, a service's record and a
-  function value are the values with a count of owners, always stepped by one locked add, whatever the program. Messages run
+  function value that captures something are the values with a count of owners, always stepped by one locked add, whatever the
+  program. Messages run
   as green threads on Go's scheduler, as maxon's do (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`; see "The
   scheduler"), with `MAXON_MAX_PROCS`. Preemption is asynchronous only, where maxon's prologues test a guard word that
   stops a green thread too (a function's check at its entry is for its stack alone):

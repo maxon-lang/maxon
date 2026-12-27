@@ -4602,9 +4602,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   A register made from constants alone is known wherever a definition giving it reaches (`ir.constantDefinitions`): a `Const`,
   but a String register's, which is what a read of an empty slot gives; a `Datum`; a `Str` or a `StrNiche`, the two words of a
   String; and a `TagWord` over a `Datum`, or of a case with no payload, whose word is its key. A function value and a closure
-  are allocated, so they are no constants. Where a definition of a local gives such a register, each word of the local is that
-  constant wherever it has a record, over any register or slot that holds it, and over the reach of its definitions where it
-  has none and no other local has its name. A known value is described by its contents in the sidecar, never by its place in
+  are none of these, not even one that is a box in the data (see "Function values in the IR"). Where a definition of a local
+  gives such a register, each word of the local is that constant wherever it has a record, over any register or slot that
+  holds it, and over the reach of its definitions where it has none and no other local has its name. A known value is
+  described by its contents in the sidecar, never by its place in
   the image: the data of a unit belongs to its live code, and debug info keeps none of it alive. A word that is a number is a
   `constant`, its value in the record's figure where it fits it and else in two constant words. A word that is an address (of
   the bytes of a String that does not hold them in its words and is not empty, or of a datum's box, its key added for a tagged
@@ -5998,7 +5999,7 @@ what a later pass such as reference counting or an optimization changes.
 | collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat`, `wordat` (see "The primitives in the IR") |
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
 | calls | `call`, `takeword` and `giveword` (see "Words that come back in registers"), `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
-| function values | `closure`, `frameclosure`, `endclosure`, `funcvalue` (see "Function values in the IR") |
+| function values | `closure`, `frameclosure`, `endclosure`, `funcvalue`, `bodyvalue` (see "Function values in the IR") |
 | interface values | `box`, `framebox`, `framecopy`, `callwitness`, `istype` (see "Interface values in the IR") |
 | ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops"), `own`, `ownslot`, `ownat` (see "Arrays of their own") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
@@ -6590,16 +6591,27 @@ services run in parallel.
 A function value is one word, the address of a **closure**: a box of a count of the values that share it, the address of
 the code to call, the address of the routine that drops what it owns (0 for none), and then what it captured, two words each
 (`maxon-bin/backend/abi.tsv`'s `closure*` rows). A function named as a value is a closure too, with nothing captured and nothing
-to drop: one representation means a call through any value is the same indirect call, at the price of an allocation where
-a function is named as a value; a static, immortal box for it would save that and is not built. The box is on the heap,
-except that of a closure that is only lent, which lies in the frame of the function that makes it (below).
+to drop: one representation means a call through any value is the same indirect call. The box of a closure that captures
+something is on the heap, except that of one that is only lent, which lies in the frame of the function that makes it (below).
+
+**A closure that captures nothing is a box in the program's data**: that of a function named as a value, and that of a closure
+written with no capture (`ast.ClosureInfo.capturesNothing`: an empty list, whatever the captures of another would hold at run
+time). Making it allocates nothing and runs no code but the loading of its address. Where a count stands it holds
+`closureNeverCounted`, the top bit alone, then the address of its code, and a drop word of 0. An executable has one such box
+for each function, named `box` and the symbol of its code (`backend.staticBoxSymbol`): each unit that makes the value defines
+it (`CodeUnit.defineStaticBox`, `DataSection.layOutStaticBox`) and the link keeps one. It lies in writable data, since the
+loader writes the address of the code where the image moves. Nothing writes it after that: a copy and a drop test the mark and
+leave it (below), so it is never counted and never freed. The interpreter makes one immortal object for each function, on the
+first `funcvalue` or `bodyvalue` that asks, whose copy and drop do nothing and a write to which is a violation; the machine
+model reads the box from the linked image.
 
 | Instruction | Does |
 |---|---|
-| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, in a box on the heap, holding the captures `%a` and `%b`: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure may change |
+| `%r = closure body [%a, %b]` | a new closure of the body `body` of the function, in a box on the heap, holding the captures `%a` and `%b`, of which it has at least one: it owns each that the body's `captureOwned` says it owns, which was moved out of its owner by the instruction before, and holds the others as they are, a scalar it copied, a borrow, or the address of a variable that a mutating closure may change |
 | `%r = frameclosure body [%a, %b] in frame box n` | a closure of the body `body`, holding its captures as `closure` does, whose box is the function's frame boxes from `n` on, as many as its words fill (three, and two for each capture): it starts with a count of 1, and its drop word is `rt.framedClosureLost`. Each run of the instruction fills the boxes again |
 | `endclosure %r body T` | the statement that lent `%r`, a `frameclosure` of `body` and of the function type `T`, has ended: what the closure owns is dropped, by the body's `captures` routine, and nothing is done where it owns nothing. No count is stepped and nothing is freed |
-| `%r = funcvalue f` | a new closure of the function `f`, which captures nothing |
+| `%r = bodyvalue body` | the box in the data of the body `body` of the function, which captures nothing |
+| `%r = funcvalue f` | the box in the data of the function `f` |
 | `%r = callvalue(%c, %x, %y)` | calls the code that the closure `%c` holds with `%c` first and then the arguments |
 
 **The body is a function of its own**, in `bodies` of the function around it and printed after it, named for it with `$fn`
@@ -6611,31 +6623,38 @@ the registers or farthest from the return address on the stack, so the code of a
 parameters, never reaches it: `callvalue` needs no case for it, and the interpreter skips it for one.
 
 Copying a function value (`copy %s F`, which `clone()`, a consumed place of a function type and the copy of what holds one are) adds 1 to the count and gives the
-same box; dropping one subtracts 1, and the last runs the closure's drop routine and frees the box. Every function type has
+same box; dropping one subtracts 1, and the last runs the closure's drop routine and frees the box. A box in the data is given
+as it is by the copy and left by the drop. The verifier refuses a `closure` or a `frameclosure` with no capture, and the
+optimizer removes the copy and the drop of a register that certainly holds a box in the data (`ir.Derivation.ofStaticBox`,
+`opt.Copies.elideStaticBoxes`). Every function type has
 the same two routines (`backend.dropClosure`, `copyClosure`), and the drop routine of a closure's captures is made with its
 body (`backend.emitCaptureDrop`), named `captures` and the body's symbol, since its types are the body's and no function
 type names them. Natively the count is stepped by one locked add (`lock xadd`), as a frozen value's is: a function value
 is immutable, so a copy of it may reach another thread, as the argument of a message will.
 
-Outside `--sanitize` neither routine takes a frame. The copy is the locked add on the box whose address is in the argument's
-register, which is also the result. The drop returns for 0, subtracts 1, returns where another owner is left, and else jumps
+Outside `--sanitize` neither routine takes a frame. The copy reads the count of the box whose address is in the argument's
+register, which is also the result, and adds 1 by the locked add unless the count is below 0, as that of a box in the data
+is. The drop returns for 0 and for a count below 0, subtracts 1, returns where another owner is left, and else jumps
 to `runtime::free` where the drop word is 0 and to `rt.closureLastDrop` where it is not. That routine
 (`backend.emitClosureLastDrop`), which every unit whose drops jump to it writes once and the link keeps one of, has a frame
 to keep the box in across the call of the drop word, gives it back and jumps to `runtime::free`. WebAssembly's drop routine,
 which has no frame to go without, calls the drop word itself and then frees. Under `--sanitize` the copy and the drop keep a
-frame and go through the runtime's count doors.
+frame and go through the runtime's count doors, which they pass over for a box whose whole count is the mark: a box on the
+heap or in a frame whose count a fault takes below 0 reaches the door and is reported, and so is a box in the data that
+reaches a door.
 
 **A closure that is only lent lies in the frame.** `check.framesClosure` decides it once for each closure written as an
 argument of a call (`ast.Typing.framedClosures`), and lowering makes a `frameclosure` of those and a `closure` of every
 other. A closure lies in the frame where all of these hold, and keeps a box on the heap where one does not or the check
 cannot tell:
 
+- it captures something: one that captures nothing is a box in the data already;
 - it is a closure expression written at the call, in parentheses or not: no named function, no closure bound to a local
   first, chosen by a conditional, a `match` or a `try`, or left to a default. The call stands in a function's body, not in
   the value a declaration holds;
 - the call says what it runs by a signature: a function, a method or a static, a generic one and a call through a bound or
   an interface among them. A call through a function value is none, and neither is a `foreign function`, whose library may
-  hold a function that captures nothing for good;
+  hold what it is given for longer;
 - the parameter is declared with a function type, not a type parameter, and only borrows what it is given: it is not
   `mutates`, `consumes`, `sets` or `lazy`, and the closure's type does not mutate its captures;
 - nothing the call gives may lie in the closure or hold it: a `returns borrowed` result is not lent from that parameter
@@ -6915,9 +6934,9 @@ copies none of these functions into a caller (`symbolsFoundByName`).
 The program has a **table** of 1,024 **slots** (`foreignSlots`) for each worker, made at the first binding, which is `tooLarge` where the system has no memory for it. A slot is a number that a stub of
 the program's image has, whose address in the worker is what C is given: the worker says at the start where its code lies. Binding a function value to a slot
 gives it to C for one call (`rt.foreign.callbackLent`, undone by the record of the request on every way out: `foreignLeave`), or until its
-release or the worker's end (`rt.foreign.callbackKept`, `rt.foreign.callbackReleased`). A function that captures nothing, in a box on the heap, has one slot, found
-again by its code, and keeps it, as Go's `compileCallback` does (`syscall_windows.go` of its runtime). The slot of any other, of a closure that
-captures or of one whose box lies in a frame, whatever it captures (its drop word is never 0), is free again after its last
+release or the worker's end (`rt.foreign.callbackKept`, `rt.foreign.callbackReleased`). A function that captures nothing has one slot, found
+again by its code, and keeps it, as Go's `compileCallback` does (`syscall_windows.go` of its runtime): the mark in its box's count tells it, and
+the slot holds that box, which lies in the data. The slot of any other, of a closure that captures, is free again after its last
 binding and its last run, and the slot that has been free for longest is given out first, once each was taken, so that an address that C still
 has after its binding ended is told as such for as long as there are others: `callbackEnded`, with the name of the callback type. With no
 slot left the binding gives `callbacksFull`, before C is called. A kept function value belongs to the table, which drops it once. A release while the function runs ends the
@@ -9258,8 +9277,9 @@ no unit and no checked state.
   it was freed"), found when the box leaves and not where the store is made, then gives the box back through the release,
   which counts and poisons nothing again. The count doors are the routines' calls
   (`rt.sanitizeShare`, `rt.sanitizeRelease`) and the runtime's own (`share` of frozen values, the mailbox's holds of a service): a share or a
-  release of a box that is not `live` is a `use after free` or, as the interpreter's `unref` reports it, a `double free`. The place that a
-  report names is the door: `rt.free`, `rt.freeUncounted`, `rt.share`, `rt.release`.
+  release of a box that is not `live` is a `use after free` or, as the interpreter's `unref` reports it, a `double free`. A count door
+  given a function value's box in the data (told by the mark in its count), which the routines never give one, is `ownership`, and
+  writes nothing. The place that a report names is the door: `rt.free`, `rt.freeUncounted`, `rt.share`, `rt.release`.
 - **A read of freed memory.** `rt.sanitizeRead(site, address)`, the door of the checks of reads, returns for every address but one in a
   quarantined box or in the room an array left when it grew, and takes no lock: it finds the record that may hold the address, tests its
   state, and only then whether its box does. In a quarantined box the report is `use after free`, `a read of a freed <label>`. An array of

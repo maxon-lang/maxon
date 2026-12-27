@@ -10,8 +10,8 @@ sidebar:
 
 Maxon has no garbage collector and no manual `free`. A value is freed when its owner ends: a local at the end of its
 scope, a field with its record, an element with its collection. Because each value has one owner, ordinary values need
-no reference count. The values with a count of owners are frozen values, a service's record and function values, each
-stepped by one atomic add.
+no reference count. The values with a count of owners are frozen values, a service's record and the function values
+that capture something, each stepped by one atomic add.
 
 `let` means the name is never rebound **and** the value is never changed through it; `var` allows both (see
 [`let` Is a Read-Only Place](/docs/language/ownership-and-borrowing/#let-is-a-read-only-place)).

@@ -586,7 +586,8 @@ function: it is awaited or cancelled there (**E3212**).
 **A closure that owns what it holds can go anywhere a value can.** A function value is one reference to a record holding the code
 and the captures, so a closure may be returned, stored in a field, a container or
 a union payload, and passed to `async`. A function named as a value is such a record too, with
-nothing captured. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
+nothing captured. A function value that captures nothing, a named function or a closure, is one record that is part of
+the program, so neither making it nor copying it allocates. Copies share: `var g = f`, `g = f` and `f.clone()` hold the same closure, except of a
 type that [`mutates captures`](#function-types-and-function-values).
 A module-level `let` may hold a function value: a function name or a closure that captures nothing.
 
@@ -605,9 +606,9 @@ owns. The callee calls it, copies it, lends it on or gives it to C as it does an
 - the call is not started by `async`, awaited where it starts or not, and stands neither in an argument of an `async`
   call that a later statement awaits nor in a side of a `try` that lends a place.
 
-Every other function value is a record on the heap, among them a named function, a closure bound to a name first,
-chosen by a conditional, a `match` or a `try`, or left to a default, and one given to a call of a function value, to a
-`consumes` parameter or where a type parameter stands.
+Every other closure that captures something is a record on the heap, among them one bound to a name first, chosen by a
+conditional, a `match` or a `try`, or left to a default, and one given to a call of a function value, to a `consumes`
+parameter or where a type parameter stands.
 
 **A closure may not be stored into what it captures.** The record would hold the closure and the closure the
 record, and neither would ever be released, so storing a closure — directly, or inside a value holding it —
