@@ -1931,6 +1931,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 08:28:10 | ea4e85b3 | The race cases of the machine model use what they read, so the read is compiled | 510397 | 9306 | 8727 | 8671 | 25398400 | 1928.4 | 2023.8 | eric-pc x64-windows | Lint +23.5% since 96e129da | 5055 | 119544 | 5.7 | 1.2 | 0.5 | 27101 | — | 250139047140 (index 94.811614, b8dee631) |
 | 2026-12-27 08:36:53 | d64bc5f0 | HttpFields.add takes any field, and a handler's goes in place of the connection's | 510405 | 9261 | 8698 | 8674 | 25402368 | 1918.5 | 2020.3 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5078 | 119554 | 4.6 | 0.7 | 1.3 | 26943 | — | 250251408229 (index 94.826799, ea4e85b3) |
 | 2026-12-27 08:42:37 | 61a6ee48 | A hot loop does not pay on each pass for what is already proven | 510666 | 9102 | 8941 | 8544 | 25367488 | 1926.8 | 2029.3 | eric-pc x64-windows | Lint +22.9% since 96e129da | 5039 | 119559 | 1.2 | 2.7 | 0.2 | 26979 | — | 249435533816 (index 94.477750, per 1000 lines) |
+| 2026-12-27 08:42:53 | 877dfe62 | What a hook reads for its arguments goes with its call, and no read that the source makes | 510707 | 9352 | 9035 | 8811 | 25369856 | 1926.7 | 2030.7 | eric-pc x64-windows | Lint +23.2% since 96e129da | 5070 | 119559 | 3.4 | 0.3 | 0.4 | 27047 | — | 248969244803 (index 94.211240, 61a6ee48) |
 
 ## Accepted rises
 
@@ -3021,6 +3022,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 08:28:10 | ea4e85b3 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 15140 | 1122.0 | 1.998 | 2.28 | 1.87 | — | 32205053 | 2.000 |
 | 2026-12-27 08:36:53 | d64bc5f0 | eric-pc x64-windows | 6 | 50208401 | 11062.8 | 14640 | 1123.6 | 1.998 | 2.25 | 1.81 | — | 32205069 | 2.000 |
 | 2026-12-27 08:42:37 | 61a6ee48 | eric-pc x64-windows | 6 | 50204559 | 11073.0 | 15125 | 1134.4 | 1.998 | 2.21 | 1.84 | — | 32205408 | 2.000 |
+| 2026-12-27 08:42:53 | 877dfe62 | eric-pc x64-windows | 6 | 50209139 | 11068.3 | 15046 | 1133.8 | 1.998 | 1.99 | 1.77 | — | 32205408 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
