@@ -409,7 +409,7 @@ end 'silent'
 test 'the message of a row\'s commit carries the words of a confirmed WATCH between its subject and the growth'
 	var confirmed = silent()
 	confirmed.words = "WATCH: C2 rose"
-	let message = commitMessage(flat(2000), watch: confirmed)
+	let message = commitMessage(flat(2000), watch: confirmed, accepted: "")
 	if message != "Self compile time of {flat(2000).commit}: C2 2000 ms on {flat(2000).host}\n\nWATCH: C2 rose" then panic("the commit message is\n{message}")
 end 'the message of a row\'s commit carries the words of a confirmed WATCH between its subject and the growth'
 
@@ -794,7 +794,7 @@ end 'a file with no growth table is refused whole'
 
 // expectGrowthWords checks that the commit's message says the words after its subject.
 function expectGrowthWords(record Record, words String)
-	let message = commitMessage(record, watch: silent())
+	let message = commitMessage(record, watch: silent(), accepted: "")
 	if not message.startsWith("Self compile time of {record.commit}: C2 2000 ms on {record.host}\n\n") or not message.contains(words) then panic("the commit message is\n{message}")
 end 'expectGrowthWords'
 
@@ -806,7 +806,7 @@ test 'the message of a row\'s commit says the growth in words, whatever the verd
 	var failed = flat(2000)
 	failed.growth = GrowthOutcome.failed("a rung did not build")
 	expectGrowthWords(failed, words: "growth ladder failed: a rung did not build")
-	if commitMessage(flat(2000), watch: silent()).contains("\n") then panic("the message of a record with no ladder has more than its subject")
+	if commitMessage(flat(2000), watch: silent(), accepted: "").contains("\n") then panic("the message of a record with no ladder has more than its subject")
 end 'the message of a row\'s commit says the growth in words, whatever the verdict: linear, bent, nondeterministic, failed or none'
 
 // historyOf is the tables of the file's text, which the test needs to be read.
@@ -878,7 +878,7 @@ test 'a marked row stays out of the base, so the next as slow is marked standing
 	if next.fresh() or next.words != "" then panic("a standing rise reads as new: {next.words}")
 	if next.standingRises != "C2 +10.0% since c5, over the base 10.53 ms per 1000 lines that starts at c0 (the host's first)" then panic("the standing rises are \"{next.standingRises}\"")
 	if not next.standing.startsWith("STANDING: {next.standingRises} (") or not next.standing.contains("gate selftime accept --commit=c5 --host=\"{coordinator}\" --figure=C2 --reason=<text>") then panic("the standing words are {next.standing}")
-	if not commitMessage(flat(2200), watch: next).contains("\n\nSTANDING: C2 +10.0% since c5") then panic("the message of the row does not say the rise stands")
+	if not commitMessage(flat(2200), watch: next, accepted: "").contains("\n\nSTANDING: C2 +10.0% since c5") then panic("the message of the row does not say the rise stands")
 end 'a marked row stays out of the base, so the next as slow is marked standing since it'
 
 test 'an acceptance starts the base at its row, and survives the union and a re-timing of the row'
@@ -906,6 +906,38 @@ test 'an acceptance starts the base at its row, and survives the union and a re-
 	expectCell(judgedIn(waiting, record: flat(2210)), cell: "C2 +10.5%")
 	expectCell(judgedIn(withRow(waiting, record: named(flat(2200), commit: "c6")), record: flat(2210)), cell: "")
 end 'an acceptance starts the base at its row, and survives the union and a re-timing of the row'
+
+// gainsIn are the figures whose gain the row of the commit confirms in the history, joined.
+function gainsIn(history Records, commit String) returns String
+	let read = try History.read(tableOf(history)) otherwise panic("the history is not read")
+	return confirmedGains(read, host: coordinator, commit: commit).joined(separator: ", ")
+end 'gainsIn'
+
+test 'a second quiet row in turn under the base confirms a gain, which begins the base there'
+	var history = spread(2000)
+	history.append(repeated(flat(1800), times: 2))
+	if gainsIn(history, commit: "c5") != "" then panic("one row confirms \"{gainsIn(history, commit: "c5")}\"")
+	if gainsIn(history, commit: "c6") != "C2" then panic("two rows in turn confirm \"{gainsIn(history, commit: "c6")}\"")
+	let accepted = try withGainsAccepted(tableOf(history), record: named(flat(1800), commit: "c6")) otherwise panic("the gain is refused")
+	expectCell(judgedIn(accepted.unwrap().text, record: flat(1990)), cell: "C2 +10.6%")
+	expectCell(judgedIn(tableOf(history), record: flat(1990)), cell: "")
+	let none = try withGainsAccepted(tableOf(history), record: named(flat(1800), commit: "c5")) otherwise panic("a row with no gain confirmed is refused")
+	if none.isSome() then panic("a gain of one row is accepted")
+end 'a second quiet row in turn under the base confirms a gain, which begins the base there'
+
+test 'a row within the base ends the rows under it, and a busy or unsettled one is not counted'
+	var broken = spread(2000)
+	broken.append([flat(1800), flat(2000), flat(1800)])
+	if gainsIn(broken, commit: "c7") != "" then panic("rows that are not in turn confirm \"{gainsIn(broken, commit: "c7")}\"")
+	for cell in [busyCell.clone(), unsettledCell.clone()] 'perturbed'
+		var perturbed = flat(1800)
+		perturbed.watch = cell.clone()
+		var history = spread(2000)
+		history.append([flat(1800), perturbed, flat(1800)])
+		if gainsIn(history, commit: "c6") != "" then panic("a row that is {cell} confirms a gain")
+		if gainsIn(history, commit: "c7") != "C2" then panic("a row that is {cell} ends the rows under the base")
+	end 'perturbed'
+end 'a row within the base ends the rows under it, and a busy or unsettled one is not counted'
 
 test 'a base is not moved by the rows that are past its line, and a quiet row after them is not marked'
 	let history = risen(2)

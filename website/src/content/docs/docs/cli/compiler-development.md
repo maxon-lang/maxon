@@ -136,7 +136,7 @@ push. Find the cause, or land with `--accept-rise=<reason>`, which adds both fig
 
 One machine set aside for it also runs
 `gate selftime --follow`, which times the newest commit on `main` each time it is free, adds a row to `docs/self-compile-times.md` and one to the same file's table of growth,
-and marks `WATCH` in the row when a figure rose past the noise of that machine's base, which moves only by an accepted rise or a control.
+and marks `WATCH` in the row when a figure rose past the noise of that machine's base, which moves only by an accepted rise, by a gain that two quiet rows in turn show or by a control.
 
 ## Growth with the size of a program
 

@@ -40,6 +40,9 @@ let watchMinRows = 3
 
 let instructionLine = 0.5
 
+// gainRows is how many quiet rows in turn must be under a base's line before the follow begins the base at the last of them.
+let gainRows = 2
+
 // linesPerThousand is what the lines compiled are divided by for a figure per thousand lines.
 let linesPerThousand = 1000.0
 
@@ -321,9 +324,11 @@ type Judgement
 	var over as Option with Rise
 	// base is the base that the row is in or was judged within, none for a row in no agreement with one.
 	var base as Option with Count
+	// fallen is how many quiet rows in turn are under the line of that base, this one the last of them.
+	var fallen as Count
 
 	static function unjudged(commit String, normalized FullRangeFloat, start Start) returns Judgement
-		return Judgement{commit: commit.clone(), outcome: Outcome.unjudged, normalized: normalized, rise: 0.0, level: 0.0, rows: 0, rowsLine: 0.0, runsLine: 0.0, start: start.clone(), since: Option.none, over: Option.none, base: Option.none}
+		return Judgement{commit: commit.clone(), outcome: Outcome.unjudged, normalized: normalized, rise: 0.0, level: 0.0, rows: 0, rowsLine: 0.0, runsLine: 0.0, start: start.clone(), since: Option.none, over: Option.none, base: Option.none, fallen: 0}
 	end 'unjudged'
 
 	// line is the line that the row was judged by.
@@ -368,9 +373,11 @@ type Base
 	// accepting is whether an accepted rise waits for a row that can begin the base: its own, or where that row is measured again
 	// into one that no base takes, the next that can.
 	var accepting as bool
+	// fallen is how many quiet rows in turn, up to the last, are under the base's line.
+	var fallen as Count
 
 	static function unstarted(figure Watched) returns Base
-		return Base{figure: figure, window: sys.Figures.create(0), windowRuns: 0.0, inheritedRows: 0.0, inheritedRuns: 0.0, start: Start.make("", origin: Origin.first, after: ""), generation: 0, standing: Rises.create(0), lower: sys.Figures.create(0), accepting: false}
+		return Base{figure: figure, window: sys.Figures.create(0), windowRuns: 0.0, inheritedRows: 0.0, inheritedRuns: 0.0, start: Start.make("", origin: Origin.first, after: ""), generation: 0, standing: Rises.create(0), lower: sys.Figures.create(0), accepting: false, fallen: 0}
 	end 'unstarted'
 
 	function rowsLine() returns FullRangeFloat
@@ -398,6 +405,7 @@ type Base
 		generation = try generation + 1 otherwise panic("selftime: bases past the count")
 		self.clearRises()
 		accepting = false
+		fallen = 0
 	end 'restart'
 
 	function judge(sample Sample, commit String) returns Judgement
@@ -434,6 +442,8 @@ type Base
 	function place(mutates self, sample Sample, row Row) returns Judgement
 		var judged = self.judge(sample, commit: row.commit)
 		if row.state != RowState.quietHost then return judged
+		fallen = (try fallen + 1 otherwise panic("selftime: rows past the count")) if judged.outcome == Outcome.fell else 0
+		judged.fallen = fallen
 		match judged.outcome 'run'
 			rose then self.stand(judged)
 			within then self.settle(sample, line: judged.line())
@@ -727,7 +737,7 @@ type Findings
 			said.standing = "STANDING{perturbed}: {said.standingRises} ({base}; to accept a rise at the commit that began it: {commands.joined(separator: "; ")})"
 		end 'standing'
 		if gains.count() > 0 'gains'
-			said.gain = "GAIN{perturbed}: {gains.joined(separator: "; ")} ({base}; a gain stays out of the base until it is accepted: {acceptCommand(record.commit, host: record.host, figures: gained)})"
+			said.gain = "GAIN{perturbed}: {gains.joined(separator: "; ")} ({base}; a gain stays out of the base until {gainRows} quiet rows in turn show it, when the follow accepts it, or until {acceptCommand(record.commit, host: record.host, figures: gained)} does)"
 		end 'gains'
 		return said
 	end 'watch'
@@ -740,6 +750,17 @@ function comparison(figure Watched, judged Judgement, change FullRangeFloat, sid
 	let spread = "whose spread is {judged.rowsLine:.1}%" if judged.rows >= watchMinRows else "with the {judged.rowsLine:.1}% spread of the base before it"
 	return "{figure.words()} {judged.normalized:.2} {figure.unit()}, {change:.1}% {side} the base {judged.level:.2} that {judged.start.words()}, of {rows}, {spread} (the runs' {judged.runsLine:.1}%)"
 end 'comparison'
+
+// confirmedGains are the names of the figures that gainRows quiet rows of the host in turn, the commit's the last of them, have under
+// the line of one base.
+function confirmedGains(history History, host String, commit String) returns StringArray
+	var names = StringArray.create(0)
+	for figure in Watched.allCases 'figures'
+		let judged = replay(history, host: host, figure: figure).judgementOf(commit)
+		if judged.isSome() and judged.unwrap().fallen >= gainRows then names.push(figure.cellName())
+	end 'figures'
+	return names
+end 'confirmedGains'
 
 // watchRecord replays the table of the text with the record's row in its place, and says of each figure what the replay says of that
 // row: a new rise, one that stands since an earlier row, or a gain.

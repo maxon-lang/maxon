@@ -10,7 +10,8 @@
 // builds; where the step's ladder is not of this compiler, C2 runs the ladder here (measureGrowth).
 //
 // The base that the watch compares a figure with moves only by `gate selftime accept`, which takes a marked rise as the new level,
-// and by `gate selftime --control`, which measures a commit that has a row again to see whether the machine moved.
+// by the follow's acceptance of a gain that a second row in turn shows (acceptGains), and by `gate selftime --control`, which measures
+// a commit that has a row again to see whether the machine moved.
 
 let treeFlag = "--tree="
 
@@ -152,11 +153,12 @@ export function sayRecord(record Record, watch Watch)
 end 'sayRecord'
 
 // commitMessage is the message of the commit that puts the rows on main: the time, what the watch says of the row, whose WATCH a
-// second measurement has confirmed, and the growth of the ladder in words, whatever its verdict.
-export function commitMessage(record Record, watch Watch) returns String
+// second measurement has confirmed, the gains that are accepted with it (acceptGains), and the growth of the ladder in words, whatever its verdict.
+export function commitMessage(record Record, watch Watch, accepted String) returns String
 	var paragraphs = StringArray.create(0)
 	paragraphs.push("Self compile time of {record.commit}: C2 {record.c2 / sys.millisecond} ms on {record.host}")
 	paragraphs.append(watch.paragraphs())
+	if accepted != "" then paragraphs.push(accepted.clone())
 	let growth = record.growth.words()
 	if growth != "" then paragraphs.push(growth)
 	return paragraphs.joined(separator: "\n\n")
@@ -193,6 +195,25 @@ export function writeRow(root String, table String, record Record) throws sys.Fa
 	end 'refused'
 	try sys.writeText(file, text: updated)
 end 'writeRow'
+
+// acceptGains begins the base of each figure whose gain the record's row confirms at that row, in the table, a path from the
+// repository's root, that holds the row already. It gives what the row's commit says of it, empty where no gain is confirmed.
+export function acceptGains(root String, table String, record Record) returns String throws sys.Failure
+	let file = try sys.absolute(root, path: table)
+	let accepted = try withGainsAccepted(try sys.readText(file), record: record)
+	if not accepted.isSome() then return ""
+	let gains = accepted.unwrap()
+	try sys.writeText(file, text: gains.text)
+	return "ACCEPTED: {gains.row}"
+end 'acceptGains'
+
+// withGainsAccepted is the acceptance of the gains that the record's row, which the text holds, confirms, none where it confirms none.
+function withGainsAccepted(text String, record Record) returns Option with AcceptedRise throws sys.Failure
+	let figures = confirmedGains(try History.read(text), host: record.host, commit: record.commit)
+	if figures.count() == 0 then return Option.none
+	let request = AcceptRequest.ofGains(record, figures: figures)
+	return Option.some(try acceptRise(text, request: request))
+end 'withGainsAccepted'
 
 // rowedCommits are the commits, as the rows of the table of builds abbreviate them, that the host has a row of.
 export function rowedCommits(text String, host String) returns StringArray throws sys.Failure
@@ -234,6 +255,11 @@ type AcceptRequest
 		if request.commit == "" or request.host == "" then throw sys.fail("usage: gate selftime {acceptArgument} {commitFlag}<rev> {hostFlag}<machine and target> {figureFlag}<name> [{figureFlag}<name>...] {reasonFlag}<text> [{tableFlag}<file>]")
 		return request
 	end 'parse'
+
+	// ofGains is the acceptance of the figures whose gain the record's row confirms.
+	static function ofGains(record Record, consumes figures StringArray) returns AcceptRequest
+		return AcceptRequest{commit: record.commit.clone(), host: record.host.clone(), figures: figures, reason: "a gain that {gainRows} quiet rows in turn show", table: tablePath.clone()}
+	end 'ofGains'
 end 'AcceptRequest'
 
 // AcceptedRise is a rise that is accepted: the file's text with its row, the row, and the subject that its commit takes.
