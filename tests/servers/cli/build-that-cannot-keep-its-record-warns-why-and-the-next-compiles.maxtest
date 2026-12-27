@@ -1,0 +1,37 @@
+let UnwritableRecordCaseDirName = "cli-build-whose-record-cannot-be-written"
+
+let UnmadeRecordsCaseDirName = "cli-build-whose-records-directory-cannot-be-made"
+
+// HeldRecordEntryName is a file in the directory that stands where the record goes, which keeps it from being removed or replaced.
+let HeldRecordEntryName = "held"
+
+test 'a build whose record cannot be written warns naming the record and why, and the build after it compiles for want of one'
+	let program = BuildCase.stagedIn(UnwritableRecordCaseDirName)
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir.path}")
+	let record = try soleBuildFileUnder(program.cacheRoot, suffix: BuildRecordSuffix)
+	try File.delete(record) otherwise panic("the gate could not run — could not remove {record.path}.")
+	_ = harness.stagingDir("{record.path}")
+	harness.writeStagedFile(record.join(HeldRecordEntryName), content: "")
+	let warning = "{UnkeptRecordWarningPrefix}{program.output.path}: {record.path}: "
+	for what in ["the build over a directory where the record goes", "the build after it"] 'builds'
+		let built = program.build(extraArguments: [BuildInfoLogFlag])
+		try program.expectReason(built, reason: "noRecord", what: "{what}, of {program.programDir.path}")
+		try Expect.equal(harness.withoutCarriageReturns(built.stderr).split(warning).count(), expected: PiecesAroundOneMention, message: "{what} did not warn once `{warning}`. It wrote on standard error: {built.stderr}")
+	end 'builds'
+	program.discard()
+end 'a build whose record cannot be written warns naming the record and why, and the build after it compiles for want of one'
+
+test 'a build whose records directory cannot be made warns naming it and why, and keeps no record'
+	let program = BuildCase.stagedIn(UnmadeRecordsCaseDirName)
+	let records = buildRecordsDirUnder(program.cacheRoot)
+	let above = try records.parent() otherwise panic("the gate could not run — {records.path} has no parent")
+	_ = harness.stagingDir("{above.path}")
+	harness.writeStagedFile(records, content: "")
+	let warning = "{UnkeptRecordWarningPrefix}{program.output.path}: cannot make {records.path} (from {harness.CacheRootVariable}): "
+	for what in ["the build over a file where the records' directory goes", "the build after it"] 'builds'
+		let built = program.build(extraArguments: [BuildInfoLogFlag])
+		try program.expectReason(built, reason: "noCacheRoot", what: "{what}, of {program.programDir.path}")
+		try Expect.equal(harness.withoutCarriageReturns(built.stderr).split(warning).count(), expected: PiecesAroundOneMention, message: "{what} did not warn once `{warning}`. It wrote on standard error: {built.stderr}")
+	end 'builds'
+	program.discard()
+end 'a build whose records directory cannot be made warns naming it and why, and keeps no record'

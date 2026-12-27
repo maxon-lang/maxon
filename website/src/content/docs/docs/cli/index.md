@@ -215,7 +215,10 @@ listed), `libraryWordsChanged` (the words declared by the library's modules that
 of them it reaches), `headerAppeared` (a file is at a path where a C header or library was looked for and not found), `outputChanged` and `outputMissing` (a file it wrote), `staleDebugInfo` (the build keeps no debug info, and a `.mxdbg` file
 that it removes lies beside the output); or, for a build that keeps no record, `cacheUnused` (the cache
 off, or an option that uses none), `noCacheRoot`, `outputUnkept` (an output in the system's directory of temporary files
-while the cache root is outside it, or in a build directory of `test`, `.maxon/test/`, whose record no later build would read) and `outputUnidentified` (an output with no identity to key a record by), the last after its warning.
+while the cache root is outside it, or in a build directory of `test`, `.maxon/test/`, whose record no later build would read) and `outputUnidentified` (an output with no identity to key a record by). A build that cannot keep the record of
+its output says why on standard error, `warning: no build record is kept for <path>: <why>`, without changing its exit code: the
+output has no identity, the records' directory cannot be made (`noCacheRoot`), or the record cannot be written, or a file the
+build wrote cannot be read back, so that the next build compiles (`noRecord`).
 `--count-allocations` builds an executable that counts its live heap boxes (see "Counting allocations" in COMPILER.md); it is for
 development, and `maxon corpus` always uses it. `--count-bounds-tests` (development only, on `build` and `execute`)
 builds an executable that counts the bounds tests it runs, those of an access by index that the range analysis did not prove

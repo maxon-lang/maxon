@@ -3438,7 +3438,9 @@ module the build did not parse that gives it a word the program names compiles a
 judged as an agreement writes and judges it (`writeAskedPath`, `pathChange`, below). An absent path holds while the reader that
 asked would still find nothing there: a directory or a device at it is nothing to the reader of headers, so a header that
 appears earlier in a search than the one the build read compiles again. A build whose compile read another text of a file of
-the declarations' directory than its plan did keeps no record. Every path the record holds is absolute
+the declarations' directory than its plan did keeps no record. A record that cannot be kept, its
+directory not made, its write refused or an output not read back, is warned of (`warnOfUnkeptRecord`), since the builds after it
+compile for want of it. Every path the record holds is absolute
 (`writeRecordedPath`), so a build from another working directory finds the files the earlier one read, and keeps each `..` for
 the file system to answer, so through a symbolic link it names the file the build read. Every field of the driver's `Options` has an `option` row in
 `maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the

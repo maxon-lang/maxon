@@ -30,13 +30,26 @@ function shoutingInstall(caseDirName String) returns harness.InstalledCompiler
 	return installed
 end 'shoutingInstall'
 
-function buildOf(installed harness.InstalledCompiler) returns MxCollectedOutput
-	return installed.run([harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{OutputSpelling}"])
+function buildOf(installed harness.InstalledCompiler, extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
+	var arguments = [harness.BuildCommandName, ".", "{harness.OutputOptionPrefix}{OutputSpelling}"]
+	arguments.append(extraArguments.clone())
+	return installed.run(arguments)
 end 'buildOf'
 
+function reportOf(prefix String) returns String
+	return "{prefix}{OutputSpelling}{harness.executableSuffix()}{harness.LineFeed}"
+end 'reportOf'
+
 function expectBuildSays(installed harness.InstalledCompiler, prefix String, what String) throws TestFailure
-	try installed.commands.expectRun(buildOf(installed), exitCode: 0, stdout: "{prefix}{OutputSpelling}{harness.executableSuffix()}{harness.LineFeed}", stderr: "", what: what)
+	try installed.commands.expectRun(buildOf(installed), exitCode: 0, stdout: reportOf(prefix), stderr: "", what: what)
 end 'expectBuildSays'
+
+// expectBuildUpToDate holds the report first, whose failure shows why a build that compiled did.
+function expectBuildUpToDate(installed harness.InstalledCompiler, what String) throws TestFailure
+	let built = buildOf(installed, extraArguments: explainedArguments())
+	try expectReportLine(built, report: reportOf(UpToDateReportPrefix), what: what)
+	try installed.commands.expectRun(built, exitCode: 0, stdout: reportOf(UpToDateReportPrefix), stderr: "", what: what)
+end 'expectBuildUpToDate'
 
 function installFile(installed harness.InstalledCompiler, relative String) returns FilePath
 	return installed.root.join(FilePath.fromSlash(relative))
@@ -53,15 +66,15 @@ end 'rewriteWithItsOwnBytes'
 test 'a build compiles again after an edit of a library or runtime file it read, and a file rewritten with its own bytes leaves it up to date'
 	let installed = shoutingInstall(LibraryEditCaseDirName)
 	try expectBuildSays(installed, prefix: harness.CompiledReportPrefix, what: "the first build")
-	try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the build after it")
+	try expectBuildUpToDate(installed, what: "the build after it")
 	for relative in [ReadLibraryFile, ReadRuntimeFile] 'edits'
 		appendTo(installFile(installed, relative: relative), text: AppendedComment)
 		try expectBuildSays(installed, prefix: harness.CompiledReportPrefix, what: "the build after an edit of {relative}")
-		try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the second build after an edit of {relative}")
+		try expectBuildUpToDate(installed, what: "the second build after an edit of {relative}")
 	end 'edits'
 	for relative in [ReadLibraryFile, ReadRuntimeFile] 'rewrites'
 		rewriteWithItsOwnBytes(installFile(installed, relative: relative))
-		try expectBuildSays(installed, prefix: UpToDateReportPrefix, what: "the build after {relative} was rewritten with its own bytes")
+		try expectBuildUpToDate(installed, what: "the build after {relative} was rewritten with its own bytes")
 	end 'rewrites'
 	installed.discard()
 end 'a build compiles again after an edit of a library or runtime file it read, and a file rewritten with its own bytes leaves it up to date'

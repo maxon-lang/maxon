@@ -269,12 +269,18 @@ end 'lockedBuild'
 // recordedBuild is lockedBuild where the build cache allows a record, by the compiler of the digest compiler, whose record is kept
 // in records, unless the output's place is unkept (placeByIdentity).
 function recordedBuild(path String, output String, options Options, compiler table.Digest, cacheDir String, consumes records CacheFolder) returns ExitCode
+	match records 'folder'
+		unmade(failure) then return unkeptRecordBuild(path, output: output, options: options, why: failure.text(), reason: CompileReason.noCacheRoot)
+		off or
+		absent or
+		at then break
+	end 'folder'
 	var place as String
 	match consumes placeByIdentity(records, path: output, extension: "", temporary: options.cacheTemporary) 'place'
 		at(found) then place = found
 		none then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.noCacheRoot)
 		unkept then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnkept)
-		unidentified(why) then return unidentifiedBuild(path, output: output, options: options, why: why)
+		unidentified(why) then return unkeptRecordBuild(path, output: output, options: options, why: why, reason: CompileReason.outputUnidentified(why.clone()))
 	end 'place'
 	let record = "{place}{buildRecordExtension}"
 	let key = buildKeyOf(options, compiler: compiler, program: path)
@@ -325,11 +331,17 @@ function upToDate(output String, options Options, record String, held String) re
 	return 0
 end 'upToDate'
 
-// unidentifiedBuild is the build of path to output where the output has no physical identity to key its record by, why.
-function unidentifiedBuild(path String, output String, options Options, why String) returns ExitCode
+// warnOfUnkeptRecord says on standard error why the delivered build of output keeps no record, so that the builds after it,
+// which compile for want of one, are explained.
+function warnOfUnkeptRecord(output String, why String)
 	printError("warning: no build record is kept for {output}: {why}\n")
-	return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnidentified(why.clone()))
-end 'unidentifiedBuild'
+end 'warnOfUnkeptRecord'
+
+// unkeptRecordBuild is the delivered build of path to output whose record cannot be kept, why, which it warns of.
+function unkeptRecordBuild(path String, output String, options Options, why String, reason CompileReason) returns ExitCode
+	warnOfUnkeptRecord(output, why: why)
+	return unrecordedBuild(path, output: output, options: options, reason: reason)
+end 'unkeptRecordBuild'
 
 // unrecordedBuild is the delivered build of path to output that keeps no record, for reason.
 function unrecordedBuild(path String, output String, options Options, reason CompileReason) returns ExitCode
@@ -504,7 +516,7 @@ end 'deliverBuild'
 
 function keepRecordOf(plan BuildPlan, c Compile, written ast.StringList, known Known, foreign ForeignInputs)
 	match foreign 'foreign'
-		read(paths) then keepBuildRecord(plan, written: written, inputs: inputsOf(plan, c: c, known: known, foreign: paths))
+		read(paths) then keepBuildRecord(plan, output: c.output, written: written, inputs: inputsOf(plan, c: c, known: known, foreign: paths))
 		untold then return
 	end 'foreign'
 end 'keepRecordOf'
@@ -540,15 +552,18 @@ function placedFiles(delivered Option with ast.Delivery) returns ast.StringList
 	end 'delivered'
 end 'placedFiles'
 
-// keepBuildRecord writes the record of plan, of a build that read inputs and wrote written, whole (replaceWhole), and keeps
-// the records' directory bounded; a written file that cannot be read back keeps no record.
-function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs RecordedInputs)
+// keepBuildRecord writes the record of plan, of a build of output that read inputs and wrote written, whole (replaceWhole),
+// and keeps the records' directory bounded; a written file that cannot be read back keeps no record, nor does a refused write,
+// and each is warned of.
+function keepBuildRecord(plan BuildPlan, output String, written ast.StringList, inputs RecordedInputs)
 	var outputs = SourceReads.create(0)
 	for path in written 'written'
-		match consumes fileDigestNow(path) 'digest'
-			some(digest) then outputs.push(SourceRead.make(path.clone(), digest: digest))
-			none then return
-		end 'digest'
+		let digest = fileDigestNow(path)
+		if not digest.isSome() 'unread'
+			warnOfUnkeptRecord(output, why: "{path}, which the build wrote, cannot be read back")
+			return
+		end 'unread'
+		outputs.push(SourceRead.make(path.clone(), digest: digest.unwrap().clone()))
 	end 'written'
 	var w = table.ByteWriter.new()
 	w.text(buildRecordMagic)
@@ -560,8 +575,11 @@ function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs Recorded
 		writeInput(w, input: input)
 	end 'inputs'
 	writeReads(w, reads: outputs)
-	let at = try FilePath.from(plan.record) otherwise return
-	try replaceWhole(at, bytes: w.bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
+	let at = try FilePath.from(plan.record) otherwise panic("driver: the record of the build of {output} is at {plan.record}, which is no path")
+	try replaceWhole(at, bytes: w.bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise (e) 'unwritten'
+		warnOfUnkeptRecord(output, why: "{plan.record}: {ast.replaceRefusal(e)}")
+		return
+	end 'unwritten'
 	boundRecords(project.parentDir(plan.record))
 end 'keepBuildRecord'
 

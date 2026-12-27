@@ -28,6 +28,8 @@ public let LogFlagPrefix = "--log="
 
 public let BuildInfoLogFlag = "--log=build:info"
 
+public let UnkeptRecordWarningPrefix = "warning: no build record is kept for "
+
 public let SourceOrderVariable = "MAXON_SOURCE_ORDER"
 
 public let ReversedSourceOrder = "reversed"
@@ -44,6 +46,21 @@ let recordedDigestsStart = 34 as Count
 let recordedDigestsEnd = 66 as Count
 
 let FlippedBits = 0xFF as Byte
+
+// explainedArguments are the extra arguments of a build that a case holds to saying Up to date: should it compile instead, it logs
+// why on standard error, which the failure of expectReportLine quotes.
+public function explainedArguments(extraArguments StringArray = StringArray.create(0)) returns StringArray
+	var arguments = [BuildInfoLogFlag]
+	arguments.append(extraArguments.clone())
+	return arguments
+end 'explainedArguments'
+
+// expectReportLine holds built to a success that printed report, one line, on standard output. Its failure quotes both streams.
+public function expectReportLine(built MxCollectedOutput, report String, what String) throws TestFailure
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.isTrue(built.succeeded(), message: "{what} {built.status.description()}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(report), message: "{what} did not write exactly the one line `{report.trim()}` on standard output. {said}")
+end 'expectReportLine'
 
 // reasonLine is the line that a build under BuildInfoLogFlag writes on standard error as it starts to compile output: the reason,
 // and after it the attribute detail that names what the reason is about, where it names something.
@@ -154,10 +171,14 @@ public type BuildCase
 
 	// expectReport holds built to a success that printed the one line reportLine(prefix) on standard output.
 	public function expectReport(built MxCollectedOutput, prefix String, what String) throws TestFailure
-		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
-		try Expect.isTrue(built.succeeded(), message: "{what} {built.status.description()}. {said}")
-		try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(self.reportLine(prefix)), message: "{what} did not write exactly the one line `{prefix}{self.output.path}` on standard output. {said}")
+		try expectReportLine(built, report: self.reportLine(prefix), what: what)
 	end 'expectReport'
+
+	// expectUpToDate builds with extraArguments and holds the build to saying Up to date.
+	public function expectUpToDate(what String, extraArguments StringArray = StringArray.create(0)) throws TestFailure
+		let built = self.build(extraArguments: explainedArguments(extraArguments))
+		try self.expectReport(built, prefix: UpToDateReportPrefix, what: what)
+	end 'expectUpToDate'
 
 	// expectReason holds built to a build that compiled, said so, and wrote on standard error the one reason line of reason and
 	// detail, among anything else it wrote there.
