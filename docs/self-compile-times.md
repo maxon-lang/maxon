@@ -1864,6 +1864,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 00:02:05 | 6fbeafd4 | The tests that play the writer of a dump take its claim by one helper, which holds the monitor first | 497843 | 8910 | 8521 | 8521 | 24995876 | 1873.7 | 1968.3 | eric-pc x64-windows | Lint +17.3% since 96e129da | 4963 | 117828 | 4.6 | 1.3 | 0.3 | 25167 | — | 244138604283 (index 96.687080, 6b54fa55) |
 | 2026-12-27 00:08:04 | cad1af4a | Fixed bugs that no Canra vector stated have their vectors, and URL.parse refuses what RFC 3986 refuses | 497892 | 9104 | 8632 | 8316 | 25000356 | 1873.3 | 1970.3 | eric-pc x64-windows | Lint +15.7% since 96e129da | 4967 | 117874 | 3.9 | 1.9 | 1.5 | 24821 | — | 244470311013 (index 96.681121, 6fbeafd4) |
 | 2026-12-27 00:11:19 | b1aedd8e | An entry check in a shared function is weighed over all the functions that would share it | 498071 | 9131 | 8361 | 8388 | 24915108 | 1873.8 | 1975.4 | eric-pc x64-windows | Lint +15.7% since 96e129da | 5001 | 117874 | 5.8 | 2.4 | 0.5 | 24838 | — | 244244028843 (index 96.600908, cad1af4a) |
+| 2026-12-27 00:16:15 | c7545727 | The list of commands that the server tests hold breaks the summary of `init` where the help does | 498096 | 9133 | 8454 | 8341 | 24921316 | 1880.2 | 1974.5 | eric-pc x64-windows | Lint +15.5% since 96e129da | 5032 | 118798 | 0.8 | 2.0 | 0.8 | 24816 | — | 244353938450 (index 96.692702, b1aedd8e) |
 
 ## Accepted rises
 
@@ -2887,6 +2888,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 00:02:05 | 6fbeafd4 | eric-pc x64-windows | 6 | 50739820 | 10961.5 | 14734 | 1129.9 | 1.998 | 2.08 | 1.81 | — | 33276705 | 2.000 |
 | 2026-12-27 00:08:04 | cad1af4a | eric-pc x64-windows | 6 | 50724845 | 10959.1 | 14953 | 1129.1 | 1.998 | 2.33 | 1.86 | — | 33261068 | 2.000 |
 | 2026-12-27 00:11:19 | b1aedd8e | eric-pc x64-windows | 6 | 50724845 | 10959.1 | 14640 | 1137.5 | 1.998 | 1.98 | 1.78 | — | 33261068 | 2.000 |
+| 2026-12-27 00:16:15 | c7545727 | eric-pc x64-windows | 6 | 50794951 | 10968.6 | 14718 | 1131.2 | 1.998 | 2.04 | 1.79 | — | 33261068 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
