@@ -1901,6 +1901,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 05:13:08 | 8570f107 | A name in the library clause of a foreign type that nothing declares is refused | 503265 | 8984 | 8474 | 8431 | 25017152 | 1904.9 | 2002.9 | eric-pc x64-windows | Lint +17.5% since 96e129da | 5054 | 119481 | 3.4 | 0.7 | 1.4 | 25504 | — | 245325455698 (index 95.158337, 3d0edff0) |
 | 2026-12-27 05:14:20 | d48212ef | A model harness line says `moves <n>`, and a harness's deliberate faults are kept in a plants file beside it (task 821) | 503283 | 8968 | 8582 | 8623 | 25018112 | 1902.0 | 1999.7 | eric-pc x64-windows | Lint +17.2% since 96e129da | 4982 | 119481 | 2.0 | 1.6 | 0.2 | 25429 | — | 245225080233 (index 95.125184, 8570f107) |
 | 2026-12-27 05:33:31 | 6a56f0c6 | The value that the fallback of a lent try makes is not kept where it borrows what ends with the statement | 503540 | 9000 | 8448 | 8543 | 25040320 | 1908.3 | 2002.5 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5033 | 119481 | 6.2 | 1.3 | 0.7 | 25433 | — | 245269311338 (index 95.121664, d48212ef) |
+| 2026-12-27 05:34:47 | fde83887 | The editor hovers, completes and finds the members that the compiler gives | 504607 | 9058 | 8676 | 8552 | 25076672 | 1906.8 | 2002.5 | eric-pc x64-windows | Lint +17.3% since 96e129da | 5039 | 119481 | 2.8 | 2.2 | 0.0 | 25496 | — | 246235309805 (index 95.180692, 6a56f0c6) |
 
 ## Accepted rises
 
@@ -2961,6 +2962,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 05:13:08 | 8570f107 | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15484 | 1138.5 | 1.998 | 2.41 | 1.88 | — | 32106517 | 2.000 |
 | 2026-12-27 05:14:20 | d48212ef | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15031 | 1131.6 | 1.998 | 2.37 | 1.86 | — | 32106517 | 2.000 |
 | 2026-12-27 05:33:31 | 6a56f0c6 | eric-pc x64-windows | 6 | 49799207 | 10972.4 | 15718 | 1136.2 | 1.998 | 2.59 | 1.94 | — | 32106517 | 2.000 |
+| 2026-12-27 05:34:47 | fde83887 | eric-pc x64-windows | 6 | 49819568 | 10973.2 | 15062 | 1131.5 | 1.998 | 2.37 | 1.86 | — | 32118037 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
