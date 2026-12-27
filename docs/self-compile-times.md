@@ -1861,6 +1861,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-26 23:33:46 | b584e7ab | The case of a run that ends as a dump goes to list it freezes the world as the fatal door does, and no Windows monitor ends it | 497842 | 9526 | 8674 | 8394 | 24995236 | 1881.9 | 1975.6 | eric-pc x64-windows | Lint +19.7% since 96e129da | 5015 | 117791 | 0.7 | 1.9 | 0.5 | 25673 | — | 244062278155 (index 96.760265, a72955c5) |
 | 2026-12-26 23:42:55 | 83ab9767 | The gate's `selftest` is a part of its own, and a job of its own on x64 Windows, so that `gate-main` keeps its cap there | 497842 | 9076 | 8318 | 8370 | 24995236 | 1876.5 | 1970.2 | eric-pc x64-windows | Lint +16.7% since 96e129da | 5062 | 117791 | 2.6 | 2.4 | 1.3 | 25037 | — | 244495618280 (index 96.758054, b584e7ab) |
 | 2026-12-26 23:55:45 | 6b54fa55 | The nightly runs the manual tests that judge by an answer, and one list names those that it leaves out and why | 497842 | 9102 | 8587 | 8253 | 24995236 | 1877.4 | 1971.1 | eric-pc x64-windows | Lint +16.1% since 96e129da | 4983 | 117791 | 1.1 | 1.6 | 0.9 | 24896 | — | 244021986067 (index 96.502320, 83ab9767) |
+| 2026-12-27 00:02:05 | 6fbeafd4 | The tests that play the writer of a dump take its claim by one helper, which holds the monitor first | 497843 | 8910 | 8521 | 8521 | 24995876 | 1873.7 | 1968.3 | eric-pc x64-windows | Lint +17.3% since 96e129da | 4963 | 117828 | 4.6 | 1.3 | 0.3 | 25167 | — | 244138604283 (index 96.687080, 6b54fa55) |
 
 ## Accepted rises
 
@@ -2881,6 +2882,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-26 23:33:46 | b584e7ab | eric-pc x64-windows | 6 | 50733516 | 10960.8 | 14937 | 1132.2 | 1.998 | 2.21 | 1.83 | — | 33276705 | 2.000 |
 | 2026-12-26 23:42:55 | 83ab9767 | eric-pc x64-windows | 6 | 50733516 | 10960.8 | 15203 | 1134.0 | 1.998 | 1.66 | 1.70 | — | 33276705 | 2.000 |
 | 2026-12-26 23:55:45 | 6b54fa55 | eric-pc x64-windows | 6 | 50733516 | 10960.8 | 14750 | 1135.7 | 1.998 | 2.01 | 1.79 | — | 33276705 | 2.000 |
+| 2026-12-27 00:02:05 | 6fbeafd4 | eric-pc x64-windows | 6 | 50739820 | 10961.5 | 14734 | 1129.9 | 1.998 | 2.08 | 1.81 | — | 33276705 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
