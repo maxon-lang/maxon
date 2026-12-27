@@ -1,0 +1,70 @@
+# The faults that what-a-debugger-and-a-profiler-are-told-of-a-held-program-is-what-it-runs.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# The debugger's code reads the ends of a green thread's stack from two words, so a profiler that holds a thread which names a green
+# thread that another moves meanwhile has one end of each stack, and what lies between is on neither.
+row the-ends-of-a-stack-from-two-words
+file maxon-bin/debugger/stacks.maxon
+red its end
+seeds 2000
+-			_ = recorder.recordWord(plus(green, by: greenStack))
+-		end 'green'
+-		if signalLow.isSome() then _ = recorder.recordWord(plus(context, by: signalLow.clone().unwrap()))
+-		_ = recorder.recordWord(plus(context, by: ownLow))
+-		_ = recorder.recordWord(plus(context, by: ownHigh))
+-	end 'recordEnds'
+-
+-	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
+-	// thread is asked first: the low end of the thread's own stack is not known everywhere. A thread names the green thread that it has
+-	// just parked, which another may run and move while the profiler holds this one alone: its ends come of one word, so that they are
+-	// never one of each stack.
+-	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
+-		if context == 0 then return StackEnds.unrecorded()
+-		let green = memory.knownWord(plus(context, by: contextGreen))
+-		if green != 0 'green'
+-			let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: greenStack)), unit: stackUnit)
++			_ = recorder.recordWord(plus(green, by: 248))
++		end 'green'
++		if signalLow.isSome() then _ = recorder.recordWord(plus(context, by: signalLow.clone().unwrap()))
++		_ = recorder.recordWord(plus(context, by: ownLow))
++		_ = recorder.recordWord(plus(context, by: ownHigh))
++		if green != 0 then _ = recorder.recordWord(plus(green, by: 264))
++	end 'recordEnds'
++
++	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
++		if context == 0 then return StackEnds.unrecorded()
++		let green = memory.knownWord(plus(context, by: contextGreen))
++		if green != 0 'green'
++			let id = memory.knownWord(plus(green, by: greenId))
++			let high = memory.knownWord(plus(green, by: 248))
++			let ends = StackEnds.make(StackName.green(id), low: memory.knownWord(plus(green, by: 264)), high: high)
+
+# A move leaves the place that the green thread left its stack at while it changes the stack and its bounds, so a walk goes on from the
+# old stack, which is the green thread's no more.
+row the-place-of-the-call-left-as-the-stack-moves
+file runtime/stacks.maxon
+red runtime::stackMoved
+seeds 2000
+-		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: 0)
+-		if slot >= lowest and slot < top then __Raw.storeRelease(g, offset: greenReturnSlotOffset, value: __Raw.wrappingAdd(slot, right: distance))
++		if slot >= lowest and slot < top then __Raw.storeRelease(g, offset: greenReturnSlotOffset, value: __Raw.wrappingAdd(slot, right: distance))
+
+# A start gives a green thread its stack before the place that it starts at, so whoever finds the stack there finds the place that the
+# green thread before it left the record with.
+row a-stack-given-before-its-record
+file runtime/green.maxon
+red of the green thread
+seeds 2000
+-		let sp = __Raw.wrappingSub(spanEnd(span), right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
+-		__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
++		__Raw.storeRelease(g, offset: greenStackOffset, value: span)
++		let sp = __Raw.wrappingSub(spanEnd(span), right: __Raw.wrappingAdd(wordBytes, right: wordBytes))
++		__Raw.storeWord(sp, offset: 0, value: __Raw.greenStartAddress())
+
+# The debugger takes a thread to run the green thread that its context names, which a thread that has just parked it names still.
+row a-thread-runs-whichever-green-thread-it-names
+file maxon-bin/debugger/threads.maxon
+red that it runs the green thread
+seeds 2000
+-		if named != 0 and runsNamed(engine, thread: t, context: context, named: named, layout: layout) then runs = named
++		if named != 0 then runs = named
