@@ -1,0 +1,142 @@
+// When a build compares the declarations of a C library with its header again, and when it leaves the comparison out.
+
+let IncludingHeader = "#include \"width.h\"\nint total(int a, int b);\n"
+
+let WidthHeader = "typedef int width;\n"
+
+test 'a build after an edit of another source file, or of a module that does not name the declarations, reads no header'
+	let project = ForeignBuild.stagedIn("other-source")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	project.write(ForeignMainName, content: printingSum("edited "))
+	_ = try project.expectSkipped("the build after an edit of another module")
+	try project.expectRuns("edited {ForeignSum}", what: "the build after an edit of another module")
+	project.discard()
+end 'a build after an edit of another source file, or of a module that does not name the declarations, reads no header'
+
+test 'a build after a hand edit of a declaration reads the header'
+	let project = ForeignBuild.stagedIn("hand-edit")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	project.write(ForeignDeclarationsName, content: project.declarations().replace("a CInt", with: "first CInt"))
+	_ = try project.expectRead("crossingChanged", what: "the build after a hand edit of what crosses")
+	project.write(ForeignDeclarationsName, content: "{project.declarations()}\nfunction besideTotal() returns ExitCode\n\treturn 0\nend 'besideTotal'\n")
+	_ = try project.expectRead("declarationsChanged", what: "the build after a hand edit that declares something more")
+	project.write(ForeignMainName, content: printingSum("edited "))
+	_ = try project.expectSkipped("the build after an edit elsewhere")
+	project.discard()
+end 'a build after a hand edit of a declaration reads the header'
+
+test 'a build by another compiler reads the header, and so does one over an agreement that is damaged or of another format'
+	let project = ForeignBuild.stagedIn("agreements")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	let agreement = try project.agreement()
+	let whole = harness.fileBytes(agreement)
+	harness.writeStagedBytes(agreement, content: withCompilerFlipped(whole))
+	project.write(ForeignMainName, content: printingSum("one "))
+	_ = try project.expectRead("compilerChanged", what: "the build over the agreement of another compiler")
+	harness.writeStagedBytes(agreement, content: withByteFlipped(whole, at: try whole.count() - 1 otherwise panic("the gate could not run — an empty agreement")))
+	project.write(ForeignMainName, content: printingSum("two "))
+	_ = try project.expectRead("agreementUnreadable", what: "the build over a damaged agreement")
+	harness.writeStagedBytes(agreement, content: withByteFlipped(whole, at: AgreementFormatAt))
+	project.write(ForeignMainName, content: printingSum("three "))
+	_ = try project.expectRead("agreementFormat", what: "the build over an agreement of another format")
+	project.write(ForeignMainName, content: printingSum("four "))
+	_ = try project.expectSkipped("the build over the agreement that the last one kept")
+	project.discard()
+end 'a build by another compiler reads the header, and so does one over an agreement that is damaged or of another format'
+
+test 'a build that says again what is not decided says it at the line where the declaration stands then'
+	let project = ForeignBuild.stagedIn("moved-lines", header: UndecidedHeader, more: [harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals(UndecidedRows))])
+	let first = try project.expectRead("noAgreement", what: "the first build")
+	try expectOnce(first, needle: "warning: {placeIn(ForeignDeclarationsName, at: "3:2")}'total_of_every_row' is not decided: ", what: "the first build")
+	project.write(ForeignDeclarationsName, content: "// one\n// two\n{declaredTotals(UndecidedRows)}")
+	let second = try project.expectSkipped("the build after an edit that only moved lines")
+	try expectOnce(second, needle: "warning: {placeIn(ForeignDeclarationsName, at: "5:2")}'total_of_every_row' is not decided: ", what: "the build after an edit that only moved lines")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the build after that")
+	project.discard()
+end 'a build that says again what is not decided says it at the line where the declaration stands then'
+
+test 'a build after one that failed elsewhere reads no header'
+	let project = ForeignBuild.stagedIn("repaired")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	project.write(ForeignMainName, content: "function main() returns ExitCode\n\treturn \"text\"\nend 'main'\n")
+	let failed = project.build()
+	try Expect.isTrue(failed.status.exitCode().holds(1) and not failed.stderr.contains(CReading), message: "the build of a program that does not compile {failed.status.description()}: {failed.stderr}")
+	project.write(ForeignMainName, content: printingSum("repaired "))
+	_ = try project.expectSkipped("the build after the repair")
+	project.discard()
+end 'a build after one that failed elsewhere reads no header'
+
+test 'a build after an edit of an included header compiles, and reads the header'
+	let project = ForeignBuild.stagedIn("included", header: IncludingHeader, project: foreignProject(totalEntry(", includes: [\"first\", \"second\"]")), more: [harness.TreeFile.make("second/width.h", content: WidthHeader)])
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	project.write("second/width.h", content: "typedef long width;\n")
+	let said = try project.expectRead("headerChanged", what: "the build after an edit of the included header")
+	try Expect.isTrue(said.contains("build.reason=sourceChanged") and said.contains("width.h"), message: "the build does not name the header that changed:\n{said}")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the build after that")
+	project.discard()
+end 'a build after an edit of an included header compiles, and reads the header'
+
+test 'a build after a header appears earlier in the search compiles, and reads the header'
+	let project = ForeignBuild.stagedIn("appeared", header: IncludingHeader, project: foreignProject(totalEntry(", includes: [\"first\", \"second\"]")), more: [harness.TreeFile.make("second/width.h", content: WidthHeader), harness.TreeFile.make("first/other.h", content: "")])
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the second build")
+	project.write("first/width.h", content: WidthHeader)
+	let said = try project.expectRead("headerAppeared", what: "the build after a header appeared")
+	try Expect.isTrue(said.contains("build.reason=headerAppeared build.path="), message: "the build names no path that appeared:\n{said}")
+	project.discard()
+end 'a build after a header appears earlier in the search compiles, and reads the header'
+
+test 'a build after the library changed compiles, and reads the header'
+	let project = ForeignBuild.stagedIn("library")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
+	let said = try project.expectRead("headerChanged", what: "the build after the library changed")
+	try Expect.isTrue(said.contains(HostTotalLibrary), message: "the build does not name the library:\n{said}")
+	project.discard()
+end 'a build after the library changed compiles, and reads the header'
+
+test 'a build with the cache off reads the header each time'
+	let project = ForeignBuild.stagedIn("no-cache")
+	let overrides = harness.cacheOffOverrides(harness.stagingDir(project.staged.root.join("roots").path))
+	for each in ["the first", "the second"] 'builds'
+		let ran = project.staged.runWithEnvironment([harness.BuildCommandName, BuildInfoLogFlag], overrides: overrides)
+		try expectReading(try compiledSaying(ran, what: "{each} build with the cache off"), reason: "noCache", what: "{each} build with the cache off")
+	end 'builds'
+	project.discard()
+end 'a build with the cache off reads the header each time'
+
+test 'a build with --rebuild reads the header'
+	let project = ForeignBuild.stagedIn("rebuild")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	try expectReading(try compiledSaying(project.build([RebuildFlag]), what: "the build with {RebuildFlag}"), reason: "rebuildRequested", what: "the build with {RebuildFlag}")
+	project.discard()
+end 'a build with --rebuild reads the header'
+
+// AgreementFormatAt is where the format of an agreement's file stands (driver/foreignagreement.maxon): after the text of its magic, which
+// is a count of eight bytes and its letters. The digest of the contents and their length follow, and the contents, which start with
+// the compiler's digest.
+let AgreementFormatAt = 31 as Count
+
+let AgreementContentsDigestAt = 39 as Count
+
+let AgreementContentsAt = 63 as Count
+
+function withByteFlipped(content ByteArray, at Count) returns ByteArray
+	var made = content.clone()
+	let flipped = (try made.get(at) otherwise panic("the gate could not run — an agreement is shorter than {at} bytes")) xor FlippedBits
+	try made.set(at, value: flipped) otherwise panic("the gate could not run — an agreement is shorter than {at} bytes")
+	return made
+end 'withByteFlipped'
+
+// withCompilerFlipped is an agreement as another compiler writes it: its contents name that compiler, and their digest, the first
+// bytes of their SHA-256 in two words, each written with the low byte first, is that of those contents.
+function withCompilerFlipped(content ByteArray) returns ByteArray
+	var made = withByteFlipped(content, at: AgreementContentsAt)
+	let sha = sha256(try made.slice(AgreementContentsAt, endIndex: made.count()) otherwise panic("the gate could not run — an agreement ends before its contents"))
+	for at in 0 upto RecordDigestBytes 'digest'
+		let word = at / RecordWordBytes
+		let low = word * RecordWordBytes + (RecordWordBytes - 1 - at mod RecordWordBytes)
+		try made.set(AgreementContentsDigestAt + at, value: sha.get(low)) otherwise panic("the gate could not run — an agreement ends inside its digest")
+	end 'digest'
+	return made
+end 'withCompilerFlipped'

@@ -1,0 +1,60 @@
+// What a build says of an entry of its project file names the entry's fields, and nothing of `maxon safeffi`, whose options a
+// build does not take. A header of an entry is read where it is written and is searched for nowhere.
+
+// SafeffiWords are what only a `maxon safeffi` command line has.
+let SafeffiWords = ["--include=", "--safeffi-define=", "--header=", "--library=", "--only=", "--type=", "maxon safeffi check"]
+
+function expectProjectsWords(said String, what String) throws TestFailure
+	for word in SafeffiWords 'words'
+		try Expect.isFalse(said.contains(word), message: "{what} names `{word}`, which is of `maxon safeffi`:\n{said}")
+	end 'words'
+end 'expectProjectsWords'
+
+test 'a build of an entry whose header stands under a directory of includes alone is refused, naming the path that was looked at'
+	let project = ForeignBuild.stagedIn("header-in-includes", project: foreignProject(totalEntry(", includes: [\"inc\"]")), more: [harness.TreeFile.make("inc/{ForeignHeaderName}", content: OneTotalHeader)])
+	harness.removeFile(project.path(ForeignHeaderName))
+	let said = try project.expectRefused(project.build(), code: "E3939", wanted: ["`Total`", "{ForeignHeaderName}: there is no such file", "if File.exists("], what: "the build")
+	try expectProjectsWords(said, what: "the build")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "a refused build wrote the declarations")
+	project.discard()
+end 'a build of an entry whose header stands under a directory of includes alone is refused, naming the path that was looked at'
+
+test 'a build over a header that includes one that is not there names `includes:`'
+	let project = ForeignBuild.stagedIn("include-missing", header: "#include \"width.h\"\nint total(int a, int b);\n")
+	let said = try project.expectRefused(project.build(), code: "E3939", wanted: ["the header \"width.h\" is not beside the file that includes it and in no directory that `includes:` gives"], what: "the build")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build over a header that includes one that is not there names `includes:`'
+
+test 'a build over a header that asks for a macro of the C library names `includes:` and `macros:`'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"libtotal-elf-x64.so\", output: \"{ForeignDeclarationsName}\")"
+	let project = ForeignBuild.stagedIn("macro-of-the-c-library", header: "#include <stdio.h>\n__THROW\nint total(int a, int b);\n", project: foreignProject(entry))
+	harness.writeStagedBytes(project.path("libtotal-elf-x64.so"), content: checkedLibraryBytes("libtotal-elf-x64.so"))
+	let said = try project.expectRefused(project.build(["--target=x64-linux"]), code: "E3939", wanted: ["the header asks for '__THROW'", "give the directory of the library's headers with `includes:`, or its value there with `__THROW=<value>` in `macros:`"], what: "the build")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build over a header that asks for a macro of the C library names `includes:` and `macros:`'
+
+test 'a build that writes declarations for the first time says nothing of `maxon safeffi`'
+	let project = ForeignBuild.stagedIn("first-write")
+	let said = try project.built("the build")
+	try Expect.isTrue(said.contains("wrote {ForeignDeclarationsName}: `Total`"), message: "the build does not say what it wrote:\n{said}")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build that writes declarations for the first time says nothing of `maxon safeffi`'
+
+test 'a build of declarations whose library is not that of the entry names `library:`'
+	let other = "foreign type Total has library \"other.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n"
+	let project = ForeignBuild.stagedIn("other-library", more: [harness.TreeFile.make(ForeignDeclarationsName, content: other)])
+	let said = try project.expectRefused(project.build(), code: "E3937", wanted: ["`library:` {HostTotalLibrary} fits no library that the program declares"], what: "the build")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build of declarations whose library is not that of the entry names `library:`'
+
+test 'a build over an entry with a macro that the reader refuses places it in the macros of the entry'
+	let project = ForeignBuild.stagedIn("refused-macro", project: foreignProject(totalEntry(", macros: [\"__LINE__=1\"]")))
+	let said = try project.expectRefused(project.build(), code: "E3939", wanted: ["error E3939: <macros>:1:9: '__LINE__' is the compiler's own name"], what: "the build")
+	try expectProjectsWords(said, what: "the build")
+	try Expect.isFalse(said.contains("command line"), message: "the build names a command line:\n{said}")
+	project.discard()
+end 'a build over an entry with a macro that the reader refuses places it in the macros of the entry'

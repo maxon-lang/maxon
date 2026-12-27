@@ -70,7 +70,8 @@ text ends in a zero, whether a pointer may be null, who frees it or how long C k
 this header. A line that says "agrees if" is a question for the library's documentation.
 
 [`maxon safeffi generate`](/docs/cli/#writing-foreign-declarations) writes a foreign type from a C header and the
-library's file, marking each place that the header does not settle.
+library's file, marking each place that the header does not settle. A project that lists the library in
+[`foreignLibraries:`](/docs/language/build-system/#c-libraries-of-a-project) has its build write that file and compare it with the header.
 
 ## Generic Foreign Types
 

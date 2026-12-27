@@ -349,20 +349,23 @@ function libraryWhy(r Reader, name SpellingId) returns String
 end 'libraryWhy'
 
 // libraryFolder is what a person can give for anything that is the C library's own to say.
-let libraryFolder = "where the reader has Maxon's: give the directory of the library's headers with --include="
+function libraryFolder(asker Asker) returns String
+	return "where the reader has Maxon's: give the directory of the library's headers with {asker.words().includeWord}"
+end 'libraryFolder'
 
-// libraryAdvice is what a person can give for a macro that the reader has no answer for. `--safeffi-define=` gives no macro with parameters.
+// libraryAdvice is what a person can give for a macro that the reader has no answer for. No asker gives a macro with parameters.
 function libraryAdvice(r Reader, name SpellingId, kind LibraryKind) returns String
-	if kind == LibraryKind.function then return libraryFolder
+	let folder = libraryFolder(r.settings.asker)
+	if kind == LibraryKind.function then return folder
 	let value = match r.macrosOfLibrary.valueOf(name) 'value'
 		some(held) gives r.spellings.textOf(held)
 		none gives "<value>"
 	end 'value'
-	return "{libraryFolder}, or its value there with --safeffi-define={r.spellings.textOf(name)}={value}"
+	return "{folder}, or its value there with {r.settings.asker.defineWord("{r.spellings.textOf(name)}={value}")}"
 end 'libraryAdvice'
 
 // replacedBy is the set of the header of the library's that a source stands in the place of, for a program that asks for it: none for a
-// file, for a header that one of Maxon's own asks for, and where --include= gives the library.
+// file, for a header that one of Maxon's own asks for, and where a directory of the asker's gives the library.
 function replacedBy(mutates r Reader, source Count) returns HeaderSet
 	if r.sources.sourceAt(source).origin != SourceOrigin.own or r.isInOwnHeader() or not r.library.isOwn() then return 0
 	if r.macrosOfLibrary.headers.isEmpty() then r.macrosOfLibrary = LibraryMacros.of(libraryMacros(r.cTarget), spellings: r.spellings)
@@ -422,7 +425,7 @@ function heedSwitches(mutates r Reader, source Count, place Place) throws Stop
 		let widened = row.some and set
 		let taken = row.plainly and fresh
 		if (disturbed or narrowed or widened or taken) == 0 or not isHeeded then continue 'switches'
-		if row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given.unwrap())}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder}")
+		if row.kind == LibraryKind.compiler then throw Stop.at(place, why: "the header changes '{r.spellings.textOf(given.unwrap())}', which the compiler defines itself and the C library's own {r.macrosOfLibrary.headerIn(widened)} asks for, {libraryFolder(r.settings.asker)}")
 		r.macrosOfLibrary.disturbed = r.macrosOfLibrary.disturbed or disturbed
 		r.macrosOfLibrary.narrowed = r.macrosOfLibrary.narrowed or narrowed
 		r.macrosOfLibrary.widened = r.macrosOfLibrary.widened or widened
@@ -447,7 +450,7 @@ function refuseAltered(r Reader, set HeaderSet, place Place) throws Stop
 			// Each change was measured by itself: two that change nothing alone may do so together.
 			if isAsked and not isReached and asked == 1 then continue 'names'
 			let giving = r.macrosOfLibrary.headerIn(r.macrosOfLibrary.touching(r.macrosOfLibrary.rowHolding(name, spellings: r.spellings)))
-			throw Stop.at(place, why: "the header changes '{r.spellings.textOf(name)}', which the C library's own {giving} may define and its own {r.macrosOfLibrary.headerIn(set)} asks for, {libraryFolder}")
+			throw Stop.at(place, why: "the header changes '{r.spellings.textOf(name)}', which the C library's own {giving} may define and its own {r.macrosOfLibrary.headerIn(set)} asks for, {libraryFolder(r.settings.asker)}")
 		end 'names'
 	end 'changes'
 end 'refuseAltered'

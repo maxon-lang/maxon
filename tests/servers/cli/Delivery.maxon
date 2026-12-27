@@ -21,7 +21,12 @@ let RecordListingInputTag = 1 as Count
 
 let RecordLibraryWordsInputTag = 2 as Count
 
-let RecordAbsentInputTag = 3 as Count
+let RecordAskedInputTag = 4 as Count
+
+// The tags of a path asked for a C library that was not read, beside RecordFileInputTag for one that was.
+let RecordAbsentPathTag = 3 as Count
+
+let RecordUnreadPathTag = 4 as Count
 
 public function symbolMapBeside(output FilePath) returns FilePath
 	return try FilePath.from("{output.path}{SymbolMapSuffix}") otherwise panic("{output.path}{SymbolMapSuffix} is no path")
@@ -116,7 +121,7 @@ type RecordCursor
 	end 'text'
 
 	// skipInput reads past one of the record's inputs, each a tag and what an input of the tag holds: a file read, a directory
-	// listed, the library modules whose words decided the build's reach, or a path that held nothing.
+	// listed, the library modules whose words decided the build's reach, or a path asked for a C library.
 	function skipInput(mutates self)
 		let tag = self.count()
 		if tag == RecordFileInputTag 'file'
@@ -131,10 +136,10 @@ type RecordCursor
 			self.skip(RecordDigestBytes)
 			return
 		end 'listing'
-		if tag == RecordAbsentInputTag 'absent'
-			_ = self.text()
+		if tag == RecordAskedInputTag 'asked'
+			self.skipAskedPath()
 			return
-		end 'absent'
+		end 'asked'
 		if tag != RecordLibraryWordsInputTag then panic("the gate could not run — a build record holds an input of the tag {tag}, which the gate does not read")
 		let modules = self.count()
 		for _ in 0 upto modules 'modules'
@@ -146,6 +151,22 @@ type RecordCursor
 		end 'modules'
 		self.skip(RecordDigestBytes)
 	end 'skipInput'
+
+	// skipAskedPath reads past a tag of its own, the path and what was found there: a file read, by its digest, its physical name
+	// and whether it is a link, nothing, or a file that was not read, by the reason.
+	function skipAskedPath(mutates self)
+		let held = self.count()
+		_ = self.text()
+		if held == RecordAbsentPathTag then return
+		if held == RecordUnreadPathTag 'unread'
+			_ = self.text()
+			return
+		end 'unread'
+		if held != RecordFileInputTag then panic("the gate could not run — a build record holds a path asked for a C library of the tag {held}, which the gate does not read")
+		self.skip(RecordDigestBytes)
+		_ = self.text()
+		_ = self.text()
+	end 'skipAskedPath'
 
 	function atEnd() returns bool
 		return at == source.byteLength()

@@ -1488,6 +1488,27 @@ A field of a `foreign type`, or of an instance of a generic one, holds or may ho
 
 A `foreign type` or a `foreign pointer` is written as a literal, `Name{...}` or `Self{...}`. The values of a foreign type are made by `Name.open(...)`, which starts the worker process that runs its library, and those of a foreign pointer by a C function that returns one or `sets` one.
 
+### E3937 — `foreignDiffers`
+
+A declaration in the file that a project's build writes for one of its C libraries is not what C has: a function, a constant or a record that crosses differs from the header, or the header or the library's file does not have it. The build makes no executable, and leaves the one before it. Correct the declaration, or delete it and build again, which writes it from the header; remove one that C no longer has, or name in the project file the header or the library that has it.
+
+The compiler reports it as:
+
+- `{said}; correct the declaration, or delete it and build again, which writes what the header of the C library '{entry}' of {projectFile} has`
+- `{said}; remove the declaration, or give the C library '{entry}' of {projectFile} the header that has it`
+- `{said}; remove the declaration, or give the C library '{entry}' of {projectFile} the library's file that has it`
+- `{said}; name {library} in the type's 'has library', or give the C library '{entry}' of {projectFile} the file that the type names`
+
+### E3939 — `foreignEntry`
+
+A `ForeignLibrary` of the project file cannot be read for the build's target: its header or its library's file is not there or cannot be read, or its declarations cannot be made of them. Correct the entry, or put it in the list only where its files are there, with `if File.exists(...)` in the project file: the build then compiles the declarations as they are. The first build that writes a file asks for the header and the library of every entry that shares it; a later one asks for those of its own target alone.
+
+The compiler reports it as:
+
+- `the C library '{entry}' for {target}: {path}: {why}; correct the path, or list the entry only where the file is there, with 'if File.exists(...)'`
+- `the C library '{entry}' for {target}: {why}; correct that, or the entry`
+- `{said}; this is the header of the C library '{entry}' of {projectFile} for {target}, read with the entry's 'macros' and 'includes': give it there what it asks for, or name another header`
+
 ### E3940 — `rawValueNotLiteral`
 
 A raw value, or the literal that names a case, is a string with an interpolated value, which a case cannot hold.

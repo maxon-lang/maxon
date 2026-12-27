@@ -1,0 +1,189 @@
+let entryPrefix = "error: app.maxproj's `foreign_libraries` entry "
+
+let sharedWith = "a target takes one entry for each output, so give each its own `output`, or each its own `target`\n"
+
+// describedEntries is a description of a build of the source root source that lists the foreign libraries entries.
+function describedEntries(entries String, source String) returns String
+	return "\{\"output\": \"\", \"sources\": [\"{source}\"], \"foreign_libraries\": [{entries}]\}"
+end 'describedEntries'
+
+// entryWriting is the entry of the foreign type name that writes output, with the members rest.
+function entryWriting(name String, output String, rest String = "") returns String
+	return "\{\"name\": \"{name}\", \"header\": \"vendor/sqlite3.h\", \"library\": \"vendor/sqlite3.dll\", \"output\": \"{output}\"{rest}\}"
+end 'entryWriting'
+
+function requireRefused(described String, message String, label String)
+	let refusal = settingsRefusalOf(described, target: ast.Target.linuxX64())
+	table.assertEqStr(refusal.text, expected: message, label: label)
+	requireCode(refusal, expected: refusedExitCode)
+	requireNoDiagnostics(refusal)
+end 'requireRefused'
+
+test 'a malformed foreign library entry is refused naming the entry and the field'
+	requireRefused(describedEntries("\{\"name\": \"Sqlite\", \"header\": \"\", \"library\": \"z.dll\", \"output\": \"src/db.maxon\"\}", source: "src"), message: "{entryPrefix}`Sqlite`'s `header` is empty: give the path of the C header to read\n", label: "an empty header")
+	requireRefused(describedEntries("\{\"header\": \"a.h\", \"library\": \"z.dll\", \"output\": \"src/db.maxon\"\}", source: "src"), message: "{entryPrefix}1's `name` is missing: name the foreign type that takes the declarations\n", label: "no name")
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"only\": \"sqlite3_open\""), source: "src"), message: "{entryPrefix}`Sqlite`'s `only` is not a list of strings: give a list of patterns of function names, or leave it out for every function\n", label: "only that is no list")
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"target\": \"x64-beos\""), source: "src"), message: "{entryPrefix}`Sqlite`'s `target` holds `x64-beos`, which is no target of the compiler: name one of {ast.targetRoster()}, or leave it out for every target\n", label: "an unknown target")
+	requireRefused("\{\"output\": \"\", \"sources\": [\"src\"], \"foreign_libraries\": \"Sqlite\"\}", message: "error: app.maxproj's `foreign_libraries` is not a list of foreign libraries\n", label: "a text for the list")
+	requireRefused(describedEntries("\"Sqlite\"", source: "src"), message: "error: app.maxproj's `foreign_libraries` is not a list of foreign libraries\n", label: "a text for an entry")
+end 'a malformed foreign library entry is refused naming the entry and the field'
+
+test 'a foreign library beside a directory is refused naming the entry'
+	let described = "\{\"output\": \"\", \"sources\": [], \"directory\": \"other\", \"foreign_libraries\": [{entryWriting("Sqlite", output: "src/db.maxon")}]\}"
+	let refusal = refusedOf(resolveDescription(described, request: appRequest())).refusal.clone()
+	table.assertEqStr(refusal.text, expected: "error: app.maxproj states both a `directory` and the `foreign_libraries` entry `Sqlite`.\nA delegated build hands the whole description to that directory's `.maxproj` file; it cannot also state the `foreign_libraries` entry `Sqlite` of its own.\n", label: "an entry beside a directory")
+	requireCode(refusal, expected: refusedExitCode)
+end 'a foreign library beside a directory is refused naming the entry'
+
+test 'an output that the build does not read is refused naming the entry'
+	let outputPrefix = "{entryPrefix}`Sqlite`'s `output` holds "
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "src/db.h"), source: "src"), message: "{outputPrefix}`src/db.h`, which does not end in `.maxon`: name a `.maxon` file below `src`\n", label: "no source file")
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "gen/db.maxon"), source: "src"), message: "{outputPrefix}`gen/db.maxon`, which is not below the build's source root `src`, so the build would not read it: name a file below `src`\n", label: "outside the sources")
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "src/../db.maxon"), source: "src"), message: "{outputPrefix}`src/../db.maxon`, which is not below the build's source root `src`, so the build would not read it: name a file below `src`\n", label: "outside the sources by `..`")
+	requireRefused(describedEntries(entryWriting("Sqlite", output: "db.maxon"), source: "app.maxon"), message: "{outputPrefix}`db.maxon`, which the build would not read, since its source root is the one file `app.maxon`: name in `sources` a directory that holds the output\n", label: "a source root that is one file")
+	for hidden in [".gen", "bin", "obj", ".maxon"] 'leftOut'
+		let dir = FilePath.joinedSpelling("src", name: hidden)
+		requireRefused(describedEntries(entryWriting("Sqlite", output: "src/{hidden}/db.maxon"), source: "src"), message: "{outputPrefix}`src/{hidden}/db.maxon`, which is in `{dir}`, a directory that the build does not read: name a file in a directory that it reads, whose name does not start with `.` and is not `bin` or `obj`, and that holds no `.maxonignore`\n", label: "a directory left out by its name")
+	end 'leftOut'
+end 'an output that the build does not read is refused naming the entry'
+
+test 'an output in a directory that holds the ignore marker is refused'
+	let dir = scratchDirectory("ignored-output")
+	let source = FilePath.joinedSpelling(dir, name: "src")
+	let held = FilePath.joinedSpelling(source, name: "held")
+	try Directory.createAll(pathOf(held)) otherwise panic("{held} cannot be made")
+	let marker = FilePath.joinedSpelling(held, name: project.ignoreMarkerName)
+	try File.writeText(pathOf(marker), content: "") otherwise panic("{marker} cannot be written")
+	let request = RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.directory(dir.clone()), depth: 0, kind: RunKind.sources, basis: Basis.none())
+	let described = resolvedOf(resolveDescription(describedEntries(entryWriting("Sqlite", output: "src/held/db.maxon"), source: "src"), request: request))
+	let output = FilePath.joinedSpelling(dir, name: "src/held/db.maxon")
+	match consumes settingsOf(described, target: ast.Target.linuxX64()) 'settings'
+		refused(refusal) then table.assertEqStr(refusal.text, expected: "{entryPrefix}`Sqlite`'s `output` holds `{output}`, which is in `{held}`, a directory that the build does not read: name a file in a directory that it reads, whose name does not start with `.` and is not `bin` or `obj`, and that holds no `.maxonignore`\n", label: "a marked directory")
+		read panic("an output below the ignore marker was taken")
+	end 'settings'
+	_ = project.removeAfterRun(pathOf(dir))
+end 'an output in a directory that holds the ignore marker is refused'
+
+test 'two entries that write one file for one target are refused'
+	let shared = "{entryPrefix}`Zlib`'s `output` holds `src/db.maxon`, which the entry `Sqlite` writes too"
+	let linux = ", \"target\": \"x64-linux\""
+	let windows = ", \"target\": \"x64-windows\""
+	let first = entryWriting("Sqlite", output: "src/db.maxon")
+	let second = entryWriting("Zlib", output: "src/db.maxon")
+	requireRefused(describedEntries("{first}, {second}", source: "src"), message: "{shared} for every target: {sharedWith}", label: "neither names a target")
+	requireRefused(describedEntries("{entryWriting("Sqlite", output: "src/db.maxon", rest: windows)}, {entryWriting("Zlib", output: "src/db.maxon", rest: windows)}", source: "src"), message: "{shared} for x64-windows: {sharedWith}", label: "one target, which is not the one at hand")
+	requireRefused(describedEntries("{first}, {entryWriting("Zlib", output: "src/db.maxon", rest: linux)}", source: "src"), message: "{shared} for x64-linux: {sharedWith}", label: "one without a target beside one with it")
+	requireRefused(describedEntries("{entryWriting("Sqlite", output: "src/db.maxon", rest: linux)}, {second}", source: "src"), message: "{shared} for x64-linux: {sharedWith}", label: "one with a target beside one without")
+end 'two entries that write one file for one target are refused'
+
+// settingsReadFrom is the settings of the build that described states, run by request.
+function settingsReadFrom(described String, request RunRequest) returns Settings
+	let built = resolvedOf(resolveDescription(described, request: request))
+	return match consumes settingsOf(built, target: ast.Target.linuxX64()) 'settings'
+		read(settings) gives settings
+		refused(refusal) panic("settingsOf refused {described}: {refusal.text}")
+	end 'settings'
+end 'settingsReadFrom'
+
+function entryAt(settings Settings, at Count) returns ForeignEntry
+	let entry = try settings.foreignLibraries.get(at) otherwise panic("no foreign library is at {at}")
+	return entry.clone()
+end 'entryAt'
+
+function requireEntry(entry ForeignEntry, expected StringArray)
+	let target = match entry.target 'target'
+		some(named) gives named.name()
+		none gives ""
+	end 'target'
+	let read = [entry.name.clone(), entry.header.clone(), entry.library.clone(), entry.output.clone(), entry.only.joined(separator: listSeparator), entry.includes.joined(separator: listSeparator), entry.macros.joined(separator: listSeparator), target]
+	table.assertEqStr(read.joined(separator: "\n"), expected: expected.joined(separator: "\n"), label: "the entry's name, header, library, output, only, includes, macros and target")
+end 'requireEntry'
+
+function underProject(spelling String) returns String
+	return FilePath.joinedSpelling("proj", name: spelling)
+end 'underProject'
+
+function requestInProject() returns RunRequest
+	return RunRequest.make("app.maxproj", entry: "app", base: ManifestBase.directory("proj"), depth: 0, kind: RunKind.sources, basis: Basis.none())
+end 'requestInProject'
+
+test 'every field of an entry is read, its paths against the directory of the project file'
+	let absolute = project.absolutePath("sdk/include")
+	let rest = ", \"only\": [\"sqlite3_open\", \"sqlite3_exec\"], \"includes\": [\"vendor/include\", {try Json.quote(absolute) otherwise panic("no quoted path")}], \"macros\": [\"SQLITE_OMIT_DEPRECATED\", \"N=2\"], \"target\": \"arm64-linux\""
+	let settings = settingsReadFrom(describedEntries(entryWriting("Sqlite", output: "src/sqlite/sqlite.maxon", rest: rest), source: "src"), request: requestInProject())
+	Expect.equal(settings.foreignLibraries.count(), expected: 1)
+	requireEntry(entryAt(settings, at: 0), expected: ["Sqlite", underProject("vendor/sqlite3.h"), underProject("vendor/sqlite3.dll"), underProject("src/sqlite/sqlite.maxon"), "sqlite3_open{listSeparator}sqlite3_exec", "{underProject("vendor/include")}{listSeparator}{absolute}", "SQLITE_OMIT_DEPRECATED{listSeparator}N=2", "arm64-linux"])
+end 'every field of an entry is read, its paths against the directory of the project file'
+
+test 'an entry that states only what it must is for every target and takes every function'
+	let settings = settingsReadFrom(describedEntries(entryWriting("Sqlite", output: "src/sqlite.maxon"), source: "src"), request: appRequest())
+	requireEntry(entryAt(settings, at: 0), expected: ["Sqlite", "vendor/sqlite3.h", "vendor/sqlite3.dll", "src/sqlite.maxon", "", "", "", ""])
+	Expect.equal(settingsReadFrom(describedEntries("", source: "src"), request: appRequest()).foreignLibraries.count(), expected: 0)
+end 'an entry that states only what it must is for every target and takes every function'
+
+test 'two entries may write one file for two targets, and two files for one'
+	let windows = entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"target\": \"x64-windows\"")
+	let linux = entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"target\": \"x64-linux\"")
+	let other = entryWriting("Zlib", output: "src/zlib.maxon")
+	let settings = settingsReadFrom(describedEntries("{windows}, {linux}, {other}", source: "src"), request: appRequest())
+	Expect.equal(settings.foreignLibraries.count(), expected: 3)
+end 'two entries may write one file for two targets, and two files for one'
+
+test 'settings that differ in an entry are not the same settings'
+	let one = settingsReadFrom(describedEntries(entryWriting("Sqlite", output: "src/db.maxon"), source: "src"), request: appRequest())
+	let same = settingsReadFrom(describedEntries(entryWriting("Sqlite", output: "src/db.maxon"), source: "src"), request: appRequest())
+	let narrowed = settingsReadFrom(describedEntries(entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"only\": [\"sqlite3_open\"]"), source: "src"), request: appRequest())
+	let none = settingsReadFrom(describedEntries("", source: "src"), request: appRequest())
+	Expect.isTrue(one.sameAs(same))
+	Expect.isFalse(one.sameAs(narrowed))
+	Expect.isFalse(one.sameAs(none))
+end 'settings that differ in an entry are not the same settings'
+
+// The text is what the library's Build writes, as the spec test `stdlib-loading.build-config-lists-foreign-libraries` pins
+// it: the compiler reads a key that the two spell apart as nothing stated.
+test 'an entry as the library writes it is read with every field'
+	let described = "\{\n  \"output\": \"\",\n  \"sources\": [\"src\"],\n  \"debug_info\": true,\n  \"version\": \"\",\n  \"defines\": [],\n  \"foreign_libraries\": [\{\"name\": \"Sqlite\", \"header\": \"vendor/sqlite3.h\", \"library\": \"vendor/sqlite3.dll\", \"output\": \"src/db.maxon\", \"only\": [\"sqlite3_open\"], \"includes\": [\"vendor/include\"], \"macros\": [\"N=2\"], \"target\": \"x64-windows\"\}, \{\"name\": \"Zlib\", \"header\": \"vendor/zlib.h\", \"library\": \"vendor/zlib.dll\", \"output\": \"src/zlib.maxon\", \"only\": [], \"includes\": [], \"macros\": []\}]\n\}\n"
+	let settings = settingsReadFrom(described, request: appRequest())
+	Expect.equal(settings.foreignLibraries.count(), expected: 2)
+	requireEntry(entryAt(settings, at: 0), expected: ["Sqlite", "vendor/sqlite3.h", "vendor/sqlite3.dll", "src/db.maxon", "sqlite3_open", "vendor/include", "N=2", "x64-windows"])
+	requireEntry(entryAt(settings, at: 1), expected: ["Zlib", "vendor/zlib.h", "vendor/zlib.dll", "src/zlib.maxon", "", "", "", ""])
+end 'an entry as the library writes it is read with every field'
+
+test 'a name that is not the name of a type is refused naming the entry'
+	for name in ["Sql ite", "end", "3d", "sqlite-3", "_", "__Sqlite"] 'names'
+		requireRefused(describedEntries(entryWriting(name, output: "src/db.maxon"), source: "src"), message: "{entryPrefix}`{name}`'s `name` holds `{name}`, which cannot be the name of a type: name the foreign type that takes the declarations\n", label: name)
+	end 'names'
+end 'a name that is not the name of a type is refused naming the entry'
+
+test 'a name in lower case is the name of a type, and is taken'
+	let settings = settingsReadFrom(describedEntries(entryWriting("sqlite3", output: "src/db.maxon"), source: "src"), request: appRequest())
+	table.assertEqStr(entryAt(settings, at: 0).name, expected: "sqlite3", label: "the name")
+end 'a name in lower case is the name of a type, and is taken'
+
+// macroEntry is a description whose one entry, for a target that is not the one asked for, reads its header with macro.
+function macroEntry(macro String) returns String
+	return describedEntries(entryWriting("Sqlite", output: "src/db.maxon", rest: ", \"macros\": [\"N\", \"{macro}\"], \"target\": \"x64-windows\""), source: "src")
+end 'macroEntry'
+
+function requireMacroRefused(macro String, problem String)
+	requireRefused(macroEntry(macro), message: "{entryPrefix}`Sqlite`'s `macros` holds `{macro}`, {problem}: give a list of `<name>[=<value>]`, each name one of C and each value ending on its line with no comment left open\n", label: macro)
+end 'requireMacroRefused'
+
+test 'a macro with no name, or with one that C does not take, is refused for every target'
+	for macro in ["", "=1", "2A=1", "A B", "A(x)=x", "-DA"] 'macros'
+		requireMacroRefused(macro, problem: "which names no macro")
+	end 'macros'
+end 'a macro with no name, or with one that C does not take, is refused for every target'
+
+test 'a macro whose value runs on past its line is refused'
+	for macro in ["A=/*", "A=1 /* */ /*"] 'macros'
+		requireMacroRefused(macro, problem: "whose value runs on past its line")
+	end 'macros'
+end 'a macro whose value runs on past its line is refused'
+
+test 'a macro with a value and one without are taken'
+	for macro in ["A", "B=", "C=(1 << 2)", "$D=e=f"] 'macros'
+		let entry = entryAt(settingsReadFrom(macroEntry(macro), request: appRequest()), at: 0)
+		table.assertEqStr(entry.macros.joined(separator: listSeparator), expected: "N{listSeparator}{macro}", label: macro)
+	end 'macros'
+end 'a macro with a value and one without are taken'

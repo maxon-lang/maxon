@@ -1,0 +1,74 @@
+// What `maxon test` does with the declarations of the C libraries that its project file lists: it writes them into the sources,
+// which it then copies, by the agreement that `build` reads and keeps.
+
+let OtherDeclarationsName = "other/clib/decls.maxon"
+
+let NothingOfCTest = "test 'nothing of C'\n\ttry Expect.isTrue(true)\nend 'nothing of C'\n"
+
+// twoTargets is a project file of two targets, each with sources of its own and the declarations among them.
+function twoTargets() returns String
+	let other = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{HostTotalLibrary}\", output: \"{OtherDeclarationsName}\")"
+	return "export function one() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", foreignLibraries: [{totalEntry()}])\n\treturn 0\nend 'one'\n\nexport function two() returns ExitCode\n\tBuild.build(\"other\", output: \"program\", foreignLibraries: [{other}])\n\treturn 0\nend 'two'\n"
+end 'twoTargets'
+
+test 'test writes the declarations of its target into the sources, and a build after it reads no header'
+	let project = ForeignBuild.stagedIn("test-writes")
+	project.stageTest()
+	_ = try project.tested("`maxon test --list`", words: ["--list"])
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "`maxon test --list`, which compiles nothing, wrote the declarations")
+	let said = try project.tested("the first `maxon test`")
+	try Expect.isTrue(said.contains("{ForeignDeclarationsName}: `Total`, 1 function of total.h for {HostTargetName}\n"), message: "`maxon test` does not say what it wrote:\n{said}")
+	try Expect.isTrue(project.declarations().contains(DeclaredTotal), message: "`maxon test` wrote:\n{project.declarations()}")
+	try Expect.isTrue(File.exists(project.path(ForeignLockName)), message: "the `maxon test` that wrote took no lock beside its project file")
+	let aged = try project.agedAgreement()
+	_ = try project.expectSkipped("the build after `maxon test`")
+	try project.expectAgreementOf(aged, what: "the build after `maxon test`")
+	try project.expectRuns(ForeignSum, what: "the build after `maxon test`")
+	project.discard()
+end 'test writes the declarations of its target into the sources, and a build after it reads no header'
+
+test 'test after a build leaves the agreement as it was, however its words name the tests and wherever it starts'
+	let project = ForeignBuild.stagedIn("test-after-build")
+	project.stageTest()
+	_ = try project.expectRead("noAgreement", what: "the build")
+	let aged = try project.agedAgreement()
+	for words in [StringArray.create(0), ["src/clib"]] 'spellings'
+		let what = "`maxon test {words.joined(separator: " ")}` after the build"
+		_ = try project.tested(what, words: words.clone())
+		try project.expectAgreementOf(aged, what: what)
+	end 'spellings'
+	_ = try project.tested("`maxon test` started in src after the build", directory: "src")
+	try project.expectAgreementOf(aged, what: "`maxon test` started in src after the build")
+	project.write(ForeignMainName, content: printingSum("edited "))
+	_ = try project.expectSkipped("the build after those")
+	project.write(ForeignHeaderName, content: "// edited\n{OneTotalHeader}")
+	_ = try project.tested("`maxon test` after an edit of the header")
+	let written = try project.agreementTime()
+	try Expect.isFalse(written.equals(aged), message: "`maxon test` after an edit of the header did not read it")
+	project.discard()
+end 'test after a build leaves the agreement as it was, however its words name the tests and wherever it starts'
+
+test 'a test of a project with several targets writes only for the one that holds the tests'
+	let project = ForeignBuild.stagedIn("test-targets", project: twoTargets(), more: [harness.TreeFile.make("other/clib/Sum.maxon", content: ForeignCaller), harness.TreeFile.make("other/main.maxon", content: printingSum())])
+	project.stageTest()
+	project.stageTest("other/clib")
+	_ = try project.tested("`maxon test two --compile-only`", words: ["two", "--compile-only"], libraries: "other/clib")
+	try Expect.isTrue(project.text(OtherDeclarationsName).contains(DeclaredTotal), message: "`maxon test two` wrote:\n{project.text(OtherDeclarationsName)}")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "`maxon test two` wrote the declarations of the other target")
+	harness.removeFile(project.path(OtherDeclarationsName))
+	_ = try project.tested("`maxon test src/clib`", words: ["src/clib"])
+	try Expect.isTrue(project.declarations().contains(DeclaredTotal), message: "`maxon test src/clib` wrote:\n{project.declarations()}")
+	try Expect.isFalse(File.exists(project.path(OtherDeclarationsName)), message: "`maxon test src/clib` wrote the declarations of the other target")
+	project.discard()
+end 'a test of a project with several targets writes only for the one that holds the tests'
+
+test 'a test of a project with no foreign library makes no folder and no lock'
+	let project = ForeignBuild.stagedIn("test-none", project: NoForeignProject)
+	project.write(ForeignMainName, content: QuietMain)
+	harness.removeFile(project.path(ForeignCallerName))
+	project.write("src/clib/{ForeignTestName}", content: NothingOfCTest)
+	_ = try project.tested("`maxon test` of a project with no foreign library")
+	try Expect.isFalse(Directory.isDirectory(project.staged.cacheRoot.join(harness.CacheVendorDirName).join(AgreementsDirName)), message: "`maxon test` of no foreign library made the folder of the agreements")
+	try Expect.isFalse(File.exists(project.path(ForeignLockName)), message: "`maxon test` of no foreign library took the lock of the declarations")
+	project.discard()
+end 'a test of a project with no foreign library makes no folder and no lock'

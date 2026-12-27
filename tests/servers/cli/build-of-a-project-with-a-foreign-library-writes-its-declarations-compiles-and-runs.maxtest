@@ -1,0 +1,117 @@
+// What a build does with the declarations of the C libraries that its project file lists, as far as it writes them.
+
+// HandWrittenTotal stands where the generator writes no such line: a comment of the user's own, and a function spelled otherwise.
+let HandWrittenTotal = "\t// mine\n\tforeign function total(first CInt, b CInt) returns CInt\n"
+
+let AddedRow = "\t// int total_of_every_row(int a);\n\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let DeclaredTotal = "\tforeign function total(a CInt, b CInt) returns CInt\n"
+
+test 'a build of a project with a foreign library writes its declarations, compiles and runs, and is up to date then'
+	let project = ForeignBuild.stagedIn("first")
+	let said = try project.expectRead("noAgreement", what: "the first build")
+	try Expect.isTrue(said.contains("wrote {ForeignDeclarationsName}: `Total`, 1 function of total.h for {HostTargetName}\n"), message: "the first build does not say what it wrote:\n{said}")
+	let written = project.declarations()
+	try Expect.isTrue(written.contains("foreign type Total has library totalLibrary\n\t// int total(int a, int b);\n{DeclaredTotal}end 'Total'\n"), message: "the first build wrote:\n{written}")
+	try project.expectRuns(ForeignSum, what: "the first build")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the second build")
+	try Expect.equal(project.declarations(), expected: written, message: "the second build wrote the declarations")
+	try Expect.isTrue(File.exists(project.path(ForeignLockName)), message: "the build that wrote took no lock beside its project file")
+	project.discard()
+end 'a build of a project with a foreign library writes its declarations, compiles and runs, and is up to date then'
+
+test 'a build of declarations that nothing of the program names compares them, and is up to date then'
+	let project = ForeignBuild.stagedIn("unnamed")
+	project.write(ForeignMainName, content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the second build")
+	project.discard()
+end 'a build of declarations that nothing of the program names compares them, and is up to date then'
+
+test 'a build adds a function that the header only gained, and changes no line'
+	let project = ForeignBuild.stagedIn("gained", more: [harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals(HandWrittenTotal))])
+	_ = try project.expectRead("noAgreement", what: "the build of declarations that lack nothing")
+	try Expect.equal(project.declarations(), expected: declaredTotals(HandWrittenTotal), message: "a build wrote declarations that lack nothing")
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	let said = try project.expectRead("headerChanged", what: "the build after the header gained a function")
+	try Expect.isTrue(said.contains("added 1 function of total.h to `Total` in {ForeignDeclarationsName}, for {HostTargetName}:\n    total_of_every_row\n"), message: "the build does not say what it added:\n{said}")
+	try Expect.equal(project.declarations(), expected: declaredTotals("{HandWrittenTotal}{AddedRow}"), message: "the build changed a line, or added other than the function")
+	try expectUpToDate(project.staged.run([harness.BuildCommandName]), what: "the build after the addition")
+	project.discard()
+end 'a build adds a function that the header only gained, and changes no line'
+
+test 'a build of a project with a link to a package writes nothing there'
+	let project = ForeignBuild.stagedIn("package")
+	let package = harness.stagingDir(project.staged.root.join("package").path)
+	let sources = harness.stagingDir(package.join("src").path)
+	harness.writeStagedFile(package.join(harness.StagedProjectFileName), content: foreignProject("ForeignLibrary.create(\"Other\", header: \"other.h\", library: \"none\", output: \"src/other.maxon\")"))
+	harness.writeStagedFile(package.join("other.h"), content: OneTotalHeader)
+	harness.writeStagedFile(sources.join("Text.maxon"), content: "export function text() returns String\n\treturn \"linked\"\nend 'text'\n")
+	let link = project.path("src/linked")
+	harness.plantedDirectoryLink(link, target: package.join("src").path)
+	_ = try project.expectRead("noAgreement", what: "the build beside a linked package")
+	try project.expectRuns(ForeignSum, what: "the build beside a linked package")
+	harness.removeFile(link)
+	try Expect.equal(harness.filesUnder(package).count(), expected: 3, message: "the build wrote into the package: {harness.spacedPaths(harness.filesUnder(package))}")
+	project.discard()
+end 'a build of a project with a link to a package writes nothing there'
+
+test 'run of a task that describes a build writes its declarations, and a build after it reads no header'
+	let project = ForeignBuild.stagedIn("task", more: [harness.TreeFile.make("app.maxtasks", content: "export function made() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", foreignLibraries: [{totalEntry()}])\n\treturn 0\nend 'made'\n")])
+	let ran = project.staged.run([harness.RunCommandName, "made"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon run made` {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(project.declarations().contains(DeclaredTotal), message: "`maxon run made` wrote:\n{project.declarations()}")
+	try project.expectRuns(ForeignSum, what: "`maxon run made`")
+	_ = try project.expectSkipped("the build after `maxon run made`")
+	// A run says nothing of its agreements, and writes one again only where it compared.
+	let agreement = try project.agreement()
+	let content = harness.fileBytes(agreement)
+	project.write(ForeignMainName, content: printingSum("again "))
+	let again = project.staged.run([harness.RunCommandName, "made"])
+	try Expect.isTrue(again.succeeded(), message: "`maxon run made` after the build {again.status.description()}: {again.stdout}{again.stderr}")
+	try project.expectRuns("again {ForeignSum}", what: "`maxon run made` after the build")
+	try Expect.isTrue(harness.fileBytes(agreement).equals(content), message: "`maxon run made` after the build wrote another agreement")
+	project.discard()
+end 'run of a task that describes a build writes its declarations, and a build after it reads no header'
+
+test 'a build of a delegating project writes the declarations of the other project'
+	let project = ForeignBuild.stagedIn("delegated")
+	let above = harness.stagingDir(project.staged.root.join("above").path)
+	harness.writeStagedFile(above.join(harness.StagedProjectFileName), content: "export function build() returns ExitCode\n\tBuild.delegate(\"../{project.staged.tree.filename()}\")\n\treturn 0\nend 'build'\n")
+	let ran = harness.spawnCompiler([harness.BuildCommandName, BuildInfoLogFlag], staged: above, environment: project.staged.environment())
+	try expectReading(try compiledSaying(ran, what: "the delegating build"), reason: "noAgreement", what: "the delegating build")
+	try Expect.isTrue(project.declarations().contains(DeclaredTotal), message: "the delegating build wrote:\n{project.declarations()}")
+	try Expect.isTrue(File.exists(project.path(ForeignLockName)) and not File.exists(above.join(ForeignLockName)), message: "the lock of the declarations is not beside the project file that lists them")
+	project.discard()
+end 'a build of a delegating project writes the declarations of the other project'
+
+function windowsAndLinuxEntries() returns String
+	return "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"total.dll\", output: \"src/win/decls.maxon\", target: \"x64-windows\"), ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"libtotal-elf-x64.so\", output: \"src/linux/deep/decls.maxon\", target: \"x64-linux\")"
+end 'windowsAndLinuxEntries'
+
+let QuietMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+test 'a build for a target takes the entries of that target, and asks nothing of what the others name'
+	let project = ForeignBuild.stagedIn("targets", project: foreignProject(windowsAndLinuxEntries()))
+	project.write(ForeignMainName, content: QuietMain)
+	harness.removeFile(project.path(ForeignCallerName))
+	harness.writeStagedBytes(project.path("libtotal-elf-x64.so"), content: checkedLibraryBytes("libtotal-elf-x64.so"))
+	if File.exists(project.path("total.dll")) then harness.removeFile(project.path("total.dll"))
+	let said = try compiledSaying(project.build(["--target=x64-linux"]), what: "the build for x64-linux")
+	try expectReading(said, reason: "noAgreement", what: "the build for x64-linux")
+	try Expect.isTrue(project.text("src/linux/deep/decls.maxon").contains(DeclaredTotal), message: "the build for x64-linux did not write the declarations of its entry:\n{said}")
+	try Expect.isFalse(File.exists(project.path("src/win/decls.maxon")), message: "the build for x64-linux wrote those of x64-windows")
+	_ = try project.expectRefused(project.build(["--target=x64-windows"]), code: "E3939", wanted: ["`Total`", harness.StagedProjectFileName, "total.dll", "File.exists("], what: "the build for x64-windows, whose library is not there")
+	project.discard()
+end 'a build for a target takes the entries of that target, and asks nothing of what the others name'
+
+test 'a project with no foreign library logs nothing of one, and the cache makes no folder for them'
+	let project = ForeignBuild.stagedIn("none", project: NoForeignProject)
+	project.write(ForeignMainName, content: QuietMain)
+	harness.removeFile(project.path(ForeignCallerName))
+	let said = try project.built("the build of a project with no foreign library")
+	try Expect.isFalse(said.contains("build.declarations="), message: "a build of no foreign library logged:\n{said}")
+	try Expect.isFalse(Directory.isDirectory(project.staged.cacheRoot.join(harness.CacheVendorDirName).join(AgreementsDirName)), message: "a build of no foreign library made the folder of the agreements")
+	try Expect.isFalse(File.exists(project.path(ForeignLockName)), message: "a build of no foreign library took the lock of the declarations")
+	project.discard()
+end 'a project with no foreign library logs nothing of one, and the cache makes no folder for them'

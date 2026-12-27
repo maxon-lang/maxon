@@ -51,18 +51,13 @@ function foundOf(record String, made TestDirectory) returns String
 	end 'found'
 end 'foundOf'
 
-// recordOfReading keeps in made the record of a build that read files for its C libraries and found nothing at each path of
-// absent, and is where it is.
-function recordOfReading(made TestDirectory, files SourceReads, absent ast.StringList) returns String
+// recordOf keeps in made the record of a build that found held at path for one of its C libraries, and is where it is.
+function recordOf(made TestDirectory, path String, held cheader.PathHeld) returns String
 	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
-	var recording = BuildRecording.kept(BuildPlan.make(record.clone(), key: table.Hasher.new().digest(), compiler: table.Hasher.new().digest()))
-	readForForeignLibraries(recording, files: files, absent: absent)
-	match consumes recording 'recording'
-		kept(plan) then keepBuildRecord(plan, written: ast.StringList.create(0), inputs: RecordedInputs.create(0))
-		unkept then panic("what was read for the C libraries left the build no record to keep")
-	end 'recording'
+	let plan = BuildPlan.make(record.clone(), key: table.Hasher.new().digest(), compiler: table.Hasher.new().digest())
+	keepBuildRecord(plan, written: ast.StringList.create(0), inputs: [RecordedInput.asked(cheader.AskedPath.make(path.clone(), held: held.clone()))])
 	return record
-end 'recordOfReading'
+end 'recordOf'
 
 // requireRecordFinds panics unless the record at record finds expected (foundOf), saying what the record is of.
 function requireRecordFinds(record String, made TestDirectory, expected String, of String)
@@ -70,19 +65,32 @@ function requireRecordFinds(record String, made TestDirectory, expected String, 
 	if found != expected then panic("a record of {of} found its output {found}, not {expected}")
 end 'requireRecordFinds'
 
+// freshRecordOf is recordOf, held to be fresh with the path as it is.
+function freshRecordOf(made TestDirectory, path String, held cheader.PathHeld, of String) returns String
+	let record = recordOf(made, path: path, held: held)
+	requireRecordFinds(record, made: made, expected: "fresh", of: of)
+	return record
+end 'freshRecordOf'
+
 // requireStaledByAFile holds a record of nothing at path to be fresh, and stale once text is written at written, which is the
 // file that the system reads at path.
 function requireStaledByAFile(made TestDirectory, path String, written String, text String)
-	let record = recordOfReading(made, files: SourceReads.create(0), absent: [path.clone()])
-	requireRecordFinds(record, made: made, expected: "fresh", of: "nothing at {path}")
+	let record = freshRecordOf(made, path: path, held: cheader.PathHeld.absent, of: "nothing at {path}")
 	writeFileBytes(written, bytes: text.toByteArray())
 	requireRecordFinds(record, made: made, expected: "headerAppeared {path}", of: "nothing at {path}, where a file is now")
 end 'requireStaledByAFile'
 
-// recordOfFile is recordOfReading of the one file at path, which was read as text.
-function recordOfFile(made TestDirectory, path String, text String) returns String
-	return recordOfReading(made, files: [SourceRead.make(path.clone(), digest: project.contentDigest(text))], absent: ast.StringList.create(0))
-end 'recordOfFile'
+// heldAsHeader is what the reader of C headers finds at path.
+function heldAsHeader(path String) returns cheader.PathHeld
+	return cheader.heldAt(DiskHeaders.make(), path: path)
+end 'heldAsHeader'
+
+// heldAsLibrary is what the look for a library finds at path.
+function heldAsLibrary(path String) returns cheader.PathHeld
+	var disk = LibraryDisk.new()
+	_ = disk.content(path)
+	return table.itemAt(disk.asked.paths, at: 0).held.clone()
+end 'heldAsLibrary'
 
 test 'a record of a path with nothing there is fresh, and a file there stales it, naming the path'
 	var made = TestDirectory.make("buildrecord-absent", of: "test")
@@ -94,38 +102,74 @@ end 'a record of a path with nothing there is fresh, and a file there stales it,
 test 'a record holds a file read for the C libraries by its bytes'
 	var made = TestDirectory.make("buildrecord-header", of: "test")
 	let header = FilePath.joinedSpelling(made.path, name: "read.h")
-	let text = "int f(void);\n"
-	writeFileBytes(header, bytes: text.toByteArray())
-	let record = recordOfFile(made, path: header, text: text)
-	requireRecordFinds(record, made: made, expected: "fresh", of: "a header as it is")
+	writeFileBytes(header, bytes: "int f(void);\n".toByteArray())
+	let record = freshRecordOf(made, path: header, held: heldAsHeader(header), of: "a header as it is")
 	writeFileBytes(header, bytes: "int g(void);\n".toByteArray())
 	requireRecordFinds(record, made: made, expected: "sourceChanged {header}", of: "a header that changed")
+	try File.delete(FilePath.init(header)) otherwise panic("the header cannot be deleted")
+	requireRecordFinds(record, made: made, expected: "sourceMissing {header}", of: "a header that is gone")
 	made.ended()
 end 'a record holds a file read for the C libraries by its bytes'
+
+test 'a record of a file that was there and not read is fresh while it would still not be read for the same reason'
+	var made = TestDirectory.make("buildrecord-unread", of: "test")
+	let library = FilePath.joinedSpelling(made.path, name: "empty.so")
+	writeFileBytes(library, bytes: ByteArray.create(0))
+	let record = freshRecordOf(made, path: library, held: heldAsLibrary(library), of: "an empty library")
+	writeFileBytes(library, bytes: "bytes".toByteArray())
+	requireRecordFinds(record, made: made, expected: "sourceChanged {library}", of: "an empty library that has bytes now")
+	writeFileBytes(library, bytes: ByteArray.create(0))
+	requireRecordFinds(recordOf(made, path: library, held: cheader.PathHeld.unread("another reason")), made: made, expected: "sourceChanged {library}", of: "a library that was not read for another reason")
+	made.ended()
+end 'a record of a file that was there and not read is fresh while it would still not be read for the same reason'
+
+test 'a record holds a library by its bytes, its physical name and whether it is itself a link'
+	var made = TestDirectory.make("buildrecord-own-link", of: "test")
+	let store = FilePath.init(made.madeBelow("store"))
+	let kept = store.join("lib.so")
+	writeFileBytes(kept.path, bytes: "bytes".toByteArray())
+	let linked = FilePath.init(made.path).join("a")
+	linkedDirectory(linked.clone(), target: store.clone())
+	let library = linked.join("lib.so")
+	let held = heldAsLibrary(library.path)
+	let record = freshRecordOf(made, path: library.path, held: held, of: "a library behind a linked directory")
+	let otherwiseLinked = match held 'held'
+		read(digest, identity, _) gives cheader.PathHeld.read(digest.clone(), identity: identity.clone(), ownLink: cheader.OwnLink.aLink)
+		absent or
+		unread or
+		unsettled gives panic("the library behind the linked directory is not read")
+	end 'held'
+	requireRecordFinds(recordOf(made, path: library.path, held: otherwiseLinked), made: made, expected: "sourceChanged {library.path}", of: "a library that was itself a link")
+	_ = recordOf(made, path: library.path, held: held)
+	try Link.delete(linked.clone()) otherwise panic("the linked directory cannot be removed")
+	try Directory.createAll(linked.clone()) otherwise panic("a directory cannot be made")
+	if linkedFile(library.clone(), target: kept.clone()) then requireRecordFinds(record, made: made, expected: "sourceChanged {library.path}", of: "a library that became a link itself")
+	made.ended()
+end 'a record holds a library by its bytes, its physical name and whether it is itself a link'
 
 test 'a directory at a path that a record holds as absent is still absent'
 	var made = TestDirectory.make("buildrecord-directory", of: "test")
 	let header = FilePath.joinedSpelling(made.path, name: "found.h")
-	let record = recordOfReading(made, files: SourceReads.create(0), absent: [header.clone()])
+	let record = recordOf(made, path: header, held: cheader.PathHeld.absent)
 	_ = made.madeBelow("found.h")
 	requireRecordFinds(record, made: made, expected: "fresh", of: "nothing at a path that is a directory now")
 	made.ended()
 end 'a directory at a path that a record holds as absent is still absent'
 
-test 'a record of format 3 is stale, and not an error'
+test 'a record of the format before is stale, and not an error'
 	var made = TestDirectory.make("buildrecord-format", of: "test")
 	let record = FilePath.joinedSpelling(made.path, name: "out{buildRecordExtension}")
 	var w = table.ByteWriter.new()
 	w.text(buildRecordMagic)
-	w.count(3)
+	w.count(table.predecessor(buildRecordFormat))
 	w.digest(table.Hasher.new().digest())
 	w.digest(table.Hasher.new().digest())
 	w.count(0)
 	w.count(0)
 	writeFileBytes(record, bytes: w.bytes)
-	requireRecordFinds(record, made: made, expected: "recordFormat", of: "format 3")
+	requireRecordFinds(record, made: made, expected: "recordFormat", of: "the format before")
 	made.ended()
-end 'a record of format 3 is stale, and not an error'
+end 'a record of the format before is stale, and not an error'
 
 #if not os(Windows)
 	// A `..` after a link steps out of the directory that the link leads to, which folding the text would not.
@@ -139,8 +183,7 @@ end 'a record of format 3 is stale, and not an error'
 		writeFileBytes(FilePath.joinedSpelling(dir, name: "found.h"), bytes: "int beside_the_link;\n".toByteArray())
 		let text = "int beside_the_target;\n"
 		requireStaledByAFile(made, path: through, written: FilePath.joinedSpelling(other, name: "found.h"), text: text)
-		let record = recordOfFile(made, path: through, text: text)
-		requireRecordFinds(record, made: made, expected: "fresh", of: "the file read behind the link")
+		_ = freshRecordOf(made, path: through, held: heldAsHeader(through), of: "the file read behind the link")
 		made.ended()
 	end 'a record reads a path through a link and dot-dot as the system does'
 #endif

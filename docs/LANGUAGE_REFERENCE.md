@@ -8239,9 +8239,9 @@ describes **one** build; describing a second in the same run is an error.
 
 | Call | Meaning |
 |------|---------|
-| `Build.build(source, output: "", debugInfo: true, version: "", defines:, rebuildWithOutput: false)` | compile one file or directory to one output |
-| `Build.buildWithConfig(config)` | build one `BuildConfig`, whose `sources` may list several files and directories compiled as one program, in order |
-| `Build.delegate(directory, target: "")` | hand the whole description to another directory, built as `maxon build <directory>` builds it: a target of its `.maxproj` file, run there, or with none the directory as its own root |
+| `Build.build(source, output: "", debugInfo: true, version: "", defines:, rebuildWithOutput: false, inputs:, foreignLibraries:)` | compile one file or directory to one output |
+| `Build.buildWithConfig(config)` | build one `BuildConfig`, which holds the same settings, its `sources` a list of that one file or directory |
+| `Build.delegate(directory, target: "", inputs:)` | hand the whole description to another directory, built as `maxon build <directory>` builds it: a target of its `.maxproj` file, run there, or with none the directory as its own root |
 
 - `debugInfo` controls the debug-information sidecar written beside the executable.
 - `version` stamps a dotted version into the executable's metadata.
@@ -8253,21 +8253,108 @@ describes **one** build; describing a second in the same run is an error.
   [Building again with the written program](CLI_REFERENCE.md#building-again-with-the-written-program).
 - `target` names one of the delegated project's targets the way `maxon build` does; empty means its only
   one. A directory with no `.maxproj` file has no targets, so naming one there is refused.
+- `inputs` lists files besides the sources whose contents the description depends on, such as a list that the target reads;
+  the language server runs the project file again when one changes.
+- `foreignLibraries` lists the [C libraries](#c-libraries-of-a-project) whose declarations the build writes.
 
-**Several sources in one program** use a `BuildConfig`:
+**A build compiles one source root**, so the `sources` of a `BuildConfig` holds one path: a file, or the directory that holds
+everything the program is made of. A list of more than one is refused, and so is an empty one
+(`myprogram.maxproj named no sources to compile`), so a build always names what it compiles.
 
 ```maxon
 export function build() returns ExitCode
-	var sources = StringArray.create(0)
-	sources.push("src")
-	sources.push("vendor/thirdparty")
-	Build.buildWithConfig(BuildConfig.create(sources, output: "out/myprogram"))
+	Build.buildWithConfig(BuildConfig.create(["src"], output: "out/myprogram"))
 	return 0
 end 'build'
 ```
 
-Sources are compiled in exactly the order listed. An empty `sources` list is refused
-(`myprogram.maxproj named no sources to compile`), so a build always names what it compiles.
+### C Libraries of a Project
+
+A project that calls a C library lists it in `foreignLibraries:`, and its build writes the library's
+[foreign type](#foreign-libraries) from the C header. The file it writes is ordinary source that you commit, and every build
+holds it to the header and the library.
+
+```text
+app/
+├── app.maxproj
+├── total.dll            # the library
+├── vendor/
+│   └── total.h          # its header: int total(int a, int b);
+└── src/
+    ├── main.maxon
+    └── total/
+        ├── sum.maxon    # your code, which calls the library
+        └── total.maxon  # the declarations, written by the build
+```
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	let total = ForeignLibrary.create("Total", header: "vendor/total.h", library: "total.dll", output: "src/total/total.maxon")
+	Build.build("src", output: "app", foreignLibraries: [total])
+	return 0
+end 'app'
+```
+
+The first `maxon build` on x64 Windows says what it wrote, on standard error, and compiles it:
+
+```text
+wrote src/total/total.maxon: `Total`, 1 function of total.h for x64-windows
+```
+
+```maxon
+// total.h as total.dll gives it on x64-windows, written by `maxon safeffi generate`.
+
+let totalLibrary = "total.dll"
+
+foreign type Total has library totalLibrary
+	// int total(int a, int b);
+	foreign function total(a CInt, b CInt) returns CInt
+end 'Total'
+```
+
+Nothing in the written file is `export` or `public`, so the code that calls the library stands in the same directory and
+exports what the rest of the program uses.
+
+**What a build does.** For each library of its target it reads the header and the library's file, unless nothing that the
+last comparison rested on has changed. It writes what the declarations lack: the whole file where there is none, and
+otherwise the functions that the header has gained, with what they use. **No line that is there is changed.** Before it
+places the executable it compares the declarations with the header and the library, and where one is not what C has it fails,
+naming it, and leaves the executable of the build before ([E3937](../maxon-bin/diag/codes.tsv#e3937)): correct the
+declaration, or delete it and build again, which writes it from the header. A function that the library's file lacks is a
+warning instead where the library needs another, which may have it, as every macOS library and nearly every Linux one does
+([C libraries](CLI_REFERENCE.md#c-libraries)). Where the header does not settle a type, the file
+holds a mark such as `DecidePointer`, and the program does not compile until you replace it with one of the choices written
+above it. [`maxon safeffi generate`](CLI_REFERENCE.md#writing-foreign-declarations) describes what is written, what is left
+out and the choices. `maxon run` and `maxon test` treat the libraries of the build they compile as `maxon build` does
+([C libraries](CLI_REFERENCE.md#c-libraries)).
+
+**What an entry says.** `ForeignLibrary.create` takes the name of the foreign type, the header, the library's file and the
+file to write, and optionally `only:` (patterns of the names of the functions to declare), `includes:` (directories of the
+headers that the header includes), `macros:` (C macros to read it with) and `target:`
+([`ForeignLibrary`](STDLIB_REFERENCE.md#foreignlibrary)).
+
+- `header`, `library`, `output` and `includes` are read against the project file's directory, as is every relative path the
+  project file itself opens. `header` is a path, and is not searched for in `includes`.
+- `output` is a `.maxon` file below the source root that the build compiles, in a directory that the build reads.
+- **A target takes one entry for each output.** An entry with `target:` is for that target alone, and one without is for
+  every target.
+- An entry whose header or library is not there fails the build ([E3939](../maxon-bin/diag/codes.tsv#e3939)). To build where
+  they are absent, as on a machine without the library's SDK, leave the entry out of the list: the build then compiles the
+  declarations as they are.
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	var libraries = ForeignLibraryArray.create(0)
+	let header = try FilePath.from("vendor/total.h") otherwise panic("vendor/total.h is not a path")
+	if File.exists(header) 'present'
+		libraries.push(ForeignLibrary.create("Total", header: "vendor/total.h", library: "total.dll", output: "src/total/total.maxon"))
+	end 'present'
+	Build.build("src", output: "app", foreignLibraries: libraries)
+	return 0
+end 'app'
+```
 
 ### The Command Line Wins
 
@@ -9604,7 +9691,8 @@ text ends in a zero, whether a pointer may be null, who frees it or how long C k
 this header. A line that says "agrees if" is a question for the library's documentation.
 
 [`maxon safeffi generate`](CLI_REFERENCE.md#writing-foreign-declarations) writes a foreign type from a C header and the
-library's file, marking each place that the header does not settle.
+library's file, marking each place that the header does not settle. A project that lists the library in
+[`foreignLibraries:`](#c-libraries-of-a-project) has its build write that file and compare it with the header.
 
 ### Generic Foreign Types
 

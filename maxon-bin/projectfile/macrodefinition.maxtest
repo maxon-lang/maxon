@@ -1,0 +1,37 @@
+// What a macro written as `<name>[=<value>]`, on a command line or in a project file, makes of a line of C.
+
+function defineSaid(written String) returns String
+	return match cDefineOf(written) 'define'
+		line(text) gives text.clone()
+		noName gives "no name"
+		runsOn gives "runs on"
+	end 'define'
+end 'defineSaid'
+
+function requireSaid(written String, expected String)
+	table.assertEqStr(defineSaid(written), expected: expected, label: written)
+end 'requireSaid'
+
+test 'a define with no value is 1, and one with a value is the text after the first equals sign'
+	requireSaid("A", expected: "#define A 1\n")
+	requireSaid("_a9=", expected: "#define _a9 \n")
+	requireSaid("A=(1 << 2)", expected: "#define A (1 << 2)\n")
+	requireSaid("A=b=c", expected: "#define A b=c\n")
+	for named in ["", "1A", "A B", "A(x)=x", "-DA", "é"] 'names'
+		requireSaid(named, expected: "no name")
+	end 'names'
+end 'a define with no value is 1, and one with a value is the text after the first equals sign'
+
+test 'a value that would reach into the next definition is refused'
+	for written in ["A=1\n#define B 2", "A=1\r", "A=x\\", "A=x\\ \t", "A=/*", "A=1 /* */ /*", "A=\"a\" /*"] 'reaching'
+		requireSaid(written, expected: "runs on")
+	end 'reaching'
+	for written in ["A=\"/*\"", "A='\\'' /* */", "A=1 /* one */", "A=1 // a /* is nothing here", "A=\"\\\"/*\"", "A=\t1"] 'ending'
+		Expect.isTrue(defineSaid(written).startsWith("#define A "))
+	end 'ending'
+end 'a value that would reach into the next definition is refused'
+
+test 'a define may name what the C compilers take for a name, with a dollar sign too'
+	requireSaid("$A", expected: "#define $A 1\n")
+	requireSaid("a$1=2", expected: "#define a$1 2\n")
+end 'a define may name what the C compilers take for a name, with a dollar sign too'

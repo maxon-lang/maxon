@@ -124,12 +124,12 @@ command ends by that signal in place of either ([A program that a command runs](
 
 | Call | Meaning |
 |---|---|
-| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:)` | Build one directory or file to one output. The common case. |
+| `Build.build(source, output:, debugInfo:, version:, defines:, rebuildWithOutput:, inputs:, foreignLibraries:)` | Build one directory or file to one output. The common case. |
 | `Build.buildWithConfig(config)` | Build one `BuildConfig`. Its `sources` must hold exactly one path: an empty list is refused, and so is more than one, which names the directory that holds them all instead |
 | `Build.delegate(directory, target:, inputs:)` | Hand the whole description to another directory: a target of its `.maxproj` file, or with none the directory as its own root. |
 
 `output` defaults to `""`, `debugInfo` to `true`, `version` to `""`, `defines` to an empty list,
-`rebuildWithOutput` to `false` and `inputs` to an empty list. **A
+`rebuildWithOutput` to `false`, `inputs` to an empty list and `foreignLibraries` to none. **A
 build that states no output is written to `.maxon/<name>`**, `<name>` being the project file's name
 without its extension (for a task, the `.maxtasks` file's), with the target's extension (`.exe` for Windows, none for Linux
 and macOS); the compiler creates the output directory if it is missing. The keys the driver reads from the JSON are:
@@ -145,9 +145,102 @@ and macOS); the compiler creates the output directory if it is missing. The keys
 | `defines` | list of `name=value` strings | The same as `--define=` on the command line, for every command that compiles the root: `build`, `check`, `lint`, `fix`, `safeffi check`, `test`, `interp`, `rename` and `rewrite --services` of it, and of a file of tests in it, and the language server's checks of it and its `maxon/generateIR` of a file in it. |
 | `rebuild_with_output` | `true` or `false` | Run the written program with this command's own arguments once the build succeeds (default `false`). See [Building again with the written program](#building-again-with-the-written-program). |
 | `inputs` | list of strings | Files besides `sources` whose contents the description depends on, resolved against the project file's directory. A build checks them and nothing else; `maxon lsp` runs the project file again when one of them appears, disappears or changes its bytes (see [The language server](/docs/cli/#the-language-server)). A directory is refused: ``error: myapp.maxproj's `inputs` holds `<entry>`, which is a directory, not a file``. |
+| `foreign_libraries` | list of objects | The [C libraries](#c-libraries) whose declarations the build writes, each with `name`, `header`, `library` and `output` (strings), and optionally `only`, `includes` and `macros` (lists of strings) and `target`. Stating it alongside `directory` is refused. |
 
 A field that is present but malformed is **refused**, naming the key, for example
 ``error: myapp.maxproj's `sources` is not a list of strings``.
+
+### C libraries
+
+A description may list C libraries (`foreignLibraries:`, [C Libraries of a
+Project](/docs/language/build-system/#c-libraries-of-a-project)). Each entry names a header, a library's file and the `.maxon` file
+of the library's [foreign type](/docs/language/foreign-libraries/), and `build`, `run` and `test` hold that file to
+the header:
+
+| Command | The entries it takes |
+|---|---|
+| `maxon build` of a project's target, or of a directory that holds a `.maxproj` file | those of the described build; a delegating build takes those of the project it delegates to |
+| `maxon run <task>`, where the task describes a build | those of that build |
+| `maxon test` | those of the target from whose source root the tests are compiled: the target named, the only one, or for a path the first that describes the root holding it. Every run that compiles tests takes them, `--compile-only` among them; `--list` alone compiles nothing and writes nothing |
+| the MCP server's `build` and `debug_start`, `maxon dap`'s `launch` | those of the build that each makes of a project, by running `maxon build` |
+
+A command takes the entries for its target: one whose `target` is another is left out, and `wasm32-wasi`, which has no
+foreign types, takes none. A build of a file or directory with no `.maxproj` file has no entries. A `.maxproj` file in a
+directory that the project reaches only through a link (a package) is not run, and nothing is written for it.
+
+**What is written.** Before the compile, the header and the library of an entry are read, unless an agreement holds (below),
+and what the declarations lack is written as [`safeffi generate`](/docs/cli/#writing-foreign-declarations) writes it: a new file
+whole, and to a file that is there the functions that the header has gained and the declarations that they use, changing no
+line. Additions to a file that is there are written only where the program compiles with them and nothing of it differs;
+otherwise the build reports the errors and writes nothing. A file with a mark to decide is written as it is, the compile
+refuses each mark at its place (`E3011`), and additions to a file without one wait until no mark is left. A file that is
+written for the first time is written only where the header and the library of every entry that names it as `output`,
+whatever its target, can be read. What was written is said on standard error. `maxon test` writes into the project's
+sources, never into its staged copy of them. Where a file changed while the build was reading it, the build writes nothing
+and ends with an error that names it, and the next build starts from the new text. What was written stays where the compile
+then fails.
+
+Builds take turns to write by the lock `.maxon/foreign.lock` beside the project file, which a build holds only while it
+writes. A build that finds it held says `waiting for another build to write C declarations: <path>` once on standard error.
+
+**The comparison.** As the compile ends, and before the output is placed, the declarations are compared with the header and
+the library's file, as [`safeffi check`](/docs/cli/#checking-foreign-declarations) compares them, except that the entry's library file
+alone is looked in, with no search of the system's directories. A declaration that is not what C has is
+[E3937](/docs/cli/error-codes/#e3937--foreigndiffers), at the declaration. An entry that cannot be read is
+[E3939](/docs/cli/error-codes/#e3939--foreignentry), at the place in the header where the reader stopped, and otherwise at the project
+file. Both fail the build, and the executable of the build before stays. What the header does not decide is a `warning:`
+line at the declaration, and the build goes on.
+
+**A function that the library does not have** is E3937 only where no other library can have it. The build reads no library
+that the entry's one needs, so where it needs one the function may come from that: it is a `warning:` line at every compile,
+and the build goes on. So it is for macOS, where every library that Apple's linker makes needs
+`/usr/lib/libSystem.B.dylib`, and for Linux where the library needs `libc.so.6` or any other. For Windows the DLL alone is
+looked in, so there the function is E3937.
+
+**Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
+one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it
+was:
+
+- the compiler, and the entry;
+- the standard library's files;
+- the header, what it includes and the library's file, by their contents and places, and each path at which the reading
+  found nothing;
+- what the files of the declarations' directory declare (comments and layout do not count);
+- what the compiled program declares that crosses to C: each foreign function with the types of its parameters and result,
+  and each top-level constant and typealias of the module of the declarations.
+
+So an edit of a function's body, of a comment, or of a file in another directory that changes no type or constant which
+crosses reads no header. A compile that takes an agreement says its warnings again, at the lines where the declarations
+stand then. An agreement that is damaged, or of another format, is read as none. `--rebuild` reads the headers, and so does
+every compile with the build cache off. A build that is up to date compiles nothing and says nothing of the libraries: its
+record holds each header and library that was read and each path at which there was nothing, so a change of one compiles
+again.
+
+**The log.** `--log=build:info` (on `build`) writes a line for each entry of a compile: before the compile where the header
+is read then, and otherwise as the compile ends.
+
+```text
+level=INFO msg="C declarations agree" build.declarations=<path>
+level=INFO msg="reading C header" build.declarations=<path> build.reason=<reason>
+```
+
+The second is followed by `build.path=<path>` where the reason is about a file. The reasons:
+
+| `build.reason` | Why the header is read |
+|---|---|
+| `noAgreement` | no agreement is kept for this file and target |
+| `agreementFormat` | the one kept is of another format |
+| `agreementUnreadable` | the one kept is damaged, cut short or cannot be read |
+| `compilerChanged` | another compiler wrote it |
+| `entryChanged` | the entry of the project file differs, or the directory that its relative paths are read from |
+| `standardLibraryChanged` | the standard library's files are not those it was made with, or were written too recently for their times to tell |
+| `headerChanged` | the file of `build.path`, the header, one that it includes or the library's, holds other contents or is another file |
+| `headerMissing` | that file is not there any more, or is not read |
+| `headerAppeared` | a file is at `build.path`, where the reading found nothing |
+| `declarationsChanged` | the files of the declarations' directory declare otherwise |
+| `crossingChanged` | the program declares otherwise what crosses to C |
+| `rebuildRequested` | `--rebuild` |
+| `noCache` | the compile uses no build cache, or the file of declarations has no lasting place to keep an agreement by, as in a project in the system's directory of temporary files while the cache is outside it |
 
 ### Delegating to another directory
 
@@ -170,8 +263,8 @@ and a `target:` is refused. The command line's `--output=`, `--target` and `--de
 applied afterwards, as they are to a build described in place. Delegation more than eight deep
 is refused as a cycle, and a directory that is not there is refused, `error: directory not found: <directory>`.
 
-The delegated project owns the rest of the description, so a delegating one that also states `sources`
-or `rebuild_with_output` is refused, naming the key:
+The delegated project owns the rest of the description, so a delegating one that also states `sources`,
+`rebuild_with_output` or `foreign_libraries` is refused, naming the key:
 
 ```text
 error: maxon.maxtasks states both a `directory` and `rebuild_with_output`.
@@ -438,6 +531,8 @@ read by none of them, and they read a file or a directory they are given whateve
   `--list --build` writes the binary it reports as `maxon-test` in that directory, where it outlives the run.
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
+- `.maxon/foreign.lock` beside a project file is the lock by which builds that write the declarations of its
+  [C libraries](#c-libraries) take turns.
 
 A plain `maxon build <directory>` of a directory with no `.maxproj` file, without `--output=`, writes the executable into the
 directory, named for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target

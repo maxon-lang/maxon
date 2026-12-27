@@ -8,7 +8,7 @@ union HeaderOption
 	other
 end 'HeaderOption'
 
-// HeaderRequest is what a command line asks of the headers, each option in its order.
+// HeaderRequest is what an asker asks of the headers, each in its order.
 type HeaderRequest
 	var headers as StringArray
 	var directories as ast.StringList
@@ -17,9 +17,10 @@ type HeaderRequest
 	var defineLines as String
 	// besides is the first of the words of `--include=` and `--safeffi-define=`, which only the headers of `--header=` take.
 	var besides as Option with String
+	var asker as cheader.Asker
 
-	static function new() returns HeaderRequest
-		return HeaderRequest{headers: StringArray.create(0), directories: ast.StringList.create(0), defines: StringArray.create(0), defineLines: "", besides: Option.none}
+	static function new(asker cheader.Asker) returns HeaderRequest
+		return HeaderRequest{headers: StringArray.create(0), directories: ast.StringList.create(0), defines: StringArray.create(0), defineLines: "", besides: Option.none, asker: asker}
 	end 'new'
 
 	function take(mutates self, word String) returns HeaderOption
@@ -44,7 +45,7 @@ type HeaderRequest
 
 	// defineMacro adds a macro written as `<name>[=<value>]`, and gives why one is malformed.
 	function defineMacro(mutates self, written String) returns HeaderOption
-		return match cDefineOf(written) 'define'
+		return match projectfile.cDefineOf(written) 'define'
 			line(text) gives self.define(written, line: text)
 			noName gives HeaderOption.malformed("{commandline.safeffiDefineFlag} takes <name>[=<value>], the name one of C")
 			runsOn gives HeaderOption.malformed("the value of {commandline.safeffiDefineFlag} ends on its line, with no comment left open")
@@ -79,57 +80,6 @@ function headerDirectory(written String) returns String
 	end 'separators'
 	return directory
 end 'headerDirectory'
-
-// CDefine is what `<name>[=<value>]` of `--safeffi-define=` defines.
-union CDefine
-	line(text String)
-	noName
-	// runsOn is a value that would reach into the definitions after it.
-	runsOn
-end 'CDefine'
-
-// cDefineOf is the line of C for what `--safeffi-define=` writes: 1 where it gives no value, as a C compiler's `-D` defines it.
-function cDefineOf(written String) returns CDefine
-	let pair = written.split("=")
-	let name = (try pair.get(0) otherwise panic("driver: a text with no part")).clone()
-	if not cheader.isCName(name) then return CDefine.noName
-	if pair.count() == 1 then return CDefine.line("#define {name} 1\n")
-	let value = written.sliceBytes(table.successor(name.byteLength()), endPos: written.byteLength()).clone()
-	if not endsOnItsLine(value) then return CDefine.runsOn
-	return CDefine.line("#define {name} {value}\n")
-end 'cDefineOf'
-
-// endsOnItsLine is whether a value is read by itself as the end of a `#define` line: it has no line end, no backslash that
-// joins the next line, and no `/*` that nothing closes, a literal's bytes aside.
-function endsOnItsLine(value String) returns bool
-	for at in 0 upto value.byteLength() 'controls'
-		let b = value.byteAt(at)
-		if b < ' ' and b != '\t' then return false
-	end 'controls'
-	if value.trim().endsWith("\\") then return false
-	var quote = 0 as Byte
-	var at = 0 as Count
-	while at < value.byteLength() 'bytes'
-		let b = value.byteAt(at)
-		let next = value.byteAt(table.successor(at)) if table.successor(at) < value.byteLength() else 0 as Byte
-		at = table.successor(at)
-		if quote != 0 'literal'
-			if b == '\\' then at = table.successor(at)
-			if b == quote then quote = 0
-			continue 'bytes'
-		end 'literal'
-		if b == '"' or b == '\'' then quote = b
-		if b == '/' and next == '/' then return true
-		if b == '/' and next == '*' 'comment'
-			let rest = value.sliceBytes(table.successor(at), endPos: value.byteLength()).clone()
-			let closed = rest.split("*/")
-			if closed.count() == 1 then return false
-			let commented = (try closed.get(0) otherwise panic("driver: a text with no part")).byteLength()
-			at = try table.successor(at) + commented + 2 otherwise panic("driver: a comment past the end of its value")
-		end 'comment'
-	end 'bytes'
-	return true
-end 'endsOnItsLine'
 
 // HeaderReading is what became of the reading of the headers.
 union HeaderReading
@@ -264,6 +214,7 @@ function headerSettings(request HeaderRequest, cTarget cheader.CTarget) returns 
 	var settings = cheader.HeaderSettings.of(cTarget)
 	settings.defines = request.defineLines.clone()
 	settings.directories = request.directories.clone()
+	settings.asker = request.asker
 	return settings
 end 'headerSettings'
 
@@ -276,7 +227,7 @@ function headerReport(p ast.Project, types ast.TypeIDList, request HeaderRequest
 	var errors = StringArray.create(0)
 	var probes = cheader.AskedPaths.create(0)
 	for written in request.headers 'headers'
-		match namedHeader(written, directories: request.directories, probes: probes) 'named'
+		match namedHeader(written, directories: request.directories, asker: request.asker, probes: probes) 'named'
 			found(path) then pushHeader(headers, files: files, path: path)
 			refused(why) then errors.push("{commandline.safeffiCommandName} check: {commandline.headerFlag}{written}: {why}")
 		end 'named'

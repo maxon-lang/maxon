@@ -1,0 +1,279 @@
+// A project whose build writes the declarations of a C library, staged whole: the header, the library of the host beside the program
+// that opens it, a module that calls it beside the declarations, and a program that names that module.
+
+#if os(Windows)
+	let HostTotalLibrary = "total.dll"
+
+	let HostTargetName = "x64-windows"
+#endif
+
+#if os(Linux)
+	#if arch(x64)
+		let HostTotalLibrary = "libtotal-elf-x64.so"
+
+		let HostTargetName = "x64-linux"
+	#else
+		let HostTotalLibrary = "libtotal-elf-arm64.so"
+
+		let HostTargetName = "arm64-linux"
+	#endif
+#endif
+
+#if os(macOS)
+	let HostTotalLibrary = "libtotal-macho-arm64.dylib"
+
+	let HostTargetName = "arm64-macos"
+#endif
+
+let ForeignHeaderName = "c/total.h"
+
+let ForeignDeclarationsName = "src/clib/decls.maxon"
+
+let ForeignCallerName = "src/clib/Sum.maxon"
+
+let ForeignMainName = "src/main.maxon"
+
+// hostTotalWithoutEveryRow is the library of the host with no function `total_of_every_row`.
+function hostTotalWithoutEveryRow() returns ByteArray
+	#if os(macOS)
+		// A Mach-O library holds a name in its export trie too, cut into parts, so it is another file and no renamed one.
+		return checkedLibraryBytes("libtotal-macho-arm64-without-every-row.dylib")
+	#else
+		return withExportRenamed(checkedLibraryBytes(HostTotalLibrary), name: "total_of_every_row")
+	#endif
+end 'hostTotalWithoutEveryRow'
+
+let OneTotalHeader = "int total(int a, int b);\n"
+
+let BothTotalsHeader = "int total(int a, int b);\nint total_of_every_row(int a);\n"
+
+// ForeignCaller is the module's own file beside the declarations, whose foreign type no other module names.
+let ForeignCaller = "export function sum() returns String\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(2, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+
+let ForeignSum = "5\n"
+
+// UndecidedHeader has a function of which the comparison with UndecidedRows decides nothing.
+let UndecidedHeader = "int total(int a, int b);\nint total_of_every_row(int a, ...);\n"
+
+let UndecidedRows = "\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let ForeignTestName = "Sum.maxtest"
+
+let ForeignTest = "test 'the total of two and three'\n\ttry Expect.equal(sum(), expected: \"5\")\nend 'the total of two and three'\n"
+
+// AgreementAgeSeconds is an age at which a use of an agreement does not write its time again.
+let AgreementAgeSeconds = 300
+
+let NoCReading = "msg=\"C declarations agree\" build.declarations="
+
+let CReading = "msg=\"reading C header\" build.declarations="
+
+let ForeignLockName = ".maxon/foreign.lock"
+
+let AgreementsDirName = "foreign"
+
+// declaredTotals is a file of declarations of Total for the host, whose functions are the lines given.
+function declaredTotals(functions String) returns String
+	return "foreign type Total has library \"{HostTotalLibrary}\"\n{functions}end 'Total'\n"
+end 'declaredTotals'
+
+// declaring is the file of declarations of a case, with rows as its functions.
+function declaring(rows String) returns harness.TreeFileArray
+	return [harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals(rows))]
+end 'declaring'
+
+// printingSum is the program that prints what the module of the declarations gives, after the text greeting.
+function printingSum(greeting String = "") returns String
+	return "function main() returns ExitCode\n\tprint(\"{greeting}\{clib.sum()\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'printingSum'
+
+// totalEntry is the entry of the header and of the host's library, with more after its output.
+function totalEntry(more String = "") returns String
+	return "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{HostTotalLibrary}\", output: \"{ForeignDeclarationsName}\"{more})"
+end 'totalEntry'
+
+// NoForeignProject is a project file whose one target lists no C library.
+let NoForeignProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+// foreignProject is a project file whose one target builds src with entries.
+function foreignProject(entries String) returns String
+	return "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\", foreignLibraries: [{entries}])\n\treturn 0\nend 'build'\n"
+end 'foreignProject'
+
+// ForeignBuild is such a project in the tree of a case.
+type ForeignBuild
+	let staged as harness.CommandCase
+
+	// stagedIn stages the project with header, and with more files beside its own.
+	static function stagedIn(name String, header String = OneTotalHeader, project String = foreignProject(totalEntry()), more harness.TreeFileArray = harness.TreeFileArray.create(0)) returns ForeignBuild
+		var files = [harness.TreeFile.make(harness.StagedProjectFileName, content: project), harness.TreeFile.make(ForeignHeaderName, content: header), harness.TreeFile.make(ForeignCallerName, content: ForeignCaller), harness.TreeFile.make(ForeignMainName, content: printingSum())]
+		files.append(more.clone())
+		let made = Self{staged: harness.CommandCase.stagedIn("cli-foreign-build-{name}", files: files)}
+		harness.writeStagedBytes(made.path(HostTotalLibrary), content: checkedLibraryBytes(HostTotalLibrary))
+		return made
+	end 'stagedIn'
+
+	function path(name String) returns FilePath
+		return staged.tree.join(name)
+	end 'path'
+
+	function write(name String, content String)
+		harness.writeStagedFile(self.path(name), content: content)
+	end 'write'
+
+	function text(name String) returns String
+		return harness.fileText(self.path(name))
+	end 'text'
+
+	function declarations() returns String
+		return self.text(ForeignDeclarationsName)
+	end 'declarations'
+
+	function executable() returns FilePath
+		return harness.executableIn(staged.tree, stem: "program")
+	end 'executable'
+
+	// build is `maxon build` in the tree, saying why it compiles and what it does with the declarations.
+	function build(more StringArray = StringArray.create(0)) returns MxCollectedOutput
+		var arguments = [harness.BuildCommandName, BuildInfoLogFlag]
+		arguments.append(more.clone())
+		return staged.run(arguments)
+	end 'build'
+
+	// stageTest adds the file of tests of the module of the declarations in directory, and the library of the host where its test
+	// opens it.
+	function stageTest(directory String = "src/clib")
+		self.write("{directory}/{ForeignTestName}", content: ForeignTest)
+		harness.writeStagedBytes(self.path("{directory}/{HostTotalLibrary}"), content: checkedLibraryBytes(HostTotalLibrary))
+	end 'stageTest'
+
+	// testing is `maxon test` over words, started in directory of the tree. Linux looks in no current directory for a library that
+	// is named alone.
+	function testing(words StringArray = StringArray.create(0), libraries String = "src/clib", directory String = ".") returns MxCollectedOutput
+		var overrides = EnvMap.create()
+		overrides.upsert("LD_LIBRARY_PATH", value: self.path(libraries).path.clone())
+		return harness.spawnCompiler(testRunArguments(words), staged: self.path(directory), environment: staged.environmentWith(overrides))
+	end 'testing'
+
+	// tested holds `maxon test` over words to a run that succeeded, and gives its standard error.
+	function tested(what String, words StringArray = StringArray.create(0), libraries String = "src/clib", directory String = ".") returns String throws TestFailure
+		let ran = self.testing(words, libraries: libraries, directory: directory)
+		let said = harness.withoutCarriageReturns(ran.stderr)
+		try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}:\n{ran.stdout}{said}")
+		return said
+	end 'tested'
+
+	// agreementTime is when the one agreement was last written.
+	function agreementTime() returns Timestamp throws TestFailure
+		let kept = try self.agreement()
+		let held = try File.info(kept) otherwise panic("the gate could not run — {kept.path} cannot be read")
+		return held.modifiedTime
+	end 'agreementTime'
+
+	// agedAgreement gives the one agreement a time before its own, and is that time, which a reading of the header moves.
+	function agedAgreement() returns Timestamp throws TestFailure
+		let written = try self.agreementTime()
+		let seconds = try written.unixSeconds() - AgreementAgeSeconds otherwise panic("the gate could not run — the file system stands at the start of time")
+		let aged = Timestamp.fromUnixSeconds(seconds)
+		harness.setFileTimes(try self.agreement(), to: aged.clone())
+		return aged
+	end 'agedAgreement'
+
+	// expectAgreementOf holds the one agreement to the time aged, so that no header was read since.
+	function expectAgreementOf(aged Timestamp, what String) throws TestFailure
+		let written = try self.agreementTime()
+		try Expect.isTrue(written.equals(aged), message: "{what} read the header, or wrote the agreement anew")
+	end 'expectAgreementOf'
+
+	// built is the standard error of a build that compiled.
+	function built(what String) returns String throws TestFailure
+		return try compiledSaying(self.build(), what: what)
+	end 'built'
+
+	// expectSkipped holds the next build to compile and to leave the comparison out, saying so once.
+	function expectSkipped(what String) returns String throws TestFailure
+		let said = try self.built(what)
+		try expectOnce(said, needle: NoCReading, what: what)
+		try Expect.isFalse(said.contains(CReading), message: "{what} read the header:\n{said}")
+		return said
+	end 'expectSkipped'
+
+	// expectRead holds the next build to compile and to read the header for reason, saying so once.
+	function expectRead(reason String, what String) returns String throws TestFailure
+		let said = try self.built(what)
+		try expectReading(said, reason: reason, what: what)
+		return said
+	end 'expectRead'
+
+	// expectRefused holds ran to a build that ends at an error with code, whose text holds each of wanted, and gives its standard
+	// error.
+	function expectRefused(ran MxCollectedOutput, code String, wanted StringArray, what String) returns String throws TestFailure
+		let said = harness.withoutCarriageReturns(ran.stderr)
+		try Expect.isTrue(ran.status.exitCode().holds(1), message: "{what} {ran.status.description()}:\n{ran.stdout}{said}")
+		try Expect.isFalse(reports(ran, prefix: harness.CompiledReportPrefix), message: "{what} says that it compiled:\n{said}")
+		try Expect.isTrue(said.contains("error {code}: "), message: "{what} is not refused with {code}:\n{said}")
+		for needle in wanted 'wanted'
+			try Expect.isTrue(said.contains(needle), message: "{what} does not say `{needle}`:\n{said}")
+		end 'wanted'
+		return said
+	end 'expectRefused'
+
+	// expectRuns runs the program that the last build wrote and holds it to print text.
+	function expectRuns(text String, what String) throws TestFailure
+		let ran = harness.spawnIn(Executable.path(self.executable()), arguments: StringArray.create(0), staged: staged.tree, what: "the program of {what}")
+		try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: text, message: "the program of {what} {ran.status.description()}: {ran.stderr}")
+	end 'expectRuns'
+
+	// agreements are the files that the build cache keeps of the comparisons.
+	function agreements() returns FilePathArray
+		let dir = staged.cacheRoot.join(harness.CacheVendorDirName).join(AgreementsDirName)
+		if not Directory.isDirectory(dir) then return FilePathArray.create(0)
+		return harness.filesUnder(dir)
+	end 'agreements'
+
+	// agreement is the one that a build of the one entry keeps.
+	function agreement() returns FilePath throws TestFailure
+		let kept = self.agreements()
+		try Expect.equal(kept.count(), expected: 1, message: "the cache keeps the agreements {harness.spacedPaths(kept)}")
+		return (try kept.first() otherwise panic("the gate could not run — a list of one has no first")).clone()
+	end 'agreement'
+
+	function discard()
+		staged.discard()
+	end 'discard'
+end 'ForeignBuild'
+
+// placeIn is how a diagnostic of the host names line and column at of the file name of the tree.
+function placeIn(name String, at String) returns String
+	return "{harness.spelledPath(name).path}:{at}: "
+end 'placeIn'
+
+// reports is whether a line that ran wrote on standard output starts with prefix: before the build's own one may stand the one of
+// its project file.
+function reports(ran MxCollectedOutput, prefix String) returns bool
+	return "\n{harness.withoutCarriageReturns(ran.stdout)}".contains("\n{prefix}")
+end 'reports'
+
+// compiledSaying holds ran to a build that compiled, and gives its standard error.
+function compiledSaying(ran MxCollectedOutput, what String) returns String throws TestFailure
+	let said = harness.withoutCarriageReturns(ran.stderr)
+	try Expect.isTrue(ran.succeeded(), message: "{what} {ran.status.description()}:\n{ran.stdout}{said}")
+	try Expect.isTrue(reports(ran, prefix: harness.CompiledReportPrefix), message: "{what} did not compile: {ran.stdout}\n{said}")
+	return said
+end 'compiledSaying'
+
+function expectOnce(said String, needle String, what String) throws TestFailure
+	try Expect.equal(said.split(needle).count(), expected: PiecesAroundOneMention, message: "{what} does not say `{needle}` once:\n{said}")
+end 'expectOnce'
+
+function expectReading(said String, reason String, what String) throws TestFailure
+	try expectOnce(said, needle: CReading, what: what)
+	try Expect.isTrue("{said} ".replace("\n", with: " ").contains(" build.reason={reason} "), message: "{what} does not read the header for {reason}:\n{said}")
+	try Expect.isFalse(said.contains(NoCReading), message: "{what} left the comparison out as well:\n{said}")
+end 'expectReading'
+
+// expectUpToDate holds ran to a build that compiled nothing and said nothing of the declarations.
+function expectUpToDate(ran MxCollectedOutput, what String) throws TestFailure
+	try Expect.isTrue(ran.succeeded() and reports(ran, prefix: UpToDateReportPrefix), message: "{what} is not up to date: {ran.stdout}\n{ran.stderr}")
+	try Expect.equal(ran.stderr, expected: "", message: "{what}, up to date, wrote on standard error")
+end 'expectUpToDate'

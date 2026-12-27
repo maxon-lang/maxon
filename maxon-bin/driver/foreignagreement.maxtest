@@ -22,7 +22,7 @@ type AgreementCase
 		writeFileBytes(dir.join(library).path, bytes: fileBytes("{checkedLibraries}/{library}"))
 		let output = dir.join("program").join("decls.maxon")
 		try File.writeText(output.clone(), content: declarations) otherwise panic("the declarations cannot be written")
-		let line = GenerationLine.make(dir.join("total.h").path.clone(), library: dir.join(library).path.clone(), typeName: "Total", output: output.path.clone(), only: StringArray.create(0), headers: HeaderRequest.new(), cTarget: cTarget, tests: false)
+		let line = GenerationLine.make(dir.join("total.h").path.clone(), library: dir.join(library).path.clone(), typeName: "Total", output: output.path.clone(), only: StringArray.create(0), headers: HeaderRequest.new(cheader.Asker.commandLine), cTarget: cTarget, tests: false)
 		let given = engineOptions(process, cTarget: cTarget)
 		return AgreementCase{process: process, dir: dir, folder: folder.path.clone(), options: given, line: line}
 	end 'make'
@@ -45,13 +45,9 @@ type AgreementCase
 		return comparedProgramIn(dir.join("program"), line: line, options: options)
 	end 'program'
 
-	function plan() returns DeclarationsPlan
-		return plannedFor(line, options: options)
-	end 'plan'
-
 	// compared compares the declarations as they are on disk for asked.
 	function compared(asked AskedAgreement) returns ComparedAnew
-		return asked.comparedAnew(self.program(), plan: self.plan(), options: options)
+		return askedPlan(asked, options: options).comparedAnew(self.program(), options: options)
 	end 'compared'
 
 	// agreed keeps an agreement of the case, which holds then.
@@ -83,6 +79,15 @@ type AgreementCase
 		process.ended()
 	end 'ended'
 end 'AgreementCase'
+
+// askedPlan is the plan of asked, made with options.
+function askedPlan(asked AskedAgreement, options Options) returns AskedPlan
+	let planned = try AskedPlan.of(asked, options: options) otherwise panic("the engine could not plan")
+	return match consumes planned 'planned'
+		planned(plan) gives plan
+		refused(refusal) panic("refused: {refusalSaid(refusal)}")
+	end 'planned'
+end 'askedPlan'
 
 function saidOf(reason AgreementReason) returns String
 	let path = reason.path()
@@ -147,8 +152,21 @@ function everyKind() returns ForeignAgreement
 	asked.push(cheader.AskedPath.make(root.join("c.h").path.clone(), held: cheader.PathHeld.unread("it is empty")))
 	let notices = ForeignNotices from [ForeignNotice.make(NoticePlace.ofFunction(1, functionAt: 2), text: "'f' is not decided"), ForeignNotice.make(NoticePlace.ofConstant(3), text: "'C' is not decided")]
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), asked: asked, notices: notices)
+	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.some(root.path.clone()), asked: asked, notices: notices)
 end 'everyKind'
+
+test 'notices that name paths from a directory are read back to be said to a compile there alone'
+	let here = table.workingDirectory()
+	var agreement = everyKind()
+	match consumes agreementIn(String.from(agreement.content())) 'read'
+		read(found) then agreement = found
+		unread(reason) then panic("the agreement is not read back: {reason.name()}")
+	end 'read'
+	if not agreement.saysFrom(here) then panic("the notices are not said where they were")
+	if agreement.saysFrom(here.join("below")) then panic("the notices are said in another directory")
+	agreement.noticesFrom = Option.none
+	if not agreement.saysFrom(here.join("below")) then panic("notices that name no path from a directory are not said everywhere")
+end 'notices that name paths from a directory are read back to be said to a compile there alone'
 
 function textDigest(text String) returns table.Digest
 	return table.digestOfBytes(text.toByteArray())
@@ -215,14 +233,13 @@ test 'an agreement on disk that is damaged, cut or empty has the header read ane
 	case.agreed()
 	let whole = fileBytes(case.file())
 	let program = case.program()
-	let plan = case.plan()
 	let half = whole.count() / 2
 	for (bytes, wanted) in [(leadingBytes(whole, count: half), "agreementUnreadable"), (ByteArray.create(0), "agreementUnreadable"), ("another program's file, not of this cache at all".toByteArray(), "agreementUnreadable"), (sealedAs(sealedContents(whole), format: table.successor(agreementFormat)).toByteArray(), "agreementFormat")] 'damages'
 		writeFileBytes(case.file(), bytes: bytes)
 		let asked = case.asked()
 		mustSay(asked, wanted: wanted)
 		table.assertEqStr(comparisonSaid(asked.atComparison(program)), expected: wanted, label: "what a damaged agreement says of the program")
-		_ = asked.comparedAnew(program, plan: plan, options: case.options)
+		_ = askedPlan(asked, options: case.options).comparedAnew(program, options: case.options)
 		if fileBytes(case.file()) != whole then panic("the agreement written again is not the first")
 	end 'damages'
 	case.ended()
@@ -244,7 +261,7 @@ test 'each part of the key that changes alone has the header read anew for its o
 	rebuilt.rebuilds = true
 	mustSay(case.askedOf(case.line, given: rebuilt), wanted: "rebuildRequested")
 	let program = case.program()
-	_ = case.askedOf(case.line, given: rebuilt).comparedAnew(program, plan: case.plan(), options: rebuilt)
+	_ = askedPlan(case.askedOf(case.line, given: rebuilt), options: rebuilt).comparedAnew(program, options: rebuilt)
 	mustSay(askedAgreement(CacheFolder.off, line: case.line, options: case.options, from: table.workingDirectory()), wanted: "noCache")
 	mustSay(agreementBefore(case.line, options: Options.new(checkoutHome(), scratches: case.process.scratches())), wanted: "noCache")
 	mustSay(case.asked(), wanted: "holds")
@@ -255,16 +272,16 @@ end 'each part of the key that changes alone has the header read anew for its ow
 function changedLines(line GenerationLine) returns ChangedLines
 	var lines = ChangedLines.create(0)
 	var header = line.clone()
-	header.header = line.header.replace("total.h", with: "./total.h")
+	header.header = throughSub(line.header)
 	lines.push(ChangedLine.make("the header", line: header))
 	var library = line.clone()
-	library.library = line.library.replace(linuxLibrary, with: "./{linuxLibrary}")
+	library.library = throughSub(line.library)
 	lines.push(ChangedLine.make("the library", line: library))
 	var typeName = line.clone()
 	typeName.typeName = "Sum"
 	lines.push(ChangedLine.make("the type", line: typeName))
 	var output = line.clone()
-	output.output = line.output.replace("decls.maxon", with: "./decls.maxon")
+	output.output = throughSub(line.output)
 	lines.push(ChangedLine.make("the output", line: output))
 	var only = line.clone()
 	only.only = ["total"]
@@ -291,6 +308,8 @@ typealias ChangedLines = Array with ChangedLine
 
 test 'each part of the entry that changes alone has the header read anew'
 	var case = AgreementCase.linux("entry")
+	// The system finds the agreement of the output written through it only where it stands.
+	try Directory.createAll(case.dir.join("program").join("sub")) otherwise panic("a directory cannot be made")
 	case.agreed()
 	for changed in changedLines(case.line) 'lines'
 		let said = standingSaid(case.askedOf(changed.line, given: case.options))
@@ -299,6 +318,38 @@ test 'each part of the entry that changes alone has the header read anew'
 	mustSay(case.asked(), wanted: "holds")
 	case.ended()
 end 'each part of the entry that changes alone has the header read anew'
+
+// throughSub is path written through the directory sub beside it, which no key folds away, since a link there would lead
+// elsewhere.
+function throughSub(path String) returns String
+	return FilePath.joinedSpelling(project.parentDir(path), name: "sub/../{ast.lastComponent(path)}")
+end 'throughSub'
+
+test 'an entry whose paths are written another way names the same files'
+	var case = AgreementCase.linux("spelled")
+	let written = entryKeyOf(case.line, given: case.options, from: case.dir)
+	var dotted = case.line.clone()
+	dotted.header = FilePath.joinedSpelling(case.dir.path, name: "./total.h")
+	dotted.headers.headers = [dotted.header.clone()]
+	dotted.library = FilePath.joinedSpelling(case.dir.path, name: "./{linuxLibrary}")
+	dotted.output = FilePath.joinedSpelling(case.dir.path, name: "./program/decls.maxon")
+	var relative = case.line.clone()
+	relative.header = "total.h"
+	relative.headers.headers = [relative.header.clone()]
+	relative.library = "./{linuxLibrary}"
+	relative.output = "program/decls.maxon"
+	for (spelled, what) in [(dotted, "written through `.`"), (relative, "written from the working directory")] 'spellings'
+		if not entryKeyOf(spelled, given: case.options, from: case.dir).equals(written) then panic("an entry {what} has another key")
+	end 'spellings'
+	case.ended()
+end 'an entry whose paths are written another way names the same files'
+
+function entryKeyOf(line GenerationLine, given Options, from FilePath) returns table.Digest
+	return match consumes entryKey(line, target: given.target, from: from) 'key'
+		some(key) gives key
+		none panic("the entry has no key")
+	end 'key'
+end 'entryKeyOf'
 
 test 'the working directory is part of an entry with a relative path, and of no other'
 	var case = AgreementCase.linux("relative")
@@ -309,7 +360,7 @@ test 'the working directory is part of an entry with a relative path, and of no 
 	mustSay(askedAgreement(agreements.clone(), line: case.line, options: case.options, from: elsewhere), wanted: "holds")
 	var relative = case.line.clone()
 	relative.library = "{checkedLibraries}/{linuxLibrary}"
-	_ = case.askedOf(relative, given: case.options).comparedAnew(case.program(), plan: plannedFor(relative, options: case.options), options: case.options)
+	_ = askedPlan(case.askedOf(relative, given: case.options), options: case.options).comparedAnew(case.program(), options: case.options)
 	mustSay(askedAgreement(agreements.clone(), line: relative, options: case.options, from: here), wanted: "holds")
 	mustSay(askedAgreement(agreements, line: relative, options: case.options, from: elsewhere), wanted: "entryChanged")
 	case.ended()
@@ -469,7 +520,7 @@ function askedOfForward(path String, consumes disk LibraryDisk) returns cheader.
 	var asking = disk
 	let named = NamedLibraries from [NamedLibrary.make(path.clone(), content: asking.content(path))]
 	let none = StringArray.create(0)
-	let search = LibrarySearch.make(macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none, moving: none, cache: Option.none, named: named)
+	let search = LibrarySearch.make(macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: cheader.Asker.commandLine)
 	let types = declaring([machoForwardLibrary], functions: ["total_again"], file: "{project.parentDir(path)}/window.maxon")
 	let findings = lookedUp(types, search: search, disk: asking)
 	return findings.asked.clone()
@@ -492,7 +543,7 @@ end 'pathsAsked'
 // writtenAndRead is an agreement that rests on asked, as a later compile reads it from its file.
 function writtenAndRead(asked cheader.AskedPaths) returns ForeignAgreement
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), asked: asked.clone(), notices: ForeignNotices.create(0))
+	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.none, asked: asked.clone(), notices: ForeignNotices.create(0))
 	match consumes agreementIn(String.from(written.content())) 'read'
 		read(agreement) then return agreement
 		unread(reason) then panic("the agreement is not read back: {reason.name()}")
@@ -571,14 +622,14 @@ test 'a library whose files change, or whose times do not tell, has the header r
 	// Written a moment ago, which a later write at the same time would not show.
 	let fresh = case.asked()
 	mustSay(fresh, wanted: "standardLibraryChanged")
-	_ = fresh.comparedAnew(program, plan: case.plan(), options: case.options)
+	_ = askedPlan(fresh, options: case.options).comparedAnew(program, options: case.options)
 	if case.files().count() != 0 then panic("an agreement is kept by a library that was just written")
 	for file in [core.clone(), library.join("services").join("Stops.maxon")] 'files'
 		makeOld(file.path, dir: case.folder, age: 100)
 	end 'files'
 	let asked = case.asked()
 	mustSay(asked, wanted: "noAgreement")
-	_ = asked.comparedAnew(program, plan: case.plan(), options: case.options)
+	_ = askedPlan(asked, options: case.options).comparedAnew(program, options: case.options)
 	mustSay(case.asked(), wanted: "holds")
 	makeOld(core.path, dir: case.folder, age: 50)
 	mustSay(case.asked(), wanted: "standardLibraryChanged")
@@ -632,7 +683,7 @@ test 'the notices of a comparison are kept, and come back at the lines where the
 	let asked = case.asked()
 	mustSay(asked, wanted: "holds")
 	let program = case.program()
-	let now = case.askedOf(case.line, given: case.options).comparedAnew(program, plan: case.plan(), options: case.options)
+	let now = askedPlan(case.asked(), options: case.options).comparedAnew(program, options: case.options)
 	if now.notices == fresh.notices then panic("the lines did not move")
 	mustAgree(asked.atComparison(program), notices: now.notices)
 	case.ended()
@@ -660,22 +711,18 @@ test 'no agreement is kept of a comparison that is refuted, that adds something 
 	if not case.compared(case.asked()).checked.acceptsEntry() then panic("a function that is not declared refutes the entry")
 	writeIn(case.dir, name: "total.h", content: agreedHeader)
 	let program = case.program()
-	let plan = case.plan()
 	case.writeDeclarations(declaredTotal("Total", library: linuxLibrary, functions: "{totalDeclared}\tforeign function total_left() returns DecideOwner\n"))
-	let marked = case.plan()
-	if not marked.isMarked() then panic("the declarations hold no mark")
-	_ = case.asked().comparedAnew(program, plan: marked, options: case.options)
+	let marked = askedPlan(case.asked(), options: case.options)
+	if not marked.plan.isMarked() then panic("the declarations hold no mark")
+	_ = marked.comparedAnew(program, options: case.options)
 	case.writeDeclarations(declared)
 	let off = askedAgreement(CacheFolder.off, line: case.line, options: case.options, from: table.workingDirectory())
-	_ = off.comparedAnew(program, plan: plan, options: case.options)
+	_ = askedPlan(off, options: case.options).comparedAnew(program, options: case.options)
 	if case.files().count() != 0 then panic("{case.files().count()} agreements are kept")
 	var other = case.options.clone()
 	other.bootstrap = true
-	_ = case.asked().comparedAnew(program, plan: plan, options: other)
-	var otherLine = case.line.clone()
-	otherLine.only = ["total"]
-	_ = case.askedOf(otherLine, given: case.options).comparedAnew(program, plan: plan, options: case.options)
-	if case.files().count() != 0 then panic("an agreement is kept of another entry or of other options than were asked for")
+	_ = askedPlan(case.asked(), options: case.options).comparedAnew(program, options: other)
+	if case.files().count() != 0 then panic("an agreement is kept of other options than were asked for")
 	case.ended()
 end 'no agreement is kept of a comparison that is refuted, that adds something or that has a mark or no cache'
 
@@ -699,14 +746,14 @@ test 'a second writer in between leaves one whole file, that of the last'
 	let first = case.asked()
 	let second = case.asked()
 	let firstProgram = case.program()
-	let firstPlan = case.plan()
+	let firstPlan = askedPlan(first, options: case.options)
 	case.writeDeclarations("{declared}\nlet besideTotal = 1\n")
 	let secondProgram = case.program()
-	_ = second.comparedAnew(secondProgram, plan: case.plan(), options: case.options)
+	_ = askedPlan(second, options: case.options).comparedAnew(secondProgram, options: case.options)
 	let whole = fileBytes(case.file())
-	_ = first.comparedAnew(firstProgram, plan: firstPlan, options: case.options)
+	_ = firstPlan.comparedAnew(firstProgram, options: case.options)
 	mustSay(case.asked(), wanted: "declarationsChanged")
-	_ = second.comparedAnew(secondProgram, plan: case.plan(), options: case.options)
+	_ = askedPlan(second, options: case.options).comparedAnew(secondProgram, options: case.options)
 	if fileBytes(case.file()) != whole then panic("the file is not that of the last writer")
 	mustSay(case.asked(), wanted: "holds")
 	case.ended()
@@ -727,7 +774,7 @@ test 'the agreements of two targets lie beside each other, and neither is read f
 	options.target = foreignTargetOf(windows.cTarget)
 	let asked = case.askedOf(windows, given: options)
 	mustSay(asked, wanted: "noAgreement")
-	if not asked.comparedAnew(comparedProgramIn(case.dir.join("program"), line: windows, options: options), plan: plannedFor(windows, options: options), options: options).checked.acceptsEntry() then panic("the declarations for Windows do not agree")
+	if not askedPlan(asked, options: options).comparedAnew(comparedProgramIn(case.dir.join("program"), line: windows, options: options), options: options).checked.acceptsEntry() then panic("the declarations for Windows do not agree")
 	mustSay(case.askedOf(windows, given: options), wanted: "holds")
 	mustSay(case.asked(), wanted: "holds")
 	if case.files().count() != 2 then panic("two targets keep {case.files().count()} agreements")

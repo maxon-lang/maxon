@@ -319,6 +319,8 @@ let rebuildWithOutputKey = "rebuild_with_output"
 
 let inputsKey = "inputs"
 
+let foreignLibrariesKey = "foreign_libraries"
+
 // A described build writes the debug info and does not repeat itself unless it says otherwise.
 let debugInfoWhenUnstated = true
 
@@ -581,9 +583,7 @@ export type DescribedRoots
 	// what lies at or below it.
 	export function holderOf(path String, mutates places project.Places) returns Option with Count
 		for i in 0 upto roots.count() 'roots'
-			let root = roots.get(i)
-			let holds = places.samePlace(root, b: path) if project.endsWithMaxon(root) else places.placeBelow(path, dir: root).isSome()
-			if holds then return Option.some(i)
+			if belowRoot(roots.get(i), path: path, places: places).isSome() then return Option.some(i)
 		end 'roots'
 		return Option.none
 	end 'holderOf'
@@ -602,6 +602,14 @@ export type DescribedRoots
 		return Settings.undescribed()
 	end 'settingsOfRoot'
 end 'DescribedRoots'
+
+// belowRoot is what of path lies below the source root root, "" where path is the root, and none where the root does not hold
+// it: a root that is a source file holds itself alone, and a directory what lies at or below it.
+function belowRoot(root String, path String, mutates places project.Places) returns Option with String
+	if not project.endsWithMaxon(root) then return places.placeBelow(path, dir: root)
+	if places.samePlace(root, b: path) then return Option.some("")
+	return Option.none
+end 'belowRoot'
 
 // DescribedRoot is a root that a project file's target describes, and the settings that target compiles it with.
 export type DescribedRoot
@@ -1322,6 +1330,11 @@ union FieldError
 	isADirectory(entry String)
 	notStampable(problem String)
 	notADefinePair(entry String)
+	notAListOfForeignLibraries
+	unknownTarget(name String)
+	notATypeName(name String)
+	notAMacro(macro String)
+	macroRunsOn(macro String)
 
 	function problem() returns String
 		return match self 'error'
@@ -1334,19 +1347,36 @@ union FieldError
 			isADirectory(entry) gives "holds `{entry}`, which is a directory, not a file"
 			notStampable(problem) gives problem.clone()
 			notADefinePair(entry) gives "holds `{entry}`, which is not a `<name>{defineSeparator}<value>` pair"
+			notAListOfForeignLibraries gives "is not a list of foreign libraries"
+			unknownTarget(name) gives "holds `{name}`, which is no target of the compiler"
+			notATypeName(name) gives "holds `{name}`, which cannot be the name of a type"
+			notAMacro(macro) gives "holds `{macro}`, which names no macro"
+			macroRunsOn(macro) gives "holds `{macro}`, whose value runs on past its line"
 		end 'error'
 	end 'problem'
 end 'FieldError'
 
-// FieldFault is the field of a description that a reader refused, and what is wrong with it.
+// FieldFault is the field of a description that a reader refused, and what is wrong with it: a field of the description
+// itself, or one of the entry of its foreign libraries that entry names, with the sentence that says what is wrong and what
+// would do.
 union FieldFault implements Error
 	malformed(key String, error FieldError)
+	entry(label String, field String, problem String)
+
+	// inEntry is this fault of a field as one of the entry labelled label.
+	function inEntry(label String) returns FieldFault
+		return match self 'fault'
+			malformed(key, error) gives FieldFault.entry(label.clone(), field: key.clone(), problem: "{error.problem()}: {(try ForeignField.fromRawValue(key) otherwise panic("manifest: {key} is no field of a foreign library")).want()}")
+			entry(_, _, _) panic("manifest: a fault of an entry is already one of it")
+		end 'fault'
+	end 'inEntry'
 end 'FieldFault'
 
 // malformedField is the refusal of the manifest's description for fault, which says what is wrong with the field.
 function malformedField(fault FieldFault, manifest String) returns Refusal
 	return match fault 'fault'
 		malformed(key, error) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{key}` {error.problem()}\n")
+		entry(label, field, problem) gives Refusal.saying("error: {ast.lastComponent(manifest)}'s `{foreignLibrariesKey}` entry {label}'s `{field}` {problem}\n")
 	end 'fault'
 end 'malformedField'
 
@@ -1416,12 +1446,65 @@ type Description
 		let spellings = try strings(key, required: required)
 		var paths = ast.StringList.create(0)
 		for spelling in spellings 'spellings'
-			let stated = rebasedOnManifest(spelling, base: base)
-			if not isPathText(stated) then throw FieldFault.malformed(key.clone(), error: FieldError.notAPath(spelling.clone()))
-			paths.push(stated)
+			paths.push(try stated(key, spelling: spelling))
 		end 'spellings'
 		return paths
 	end 'paths'
+
+	// stated is the path that spelling, a path the field key states, names: read against the directory the project file ran in.
+	function stated(key String, spelling String) returns String throws FieldFault
+		let read = rebasedOnManifest(spelling, base: base)
+		if not isPathText(read) then throw FieldFault.malformed(key.clone(), error: FieldError.notAPath(spelling.clone()))
+		return read
+	end 'stated'
+
+	// required is a string field that is stated and not empty.
+	function required(key String) returns String throws FieldFault
+		match consumes try text(key, allowsEmpty: false) 'stated'
+			some(value) then return value
+			none then throw FieldFault.malformed(key.clone(), error: FieldError.missing)
+		end 'stated'
+	end 'required'
+
+	// requiredPath is the path that a field that is stated and not empty names.
+	function requiredPath(key String) returns String throws FieldFault
+		return try stated(key, spelling: try required(key))
+	end 'requiredPath'
+
+	// within is this description read at object, one that a field holds.
+	function within(object JsonNodeId) returns Description
+		return Description.make(doc.clone(), node: object, manifest: manifest.clone(), base: base.clone())
+	end 'within'
+
+	// foreignViews is the description read at each object that the foreign libraries' field lists, none where it is absent.
+	function foreignViews() returns DescriptionList throws FieldFault
+		var views = DescriptionList.create(0)
+		let found = try child(foreignLibrariesKey, kind: JsonKind.jsonArray, wrong: FieldError.notAListOfForeignLibraries)
+		if not found.isSome() then return views
+		let list = doc.get(found.unwrap())
+		for entryId in list.children 'entries'
+			if doc.get(entryId).kind != JsonKind.jsonObject then throw FieldFault.malformed(foreignLibrariesKey.clone(), error: FieldError.notAListOfForeignLibraries)
+			views.push(self.within(entryId))
+		end 'entries'
+		return views
+	end 'foreignViews'
+
+	// entryLabel is how a refusal names the foreign library that this view reads, the position-th of the list: by its name, or
+	// by its position where it states none.
+	function entryLabel(position Count) returns String
+		let stated = try text(ForeignField.name.rawValue, allowsEmpty: true) otherwise return "{position}"
+		return match stated 'name'
+			some(name) gives "`{name}`" if not name.isEmpty() else "{position}"
+			none gives "{position}"
+		end 'name'
+	end 'entryLabel'
+
+	// firstForeignLabel is the label of the first foreign library that is listed, none where none is.
+	function firstForeignLabel() returns Option with String throws FieldFault
+		let views = try foreignViews()
+		let first = try views.first() otherwise return Option.none
+		return Option.some(first.entryLabel(1))
+	end 'firstForeignLabel'
 
 	// inputs is the files besides the sources that the description says it rests on, which may not name a directory.
 	function inputs(mutates basis Basis) throws FieldFault
@@ -1433,22 +1516,26 @@ type Description
 	end 'inputs'
 end 'Description'
 
+typealias DescriptionList = Array with Description
+
 function isPathText(text String) returns bool
 	_ = try FilePath.from(text) otherwise return false
 	return true
 end 'isPathText'
 
-// DescribedFields is what a description states of its build: the directory it delegates to and the target it names there,
-// both none for a build of its own, the output it states or "", its sources and whether it is to build again.
+// DescribedFields is what a description states of its build: the directory it delegates to, the target it names there and
+// the label of the first foreign library it lists beside it, all none for a build of its own, the output it states or "", its
+// sources and whether it is to build again.
 type DescribedFields
 	var delegated as Option with String
 	var target as Option with String
+	var foreign as Option with String
 	var output as String
 	var sources as ast.StringList
 	var rebuild as bool
 
-	// read reads the fields of description, adding the inputs it declares to basis; the target is a field only of a
-	// delegating description.
+	// read reads the fields of description, adding the inputs it declares to basis; the target and the foreign libraries are
+	// read here only of a delegating description.
 	static function read(description Description, mutates basis Basis) returns DescribedFields throws FieldFault
 		let delegated = try description.text(directoryKey, allowsEmpty: false)
 		let output = try description.output()
@@ -1456,8 +1543,12 @@ type DescribedFields
 		let rebuild = try description.flag(rebuildWithOutputKey, unstated: rebuildWithOutputWhenUnstated)
 		try description.inputs(basis)
 		var target = Option.none as Option with String
-		if delegated.isSome() then target = try description.text(delegateTargetKey, allowsEmpty: false)
-		return DescribedFields{delegated: delegated, target: target, output: output, sources: sources, rebuild: rebuild}
+		var foreign = Option.none as Option with String
+		if delegated.isSome() 'delegating'
+			target = try description.text(delegateTargetKey, allowsEmpty: false)
+			foreign = try description.firstForeignLabel()
+		end 'delegating'
+		return DescribedFields{delegated: delegated, target: target, foreign: foreign, output: output, sources: sources, rebuild: rebuild}
 	end 'read'
 end 'DescribedFields'
 
@@ -1495,9 +1586,13 @@ end 'notABuild'
 // resolveDelegated is the build of a description that hands the whole of it to another directory's project file, which no
 // other field of its own may then state.
 function resolveDelegated(description Description, fields DescribedFields, depth Count, kind RunKind, consumes basis Basis) returns Step
-	if fields.sources.count() != 0 then return Step.refused(delegatedWith(sourcesKey, manifest: description.manifest), basis: basis)
+	if fields.sources.count() != 0 then return Step.refused(delegatedWith("`{sourcesKey}`", manifest: description.manifest), basis: basis)
 	// Only the delegated project knows the output, so at this level there is no program to repeat.
-	if fields.rebuild then return Step.refused(delegatedWith(rebuildWithOutputKey, manifest: description.manifest), basis: basis)
+	if fields.rebuild then return Step.refused(delegatedWith("`{rebuildWithOutputKey}`", manifest: description.manifest), basis: basis)
+	match fields.foreign 'foreign'
+		some(label) then return Step.refused(delegatedWith("the `{foreignLibrariesKey}` entry {label}", manifest: description.manifest), basis: basis)
+		none then break
+	end 'foreign'
 	let delegated = match fields.delegated 'dir'
 		some(d) gives d.clone()
 		none panic("manifest: resolveDelegated called without a directory")
@@ -1509,8 +1604,9 @@ function resolveDelegated(description Description, fields DescribedFields, depth
 	return resolveDelegation(delegated, word: word, manifest: description.manifest, base: description.base, depth: depth, kind: kind, basis: basis)
 end 'resolveDelegated'
 
-function delegatedWith(key String, manifest String) returns Refusal
-	return Refusal.saying("error: {ast.lastComponent(manifest)} states both a `{directoryKey}` and `{key}`.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state `{key}` of its own.\n")
+// delegatedWith is the refusal of a delegating description that states stated too.
+function delegatedWith(stated String, manifest String) returns Refusal
+	return Refusal.saying("error: {ast.lastComponent(manifest)} states both a `{directoryKey}` and {stated}.\nA delegated build hands the whole description to that directory's `{project.projectFileExtension}` file; it cannot also state {stated} of its own.\n")
 end 'delegatedWith'
 
 // resolveDelegation is the build of directory, read against base, as word asks for it (directoryBuildStep).
@@ -1566,14 +1662,17 @@ export type Settings
 	export var debugInfo as bool
 	export var version as project.CountList
 	export var defines as Defines
+	// The entries of every target, since a target's build asks what the others' write into one file.
+	export var foreignLibraries as ForeignEntries
 
 	// undescribed is how a root that no project file describes is compiled.
 	export static function undescribed() returns Settings
-		return Settings{debugInfo: debugInfoWhenUnstated, version: project.CountList.create(0), defines: Defines.create(0)}
+		return Settings{debugInfo: debugInfoWhenUnstated, version: project.CountList.create(0), defines: Defines.create(0), foreignLibraries: ForeignEntries.create(0)}
 	end 'undescribed'
 
-	// of reads the settings of description for target, whose executable's version field holds the version's components.
-	static function of(description Description, target ast.Target) returns Settings throws FieldFault
+	// of reads the settings of description, a build of the source root source, for target, whose executable's version field
+	// holds the version's components.
+	static function of(description Description, target ast.Target, source String) returns Settings throws FieldFault
 		let debugInfo = try description.flag(debugInfoKey, unstated: debugInfoWhenUnstated)
 		let version = match consumes try description.text(versionKey, allowsEmpty: true) 'version'
 			some(v) gives v
@@ -1589,12 +1688,18 @@ export type Settings
 				noSeparator then throw FieldFault.malformed(definesKey.clone(), error: FieldError.notADefinePair(pair.clone()))
 			end 'pair'
 		end 'pairs'
-		return Settings{debugInfo: debugInfo, version: checked.components(), defines: defines}
+		let foreignLibraries = try foreignEntries(description, source: source)
+		return Settings{debugInfo: debugInfo, version: checked.components(), defines: defines, foreignLibraries: foreignLibraries}
 	end 'of'
 
 	// sameAs is whether other compiles a root as these settings do.
 	export function sameAs(other Settings) returns bool
-		if debugInfo != other.debugInfo or version.count() != other.version.count() or defines.count() != other.defines.count() then return false
+		if debugInfo != other.debugInfo or version.count() != other.version.count() or defines.count() != other.defines.count() or foreignLibraries.count() != other.foreignLibraries.count() then return false
+		for i in 0 upto foreignLibraries.count() 'foreignLibraries'
+			let entry = foreignLibraries.get(i)
+			let otherEntry = other.foreignLibraries.get(i)
+			if not entry.sameAs(otherEntry) then return false
+		end 'foreignLibraries'
 		for i in 0 upto version.count() 'version'
 			if version.get(i) != other.version.get(i) then return false
 		end 'version'
@@ -1616,7 +1721,7 @@ end 'DescribedSettings'
 // settingsOf is the one reading of how the described build's root is compiled for target, which every command that compiles a
 // described root takes, so that none of them accepts a setting another refuses.
 export function settingsOf(described DescribedBuild, target ast.Target) returns DescribedSettings
-	let settings = try Settings.of(described.description, target: target) otherwise (fault) 'malformed'
+	let settings = try Settings.of(described.description, target: target, source: described.source) otherwise (fault) 'malformed'
 		return DescribedSettings.refused(malformedField(fault, manifest: described.description.manifest))
 	end 'malformed'
 	return DescribedSettings.read(settings)

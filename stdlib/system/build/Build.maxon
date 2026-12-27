@@ -30,11 +30,41 @@ public type BuildConfig
 	/// project file's directory. The language server runs the project file again when one changes; a
 	/// directory is refused.
 	public var inputs as StringArray
+	/// The C libraries whose declarations the build writes into the sources, from their headers. Refused with
+	/// `directory`.
+	public var foreignLibraries as ForeignLibraryArray
 
-	public static function create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = StringArray.create(0), directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = StringArray.create(0)) returns BuildConfig
-		return BuildConfig{output: output.clone(), sources: sources.clone(), debug_info: debug_info, version: version.clone(), defines: defines.clone(), directory: directory.clone(), delegateTarget: delegateTarget.clone(), rebuildWithOutput: rebuildWithOutput, inputs: inputs.clone()}
+	public static function create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = StringArray.create(0), directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = StringArray.create(0), foreignLibraries ForeignLibraryArray = ForeignLibraryArray.create(0)) returns BuildConfig
+		return BuildConfig{output: output.clone(), sources: sources.clone(), debug_info: debug_info, version: version.clone(), defines: defines.clone(), directory: directory.clone(), delegateTarget: delegateTarget.clone(), rebuildWithOutput: rebuildWithOutput, inputs: inputs.clone(), foreignLibraries: foreignLibraries.clone()}
 	end 'create'
 end 'BuildConfig'
+
+/// A C library whose foreign type a build writes from the library's header, listed in `foreignLibraries`. Every path
+/// is read against the project file's directory.
+public type ForeignLibrary
+	/// The name of the foreign type.
+	public var name as String
+	/// The C header that declares the functions, which is a path and is not searched for in `includes`.
+	public var header as String
+	/// The library's file.
+	public var library as String
+	/// The `.maxon` file of the declarations, which lies below the build's source root.
+	public var output as String
+	/// Patterns of the names of the functions to declare, none for every function that can be written.
+	public var only as StringArray
+	/// Directories to search for the headers that `header` includes.
+	public var includes as StringArray
+	/// Macros the header is read with, each `<name>[=<value>]`.
+	public var macros as StringArray
+	/// The one target the entry is for, spelled as `--target=` spells it. Empty means every target.
+	public var target as String
+
+	public static function create(name String, header String, library String, output String, only StringArray = StringArray.create(0), includes StringArray = StringArray.create(0), macros StringArray = StringArray.create(0), target String = "") returns ForeignLibrary
+		return ForeignLibrary{name: name.clone(), header: header.clone(), library: library.clone(), output: output.clone(), only: only.clone(), includes: includes.clone(), macros: macros.clone(), target: target.clone()}
+	end 'create'
+end 'ForeignLibrary'
+
+public typealias ForeignLibraryArray = Array with ForeignLibrary
 
 // The file a described build is written to, named by the driver before it runs a manifest. The compiler reads this
 // constant to name it (maxon-bin/projectfile), so that the two agree.
@@ -42,18 +72,17 @@ public let BuildDescriptionVariable = "MAXON_BUILD_DESCRIPTION"
 
 let DescribedBuildSeparator = ",\n"
 
-// The compiler spells this key too (`ManifestRebuildWithOutputKey`, in the same file); a mismatch
-// drops the request silently, since an absent key reads as `false`.
+// The compiler spells each of these keys too (maxon-bin/projectfile): a key that the two spell apart reads as
+// unstated, silently.
 let RebuildWithOutputKey = "rebuild_with_output"
 
-// The compiler spells this key too (`ManifestInputsKey`); a mismatch reads as no inputs, silently.
 let InputsKey = "inputs"
 
-// `ManifestDirectoryKey` and `ManifestDelegateTargetKey` in the same file spell these too; a
-// mismatch reads as unstated, silently.
 let DirectoryKey = "directory"
 
 let DelegateTargetKey = "target"
+
+let ForeignLibrariesKey = "foreign_libraries"
 
 public type Build
 	/// Build one source path. A target or task describes one build, so call this once per run. source:
@@ -63,11 +92,12 @@ public type Build
 	/// `<output>.mxdbg` sidecar; `maxon build --no-debug-info` turns it off whatever this says.
 	/// rebuildWithOutput: build again with the program just written, as
 	/// `BuildConfig.rebuildWithOutput` describes. inputs: files besides `source` this description
-	/// depends on, as `BuildConfig.inputs` describes.
-	public static function build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = StringArray.create(0), rebuildWithOutput bool = false, inputs StringArray = StringArray.create(0))
+	/// depends on, as `BuildConfig.inputs` describes. foreignLibraries: the C libraries whose declarations
+	/// the build writes, as `BuildConfig.foreignLibraries` describes.
+	public static function build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = StringArray.create(0), rebuildWithOutput bool = false, inputs StringArray = StringArray.create(0), foreignLibraries ForeignLibraryArray = ForeignLibraryArray.create(0))
 		var sources = StringArray.create(0)
 		sources.push(source.clone())
-		Build.emitBuildConfig(BuildConfig.create(sources, output: output, debug_info: debugInfo, version: version, defines: defines, rebuildWithOutput: rebuildWithOutput, inputs: inputs))
+		Build.emitBuildConfig(BuildConfig.create(sources, output: output, debug_info: debugInfo, version: version, defines: defines, rebuildWithOutput: rebuildWithOutput, inputs: inputs, foreignLibraries: foreignLibraries))
 	end 'build'
 
 	/// Custom build - full control via BuildConfig
@@ -106,11 +136,28 @@ public type Build
 		text = "{text}  \"defines\": [{Build.renderStringList(config.defines)}]"
 		if config.rebuildWithOutput then text = "{text},\n  \"{RebuildWithOutputKey}\": true"
 		if config.inputs.count() > 0 then text = "{text},\n  \"{InputsKey}\": [{Build.renderStringList(config.inputs)}]"
+		if config.foreignLibraries.count() > 0 then text = "{text},\n  \"{ForeignLibrariesKey}\": [{Build.renderForeignLibraries(config.foreignLibraries)}]"
 		return "{text}\n\}"
 	end 'renderBuildConfig'
 
-	// The compiler refuses a stated empty value (`Main.manifestStatedText`), so an empty one is
-	// not stated.
+	static function renderForeignLibraries(entries ForeignLibraryArray) returns String
+		var text = ""
+		for entry in entries 'eachEntry'
+			if not text.isEmpty() then text = "{text}, "
+			text = "{text}{Build.renderForeignLibrary(entry)}"
+		end 'eachEntry'
+		return text
+	end 'renderForeignLibraries'
+
+	// The compiler reads these keys under the same spellings (maxon-bin/projectfile).
+	static function renderForeignLibrary(entry ForeignLibrary) returns String
+		var text = "\{\"name\": {quotedText(entry.name)}, \"header\": {quotedText(entry.header)}, \"library\": {quotedText(entry.library)}, \"output\": {quotedText(entry.output)}"
+		text = "{text}, \"only\": [{Build.renderStringList(entry.only)}], \"includes\": [{Build.renderStringList(entry.includes)}], \"macros\": [{Build.renderStringList(entry.macros)}]"
+		if not entry.target.isEmpty() then text = "{text}, \"target\": {quotedText(entry.target)}"
+		return "{text}\}"
+	end 'renderForeignLibrary'
+
+	// The compiler refuses a stated empty value, so an empty one is not stated.
 	static function statedField(key String, value String) returns core.Option with String
 		if value.isEmpty() then return core.Option.none
 		return core.Option.some("  \"{key}\": {quotedText(value)},\n")

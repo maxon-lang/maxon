@@ -1,0 +1,35 @@
+// The lock beside a project file under which a build writes the declarations of its C libraries.
+
+let ForeignWaiting = "waiting for another build to write C declarations: "
+
+test 'a build that has declarations to write waits for the lock, says so once and writes them when it is given up'
+	let project = ForeignBuild.stagedIn("turns")
+	let lockPath = project.path(ForeignLockName)
+	harness.makeDirectory(project.path(".maxon"))
+	let lock = try FileLock.acquire(lockPath.clone(), kind: FileLockKind.exclusive) otherwise panic("the gate could not run — the lock {lockPath.path} cannot be taken")
+	let what = "a build whose lock of the declarations is held"
+	var (build, stdout, kept, heard) = harness.spawnedUntil([harness.BuildCommandName, "{project.staged.tree.path}"], environment: project.staged.environment(), what: what, needle: ForeignWaiting)
+	let written = File.exists(project.path(ForeignDeclarationsName))
+	// What another build wrote meanwhile is what the waiting one finds: it writes nothing over it.
+	let committed = declaredTotals("\tforeign function total(mine CInt, b CInt) returns CInt\n")
+	project.write(ForeignDeclarationsName, content: committed)
+	try lock.release() otherwise panic("the gate could not run — the lock {lockPath.path} cannot be given up")
+	let ran = try harness.finishedAfterRelease(build, stdout: stdout, kept: kept, heard: heard, what: what, hold: "the lock {lockPath.path}")
+	try Expect.isFalse(written, message: "{what} wrote before it had the lock")
+	try Expect.isTrue(ran.status.isSuccess(), message: "{what} {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try expectOnce(harness.withoutCarriageReturns(ran.stderr), needle: ForeignWaiting, what: what)
+	try Expect.equal(project.declarations(), expected: committed, message: "{what} wrote over what the build before it wrote")
+	project.discard()
+end 'a build that has declarations to write waits for the lock, says so once and writes them when it is given up'
+
+let InnerBuildTask = "export function made() returns ExitCode\n\tlet compiler = try FilePath.from(try Process.environmentVariable(\"MAXON_COMPILER\") otherwise panic(\"no compiler\")) otherwise panic(\"no path\")\n\tvar command = Configuration.create(Executable.path(compiler), deadline: 50000)\n\tcommand.arguments = [\"build\"]\n\tlet ran = try command.run() otherwise panic(\"the compiler does not start\")\n\tif not ran.succeeded() then panic(\"the build inside the task failed: \{ran.stderr\}\")\n\tBuild.build(\"src\", output: \"other\", foreignLibraries: [ENTRY])\n\treturn 0\nend 'made'\n"
+
+test 'a task whose program builds the same project ends, both with declarations to write'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"c/both.h\", library: \"{HostTotalLibrary}\", output: \"{ForeignDeclarationsName}\")"
+	let project = ForeignBuild.stagedIn("inside", more: [harness.TreeFile.make("app.maxtasks", content: InnerBuildTask.replace("ENTRY", with: entry)), harness.TreeFile.make("c/both.h", content: BothTotalsHeader)])
+	let ran = project.staged.run([harness.RunCommandName, "made"])
+	try Expect.isTrue(ran.succeeded(), message: "`maxon run made` {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(project.declarations().contains("foreign function total_of_every_row(a CInt) returns CInt\n"), message: "`maxon run made` did not add to what the build inside it wrote:\n{project.declarations()}")
+	try project.expectRuns(ForeignSum, what: "the build inside the task")
+	project.discard()
+end 'a task whose program builds the same project ends, both with declarations to write'

@@ -1,7 +1,9 @@
 // The source of the libraries of this folder named libtotal-*. Each was made in this folder.
 //
 // libtotal-macho-arm64.dylib (Apple clang 21):
-//   clang -arch arm64 -mmacosx-version-min=12.0 -dynamiclib -g0 -Wl,-segalign,0x1000 -install_name @rpath/libtotal-macho-arm64.dylib -o libtotal-macho-arm64.dylib total_unix.c
+//   clang -arch arm64 -mmacosx-version-min=12.0 -dynamiclib -g0 -install_name @rpath/libtotal-macho-arm64.dylib -o libtotal-macho-arm64.dylib total_unix.c
+// libtotal-macho-arm64-without-every-row.dylib, the same library with one function not exported (Apple clang 21):
+//   clang -arch arm64 -mmacosx-version-min=12.0 -dynamiclib -g0 -Wl,-unexported_symbol,_total_of_every_row -install_name @rpath/libtotal-macho-arm64.dylib -o libtotal-macho-arm64-without-every-row.dylib total_unix.c
 // libtotal-macho-universal.dylib (Apple clang 21):
 //   clang -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -dynamiclib -g0 -Wl,-segalign,0x1000 -install_name @rpath/libtotal-macho-universal.dylib -o libtotal-macho-universal.dylib total_unix.c
 // libtotal-elf-x64.so (gcc 13 on x86_64 Linux):

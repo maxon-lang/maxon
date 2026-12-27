@@ -35,7 +35,7 @@ end 'gen_tool'
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
+| `Build.build(source String, output String = "", debugInfo bool = true, version String = "", defines StringArray = empty, rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty)` | — | Describe one source file or directory compiled to one output. An empty `output` builds `.maxon/<name>`, `<name>` being the project or task file's own name. |
 | `Build.buildWithConfig(config BuildConfig)` | — | Describe one full `BuildConfig`. A build compiles one source root, so a `sources` of more than one path is refused. |
 | `Build.delegate(directory String, target String = "", inputs StringArray = empty)` | — | Describe a build by handing it to `directory`, built as `maxon build <directory>` builds it: a target of its own `.maxproj` file, run with that directory as its working directory, or, where it holds none, the directory as its own root, compiled as one program. `target` names one of its targets as `maxon build` does, each `_` written `-`; empty means its sole one, and one named for a directory with no `.maxproj` file is refused. `inputs` joins the delegated project's own. |
 | `Build.emitBuildConfig(config BuildConfig)` | — | Write one configuration as a JSON object, every string JSON-escaped and one that is not UTF-8 a panic; `build`, `buildWithConfig` and `delegate` use it. |
@@ -60,13 +60,61 @@ end 'gen_tool'
 | `delegateTarget` | `String` | With `directory`, which of the delegated project's targets to build; refused where `directory` holds no `.maxproj` file. |
 | `rebuildWithOutput` | `bool` | Once a build for the host succeeds, run the written program with the same command line in the same directory, adding `MAXON_SECOND_STAGE=1`, and exit with its exit code; a build that finds `MAXON_SECOND_STAGE` set ends at its own output. Stating it alongside `directory` is refused. See [Building again with the written program](/docs/cli/project-structure/#building-again-with-the-written-program). |
 | `inputs` | `StringArray` | Files besides the sources whose contents the description depends on, resolved against the project file's directory. |
+| `foreignLibraries` | `ForeignLibraryArray` | The C libraries whose foreign types the build writes from their headers, each a [`ForeignLibrary`](#foreignlibrary). Stating it alongside `directory` is refused. |
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty)` | `BuildConfig` | A configuration with these fields. |
+| `BuildConfig.create(sources StringArray, output String = "", debug_info bool = true, version String = "", defines StringArray = empty, directory String = "", delegateTarget String = "", rebuildWithOutput bool = false, inputs StringArray = empty, foreignLibraries ForeignLibraryArray = empty)` | `BuildConfig` | A configuration with these fields. |
 
 `defines` is how a project file puts something it computed into the binary, such as a version derived
 from git. A define names a top-level constant of the program's own modules only; a name that matches no such constant, a constant of the standard
 library included, or more than one, is refused (E3149, E3150), as is a
 constant whose initializer is something other than a plain string literal (E3151). A `--define` on the
 command line wins over the described build's.
+
+## ForeignLibrary
+
+A C library whose foreign type a build writes from the library's header, listed in the `foreignLibraries`
+of `Build.build` or of a `BuildConfig`. `header`, `library`, `output` and each of `includes` are read
+against the project file's directory. `maxon build`, `run` and `test` write what the file of declarations lacks, change
+no line that is there, and fail where a declaration is not what the header or the library has, save that a function which
+a library that this one needs may have is a warning; see
+[C Libraries of a Project](/docs/language/build-system/#c-libraries-of-a-project) and the
+[CLI reference](/docs/cli/project-structure/#c-libraries).
+
+```maxon
+// app.maxproj
+export function app() returns ExitCode
+	let sqlite = ForeignLibrary.create("Sqlite", header: "vendor/sqlite3.h", library: "vendor/sqlite3.dll", output: "src/sqlite/sqlite.maxon", only: ["sqlite3_open", "sqlite3_close"])
+	Build.build("src", foreignLibraries: [sqlite])
+	return 0
+end 'app'
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `name` | `String` | The name of the foreign type. |
+| `header` | `String` | The C header that declares the functions. It is a path, and is not searched for in `includes`. |
+| `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`. A static library is refused. |
+| `output` | `String` | The `.maxon` file of the declarations. |
+| `only` | `StringArray` | Patterns of the names of the functions to declare, where `*` is any run of characters; empty for every function that can be written. |
+| `includes` | `StringArray` | Directories to search for the headers that `header` includes. |
+| `macros` | `StringArray` | C macros the header is read with, each `<name>[=<value>]`, as `1` where no value is given. |
+| `target` | `String` | The one target the entry is for, spelled as `--target=` spells it. Empty means every target. |
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `ForeignLibrary.create(name String, header String, library String, output String, only StringArray = empty, includes StringArray = empty, macros StringArray = empty, target String = "")` | `ForeignLibrary` | An entry with these fields. |
+
+The build refuses, for every target, an entry that states no `name`, `header`, `library` or `output`; one whose
+`name` cannot be the name of a type, or that has a macro whose name is not one of C or whose value runs on past
+its line (by a line end, a `\` at its end or a comment left open); one with a
+`target` that the compiler does not have; one whose `output` does not end in `.maxon`, lies outside the
+build's source root or lies in a directory the build does not read (a name that starts with `.`, `bin`,
+`obj`, or a directory that holds `.maxonignore`); and two entries that write one file for one target,
+including one with no `target` beside one with it. An entry beside `directory` is refused: the delegated
+project states its own.
+
+A build for an entry's target fails ([E3939](/docs/cli/error-codes/#e3939--foreignentry)) where its header or its library cannot be
+read. To build where they are absent, put the entry in the list only where they are there, with `File.exists` in the project
+file: the build then compiles the declarations as they are.

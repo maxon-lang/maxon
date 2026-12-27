@@ -1,9 +1,9 @@
 // A build's record: what `build` keeps, under the cache root, of the output it delivers (Options.deliversBuild), so that a build
 // of an output that nothing it was made from has changed since says Up to date and compiles nothing. The record holds the
 // digest of the build's options (BuildKeyInputs), the compiler's identity, each file the build read with the digest of the
-// bytes it read, each directory its discovery listed with the digest of what the listing admitted, each path at which the
-// reader of C headers found nothing, and each file the build wrote with its digest as written. Freshness is decided by those
-// contents and by what is there alone, never by a file's time.
+// bytes it read, each directory its discovery listed with the digest of what the listing admitted, each path that was asked
+// for its C libraries with what was found there, and each file the build wrote with its digest as written. Freshness is decided
+// by those contents and by what is there alone, never by a file's time.
 
 let buildRecordsFolder = "builds"
 
@@ -11,7 +11,7 @@ let buildRecordExtension = ".mxbr"
 
 let buildRecordMagic = "maxon build record"
 
-let buildRecordFormat = 4 as Count
+let buildRecordFormat = 5 as Count
 
 // compiledReport and upToDateReport start the one line a delivered build writes on standard output, and waitingReport the line
 // it writes on standard error when another build holds its output: tests/servers/cli's build cases match them.
@@ -21,8 +21,8 @@ let upToDateReport = "Up to date -> "
 
 let waitingReport = "waiting for another build of "
 
-// fileInputTag, listingInputTag, libraryWordsInputTag and absentInputTag write which kind of input a record holds
-// (RecordedInput).
+// fileInputTag, listingInputTag, libraryWordsInputTag and askedInputTag write which kind of input a record holds
+// (RecordedInput). absentInputTag writes a path with nothing there (writeAskedPath).
 let fileInputTag = 0 as Count
 
 let listingInputTag = 1 as Count
@@ -30,6 +30,8 @@ let listingInputTag = 1 as Count
 let libraryWordsInputTag = 2 as Count
 
 let absentInputTag = 3 as Count
+
+let askedInputTag = 4 as Count
 
 // everyEntryTag, suffixedEntriesTag and namedEntryTag write which entries a recorded listing read (project.EntryNames).
 let everyEntryTag = 0 as Count
@@ -64,13 +66,13 @@ end 'sourceReadsOf'
 // digest of its bytes; a directory its discovery listed, with the entries the listing admitted and their digest; or the words of
 // the library's modules, by the files of the modules, with their digest (reachDigest), which decide which modules the program
 // reaches beside the files the record holds of them, and which the record reads from the library's names index, kept by the
-// files' times, or a scan of the files where the index is not kept for them; or a path at which the reader of C headers
-// found nothing.
+// files' times, or a scan of the files where the index is not kept for them; or a path that was asked for the build's C libraries,
+// with what was found there, as their agreement keeps it.
 union RecordedInput
 	file(read SourceRead)
 	listing(listed project.RecordedListing)
 	libraryWords(files LibraryFiles, digest table.Digest)
-	absent(path String)
+	asked(path cheader.AskedPath)
 end 'RecordedInput'
 
 typealias RecordedInputs = Array with RecordedInput
@@ -88,6 +90,28 @@ type KeyedDefine
 end 'KeyedDefine'
 
 typealias KeyedDefines = Array with KeyedDefine
+
+// KeyedForeignEntry is a C library of the build as its key holds it (projectfile.ForeignEntry), its paths absolute.
+type KeyedForeignEntry
+	var name as String
+	var header as String
+	var library as String
+	var output as String
+	var only as ast.StringList
+	var includes as ast.StringList
+	var macros as ast.StringList
+	var targets as String
+
+	static function of(entry projectfile.ForeignEntry) returns KeyedForeignEntry
+		var includes = ast.StringList.create(0)
+		for directory in entry.includes 'includes'
+			includes.push(project.absolutePath(directory))
+		end 'includes'
+		return KeyedForeignEntry{name: entry.name.clone(), header: project.absolutePath(entry.header), library: project.absolutePath(entry.library), output: project.absolutePath(entry.output), only: entry.only.clone(), includes: includes, macros: entry.macros.clone(), targets: entry.targetWords()}
+	end 'of'
+end 'KeyedForeignEntry'
+
+typealias KeyedForeignEntries = Array with KeyedForeignEntry
 
 // KeyedPlace is what a build's key holds of a directory the build may have found: the root of the project its files of tests are
 // read in (Options.testsRoot), and each directory of its home. A place is held absolute: a build from another working directory
@@ -128,6 +152,7 @@ type BuildKeyInputs
 	var attachable as bool
 	var productVersion as VersionParts
 	var defines as KeyedDefines
+	var foreignLibraries as KeyedForeignEntries
 	var entry as ast.ProgramEntry
 	var runsTests as bool
 	var testsUnder as String
@@ -157,7 +182,11 @@ type BuildKeyInputs
 		for define in options.defines 'defines'
 			defines.push(KeyedDefine.make(define.name.clone(), value: define.value.clone()))
 		end 'defines'
-		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: keyedPlace(options.testsRoot), stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary, home: KeyedHome.of(options.home), program: project.absolutePath(program)}
+		var foreignLibraries = KeyedForeignEntries.create(0)
+		for library in options.foreignLibraries 'foreignLibraries'
+			foreignLibraries.push(KeyedForeignEntry.of(library))
+		end 'foreignLibraries'
+		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, foreignLibraries: foreignLibraries, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: keyedPlace(options.testsRoot), stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary, home: KeyedHome.of(options.home), program: project.absolutePath(program)}
 	end 'of'
 end 'BuildKeyInputs'
 
@@ -171,17 +200,16 @@ function buildKeyOf(options Options, compiler table.Digest, program String) retu
 end 'buildKeyOf'
 
 // BuildPlan is where a delivered build keeps its record, the digests the record is held to, and what the build read before its
-// compile began: the directories its discovery listed, the runtime's files and what was read for the C libraries.
+// compile began: the directories its discovery listed and the runtime's files.
 type BuildPlan
 	var record as String
 	var key as table.Digest
 	var compiler as table.Digest
 	var listings as project.RecordedListings
 	var runtime as SourceReads
-	var foreign as RecordedInputs
 
 	static function make(consumes record String, consumes key table.Digest, consumes compiler table.Digest) returns BuildPlan
-		return BuildPlan{record: record, key: key, compiler: compiler, listings: project.RecordedListings.create(0), runtime: SourceReads.create(0), foreign: RecordedInputs.create(0)}
+		return BuildPlan{record: record, key: key, compiler: compiler, listings: project.RecordedListings.create(0), runtime: SourceReads.create(0)}
 	end 'make'
 end 'BuildPlan'
 
@@ -208,28 +236,6 @@ function planWithReads(consumes plan BuildPlan, listings project.RecordedListing
 	return read
 end 'planWithReads'
 
-// readForForeignLibraries keeps in the plan of recording what was read for the C libraries of a build's foreignLibraries:
-// each file read, a header or a library, with the digest of the bytes read (project.contentDigest), and each path where the
-// reader of headers found nothing. A call adds to what the calls before it kept, and no later prepare of the build drops it.
-function readForForeignLibraries(mutates recording BuildRecording, files SourceReads, absent ast.StringList)
-	let was = exchange(recording, value: BuildRecording.unkept)
-	match consumes was 'recording'
-		kept(plan) then recording = BuildRecording.kept(planWithForeign(plan, files: files, absent: absent))
-		unkept then return
-	end 'recording'
-end 'readForForeignLibraries'
-
-function planWithForeign(consumes plan BuildPlan, files SourceReads, absent ast.StringList) returns BuildPlan
-	var read = plan
-	for file in files 'files'
-		read.foreign.push(RecordedInput.file(file.clone()))
-	end 'files'
-	for path in absent 'absent'
-		read.foreign.push(RecordedInput.absent(path.clone()))
-	end 'absent'
-	return read
-end 'planWithForeign'
-
 // discoveryWalk is the walk of a build's runtime and discovery: one that records each directory it lists where the build keeps a
 // record, so that an entry added or removed is seen.
 function discoveryWalk(recording BuildRecording) returns project.Walk
@@ -243,7 +249,7 @@ end 'discoveryWalk'
 // such build holds the output's lock (heldOutputLock) from before its decision until its set is placed and its record written,
 // so that two builds of one output never place it at once, whether or not the cache keeps a record of it.
 function deliveredBuild(path String, output String, options Options) returns ExitCode throws ast.OutputRefusal
-	if not options.deliversBuild then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	if not options.deliversBuild then return declaredBuild(path, output: output, options: options)
 	var lock = try heldOutputLock(output)
 	let code = lockedBuild(path, output: output, options: options)
 	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
@@ -282,7 +288,7 @@ function recordedBuild(path String, output String, options Options, compiler tab
 	_ = deleteAll([record.clone()])
 	var planned = options.clone()
 	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: compiler.clone()))
-	return buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
+	return declaredBuild(path, output: output, options: planned)
 end 'recordedBuild'
 
 // decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
@@ -328,7 +334,7 @@ end 'unidentifiedBuild'
 // unrecordedBuild is the delivered build of path to output that keeps no record, for reason.
 function unrecordedBuild(path String, output String, options Options, reason CompileReason) returns ExitCode
 	logCompiling(options, output: output, reason: reason)
-	return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	return declaredBuild(path, output: output, options: options)
 end 'unrecordedBuild'
 
 // heldOutputLock is the lock of the builds of output (ast.outputLockOf), taken at once where no other build holds it, and
@@ -340,17 +346,46 @@ function heldOutputLock(output String) returns FileLock throws ast.OutputRefusal
 	let at = try ast.outputPathOf(output)
 	try ast.refuseDirectoryAtOutput(at)
 	let lock = ast.outputLockOf(at)
-	let staging = try lock.parent() otherwise panic("driver: the lock {lock.path} lies in no directory")
-	try ast.makeStaging(staging) otherwise (e) 'unmade'
+	return try heldBuildLock(lock, line: "{waitingReport}{output}") otherwise (e) 'unlocked'
 		match e 'why'
 			unreachable(reason) then throw ast.OutputRefusal.unwritable(output.clone(), reason: reason.clone())
-			refused(error) then throw lockRefusal(output, lock: lock, reason: ast.createRefusal(error))
+			refused(reason) then throw lockRefusal(output, lock: lock, reason: reason)
 		end 'why'
-	end 'unmade'
-	return try FileLock.acquireAnnouncing(lock.clone(), kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
-		throw lockRefusal(output, lock: lock, reason: ast.writeRefusal(e))
 	end 'unlocked'
 end 'heldOutputLock'
+
+// BuildLockRefusal is why a lock of a build was not taken: its directory cannot be reached, or the system refused the directory or
+// the lock.
+union BuildLockRefusal implements Error
+	unreachable(reason String)
+	refused(reason String)
+
+	function reason() returns String
+		return match self 'refusal'
+			unreachable(reason) gives reason.clone()
+			refused(reason) gives reason.clone()
+		end 'refusal'
+	end 'reason'
+end 'BuildLockRefusal'
+
+// heldBuildLock is the lock at lock, in a directory that is made where it is missing, taken at once where no other build holds
+// it, and otherwise after writing line once to standard error.
+//
+// A build takes its locks in one order, so that two builds never wait for each other: the lock of its output (heldOutputLock),
+// which it holds until its record is written, and then that of its project's C declarations (heldDeclarationsLock), which it gives
+// up before the compile of its program. It holds neither while a program of the user runs, which may build the same project.
+function heldBuildLock(lock FilePath, line String) returns FileLock throws BuildLockRefusal
+	let dir = try lock.parent() otherwise panic("driver: the lock {lock.path} lies in no directory")
+	try ast.makeStaging(dir) otherwise (e) 'unmade'
+		match e 'why'
+			unreachable(reason) then throw BuildLockRefusal.unreachable(reason.clone())
+			refused(error) then throw BuildLockRefusal.refused(ast.createRefusal(error))
+		end 'why'
+	end 'unmade'
+	return try FileLock.acquireAnnouncing(lock.clone(), kind: FileLockKind.exclusive, line: line, stream: LogStream.standardError) otherwise (e) 'unlocked'
+		throw BuildLockRefusal.refused(ast.writeRefusal(e))
+	end 'unlocked'
+end 'heldBuildLock'
 
 // lockRefusal is the E6002 of a build of output whose lock could not be taken, for reason.
 function lockRefusal(output String, lock FilePath, reason String) returns ast.OutputRefusal
@@ -386,7 +421,7 @@ union CompileReason
 	sourceMissing(path String)
 	listingChanged(dir String)
 	libraryWordsChanged
-	// headerAppeared is a file at a path where the reader of C headers found nothing.
+	// headerAppeared is a file at a path where the look for a C header or library found nothing.
 	headerAppeared(path String)
 	outputChanged(path String)
 	outputMissing(path String)
@@ -456,20 +491,28 @@ union CompileReason
 end 'CompileReason'
 
 // deliverBuild ends a delivered build that succeeded: it keeps the build's record of the files its link placed (delivered)
-// where the build plans one, then says Compiled. Every file is placed by then, and their digests are read back as placed.
-function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, code ExitCode)
+// where the build plans one and foreign, what it read for its C libraries, tells a later one what changes, then says Compiled.
+// Every file is placed by then, and their digests are read back as placed.
+function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, foreign ForeignInputs, code ExitCode)
 	if code != 0 or not c.options.deliversBuild then return
 	match c.options.buildRecord 'recording'
-		kept(plan) then keepBuildRecord(plan, written: placedFiles(delivered), inputs: inputsOf(plan, c: c, known: known))
+		kept(plan) then keepRecordOf(plan, c: c, written: placedFiles(delivered), known: known, foreign: foreign)
 		unkept then break
 	end 'recording'
 	print("{compiledReport}{c.output}\n")
 end 'deliverBuild'
 
-// inputsOf are the inputs the build of the compile c read, which its record holds in one list with what was read for the C
-// libraries (keepBuildRecord): the runtime's files, which it read before its compile, those of each module its compile parsed,
-// each directory its discovery listed, and the words of the library's modules where it compiled the library.
-function inputsOf(plan BuildPlan, c Compile, known Known) returns RecordedInputs
+function keepRecordOf(plan BuildPlan, c Compile, written ast.StringList, known Known, foreign ForeignInputs)
+	match foreign 'foreign'
+		read(paths) then keepBuildRecord(plan, written: written, inputs: inputsOf(plan, c: c, known: known, foreign: paths))
+		untold then return
+	end 'foreign'
+end 'keepRecordOf'
+
+// inputsOf are the inputs the build of the compile c read, which its record holds in one list: the runtime's files, which it
+// read before its compile, those of each module its compile parsed, each directory its discovery listed, the words of the
+// library's modules where it compiled the library, and foreign, what was asked for its C libraries.
+function inputsOf(plan BuildPlan, c Compile, known Known, foreign cheader.AskedPaths) returns RecordedInputs
 	var inputs = RecordedInputs.create(0)
 	for read in plan.runtime 'runtime'
 		inputs.push(RecordedInput.file(read.clone()))
@@ -483,6 +526,9 @@ function inputsOf(plan BuildPlan, c Compile, known Known) returns RecordedInputs
 		inputs.push(RecordedInput.listing(listed.clone()))
 	end 'listings'
 	if not c.libraryFiles.isEmpty() then inputs.push(RecordedInput.libraryWords(c.libraryFiles.clone(), digest: compiledReach(c, known: known)))
+	for path in foreign 'foreign'
+		inputs.push(RecordedInput.asked(path.clone()))
+	end 'foreign'
 	return inputs
 end 'inputsOf'
 
@@ -494,9 +540,8 @@ function placedFiles(delivered Option with ast.Delivery) returns ast.StringList
 	end 'delivered'
 end 'placedFiles'
 
-// keepBuildRecord writes the record of plan, of a build that read inputs, and for its C libraries what the plan holds, and
-// wrote written, whole (replaceWhole), and keeps the records' directory bounded; a written file that cannot be read back
-// keeps no record.
+// keepBuildRecord writes the record of plan, of a build that read inputs and wrote written, whole (replaceWhole), and keeps
+// the records' directory bounded; a written file that cannot be read back keeps no record.
 function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs RecordedInputs)
 	var outputs = SourceReads.create(0)
 	for path in written 'written'
@@ -510,13 +555,10 @@ function keepBuildRecord(plan BuildPlan, written ast.StringList, inputs Recorded
 	w.count(buildRecordFormat)
 	w.digest(plan.key)
 	w.digest(plan.compiler)
-	w.count(inputs.count() + plan.foreign.count())
+	w.count(inputs.count())
 	for input in inputs 'inputs'
 		writeInput(w, input: input)
 	end 'inputs'
-	for input in plan.foreign 'foreign'
-		writeInput(w, input: input)
-	end 'foreign'
 	writeReads(w, reads: outputs)
 	let at = try FilePath.from(plan.record) otherwise return
 	try replaceWhole(at, bytes: w.bytes, mode: FilePermission.normal, sweep: BesideSweep.byDirectoryOwner) otherwise ignore
@@ -528,7 +570,7 @@ function writeInput(mutates w table.ByteWriter, input RecordedInput)
 		file(read) then writeFileInput(w, read: read)
 		listing(listed) then writeListingInput(w, listed: listed)
 		libraryWords(files, digest) then writeLibraryWordsInput(w, files: files, digest: digest)
-		absent(path) then writeAbsentInput(w, path: path)
+		asked(path) then writeAskedInput(w, asked: path)
 	end 'input'
 end 'writeInput'
 
@@ -556,6 +598,11 @@ function writeLibraryWordsInput(mutates w table.ByteWriter, files LibraryFiles, 
 	end 'modules'
 	w.digest(digest)
 end 'writeLibraryWordsInput'
+
+function writeAskedInput(mutates w table.ByteWriter, asked cheader.AskedPath)
+	w.count(askedInputTag)
+	writeAskedPath(w, asked: asked)
+end 'writeAskedInput'
 
 function writeAbsentInput(mutates w table.ByteWriter, path String)
 	w.count(absentInputTag)
@@ -669,23 +716,38 @@ end 'RecordedFiles'
 
 // inputChange reads an input of the build from r, and is why the build compiles where the input no longer holds what the build
 // read, or none where it does: a file its bytes, a listing the entries it admitted, the library the words of its modules, read
-// as a compile by compiler with its cache at cacheDir reads them (reachNow), and an absent path still nothing to read.
+// as a compile by compiler with its cache at cacheDir reads them (reachNow), and a path asked for a C library what an agreement
+// is held to (pathChange).
 function inputChange(mutates r table.ByteReader, compiler table.Digest, cacheDir String) returns Option with CompileReason
 	let tag = r.count()
 	if tag == fileInputTag then return fileChange(r, of: RecordedFiles.read)
 	if tag == listingInputTag then return listingChange(r)
 	if tag == libraryWordsInputTag then return libraryWordsChange(r, compiler: compiler, cacheDir: cacheDir)
-	if tag == absentInputTag then return absenceChange(r)
+	if tag == askedInputTag then return askedChange(r)
 	return Option.some(CompileReason.recordBroken)
 end 'inputChange'
 
-// absenceChange reads an absent path from r, and is why the build compiles where the reader of C headers no longer finds
-// nothing there (isNothingToRead).
-function absenceChange(mutates r table.ByteReader) returns Option with CompileReason
-	let path = r.text()
-	if r.broken then return Option.some(CompileReason.recordBroken)
-	return Option.none if isNothingToRead(path) else Option.some(CompileReason.headerAppeared(path))
-end 'absenceChange'
+function askedChange(mutates r table.ByteReader) returns Option with CompileReason
+	let asked = readAskedPath(r)
+	if r.broken or not asked.isSome() then return Option.some(CompileReason.recordBroken)
+	let change = pathChange(asked.unwrap(), headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
+	if not change.isSome() then return Option.none
+	return Option.some(match change.unwrap() 'change'
+		headerChanged(path) gives CompileReason.sourceChanged(path.clone())
+		headerMissing(path) gives CompileReason.sourceMissing(path.clone())
+		headerAppeared(path) gives CompileReason.headerAppeared(path.clone())
+		noAgreement or
+		agreementFormat or
+		agreementUnreadable or
+		compilerChanged or
+		entryChanged or
+		standardLibraryChanged or
+		declarationsChanged or
+		crossingChanged or
+		rebuildRequested or
+		noCache gives panic("driver: a path that changed for no reason of a path")
+	end 'change')
+end 'askedChange'
 
 function listingChange(mutates r table.ByteReader) returns Option with CompileReason
 	let dir = r.text()

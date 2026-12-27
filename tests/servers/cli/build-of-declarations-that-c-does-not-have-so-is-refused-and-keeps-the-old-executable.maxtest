@@ -1,0 +1,189 @@
+// What a build says of declarations that are not what the C library has, and what it leaves as it was.
+
+let PairModuleName = "src/shapes/Pair.maxon"
+
+let PairHeader = "typedef struct pair \{\n\tint first;\n\tint second;\n\} pair;\nint total(int a, int b);\nint total_of_every_row(const pair *rows);\n"
+
+let PairFields = "\texport let first as CInt\n\texport let second as CInt\n"
+
+let PairRows = "\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(rows shapes.Pair) returns CInt\n"
+
+function pairModule(fields String) returns String
+	return "export type Pair\n{fields}end 'Pair'\n"
+end 'pairModule'
+
+// expectKeptOutput holds the last build, which failed, to leaving the executable of the one before it, and the declarations, as
+// they were.
+function expectKeptOutput(project ForeignBuild, executable ByteArray, declarations String, what String) throws TestFailure
+	try Expect.isTrue(harness.fileBytes(project.executable()).equals(executable), message: "{what} replaced the executable")
+	try Expect.equal(project.declarations(), expected: declarations, message: "{what} wrote the declarations")
+end 'expectKeptOutput'
+
+test 'a build with a declaration that differs from the header names the entry, the file and the fix, and keeps the old executable'
+	let project = ForeignBuild.stagedIn("differs", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n"))
+	_ = try project.built("the first build")
+	let executable = harness.fileBytes(project.executable())
+	project.write(ForeignHeaderName, content: "int total(int a, long long b);\n")
+	let declarations = project.declarations()
+	let wanted = [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from {ForeignHeaderName}:1: parameter 2 'b' is CInt here and long long there", "`Total`", harness.StagedProjectFileName, "delete it and build again"]
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the build over a header that changed")
+	try expectKeptOutput(project, executable: executable, declarations: declarations, what: "the build over a header that changed")
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: wanted, what: "the same build again")
+	project.discard()
+end 'a build with a declaration that differs from the header names the entry, the file and the fix, and keeps the old executable'
+
+test 'a build that would add a function beside one that differs writes nothing'
+	let project = ForeignBuild.stagedIn("differs-and-lacks", header: "int total(int a, long long b);\nint total_of_every_row(int a);\n", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n"))
+	let declarations = project.declarations()
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from"], what: "the build")
+	try Expect.equal(project.declarations(), expected: declarations, message: "the build wrote beside a declaration that differs")
+	project.discard()
+end 'a build that would add a function beside one that differs writes nothing'
+
+test 'a build after an edit of a record of another module that a foreign function takes is refused'
+	let project = ForeignBuild.stagedIn("record", header: PairHeader, more: [harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals(PairRows)), harness.TreeFile.make(PairModuleName, content: pairModule(PairFields))])
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	let executable = harness.fileBytes(project.executable())
+	project.write("src/shapes/Other.maxon", content: "export type Unrelated\n\texport let first as CInt\nend 'Unrelated'\n")
+	_ = try project.expectSkipped("the build after an edit of a type that no foreign function reaches")
+	let after = harness.fileBytes(project.executable())
+	try Expect.isFalse(after.isEmpty() or executable.isEmpty(), message: "a build wrote no executable")
+	project.write(PairModuleName, content: pairModule("{PairFields}\texport let third as CInt\n"))
+	let said = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "3:2"), "'total_of_every_row' differs from"], what: "the build after the record gained a field")
+	try expectReading(said, reason: "crossingChanged", what: "the build after the record gained a field")
+	try Expect.isTrue(harness.fileBytes(project.executable()).equals(after), message: "the refused build replaced the executable")
+	project.discard()
+end 'a build after an edit of a record of another module that a foreign function takes is refused'
+
+test 'a build after an edit of a constant beside the declarations that the header has otherwise is refused'
+	let project = ForeignBuild.stagedIn("constant", header: "#define LIMIT 9\nint total(int a, int b);\n", more: [harness.TreeFile.make("src/clib/Limit.maxon", content: "let LIMIT = 9 as CInt\n"), harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals("\tforeign function total(a CInt, b CInt) returns CInt\n"))])
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	project.write("src/clib/Limit.maxon", content: "// A comment that moves the line.\nlet LIMIT = 7 as CInt\n")
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn("src/clib/Limit.maxon", at: "2:1"), "'LIMIT' differs from {ForeignHeaderName}:1: it is 7 here and 9 there"], what: "the build after the constant changed")
+	project.discard()
+end 'a build after an edit of a constant beside the declarations that the header has otherwise is refused'
+
+test 'a build that compares over modules the build cache restored finds what a cold one finds'
+	let project = ForeignBuild.stagedIn("restored", header: "#define LIMIT 9\nint total(int a, int b);\n", more: [harness.TreeFile.make("src/clib/Limit.maxon", content: "let LIMIT = other.Nine as CInt\n"), harness.TreeFile.make("src/other/Nine.maxon", content: "export let Nine = 9\n"), harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals("\tforeign function total(a CInt, b CInt) returns CInt\n"))])
+	_ = try project.expectRead("noAgreement", what: "the first build")
+	harness.removeFile(try project.agreement())
+	project.write(ForeignMainName, content: printingSum("restored "))
+	_ = try project.expectRead("noAgreement", what: "the build over restored modules")
+	try project.expectRuns("restored {ForeignSum}", what: "the build over restored modules")
+	project.write(ForeignHeaderName, content: "#define LIMIT 8\nint total(int a, int b);\n")
+	project.write(ForeignMainName, content: printingSum("again "))
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: ["'LIMIT' differs from {ForeignHeaderName}:1: it is 9 here and 8 there"], what: "the build over restored modules and a header that changed")
+	project.discard()
+end 'a build that compares over modules the build cache restored finds what a cold one finds'
+
+// Each library that the linker of macOS makes needs the system library, which is no file there: a function that the library lacks may
+// come from it, so it is never known to be missing.
+#if os(macOS)
+	test 'a build of a declared function that the library does not have warns of the system library that was not read'
+		let project = ForeignBuild.stagedIn("lacking", header: BothTotalsHeader, more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
+		_ = try project.built("the first build")
+		harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
+		let said = try compiledSaying(project.build(), what: "the build over a library that lost a function")
+		let isWarned = said.split("\n").containsWhere(function(line String) gives line.startsWith("warning: ") and line.contains("'total_of_every_row'") and line.contains("/usr/lib/libSystem.B.dylib"))
+		try Expect.isTrue(isWarned, message: "the build does not warn of 'total_of_every_row' naming the system library:\n{said}")
+		project.discard()
+	end 'a build of a declared function that the library does not have warns of the system library that was not read'
+#else
+	test 'a build of a declared function that the library does not have is refused'
+		let project = ForeignBuild.stagedIn("lacking", header: BothTotalsHeader, more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
+		_ = try project.built("the first build")
+		harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
+		_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "3:2"), "has no 'total_of_every_row'", "`Total`", harness.StagedProjectFileName], what: "the build over a library that lost a function")
+		project.discard()
+	end 'a build of a declared function that the library does not have is refused'
+#endif
+
+test 'a build of a declared function that the header does not declare is refused'
+	let project = ForeignBuild.stagedIn("undeclared", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "3:2"), "'total_of_every_row' is in no given header", "`Total`"], what: "the build of a function that the header does not declare")
+	project.discard()
+end 'a build of a declared function that the header does not declare is refused'
+
+// ForwardLibrary needs and re-exports others of its directory, of which NeededLibrary is one.
+let ForwardLibrary = "libforward-macho-arm64.dylib"
+
+let NeededLibrary = "librow-cpp-macho-arm64.dylib"
+
+test 'a build of a function that may be in a library which was not read compiles, and warns naming that library'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{ForwardLibrary}\", output: \"{ForeignDeclarationsName}\")"
+	let declared = "foreign type Total has library \"{ForwardLibrary}\"\n\tforeign function total_gone(a CInt) returns CInt\nend 'Total'\n"
+	let project = ForeignBuild.stagedIn("unread-library", header: "int total_gone(int a);\n", project: foreignProject(entry), more: [harness.TreeFile.make(ForeignDeclarationsName, content: declared)])
+	harness.writeStagedBytes(project.path(ForwardLibrary), content: checkedLibraryBytes(ForwardLibrary))
+	project.write(ForeignCallerName, content: ForeignCaller.replace("lib.total(2, b: 3)", with: "lib.total_gone(2)"))
+	let first = try compiledSaying(project.build(["--target=arm64-macos"]), what: "the first build")
+	try expectReading(first, reason: "noAgreement", what: "the first build")
+	try expectUnreadWarning(first, what: "the first build")
+	project.write(ForeignMainName, content: printingSum("again "))
+	let second = try compiledSaying(project.build(["--target=arm64-macos"]), what: "the build that leaves the comparison out")
+	try expectOnce(second, needle: NoCReading, what: "the build that leaves the comparison out")
+	try expectUnreadWarning(second, what: "the build that leaves the comparison out")
+	project.discard()
+end 'a build of a function that may be in a library which was not read compiles, and warns naming that library'
+
+function expectUnreadWarning(said String, what String) throws TestFailure
+	let isWarned = said.split("\n").containsWhere(function(line String) gives line.startsWith("warning: ") and line.contains("'total_gone'") and line.contains(NeededLibrary))
+	try Expect.isTrue(isWarned, message: "{what} does not warn of 'total_gone' naming {NeededLibrary}:\n{said}")
+end 'expectUnreadWarning'
+
+let OpenHeader = "int total(int *a, int b);\n"
+
+test 'a build with an open mark is refused, and keeps the declarations that it wrote'
+	let project = ForeignBuild.stagedIn("marked", header: OpenHeader)
+	let said = try project.expectRefused(project.build(), code: "E3011", wanted: ["wrote {ForeignDeclarationsName}: `Total`, 1 function of total.h for {HostTargetName}\n", "1 place to decide, marked in the file with its choices:\n"], what: "the build of a header that leaves a place to decide")
+	try Expect.isTrue((try said.split("error E3011").first() otherwise panic("a text splits into nothing")).contains("wrote "), message: "the build says what it wrote after its error:\n{said}")
+	try Expect.isTrue(project.declarations().contains("Decide"), message: "the build did not keep the marks:\n{project.declarations()}")
+	try Expect.isFalse(File.exists(project.executable()), message: "the refused build wrote an executable")
+	let written = project.declarations()
+	_ = try project.expectRefused(project.build(), code: "E3011", wanted: StringArray.create(0), what: "the build after it")
+	try Expect.equal(project.declarations(), expected: written, message: "the second build wrote the marks again")
+	project.discard()
+end 'a build with an open mark is refused, and keeps the declarations that it wrote'
+
+function missingWanted(path String) returns StringArray
+	return ["`Total`", harness.StagedProjectFileName, path.clone(), "if File.exists("]
+end 'missingWanted'
+
+test 'a build with a missing header is refused naming it, and so is one with a missing library'
+	let project = ForeignBuild.stagedIn("missing", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n"))
+	harness.removeFile(project.path(ForeignHeaderName))
+	_ = try project.expectRefused(project.build(), code: "E3939", wanted: missingWanted(ForeignHeaderName), what: "the build with no header")
+	project.write(ForeignHeaderName, content: OneTotalHeader)
+	harness.removeFile(project.path(HostTotalLibrary))
+	_ = try project.expectRefused(project.build(), code: "E3939", wanted: missingWanted(HostTotalLibrary), what: "the build with no library")
+	try Expect.isFalse(File.exists(project.executable()), message: "a refused build wrote an executable")
+	project.discard()
+end 'a build with a missing header is refused naming it, and so is one with a missing library'
+
+test 'a build over a header that cannot be read to its end is refused where the reader stopped'
+	let project = ForeignBuild.stagedIn("unreadable", header: "int total(int a, int b);\n#error \"not for this compiler\"\n")
+	_ = try project.expectRefused(project.build(), code: "E3939", wanted: ["error E3939: {ForeignHeaderName}:2:", "`Total`", harness.StagedProjectFileName], what: "the build over a header with an #error")
+	project.discard()
+end 'a build over a header that cannot be read to its end is refused where the reader stopped'
+
+test 'a build that writes a file for the first time asks for the library of each entry that shares it'
+	let entries = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"total.dll\", output: \"{ForeignDeclarationsName}\", target: \"x64-windows\"), ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"libtotal-elf-x64.so\", output: \"{ForeignDeclarationsName}\", target: \"x64-linux\")"
+	let project = ForeignBuild.stagedIn("shared", project: foreignProject(entries))
+	for library in ["total.dll", "libtotal-elf-x64.so"] 'staged'
+		harness.writeStagedBytes(project.path(library), content: checkedLibraryBytes(library))
+	end 'staged'
+	harness.removeFile(project.path("libtotal-elf-x64.so"))
+	_ = try project.expectRefused(project.build(["--target=x64-windows"]), code: "E3939", wanted: ["libtotal-elf-x64.so", "x64-linux", "if File.exists("], what: "the first build, with the library of the other entry missing")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "a refused build wrote the declarations")
+	project.write(ForeignDeclarationsName, content: "foreign type Total has library \"total.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n")
+	_ = try compiledSaying(project.build(["--target=x64-windows"]), what: "the build over declarations that are there")
+	project.discard()
+end 'a build that writes a file for the first time asks for the library of each entry that shares it'
+
+test 'a build of an entry that File.exists leaves out compiles the committed declarations'
+	let project = ForeignBuild.stagedIn("left-out", project: "export function build() returns ExitCode\n\tvar libraries = ForeignLibraryArray.create(0)\n\tlet header = try FilePath.from(\"{ForeignHeaderName}\") otherwise panic(\"no path\")\n\tif File.exists(header) then libraries.push({totalEntry()})\n\tBuild.build(\"src\", output: \"program\", foreignLibraries: libraries)\n\treturn 0\nend 'build'\n", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n"))
+	harness.removeFile(project.path(ForeignHeaderName))
+	let said = try project.built("the build of an entry that is left out")
+	try Expect.isFalse(said.contains("build.declarations="), message: "the build read an entry that is left out:\n{said}")
+	try project.expectRuns(ForeignSum, what: "the build of an entry that is left out")
+	project.discard()
+end 'a build of an entry that File.exists leaves out compiles the committed declarations'

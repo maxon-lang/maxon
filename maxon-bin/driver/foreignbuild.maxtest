@@ -1,0 +1,42 @@
+// What a build does with its declarations where another program writes them, or their header, in the middle of it.
+
+test 'declarations that changed after they were planned are not written over'
+	var case = AgreementCase.linux("write-changed")
+	writeIn(case.dir, name: "total.h", content: engineHeader)
+	let plan = askedPlan(case.asked(), options: case.options).plan.clone()
+	if not plan.written().isSome() then panic("the declarations lack nothing")
+	let edited = "// An edit in the meantime.\n{textIn(case.dir.join("program"), name: "decls.maxon")}"
+	case.writeDeclarations(edited)
+	var errs = diag.ErrorList.create(0)
+	writePlans([plan], errs: errs)
+	if errs.count() != 1 then panic("the write over an edit says {errs.count()} errors: {joinErrors(errs)}")
+	table.assertEqStr(textIn(case.dir.join("program"), name: "decls.maxon"), expected: edited, label: "the declarations")
+	case.ended()
+end 'declarations that changed after they were planned are not written over'
+
+function readOf(name String, text String) returns SourceRead
+	return SourceRead.make("clib/{name}", digest: project.contentDigest(text))
+end 'readOf'
+
+test 'the texts that a plan saw are those of the compile only with the same files of the same text, tests apart'
+	let compiled = SourceReads from [readOf("decls.maxon", text: "one"), readOf("Sum.maxon", text: "two")]
+	for (seen, wanted, what) in [(SourceReads from [readOf("Sum.maxon", text: "two"), readOf("decls.maxon", text: "one"), readOf("sum.maxtest", text: "three")], true, "the same texts beside a file of tests"), (SourceReads from [readOf("decls.maxon", text: "other"), readOf("Sum.maxon", text: "two")], false, "another text"), (SourceReads from [readOf("decls.maxon", text: "one")], false, "a file less"), (SourceReads from [readOf("decls.maxon", text: "one"), readOf("Sum.maxon", text: "two"), readOf("More.maxon", text: "three")], false, "a file more")] 'texts'
+		if areSameSources(compiled, seen: seen) != wanted then panic("{what} passes for {"another" if wanted else "the same"}")
+	end 'texts'
+end 'the texts that a plan saw are those of the compile only with the same files of the same text, tests apart'
+
+test 'an error in declarations held in memory stands at the line of the file on disk'
+	let text = "a\nb\nc\n"
+	let written = "a\nnew\nb\nnew\nnew\nc\n"
+	for (line, wanted) in [(1 as Count, 1 as Count), (2, 1), (3, 2), (5, 2), (6, 3)] 'lines'
+		table.assertEqStr("{lineBefore(line, text: text, written: written)}", expected: "{wanted}", label: "the line of line {line}")
+	end 'lines'
+end 'an error in declarations held in memory stands at the line of the file on disk'
+
+test 'a path of an entry below a directory is spelled from it, and any other as it is'
+	let here = table.workingDirectory()
+	let whole = FilePath.joinedSpelling(here.path, name: "c/total.h")
+	for (written, spelled) in [("c/total.h", "c/total.h"), ("./c/total.h", "c/total.h"), (whole, "c/total.h"), ("sub/../total.h", "sub/../total.h"), ("../total.h", "../total.h"), ("./.", ".")] 'paths'
+		table.assertEqStr(pathFrom(here, path: written), expected: spelled, label: written)
+	end 'paths'
+end 'a path of an entry below a directory is spelled from it, and any other as it is'

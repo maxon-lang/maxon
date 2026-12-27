@@ -1,0 +1,46 @@
+// What `maxon test`, which compiles a copy of the sources, says of declarations that are not what the C library has: it names the
+// sources, as a build does.
+
+// CopyDirectory is in the path of every file of the copy.
+let CopyDirectory = "staged"
+
+test 'test of declarations that differ names the source and not its copy'
+	let project = ForeignBuild.stagedIn("test-differs", header: "int total(int a, long long b);\n", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n"))
+	project.stageTest()
+	let declarations = project.declarations()
+	let ran = project.testing()
+	let said = harness.withoutCarriageReturns(ran.stderr)
+	try Expect.isFalse(ran.succeeded(), message: "`maxon test` of declarations that differ passed:\n{ran.stdout}{said}")
+	try Expect.isTrue(said.contains("error E3937: "), message: "`maxon test` is not refused with E3937:\n{ran.stdout}{said}")
+	try Expect.isTrue(said.contains("{harness.spelledPath(project.path(ForeignDeclarationsName).path).path}:2:2: "), message: "the refusal does not stand at the declaration in the sources:\n{said}")
+	try Expect.isTrue(said.contains("{ForeignHeaderName}:1: parameter 2 'b' is CInt here and long long there"), message: "the refusal does not say what differs:\n{said}")
+	try Expect.isFalse(said.contains(CopyDirectory), message: "the refusal names the copy:\n{said}")
+	try Expect.equal(project.declarations(), expected: declarations, message: "`maxon test` wrote the declarations")
+	project.discard()
+end 'test of declarations that differ names the source and not its copy'
+
+test 'test says what is not decided at the source, and the build after it says it again without reading the header'
+	let project = ForeignBuild.stagedIn("test-undecided", header: UndecidedHeader, more: declaring(UndecidedRows))
+	project.stageTest()
+	let said = try project.tested("`maxon test`")
+	try expectOnce(said, needle: "{harness.spelledPath(project.path(ForeignDeclarationsName).path).path}:3:2: 'total_of_every_row' is not decided: ", what: "`maxon test`")
+	try Expect.isFalse(said.contains(CopyDirectory), message: "the warning names the copy:\n{said}")
+	let built = try project.expectSkipped("the build after `maxon test`")
+	try expectOnce(built, needle: "warning: {placeIn(ForeignDeclarationsName, at: "3:2")}'total_of_every_row' is not decided: ", what: "the build after `maxon test`")
+	project.discard()
+end 'test says what is not decided at the source, and the build after it says it again without reading the header'
+
+test 'a build says again what is not decided only where the header that it names is found'
+	let project = ForeignBuild.stagedIn("test-notice-places", header: UndecidedHeader, more: declaring(UndecidedRows))
+	project.stageTest()
+	let outside = harness.spawnCompiler([harness.BuildCommandName, project.staged.tree.filename()], staged: project.staged.root, environment: project.staged.environment())
+	try Expect.isTrue(outside.succeeded(), message: "`maxon build` of the project from outside it did not succeed:\n{outside.stdout}{outside.stderr}")
+	project.write(ForeignMainName, content: printingSum("edited "))
+	let inside = try project.expectRead("entryChanged", what: "the build in the project after one from outside it")
+	try expectOnce(inside, needle: "({ForeignHeaderName}:2)", what: "the build in the project")
+	_ = try project.tested("`maxon test` started in src", directory: "src")
+	project.write(ForeignMainName, content: printingSum("again "))
+	let built = try project.expectSkipped("the build after `maxon test` started in src")
+	try expectOnce(built, needle: "{harness.spelledPath(project.path(ForeignHeaderName).path).path}:2)", what: "the build after `maxon test` started in src")
+	project.discard()
+end 'a build says again what is not decided only where the header that it names is found'

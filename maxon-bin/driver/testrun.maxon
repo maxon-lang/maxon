@@ -1054,8 +1054,15 @@ function preparedRun(subject TestSubject, scratches scratch.Registry.handle, com
 end 'preparedRun'
 
 // buildTestBinary stages the subject in the run's scratch and compiles the staged tree into the executable of its tests at exe,
-// maxon's buildTestBinary, and is whether it was built, having said why not.
+// maxon's buildTestBinary, and is whether it was built, having said why not. The declarations of the project's C libraries are
+// followed in the sources before they are copied, so that the copy holds what was written.
 function buildTestBinary(subject TestSubject, groups TestGroups, options Options, flags TestFlags, scratch RunScratch, exe String) returns bool
+	var errs = diag.ErrorList.create(0)
+	let followed = followedOptions(subject.root, options: options, errs: errs)
+	if not errs.isEmpty() 'unfollowed'
+		_ = report(errs)
+		return saidUncompiled()
+	end 'unfollowed'
 	let staged = scratch.stagedTree()
 	var walkErrs = diag.ErrorList.create(0)
 	let problem = stageTests(subject, groups: groups, staged: staged, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
@@ -1070,7 +1077,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	let root = subject.root.clone()
 	var under = pathAt(staged, relative: relativeUnder(project.absolutePath(subjectBase(subject)), root: root))
 	if subject.isFile() then under = FilePath.joinedSpelling(under, name: ast.lastComponent(subject.file))
-	var tests = options.clone()
+	var tests = followed.clone()
 	tests.runsTests = true
 	// Only files of tests are scoped here. Source discovery already includes the generated entry.
 	tests.testsUnder = under.clone()
@@ -1082,12 +1089,15 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	tests.buildsToRun(RunImage.runner)
 	tests.countAllocations = true
 	tests.runtimeSwitches.recordsTestEnd = true
-	if buildPath(staged, output: exe, options: tests, hold: Option.none).unstopped().code != 0 'failed'
-		printError("{commandline.testCommandName}: the tests did not compile — the diagnostics above say why\n")
-		return false
-	end 'failed'
+	if buildPath(staged, output: exe, options: tests, hold: Option.none).unstopped().code != 0 then return saidUncompiled()
 	return true
 end 'buildTestBinary'
+
+// saidUncompiled is buildTestBinary of tests that did not compile, whose diagnostics are printed.
+function saidUncompiled() returns bool
+	printError("{commandline.testCommandName}: the tests did not compile — the diagnostics above say why\n")
+	return false
+end 'saidUncompiled'
 
 // mintedNames are the reserved names the staged tree's generated source declares, each as the name of the file that
 // declares it, a line break and the name (Options.minted), maxon's compilerWrittenSources.

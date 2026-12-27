@@ -1,0 +1,556 @@
+// The declarations of a project's C libraries, made to follow their headers by the compiles that `build`, `run` and `test` make:
+// before the compile each entry for its target is asked for its agreement and, where none holds, read, and what its declarations
+// lack is written (followedOptions); as the compile ends, the program that it compiled is compared, before its output is placed
+// (comparedDeclarations).
+
+let declarationsLockName = "foreign.lock"
+
+let waitingForDeclarations = "waiting for another build to write C declarations: "
+
+// agreeMessage, readingMessage and declarationsAttribute make the line that a build logs of each entry, beside the reason and the
+// path of its compile's line: tests/servers/cli's build cases match them.
+let agreeMessage = "C declarations agree"
+
+let readingMessage = "reading C header"
+
+let declarationsAttribute = "declarations"
+
+// LookFound is what is known of an entry before the compile: an agreement of which all holds but what the compiled program shows,
+// or what the entry's declarations lack.
+union LookFound
+	holds(asked AskedAgreement)
+	planned(plan AskedPlan)
+
+	// seen are the texts of the declarations' directory that this is of.
+	function seen() returns SourceReads
+		return match self 'found'
+			holds(asked) gives match asked.standing 'standing'
+				holds(_, seen) gives seen.clone()
+				reads gives panic("driver: an agreement that is read anew passes for one that holds")
+			end 'standing'
+			planned(plan) gives plan.plan.seen.clone()
+		end 'found'
+	end 'seen'
+end 'LookFound'
+
+// ForeignLook is an entry of the build's project file that is for its target, looked at before the compile.
+type ForeignLook
+	var entry as projectfile.ForeignEntry
+	var found as LookFound
+
+	static function make(entry projectfile.ForeignEntry, consumes found LookFound) returns Self
+		return Self{entry: entry.clone(), found: found}
+	end 'make'
+
+	// lacking is the plan of the look where it adds something, or none.
+	function lacking() returns Option with DeclarationsPlan
+		return match found 'found'
+			holds gives Option.none
+			planned(plan) gives Option.some(plan.plan.clone()) if plan.plan.written().isSome() else Option.none
+		end 'found'
+	end 'lacking'
+
+	function isMarked() returns bool
+		return match found 'found'
+			holds gives false
+			planned(plan) gives plan.plan.isMarked()
+		end 'found'
+	end 'isMarked'
+end 'ForeignLook'
+
+typealias ForeignLooks = Array with ForeignLook
+
+// ForeignInputs are what a build read for its C libraries, as its record holds it.
+union ForeignInputs
+	read(paths cheader.AskedPaths)
+	// untold is a build that keeps no record: a later one could not tell by it whether its declarations still are what they were.
+	untold
+end 'ForeignInputs'
+
+// declaredBuild is buildPath, whole, of the program at path, with the declarations of its C libraries followed (followedOptions).
+function declaredBuild(path String, output String, options Options) returns ExitCode
+	var errs = diag.ErrorList.create(0)
+	let followed = followedOptions(path, options: options, errs: errs)
+	if not errs.isEmpty() then return report(errs)
+	return buildPath(path, output: output, options: followed, hold: Option.none).unstopped().code
+end 'declaredBuild'
+
+// followedOptions are options for a compile of the program at path that compares the declarations of its C libraries
+// (Options.foreignLibraries), which are written first where they lack something. errs takes what keeps it from the compile.
+function followedOptions(path String, options Options, mutates errs diag.ErrorList) returns Options
+	if options.foreignLibraries.isEmpty() then return options.clone()
+	var followed = withCache(options, makesProgram: true)
+	followed.foreignLibraries = spelledFrom(table.workingDirectory(), entries: options.foreignLibraries)
+	followed.foreignLooks = freeze(followedDeclarations(path, options: followed, errs: errs))
+	return followed
+end 'followedOptions'
+
+// spelledFrom is entries with each path of theirs that lies below the directory here spelled from it. `build`, `run` and `test`
+// read one project file's paths spelled apart, and the notices that an agreement keeps hold the spelling.
+function spelledFrom(here FilePath, entries projectfile.ForeignEntries) returns projectfile.ForeignEntries
+	var spelled = projectfile.ForeignEntries.create(0)
+	for entry in entries 'entries'
+		var from = entry.clone()
+		from.header = pathFrom(here, path: entry.header)
+		from.library = pathFrom(here, path: entry.library)
+		from.output = pathFrom(here, path: entry.output)
+		var includes = ast.StringList.create(0)
+		for directory in entry.includes 'includes'
+			includes.push(pathFrom(here, path: directory))
+		end 'includes'
+		from.includes = includes
+		spelled.push(from)
+	end 'entries'
+	return spelled
+end 'spelledFrom'
+
+// pathFrom is path spelled from the directory here where it lies below it, and as it is otherwise. Each `..` of it is kept,
+// which after a link leads elsewhere than its spelling.
+function pathFrom(here FilePath, path String) returns String
+	let named = try FilePath.from(path) otherwise return path.clone()
+	return match consumes project.belowAbsolute(named.anchoredAt(here).path, base: here.path) 'below'
+		some(rest) gives "." if rest.isEmpty() else FilePath.toSlash(rest)
+		none gives path.clone()
+	end 'below'
+end 'pathFrom'
+
+// followedDeclarations looks at each entry for the target of options and writes what the declarations lack. errs takes what keeps
+// the build from its compile.
+function followedDeclarations(path String, options Options, mutates errs diag.ErrorList) returns ForeignLooks
+	var looks = ForeignLooks.create(0)
+	for entry in options.foreignLibraries 'entries'
+		let line = lineFor(entry, target: options.target)
+		if not entry.isFor(options.target) or not line.isSome() then continue 'entries'
+		let asked = agreementBefore(line.unwrap(), options: options)
+		match asked.standing 'standing'
+			holds then looks.push(ForeignLook.make(entry, found: LookFound.holds(asked.clone())))
+			reads(reason) then addReadLook(looks, entry: entry, asked: asked, reason: reason, options: options, errs: errs)
+		end 'standing'
+	end 'entries'
+	if not errs.isEmpty() or not isAnyLacking(looks) then return looks
+	return writtenUnderLock(looks, path: path, options: options, errs: errs)
+end 'followedDeclarations'
+
+// lineFor is what the engine is asked of entry for target, or none for a target that has no foreign types.
+function lineFor(entry projectfile.ForeignEntry, target ast.Target) returns Option with GenerationLine
+	let cTarget = try cheader.CTarget.fromRawValue(target.name()) otherwise return Option.none
+	var headers = HeaderRequest.new(cheader.Asker.projectEntry)
+	for directory in entry.includes 'includes'
+		headers.include(directory)
+	end 'includes'
+	for macro in entry.macros 'macros'
+		match headers.defineMacro(macro) 'macro'
+			taken then continue 'macros'
+			malformed or
+			other then panic("driver: the macro `{macro}` of an entry that the project file's reader took is none")
+		end 'macro'
+	end 'macros'
+	var only = StringArray.create(0)
+	for pattern in entry.only 'only'
+		only.push(pattern.clone())
+	end 'only'
+	return Option.some(GenerationLine.make(entry.header.clone(), library: entry.library.clone(), typeName: entry.name.clone(), output: entry.output.clone(), only: only, headers: headers, cTarget: cTarget, tests: false))
+end 'lineFor'
+
+function addReadLook(mutates looks ForeignLooks, entry projectfile.ForeignEntry, asked AskedAgreement, reason AgreementReason, options Options, mutates errs diag.ErrorList)
+	logReading(options, entry: entry, reason: reason)
+	let planned = try AskedPlan.of(asked, options: options) otherwise (refusal) 'unwritable'
+		errs.push(refusal.diagnostic())
+		return
+	end 'unwritable'
+	addPlanned(looks, entry: entry, planned: planned, options: options, errs: errs)
+end 'addReadLook'
+
+function addPlanned(mutates looks ForeignLooks, entry projectfile.ForeignEntry, consumes planned AskedPlanned, options Options, mutates errs diag.ErrorList)
+	match consumes planned 'planned'
+		planned(plan) then looks.push(ForeignLook.make(entry, found: LookFound.planned(plan)))
+		refused(refusal) then addRefusal(errs, entry: entry, target: options.target.name(), refusal: refusal)
+	end 'planned'
+end 'addPlanned'
+
+function logReading(options Options, entry projectfile.ForeignEntry, reason AgreementReason)
+	var attrs = [LogAttr.string(declarationsAttribute, value: entry.output.clone()), LogAttr.string(reasonAttribute, value: reason.name())]
+	match reason.path() 'path'
+		some(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+		none then break
+	end 'path'
+	options.log.logger(LogCategory.build).info(readingMessage, attrs: attrs)
+end 'logReading'
+
+function isAnyLacking(looks ForeignLooks) returns bool
+	for look in looks 'looks'
+		if look.lacking().isSome() then return true
+	end 'looks'
+	return false
+end 'isAnyLacking'
+
+// writtenUnderLock writes what looks lack under the lock of the project's declarations, by what is on disk once it is held.
+function writtenUnderLock(looks ForeignLooks, path String, options Options, mutates errs diag.ErrorList) returns ForeignLooks
+	let first = try looks.first() otherwise panic("driver: declarations of no entry lack something")
+	var lock = try heldDeclarationsLock(first.entry.projectFile) otherwise (refusal) 'unlocked'
+		errs.push(refusal.diagnostic())
+		return looks.clone()
+	end 'unlocked'
+	var written = plannedAgain(looks, options: options, errs: errs)
+	if errs.isEmpty() and isAnyLacking(written) and writeLacking(written, path: path, options: options, errs: errs) then written = plannedAgain(written, options: options, errs: errs)
+	try lock.release() otherwise panic("driver: the lock of the C declarations could not be given up")
+	return written
+end 'writtenUnderLock'
+
+// heldDeclarationsLock is the lock of the builds that write the declarations which projectFile lists (heldBuildLock).
+function heldDeclarationsLock(projectFile String) returns FileLock throws ast.OutputRefusal
+	let products = FilePath.joinedSpelling(project.parentDir(projectFile), name: productsDirName)
+	let lock = try FilePath.from(FilePath.joinedSpelling(products, name: declarationsLockName)) otherwise panic("driver: the lock of the declarations of {projectFile} has no path")
+	return try heldBuildLock(lock, line: "{waitingForDeclarations}{lock.path}") otherwise (e) 'unlocked'
+		throw ast.OutputRefusal.unwritable(lock.path.clone(), reason: e.reason())
+	end 'unlocked'
+end 'heldDeclarationsLock'
+
+// plannedAgain is looks with each plan made again of the declarations as they are on disk now.
+function plannedAgain(looks ForeignLooks, options Options, mutates errs diag.ErrorList) returns ForeignLooks
+	var now = ForeignLooks.create(0)
+	for look in looks 'looks'
+		match look.found 'found'
+			holds then now.push(look.clone())
+			planned(plan) then addPlannedAgain(now, entry: look.entry, plan: plan, options: options, errs: errs)
+		end 'found'
+	end 'looks'
+	return now
+end 'plannedAgain'
+
+function addPlannedAgain(mutates now ForeignLooks, entry projectfile.ForeignEntry, plan AskedPlan, options Options, mutates errs diag.ErrorList)
+	let planned = try plan.again(options) otherwise (refusal) 'unwritable'
+		errs.push(refusal.diagnostic())
+		return
+	end 'unwritable'
+	addPlanned(now, entry: entry, planned: planned, options: options, errs: errs)
+end 'addPlannedAgain'
+
+// writeLacking writes what looks lack, says so on standard error, and is whether it wrote. Declarations with an open mark are
+// written as they are, since the compile refuses every mark at its place, and additions to others wait until none is left. Without
+// a mark, additions are written only where the program compiles with them and nothing differs.
+function writeLacking(looks ForeignLooks, path String, options Options, mutates errs diag.ErrorList) returns bool
+	var isMarked = false
+	for look in looks 'marks'
+		isMarked = isMarked or look.isMarked()
+	end 'marks'
+	var plans = DeclarationsPlans.create(0)
+	var entries = projectfile.ForeignEntries.create(0)
+	var hasAdditions = false
+	for look in looks 'lacking'
+		let lacking = look.lacking()
+		if not lacking.isSome() then continue 'lacking'
+		let plan = lacking.unwrap()
+		let isNew = plan.isNewFile()
+		if isNew then requireSharedFiles(look.entry, options: options, errs: errs)
+		if isMarked and not isNew and not plan.isMarked() then continue 'lacking'
+		hasAdditions = hasAdditions or not isNew
+		plans.push(plan)
+		entries.push(look.entry.clone())
+	end 'lacking'
+	if not errs.isEmpty() or plans.isEmpty() then return false
+	if hasAdditions and not isMarked then requireComparedAdditions(plans, entries: entries, path: path, options: options, errs: errs)
+	if not errs.isEmpty() then return false
+	writePlans(plans, errs: errs)
+	if not errs.isEmpty() then return false
+	for plan in plans 'report'
+		let report = GenerationPlan.writing(plan)
+		printError(writtenReport(report, line: plan.line) if report.isNew else additionsReport(report, line: plan.line))
+	end 'report'
+	return true
+end 'writeLacking'
+
+// requireSharedFiles requires the header and the library of each entry for another target that shares the file which entry writes for
+// the first time: that file is of all of them.
+function requireSharedFiles(entry projectfile.ForeignEntry, options Options, mutates errs diag.ErrorList)
+	for other in options.foreignLibraries 'others'
+		if other.isFor(options.target) or not project.samePlace(other.output, b: entry.output) then continue 'others'
+		let target = match other.target 'target'
+			some(named) gives named.clone()
+			none gives panic("driver: an entry for every target is not for {options.target.name()}")
+		end 'target'
+		let line = lineFor(other, target: target)
+		if not line.isSome() then continue 'others'
+		let files = try entryFilesOf(line.unwrap()) otherwise (refusal) 'unwritable'
+			errs.push(refusal.diagnostic())
+			continue 'others'
+		end 'unwritable'
+		match consumes files 'files'
+			found then continue 'others'
+			refused(refusal) then addRefusal(errs, entry: other, target: target.name(), refusal: refusal)
+		end 'files'
+	end 'others'
+end 'requireSharedFiles'
+
+// requireComparedAdditions requires that the program at path compiles with what plans add held in memory, and that nothing which it
+// then declares differs. What it finds stands at the lines of the files as they are on disk.
+function requireComparedAdditions(plans DeclarationsPlans, entries projectfile.ForeignEntries, path String, options Options, mutates errs diag.ErrorList)
+	var checking = options.checking()
+	checking.debugStream = options.debugStream
+	checking.bootstrap = options.bootstrap
+	let place = ProgramPlace.make(path.clone(), testsRoot: Option.none, settings: projectfile.Settings.undescribed())
+	match consumes comparedAdditions(plans, place: place, options: checking) 'checked'
+		uncompiled(errors) then errs.append(errors)
+		compared(found) then addAllDifferences(errs, found: found, plans: plans, entries: entries)
+	end 'checked'
+	for at in 0 upto errs.count() 'places'
+		placeOnDisk(errs, at: at, plans: plans)
+	end 'places'
+end 'requireComparedAdditions'
+
+function addAllDifferences(mutates errs diag.ErrorList, found CheckedDirectories, plans DeclarationsPlans, entries projectfile.ForeignEntries)
+	for (at, checked) in found.enumerated() 'entries'
+		addDifferences(errs, entry: table.itemAt(entries, at: at as Count), checked: checked, header: table.itemAt(plans, at: at as Count).reading.header)
+	end 'entries'
+end 'addAllDifferences'
+
+// placeOnDisk moves the error at at of errs, which stands in a text of plans that is not written, to the line of the file on disk
+// that it stands at or after.
+function placeOnDisk(mutates errs diag.ErrorList, at Count, plans DeclarationsPlans)
+	for plan in plans 'plans'
+		match plan.lack 'lack'
+			file then continue 'plans'
+			additions(_, _, was, written, _) then moveToDisk(errs, at: at, output: plan.line.output, text: was, written: written)
+		end 'lack'
+	end 'plans'
+end 'placeOnDisk'
+
+function moveToDisk(mutates errs diag.ErrorList, at Count, output String, text String, written String)
+	let found = table.itemAt(errs, at: at).clone()
+	if found.file == "" or not project.samePlace(found.file, b: output) then return
+	var moved = found.clone()
+	moved.line = lineBefore(found.line, text: text, written: written)
+	try errs.set(at, value: moved) otherwise panic("driver: an error past the errors")
+end 'moveToDisk'
+
+// lineBefore is the line of text that stands at line of written, or the last one before it. written is text with whole lines
+// added.
+function lineBefore(line Count, text String, written String) returns Count
+	let old = text.split("\n")
+	var matched = 0 as Count
+	for (at, now) in written.split("\n").enumerated() 'lines'
+		if at as Count >= line or matched >= old.count() then break 'lines'
+		if now == old.get(matched) then matched = table.successor(matched)
+	end 'lines'
+	return max(matched, 1)
+end 'lineBefore'
+
+// writePlans writes what plans add, with the directories on the way to each new file.
+function writePlans(plans DeclarationsPlans, mutates errs diag.ErrorList)
+	var newFiles = NewFiles.create(0)
+	var changes = SourceWrites.create(0)
+	for plan in plans 'plans'
+		plan.addWrite(newFiles, changes: changes)
+		if not plan.isNewFile() then continue 'plans'
+		let dir = project.parentDir(plan.line.output)
+		let made = try FilePath.from(dir) otherwise panic("driver: {dir}, of an output that has a path, has none")
+		try Directory.createAll(made) otherwise (e) 'unmade'
+			errs.push(ast.OutputRefusal.unwritable(dir, reason: ast.createRefusal(e)).diagnostic())
+			return
+		end 'unmade'
+	end 'plans'
+	try writeDeclarations(changes, newFiles: newFiles, errs: errs) otherwise (refusal) 'unwritten'
+		errs.push(refusal.diagnostic())
+	end 'unwritten'
+end 'writePlans'
+
+// comparedDeclarations compares what p, a compile that found no error, declares for the C libraries of its build with their headers
+// and library files, or takes an agreement for it, says what is not decided, and gives what the build read for them. errs takes
+// what is not C's.
+function comparedDeclarations(p ast.Project, options Options, known Known, mutates errs diag.ErrorList) returns ForeignInputs
+	var asked = cheader.AskedRecord.new()
+	var isTold = true
+	for look in options.foreignLooks 'looks'
+		let compared = comparedLook(look, p: p, options: options, errs: errs)
+		match compared 'compared'
+			some(paths) then asked.append(paths)
+			none then isTold = false
+		end 'compared'
+		isTold = isTold and isOfTheCompile(look.found.seen(), output: look.entry.output, known: known)
+	end 'looks'
+	return ForeignInputs.read(asked.paths.clone()) if isTold else ForeignInputs.untold
+end 'comparedDeclarations'
+
+// comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
+// could not hold it to them.
+function comparedLook(look ForeignLook, p ast.Project, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output)
+	return match look.found 'found'
+		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, errs: errs)
+		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, errs: errs)
+	end 'found'
+end 'comparedLook'
+
+function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+	match asked.atComparison(program) 'agreement'
+		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options)
+		reads(reason) then logReading(options, entry: entry, reason: reason)
+	end 'agreement'
+	let planned = try AskedPlan.of(asked, options: options) otherwise (refusal) 'unwritable'
+		errs.push(refusal.diagnostic())
+		return Option.none
+	end 'unwritable'
+	return match consumes planned 'planned'
+		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, errs: errs)
+		refused(refusal) gives refusedLook(refusal, entry: entry, options: options, errs: errs)
+	end 'planned'
+end 'comparedByAgreement'
+
+function agreed(paths cheader.AskedPaths, notices StringArray, entry projectfile.ForeignEntry, options Options) returns Option with cheader.AskedPaths
+	options.log.logger(LogCategory.build).info(agreeMessage, attrs: [LogAttr.string(declarationsAttribute, value: entry.output.clone())])
+	printNotices(notices)
+	return Option.some(paths.clone())
+end 'agreed'
+
+function refusedLook(consumes refusal PlanRefusal, entry projectfile.ForeignEntry, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+	addRefusal(errs, entry: entry, target: options.target.name(), refusal: refusal)
+	return Option.none
+end 'refusedLook'
+
+function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+	let compared = plan.comparedAnew(program, options: options)
+	printNotices(compared.notices)
+	addDifferences(errs, entry: entry, checked: compared.checked, header: plan.plan.reading.header)
+	return compared.asked.clone()
+end 'comparedByPlan'
+
+function printNotices(notices StringArray)
+	for notice in notices 'notices'
+		printError("warning: {notice}\n")
+	end 'notices'
+end 'printNotices'
+
+// isOfTheCompile is whether the compile read the texts seen of the directory of output: an editor may have saved another in between,
+// of which the comparison says nothing.
+function isOfTheCompile(seen SourceReads, output String, known Known) returns bool
+	for slot in 0 upto known.count() 'modules'
+		let files = known.at(slot).digests.files.clone()
+		if holdsFile(files, path: output) then return areSameSources(files, seen: seen)
+	end 'modules'
+	return false
+end 'isOfTheCompile'
+
+function holdsFile(files SourceReads, path String) returns bool
+	for file in files 'files'
+		if project.sameSpelling(ast.lastComponent(file.path), b: ast.lastComponent(path)) and project.samePlace(file.path, b: path) then return true
+	end 'files'
+	return false
+end 'holdsFile'
+
+// areSameSources is whether seen, the files of one directory, are those files and beside them only files of tests, which a build
+// does not read.
+function areSameSources(files SourceReads, seen SourceReads) returns bool
+	var sources = 0 as Count
+	for each in seen 'seen'
+		let name = ast.lastComponent(each.path)
+		if not project.endsWithMaxon(name) then continue 'seen'
+		sources = table.successor(sources)
+		if not files.containsWhere(function(file SourceRead) gives ast.lastComponent(file.path) == name and file.digest.equals(each.digest)) then return false
+	end 'seen'
+	return sources == files.count()
+end 'areSameSources'
+
+// addRefusal adds to errs why entry is not read for target: at the place in the header where the reader stopped, and otherwise at the
+// project file.
+function addRefusal(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, target String, consumes refusal PlanRefusal)
+	match consumes refusal 'refusal'
+		input(input, why) then errs.push(atProjectFile(entry, message: inputMessage(entry, target: target, input: input, why: why)))
+		unreadHeader(unread) then errs.push(unreadHeader(entry, target: target, refusal: unread))
+		other(why) then errs.push(atProjectFile(entry, message: diag.foreignEntryRefused(entry.name, target: target, why: why)))
+		unparsed(_, errors) then errs.append(errors)
+	end 'refusal'
+end 'addRefusal'
+
+function atProjectFile(entry projectfile.ForeignEntry, consumes message String) returns diag.CompileError
+	return diag.CompileError.at(diag.errForeignEntry, message: message, file: entry.projectFile.clone(), line: 1, col: 1)
+end 'atProjectFile'
+
+function inputMessage(entry projectfile.ForeignEntry, target String, input EntryInput, why String) returns String
+	return match input 'input'
+		header gives diag.foreignEntryMissing(entry.name, target: target, path: entry.header, why: why)
+		library gives diag.foreignEntryMissing(entry.name, target: target, path: entry.library, why: why)
+		output gives diag.foreignEntryRefused(entry.name, target: target, why: "{entry.output}: {why}")
+	end 'input'
+end 'inputMessage'
+
+function unreadHeader(entry projectfile.ForeignEntry, target String, refusal cheader.HeaderRefusal) returns diag.CompileError
+	return match refusal 'refusal'
+		refused(file, line, column, message) gives diag.CompileError.at(diag.errForeignEntry, message: diag.foreignHeaderUnread(message, entry: entry.name, projectFile: entry.projectFileName(), target: target), file: file.clone(), line: line, col: column)
+	end 'refusal'
+end 'unreadHeader'
+
+// addDifferences adds to errs, each at its declaration, what checked, the comparison of entry with its library file and with header,
+// refutes of the declarations.
+function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, checked CheckedDirectory, header String)
+	if checked.acceptsEntry() then return
+	let before = errs.count()
+	match checked 'checked'
+		noForeignType then errs.push(atProjectFile(entry, message: diag.foreignEntryRefused(entry.name, target: "this build", why: "{entry.output} declares no foreign type '{entry.name}'")))
+		uncompiled then panic("driver: a program with errors is compared with {header}")
+		compared(findings, headers) then addRefuted(errs, entry: entry, findings: findings, headers: headers, header: header)
+	end 'checked'
+	if errs.count() == before then panic("driver: {entry.output} is refuted by its comparison with {header}, which names no declaration")
+end 'addDifferences'
+
+function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, header String)
+	addLibraryDifferences(errs, entry: entry, findings: findings)
+	match headers.reading 'reading'
+		compared(answers) then addHeaderDifferences(errs, entry: entry, answers: answers, header: header)
+		unread(refusal) then errs.push(unreadHeader(entry, target: findings.target.name(), refusal: refusal))
+		notAsked or
+		unfound then panic("driver: an entry's declarations are compared with no header")
+	end 'reading'
+end 'addRefuted'
+
+function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings)
+	for declaredType in findings.types 'types'
+		for error in findings.optionErrors 'unfitting'
+			errs.push(differenceAt(declaredType.at, message: diag.foreignLibraryUnfit(error, entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)))
+		end 'unfitting'
+		for finding in declaredType.functions 'functions'
+			match finding.verdict 'verdict'
+				missing(nearest) then errs.push(differenceAt(finding.declared.at, message: diag.foreignNotInLibrary(missingText(finding.declared.name, libraries: findings.declaredNamesAt(declaredType.libraries), nearest: nearest), entry: entry.name, projectFile: entry.projectFileName())))
+				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, entry: entry, isSaid: not findings.optionErrors.isEmpty())
+				found or
+				foundNeeded or
+				notFound then continue 'functions'
+			end 'verdict'
+		end 'functions'
+	end 'types'
+end 'addLibraryDifferences'
+
+// addUnchecked adds that a function was looked up in no library, where isSaid is not that its type says so for all of them.
+function addUnchecked(mutates errs diag.ErrorList, finding FunctionFinding, why String, entry projectfile.ForeignEntry, isSaid bool)
+	if isSaid then return
+	errs.push(differenceAt(finding.declared.at, message: diag.foreignLibraryUnfit("'{finding.declared.name}' is not checked: {why}", entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)))
+end 'addUnchecked'
+
+function addHeaderDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answers HeaderAnswers, header String)
+	for held in answers.types 'types'
+		if not held.isCompared then errs.push(differenceAt(held.declared.at, message: diag.foreignNotInHeader("{header} declares no function of '{held.declared.name}'", entry: entry.name, projectFile: entry.projectFileName())))
+		for answer in held.functions 'functions'
+			addAnswerDifferences(errs, entry: entry, answer: answer)
+		end 'functions'
+	end 'types'
+	for held in answers.constants 'constants'
+		addAnswerDifferences(errs, entry: entry, answer: held.answer)
+	end 'constants'
+end 'addHeaderDifferences'
+
+function addAnswerDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answer HeaderAnswer)
+	for finding in answer.findings 'findings'
+		let at = finding.subjectOr(answer.declared).at.clone()
+		let said = finding.sentence(answer.declared)
+		match finding.kind 'kind'
+			difference then errs.push(differenceAt(at, message: diag.foreignDiffers(said, entry: entry.name, projectFile: entry.projectFileName())))
+			absent then errs.push(differenceAt(at, message: diag.foreignNotInHeader(said, entry: entry.name, projectFile: entry.projectFileName())))
+			undecided or
+			condition or
+			note then continue 'findings'
+		end 'kind'
+	end 'findings'
+end 'addAnswerDifferences'
+
+function differenceAt(at ast.ErrorLocation, consumes message String) returns diag.CompileError
+	return diag.CompileError.at(diag.errForeignDiffers, message: message, file: at.file.clone(), line: at.line, col: at.col)
+end 'differenceAt'

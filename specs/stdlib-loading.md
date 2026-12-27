@@ -2553,6 +2553,31 @@ end 'main'
 }
 ```
 
+<!-- test: stdlib-loading.build-config-lists-foreign-libraries -->
+The compiler reads each key of an entry under the spelling written here, and reads a key it does not know as
+nothing stated (`maxon-bin/projectfile`). An entry with no `target:` states none.
+```maxon
+function main() returns ExitCode
+	let sqlite = ForeignLibrary.create("Sqlite", header: "vendor/sqlite3.h", library: "vendor/sqlite3.dll", output: "src/db.maxon", only: ["sqlite3_open"], includes: ["vendor/include"], macros: ["N=2"], target: "x64-windows")
+	let zlib = ForeignLibrary.create("Zlib", header: "vendor/zlib.h", library: "vendor/zlib.dll", output: "src/zlib.maxon")
+	Build.build("src", foreignLibraries: [sqlite, zlib])
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+{
+  "output": "",
+  "sources": ["src"],
+  "debug_info": true,
+  "version": "",
+  "defines": [],
+  "foreign_libraries": [{"name": "Sqlite", "header": "vendor/sqlite3.h", "library": "vendor/sqlite3.dll", "output": "src/db.maxon", "only": ["sqlite3_open"], "includes": ["vendor/include"], "macros": ["N=2"], "target": "x64-windows"}, {"name": "Zlib", "header": "vendor/zlib.h", "library": "vendor/zlib.dll", "output": "src/zlib.maxon", "only": [], "includes": [], "macros": []}]
+}
+```
+
 <!-- test: stdlib-loading.ascii-classifiers-from-stdlib -->
 `stdlib/Ascii.maxon`'s six classifiers. Its bodies are `match` arms over **`Character` RANGE
 patterns** (`'0' to '9'`, `'a' to 'z' or 'A' to 'Z'`), so what this pins is not only that the module

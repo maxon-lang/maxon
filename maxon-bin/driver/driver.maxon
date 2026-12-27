@@ -181,6 +181,10 @@ type Options
 	// defines are the defines of the build, in order, a described build's before the command line's, so that a later one of a
 	// name wins (bindDefines).
 	var defines as projectfile.Defines
+	// foreignLibraries are the C libraries that the build's project file lists, for every target, and foreignLooks what a build found
+	// of those for its target before its compile, which the compile compares (followedOptions), none for a compile that compares none.
+	var foreignLibraries as projectfile.ForeignEntries
+	var foreignLooks as frozen with ForeignLooks
 	// home is where the compiler's runtime, library and own source are (ast.Home), which every project of the compile holds.
 	var home as ast.Home
 	// checkedTier is the widest tier of codes the compile checks (diag.CodeTier): build, or lint, which checks the build tier's
@@ -216,7 +220,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, command line,
@@ -246,12 +250,13 @@ type Options
 		return verifiesReads or verifiesCache or verifyIr or holdsTests
 	end 'holdsReads'
 
-	// settledBy is these options for a compile of a root with settings: the root's defines come before the command line's, so
-	// that the command line's win.
+	// settledBy is these options for a compile of a root with settings, which take its C libraries: the root's defines come before
+	// the command line's, so that the command line's win.
 	function settledBy(settings projectfile.Settings) returns Options
 		var settled = self.clone()
 		settled.defines = settings.defines.clone()
 		settled.defines.append(defines.clone())
+		settled.foreignLibraries = settings.foreignLibraries.clone()
 		return settled
 	end 'settledBy'
 
@@ -483,7 +488,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 				output = afterPrefix(arg, prefix: commandline.outputFlag).clone()
 			end 'output' else if hasPrefix(arg, prefix: commandline.targetFlag) 'target'
 				let name = afterPrefix(arg, prefix: commandline.targetFlag)
-				match consumes targetNamed(name) 'named'
+				match consumes ast.targetNamed(name) 'named'
 					some(target) then options.target = target
 					none then unknownTarget = name.clone()
 				end 'named'
@@ -517,7 +522,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 		none then return refusedSourceOrder(orderValue, command: command)
 	end 'sourceOrder'
 	if unknownTarget != "" 'unknownTarget'
-		printError("error: unknown --target '{unknownTarget}' (expected one of: {targetRoster()})\n")
+		printError("error: unknown --target '{unknownTarget}' (expected one of: {ast.targetRoster()})\n")
 		return diagnosticsExitCode
 	end 'unknownTarget'
 	if command == commandline.checkCommandName and options.verifyIr and not options.generatesCode 'verifiesNothing'

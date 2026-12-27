@@ -1,0 +1,53 @@
+// A macro that a reading is given from outside its headers, as a command line or a project file writes it.
+
+// CDefine is what `<name>[=<value>]` defines.
+export union CDefine
+	line(text String)
+	noName
+	// runsOn is a value that would reach into the definitions after it.
+	runsOn
+end 'CDefine'
+
+// cDefineOf is the line of C for a macro written as `<name>[=<value>]`: 1 where it gives no value, as a C compiler's `-D`
+// defines it.
+export function cDefineOf(written String) returns CDefine
+	let pair = written.split("=")
+	let name = (try pair.get(0) otherwise panic("manifest: a text with no part")).clone()
+	if not cheader.isCName(name) then return CDefine.noName
+	if pair.count() == 1 then return CDefine.line("#define {name} 1\n")
+	let value = written.sliceBytes(table.successor(name.byteLength()), endPos: written.byteLength()).clone()
+	if not endsOnItsLine(value) then return CDefine.runsOn
+	return CDefine.line("#define {name} {value}\n")
+end 'cDefineOf'
+
+// endsOnItsLine is whether a value is read by itself as the end of a `#define` line: it has no line end, no backslash that
+// joins the next line, and no `/*` that nothing closes, a literal's bytes aside.
+function endsOnItsLine(value String) returns bool
+	for at in 0 upto value.byteLength() 'controls'
+		let b = value.byteAt(at)
+		if b < ' ' and b != '\t' then return false
+	end 'controls'
+	if value.trim().endsWith("\\") then return false
+	var quote = 0 as Byte
+	var at = 0 as Count
+	while at < value.byteLength() 'bytes'
+		let b = value.byteAt(at)
+		let next = value.byteAt(table.successor(at)) if table.successor(at) < value.byteLength() else 0 as Byte
+		at = table.successor(at)
+		if quote != 0 'literal'
+			if b == '\\' then at = table.successor(at)
+			if b == quote then quote = 0
+			continue 'bytes'
+		end 'literal'
+		if b == '"' or b == '\'' then quote = b
+		if b == '/' and next == '/' then return true
+		if b == '/' and next == '*' 'comment'
+			let rest = value.sliceBytes(table.successor(at), endPos: value.byteLength()).clone()
+			let closed = rest.split("*/")
+			if closed.count() == 1 then return false
+			let commented = (try closed.get(0) otherwise panic("manifest: a text with no part")).byteLength()
+			at = try table.successor(at) + commented + 2 otherwise panic("manifest: a comment past the end of its value")
+		end 'comment'
+	end 'bytes'
+	return true
+end 'endsOnItsLine'

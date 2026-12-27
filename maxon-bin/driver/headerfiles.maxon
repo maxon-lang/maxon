@@ -1,4 +1,4 @@
-// The files that `safeffi check --header=` reads, from this host's disk: a regular file alone is opened, and one is known by the
+// The files that a reading of C headers reads, from this host's disk: a regular file alone is opened, and one is known by the
 // name that the filesystem gives it, so that `#pragma once` closes a file however a path spells it.
 
 // HeaderEntry is what stands at a path that a header is read from.
@@ -120,22 +120,31 @@ function headerContent(path String, size FileSize, most Count) returns cheader.F
 	return cheader.FileAnswer.file(bytes, identity: physical.path.clone())
 end 'headerContent'
 
-// NamedHeader is where a header of the command line is, or why it is not read.
+// NamedHeader is where a named header is, or why it is not read.
 union NamedHeader
 	found(path String)
 	refused(why String)
 end 'NamedHeader'
 
-// namedHeader finds a header of the command line as gcc's `-include` and cl's `/FI` do: as it is written, from the working
-// directory, and where nothing is there and the name is relative, in the directories of `--include=` in order. A name with a drive
-// of Windows is not relative in this. probes takes each path looked at where the reader of headers would find no header.
-function namedHeader(written String, directories ast.StringList, mutates probes cheader.AskedPaths) returns NamedHeader
+// namedHeader finds a header that asker names: as it is written, from the working directory, and where nothing is there, one of a
+// command line further (searchedHeader). The header of a project file's entry is at its path or nowhere. probes takes each path
+// looked at where the reader of headers would find no header.
+function namedHeader(written String, directories ast.StringList, asker cheader.Asker, mutates probes cheader.AskedPaths) returns NamedHeader
 	match headerEntryAt(written) 'written'
 		file then return readableHeader(written)
 		other(why) then return NamedHeader.refused(why.clone())
 		unseen(why) then return NamedHeader.refused(why.clone())
 		nothing then probes.push(cheader.AskedPath.make(written.clone(), held: cheader.PathHeld.absent))
 	end 'written'
+	return match asker 'asker'
+		commandLine gives searchedHeader(written, directories: directories, probes: probes)
+		projectEntry gives NamedHeader.refused(noHeaderReason)
+	end 'asker'
+end 'namedHeader'
+
+// searchedHeader looks for a relative name of a command line in the directories of `--include=` in order, as gcc's `-include`
+// and cl's `/FI` do. A name with a drive of Windows is not relative in this.
+function searchedHeader(written String, directories ast.StringList, mutates probes cheader.AskedPaths) returns NamedHeader
 	if FilePath.rootLengthOf(written) > 0 then return NamedHeader.refused(noHeaderReason)
 	for directory in directories 'directories'
 		let path = cheader.headerPath(directory, name: written)
@@ -146,9 +155,9 @@ function namedHeader(written String, directories ast.StringList, mutates probes 
 			nothing then probes.push(cheader.AskedPath.make(path.clone(), held: cheader.PathHeld.absent))
 		end 'there'
 	end 'directories'
-	if directories.isEmpty() then return NamedHeader.refused("{noHeaderReason}; {commandline.includeFlag}<dir> has it looked for in <dir> too")
-	return NamedHeader.refused("{noHeaderReason}, here or in a directory that {commandline.includeFlag} gives")
-end 'namedHeader'
+	if directories.isEmpty() then return NamedHeader.refused("{noHeaderReason}; {cheader.Asker.commandLine.words().includeWord}<dir> has it looked for in <dir> too")
+	return NamedHeader.refused("{noHeaderReason}, here or in a directory that {cheader.Asker.commandLine.words().includeWord} gives")
+end 'searchedHeader'
 
 // readableHeader is the header at path once a byte of it has been read, which a file that this user may not read refuses.
 function readableHeader(path String) returns NamedHeader

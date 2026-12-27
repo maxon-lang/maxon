@@ -24,7 +24,7 @@ end 'safeffiCommand'
 // functions looked up.
 function safeffiCheck(paths StringArray, flags StringArray, output String, options Options) returns ExitCode
 	var named = StringArray.create(0)
-	var headers = HeaderRequest.new()
+	var headers = HeaderRequest.new(cheader.Asker.commandLine)
 	var json = false
 	if output != "" then return generateOnly("{commandline.outputFlag}{output}")
 	if options.checksTests then return generateOnly(commandline.testsFlag)
@@ -298,8 +298,15 @@ function declaredLibraryTypes(p ast.Project, types ast.TypeIDList) returns Decla
 	return declared
 end 'declaredLibraryTypes'
 
+// declaredAt is where the author wrote the declaration at node of module m: in a compile of a staged copy of the project, the
+// file that the copy was made of.
 function declaredAt(p ast.Project, m Count, node ast.NodeID) returns ast.ErrorLocation
-	return ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
+	var at = ast.locateModuleOffset(p.moduleAt(m), offset: p.moduleAt(m).tree.startOf(node))
+	match consumes project.authoredPath(p, path: at.file) 'authored'
+		some(original) then at.file = original
+		none then break
+	end 'authored'
+	return at
 end 'declaredAt'
 
 function placeOrder(a ast.ErrorLocation, b ast.ErrorLocation) returns Ordering
@@ -709,12 +716,12 @@ union LibraryAnswer
 		end 'answer'
 	end 'addMayComeFrom'
 
-	function holdingOf(name String, declared String) returns Holding
+	function holdingOf(name String, declared String, asker cheader.Asker) returns Holding
 		return match self 'answer'
 			read(file, exported, dependencies) gives holdingIn(exported, dependencies: dependencies, name: name)
 			otherTarget gives Holding.unlooked("{declared} was not read")
 			unread gives Holding.unlooked("{declared} was not read")
-			contested gives Holding.unlooked("more than one {commandline.libraryFlag} file answers for {declared}")
+			contested gives Holding.unlooked("more than one {asker.words().libraryWord} file answers for {declared}")
 		end 'answer'
 	end 'holdingOf'
 end 'LibraryAnswer'
@@ -921,8 +928,8 @@ function namesAPath(declared String, system ast.TargetSystem) returns bool
 end 'namesAPath'
 
 // nameItsFile ends the reason that a library was not read with the way out.
-function nameItsFile() returns String
-	return "; name its file with {commandline.libraryFlag}"
+function nameItsFile(asker cheader.Asker) returns String
+	return "; name its file with {asker.words().libraryWord}"
 end 'nameItsFile'
 
 // The marks that start a name of Mach-O that is relative: to the file that names it, to the program and to a run path.
@@ -991,10 +998,10 @@ type SearchRecord
 	end 'fitsSomething'
 
 	// clash keeps the error that more than one file answers for name, and gives what the report says in the name's place.
-	function clash(mutates self, name String, files StringArray) returns String
+	function clash(mutates self, name String, files StringArray, asker cheader.Asker) returns String
 		var options = StringArray.create(0)
 		for file in files 'files'
-			options.push("{commandline.libraryFlag}{file}")
+			options.push(asker.libraryFile(file))
 		end 'files'
 		let answering = "{table.joinedWords(options)} answer for"
 		let error = "{answering} {name}; name one of them"
@@ -1016,9 +1023,11 @@ type LibrarySearch
 	// cache is the loader's cache, where the host's loader has one.
 	var cache as Option with String
 	var named as NamedLibraries
+	// asker is by whose words a finding names what gave a library.
+	var asker as cheader.Asker
 
-	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache Option with String, consumes named NamedLibraries) returns Self
-		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: named}
+	static function make(target ast.Target, host ast.Target, places StringArray, overrides StringArray, moving StringArray, cache Option with String, consumes named NamedLibraries, asker cheader.Asker) returns Self
+		return Self{target: target.clone(), host: host.clone(), places: places.clone(), overrides: overrides.clone(), moving: moving.clone(), cache: cache.clone(), named: named, asker: asker}
 	end 'make'
 
 	function sameName(a String, b String) returns bool
@@ -1218,7 +1227,7 @@ type LibrarySearch
 
 	// missing is the answer of a library that no file was found for.
 	function missing(reason String) returns LibraryAnswer
-		var fix = nameItsFile()
+		var fix = nameItsFile(asker)
 		if target.system == ast.TargetSystem.macos then fix = "{fix}, for a system library of macOS the SDK's `.tbd`"
 		return LibraryAnswer.unread(Option.none as Option with String, reason: "{reason}{fix}")
 	end 'missing'
@@ -1241,7 +1250,7 @@ type LibrarySearch
 				if not refused.isSome() then refused = Option.some(answer)
 			end 'holdsNothing'
 		end 'named'
-		if holding.count() > 1 then return Option.some(LibraryAnswer.contested(record.clash(declared, files: holding)))
+		if holding.count() > 1 then return Option.some(LibraryAnswer.contested(record.clash(declared, files: holding, asker: asker)))
 		if chosen.isSome() then return chosen
 		return refused
 	end 'namedAnswer'
@@ -1275,7 +1284,7 @@ type LibrarySearch
 
 	// answerOfFile is the answer of a file that no `--library=` named, whose refusal says how to name one.
 	function answerOfFile(file FoundFile, declared String, asked String, dir String, mutates record SearchRecord) returns LibraryAnswer
-		return self.answerOf(file.path, content: file.content, declared: declared, asked: asked, advice: nameItsFile(), programDir: dir, record: record)
+		return self.answerOf(file.path, content: file.content, declared: declared, asked: asked, advice: nameItsFile(asker), programDir: dir, record: record)
 	end 'answerOfFile'
 
 	// answerOf is what the file at path says of the declared library for the target, where advice ends the reason that it gives
@@ -1344,7 +1353,7 @@ type LibrarySearch
 			end 'byName'
 			let given = self.namedDependencies(needed.name, record: record)
 			if given.count() > 1 'contested'
-				listUnread(needed, reason: record.clash(needed.name, files: given), walk: walk, dependencies: dependencies)
+				listUnread(needed, reason: record.clash(needed.name, files: given, asker: asker), walk: walk, dependencies: dependencies)
 				continue 'wanted'
 			end 'contested'
 			var found = Option.none as Option with FoundFile
@@ -1553,7 +1562,7 @@ type Lookup
 		var placed = StringArray.create(0)
 		for place in libraries 'libraries'
 			let declared = reportAt(reports, place: place).declared.clone()
-			match reportAt(reports, place: place).answer.holdingOf(name, declared: declared) 'holding'
+			match reportAt(reports, place: place).answer.holdingOf(name, declared: declared, asker: search.asker) 'holding'
 				itself then return self.foundAs(place, verdict: LibraryVerdict.found(declared))
 				needed(file) then return self.foundAs(place, verdict: LibraryVerdict.foundNeeded(declared, file: file.clone()))
 				nowhere then self.lookedThrough(place, asked: asked, unread: unread, placed: placed)
@@ -1946,7 +1955,7 @@ function checkDeclarations(types DeclaredLibraryTypes, named StringArray, target
 	for spelled in named 'named'
 		libraries.push(NamedLibrary.make(spelled.clone(), content: disk.content(spelled)))
 	end 'named'
-	return lookedUp(types, search: LibrarySearch.make(target, host: host, places: places, overrides: overrides, moving: moving, cache: cache, named: libraries), disk: disk)
+	return lookedUp(types, search: LibrarySearch.make(target, host: host, places: places, overrides: overrides, moving: moving, cache: cache, named: libraries, asker: cheader.Asker.commandLine), disk: disk)
 end 'checkDeclarations'
 
 // lookedUp looks up each function of types as search does, which asks disk.
@@ -1967,26 +1976,25 @@ function lookedUp(types DeclaredLibraryTypes, consumes search LibrarySearch, con
 		end 'functions'
 		findings.push(TypeFinding.make(declaredType.declared.name.clone(), at: declaredType.declared.at.clone(), libraries: libraries, functions: functions))
 	end 'types'
-	let optionErrors = optionErrorsOf(lookup.search.named, record: lookup.record)
+	let optionErrors = optionErrorsOf(lookup.search.named, record: lookup.record, asker: lookup.search.asker)
 	let reports = exchange(lookup.reports, value: LibraryReports.create(0))
 	let asked = exchange(lookup.record.disk.asked, value: cheader.AskedRecord.new())
 	return LibraryFindings.make(target, reports: reports, types: findings, optionErrors: optionErrors, asked: asked.paths.clone())
 end 'lookedUp'
 
-// optionErrorsOf are the errors of the `--library=` files: each that was not read, or fits nothing that was asked for, and each
+// optionErrorsOf are the errors of the library files that were given: each that was not read, or fits nothing asked for, and each
 // name that more than one answers for.
-function optionErrorsOf(named NamedLibraries, record SearchRecord) returns StringArray
-	let command = "{commandline.safeffiCommandName} check: "
+function optionErrorsOf(named NamedLibraries, record SearchRecord, asker cheader.Asker) returns StringArray
 	var errors = StringArray.create(0)
 	for library in named 'named'
-		let option = "{command}{commandline.libraryFlag}{library.spelled}"
+		let option = "{asker.words().checkPrefix}{asker.libraryFile(library.spelled)}"
 		match library.content 'content'
 			unread(reason, _) then errors.push("{option}: {reason}")
 			read then pushUnfitting(errors, option: option, fits: record.fitsSomething(library.spelled))
 		end 'content'
 	end 'named'
 	for clash in record.clashes 'clashes'
-		errors.push("{command}{clash}")
+		errors.push("{asker.words().checkPrefix}{clash}")
 	end 'clashes'
 	return errors
 end 'optionErrorsOf'

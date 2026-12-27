@@ -447,13 +447,19 @@ service ProjectStation has stopPolicy Drain
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		nameUnnamedModules(p, memory: ctx.memory, errs: errs)
 		let undelivered = self.endedTimings(ctx, shown: true)
+		var foreign = ForeignInputs.untold
+		if errs.isEmpty() 'compared'
+			foreign = comparedDeclarations(p, options: ctx.compile.options, known: known, errs: errs)
+			// Nothing of the output is on disk yet, so the one before it stays as it is.
+			if not errs.isEmpty() then _ = backend.takePending(pending)
+		end 'compared'
 		placeLinked(ctx.compile, pending: pending, errs: errs)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		locateAuthoredErrors(p, errs: errs)
 		match ctx.compile.taker 'taker'
 			verdict(_) then self.answerVerdict(ctx, undelivered: undelivered, kept: kept, products: known.products())
 			recheck(_) then self.answerCheck(ctx, kept: kept)
-			build then self.answerBuild(ctx, known: known)
+			build then self.answerBuild(ctx, known: known, foreign: foreign)
 		end 'taker'
 	end 'finishCompile'
 
@@ -482,7 +488,7 @@ service ProjectStation has stopPolicy Drain
 
 	// answerBuild settles the errors of a build, which the compile's caller reports, and answers it, or exits at once where the
 	// build's options leave nothing to do after it.
-	function answerBuild(mutates self, ctx frozen with Context, known Known)
+	function answerBuild(mutates self, ctx frozen with Context, known Known, foreign ForeignInputs)
 		var built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
 		if ctx.compile.options.checksTests then built.met = MetTests.of(p)
 		if ctx.compile.cache.enabled() 'cache'
@@ -490,7 +496,7 @@ service ProjectStation has stopPolicy Drain
 			boundWhenWritten(ctx.compile.cache)
 		end 'cache'
 		recordAfter(ctx.compile.options.recordedProject, code: built.code)
-		deliverBuild(ctx.compile, delivered: delivered, known: known, code: built.code)
+		deliverBuild(ctx.compile, delivered: delivered, known: known, foreign: foreign, code: built.code)
 		// A traced compile answers: its build writes its trace (buildWith), since a message can await no reply.
 		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning and not ctx.compile.options.answersErrors and ctx.compile.options.trace == "" 'atOnce'
 			// Every output is written and every diagnostic printed: dropping the compile's data would only cost time. The registry

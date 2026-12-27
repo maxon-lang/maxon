@@ -11,7 +11,7 @@ let agreementExtension = ".mxfa"
 
 let agreementMagic = "maxon foreign agreement"
 
-let agreementFormat = 2 as Count
+let agreementFormat = 3 as Count
 
 // unreadPathTag writes a path of which nothing was read, beside fileInputTag and absentInputTag, which write the others.
 let unreadPathTag = 4 as Count
@@ -91,15 +91,13 @@ type AgreementCompiler
 	end 'of'
 end 'AgreementCompiler'
 
-// AgreementEntry is what was compared: the entry as it is written, and the directory that its relative paths are read from,
-// undecided where it has none.
+// AgreementEntry is what was compared: the entry, its paths anchored (entryKey).
 type AgreementEntry
 	var line as GenerationLine
 	var target as ast.Target
-	var workingDirectory as KeyedPlace
 
-	static function make(line GenerationLine, target ast.Target, consumes workingDirectory KeyedPlace) returns Self
-		return Self{line: line.clone(), target: target.clone(), workingDirectory: workingDirectory}
+	static function make(line GenerationLine, target ast.Target) returns Self
+		return Self{line: line.clone(), target: target.clone()}
 	end 'make'
 end 'AgreementEntry'
 
@@ -137,24 +135,46 @@ function compilerKey(options Options) returns table.Digest
 	return h.digest()
 end 'compilerKey'
 
-// entryKey is of the entry of line, whose relative paths are read from the directory from, or none where a path of it names a
-// file that from does not decide, as one of another drive's current directory does.
+// entryKey is of the entry of line by its paths as anchored in the directory from, or none where from does not decide one. The
+// commands that build one project spell its paths apart, by the directory that each read the project file from.
 function entryKey(line GenerationLine, target ast.Target, from FilePath) returns Option with table.Digest
-	var workingDirectory = KeyedPlace.undecided
-	var written = [line.header.clone(), line.library.clone(), line.output.clone()]
+	var anchored = line.clone()
+	anchored.header = try anchoredPath(line.header, from: from) otherwise return Option.none
+	anchored.library = try anchoredPath(line.library, from: from) otherwise return Option.none
+	anchored.output = try anchoredPath(line.output, from: from) otherwise return Option.none
+	var headers = StringArray.create(0)
+	for header in line.headers.headers 'headers'
+		headers.push(try anchoredPath(header, from: from) otherwise return Option.none)
+	end 'headers'
+	anchored.headers.headers = headers
+	var directories = ast.StringList.create(0)
 	for directory in line.headers.directories 'directories'
-		written.push(directory.clone())
+		directories.push(try anchoredPath(directory, from: from) otherwise return Option.none)
 	end 'directories'
-	for spelled in written 'written'
-		let path = try FilePath.from(spelled) otherwise return Option.none
-		if path.isAbsolute() then continue 'written'
-		if not path.anchoredAt(from).isAbsolute() then return Option.none
-		workingDirectory = KeyedPlace.decided(from.path.clone())
-	end 'written'
+	anchored.headers.directories = directories
 	var h = table.Hasher.new()
-	digestAgreementEntry(h, v: AgreementEntry.make(line, target: target, workingDirectory: workingDirectory))
+	digestAgreementEntry(h, v: AgreementEntry.make(anchored, target: target))
 	return Option.some(h.digest())
 end 'entryKey'
+
+// UnanchoredPath is a path that names a file which the directory it is read from does not decide, as one of another drive's
+// current directory does, or that is no path.
+enum UnanchoredPath implements Error
+	undecided
+
+	function text() returns String
+		return "the path names no one file"
+	end 'text'
+end 'UnanchoredPath'
+
+// anchoredPath is spelled as a process in the directory from names that file, whole: `.` and repeated separators are folded,
+// and each `..` is kept, which after a link leads elsewhere than its spelling.
+function anchoredPath(spelled String, from FilePath) returns String throws UnanchoredPath
+	let path = try FilePath.from(spelled) otherwise throw UnanchoredPath.undecided
+	let anchored = path.anchoredAt(from)
+	if not anchored.isAbsolute() then throw UnanchoredPath.undecided
+	return anchored.path.clone()
+end 'anchoredPath'
 
 // libraryKey is of the library that the declarations at output are named beside, or none where the times of its files do not tell
 // that none of them was written since stamp, before which nothing of them is read.
@@ -285,12 +305,14 @@ type ForeignAgreement
 	// program.
 	var declared as table.Digest
 	var crossing as table.Digest
+	// noticesFrom is the directory that the notices spell their paths from, none where a process in any directory finds them.
+	var noticesFrom as Option with String
 	// asked are the paths that the comparison rested on, absolute, with what each held, in the order of asking.
 	var asked as cheader.AskedPaths
 	var notices as ForeignNotices
 
-	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes asked cheader.AskedPaths, consumes notices ForeignNotices) returns Self
-		return Self{keys: keys, declared: declared, crossing: crossing, asked: asked, notices: notices}
+	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom Option with String, consumes asked cheader.AskedPaths, consumes notices ForeignNotices) returns Self
+		return Self{keys: keys, declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices}
 	end 'make'
 
 	// content is the file: a digest of its contents stands before them, so that none that is damaged is taken for whole.
@@ -301,6 +323,7 @@ type ForeignAgreement
 		w.digest(keys.library)
 		w.digest(declared)
 		w.digest(crossing)
+		w.text(noticesFrom.clone().unwrap() if noticesFrom.isSome() else "")
 		w.count(asked.count())
 		for each in asked 'asked'
 			writeAskedPath(w, asked: each)
@@ -313,6 +336,14 @@ type ForeignAgreement
 		file.run(w.bytes)
 		return file.bytes.clone()
 	end 'content'
+
+	// saysFrom is whether the notices name their files to a compile in the directory from.
+	function saysFrom(from FilePath) returns bool
+		return match noticesFrom 'spelled'
+			some(directory) gives FilePath.canonicalForCompare(directory) == from.comparisonSpelling()
+			none gives true
+		end 'spelled'
+	end 'saysFrom'
 
 	// changed is the first path that does not hold now what it held, as the reason that it is, or none.
 	function changed(headers cheader.HeaderFiles, libraries LibraryFileSystem) returns Option with AgreementReason
@@ -437,6 +468,9 @@ function agreementOf(consumes contents table.ByteReader) returns Option with For
 	let library = r.digest()
 	let declared = r.digest()
 	let crossing = r.digest()
+	let spelledFrom = r.text()
+	var noticesFrom = Option.none as Option with String
+	if not spelledFrom.isEmpty() then noticesFrom = Option.some(spelledFrom.clone())
 	var asked = cheader.AskedPaths.create(0)
 	let paths = r.items()
 	for _ in 0 upto paths 'paths'
@@ -454,13 +488,14 @@ function agreementOf(consumes contents table.ByteReader) returns Option with For
 		end 'notice'
 	end 'notices'
 	if r.broken or not r.atEnd() then return Option.none
-	return Option.some(ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, asked: asked, notices: notices))
+	return Option.some(ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices))
 end 'agreementOf'
 
 // AgreementStanding is what is known of an agreement before the compile.
 union AgreementStanding
-	// holds is one of which all holds but what only the compiled program shows.
-	holds(agreement ForeignAgreement)
+	// holds is one of which all holds but what only the compiled program shows. seen are the texts of the directory of the
+	// declarations, by which it does.
+	holds(agreement ForeignAgreement, seen SourceReads)
 	reads(reason AgreementReason)
 end 'AgreementStanding'
 
@@ -476,9 +511,12 @@ end 'AgreementAtComparison'
 type ComparedAnew
 	var checked as CheckedDirectory
 	var notices as StringArray
+	// asked are the paths that it rests on, absolute, those of an agreement that held before the compile first, or none where a
+	// later look could not tell that one of them holds the same.
+	var asked as Option with cheader.AskedPaths
 
-	static function make(consumes checked CheckedDirectory, consumes notices StringArray) returns Self
-		return Self{checked: checked, notices: notices}
+	static function make(consumes checked CheckedDirectory, consumes notices StringArray, consumes asked Option with cheader.AskedPaths) returns Self
+		return Self{checked: checked, notices: notices, asked: asked}
 	end 'make'
 end 'ComparedAnew'
 
@@ -488,67 +526,114 @@ type AgreementPlace
 	var path as String
 	var keys as AgreementKeys
 	var stamp as Count
-	var from as FilePath
 
-	static function make(consumes path String, consumes keys AgreementKeys, stamp Count, from FilePath) returns Self
-		return Self{path: path, keys: keys, stamp: stamp, from: from.clone()}
+	static function make(consumes path String, consumes keys AgreementKeys, stamp Count) returns Self
+		return Self{path: path, keys: keys, stamp: stamp}
 	end 'make'
 end 'AgreementPlace'
 
 // AskedAgreement is an entry whose agreement was asked for before the compile.
 type AskedAgreement
+	var line as GenerationLine
+	// from is the directory that relative paths are read from.
+	var from as FilePath
 	// place is none where no agreement is kept, however the comparison ends.
 	var place as Option with AgreementPlace
 	var standing as AgreementStanding
 
-	static function make(consumes place Option with AgreementPlace, consumes standing AgreementStanding) returns Self
-		return Self{place: place, standing: standing}
+	static function make(line GenerationLine, from FilePath, consumes place Option with AgreementPlace, consumes standing AgreementStanding) returns Self
+		return Self{line: line.clone(), from: from.clone(), place: place, standing: standing}
 	end 'make'
 
 	// atComparison is what the agreement says of program, the entry's as it compiled.
 	function atComparison(program ComparedProgram) returns AgreementAtComparison
 		return match standing 'standing'
-			holds(agreement) gives heldAgainst(agreement, program: program)
+			holds(agreement, _) gives heldAgainst(agreement, program: program)
 			reads(reason) gives AgreementAtComparison.reads(reason.clone())
 		end 'standing'
 	end 'atComparison'
 
-	// comparedAnew compares program, the entry's as it compiled, with what plan read, and keeps the agreement where there is one to
-	// keep. A plan that adds something keeps none: declarations that were written are planned again.
-	function comparedAnew(program ComparedProgram, plan DeclarationsPlan, options Options) returns ComparedAnew
-		let checked = comparedEntry(program, line: plan.line, reading: plan.reading, options: options)
-		let notices = foreignNotices(checked, program: program)
-		let lines = noticeLines(notices, program: program)
-		let made = self.agreementFrom(checked, program: program, plan: plan, notices: notices, options: options)
-		if made.isSome() then keepAgreement(made.unwrap(), path: place.clone().unwrap().path)
-		return ComparedAnew.make(checked, notices: lines.unwrap())
-	end 'comparedAnew'
-
-	// agreementFrom is the agreement that checked, a comparison of program with what plan read, makes, or none where it makes none.
-	function agreementFrom(checked CheckedDirectory, program ComparedProgram, plan DeclarationsPlan, notices ForeignNotices, options Options) returns Option with ForeignAgreement
-		let declared = plan.declaredWhole()
-		if not place.isSome() or not declared.isSome() or not checked.acceptsEntry() then return Option.none
-		let held = place.clone().unwrap()
-		// Taken again, so that what changed since the first is in no agreement, nor what another line or other options read.
-		let keys = keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, from: held.from)
-		if not keys.isSome() or not keys.clone().unwrap().areSame(held.keys) then return Option.none
-		let asked = keptPaths(comparisonPaths(checked, reading: plan.reading), from: held.from)
-		if not asked.isSome() or not self.readsWhatHeld(plan.reading, from: held.from) then return Option.none
-		return Option.some(ForeignAgreement.make(held.keys.clone(), declared: declared.unwrap(), crossing: program.digest(), asked: asked.unwrap(), notices: notices.clone()))
-	end 'agreementFrom'
-
-	// readsWhatHeld is whether reading, made after an agreement was found to hold but for the program, read what held then: files
-	// that change as a compile runs are read again by the next one.
-	function readsWhatHeld(reading ForeignReading, from FilePath) returns bool
+	// readsWhatHeld is whether paths, read after the agreement was found to hold but for the program, held then what they hold
+	// there: files that change as a compile runs are read again by the next one.
+	function readsWhatHeld(paths Option with cheader.AskedPaths) returns bool
 		return match standing 'standing'
 			reads gives true
-			holds(agreement) gives match keptPaths(reading.askedPaths(), from: from) 'paths'
-				some(paths) gives agreement.restedOn(paths)
-				none gives false
-			end 'paths'
+			holds(agreement, _) gives paths.isSome() and agreement.restedOn(paths.clone().unwrap())
 		end 'standing'
 	end 'readsWhatHeld'
 end 'AskedAgreement'
+
+union AskedPlanned
+	planned(plan AskedPlan)
+	refused(refusal PlanRefusal)
+end 'AskedPlanned'
+
+// AskedPlan is what the declarations of an entry lack. It is made of the entry's asked agreement alone, so that the agreement was
+// asked for before the header and the library were read: what is written to them in between is then read by the next compile.
+type AskedPlan
+	var asked as AskedAgreement
+	var plan as DeclarationsPlan
+
+	static function of(asked AskedAgreement, options Options) returns AskedPlanned throws ast.OutputRefusal
+		return AskedPlan.ofPlanned(asked, planned: try plannedDeclarations(asked.line, options: options))
+	end 'of'
+
+	// again is the plan of the declarations as they are now, with the header and the library as they were read.
+	function again(options Options) returns AskedPlanned throws ast.OutputRefusal
+		return AskedPlan.ofPlanned(asked, planned: try plannedFrom(plan.line, reading: plan.reading.clone(), options: options))
+	end 'again'
+
+	static function ofPlanned(asked AskedAgreement, consumes planned PlannedDeclarations) returns AskedPlanned
+		return match consumes planned 'planned'
+			planned(plan) gives AskedPlanned.planned(Self{asked: asked.clone(), plan: plan})
+			refused(refusal) gives AskedPlanned.refused(refusal)
+		end 'planned'
+	end 'ofPlanned'
+
+	// comparedAnew compares program, the entry's as it compiled, with what the plan read, and keeps the agreement where there is one
+	// to keep. A plan that adds something keeps none: declarations that were written are planned again.
+	function comparedAnew(program ComparedProgram, options Options) returns ComparedAnew
+		let checked = comparedEntry(program, line: plan.line, reading: plan.reading, options: options)
+		let notices = foreignNotices(checked, program: program)
+		let lines = noticeLines(notices, program: program)
+		let read = keptPaths(self.comparisonPaths(checked), from: asked.from)
+		let made = self.agreementFrom(checked, program: program, read: read, notices: notices, options: options)
+		if made.isSome() then keepAgreement(made.unwrap(), path: asked.place.clone().unwrap().path)
+		return ComparedAnew.make(checked, notices: lines.unwrap(), asked: self.restsOn(read))
+	end 'comparedAnew'
+
+	function comparisonPaths(checked CheckedDirectory) returns cheader.AskedPaths
+		return match checked 'checked'
+			compared(findings, _) gives plan.reading.comparedPaths(findings)
+			uncompiled or
+			noForeignType gives plan.reading.askedPaths()
+		end 'checked'
+	end 'comparisonPaths'
+
+	// restsOn is read after the paths of an agreement that held before the compile.
+	function restsOn(read Option with cheader.AskedPaths) returns Option with cheader.AskedPaths
+		if not read.isSome() then return Option.none
+		var all = cheader.AskedRecord.new()
+		match asked.standing 'standing'
+			holds(agreement, _) then all.append(agreement.asked)
+			reads then break
+		end 'standing'
+		all.append(read.clone().unwrap())
+		return Option.some(all.paths.clone())
+	end 'restsOn'
+
+	// agreementFrom is the agreement that checked, a comparison of program with what was read, makes, or none where it makes none.
+	function agreementFrom(checked CheckedDirectory, program ComparedProgram, read Option with cheader.AskedPaths, notices ForeignNotices, options Options) returns Option with ForeignAgreement
+		let declared = plan.declaredWhole()
+		if not asked.place.isSome() or not declared.isSome() or not checked.acceptsEntry() then return Option.none
+		let held = asked.place.clone().unwrap()
+		// Taken again, so that what changed since the first is in no agreement, nor what other options read.
+		let keys = keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, from: asked.from)
+		if not keys.isSome() or not keys.clone().unwrap().areSame(held.keys) then return Option.none
+		if not read.isSome() or not asked.readsWhatHeld(keptPaths(plan.reading.askedPaths(), from: asked.from)) then return Option.none
+		return Option.some(ForeignAgreement.make(held.keys.clone(), declared: declared.unwrap(), crossing: program.digest(), noticesFrom: directoryOfNotices(plan.line, notices: notices, from: asked.from), asked: read.clone().unwrap(), notices: notices.clone()))
+	end 'agreementFrom'
+end 'AskedPlan'
 
 function heldAgainst(agreement ForeignAgreement, program ComparedProgram) returns AgreementAtComparison
 	if not program.digest().equals(agreement.crossing) then return AgreementAtComparison.reads(AgreementReason.crossingChanged)
@@ -557,14 +642,6 @@ function heldAgainst(agreement ForeignAgreement, program ComparedProgram) return
 		none gives AgreementAtComparison.reads(AgreementReason.agreementUnreadable)
 	end 'lines'
 end 'heldAgainst'
-
-function comparisonPaths(checked CheckedDirectory, reading ForeignReading) returns cheader.AskedPaths
-	return match checked 'checked'
-		compared(findings, _) gives reading.comparedPaths(findings)
-		uncompiled or
-		noForeignType gives panic("driver: an agreement of what was not compared")
-	end 'checked'
-end 'comparisonPaths'
 
 // keptPaths are asked as an agreement keeps them, read from the directory from, or none where a later look could not tell that one
 // of them holds the same.
@@ -577,6 +654,22 @@ function keptPaths(asked cheader.AskedPaths, from FilePath) returns Option with 
 	end 'asked'
 	return Option.some(kept)
 end 'keptPaths'
+
+// directoryOfNotices is the directory from where notices, said of the entry of line by a compile there, name files by what line
+// writes from it: none where they are none, or line writes every path whole.
+function directoryOfNotices(line GenerationLine, notices ForeignNotices, from FilePath) returns Option with String
+	if notices.isEmpty() then return Option.none
+	var written = line.headers.headers.clone()
+	written.push(line.library.clone())
+	for directory in line.headers.directories 'directories'
+		written.push(directory.clone())
+	end 'directories'
+	for spelled in written 'written'
+		let path = try FilePath.from(spelled) otherwise panic("driver: an entry with an agreement writes {spelled}, which is no path")
+		if not path.isAbsolute() then return Option.some(from.path.clone())
+	end 'written'
+	return Option.none
+end 'directoryOfNotices'
 
 // keepAgreement writes agreement as the file at path, whole, over whatever is there: with two writers the last one's stays, and
 // each is true.
@@ -595,8 +688,8 @@ end 'agreementBefore'
 function askedAgreement(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath) returns AskedAgreement
 	let place = agreementPlace(folder, line: line, options: options, from: from)
 	return match place 'place'
-		at(found) gives AskedAgreement.make(Option.some(found.clone()), standing: standingAt(found, line: line, options: options))
-		untold(reason) gives AskedAgreement.make(Option.none, standing: AgreementStanding.reads(reason.clone()))
+		at(found) gives AskedAgreement.make(line, from: from, place: Option.some(found.clone()), standing: standingAt(found, line: line, options: options, from: from))
+		untold(reason) gives AskedAgreement.make(line, from: from, place: Option.none, standing: AgreementStanding.reads(reason.clone()))
 	end 'place'
 end 'askedAgreement'
 
@@ -623,7 +716,7 @@ function agreementPlace(consumes folder CacheFolder, line GenerationLine, option
 	let stamp = now.unwrap()
 	let keys = keysAt(line, options: options, folder: dir, stamp: stamp, from: from)
 	if not keys.isSome() then return FoundPlace.untold(AgreementReason.rebuildRequested if options.rebuilds else AgreementReason.standardLibraryChanged)
-	return FoundPlace.at(AgreementPlace.make(path, keys: keys.unwrap(), stamp: stamp, from: from))
+	return FoundPlace.at(AgreementPlace.make(path, keys: keys.unwrap(), stamp: stamp))
 end 'agreementPlace'
 
 // keysAt are the keys of the entry of line now, or none where one of them cannot be told.
@@ -635,7 +728,7 @@ function keysAt(line GenerationLine, options Options, folder String, stamp Count
 end 'keysAt'
 
 // standingAt reads the agreement at place and holds it to all that is known before the compile.
-function standingAt(place AgreementPlace, line GenerationLine, options Options) returns AgreementStanding
+function standingAt(place AgreementPlace, line GenerationLine, options Options, from FilePath) returns AgreementStanding
 	if options.rebuilds then return AgreementStanding.reads(AgreementReason.rebuildRequested)
 	var content as String
 	match consumes readCacheFile(place.path, extent: CacheRead.whole) 'read'
@@ -647,22 +740,23 @@ function standingAt(place AgreementPlace, line GenerationLine, options Options) 
 		read(found) then agreement = found
 		unread(reason) then return AgreementStanding.reads(reason)
 	end 'agreement'
-	let reason = firstChange(agreement, place: place, line: line, target: options.target)
+	let reason = firstChange(agreement, place: place, from: from)
 	if reason.isSome() then return AgreementStanding.reads(reason.unwrap())
+	var present as PresentText
+	match consumes presentOf(line, target: options.target) 'present'
+		read(found) then present = found
+		unparsed or
+		refused then return AgreementStanding.reads(AgreementReason.declarationsChanged)
+	end 'present'
+	if not present.directory.declared.digest().equals(agreement.declared) then return AgreementStanding.reads(AgreementReason.declarationsChanged)
 	markUsed(Option.some(place.stamp), path: place.path, bytes: content)
-	return AgreementStanding.holds(agreement)
+	return AgreementStanding.holds(agreement, seen: present.seen.clone())
 end 'standingAt'
 
-function firstChange(agreement ForeignAgreement, place AgreementPlace, line GenerationLine, target ast.Target) returns Option with AgreementReason
+// firstChange is what of agreement but its two facts does not hold now, or none.
+function firstChange(agreement ForeignAgreement, place AgreementPlace, from FilePath) returns Option with AgreementReason
 	if not agreement.keys.compiler.equals(place.keys.compiler) then return Option.some(AgreementReason.compilerChanged)
-	if not agreement.keys.entry.equals(place.keys.entry) then return Option.some(AgreementReason.entryChanged)
+	if not agreement.keys.entry.equals(place.keys.entry) or not agreement.saysFrom(from) then return Option.some(AgreementReason.entryChanged)
 	if not agreement.keys.library.equals(place.keys.library) then return Option.some(AgreementReason.standardLibraryChanged)
-	let changed = agreement.changed(DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
-	if changed.isSome() then return changed
-	let holds = match consumes presentOf(line, target: target) 'present'
-		read(found) gives found.directory.declared.digest().equals(agreement.declared)
-		unparsed or
-		refused gives false
-	end 'present'
-	return Option.none if holds else Option.some(AgreementReason.declarationsChanged)
+	return agreement.changed(DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
 end 'firstChange'
