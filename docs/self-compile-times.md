@@ -1980,6 +1980,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 14:14:42 | 87daa3ed | A debugger that stops a thread as it moves a stack knows whose stack each frame is on, at every instant | 516359 | 9289 | 9171 | 9063 | 25733824 | 1954.9 | 2056.0 | eric-pc x64-windows | Lint +34.3% since 04ea43cf | 5153 | 119730 | 1.8 | 3.6 | 0.4 | 29769 | — | 259094871843 (index 97.255884, f20b6fc7) |
 | 2026-12-27 14:22:32 | f59d104a | A build that cannot keep its record says why, and a failed "Up to date" case names the reason of the compile | 516376 | 9288 | 9233 | 9190 | 25735296 | 1951.1 | 2054.5 | eric-pc x64-windows | Lint +32.7% since 04ea43cf | 5151 | 119730 | 1.9 | 1.0 | 0.5 | 29400 | — | 258991211744 (index 97.242627, 87daa3ed) |
 | 2026-12-27 14:30:11 | cb2912a6 | The `debug info` step expects the refusal of `finish` in the words the debugger gives | 516376 | 9461 | 8977 | 8969 | 25735296 | 1954.0 | 2054.7 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5214 | 119730 | 0.9 | 2.1 | 0.6 | 29484 | — | 258926627640 (index 97.280424, f59d104a) |
+| 2026-12-27 14:44:41 | 53184733 | The tests of a running seed build their program with the compiler under test | 516376 | 9914 | 8983 | 8957 | 25735296 | 1953.0 | 2055.8 | eric-pc x64-windows | Lint +32.9% since 04ea43cf | 5201 | 119730 | 2.1 | 3.1 | 0.2 | 29457 | — | 259114490047 (index 97.434455, cb2912a6) |
 
 ## Accepted rises
 
@@ -3119,6 +3120,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 14:14:42 | 87daa3ed | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15109 | 1135.8 | 1.998 | 2.24 | 1.82 | — | 31524484 | 2.000 |
 | 2026-12-27 14:22:32 | f59d104a | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15546 | 1135.7 | 1.998 | 2.05 | 1.83 | — | 31524484 | 2.000 |
 | 2026-12-27 14:30:11 | cb2912a6 | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15453 | 1134.5 | 1.998 | 2.46 | 1.84 | — | 31524484 | 2.000 |
+| 2026-12-27 14:44:41 | 53184733 | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15375 | 1135.6 | 1.998 | 2.01 | 1.79 | — | 31524484 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
