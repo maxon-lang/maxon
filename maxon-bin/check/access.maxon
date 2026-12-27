@@ -331,7 +331,7 @@ function checkMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		some(read) then return checkCaseRead(c, p: p, ms: ms, e: e, read: read, errs: errs)
 		none then break
 	end 'payloadCase'
-	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and ast.memberExprName(ms.tree(), id: e) == selfHandleMember and not c.inClosure and c.fn != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'staticHandle'
+	if ms.tree().kindOf(obj) == ast.NodeKind.selfExpr and ast.memberExprName(ms.tree(), id: e) == ast.serviceHandleMember and not c.inClosure and c.fn != ast.noFunc and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).hasReceiver 'staticHandle'
 		return checkFactoryHandle(c, p: p, ms: ms, e: e, errs: errs)
 	end 'staticHandle'
 	if refuseStaticOfInterface(c, p: p, ms: ms, e: e, obj: obj, errs: errs) then return ast.noType
@@ -390,24 +390,32 @@ function interfaceNoun(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclR
 	end 'dt'
 end 'interfaceNoun'
 
-// checkFactoryHandle types `self.handle` in a static function, which has no `self`: in a factory of a service that throws
-// nothing it is the handle of the service the factory's spawn starts, of the instance the factory returns, since the factory runs
-// as that service's first behaviour, before any message, and only a spawn calls it (E3972). A factory that throws runs where the spawn is, before
-// its service exists, and any other static function runs on no service of its own, so either is E3953.
+// StaticSelf is what `self.handle` names in a static function, which has no `self`: in a factory of a service that throws
+// nothing it is the handle of the service the factory's spawn starts, of the instance the factory returns, since the factory
+// runs as that service's first behaviour, before any message, and only a spawn calls it (E3972). A factory that throws runs
+// where the spawn is, before its service exists, and any other static function runs on no service of its own.
+export union StaticSelf
+	ofService(state ast.TypeID)
+	notFactory
+	throwingFactory
+end 'StaticSelf'
+
+export function staticSelfOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns StaticSelf
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	if not ast.isServiceFactory(ms.types, reads: p.types, f: entry) then return StaticSelf.notFactory
+	if entry.errTy != ast.noType then return StaticSelf.throwingFactory
+	return StaticSelf.ofService(entry.retTy)
+end 'staticSelfOf'
+
+// checkFactoryHandle types `self.handle` in a static function (staticSelfOf), E3953 outside a factory that has it.
 function checkFactoryHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
-	let name = entry.name.clone()
-	let state = entry.retTy
-	let throwing = entry.errTy != ast.noType
-	if not ast.isServiceFactory(ms.types, reads: p.types, f: entry) 'notFactory'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it", errs: errs)
-		return ast.noType
-	end 'notFactory'
-	if throwing 'throws'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing", errs: errs)
-		return ast.noType
-	end 'throws'
-	return selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).name.clone()
+	match staticSelfOf(p, ms: ms, f: c.fn) 'reached'
+		ofService(state) then return selfHandleOf(c, p: p, ms: ms, e: e, state: state, errs: errs)
+		notFactory then failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message or factory runs, and the static function '{name}' is neither: a message of a service, an export or public instance method, and a factory of one that throws nothing have it", errs: errs)
+		throwingFactory then failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service a factory starts, and the factory '{name}' throws, so it runs where the spawn is, before its service exists: send the handle what it needs once the spawn has given it, or make the factory throw nothing", errs: errs)
+	end 'reached'
+	return ast.noType
 end 'checkFactoryHandle'
 
 // selfHandleOf records e as `self.handle` of the service whose state is state, and is the type of that handle.
@@ -501,6 +509,17 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 				caseByRawValue then break
 				caseList or
 				caseNameList then return checkCaseListMember(c, p: p, ms: ms, e: e, obj: obj, member: member, nt: named, errs: errs)
+				caseName or
+				casePlace or
+				caseRawValue or
+				keyHash or
+				keyEquality or
+				selfHandle or
+				ownerHandle or
+				lowestValue or
+				highestValue or
+				messageUnion or
+				caseCompanion then panic("check: a case may take the name '{member}'")
 			end 'read'
 		end 'supplied'
 		return checkCaseMember(c, p: p, ms: ms, e: e, member: member, nt: named, errs: errs)
@@ -784,7 +803,7 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let read = checkedReadMember(c, p: p, ms: ms, e: e, t: content, member: member, errs: errs)
 	if read.isRefused() then return ast.noType
 	if read.isField() then return checkFieldMember(c, p: p, ms: ms, e: e, rt: content, member: member, errs: errs)
-	if member == selfHandleMember and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: e)) == ast.NodeKind.selfExpr 'selfHandle'
+	if member == ast.serviceHandleMember and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: e)) == ast.NodeKind.selfExpr 'selfHandle'
 		return checkSelfHandle(c, p: p, ms: ms, e: e, content: content, errs: errs)
 	end 'selfHandle'
 	if member == ast.serviceHandleMember and ast.hasTypeKind(ms.types, reads: p.types, t: content, kind: ast.TypeKind.builtinOwner) 'ownerHandle'
@@ -798,7 +817,8 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		refused then break
 		nothing then break
 	end 'view'
-	if rawValuesUntyped(p, ms: ms, t: t) and member != "name" and member != "ordinal" 'untyped'
+	let property = ast.casePropertyNamed(kindOfType(p, ms: ms, t: t), name: member)
+	if rawValuesUntyped(p, ms: ms, t: t) and (not property.isSome() or property.clone().unwrap().ofRawValue()) 'untyped'
 		return failRawUntyped(c, p: p, ms: ms, e: e, t: t, errs: errs)
 	end 'untyped'
 	match consumes rawBackingField(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs) 'backing'
@@ -806,10 +826,7 @@ function checkValueMember(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		refused then return ast.noType
 		absent then break
 	end 'backing'
-	let k = kindOfType(p, ms: ms, t: t)
-	if (k == ast.TypeKind.enumTy and (member == "name" or member == "ordinal" or member == rawValueMember)) or (k == ast.TypeKind.unionTy and (member == "name" or member == "ordinal" or member == rawValueMember)) 'builtinMember'
-		return builtinMemberType(c, p: p, ms: ms, e: e, t: t, member: member, errs: errs)
-	end 'builtinMember'
+	if property.isSome() then return builtinMemberType(c, p: p, ms: ms, e: e, t: t, property: property.unwrap(), errs: errs)
 	if namesMethod(c, p: p, ms: ms, t: t, member: member) 'method'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupported, msg: "a method value is not supported; call the method", errs: errs)
 		return ast.noType
@@ -893,21 +910,12 @@ function failUnknownMember(c Checker, p ast.Project, mutates ms ast.ModuleState,
 	noteLacking(c, p: p, ms: ms, t: t, member: field, isStatic: false, errs: errs)
 end 'failUnknownMember'
 
-// selfHandle is the member `self.handle` reads in a message of a type that declares no field of the name: the handle of the
-// service whose message runs (docs/SUBSET.md, "Stops").
-let selfHandleMember = "handle"
-
-// checkSelfHandle types `self.handle`, which only a message of the type content has (and a factory of it, checkFactoryHandle):
-// the handle of its own service, a word that keeps nothing alive, which it may pass on or keep in its state. Off a message no
-// service runs, so it is refused (E3953).
+// checkSelfHandle types `self.handle` of a type that declares no field of the name (docs/SUBSET.md, "Stops"), which only a
+// message of the type content has (and a factory of it, checkFactoryHandle): the handle of its own service, a word that keeps
+// nothing alive, which it may pass on or keep in its state. Off a message no service runs, so it is refused (E3953).
 function checkSelfHandle(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, content ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let stateName = nameOfType(p, ms: ms, t: content)
-	var inMessage = c.fn != ast.noFunc and runsAsMessage(p, ms: ms, f: c.fn)
-	if inMessage 'owner'
-		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).ownerTy
-		inMessage = owner != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin() == ast.typeEntry(ms.types, reads: p.types, t: content).effectiveOrigin()
-	end 'owner'
-	if not inMessage 'offMessage'
+	if c.fn == ast.noFunc or not runsAsMessageOf(p, ms: ms, f: c.fn, state: content) 'offMessage'
 		failAt(c, p: p, ms: ms, node: e, code: diag.errSelfHandleOffMessage, msg: "'self.handle' is the handle of the service whose message runs, and only a message of '{stateName}', an export or public instance method, runs on one: pass the handle as a parameter to the function that needs it", errs: errs)
 		return ast.noType
 	end 'offMessage'
@@ -948,32 +956,22 @@ function fieldNotVisible(p ast.Project, ms ast.ModuleState, from diag.ModuleID, 
 	return ast.notVisible(p, name: "{nameOfType(p, ms: ms, t: record)}.{field.name}", v: field.level, owner: entry.decl.module, from: from).unwrap()
 end 'fieldNotVisible'
 
-function builtinMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+function builtinMemberType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, property ast.CaseProperty, mutates errs diag.ErrorList) returns ast.TypeID
 	let isEnum = kindOfType(p, ms: ms, t: t) == ast.TypeKind.enumTy
-	var kind = ast.MemberKind.memberUnionName
-	var result = p.builtins.stringTy
-	if member == "ordinal" 'ordinal'
-		result = p.builtins.countTy
-		kind = ast.MemberKind.memberUnionOrdinal
-		if isEnum then kind = ast.MemberKind.memberEnumOrdinal
-	end 'ordinal' else if member == rawValueMember 'raw'
-		kind = ast.MemberKind.memberUnionRaw
-		var caseKind = ast.MemberKind.memberUnionCase
-		if isEnum 'enumRaw'
-			kind = ast.MemberKind.memberEnumRaw
-			caseKind = ast.MemberKind.memberEnumCase
-		end 'enumRaw'
-		match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
-			some(raw) then result = raw
-			none then return ast.noType
-		end 'read'
+	var result = casePropertyType(c, p: p, ms: ms, e: e, t: t, property: property, errs: errs)
+	if result == ast.noType then return ast.noType
+	let kind = match property 'read'
+		caseName gives ast.MemberKind.memberEnumName if isEnum else ast.MemberKind.memberUnionName
+		casePlace gives ast.MemberKind.memberEnumOrdinal if isEnum else ast.MemberKind.memberUnionOrdinal
+		caseRaw gives ast.MemberKind.memberEnumRaw if isEnum else ast.MemberKind.memberUnionRaw
+	end 'read'
+	if property.ofRawValue() 'raw'
+		let caseKind = ast.MemberKind.memberEnumCase if isEnum else ast.MemberKind.memberUnionCase
 		match consumes caseRawConstant(c, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: e), kind: caseKind) 'case'
 			some(constant) then result = constant
 			none then break
 		end 'case'
-	end 'raw' else if isEnum 'enumName'
-		kind = ast.MemberKind.memberEnumName
-	end 'enumName'
+	end 'raw'
 	c.typing.members.insert(e as Count, value: ast.MemberInfo.make(kind, ownerTy: t))
 	noteStoredReads(c, p: p, ms: ms, site: e)
 	return result

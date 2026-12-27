@@ -17,7 +17,10 @@ function writtenSites(p ast.Project, module Count, file ModuleFile, reading Modu
 		if not file.holds(tree.startOf(id) as Count) then continue 'records'
 		let kind = tree.kindOf(id)
 		if kind == ast.NodeKind.structLitExpr then addFieldNames(p, module: module, file: file, literal: id, into: sites)
-		if kind == ast.NodeKind.callExpr then addLabels(p, module: module, file: file, call: id, parameters: others.parameters, into: sites)
+		if kind == ast.NodeKind.callExpr 'call'
+			addLabels(p, module: module, file: file, call: id, parameters: others.parameters, into: sites)
+			addCaseLiteral(p, module: module, file: file, call: id, into: sites)
+		end 'call'
 		if kind == ast.NodeKind.matchCore then addCaseNames(p, module: module, file: file, core: id, into: sites)
 		if kind == ast.NodeKind.memberExpr then addMemberQualifier(p, module: module, file: file, member: id, reading: reading, others: others, into: sites)
 	end 'records'
@@ -124,6 +127,39 @@ function addLabels(p ast.Project, module Count, file ModuleFile, call ast.NodeID
 		end 'places'
 	end 'args'
 end 'addLabels'
+
+// addCaseLiteral adds the literal that names a case to `fromName`, `Shape.fromName("dot")`, as a name of the case, which a
+// rename of the case rewrites between its quotes: the name is what the literal holds, however its bytes spell it.
+function addCaseLiteral(p ast.Project, module Count, file ModuleFile, call ast.NodeID, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	var slot as Count
+	if not p.typingAt(module).calls.find(call as Count, slot: slot) then return
+	let info = p.typingAt(module).calls.valueAt(slot).clone()
+	let callee = ast.callExprCallee(tree, id: call)
+	if tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(tree, id: callee) != ast.SuppliedMember.caseByName.word() then return
+	var owner as ast.TypeID
+	if info.kind == ast.CallKind.callUnionCtor 'constructed'
+		owner = info.unionTy
+	end 'constructed' else if info.intrinsic == ast.Intrinsic.intrEnumFromName 'lookup'
+		owner = funcEntryOf(p, func: info.fn).ownerTy
+	end 'lookup' else 'other'
+		return
+	end 'other'
+	var literal as ast.NodeID
+	match consumes ast.firstArgument(tree, call: call) 'argument'
+		some(found) then literal = found
+		none then return
+	end 'argument'
+	if tree.kindOf(literal) != ast.NodeKind.strLit or not tree.strIsPlain(ast.strLitPartsRef(tree, id: literal)) then return
+	let name = ast.strPartsText(tree, partsRef: ast.strLitPartsRef(tree, id: literal))
+	let quoted = tree.startOf(literal) as Count
+	if not file.holds(quoted) then return
+	let closing = try ast.nameEnd(tree, at: quoted) - 1 otherwise panic("addCaseLiteral: a literal ends after it starts")
+	match consumes typeEntryOf(p, t: owner).findCase(name) 'case'
+		some(index) then into.push(NameSite.literal(literal, at: table.successor(quoted), until: closing, referent: Referent.caseOf(owner, index: index)))
+		none then return
+	end 'case'
+end 'addCaseLiteral'
 
 // parameterNamed is the parameter, or the payload, that the label of the argument at place of the call info names, none
 // where no source declares one there.
@@ -487,19 +523,69 @@ function addTypeQualifiers(p ast.Project, module Count, file ModuleFile, mutates
 				none then continue 'members'
 			end 'declared'
 		end 'asked'
-		let word = match member.named 'word'
-			alias(written) gives written.clone()
-			service(_, _) gives ""
-		end 'word'
-		if word.isEmpty() then continue 'members'
-		var alias = boundMemberReferent(p, m: p.moduleAt(module), node: member.node)
-		if not alias.isSome() then alias = memberDeclNamed(p, owner: member.owner, word: word)
-		match consumes alias 'alias'
-			some(referent) then addQualifier(tree, file: file, node: member.node, ref: tree.listAt(qualifiers, index: wordAt) if member.ofCases else ast.typeRefNameRef(tree, id: member.node), referent: referent, into: into)
-			none then continue 'members'
-		end 'alias'
+		addMemberWord(p, module: module, file: file, member: member.clone(), qualifiers: qualifiers, wordAt: wordAt, into: into)
 	end 'members'
 end 'addTypeQualifiers'
+
+// addMemberWord adds the name that member writes after its owner: a type that the compiler makes of the owner, with the
+// `unionCases` written after one, or else a typealias that the owner declares. wordAt is its place among the qualifiers of a
+// companion.
+function addMemberWord(p ast.Project, module Count, file ModuleFile, consumes member ast.MemberRef, qualifiers diag.U32, wordAt Count, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	let written = tree.listAt(qualifiers, index: wordAt) if member.ofCases else ast.typeRefNameRef(tree, id: member.node)
+	let named = writtenMadeType(p, member: member.clone())
+	if named.isSome() 'made'
+		addMadeWord(p, module: module, file: file, node: member.node, ref: written, ofCases: member.ofCases, named: named.unwrap(), into: into)
+		return
+	end 'made'
+	match member.named 'aliased'
+		alias(word) then addAliasName(p, module: module, file: file, member: member.clone(), word: word, ref: written, into: into)
+		service(_, _) then return
+	end 'aliased'
+end 'addMemberWord'
+
+// writtenMadeType is the type that the compiler makes and the type reference of member names after its owner, as resolve
+// read the name: none where the word is a typealias, or the check refuses it.
+function writtenMadeType(p ast.Project, consumes member ast.MemberRef) returns Option with MadeName
+	var owner as ast.TypeID
+	match consumes moduleOf(p, id: member.owner.module).tables.declType(member.owner.ordinal) 'declared'
+		some(found) then owner = found
+		none then return Option.none
+	end 'declared'
+	let named = NamedType.declared(p, ty: owner, written: Option.some(member.owner.clone()))
+	match member.named 'named'
+		service(serviceMember, message) then return madeNameAfter(p, owner: named, message: Option.none if message.isEmpty() else Option.some(message.clone()), word: serviceMember.word())
+		alias(word) then return match consumes check.suppliedTypeNamed(p, owner: owner, word: word) 'supplied'
+			some(made) gives Option.some(MadeName.of(named, message: Option.none, word: word.clone(), made: made))
+			none gives Option.none
+		end 'supplied'
+	end 'named'
+end 'writtenMadeType'
+
+// addMadeWord adds the type named that the compiler makes at the name ref of node, and, where the type reference writes its
+// companion, `unionCases` after it, at the node's own name.
+function addMadeWord(p ast.Project, module Count, file ModuleFile, node ast.NodeID, ref diag.U32, ofCases bool, consumes named MadeName, mutates into NameSites)
+	let tree = share(p.moduleAt(module).tree)
+	var referent as Referent
+	match consumes madeTypeOf(p, owner: named.owner, word: named.word, help: named.made.help.clone(), message: named.message.clone()) 'declared'
+		some(found) then referent = found
+		none then return
+	end 'declared'
+	if ofCases and named.made.ty.isSome() and check.suppliedTypeNamed(p, owner: named.made.ty.clone().unwrap(), word: ast.unionCasesMember).isSome() 'companion'
+		addQualifier(tree, file: file, node: node, ref: ast.typeRefNameRef(tree, id: node), referent: companionOf(referent.clone()), into: into)
+	end 'companion'
+	addQualifier(tree, file: file, node: node, ref: ref, referent: referent, into: into)
+end 'addMadeWord'
+
+// addAliasName adds the typealias word of the owner of member, which member writes at ref.
+function addAliasName(p ast.Project, module Count, file ModuleFile, consumes member ast.MemberRef, word String, ref diag.U32, mutates into NameSites)
+	var declared = boundMemberReferent(p, m: p.moduleAt(module), node: member.node)
+	if not declared.isSome() then declared = memberDeclNamed(p, owner: member.owner, word: word)
+	match consumes declared 'declared'
+		some(referent) then addQualifier(share(p.moduleAt(module).tree), file: file, node: member.node, ref: ref, referent: referent, into: into)
+		none then return
+	end 'declared'
+end 'addAliasName'
 
 function addQualifier(tree ast.Tree, file ModuleFile, node ast.NodeID, ref diag.U32, consumes referent Referent, mutates into NameSites)
 	match consumes ast.textStart(ref) 'name'
@@ -525,32 +611,11 @@ function addMemberQualifier(p ast.Project, module Count, file ModuleFile, member
 		end 'tag'
 	end 'member'
 	if not ast.serviceMemberWord(ast.memberExprName(tree, id: member), ofMessage: true).isSome() then return
-	match consumes valueOwner(p, module: module, functions: reading.functions, head: ast.memberExprObj(tree, id: named)) 'owner'
-		some(owner) then addMessageName(p, module: module, file: file, node: named, ref: ast.memberExprNameRef(tree, id: named), ownerTy: owner, message: ast.memberExprName(tree, id: named), others: others, into: into)
+	match consumes writtenType(p, module: module, functions: reading.functions, head: ast.memberExprObj(tree, id: named)) 'owner'
+		some(owner) then addMessageName(p, module: module, file: file, node: named, ref: ast.memberExprNameRef(tree, id: named), ownerTy: owner.ty, message: ast.memberExprName(tree, id: named), others: others, into: into)
 		none then return
 	end 'owner'
 end 'addMemberQualifier'
-
-// valueOwner is the type that head, written before a message in a value, names: what resolve bound it to, or, for `Self`,
-// which resolve binds to nothing, the type of the function that holds it.
-function valueOwner(p ast.Project, module Count, functions ModuleFunctions, head ast.NodeID) returns Option with ast.TypeID
-	let m = p.moduleAt(module)
-	if m.tree.kindOf(head) == ast.NodeKind.nameExpr and m.tree.nameAt(ast.nameExprNameRef(m.tree, id: head)) == SelfTypeWord 'own'
-		var holding as ast.FuncDecl
-		match consumes functions.holding(m.tree.startOf(head) as Count) 'holding'
-			some(found) then holding = found
-			none then return Option.none
-		end 'holding'
-		return match consumes m.tables.nodeFunc(holding.id) 'function'
-			some(func) gives Option.some(funcEntryOf(p, func: func).ownerTy)
-			none gives Option.none
-		end 'function'
-	end 'own'
-	return match consumes p.resolutionAt(module).decls.copied(head as Count) 'bound'
-		some(owner) gives moduleOf(p, id: owner.module).tables.declType(owner.ordinal)
-		none gives Option.none
-	end 'bound'
-end 'valueOwner'
 
 // addMessageName adds the name at ref of node, which asks ownerTy for its message.
 function addMessageName(p ast.Project, module Count, file ModuleFile, node ast.NodeID, ref diag.U32, ownerTy ast.TypeID, message String, mutates others ProjectReading, mutates into NameSites)

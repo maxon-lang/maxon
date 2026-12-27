@@ -1102,6 +1102,17 @@ function callOnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			caseNameList then break
 			caseByName then return callEnumFromName(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
 			caseByRawValue then return callEnumFromRawValue(c, p: p, ms: ms, call: call, nt: nt, errs: errs)
+			caseName or
+			casePlace or
+			caseRawValue or
+			keyHash or
+			keyEquality or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion then panic("check: a function may take the name '{name}'")
 		end 'lookup'
 	end 'supplied'
 	if ast.typeKind(ms.types, reads: p.types, t: nt) == ast.TypeKind.unionTy and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).findCase(name).isSome() 'union'
@@ -2321,8 +2332,8 @@ function operatorInterface(op String) returns String
 	return "Comparable"
 end 'operatorInterface'
 
-// equalsMethod is the method that '==' calls on a type that is no primitive, Equatable's requirement.
-let equalsMethod = "equals"
+// equalsMethod is the method that an equality operator calls on a type that is no primitive, Equatable's requirement.
+let equalsMethod = ast.equalsMember
 
 // compareMethod is the method that an ordering operator calls on a type that is no primitive, Comparable's requirement.
 let compareMethod = "compare"
@@ -2365,23 +2376,7 @@ end 'recordsCall'
 
 // copyCall types 'value.clone()'.
 function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "an expression with no value cannot be copied", errs: errs)
-		return ast.noType
-	end 'noValue'
-	if ast.holdsPromise(ms.types, reads: p.types, t: t) 'promise'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
-		return ast.noType
-	end 'promise'
-	let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.copyable, t: t)
-	if lacking.missing 'noCopy'
-		let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
-		let fix = lackFixText(p, ms: ms, info: lacking, capName: "Copyable")
-		var change = lackBoundFix(p, ms: ms, fn: c.rootFn, info: lacking, capName: "Copyable")
-		if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) then change = ownerCloneFix(ms.tree(), call: call)
-		checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errNotCopyable, msg: "a value of '{nameOfType(p, ms: ms, t: t)}' cannot be copied: {why}; {fix}, or move the value instead of copying it", fix: change, errs: errs)
-		return ast.noType
-	end 'noCopy'
+	if not requireCopyable(c, p: p, ms: ms, call: call, t: t, errs: errs) then return ast.noType
 	var info = ast.CallInfo.make(ast.CallKind.callCopy, fn: ast.noFunc, receiverTy: t)
 	var ordered as ast.NodeIDList
 	if not bindArgs(c, p: p, ms: ms, call: call, callee: ast.cloneMethod, fn: ast.noFunc, names: ParamNames.unnamed, specs: ast.ParamSpecList.create(0), argsChecked: false, arguments: Arguments.parameters, ordered: ordered, errs: errs) then return ast.noType
@@ -2389,3 +2384,22 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	c.typing.calls.insert(call as Count, value: freeze(info))
 	return t
 end 'copyCall'
+
+// requireCopyable refuses the 'clone()' at call of a value of type t that is not copied (ast.copyingOf), and is whether it is.
+function requireCopyable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	match consumes ast.copyingOf(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, t: t) 'copying'
+		copies then return true
+		noValue then failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "an expression with no value cannot be copied", errs: errs)
+		ofPromise then failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
+		lacks(lacking) then failNotCopyable(c, p: p, ms: ms, call: call, t: t, lacking: lacking, errs: errs)
+	end 'copying'
+	return false
+end 'requireCopyable'
+
+function failNotCopyable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, t ast.TypeID, lacking ast.LackInfo, mutates errs diag.ErrorList)
+	let why = ast.lackWhyText(p, ms: ms, info: lacking, capName: "Copyable")
+	let fix = lackFixText(p, ms: ms, info: lacking, capName: "Copyable")
+	var change = lackBoundFix(p, ms: ms, fn: c.rootFn, info: lacking, capName: "Copyable")
+	if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinOwner) then change = ownerCloneFix(ms.tree(), call: call)
+	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: call), code: diag.errNotCopyable, msg: "a value of '{nameOfType(p, ms: ms, t: t)}' cannot be copied: {why}; {fix}, or move the value instead of copying it", fix: change, errs: errs)
+end 'failNotCopyable'

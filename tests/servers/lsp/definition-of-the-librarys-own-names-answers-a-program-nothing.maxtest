@@ -1,0 +1,99 @@
+// A program may write no name that is the library's own, nor go through a door of the raw surface (E3185): go to definition
+// takes it nowhere from there, and takes the library's own source to the declaration. The programs are those of the hover
+// and completion cases on these names.
+
+let SpecNameReaderDirName = "testing/specs"
+
+let SpecNameReaderFileName = "SavedSpec.maxon"
+
+let SpecCopyFileTail = "stdlib/testing/specs/SpecCopy.maxon"
+
+let HeldDirectoryFileTail = "stdlib/system/directory/heldDirectory.maxon"
+
+// The line of `s.cstr()` in the program of the raw method, and the character after its dot.
+let RawMethodLine = 3 as LspCoordinate
+
+let RawMethodName = 7 as LspCoordinate
+
+// The line of the reader's call, counted from the reader's own first line, and the characters of its two names.
+let SpecNameReaderCallLine = 1 as Count
+
+let SpecNameReaderType = 8 as LspCoordinate
+
+let SpecNameReaderMethod = 19 as LspCoordinate
+
+test 'definition takes a program to no type that is the library own'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: SpecCopyLine, character: ReceiverName, name: "__SpecCopy")
+end 'definition takes a program to no type that is the library own'
+
+test 'definition takes a program to no method of a type that is the library own'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: SpecCopyLine, character: SpecCopyMethodName, name: "__SpecCopy.isName")
+end 'definition takes a program to no method of a type that is the library own'
+
+test 'definition takes a program to no error that is the library own'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: HeldErrorLine, character: ReceiverName, name: "__HeldDirectoryError")
+end 'definition takes a program to no error that is the library own'
+
+test 'definition takes a program to no case of an error that is the library own'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: HeldErrorLine, character: HeldErrorCaseName, name: "__HeldDirectoryError.busy")
+end 'definition takes a program to no case of an error that is the library own'
+
+test 'definition takes a program to no method of an error that is the library own'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: FailureLine, character: FailureName, name: "__HeldDirectoryError.busy.failure")
+end 'definition takes a program to no method of an error that is the library own'
+
+test 'definition takes a program to no type of the raw surface'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: RawHandleLine, character: ReceiverName, name: "__ManagedFile")
+end 'definition takes a program to no type of the raw surface'
+
+test 'definition takes a program to no method of a type of the raw surface'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: RawHandleLine, character: AfterRawHandleDot, name: "__ManagedFile.openRead")
+end 'definition takes a program to no method of a type of the raw surface'
+
+test 'definition takes a program to no call of the raw surface'
+	try expectProgramGoesNowhere(programOfOwnNames(), line: IntrinsicsLine, character: IntrinsicName, name: "__Builtins.cpuCount")
+end 'definition takes a program to no call of the raw surface'
+
+test 'definition takes a program to no method that is a door of the raw surface'
+	try expectProgramGoesNowhere(programOfRawMethod(), line: RawMethodLine, character: RawMethodName, name: "s.cstr")
+end 'definition takes a program to no method that is a door of the raw surface'
+
+test 'definition takes the library own source to its own method'
+	let file = harness.stdlibTierIn(harness.checkoutRoot()).join(OwnNamesLibraryDirName).join(OwnNamesLibraryFileName)
+	let own = harness.fileText(file)
+	let line = (own.split("\n").count() + 1) as LspCoordinate
+	let probe = probeCorpusDefinitionWithRoot(CorpusSessionRoot.unrooted, uri: fileUriOf(file), content: "{own}\n{libraryReaderOfOwnNames()}", line: line, character: FailureName)
+	try expectDefinitionInFile(probe, fileTail: HeldDirectoryFileTail, startLine: treeLineDeclaring(file, name: "failure"), note: "the library's own {file.path} names its own method.")
+end 'definition takes the library own source to its own method'
+
+test 'definition takes the library own source to a type that is the library own'
+	try expectSpecNameReaderGoes(SpecNameReaderType, declared: "__SpecCopy")
+end 'definition takes the library own source to a type that is the library own'
+
+test 'definition takes the library own source to a method of a type that is the library own'
+	try expectSpecNameReaderGoes(SpecNameReaderMethod, declared: "isName")
+end 'definition takes the library own source to a method of a type that is the library own'
+
+function expectProgramGoesNowhere(source String, line LspCoordinate, character LspCoordinate, name String) throws TestFailure
+	let probe = probeCorpusDefinitionWithRoot(CorpusSessionRoot.unrooted, uri: TestDocumentUri, content: source, line: line, character: character)
+	try expectNoDefinitionInProject(probe, note: "a program may not name `{name}`, so there is no declaration for it to reach.")
+end 'expectProgramGoesNowhere'
+
+// expectSpecNameReaderGoes appends a reader of `__SpecCopy` to a library file that names it, and expects the definition at
+// character of the reader's call to be the declaration of declared.
+function expectSpecNameReaderGoes(character LspCoordinate, declared String) throws TestFailure
+	let file = harness.stdlibTierIn(harness.checkoutRoot()).join(SpecNameReaderDirName).join(SpecNameReaderFileName)
+	let own = harness.fileText(file)
+	let line = (own.split("\n").count() + SpecNameReaderCallLine) as LspCoordinate
+	let probe = probeCorpusDefinitionWithRoot(CorpusSessionRoot.unrooted, uri: fileUriOf(file), content: "{own}\n{libraryReaderOfSpecNames()}", line: line, character: character)
+	let target = harness.checkoutFile(SpecCopyFileTail)
+	try expectDefinitionInFile(probe, fileTail: SpecCopyFileTail, startLine: treeLineDeclaring(target, name: declared), note: "the library's own {file.path} names `{declared}`.")
+end 'expectSpecNameReaderGoes'
+
+function programOfRawMethod() returns String
+	return "function main() returns ExitCode\n\tlet s = \"x\"\n\t_ = s.byteLength()\n\t_ = s.cstr()\n\treturn 0\nend 'main'\n"
+end 'programOfRawMethod'
+
+function libraryReaderOfSpecNames() returns String
+	return "function librarySpecNameReader() returns bool\n\treturn __SpecCopy.isName(\"x\")\nend 'librarySpecNameReader'\n"
+end 'libraryReaderOfSpecNames'

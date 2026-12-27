@@ -97,7 +97,7 @@ function refusesServiceOwner(c Checker, p ast.Project, ms ast.ModuleState, owner
 		handle or
 		owner or
 		sendError or
-		awaitError gives not sentThrough(p, ms: ms, t: owner)
+		awaitError gives not ast.sentThrough(ms.types, reads: p.types, t: owner)
 		request gives false
 	end 'member'
 	if not refused then return false
@@ -106,18 +106,11 @@ function refusesServiceOwner(c Checker, p ast.Project, ms ast.ModuleState, owner
 	return true
 end 'refusesServiceOwner'
 
-// sentThrough is whether t is a service or an interface, the types a send reaches, which have the members the compiler makes;
-// the types it makes for one are neither, though they share its declaration.
-function sentThrough(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
-	if t == ast.noType then return false
-	return ast.typeEntry(ms.types, reads: p.types, t: t).isService or ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy
-end 'sentThrough'
-
 // namesMessage is whether message names a message of owner, a service, or a requirement of it, an interface: a word after
 // `Owner.message` in a value is then a member of the message, and otherwise one of the type `Owner.message` names.
 function namesMessage(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, message String) returns bool
-	if not sentThrough(p, ms: ms, t: owner) then return false
-	return match sendKindNamed(c, p: p, ms: ms, nt: owner, message: message) 'kind'
+	if not ast.sentThrough(ms.types, reads: p.types, t: owner) then return false
+	return match sendKindNamed(Option.some(c.modID), p: p, ms: ms, nt: owner, message: message) 'kind'
 		found(_) gives true
 		undeclared(_) gives true
 		twice(_, _) gives true
@@ -177,7 +170,7 @@ end 'atServiceInstance'
 // owner, `Calc.request` or `Worker.work.awaitError`, message the message where the member is of one, or none where the word
 // names no such member, or owner is no service or interface: a case of a type the compiler makes for one is named so too.
 function serviceMemberValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, word String, message String, ofMessage bool, mutates errs diag.ErrorList) returns Option with ast.TypeID
-	if not sentThrough(p, ms: ms, t: owner) or not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return Option.none
+	if not ast.sentThrough(ms.types, reads: p.types, t: owner) or not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return Option.none
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
 	let named = ast.serviceMemberNamed(p, owner: decl, word: word, ofMessage: ofMessage)
 	if not named.isSome() then return Option.none
@@ -219,7 +212,7 @@ function sendErrorNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		return ast.noType
 	end 'unsettled'
 	let name = MessageMemberName.make(nt, site: site.clone())
-	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: site.message) 'kind'
+	match consumes sendKindNamed(Option.some(c.modID), p: p, ms: ms, nt: nt, message: site.message) 'kind'
 		found(kind) then return kindSendError(c, p: p, ms: ms, name: name, kind: kind, errs: errs)
 		undeclared(declaring) then return pendingOrRefused(c, p: p, ms: ms, name: name, member: ast.ServiceMember.sendError, declaring: declaring, errs: errs)
 		twice(first, second) then checkFail(c.modID, off: site.off, code: diag.errAmbiguousBound, msg: requiredTwice(site.message, first: first, second: second, through: "'{site.written}' names the error of a send of"), errs: errs)
@@ -332,7 +325,7 @@ function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			none gives noErrorOfItsOwn(p, ms: ms, search: c.caps, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
 		end 'message'
 	end 'service'
-	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: message) 'kind'
+	match consumes sendKindNamed(Option.some(c.modID), p: p, ms: ms, nt: nt, message: message) 'kind'
 		found(kind) then return unmadeSendError(p, ms: ms, search: c.caps, nt: nt, kind: kind)
 		undeclared(declaring) then return NameRefusal.unanswered("the requirement '{nameOfType(p, ms: ms, t: declaring)}.{message}' was refused where it is declared")
 		twice(first, second) then return NameRefusal.unanswered(requiredTwice(message, first: first, second: second, through: "it names the error of a send of"))

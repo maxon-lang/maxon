@@ -1,0 +1,183 @@
+// The members that the compiler gives a service: `handle` of an owner and of `self` in a message, and the types it makes
+// after the service's name or a message's, which a type and an expression write. An editor offers each where the compiler
+// takes it, describes it and goes from it to what it is made of. It is no use of that declaration: nothing lists or renames
+// the word.
+
+test 'completion after a service name offers each type the compiler makes for it'
+	try expectCompletionOffers(servedMembersSource(), line: MessageLine, word: "Message", offered: ["handle", "owner", "request", "Message"])
+end 'completion after a service name offers each type the compiler makes for it'
+
+test 'completion after an interface name offers handle and no owner'
+	let written = servedMembersSource().replace("let told = Counter.Message.quit.name", with: "_ = Totals.quit")
+	try expectCompletionOffers(written, line: MessageLine, word: "quit", offered: ["handle"], refused: ["owner", "request", "Message"])
+end 'completion after an interface name offers handle and no owner'
+
+test 'completion offers the handle of an owner and of self in a message'
+	try expectCompletionOffers(servedMembersSource(), line: OwnerHandleLine, word: "handle", offered: ["handle"], refused: ["clone"])
+	try expectCompletionOffers(servedMembersSource(), line: SelfHandleLine, word: "handle", offered: ["handle"], refused: ["clone"])
+end 'completion offers the handle of an owner and of self in a message'
+
+test 'hover on the handle of an owner and of self shows the handle type'
+	_ = try expectHoverOnWord(servedMembersSource(), line: OwnerHandleLine, word: "handle", needle: "handle Counter.handle")
+	_ = try expectHoverOnWord(servedMembersSource(), line: SelfHandleLine, word: "handle", needle: "handle Counter.handle")
+end 'hover on the handle of an owner and of self shows the handle type'
+
+test 'hover on handle in a type is the type and what it is'
+	let rendering = try hoverRendering(servedMembersSource(), line: HandleTypeLine, character: columnOn(servedMembersSource(), line: HandleTypeLine as Count, word: "handle"))
+	try Expect.equal(rendering, expected: "```maxon\ntype Counter.handle\n```\n\nOne word that holds nothing and keeps nothing alive: a handle is copied freely, crosses in messages and may be kept anywhere.")
+end 'hover on handle in a type is the type and what it is'
+
+test 'the types a service is given are hovered and found in a type and in an expression'
+	var client = LspClient.start()
+	let answers = try madeTypeQuestions(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "asking about the types the compiler makes for a service")
+		return
+	end 'failed'
+	client.release()
+	let message = "type Counter.Message, declared at line {ServiceLine}"
+	let request = "type Counter.request, declared at line {ServiceLine}"
+	let sendError = "type Counter.take.sendError, declared at line {TakeLine}"
+	try Expect.equal(answers.joined(separator: "\n"), expected: [message.clone(), message, request.clone(), request, sendError.clone(), sendError].joined(separator: "\n"), message: "each word in a type, then in an expression")
+end 'the types a service is given are hovered and found in a type and in an expression'
+
+test 'the handle that a type writes is no use of its service'
+	var client = LspClient.start()
+	let (ofWord, ofService, written) = try madeTypeAnswers(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "asking about the word `handle` of a type")
+		return
+	end 'failed'
+	client.release()
+	let name = columnOn(servedMembersSource(), line: HandleTypeLine as Count, word: "Counter")
+	let word = columnOn(servedMembersSource(), line: HandleTypeLine as Count, word: "handle")
+	try Expect.equal(ofWord, expected: "", message: "`handle` of `Counter.handle` has no uses of its own")
+	try Expect.contains(ofService, needle: "{TestDocumentUri}:{HandleTypeLine}:{name}-", message: "`Counter` of `Counter.handle` is a use of the service")
+	try Expect.isFalse(ofService.contains("{TestDocumentUri}:{HandleTypeLine}:{word}-"), message: "`handle` was listed as a use of `Counter`: {ofService}")
+	try Expect.equal(written, expected: "0", message: "a rename asked on `handle` writes nothing")
+end 'the handle that a type writes is no use of its service'
+
+test 'completion after an owner offers what a handle takes too'
+	try expectCompletionOffers(askedMembersSource(), line: StopLine, word: "stop", offered: ["stop", "handle", "requestStop", "isStopRequested", "stopped", "notifyStopped", "post", "total", "take"], refused: ["clone", "mostQueued"])
+end 'completion after an owner offers what a handle takes too'
+
+test 'completion after a typealias of a service instance offers no handle and no owner'
+	try expectCompletionOffers(askedMembersSource(), line: AliasRequestLine, word: "request", offered: ["create", "request", "Message"], refused: ["handle", "owner"])
+	try expectCompletionOffers(askedMembersSource(), line: GenericRequestLine, word: "request", offered: ["create", "request", "Message", "handle", "owner"])
+end 'completion after a typealias of a service instance offers no handle and no owner'
+
+test 'completion offers the handle of self in a factory that throws nothing and in no other static function'
+	try expectCompletionOffers(askedMembersSource(), line: FactoryHandleLine, word: "handle", offered: ["handle"])
+	try expectCompletionOffers(askedMembersSource(), line: ThrowingHandleLine, word: "handle", offered: StringArray.create(0), refused: ["handle"])
+end 'completion offers the handle of self in a factory that throws nothing and in no other static function'
+
+test 'completion after a message offers the errors made for it, and after one its cases and unionCases'
+	try expectCompletionOffers(askedMembersSource(), line: TakeErrorLine, word: "sendError", offered: ["sendError"], refused: ["awaitError"])
+	try expectCompletionOffers(askedMembersSource(), line: TakeErrorLine, word: "unionCases", offered: ["serviceStopped", "cancelled", "allCaseNames", "unionCases"])
+	try expectCompletionOffers(askedMembersSource(), line: NeverFailsLine, word: "awaitError", offered: StringArray.create(0), refused: ["awaitError", "sendError"])
+end 'completion after a message offers the errors made for it, and after one its cases and unionCases'
+
+test 'an error that the compiler makes for no message is neither hovered nor found'
+	try expectNothingAt(NeverFailsLine, word: "awaitError")
+	try expectNothingAt(NoMessageLine, word: "sendError")
+	try expectNothingAt(NoMessageTypeLine, word: "sendError")
+end 'an error that the compiler makes for no message is neither hovered nor found'
+
+test 'hover on clone of a handle says it copies the handle'
+	let rendering = try expectHoverOnWord(askedMembersSource(), line: CopyLine, word: "clone", needle: "A copy of the handle: one word that holds nothing and keeps nothing alive.")
+	try Expect.isFalse(rendering.contains("deep copy"), message: "a handle holds nothing to copy. It rendered: {rendering}")
+end 'hover on clone of a handle says it copies the handle'
+
+// expectNothingAt expects neither a hover nor a definition at word on the line of the asked source.
+function expectNothingAt(line LspCoordinate, word String) throws TestFailure
+	let at = columnOn(askedMembersSource(), line: line as Count, word: word)
+	try expectNoHover(askedMembersSource(), line: line, character: at, note: "the compiler makes no `{word}` there.")
+	try expectNoDefinitionAt(askedMembersSource(), line: line, character: at)
+end 'expectNothingAt'
+
+let StopLine = 45 as LspCoordinate
+
+let FactoryHandleLine = 10 as LspCoordinate
+
+let ThrowingHandleLine = 15 as LspCoordinate
+
+let CopyLine = 46 as LspCoordinate
+
+let AliasRequestLine = 47 as LspCoordinate
+
+let GenericRequestLine = 48 as LspCoordinate
+
+let TakeErrorLine = 49 as LspCoordinate
+
+let NeverFailsLine = 55 as LspCoordinate
+
+let NoMessageLine = 56 as LspCoordinate
+
+let NoMessageTypeLine = 59 as LspCoordinate
+
+function askedMembersSource() returns String
+	return "typealias Count = int(0 to 1000)\n\nenum Oops implements Error\n\tbad\nend 'Oops'\n\nservice Boss has stopPolicy Drain\n\tvar kept as Count\n\n\tstatic function create() returns Self\n\t\tself.handle.requestStop()\n\t\treturn Self\{kept: 0\}\n\tend 'create'\n\n\tstatic function risky() returns Self throws Oops\n\t\t_ = self.handle\n\t\treturn Self\{kept: 0\}\n\tend 'risky'\n\n\texport function total() returns Count\n\t\treturn self.kept\n\tend 'total'\n\n\texport function take(consumes timer Timer)\n\t\ttimer.cancel()\n\tend 'take'\nend 'Boss'\n\nservice Gen uses T has stopPolicy Drain\n\tvar kept as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{kept: 0\}\n\tend 'create'\n\n\texport function total() returns Count\n\t\treturn self.kept\n\tend 'total'\nend 'Gen'\n\ntypealias Counting = Gen with Count\n\nfunction main() returns ExitCode\n\tlet c = spawn Boss.create()\n\tlet h = c.handle\n\tc.stop()\n\tlet copy = h.clone()\n\t_ = Counting.request\n\t_ = Gen.request\n\tlet gone = Boss.take.sendError.unionCases.serviceStopped.name\n\tprint(\"\{copy.isStopRequested()\} \{gone\}\\n\")\n\treturn 0\nend 'main'\n\nfunction refused()\n\t_ = Boss.total.awaitError\n\t_ = Boss.zork.sendError\nend 'refused'\n\nfunction named(sent Boss.zork.sendError) returns String\n\treturn sent.name\nend 'named'\n"
+end 'askedMembersSource'
+
+let ServiceLine = 6 as LspCoordinate
+
+let TakeLine = 17 as LspCoordinate
+
+let SelfHandleLine = 22 as LspCoordinate
+
+let HandleTypeLine = 26 as LspCoordinate
+
+let SendErrorTypeLine = 26 as LspCoordinate
+
+let MessageTypeLine = 30 as LspCoordinate
+
+let RequestTypeLine = 34 as LspCoordinate
+
+let OwnerHandleLine = 40 as LspCoordinate
+
+let MessageLine = 41 as LspCoordinate
+
+let RequestLine = 42 as LspCoordinate
+
+let SendErrorLine = 43 as LspCoordinate
+
+// madeTypeQuestions are the code line of the hover and the line of the definition of each type the compiler makes, at each
+// place that writes one.
+function madeTypeQuestions(mutates client LspClient) returns StringArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: servedMembersSource())
+	var answers = StringArray.create(0)
+	try pushMadeType(client, line: MessageTypeLine, word: "Message", into: answers)
+	try pushMadeType(client, line: MessageLine, word: "Message", into: answers)
+	try pushMadeType(client, line: RequestTypeLine, word: "request", into: answers)
+	try pushMadeType(client, line: RequestLine, word: "request", into: answers)
+	try pushMadeType(client, line: SendErrorTypeLine, word: "sendError", into: answers)
+	try pushMadeType(client, line: SendErrorLine, word: "sendError", into: answers)
+	return answers
+end 'madeTypeQuestions'
+
+function pushMadeType(mutates client LspClient, line LspCoordinate, word String, mutates into StringArray) throws LspClientError
+	let at = columnOn(servedMembersSource(), line: line as Count, word: word)
+	let shown = try client.hover(TestDocumentUri, line: line, character: at)
+	let found = try client.definition(TestDocumentUri, line: line, character: at)
+	let rendered = shown.contents.split("\n")
+	let code = try rendered.get(1) otherwise "no hover"
+	let declared = "declared at line {found.range.startLine}" if found.isPresent else "declared nowhere"
+	into.push("{code}, {declared}")
+end 'pushMadeType'
+
+// madeTypeAnswers are the uses of the word `handle` of a type, the uses of the service, and how many edits a rename of the
+// word writes.
+function madeTypeAnswers(mutates client LspClient) returns (String, String, String) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: servedMembersSource())
+	let word = columnOn(servedMembersSource(), line: HandleTypeLine as Count, word: "handle")
+	let ofWord = try client.references(TestDocumentUri, line: HandleTypeLine, character: word, includeDeclaration: true)
+	let ofService = try client.references(TestDocumentUri, line: ServiceLine, character: columnOn(servedMembersSource(), line: ServiceLine as Count, word: "Counter"), includeDeclaration: true)
+	let renamed = try client.rename(TestDocumentUri, line: HandleTypeLine, character: word, newName: "grip", edited: TestDocumentUri)
+	return (ofWord, ofService, "{renamed.edits.count()}")
+end 'madeTypeAnswers'
+
+function servedMembersSource() returns String
+	return "typealias Count = int(0 to 1000)\n\ninterface Totals\n\tfunction total() returns Count\nend 'Totals'\n\nservice Counter implements Totals has stopPolicy Drain\n\tvar count as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{count: 0\}\n\tend 'create'\n\n\texport function total() returns Count\n\t\treturn self.count\n\tend 'total'\n\n\texport function take(consumes timer Timer)\n\t\ttimer.cancel()\n\tend 'take'\n\n\texport function quit()\n\t\tself.handle.requestStop()\n\tend 'quit'\nend 'Counter'\n\nfunction hand(h Counter.handle, consumes timer Timer) throws Counter.take.sendError\n\ttry h.take(timer)\nend 'hand'\n\nfunction named(message Counter.Message) returns String\n\treturn message.name\nend 'named'\n\nfunction asked(sent Counter.request) returns String\n\treturn sent.name\nend 'asked'\n\nfunction main() returns ExitCode\n\tlet c = spawn Counter.create()\n\tlet h = c.handle\n\tlet told = Counter.Message.quit.name\n\tlet kind = Counter.request.unionCases.quit.name\n\tlet gone = Counter.take.sendError.unionCases.serviceStopped.name\n\tc.stop()\n\tprint(\"\{h.isStopRequested()\} \{told\} \{kind\} \{gone\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'servedMembersSource'

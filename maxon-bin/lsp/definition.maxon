@@ -16,7 +16,9 @@ end 'Place'
 
 // Referent is what a name of a document stands for, as the check resolved it: a declaration the tree holds by its node, a
 // local of a function, or a function, a type, a field or a case of a type that the tables hold, or a view of the built-in
-// table (index into ast.Builtins.views) read on a value of owner as a value of viewed, or a type that the compiler itself declares.
+// table (index into ast.Builtins.views) read on a value of owner as a value of viewed, or a type that the compiler itself
+// declares. What no source declares is a member the compiler gives, read as a value of the type read, a case of a union
+// built through `fromName`, or a type the compiler makes of the declaration owner, written spelled.
 union Referent
 	declaration(module diag.ModuleID, node ast.NodeID)
 	local(module diag.ModuleID, local ast.LocalID)
@@ -26,6 +28,9 @@ union Referent
 	caseOf(owner ast.TypeID, index Count)
 	view(owner ast.TypeID, index Count, viewed ast.TypeID)
 	builtin(ordinal ast.DeclOrdinal)
+	supplied(member ast.SuppliedMember, owner SuppliedOwner, read ast.TypeID)
+	constructorByName(owner ast.TypeID, index Count)
+	madeType(spelled String, help String, owner ast.DeclRef, message Option with String)
 
 	function isCase() returns bool
 		return match self 'referent'
@@ -37,21 +42,30 @@ union Referent
 			field(_, _) gives false
 			view(_, _, _) gives false
 			builtin(_) gives false
+			supplied(_, _, _) gives false
+			constructorByName(_, _) gives false
+			madeType(_, _, _, _) gives false
 		end 'referent'
 	end 'isCase'
 end 'Referent'
 
 // NameSite is a name that the tree of a module holds: the node it is part of, the bytes of the module's text it takes, and
-// what it stands for.
+// what it stands for. inLiteral is a name written as what a literal holds, between its quotes, which no name of the source
+// spells as it is read, and which may be several words.
 type NameSite
 	var node as ast.NodeID
 	var at as Count
 	var until as Count
 	var referent as Referent
+	var inLiteral as bool
 
 	static function make(node ast.NodeID, at Count, until Count, consumes referent Referent) returns NameSite
-		return NameSite{node: node, at: at, until: until, referent: referent}
+		return NameSite{node: node, at: at, until: until, referent: referent, inLiteral: false}
 	end 'make'
+
+	static function literal(node ast.NodeID, at Count, until Count, consumes referent Referent) returns NameSite
+		return NameSite{node: node, at: at, until: until, referent: referent, inLiteral: true}
+	end 'literal'
 
 	// covers is whether a cursor at the offset is on the name, its end included.
 	function covers(offset Count) returns bool
@@ -122,7 +136,8 @@ function readAt(asked Asked, position TextPosition) returns Option with ReadAt
 	return Option.some(ReadAt.of(file, offset: offset))
 end 'readAt'
 
-// siteAt is the name at the byte read, as the check resolved it.
+// siteAt is the name at the byte read, as the check resolved it, none for one that is kept from the document that asks
+// (keptFrom): every answer about the name at a position starts here, so that none tells a program what another does not.
 function siteAt(asked Asked, read ReadAt) returns Option with NameSite
 	var others = ProjectReading.new()
 	let sites = sitesOf(asked.snapshot.project, module: read.file.module, file: read.file, others: others)
@@ -139,7 +154,7 @@ function siteAt(asked Asked, read ReadAt) returns Option with NameSite
 	end 'sites'
 	if not found then return Option.none
 	let site = try sites.get(best) otherwise panic("siteAt: the name was just found")
-	return Option.some(site.clone())
+	return Option.none if keptFrom(asked.snapshot.project, module: read.file.module, site: site.clone()) else Option.some(site.clone())
 end 'siteAt'
 
 // isUnread is whether the offset of the module is inside a function body that a syntax error refused, or inside a
@@ -326,11 +341,11 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr 'used'
 		var slot as Count
 		if reading.callees.find(key, slot: slot) 'called'
-			let called = calledReferent(typing, call: reading.callees.valueAt(slot))
+			let called = calledReferent(m.tree, typing: typing, call: reading.callees.valueAt(slot), callee: id)
 			if called.isSome() then return called
 		end 'called'
 		if kind == ast.NodeKind.nameExpr then return namedReferent(p, m: m, typing: typing, resolution: resolution, reading: reading, id: id)
-		let member = memberReferent(p, tree: m.tree, typing: typing, id: id)
+		let member = memberReferent(p, m: m, typing: typing, reading: reading, id: id)
 		if member.isSome() then return member
 		return nestedAliasReferent(p, m: m, resolution: resolution, id: id)
 	end 'used'
@@ -338,11 +353,15 @@ function referentOf(p ast.Project, m ast.Module, typing ast.Typing, resolution a
 	return Option.some(declaredReferent(m, typing: typing, reading: reading, id: id))
 end 'referentOf'
 
-function calledReferent(typing ast.Typing, call ast.NodeID) returns Option with Referent
+function calledReferent(tree ast.Tree, typing ast.Typing, call ast.NodeID, callee ast.NodeID) returns Option with Referent
 	var slot as Count
 	if not typing.calls.find(call as Count, slot: slot) then return Option.none
 	let info = typing.calls.valueAt(slot)
-	if info.kind == ast.CallKind.callUnionCtor then return Option.some(Referent.caseOf(info.unionTy, index: info.unionCase))
+	if info.kind == ast.CallKind.callCopy then return Option.some(Referent.supplied(ast.SuppliedMember.deepCopy, owner: SuppliedOwner.type(info.receiverTy), read: info.receiverTy))
+	if info.kind == ast.CallKind.callUnionCtor 'constructed'
+		let byName = tree.kindOf(callee) == ast.NodeKind.memberExpr and ast.memberExprName(tree, id: callee) == ast.SuppliedMember.caseByName.word()
+		return Option.some(Referent.constructorByName(info.unionTy, index: info.unionCase) if byName else Referent.caseOf(info.unionTy, index: info.unionCase))
+	end 'constructed'
 	if info.fn != ast.noFunc then return Option.some(Referent.function(info.fn))
 	if info.method != ast.noFunc then return Option.some(Referent.function(info.method))
 	return Option.none
@@ -390,18 +409,30 @@ function capturedLocal(typing ast.Typing, captures CaptureOrigins, local ast.Loc
 	return found
 end 'capturedLocal'
 
-function deferredFieldReferent(p ast.Project, m ast.Module, functions ModuleFunctions, id ast.NodeID, field String) returns Option with Referent
-	var factory as ast.FuncDecl
-	match consumes functions.holding(m.tree.startOf(id) as Count) 'holding'
-		some(found) then factory = found
+// functionHolding is the function whose declaration holds the node of the module m, or none.
+function functionHolding(m ast.Module, functions ModuleFunctions, node ast.NodeID) returns Option with ast.FuncID
+	var holding as ast.FuncDecl
+	match consumes functions.holding(m.tree.startOf(node) as Count) 'holding'
+		some(found) then holding = found
 		none then return Option.none
 	end 'holding'
-	var func as ast.FuncID
-	match consumes m.tables.nodeFunc(factory.id) 'function'
-		some(found) then func = found
-		none then return Option.none
+	return m.tables.nodeFunc(holding.id)
+end 'functionHolding'
+
+// typeHolding is the type of the function whose declaration holds the node, or none where no function holds it.
+function typeHolding(p ast.Project, m ast.Module, functions ModuleFunctions, node ast.NodeID) returns Option with ast.TypeID
+	return match consumes functionHolding(m, functions: functions, node: node) 'function'
+		some(func) gives Option.some(funcEntryOf(p, func: func).ownerTy)
+		none gives Option.none
 	end 'function'
-	let owner = funcEntryOf(p, func: func).ownerTy
+end 'typeHolding'
+
+function deferredFieldReferent(p ast.Project, m ast.Module, functions ModuleFunctions, id ast.NodeID, field String) returns Option with Referent
+	var owner as ast.TypeID
+	match consumes typeHolding(p, m: m, functions: functions, node: id) 'holder'
+		some(found) then owner = found
+		none then return Option.none
+	end 'holder'
 	return match consumes ast.fieldIndexOf(ast.TypeSlot.none(), reads: p.types, t: owner, name: field) 'field'
 		some(index) gives Option.some(Referent.field(owner, index: index))
 		none gives Option.none
@@ -421,7 +452,8 @@ function selfFieldReferent(tree ast.Tree, typing ast.Typing, receivers Receivers
 	return Option.some(Referent.field(receiver, index: info.fieldIndex))
 end 'selfFieldReferent'
 
-function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.NodeID) returns Option with Referent
+function memberReferent(p ast.Project, m ast.Module, typing ast.Typing, reading ModuleReading, id ast.NodeID) returns Option with Referent
+	let tree = share(m.tree)
 	let key = id as Count
 	var slot as Count
 	if typing.members.find(key, slot: slot) 'member'
@@ -439,8 +471,10 @@ function memberReferent(p ast.Project, tree ast.Tree, typing ast.Typing, id ast.
 		end 'raw'
 		if info.kind == ast.MemberKind.memberEnumCase or info.kind == ast.MemberKind.memberUnionCase then return Option.some(Referent.caseOf(info.ownerTy, index: info.enumCase))
 		if info.kind == ast.MemberKind.memberView then return Option.some(viewReferent(p, tree: tree, typing: typing, id: id, owner: info.ownerTy))
-		return Option.none
+		return suppliedReferent(tree, typing: typing, id: id, info: info)
 	end 'member'
+	let made = madeMemberReferent(p, module: moduleIndex(m.id), functions: reading.functions, id: id)
+	if made.isSome() then return made
 	let typed = typing.types.at(key)
 	if typed != ast.noType then return Option.some(Referent.type(typed))
 	return Option.none
@@ -565,9 +599,30 @@ function placeOf(p ast.Project, referent Referent) returns Option with Place
 		field(owner, index) gives memberPlace(p, owner: owner, index: index, field: true)
 		caseOf(owner, index) gives memberPlace(p, owner: owner, index: index, field: false)
 		view or
-		builtin gives Option.none
+		builtin or
+		supplied or
+		constructorByName or
+		madeType gives Option.none
 	end 'referent'
 end 'placeOf'
+
+// definedAt is where go to definition goes from the referent. A type that the compiler makes is declared by what it is made
+// of, and is no name of that declaration, so it is no use of it for references or rename.
+function definedAt(p ast.Project, referent Referent) returns Option with Place
+	return match referent 'referent'
+		madeType(_, _, owner, message) gives madeTypePlace(p, owner: owner, message: message)
+		declaration or
+		local or
+		function or
+		type or
+		field or
+		caseOf or
+		view or
+		builtin or
+		supplied or
+		constructorByName gives placeOf(p, referent: referent)
+	end 'referent'
+end 'definedAt'
 
 // localPlace is where local of the module is declared, none for one that no name declares.
 function localPlace(p ast.Project, module diag.ModuleID, local ast.LocalID) returns Option with Place
@@ -659,7 +714,7 @@ end 'memberPlace'
 // isRequestShape is whether entry, which has a declaration, is a service's request union or that union's companion. The
 // compiler's other types of a service are declared where the service is too, and their cases are no messages.
 function isRequestShape(p ast.Project, entry ast.TypeEntry) returns bool
-	if not ast.hasRequestUnion(p, ref: entry.decl) then return false
+	if not ast.hasServiceUnion(p, ref: entry.decl, made: ast.ServiceUnion.request) then return false
 	let request = ast.nestedAliasName(ast.declName(p, ref: entry.decl), name: ast.ServiceMember.request.word())
 	return entry.name == request or entry.name == ast.nestedAliasName(request, name: ast.unionCasesMember)
 end 'isRequestShape'
@@ -818,7 +873,7 @@ end 'definitionAt'
 
 function definitionOf(asked Asked, p ast.Project, referent Referent) returns jsonrpc.Reply
 	var place as Place
-	match consumes placeOf(p, referent: referent) 'place'
+	match consumes definedAt(p, referent: referent) 'place'
 		some(found) then place = found
 		none then return jsonrpc.Reply.nothing()
 	end 'place'

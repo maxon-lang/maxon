@@ -15,14 +15,18 @@ function methodKeptFromPrograms(p ast.Project, func ast.FuncID) returns bool
 	return ast.keptFromPrograms(funcEntryOf(p, func: func).name)
 end 'methodKeptFromPrograms'
 
-// siteKeptFromPrograms is whether a program's hover describes nothing of the name at site in module.
-function siteKeptFromPrograms(p ast.Project, module Count, site NameSite) returns bool
+// keptFrom is whether the name at site is kept from the module that writes it, which is outside the library tiers.
+function keptFrom(p ast.Project, module Count, site NameSite) returns bool
+	if p.moduleAt(module).tier.inLibraryTier() then return false
 	let tree = share(p.moduleAt(module).tree)
 	if ast.keptFromPrograms(tree.text.sliceBytes(site.at, endPos: site.until)) or isWrittenOnKeptName(tree, node: site.node) then return true
 	return match site.referent 'referent'
 		function(func) gives methodKeptFromPrograms(p, func: func)
 		// Every view is a door of the raw surface.
 		view gives true
+		supplied(_, owner, _) gives ownerKeptFromPrograms(p, owner: owner)
+		constructorByName(owner, _) gives spelledKeptFromPrograms(typeNameOf(p, t: owner))
+		madeType(spelled, _, _, _) gives spelledKeptFromPrograms(spelled)
 		declaration or
 		local or
 		type or
@@ -30,7 +34,23 @@ function siteKeptFromPrograms(p ast.Project, module Count, site NameSite) return
 		caseOf or
 		builtin gives false
 	end 'referent'
-end 'siteKeptFromPrograms'
+end 'keptFrom'
+
+// ownerKeptFromPrograms is whether the type that has a supplied member is one a program may not name. A handle's type is
+// of the compiler's own `__Service`, and a program names it after its service.
+function ownerKeptFromPrograms(p ast.Project, owner SuppliedOwner) returns bool
+	return match owner 'owner'
+		type(t) gives spelledKeptFromPrograms(typeNameOf(p, t: t))
+		sized(_) gives false
+	end 'owner'
+end 'ownerKeptFromPrograms'
+
+function spelledKeptFromPrograms(spelled String) returns bool
+	for segment in spelled.split(QualifierSeparator) 'segments'
+		if ast.keptFromPrograms(segment) then return true
+	end 'segments'
+	return false
+end 'spelledKeptFromPrograms'
 
 // isWrittenOnKeptName is whether node is a member written on a name that is kept from programs.
 function isWrittenOnKeptName(tree ast.Tree, node ast.NodeID) returns bool

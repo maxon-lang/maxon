@@ -1,0 +1,251 @@
+// What a program writes that no source declares: the members the compiler gives (ast.SuppliedMember) and the types it makes
+// after a declaration (ast.ServiceMember, `Message`, `unionCases`), as the server finds and describes them.
+
+// SuppliedOwner is what has a supplied member: a type, or a sized integer as a bound names it, `u64`.
+union SuppliedOwner
+	type(type ast.TypeID)
+	sized(word String)
+end 'SuppliedOwner'
+
+// suppliedBy is the member whose call the compiler made the function entry for, or none.
+function suppliedBy(entry ast.FuncEntry) returns Option with ast.SuppliedMember
+	if entry.module == diag.stdlibID then return Option.none
+	return ast.suppliedRunning(entry.intrinsic)
+end 'suppliedBy'
+
+// suppliedReferent is the member of the compiler's that the member read id reads, which the check recorded as info, or none.
+function suppliedReferent(tree ast.Tree, typing ast.Typing, id ast.NodeID, info ast.MemberInfo) returns Option with Referent
+	var member as ast.SuppliedMember
+	match consumes ast.suppliedRead(info.kind, name: ast.memberExprName(tree, id: id)) 'read'
+		some(found) then member = found
+		none then return Option.none
+	end 'read'
+	let read = typing.types.at(id as Count)
+	if read == ast.noType then return Option.none
+	let owner = SuppliedOwner.sized(ast.nameExprName(tree, id: ast.memberExprObj(tree, id: id)).clone()) if info.kind == ast.MemberKind.memberLimit else SuppliedOwner.type(info.ownerTy)
+	return Option.some(Referent.supplied(member, owner: owner, read: read))
+end 'suppliedReferent'
+
+// NamedType is a type that an expression names: the declaration its name is bound to, or made, a type that the compiler makes
+// after such a name, and generic a name of a generic declaration, no instance of it.
+type NamedType
+	var ty as ast.TypeID
+	var written as Option with ast.DeclRef
+	var made as bool
+	var generic as bool
+
+	static function of(ty ast.TypeID, consumes written Option with ast.DeclRef, made bool, generic bool) returns Self
+		return Self{ty: ty, written: written, made: made, generic: generic}
+	end 'of'
+
+	// declared is the type that a name bound to the declaration written stands for.
+	static function declared(p ast.Project, ty ast.TypeID, consumes written Option with ast.DeclRef) returns Self
+		let ms = ast.ModuleState.ofFinished()
+		return Self.of(ty, written: written, made: false, generic: ty != ast.noType and check.needsInstance(p, ms: ms, nt: ty))
+	end 'declared'
+end 'NamedType'
+
+// writtenType is the type that the declaration head is bound to stands for: what resolve bound it to, or, for `Self`, which
+// resolve binds to nothing, the type of the function that holds it.
+function writtenType(p ast.Project, module Count, functions ModuleFunctions, head ast.NodeID) returns Option with NamedType
+	let m = p.moduleAt(module)
+	if m.tree.kindOf(head) == ast.NodeKind.nameExpr and m.tree.nameAt(ast.nameExprNameRef(m.tree, id: head)) == SelfTypeWord 'own'
+		var owner as ast.TypeID
+		match consumes typeHolding(p, m: m, functions: functions, node: head) 'holder'
+			some(found) then owner = found
+			none then return Option.none
+		end 'holder'
+		let entry = typeEntryOf(p, t: owner)
+		return Option.some(NamedType.declared(p, ty: owner, written: Option.some(entry.decl.clone()) if entry.hasDecl else Option.none))
+	end 'own'
+	var ref as ast.DeclRef
+	match consumes p.resolutionAt(module).decls.copied(head as Count) 'bound'
+		some(found) then ref = found
+		none then return Option.none
+	end 'bound'
+	return match consumes moduleOf(p, id: ref.module).tables.declType(ref.ordinal) 'declared'
+		some(ty) gives Option.some(NamedType.declared(p, ty: ty, written: Option.some(ref)))
+		none gives Option.none
+	end 'declared'
+end 'writtenType'
+
+// namedType is the type that the expression e names: one a name is bound to (writtenType), or one that the compiler makes
+// after such a name, `Calc.request` or `Sink.take.sendError`; none for any other expression.
+function namedType(p ast.Project, module Count, functions ModuleFunctions, e ast.NodeID) returns Option with NamedType
+	let written = writtenType(p, module: module, functions: functions, head: e)
+	if written.isSome() or p.moduleAt(module).tree.kindOf(e) != ast.NodeKind.memberExpr then return written
+	var made as check.MadeType
+	match consumes madeNameAt(p, module: module, functions: functions, id: e) 'made'
+		some(found) then made = found.made.clone()
+		none then return Option.none
+	end 'made'
+	return match consumes made.ty 'typed'
+		some(ty) gives Option.some(NamedType.of(ty, written: Option.none, made: true, generic: made.generic))
+		none gives Option.none
+	end 'typed'
+end 'namedType'
+
+// MadeName is a type that the compiler makes as a member read names it: the word after the type owner, or after the message
+// of owner, and whether owner is itself a type the compiler makes.
+type MadeName
+	var owner as ast.TypeID
+	var ofMade as bool
+	var message as Option with String
+	var word as String
+	var made as check.MadeType
+
+	static function of(owner NamedType, consumes message Option with String, consumes word String, consumes made check.MadeType) returns Self
+		return Self{owner: owner.ty, ofMade: owner.made, message: message, word: word, made: made}
+	end 'of'
+end 'MadeName'
+
+// madeNameAt is the type that the compiler makes and the member read id names after a type or after a message of one, or
+// none where the check takes the member read for no such type.
+function madeNameAt(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns Option with MadeName
+	let tree = share(p.moduleAt(module).tree)
+	let word = ast.memberExprName(tree, id: id)
+	let obj = ast.memberExprObj(tree, id: id)
+	if tree.kindOf(obj) == ast.NodeKind.memberExpr and ast.serviceMemberWord(word, ofMessage: true).isSome() 'ofMessage'
+		match consumes namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: obj)) 'sender'
+			some(owner) then return madeNameAfter(p, owner: owner, message: Option.some(ast.memberExprName(tree, id: obj).clone()), word: word)
+			none then break
+		end 'sender'
+	end 'ofMessage'
+	return match consumes namedType(p, module: module, functions: functions, e: obj) 'owner'
+		some(owner) gives madeNameAfter(p, owner: owner, message: Option.none, word: word)
+		none gives Option.none
+	end 'owner'
+end 'madeNameAt'
+
+function madeNameAfter(p ast.Project, consumes owner NamedType, consumes message Option with String, word String) returns Option with MadeName
+	return match consumes check.madeTypeNamed(p, written: owner.written.clone(), owner: owner.ty, message: message.clone(), word: word) 'made'
+		some(made) gives Option.some(MadeName.of(owner, message: message, word: word.clone(), made: made))
+		none gives Option.none
+	end 'made'
+end 'madeNameAfter'
+
+// madeMemberReferent is the type that the compiler makes and the member read id names (madeNameAt), or none.
+function madeMemberReferent(p ast.Project, module Count, functions ModuleFunctions, id ast.NodeID) returns Option with Referent
+	var named as MadeName
+	match consumes madeNameAt(p, module: module, functions: functions, id: id) 'named'
+		some(found) then named = found
+		none then return Option.none
+	end 'named'
+	// Only `unionCases` is named after a type that the compiler makes, whose own name says how the whole is written.
+	if named.ofMade and not named.message.isSome() 'companion'
+		return match consumes madeMemberReferent(p, module: module, functions: functions, id: ast.memberExprObj(p.moduleAt(module).tree, id: id)) 'companionOwner'
+			some(owner) gives Option.some(companionOf(owner))
+			none gives Option.none
+		end 'companionOwner'
+	end 'companion'
+	return madeTypeOf(p, owner: named.owner, word: named.word, help: named.made.help.clone(), message: named.message.clone())
+end 'madeMemberReferent'
+
+// madeTypeOf is the type written word after the type owner, after its message where it is named after one, or none where
+// no source declares owner.
+function madeTypeOf(p ast.Project, owner ast.TypeID, word String, consumes help String, consumes message Option with String) returns Option with Referent
+	let slot = ast.TypeSlot.none()
+	let origin = ast.originOf(slot, reads: p.types, t: owner)
+	let entry = declaredType(p, slot: slot, t: origin)
+	if not entry.hasDecl then return Option.none
+	var holder = typeNameOf(p, t: origin)
+	if message.isSome() then holder = "{holder}.{message.clone().unwrap()}"
+	return Option.some(Referent.madeType("{holder}.{word}", help: help, owner: entry.decl.clone(), message: message))
+end 'madeTypeOf'
+
+// companionOf is the `unionCases` of the union that made names, a type that the compiler makes.
+function companionOf(consumes made Referent) returns Referent
+	let companion = ast.SuppliedMember.caseCompanion
+	match consumes made 'made'
+		madeType(spelled, _, owner, message) then return Referent.madeType("{spelled}.{companion.word()}", help: companion.help(), owner: owner, message: message)
+		declaration or
+		local or
+		function or
+		type or
+		field or
+		caseOf or
+		view or
+		builtin or
+		supplied or
+		constructorByName then panic("companionOf: only a type the compiler makes is followed by its 'unionCases'")
+	end 'made'
+end 'companionOf'
+
+// madeTypePlace is where a type that the compiler makes of owner is declared: its owner's name, or the method, or the
+// requirement, of the message it is named after.
+function madeTypePlace(p ast.Project, owner ast.DeclRef, message Option with String) returns Option with Place
+	var declared as Option with Referent
+	if message.isSome() 'ofMessage'
+		var others = ProjectReading.new()
+		match moduleOf(p, id: owner.module).tables.declType(owner.ordinal) 'sender'
+			some(ownerTy) then declared = messageReferent(p, owner: ownerTy, message: message.clone().unwrap(), others: others)
+			none then return Option.none
+		end 'sender'
+	end 'ofMessage' else 'ofOwner'
+		declared = declRefReferent(p, ref: owner)
+	end 'ofOwner'
+	return match consumes declared 'declared'
+		some(referent) gives placeOf(p, referent: referent)
+		none gives Option.none
+	end 'declared'
+end 'madeTypePlace'
+
+// readTypeName names the type that the check typed a supplied member with, a constant's by what it is a constant of.
+function readTypeName(p ast.Project, t ast.TypeID) returns String
+	let kind = ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t)
+	if kind == ast.TypeKind.constInt then return "int"
+	if kind == ast.TypeKind.constFloat then return "float"
+	return typeNameOf(p, t: t)
+end 'readTypeName'
+
+// rawTypeName names the backing type of the enum or union owner.
+function rawTypeName(p ast.Project, owner SuppliedOwner) returns String
+	let ms = ast.ModuleState.ofProject()
+	match owner 'owner'
+		type(t) then return typeNameOf(p, t: check.rawValueType(p, ms: ms, t: t))
+		sized(word) then panic("rawTypeName: '{word}' has no raw values")
+	end 'owner'
+end 'rawTypeName'
+
+// suppliedSignature is the line a hover shows of a supplied member that is read without a function of its own.
+function suppliedSignature(p ast.Project, member ast.SuppliedMember, owner SuppliedOwner, read ast.TypeID) returns String
+	return match member 'member'
+		deepCopy gives "function {member.word()}() returns {readTypeName(p, t: read)}"
+		caseList or
+		caseNameList or
+		caseName or
+		casePlace or
+		selfHandle or
+		ownerHandle or
+		lowestValue or
+		highestValue gives "{member.word()} {readTypeName(p, t: read)}"
+		caseRawValue gives "{member.word()} {rawTypeName(p, owner: owner)}"
+		caseByName or
+		caseByRawValue or
+		keyHash or
+		keyEquality gives panic("suppliedSignature: a call of '{member.word()}' is described by its function")
+		messageUnion or
+		caseCompanion gives panic("suppliedSignature: '{member.word()}' is a type")
+	end 'member'
+end 'suppliedSignature'
+
+// constructorSignature is the signature of the `fromName` whose literal names the case at index of the union owner, which
+// takes the case's payload after the name.
+function constructorSignature(p ast.Project, owner ast.TypeID, index Count) returns String
+	let entry = typeEntryOf(p, t: owner)
+	let named = try entry.cases.get(index) otherwise panic("constructorSignature: a case past those of its union")
+	var params = ast.StringList.create(0)
+	params.push("_ {typeNameOf(p, t: p.builtins.stringTy)}")
+	for payload in named.payload 'payload'
+		params.push("{payload.name} {brandedName(p, t: payload.ty, brand: payload.brand)}")
+	end 'payload'
+	return "static function {ast.SuppliedMember.caseByName.word()}({params.joined(separator: ", ")}) returns {typeNameOf(p, t: owner)}"
+end 'constructorSignature'
+
+// memberRole says whose member a supplied one is, of a type that a program may name.
+function memberRole(p ast.Project, owner SuppliedOwner) returns String
+	match owner 'owner'
+		type(t) then return "" if ownerKeptFromPrograms(p, owner: owner) else "Member of `{typeNameOf(p, t: t)}`."
+		sized(word) then return "Member of `{word}`."
+	end 'owner'
+end 'memberRole'

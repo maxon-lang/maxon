@@ -1,0 +1,117 @@
+// The members that the compiler gives, which no source declares: the lists and lookups read on a type's name, `clone`,
+// `hash` and `equals` of a value, the fields a value reads off the record that is its case's raw value, and the limits of a
+// sized integer. An editor offers each where the compiler takes it, and describes it.
+
+test 'completion after an enum name offers its cases lists lookups and granted methods once each'
+	try expectCompletionOffers(givenMembersSource(), line: AllCasesLine, word: "allCases", offered: ["red", "green", "allCases", "allCaseNames", "fromName", "fromRawValue", "hash", "equals"])
+end 'completion after an enum name offers its cases lists lookups and granted methods once each'
+
+test 'completion after a union name offers no allCases and no fromRawValue'
+	try expectCompletionOffers(givenMembersSource(), line: UnionCasesLine, word: "unionCases", offered: ["dot", "square", "allCaseNames", "fromName", "unionCases"], refused: ["allCases", "fromRawValue"])
+end 'completion after a union name offers no allCases and no fromRawValue'
+
+test 'completion after an enum value offers clone hash and equals once each'
+	try expectCompletionOffers(givenMembersSource(), line: EnumCloneLine, word: "clone", offered: ["clone", "hash", "equals"], refused: ["allCases", "fromName"])
+end 'completion after an enum value offers clone hash and equals once each'
+
+test 'completion offers clone after a value that can be copied and none after one that cannot'
+	try expectCompletionOffers(givenMembersSource(), line: PointCloneLine, word: "clone", offered: ["x", "clone"])
+	try expectCompletionOffers(givenMembersSource(), line: TokenFieldLine, word: "id", offered: ["id"], refused: ["clone"])
+end 'completion offers clone after a value that can be copied and none after one that cannot'
+
+// A `String` of a record raw value is made with the record, so it is read through `rawValue` alone.
+test 'completion after a value of an enum with record raw values offers the fields it reads off the case'
+	try expectCompletionOffers(givenMembersSource(), line: RawFieldLine, word: "legs", offered: ["name", "ordinal", "rawValue", "legs"], refused: ["sound"])
+end 'completion after a value of an enum with record raw values offers the fields it reads off the case'
+
+test 'completion after a sized integer offers its limits'
+	try expectCompletionOffers(givenMembersSource(), line: LimitLine, word: "min", offered: ["min", "max"])
+end 'completion after a sized integer offers its limits'
+
+test 'hover on allCases is its signature, what it is and whose member it is'
+	let rendering = try hoverRendering(givenMembersSource(), line: AllCasesLine, character: columnOn(givenMembersSource(), line: AllCasesLine as Count, word: "allCases"))
+	try Expect.equal(rendering, expected: "```maxon\nallCases Array with Color\n```\n\nAn `Array` of every case, in declaration order.\n\nMember of `Color`.")
+end 'hover on allCases is its signature, what it is and whose member it is'
+
+test 'hover on the other members of a type name shows each signature'
+	_ = try expectHoverOnWord(givenMembersSource(), line: AllCaseNamesLine, word: "allCaseNames", needle: "allCaseNames Array with String")
+	_ = try expectHoverOnWord(givenMembersSource(), line: FromNameLine, word: "fromName", needle: "static function fromName(_ String) returns Color")
+	_ = try expectHoverOnWord(givenMembersSource(), line: FromRawValueLine, word: "fromRawValue", needle: "function fromRawValue(")
+	_ = try expectHoverOnWord(givenMembersSource(), line: UnionCasesLine, word: "unionCases", needle: "type Shape.unionCases")
+end 'hover on the other members of a type name shows each signature'
+
+test 'hover on clone hash and equals of a value shows each signature'
+	_ = try expectHoverOnWord(givenMembersSource(), line: EnumCloneLine, word: "clone", needle: "function clone() returns Color")
+	_ = try expectHoverOnWord(givenMembersSource(), line: HashLine, word: "hash", needle: "function hash()")
+	_ = try expectHoverOnWord(givenMembersSource(), line: EqualsLine, word: "equals", needle: "function equals(")
+end 'hover on clone hash and equals of a value shows each signature'
+
+test 'hover on a limit of a sized integer says what it is and of what'
+	let rendering = try expectHoverOnWord(givenMembersSource(), line: LimitLine, word: "min", needle: "The least value of the sized type.")
+	try Expect.contains(rendering, needle: "Member of `u8`.")
+end 'hover on a limit of a sized integer says what it is and of what'
+
+test 'a union of no payload case has no unionCases to complete, hover or go to'
+	try expectCompletionOffers(bareUnionSource(), line: BareUnionLine, word: "unionCases", offered: ["one", "two", "fromName", "allCaseNames"], refused: ["unionCases"])
+	let at = columnOn(bareUnionSource(), line: BareUnionLine as Count, word: "unionCases")
+	try expectNoHover(bareUnionSource(), line: BareUnionLine, character: at, note: "`Bare.unionCases` is no type, which the check refuses.")
+	try expectNoDefinitionAt(bareUnionSource(), line: BareUnionLine, character: at)
+end 'a union of no payload case has no unionCases to complete, hover or go to'
+
+test 'completion after a generic union offers allCaseNames through an instance alone'
+	try expectCompletionOffers(genericUnionSource(), line: GenericNamesLine, word: "allCaseNames", offered: ["empty", "full", "fromName", "unionCases"], refused: ["allCaseNames"])
+	try expectCompletionOffers(genericUnionSource(), line: LibraryNamesLine, word: "allCaseNames", offered: ["some", "none", "fromName", "unionCases"], refused: ["allCaseNames"])
+	try expectCompletionOffers(genericUnionSource(), line: InstanceNamesLine, word: "allCaseNames", offered: ["empty", "full", "fromName", "unionCases", "allCaseNames"])
+end 'completion after a generic union offers allCaseNames through an instance alone'
+
+test 'hover on fromName that builds a case with a payload says nothing of throwing'
+	let rendering = try expectHoverOnWord(genericUnionSource(), line: BuiltByNameLine, word: "fromName", needle: "static function fromName(_ String, side ExitCode) returns Shape")
+	try Expect.contains(rendering, needle: "The case that the literal names, built from the arguments after the name, which are its payload.")
+	try Expect.isFalse(rendering.contains("throws"), message: "a case built from its payload fails in no way. It rendered: {rendering}")
+end 'hover on fromName that builds a case with a payload says nothing of throwing'
+
+let BareUnionLine = 6 as LspCoordinate
+
+let GenericNamesLine = 12 as LspCoordinate
+
+let LibraryNamesLine = 13 as LspCoordinate
+
+let InstanceNamesLine = 14 as LspCoordinate
+
+let BuiltByNameLine = 15 as LspCoordinate
+
+function bareUnionSource() returns String
+	return "union Bare\n\tone\n\ttwo\nend 'Bare'\n\nfunction main() returns ExitCode\n\t_ = Bare.unionCases\n\treturn 0\nend 'main'\n"
+end 'bareUnionSource'
+
+function genericUnionSource() returns String
+	return "union Box uses T\n\tempty\n\tfull(value T)\nend 'Box'\n\ntypealias CodeBox = Box with ExitCode\n\nunion Shape\n\tsquare(side ExitCode)\nend 'Shape'\n\nfunction main() returns ExitCode\n\t_ = Box.allCaseNames\n\t_ = Option.allCaseNames\n\t_ = CodeBox.allCaseNames\n\tlet built = Shape.fromName(\"square\", side: 3)\n\tprint(\"\{built.name\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'genericUnionSource'
+
+let AllCasesLine = 44 as LspCoordinate
+
+let AllCaseNamesLine = 45 as LspCoordinate
+
+let FromNameLine = 46 as LspCoordinate
+
+let FromRawValueLine = 47 as LspCoordinate
+
+let UnionCasesLine = 48 as LspCoordinate
+
+let EnumCloneLine = 49 as LspCoordinate
+
+let HashLine = 50 as LspCoordinate
+
+let EqualsLine = 51 as LspCoordinate
+
+let RawFieldLine = 53 as LspCoordinate
+
+let PointCloneLine = 55 as LspCoordinate
+
+let TokenFieldLine = 57 as LspCoordinate
+
+let LimitLine = 59 as LspCoordinate
+
+function givenMembersSource() returns String
+	return "typealias Legs = int(0 to 8)\n\nenum Color\n\tred\n\tgreen\nend 'Color'\n\nunion Shape\n\tdot\n\tsquare(side Legs)\nend 'Shape'\n\ntype Traits\n\texport let legs as Legs\n\texport let sound as String\nend 'Traits'\n\nenum Animal\n\tdog = Traits\{legs: 4, sound: \"woof\"\}\n\tbird = Traits\{legs: 2, sound: \"chirp\"\}\nend 'Animal'\n\ntype Point\n\texport var x as Legs\n\n\tstatic function create() returns Self\n\t\treturn Self\{x: 1\}\n\tend 'create'\nend 'Point'\n\ntype Token\n\texport var id as Legs\n\n\tstatic function create() returns Self\n\t\treturn Self\{id: 1\}\n\tend 'create'\n\n\tfunction close(destructs self)\n\t\tprint(\"closed\\n\")\n\tend 'close'\nend 'Token'\n\nfunction main() returns ExitCode\n\tlet color = Color.green\n\tlet all = Color.allCases\n\tlet names = Color.allCaseNames\n\tlet named = try Color.fromName(\"red\") otherwise color\n\tlet numbered = try Color.fromRawValue(1) otherwise color\n\tlet corner = Shape.unionCases.dot\n\tlet copy = color.clone()\n\tlet key = color.hash()\n\tlet same = color.equals(named)\n\tlet animal = Animal.dog\n\tlet walked = animal.legs\n\tlet point = Point.create()\n\tlet other = point.clone()\n\tlet token = Token.create()\n\tlet number = token.id\n\ttoken.close()\n\tlet low = u8.min\n\tprint(\"\{all.count()\} \{names.count()\} \{numbered.name\} \{corner.name\} \{copy.name\} \{key\} \{same\} \{walked\} \{other.x\} \{number\} \{low\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'givenMembersSource'

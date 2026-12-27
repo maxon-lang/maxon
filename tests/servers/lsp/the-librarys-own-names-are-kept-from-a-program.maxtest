@@ -83,6 +83,38 @@ test 'hover describes to a program the built-in it names by a reserved name'
 	try expectHoverRendersAtUri(TestDocumentUri, source: programOfOwnNames(), line: DebugStreamLine, character: DebugStreamMethodName, needle: "function enabled() returns bool", note: "`__DebugStream.enabled` is a method that every program may call.")
 end 'hover describes to a program the built-in it names by a reserved name'
 
+test 'references and the call hierarchy answer a program nothing of a name that is the library own'
+	var client = LspClient.start()
+	let (answers, control) = try namesAskedForUses(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "asking for the uses and calls of the library own names")
+		return
+	end 'failed'
+	client.release()
+	try Expect.isFalse(control.isEmpty(), message: "no call hierarchy was prepared at `main`, so the empty answers below would prove nothing.")
+	try Expect.equal(answers.joined(separator: "|"), expected: "|||||||||", message: "references, then the call hierarchy, at each name a program may not write")
+end 'references and the call hierarchy answer a program nothing of a name that is the library own'
+
+// namesAskedForUses are the references and then the prepared calls at each name of the program that it may not write, and
+// the calls prepared at its own `main`.
+function namesAskedForUses(mutates client LspClient) returns (StringArray, String) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: programOfOwnNames())
+	var answers = StringArray.create(0)
+	try pushUsesAt(client, line: SpecCopyLine, character: ReceiverName, into: answers)
+	try pushUsesAt(client, line: SpecCopyLine, character: SpecCopyMethodName, into: answers)
+	try pushUsesAt(client, line: HeldErrorLine, character: ReceiverName, into: answers)
+	try pushUsesAt(client, line: RawHandleLine, character: ReceiverName, into: answers)
+	try pushUsesAt(client, line: RawHandleLine, character: AfterRawHandleDot, into: answers)
+	let control = entryTexts(try client.preparedCalls(TestDocumentUri, line: 0, character: columnOn(programOfOwnNames(), line: 0, word: "main")))
+	return (answers, control)
+end 'namesAskedForUses'
+
+function pushUsesAt(mutates client LspClient, line LspCoordinate, character LspCoordinate, mutates into StringArray) throws LspClientError
+	into.push(try client.references(TestDocumentUri, line: line, character: character, includeDeclaration: true))
+	into.push(entryTexts(try client.preparedCalls(TestDocumentUri, line: line, character: character)))
+end 'pushUsesAt'
+
 test 'the library own source is offered and described its own names'
 	let file = harness.stdlibTierIn(harness.checkoutRoot()).join(OwnNamesLibraryDirName).join(OwnNamesLibraryFileName)
 	let own = harness.fileText(file)

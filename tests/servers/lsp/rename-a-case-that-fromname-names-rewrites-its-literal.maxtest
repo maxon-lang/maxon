@@ -1,0 +1,113 @@
+// A literal that names a case to `fromName` is a use of the case: references list it between its quotes, and a rename
+// writes the new name there. The word `fromName` is no use of the case.
+
+let NamedCasesSource = "enum Shade\n\tdark\n\tlight\nend 'Shade'\n\nunion Shape\n\tdot\n\tsquare(side ExitCode)\nend 'Shape'\n\nfunction main() returns ExitCode\n\tlet shade = try Shade.fromName(\"dark\") otherwise Shade.light\n\tlet shape = Shape.fromName(\"square\", 2)\n\tprint(\"\{shade.name\} \{shape.name\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let ShadeLiteralLine = 11 as Count
+
+let DarkCaseLine = 1 as Count
+
+let ShapeLiteralLine = 12 as Count
+
+let SquareCaseLine = 7 as Count
+
+test 'references of an enum case and of a union case list the literal that fromName names it by'
+	var client = LspClient.start()
+	let (ofDark, ofSquare) = try namedCaseReferences(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "listing the uses of a case that a literal names")
+		return
+	end 'failed'
+	client.release()
+	try Expect.equal(ofDark, expected: "{TestDocumentUri}:{spanOn(NamedCasesSource, line: DarkCaseLine, word: "dark")} {TestDocumentUri}:{spanOn(NamedCasesSource, line: ShadeLiteralLine, word: "dark")}", message: "`dark` and the literal that names it, and no `fromName`")
+	try Expect.equal(ofSquare, expected: "{TestDocumentUri}:{spanOn(NamedCasesSource, line: SquareCaseLine, word: "square")} {TestDocumentUri}:{spanOn(NamedCasesSource, line: ShapeLiteralLine, word: "square")}", message: "`square` and the literal that names it, and no `fromName`")
+end 'references of an enum case and of a union case list the literal that fromName names it by'
+
+test 'renaming an enum case or a union case rewrites the literal that fromName names it by'
+	try expectCaseRenamed(DarkCaseLine as LspCoordinate, name: "dark", newName: "deep")
+	try expectCaseRenamed(SquareCaseLine as LspCoordinate, name: "square", newName: "box")
+end 'renaming an enum case or a union case rewrites the literal that fromName names it by'
+
+let LiteralCasesSource = "enum City\n\t\"New York\"\n\t\"North\"\nend 'City'\n\nfunction main() returns ExitCode\n\tlet far = try City.fromName(\"New York\") otherwise City.North\n\tlet near = try City.fromName(\"North\") otherwise far\n\tprint(\"\{far\} \{near\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let TwoWordCaseLine = 1 as Count
+
+let OneWordCaseLine = 2 as Count
+
+let TwoWordLiteralLine = 6 as Count
+
+test 'renaming a case written as its literal keeps its raw value and rewrites the literal that fromName names it by'
+	try expectLiteralCaseRenamed(TwoWordCaseLine as LspCoordinate, name: "New York", newName: "Gotham")
+	try expectLiteralCaseRenamed(OneWordCaseLine as LspCoordinate, name: "North", newName: "Up")
+end 'renaming a case written as its literal keeps its raw value and rewrites the literal that fromName names it by'
+
+test 'a rename asked on a literal that names a case renames the case'
+	let renamed = try renamedDocument(LiteralCasesSource, line: TwoWordLiteralLine as LspCoordinate, character: columnOn(LiteralCasesSource, line: TwoWordLiteralLine, word: "York"), newName: "Gotham")
+	try Expect.equal(renamed, expected: literalCasesRenamed("New York", newName: "Gotham"))
+end 'a rename asked on a literal that names a case renames the case'
+
+test 'references and hover on a literal that names a case answer for the case'
+	var client = LspClient.start()
+	let ofCase = try literalReferences(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "listing the uses of a case from its literal")
+		return
+	end 'failed'
+	client.release()
+	try Expect.equal(ofCase, expected: "{TestDocumentUri}:{spanOn(LiteralCasesSource, line: TwoWordCaseLine, word: "\"New York\"")} {TestDocumentUri}:{spanOn(LiteralCasesSource, line: TwoWordLiteralLine, word: "New York")}", message: "the case as it is declared, and what the literal holds")
+	_ = try expectHoverOnWord(LiteralCasesSource, line: TwoWordLiteralLine as LspCoordinate, word: "York", needle: "\"New York\"")
+end 'references and hover on a literal that names a case answer for the case'
+
+test 'a rename to what is no name writes nothing'
+	var client = LspClient.start()
+	let edits = try editsOfUnnameable(client) otherwise (e) 'failed'
+		try abandonedSession(client, failure: e, doing: "renaming a case to two words")
+		return
+	end 'failed'
+	client.release()
+	try Expect.equal(edits, expected: "0 0", message: "`Big Apple` and `2nd` are no names, which a declaration and a use would have to write")
+end 'a rename to what is no name writes nothing'
+
+// expectLiteralCaseRenamed expects a rename of the case name, asked where the line declares it, to declare it as newName with
+// the literal for its raw value, and to write newName between the quotes of the `fromName` that names it.
+function expectLiteralCaseRenamed(line LspCoordinate, name String, newName String) throws TestFailure
+	let renamed = try renamedDocument(LiteralCasesSource, line: line, character: columnOn(LiteralCasesSource, line: line as Count, word: name), newName: newName)
+	try Expect.equal(renamed, expected: literalCasesRenamed(name, newName: newName))
+end 'expectLiteralCaseRenamed'
+
+function literalCasesRenamed(name String, newName String) returns String
+	let declared = LiteralCasesSource.replace("\t\"{name}\"", with: "\t{newName} = \"{name}\"")
+	let looked = declared.replace("fromName(\"{name}\")", with: "fromName(\"{newName}\")")
+	// Only a name of one word is written after the type.
+	return looked.replace("City.{name}", with: "City.{newName}")
+end 'literalCasesRenamed'
+
+function literalReferences(mutates client LspClient) returns String throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: LiteralCasesSource)
+	return try client.references(TestDocumentUri, line: TwoWordLiteralLine as LspCoordinate, character: columnOn(LiteralCasesSource, line: TwoWordLiteralLine, word: "York"), includeDeclaration: true)
+end 'literalReferences'
+
+function editsOfUnnameable(mutates client LspClient) returns String throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: LiteralCasesSource)
+	let at = columnOn(LiteralCasesSource, line: TwoWordCaseLine, word: "New York")
+	let spaced = try client.rename(TestDocumentUri, line: TwoWordCaseLine as LspCoordinate, character: at, newName: "Big Apple", edited: TestDocumentUri)
+	let numbered = try client.rename(TestDocumentUri, line: TwoWordCaseLine as LspCoordinate, character: at, newName: "2nd", edited: TestDocumentUri)
+	return "{spaced.edits.count()} {numbered.edits.count()}"
+end 'editsOfUnnameable'
+
+// expectCaseRenamed expects a rename of the case name, asked where the line declares it, to write every place that has it.
+function expectCaseRenamed(line LspCoordinate, name String, newName String) throws TestFailure
+	let renamed = try renamedDocument(NamedCasesSource, line: line, character: columnOn(NamedCasesSource, line: line as Count, word: name), newName: newName)
+	try Expect.equal(renamed, expected: NamedCasesSource.replace(name, with: newName))
+end 'expectCaseRenamed'
+
+function namedCaseReferences(mutates client LspClient) returns (String, String) throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	try client.openDocument(TestDocumentUri, content: NamedCasesSource)
+	let ofDark = try client.references(TestDocumentUri, line: DarkCaseLine as LspCoordinate, character: columnOn(NamedCasesSource, line: DarkCaseLine, word: "dark"), includeDeclaration: true)
+	let ofSquare = try client.references(TestDocumentUri, line: SquareCaseLine as LspCoordinate, character: columnOn(NamedCasesSource, line: SquareCaseLine, word: "square"), includeDeclaration: true)
+	return (ofDark, ofSquare)
+end 'namedCaseReferences'

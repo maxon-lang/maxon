@@ -1,4 +1,5 @@
-// The members that the compiler gives a type, whose names no member that is declared for it may take.
+// The members that the compiler gives, which no source declares: the one table of them, which the check and the language
+// server read. The types it names after a service or an interface are ServiceMember's.
 
 // fromRawValue is maxon's lookup of the case that writes a raw value: `Color.fromRawValue(raw)` throws `noSuchRawValue` when
 // none does. It is a member of every enum whose cases write integers, floats, strings or characters, or none. An enum whose
@@ -16,30 +17,304 @@ export let fromNameMethod = "fromName"
 // declared.
 export let allCasesMember = "allCases"
 
-export let allCaseNamesMember = "allCaseNames"
+let allCaseNamesMember = "allCaseNames"
 
-// A SuppliedMember is a member that the compiler gives a type, which no declaration of the type or extension of it may
-// give it again: a name written after the type's reaches the supplied one before any declared one.
+// The members of a value of an enum or a union that its case answers.
+let caseNameMember = "name"
+
+let ordinalMember = "ordinal"
+
+export let rawValueMember = "rawValue"
+
+// The methods of a key that the compiler grants a payload-free enum. `equals` is also Equatable's requirement, which `==`
+// calls.
+export let hashMember = "hash"
+
+export let equalsMember = "equals"
+
+// The limits of a sized integer, `u64.max`.
+let lowestLimitMember = "min"
+
+let highestLimitMember = "max"
+
+// SuppliedForm is how a program uses a supplied member: it reads a value off it, calls it, or writes it as a type.
+export enum SuppliedForm
+	property
+	call
+	namedType
+end 'SuppliedForm'
+
+// CaseProperty is a supplied member that a case answers, off a value or after `Union.case`.
+export enum CaseProperty
+	caseName
+	casePlace
+	caseRaw
+
+	export function ofRawValue() returns bool
+		return match self 'property'
+			caseName or
+			casePlace gives false
+			caseRaw gives true
+		end 'property'
+	end 'ofRawValue'
+end 'CaseProperty'
+
+// A SuppliedMember is a member that the compiler gives a type or a value of one.
 export enum SuppliedMember
 	deepCopy
 	caseByName
 	caseByRawValue
 	caseList
 	caseNameList
+	caseName
+	casePlace
+	caseRawValue
+	keyHash
+	keyEquality
+	selfHandle
+	ownerHandle
+	lowestValue
+	highestValue
+	messageUnion
+	caseCompanion
+
+	// word is how a program writes the member.
+	export function word() returns String
+		return match self 'member'
+			deepCopy gives cloneMethod
+			caseByName gives fromNameMethod
+			caseByRawValue gives fromRawValueMethod
+			caseList gives allCasesMember
+			caseNameList gives allCaseNamesMember
+			caseName gives caseNameMember
+			casePlace gives ordinalMember
+			caseRawValue gives rawValueMember
+			keyHash gives hashMember
+			keyEquality gives equalsMember
+			selfHandle or
+			ownerHandle gives serviceHandleMember
+			lowestValue gives lowestLimitMember
+			highestValue gives highestLimitMember
+			messageUnion gives messageUnionMember
+			caseCompanion gives unionCasesMember
+		end 'member'
+	end 'word'
+
+	// help says what the member is, in the words of docs/LANGUAGE_REFERENCE.md.
+	export function help() returns String
+		return match self 'member'
+			deepCopy gives "A deep copy, which has an owner of its own and changes alone."
+			caseByName gives "The case with that name; throws `noSuchCaseName` when none matches."
+			caseByRawValue gives "The case with that raw value; throws `noSuchRawValue` when none matches."
+			caseList gives "An `Array` of every case, in declaration order."
+			caseNameList gives "An `Array with String` of every case name."
+			caseName gives "The case name as a `String`."
+			casePlace gives "The zero-based declaration position of the case, an `ElementIndex`."
+			caseRawValue gives "The case's raw value (the ordinal when none is declared), of the backing type."
+			keyHash gives "The `hash` that the compiler grants to every payload-free enum that declares none of its own."
+			keyEquality gives "The `equals` that the compiler grants to every payload-free enum that declares none of its own."
+			selfHandle gives "A handle to the service itself, through which it asks for its own end."
+			ownerHandle gives "A handle: one word that holds nothing and keeps nothing alive."
+			lowestValue gives "The least value of the sized type."
+			highestValue gives "The greatest value of the sized type."
+			messageUnion gives "The service's message union, with a case for each of its messages."
+			caseCompanion gives "The companion enum of the union, with one bare case per union case, in declaration order."
+		end 'member'
+	end 'help'
+
+	// helpOn is help as a value of a type of the kind has the member: a copy of a handle copies no service.
+	export function helpOn(kind TypeKind) returns String
+		if self == SuppliedMember.deepCopy and kind == TypeKind.builtinService then return "A copy of the handle: one word that holds nothing and keeps nothing alive."
+		return self.help()
+	end 'helpOn'
+
+	export function form() returns SuppliedForm
+		return match self 'member'
+			deepCopy or
+			caseByName or
+			caseByRawValue or
+			keyHash or
+			keyEquality gives SuppliedForm.call
+			caseList or
+			caseNameList or
+			caseName or
+			casePlace or
+			caseRawValue or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue gives SuppliedForm.property
+			messageUnion or
+			caseCompanion gives SuppliedForm.namedType
+		end 'member'
+	end 'form'
+
+	// onValue is whether the member is written after a value of the type, rather than after the type's name.
+	export function onValue() returns bool
+		return match self 'member'
+			deepCopy or
+			caseName or
+			casePlace or
+			caseRawValue or
+			keyHash or
+			keyEquality or
+			selfHandle or
+			ownerHandle gives true
+			caseByName or
+			caseByRawValue or
+			caseList or
+			caseNameList or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion gives false
+		end 'member'
+	end 'onValue'
+
+	// ofKind is whether a type of the kind has the member, where what it declares allows.
+	export function ofKind(kind TypeKind) returns bool
+		return match self 'member'
+			deepCopy gives true
+			caseByName or
+			caseNameList or
+			caseName or
+			casePlace or
+			caseRawValue gives kind == TypeKind.enumTy or kind == TypeKind.unionTy
+			caseByRawValue or
+			caseList or
+			keyHash or
+			keyEquality gives kind == TypeKind.enumTy
+			selfHandle or
+			messageUnion gives kind == TypeKind.record
+			ownerHandle gives kind == TypeKind.builtinOwner
+			lowestValue or
+			highestValue gives kind == TypeKind.intRange
+			caseCompanion gives kind == TypeKind.unionTy
+		end 'member'
+	end 'ofKind'
+
+	// takesName is whether no member that is declared for a type with this one may take its name: a name written after the
+	// type's reaches the supplied one before any declared one. A case may take the name of a member read from a value.
+	export function takesName() returns bool
+		return match self 'member'
+			deepCopy or
+			caseByName or
+			caseByRawValue or
+			caseList or
+			caseNameList gives true
+			caseName or
+			casePlace or
+			caseRawValue or
+			keyHash or
+			keyEquality or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion gives false
+		end 'member'
+	end 'takesName'
+
+	export function caseProperty() returns Option with CaseProperty
+		return match self 'member'
+			caseName gives Option.some(CaseProperty.caseName)
+			casePlace gives Option.some(CaseProperty.casePlace)
+			caseRawValue gives Option.some(CaseProperty.caseRaw)
+			deepCopy or
+			caseByName or
+			caseByRawValue or
+			caseList or
+			caseNameList or
+			keyHash or
+			keyEquality or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion gives Option.none
+		end 'member'
+	end 'caseProperty'
+
+	// runs is whether a call of the member is a call of a function that lowers to op.
+	export function runs(op Intrinsic) returns bool
+		return match self 'member'
+			caseByName gives op == Intrinsic.intrEnumFromName
+			caseByRawValue gives op == Intrinsic.intrEnumFromRawValue
+			keyHash gives op == Intrinsic.intrEnumHash
+			keyEquality gives op == Intrinsic.intrEnumEquals
+			deepCopy or
+			caseList or
+			caseNameList or
+			caseName or
+			casePlace or
+			caseRawValue or
+			selfHandle or
+			ownerHandle or
+			lowestValue or
+			highestValue or
+			messageUnion or
+			caseCompanion gives false
+		end 'member'
+	end 'runs'
 end 'SuppliedMember'
 
-// suppliedMember is the member that the compiler gives a type of the kind under the name, or none: clone for every type,
-// fromName and allCaseNames for every enum and union, and fromRawValue and allCases for every enum.
+// namedConstructionHelp says what `fromName` is where its literal names a case with a payload: a call that throws nothing.
+export let namedConstructionHelp = "The case that the literal names, built from the arguments after the name, which are its payload."
+
+// suppliedMember is the member of a type of the kind whose name under no declaration of it may take, or none.
 export function suppliedMember(kind TypeKind, name String) returns Option with SuppliedMember
-	if name == cloneMethod then return Option.some(SuppliedMember.deepCopy)
-	let isEnum = kind == TypeKind.enumTy
-	let hasCases = isEnum or kind == TypeKind.unionTy
-	if name == fromNameMethod and hasCases then return Option.some(SuppliedMember.caseByName)
-	if name == fromRawValueMethod and isEnum then return Option.some(SuppliedMember.caseByRawValue)
-	if name == allCasesMember and isEnum then return Option.some(SuppliedMember.caseList)
-	if name == allCaseNamesMember and hasCases then return Option.some(SuppliedMember.caseNameList)
+	for member in SuppliedMember.allCases 'members'
+		if member.takesName() and member.word() == name and member.ofKind(kind) then return Option.some(member)
+	end 'members'
 	return Option.none
 end 'suppliedMember'
+
+// casePropertyNamed is the property that name reads off a case of a type of the kind, or none.
+export function casePropertyNamed(kind TypeKind, name String) returns Option with CaseProperty
+	for member in SuppliedMember.allCases 'members'
+		if member.word() == name and member.ofKind(kind) and member.caseProperty().isSome() then return member.caseProperty()
+	end 'members'
+	return Option.none
+end 'casePropertyNamed'
+
+// suppliedRunning is the member whose calls run a function that lowers to op, or none.
+export function suppliedRunning(op Intrinsic) returns Option with SuppliedMember
+	for member in SuppliedMember.allCases 'members'
+		if member.runs(op) then return Option.some(member)
+	end 'members'
+	return Option.none
+end 'suppliedRunning'
+
+// suppliedRead is the member that a member read the check recorded as kind, written name, reads, or none where it reads
+// what a source declares, or a view.
+export function suppliedRead(kind MemberKind, name String) returns Option with SuppliedMember
+	return match kind 'kind'
+		memberEnumName or
+		memberUnionName or
+		memberCaseName gives Option.some(SuppliedMember.caseName)
+		memberEnumOrdinal or
+		memberUnionOrdinal or
+		memberCaseOrdinal gives Option.some(SuppliedMember.casePlace)
+		memberEnumRaw or
+		memberUnionRaw or
+		memberCaseRaw gives Option.some(SuppliedMember.caseRawValue)
+		memberAllCases gives Option.some(SuppliedMember.caseList)
+		memberAllCaseNames gives Option.some(SuppliedMember.caseNameList)
+		memberSelfHandle gives Option.some(SuppliedMember.selfHandle)
+		memberOwnerHandle gives Option.some(SuppliedMember.ownerHandle)
+		memberLimit gives Option.some(SuppliedMember.lowestValue if name == lowestLimitMember else SuppliedMember.highestValue)
+		memberUnresolved or
+		memberField or
+		memberEnumCase or
+		memberUnionCase or
+		memberRawField or
+		memberCaseRawField or
+		memberView or
+		memberPromiseInner gives Option.none
+	end 'kind'
+end 'suppliedRead'
 
 // TakenName is why no member that is declared for a type may take a name: the compiler gives the type a member of it.
 export union TakenName

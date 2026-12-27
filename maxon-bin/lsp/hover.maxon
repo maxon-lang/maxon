@@ -36,7 +36,7 @@ function hoverAt(session Session, asked Asked, position TextPosition) returns js
 		none then return jsonrpc.Reply.nothing()
 	end 'read'
 	match consumes siteAt(asked, read: read) 'site'
-		some(site) then return siteReply(asked.snapshot.project, module: read.file.module, site: site)
+		some(site) then return markdownReply(describe(asked.snapshot.project, module: read.file.module, site: site))
 		none then break 'site'
 	end 'site'
 	match consumes selfAt(asked.snapshot.project, read: read) 'self'
@@ -48,11 +48,6 @@ function hoverAt(session Session, asked Asked, position TextPosition) returns js
 		none then return jsonrpc.Reply.nothing()
 	end 'keyword'
 end 'hoverAt'
-
-function siteReply(p ast.Project, module Count, site NameSite) returns jsonrpc.Reply
-	if not p.moduleAt(module).tier.inLibraryTier() and siteKeptFromPrograms(p, module: module, site: site.clone()) then return jsonrpc.Reply.nothing()
-	return markdownReply(describe(p, module: module, site: site))
-end 'siteReply'
 
 // keywordAt describes the keyword of the language that the byte at of a document's text is part of, which a word of a
 // comment or a string never is.
@@ -119,7 +114,10 @@ function capturedFlowLines(p ast.Project, module Count, referent Referent, at Co
 		field or
 		caseOf or
 		view or
-		builtin then return ""
+		builtin or
+		supplied or
+		constructorByName or
+		madeType then return ""
 	end 'referent'
 	let tree = share(p.moduleAt(module).tree)
 	let typing = p.typingAt(module)
@@ -186,7 +184,10 @@ function declaredSignature(p ast.Project, referent Referent, place Place) return
 		field or
 		caseOf gives written
 		view or
-		builtin panic("declaredSignature: a name of the compiler's own tables has no place")
+		builtin or
+		supplied or
+		constructorByName or
+		madeType panic("declaredSignature: a name of the compiler's own has no place")
 	end 'referent'
 end 'declaredSignature'
 
@@ -197,19 +198,32 @@ function localSignature(p ast.Project, entry ast.LocalEntry, written String) ret
 end 'localSignature'
 
 // tableHover describes a referent that no name of the source declares: a function, a type, a
-// field, a case or a view that the compiler declares, or a receiver.
+// field, a case or a view that the compiler declares, a member or a type that it gives or makes, or a receiver.
 function tableHover(p ast.Project, referent Referent) returns String
 	return match referent 'referent'
-		function(func) gives withProse(codeOf(functionSignature(p, entry: funcEntryOf(p, func: func))), prose: ast.builtinHelp(p, func: func))
+		function(func) gives functionHover(p, func: func)
 		type(t) gives codeOf("type {typeNameOf(p, t: t)}")
 		field(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: true))
 		caseOf(owner, index) gives codeOf(memberSignature(p, owner: owner, index: index, field: false))
 		view(_, index, viewed) gives codeOf(viewSignature(p, index: index, viewed: viewed))
 		builtin(ordinal) gives codeOf(builtinSignature(p, ordinal: ordinal))
+		supplied(member, owner, read) gives withProse(codeOf(suppliedSignature(p, member: member, owner: owner, read: read)), prose: member.helpOn(ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: read)))
+		constructorByName(owner, index) gives withProse(codeOf(constructorSignature(p, owner: owner, index: index)), prose: ast.namedConstructionHelp)
+		madeType(spelled, help, _, _) gives withProse(codeOf("type {spelled}"), prose: help)
 		declaration panic("tableHover: a declaration of the tree has a place")
 		local(module, local) gives codeOf(localSignature(p, entry: p.typingAt(moduleIndex(module)).localAt(local as Count), written: ""))
 	end 'referent'
 end 'tableHover'
+
+// functionHover describes a function that no name of the source declares, as a lookup the compiler makes for a type is.
+function functionHover(p ast.Project, func ast.FuncID) returns String
+	let entry = funcEntryOf(p, func: func)
+	let help = match consumes suppliedBy(entry.clone()) 'supplied'
+		some(member) gives member.help()
+		none gives ast.builtinHelp(p, func: func)
+	end 'supplied'
+	return withProse(codeOf(functionSignature(p, entry: entry)), prose: help)
+end 'functionHover'
 
 // builtinSignature is the declaration at ordinal of the compiler's own table as a source would write it: a typealias with what it
 // stands for, or a type by its name.
@@ -232,7 +246,9 @@ function functionSignature(p ast.Project, entry ast.FuncEntry) returns String
 		let convention = "" if param.conv == ast.Convention.convLet else "{param.conv.keyword()} "
 		let labelled = param.has(ast.ParamFlag.labelled) or (i > 0 and param.name != "_" and not param.has(ast.ParamFlag.positionalOnly) and not param.has(ast.ParamFlag.mayOmitLabel))
 		let label = ":" if labelled else ""
-		let ty = "int" if entry.ownerTy == p.builtins.debugStreamTy and param.ty == p.builtins.fullRangeIntTy else signatureType(p, t: param.ty, brand: param.brand)
+		var ty = "int" if entry.ownerTy == p.builtins.debugStreamTy and param.ty == p.builtins.fullRangeIntTy else signatureType(p, t: param.ty, brand: param.brand)
+		// A lookup by raw value is made for the type of the argument a call passes it, and takes any value of the backing type.
+		if entry.intrinsic == ast.Intrinsic.intrEnumFromRawValue then ty = rawTypeName(p, owner: SuppliedOwner.type(entry.ownerTy))
 		params.push("{convention}{param.name}{label} {ty}")
 	end 'params'
 	// The checker supplies the message parameter and the service results at the call.
@@ -292,13 +308,25 @@ function roleOf(p ast.Project, referent Referent) returns String
 		local(module, local) gives localRole(p, module: module, local: local)
 		field(owner, _) gives "Field of `{typeNameOf(p, t: owner)}`."
 		view(owner, _, _) gives "View of `{typeNameOf(p, t: owner)}`."
+		function(func) gives functionRole(p, func: func)
+		supplied(_, owner, _) gives memberRole(p, owner: owner)
+		constructorByName(owner, _) gives memberRole(p, owner: SuppliedOwner.type(owner))
 		declaration or
-		function or
 		type or
 		caseOf or
-		builtin gives ""
+		builtin or
+		madeType gives ""
 	end 'referent'
 end 'roleOf'
+
+// functionRole says whose member a function that the compiler makes for a type is, and nothing of any other.
+function functionRole(p ast.Project, func ast.FuncID) returns String
+	let entry = funcEntryOf(p, func: func)
+	return match consumes suppliedBy(entry.clone()) 'supplied'
+		some(_) gives memberRole(p, owner: SuppliedOwner.type(entry.ownerTy))
+		none gives ""
+	end 'supplied'
+end 'functionRole'
 
 // typeNameOf names the type t as the project's code writes it: a type of the library or of a scriptlib package that a
 // declaration of a higher layer shadows only by its qualified name.
@@ -387,7 +415,10 @@ function factsOf(p ast.Project, referent Referent) returns String
 		field or
 		caseOf or
 		view or
-		builtin gives ""
+		builtin or
+		supplied or
+		constructorByName or
+		madeType gives ""
 	end 'referent'
 end 'factsOf'
 

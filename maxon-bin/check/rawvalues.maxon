@@ -81,9 +81,6 @@ function checkTypeRawValues(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	foldRawValues(c, p: p, ms: ms, tid: tid, cases: cases, types: types, kind: settledKind, errs: errs)
 end 'checkTypeRawValues'
 
-// rawValueMember is the member of a value of an enum or a union that is the raw value of its case.
-let rawValueMember = "rawValue"
-
 // literalKindOf is the kind of raw value that a value of the type t is, which every case of a type writes whether it writes a
 // literal or a constant: an integer, a float, a String or a Character, and a value for any other type.
 function literalKindOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.RawKind
@@ -242,6 +239,12 @@ function nominalOrigin(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns 
 	return Option.some(ast.originOf(ms.types, reads: p.types, t: t))
 end 'nominalOrigin'
 
+// readsRawValue is whether `.rawValue` of a value of the enum or union t has a type: its raw values were neither refused nor
+// left without one.
+export function readsRawValue(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return not ast.rawRefused(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t)) and not rawValuesUntyped(p, ms: ms, t: t)
+end 'readsRawValue'
+
 // rawValuesUntyped is whether t is an enum or a union whose raw values are values that have no type, since typing them failed.
 function rawValuesUntyped(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
 	let nominal = nominalOrigin(p, ms: ms, t: t)
@@ -271,20 +274,25 @@ end 'refuseRawsRead'
 // that error: every read of a raw value as such is typed here, so none takes a refused one as a number.
 function readRawType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns Option with ast.TypeID
 	if refusesRefusedRaws(c, p: p, ms: ms, e: e, t: t, errs: errs) then return Option.none
+	let raw = rawValueType(p, ms: ms, t: t)
+	if raw == ast.noType 'untyped'
+		_ = failRawUntyped(c, p: p, ms: ms, e: e, t: ast.originOf(ms.types, reads: p.types, t: t), errs: errs)
+		return Option.none
+	end 'untyped'
+	return Option.some(raw)
+end 'readRawType'
+
+// rawValueType is the type of the raw value of a case of the enum or union t (readRawType), or noType where it has none.
+export function rawValueType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
-	let raw = match ast.rawKindOf(p, ms: ms, t: orig) 'kind'
+	return match ast.rawKindOf(p, ms: ms, t: orig) 'kind'
 		value gives ast.rawTypeOf(p, ms: ms, t: orig)
 		string gives p.builtins.stringTy
 		character gives p.builtins.characterTy
 		float gives p.builtins.fullRangeFloatTy
 		integer gives integerRawType(p, ms: ms, t: orig)
 	end 'kind'
-	if raw == ast.noType 'untyped'
-		_ = failRawUntyped(c, p: p, ms: ms, e: e, t: orig, errs: errs)
-		return Option.none
-	end 'untyped'
-	return Option.some(raw)
-end 'readRawType'
+end 'rawValueType'
 
 // integerRawType is the type of the integers that the cases of t, an origin, have for raw values: a FullRangeInt where one
 // is negative, and a Count otherwise.
@@ -304,29 +312,45 @@ function failRawUntyped(mutates c Checker, p ast.Project, ms ast.ModuleState, e 
 	return ast.noType
 end 'failRawUntyped'
 
+// rawRecordOf is the record that the raw values of the enum or union t are, whose fields a value of t and the name of its
+// case read straight off the case, or none where t is neither or its raw values are no record.
+export function rawRecordOf(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+	let nominal = nominalOrigin(p, ms: ms, t: t)
+	if not nominal.isSome() then return Option.none
+	let orig = nominal.unwrap()
+	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value then return Option.none
+	let record = ast.rawTypeOf(p, ms: ms, t: orig)
+	if not typeHasKind(p, ms: ms, t: record, kind: ast.TypeKind.record) then return Option.none
+	return Option.some(record)
+end 'rawRecordOf'
+
 // rawBackingField is the field named member in the record that the raw values of an enum or a union are, as nameField names
 // it: `.name`, `.ordinal` and `.rawValue` are the value's own and are never read from it.
 function rawBackingField(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, member String, mutates errs diag.ErrorList) returns NamedField
-	let nominal = nominalOrigin(p, ms: ms, t: t)
-	if member == "name" or member == "ordinal" or member == rawValueMember or not nominal.isSome() then return NamedField.absent
-	let orig = nominal.unwrap()
-	if ast.rawKindOf(p, ms: ms, t: orig) != ast.RawKind.value or not typeHasKind(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: orig), kind: ast.TypeKind.record) 'noRecord'
-		return NamedField.absent
-	end 'noRecord'
-	return nameField(c, p: p, ms: ms, e: e, record: ast.rawTypeOf(p, ms: ms, t: orig), name: member, errs: errs)
+	// A value's own are answered before anything of the raw values is read.
+	if ast.casePropertyNamed(kindOfType(p, ms: ms, t: t), name: member).isSome() then return NamedField.absent
+	let record = rawRecordOf(p, ms: ms, t: t)
+	if not record.isSome() then return NamedField.absent
+	return nameField(c, p: p, ms: ms, e: e, record: record.unwrap(), name: member, errs: errs)
 end 'rawBackingField'
+
+// madeWithRawValue is whether the field at index of the record that a case has as its raw value holds a value that is made
+// with the raw value, so that it is not read off the case.
+export function madeWithRawValue(p ast.Project, mutates ms ast.ModuleState, record ast.TypeID, index Count) returns bool
+	let held = ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
+	return ast.isManagedType(ms.types, reads: p.types, t: held)
+end 'madeWithRawValue'
 
 // rawFieldType is the type of the field at index of the raw value of the enum or union t, which a value reads straight off
 // the case: a scalar, since the record it is a field of is made for the read and gone after it.
 function rawFieldType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, index Count, mutates errs diag.ErrorList) returns ast.TypeID
 	let record = ast.rawTypeOf(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
-	let ft = ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
-	if ast.isManagedType(ms.types, reads: p.types, t: ft) 'managed'
+	if madeWithRawValue(p, ms: ms, record: record, index: index) 'made'
 		let field = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).name.clone()
 		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: "Unsupported: the field '{field}' of the raw value of '{nameOfType(p, ms: ms, t: t)}' holds a value that is made with the raw value, so it is not read off the case: write '.rawValue.{field}'", errs: errs)
 		return ast.noType
-	end 'managed'
-	return ft
+	end 'made'
+	return ast.fieldType(ms.types, reads: p.types, owner: record, index: index)
 end 'rawFieldType'
 
 // checkRawFieldMember types `value.field` for a field of the raw value of the enum or union value.
@@ -341,7 +365,7 @@ function checkRawFieldMember(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'checkRawFieldMember'
 
 // CaseRead is a case of a union that has a payload, which a member is read from by its type's name.
-type CaseRead
+export type CaseRead
 	var owner as ast.TypeID
 	var caseIndex as Count
 
@@ -350,46 +374,40 @@ type CaseRead
 	end 'make'
 end 'CaseRead'
 
-// payloadCaseNamed is the case that obj names as `Type.case`, when Type is a union that is not generic and the case has a
-// payload, and none for any other expression. Making such a case needs its payload, so a member of it that its tag answers
-// (`Op.mul.latency`) is read without making one.
+// payloadCaseNamed is the case that obj names as `Type.case` (payloadCaseOf), and none for any other expression.
 function payloadCaseNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID) returns Option with CaseRead
 	if ms.tree().kindOf(obj) != ast.NodeKind.memberExpr then return Option.none
 	var named as ast.TypeID
 	_ = headNamedQuietly(c, p: p, ms: ms, obj: ast.memberExprObj(ms.tree(), id: obj), named: named)
-	if not typeHasKind(p, ms: ms, t: named, kind: ast.TypeKind.unionTy) or ast.typeEntry(ms.types, reads: p.types, t: named).typeParams.count() > 0 'notUnion'
-		return Option.none
-	end 'notUnion'
-	match consumes ast.typeEntry(ms.types, reads: p.types, t: named).findCase(ast.memberExprName(ms.tree(), id: obj)) 'found'
-		some(i) then return payloadRead(p, ms: ms, t: named, caseIndex: i)
-		none then return Option.none
-	end 'found'
+	return payloadCaseOf(p, ms: ms, t: named, name: ast.memberExprName(ms.tree(), id: obj))
 end 'payloadCaseNamed'
 
-function payloadRead(p ast.Project, ms ast.ModuleState, t ast.TypeID, caseIndex Count) returns Option with CaseRead
-	if ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(caseIndex).payload.count() == 0 then return Option.none
-	return Option.some(CaseRead.make(t, caseIndex: caseIndex))
-end 'payloadRead'
+// payloadCaseOf is the case called name of the type t, when t is a union that is not generic and the case has a payload,
+// and none otherwise. Making such a case needs its payload, so a member of it that its tag answers (`Op.mul.latency`) is
+// read without making one.
+export function payloadCaseOf(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Option with CaseRead
+	if not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.unionTy) or ast.typeEntry(ms.types, reads: p.types, t: t).typeParams.count() > 0 'notUnion'
+		return Option.none
+	end 'notUnion'
+	match consumes ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name) 'found'
+		some(i) then return Option.some(CaseRead.make(t, caseIndex: i)) if ast.typeEntry(ms.types, reads: p.types, t: t).caseAt(i).payload.count() > 0 else Option.none
+		none then return Option.none
+	end 'found'
+end 'payloadCaseOf'
 
 // checkCaseRead types a member that the tag of a case with a payload answers: its name, its ordinal, its raw value, or a
 // field of its raw value. Any other member of it is not a value that can be made without the payload.
 function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, read CaseRead, mutates errs diag.ErrorList) returns ast.TypeID
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
 	var kind = ast.MemberKind.memberCaseRawField
-	var result = p.builtins.stringTy
+	var result = ast.noType
 	var fieldIndex = 0 as Count
-	if member == "name" 'name'
-		kind = ast.MemberKind.memberCaseName
-	end 'name' else if member == "ordinal" 'ordinal'
-		kind = ast.MemberKind.memberCaseOrdinal
-		result = p.builtins.countTy
-	end 'ordinal' else if member == rawValueMember 'raw'
-		kind = ast.MemberKind.memberCaseRaw
-		match consumes readRawType(c, p: p, ms: ms, e: e, t: read.owner, errs: errs) 'read'
-			some(raw) then result = raw
-			none then return ast.noType
-		end 'read'
-	end 'raw' else 'field'
+	let property = ast.casePropertyNamed(ast.TypeKind.unionTy, name: member)
+	if property.isSome() 'tag'
+		kind = caseReadKind(property.clone().unwrap())
+		result = casePropertyType(c, p: p, ms: ms, e: e, t: read.owner, property: property.clone().unwrap(), errs: errs)
+		if result == ast.noType then return ast.noType
+	end 'tag' else 'field'
 		if rawValuesUntyped(p, ms: ms, t: read.owner) 'untyped'
 			return failRawUntyped(c, p: p, ms: ms, e: e, t: read.owner, errs: errs)
 		end 'untyped'
@@ -408,6 +426,27 @@ function checkCaseRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	noteStoredReads(c, p: p, ms: ms, site: e)
 	return result
 end 'checkCaseRead'
+
+function caseReadKind(property ast.CaseProperty) returns ast.MemberKind
+	return match property 'read'
+		caseName gives ast.MemberKind.memberCaseName
+		casePlace gives ast.MemberKind.memberCaseOrdinal
+		caseRaw gives ast.MemberKind.memberCaseRaw
+	end 'read'
+end 'caseReadKind'
+
+// casePropertyType is the type of the property that e reads of a case of the enum or union t, or noType where it was refused.
+function casePropertyType(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, property ast.CaseProperty, mutates errs diag.ErrorList) returns ast.TypeID
+	match property 'read'
+		caseName then return p.builtins.stringTy
+		casePlace then return p.builtins.countTy
+		caseRaw then break
+	end 'read'
+	match consumes readRawType(c, p: p, ms: ms, e: e, t: t, errs: errs) 'read'
+		some(raw) then return raw
+		none then return ast.noType
+	end 'read'
+end 'casePropertyType'
 
 function caseNeedsPayload(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, read CaseRead, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = ast.typeEntry(ms.types, reads: p.types, t: read.owner).caseAt(read.caseIndex).name.clone()

@@ -4073,7 +4073,11 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   Why a function may wait is `check.partyWhyOf`, worded by `check.partyWaitText`, the text of E3210. The calls that pass a
   `let` parameter its argument are found by walking every module's `calls` at the request. The capability of a value is one
   classification (`capabilityOfLocal`, `capabilityOfValue`), read from the type, the `LocalEntry` and the form of the
-  expression: `mutable` only where that makes it certain, and `any` otherwise.
+  expression: `mutable` only where that makes it certain, and `any` otherwise. The members that the compiler gives, which
+  no source declares, are one table (`ast.SuppliedMember`) that the check looks a member up in and that hover and
+  completion walk; the types it makes after a service or an interface are `ast.ServiceMember`'s. Which type a name after a
+  declaration stands for (`Calc.request`, `Shape.unionCases`, `Sink.take.sendError`) is one question of the check's,
+  `check.madeTypeNamed`, which hover, definition and completion ask (`lsp/supplied.maxon`).
 - **Uses and calls are indexed on demand.** The first `references` or `rename` of a snapshot walks every module for the
   names each declaration is used by (`useIndexOf`, `uses.maxon`), and the first `implementation` or call hierarchy request
   walks it for the calls (`callIndexOf`, `calls.maxon`): each module's `Typing.calls`, `hooks` and `iterations`, the names
@@ -8265,7 +8269,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     harness stays green to the row's bound or turns red with another report than the row names. It writes the seed that found
     each fault and the time to its error stream, which the report of a passed test shows with `--json`:
 
-    ```
+    ```text
     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
     ```
 

@@ -14,8 +14,6 @@ let IsIncompleteKey = "isIncomplete"
 // the check types its receiver and refuses only the member.
 let CompletionPlaceholder = "__maxonComplete"
 
-let CloneMember = "clone"
-
 let DotByte = 46 as Byte
 
 let OpenParenByte = 40 as Byte
@@ -30,8 +28,18 @@ let CloseBracketByte = 93 as Byte
 enum CompletionKind
 	method = 2
 	field = 5
+	classType = 7
 	enumMember = 20
 end 'CompletionKind'
+
+// completionKindOf is the kind of the item that offers a supplied member of the form.
+function completionKindOf(form ast.SuppliedForm) returns CompletionKind
+	return match form 'form'
+		property gives CompletionKind.field
+		call gives CompletionKind.method
+		namedType gives CompletionKind.classType
+	end 'form'
+end 'completionKindOf'
 
 // Offered is a member a completion offers: its name and its kind.
 type Offered
@@ -197,33 +205,50 @@ function membersOffered(snapshot Snapshot, path String) returns OfferedList
 		let id = ast.nodeOf(at)
 		if tree.kindOf(id) != ast.NodeKind.memberExpr or not file.holds(tree.startOf(id) as Count) then continue 'records'
 		if ast.memberExprName(tree, id: id) != CompletionPlaceholder then continue 'records'
-		pushMembers(p, module: file.module, receiver: ast.memberExprObj(tree, id: id), into: offered)
+		let functions = ModuleFunctions.of(p.moduleAt(file.module))
+		pushMembers(p, module: file.module, functions: functions, receiver: ast.memberExprObj(tree, id: id), into: offered)
 		return offered
 	end 'records'
 	return offered
 end 'membersOffered'
 
-// pushMembers pushes the members of the receiver's type that the module reaches: a value's fields and methods, and a type's
-// cases and methods. A module outside the library tiers is offered nothing that is kept from programs.
-function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates into OfferedList)
-	var through as Receiver
-	match consumes receiverType(p, module: module, receiver: receiver) 'typed'
-		some(found) then through = found
-		none then return
+// pushMembers pushes the members of the receiver that the module reaches: what its type declares, and what the compiler
+// gives it. A module outside the library tiers is offered nothing that is kept from programs.
+function pushMembers(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, mutates into OfferedList)
+	match consumes receiverType(p, module: module, functions: functions, receiver: receiver) 'typed'
+		some(through) then pushTypedMembers(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+		none then pushUntypedMembers(p, module: module, functions: functions, receiver: receiver, into: into)
 	end 'typed'
+end 'pushMembers'
+
+// pushTypedMembers pushes the members of a value's type, its fields and methods, or of a type's name, its cases and static
+// functions.
+function pushTypedMembers(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, mutates into OfferedList)
 	let typed = through.ty
+	let origin = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: typed)
+	if not p.moduleAt(module).tier.inLibraryTier() and not through.isValue and typeKeptFromPrograms(p, t: origin) then return
+	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
+	let isHandle = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinService)
+	let isOwner = through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinOwner)
+	if not isHandle then pushDeclaredMembers(p, module: module, origin: origin, through: through, into: into)
+	// A call through an owner that names no method of the owner's own is made through a handle of the service.
+	if isHandle or isOwner then pushHandleMembers(p, handle: content, through: through, from: p.moduleAt(module).id, into: into)
+	pushSupplied(p, module: module, functions: functions, receiver: receiver, through: through, into: into)
+	if through.isValue 'value'
+		pushRawFields(p, module: module, t: typed, into: into)
+	end 'value' else 'type'
+		pushServiceMembers(p, owner: through.named(), message: Option.none, into: into)
+	end 'type'
+end 'pushTypedMembers'
+
+// pushDeclaredMembers pushes what the declaration of the type origin, and the extensions that the module sees, give the
+// receiver.
+function pushDeclaredMembers(p ast.Project, module Count, origin ast.TypeID, through Receiver, mutates into OfferedList)
 	let from = p.moduleAt(module).id
 	let library = p.moduleAt(module).tier.inLibraryTier()
-	let content = ast.contentType(ast.TypeSlot.none(), reads: p.types, t: typed)
-	if through.isValue and ast.hasTypeKind(ast.TypeSlot.none(), reads: p.types, t: content, kind: ast.TypeKind.builtinService) 'handle'
-		pushHandleMembers(p, handle: content, through: through, from: from, into: into)
-		return
-	end 'handle'
-	let origin = ast.originOf(ast.TypeSlot.none(), reads: p.types, t: typed)
-	if not library and not through.isValue and typeKeptFromPrograms(p, t: origin) then return
 	let entry = typeEntryOf(p, t: origin)
 	for field in entry.fields 'fields'
-		if through.isValue and (library or not ast.isReservedName(field.name)) and ast.isVisibleFrom(p, v: field.level, owner: entry.decl.module, from: from) then pushOffered(field.name, kind: CompletionKind.field, into: into)
+		if through.isValue then pushField(field.name, level: field.level, owner: entry.decl.module, p: p, from: from, library: library, into: into)
 	end 'fields'
 	if through.isValue and library 'views'
 		for view in p.builtins.views 'each'
@@ -231,7 +256,7 @@ function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates i
 		end 'each'
 	end 'views'
 	for each in entry.cases 'cases'
-		if not through.isValue and (library or not ast.isReservedName(each.name)) then pushOffered(each.name, kind: CompletionKind.enumMember, into: into)
+		if not through.isValue and (library or not ast.keptFromPrograms(each.name)) then pushOffered(each.name, kind: CompletionKind.enumMember, into: into)
 	end 'cases'
 	for method in entry.methods 'methods'
 		pushMethod(p, func: method.func, through: through, from: from, into: into)
@@ -241,18 +266,158 @@ function pushMembers(p ast.Project, module Count, receiver ast.NodeID, mutates i
 	for dep in p.resolutionAt(module).deps 'deps'
 		pushExtensionMethods(p, m: moduleOf(p, id: dep.module), owner: origin, through: through, from: from, into: into)
 	end 'deps'
-end 'pushMembers'
+end 'pushDeclaredMembers'
 
-// pushHandleMembers pushes what a call through the handle of a service reaches: the handle's own calls, `clone`, and the
-// messages, which are the export and public instance methods of the service's type, or the requirements of the interface
-// that an interface handle is the handle of.
+function pushField(name String, level ast.Visibility, owner diag.ModuleID, p ast.Project, from diag.ModuleID, library bool, mutates into OfferedList)
+	if (library or not ast.keptFromPrograms(name)) and ast.isVisibleFrom(p, v: level, owner: owner, from: from) then pushOffered(name, kind: CompletionKind.field, into: into)
+end 'pushField'
+
+// pushUntypedMembers pushes the members of a receiver that is neither a value nor a type: the limits of a sized integer,
+// `u64`, `self` in a factory of a service, and what is written after a message, `Sink.take`, or after a case that has a
+// payload, `Op.mul`.
+function pushUntypedMembers(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, mutates into OfferedList)
+	let tree = share(p.moduleAt(module).tree)
+	if tree.kindOf(receiver) == ast.NodeKind.nameExpr 'sized'
+		let name = ast.nameExprName(tree, id: receiver)
+		for member in ast.SuppliedMember.allCases 'limits'
+			if member.ofKind(ast.TypeKind.intRange) and not member.onValue() and ast.sizedLimitValue(name, member: member.word()).isSome() then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
+		end 'limits'
+		return
+	end 'sized'
+	if tree.kindOf(receiver) == ast.NodeKind.selfExpr 'static'
+		pushStaticSelf(p, module: module, functions: functions, receiver: receiver, into: into)
+		return
+	end 'static'
+	if tree.kindOf(receiver) != ast.NodeKind.memberExpr then return
+	match consumes namedType(p, module: module, functions: functions, e: ast.memberExprObj(tree, id: receiver)) 'owner'
+		some(owner) then pushAfterMember(p, module: module, owner: owner, name: ast.memberExprName(tree, id: receiver), into: into)
+		none then return
+	end 'owner'
+end 'pushUntypedMembers'
+
+// pushStaticSelf pushes what `self` offers in a static function, which has no `self`: the handle, in a factory that has it.
+function pushStaticSelf(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, mutates into OfferedList)
+	var func as ast.FuncID
+	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
+		some(found) then func = found
+		none then return
+	end 'held'
+	if funcEntryOf(p, func: func).hasReceiver then return
+	let ms = ast.ModuleState.ofFinished()
+	let handle = ast.SuppliedMember.selfHandle
+	match check.staticSelfOf(p, ms: ms, f: func) 'reached'
+		ofService(_) then pushOffered(handle.word(), kind: completionKindOf(handle.form()), into: into)
+		notFactory or
+		throwingFactory then return
+	end 'reached'
+end 'pushStaticSelf'
+
+// pushAfterMember pushes what is written after the member name of the type owner, where it names no value and no type: the
+// errors of a message, or what the tag of a case with a payload answers.
+function pushAfterMember(p ast.Project, module Count, owner NamedType, name String, mutates into OfferedList)
+	pushServiceMembers(p, owner: owner, message: Option.some(name.clone()), into: into)
+	let ms = ast.ModuleState.ofFinished()
+	if not check.payloadCaseOf(p, ms: ms, t: owner.ty, name: name).isSome() then return
+	for member in ast.SuppliedMember.allCases 'members'
+		if not member.caseProperty().isSome() or not member.ofKind(ast.TypeKind.unionTy) then continue 'members'
+		if member == ast.SuppliedMember.caseRawValue and not check.readsRawValue(p, ms: ms, t: owner.ty) then continue 'members'
+		pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
+	end 'members'
+	pushRawFields(p, module: module, t: owner.ty, into: into)
+end 'pushAfterMember'
+
+// pushSupplied pushes the members that the compiler gives the receiver, but for the methods it grants a type, which are
+// among the type's own.
+function pushSupplied(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, mutates into OfferedList)
+	let kind = ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: through.ty)
+	for member in ast.SuppliedMember.allCases 'members'
+		if member.onValue() != through.isValue or not member.ofKind(kind) then continue 'members'
+		if accepts(p, module: module, functions: functions, receiver: receiver, through: through, member: member) then pushOffered(member.word(), kind: completionKindOf(member.form()), into: into)
+	end 'members'
+end 'pushSupplied'
+
+// accepts is whether the check takes member, which a type of t's kind has, after the receiver.
+function accepts(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, through Receiver, member ast.SuppliedMember) returns bool
+	let t = through.ty
+	var ms = ast.ModuleState.ofFinished()
+	return match member 'member'
+		deepCopy gives copies(p, module: module, functions: functions, receiver: receiver, t: t)
+		caseByName or
+		caseName or
+		casePlace or
+		ownerHandle gives true
+		caseNameList or
+		caseList gives not through.generic
+		caseByRawValue gives check.hasRawLookup(p, ms: ms, t: t)
+		caseRawValue gives check.readsRawValue(p, ms: ms, t: t)
+		keyHash or
+		keyEquality or
+		lowestValue or
+		highestValue gives false
+		selfHandle gives readsSelfHandle(p, module: module, functions: functions, receiver: receiver, t: t)
+		messageUnion or
+		caseCompanion gives check.suppliedTypeNamed(p, owner: t, word: member.word()).isSome()
+	end 'member'
+end 'accepts'
+
+function copies(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, t ast.TypeID) returns bool
+	var ms = ast.ModuleState.ofFinished()
+	var search = ast.CapSearch.new()
+	var boundedFn = ast.noFunc
+	match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
+		some(func) then boundedFn = func
+		none then break
+	end 'held'
+	return ast.copyingOf(p, ms: ms, search: search, boundedFn: boundedFn, t: t).isCopy()
+end 'copies'
+
+// readsSelfHandle is whether receiver is `self` in a message of the service whose state is of the type t, which has no field
+// of the name `self.handle` would read.
+function readsSelfHandle(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID, t ast.TypeID) returns bool
+	if p.moduleAt(module).tree.kindOf(receiver) != ast.NodeKind.selfExpr then return false
+	let ms = ast.ModuleState.ofFinished()
+	return match consumes functionHolding(p.moduleAt(module), functions: functions, node: receiver) 'held'
+		some(func) gives check.runsAsMessageOf(p, ms: ms, f: func, state: t)
+		none gives false
+	end 'held'
+end 'readsSelfHandle'
+
+// pushRawFields pushes the fields of the record that the raw values of the enum or union t are, which a value of it and the
+// name of a case read straight off the case.
+function pushRawFields(p ast.Project, module Count, t ast.TypeID, mutates into OfferedList)
+	var ms = ast.ModuleState.ofFinished()
+	var record as ast.TypeID
+	match consumes check.rawRecordOf(p, ms: ms, t: t) 'raw'
+		some(found) then record = found
+		none then return
+	end 'raw'
+	let kind = ast.typeKind(ast.TypeSlot.none(), reads: p.types, t: t)
+	let entry = typeEntryOf(p, t: record)
+	let m = p.moduleAt(module)
+	for (i, field) in entry.fields.enumerated() 'fields'
+		if ast.casePropertyNamed(kind, name: field.name).isSome() or check.madeWithRawValue(p, ms: ms, record: record, index: i as Count) then continue 'fields'
+		pushField(field.name, level: field.level, owner: entry.decl.module, p: p, from: m.id, library: m.tier.inLibraryTier(), into: into)
+	end 'fields'
+end 'pushRawFields'
+
+// pushServiceMembers pushes the types that the compiler makes and names after the type owner, or after its message where
+// message gives one.
+function pushServiceMembers(p ast.Project, owner NamedType, message Option with String, mutates into OfferedList)
+	for member in ast.ServiceMember.allCases 'members'
+		if member.ofMessage() != message.isSome() then continue 'members'
+		if check.madeTypeNamed(p, written: owner.written.clone(), owner: owner.ty, message: message.clone(), word: member.word()).isSome() then pushOffered(member.word(), kind: CompletionKind.classType, into: into)
+	end 'members'
+end 'pushServiceMembers'
+
+// pushHandleMembers pushes what a call through the handle of a service, or through its owner, reaches: the handle's own calls
+// and the messages, which are the export and public instance methods of the service's type, or the requirements of the
+// interface that an interface handle is the handle of. handle is the type of that handle or owner.
 function pushHandleMembers(p ast.Project, handle ast.TypeID, through Receiver, from diag.ModuleID, mutates into OfferedList)
 	let state = ast.serviceState(ast.TypeSlot.none(), reads: p.types, t: handle)
 	let throughInterface = ast.isInterfaceHandle(ast.TypeSlot.none(), reads: p.types, t: handle)
-	for method in typeEntryOf(p, t: handle).methods 'own'
+	for method in typeEntryOf(p, t: p.builtins.serviceOrigin).methods 'own'
 		if handleTakes(p, call: funcEntryOf(p, func: method.func).intrinsic, state: state, throughInterface: throughInterface) then pushMethod(p, func: method.func, through: through, from: from, into: into)
 	end 'own'
-	pushOffered(CloneMember, kind: CompletionKind.method, into: into)
 	if throughInterface 'interface'
 		for requirement in ast.requirementsOf(ast.TypeSlot.none(), reads: p.types, iface: state) 'requirements'
 			pushMethod(p, func: requirement.sig, through: through, from: from, into: into)
@@ -272,32 +437,43 @@ function handleTakes(p ast.Project, call ast.Intrinsic, state ast.TypeID, throug
 end 'handleTakes'
 
 // Receiver is what a member is read on: a value of the type, which reaches its fields and instance methods, or the name of the
-// type, which reaches its cases and static functions.
+// type, which reaches its cases and static functions, the declaration that name is bound to, and whether it is a generic
+// declaration, no instance of it.
 type Receiver
 	let ty as ast.TypeID
 	let isValue as bool
+	let written as Option with ast.DeclRef
+	let generic as bool
 
-	static function of(ty ast.TypeID, isValue bool) returns Receiver
-		return Receiver{ty: ty, isValue: isValue}
+	static function of(ty ast.TypeID, isValue bool, consumes written Option with ast.DeclRef, generic bool) returns Receiver
+		return Receiver{ty: ty, isValue: isValue, written: written, generic: generic}
 	end 'of'
 
 	// reaches is whether a call through the receiver may name the function: an instance method through a value, a static
-	// function through a type's name (E3193).
+	// function through a type's name (E3193), and there the `hash` or `equals` that the compiler grants an enum, which takes
+	// the value as an argument.
 	function reaches(entry ast.FuncEntry) returns bool
-		return entry.isStatic != isValue
+		if isValue then return not entry.isStatic
+		if entry.isStatic then return true
+		return match consumes suppliedBy(entry.clone()) 'supplied'
+			some(member) gives member == ast.SuppliedMember.keyHash or member == ast.SuppliedMember.keyEquality
+			none gives false
+		end 'supplied'
 	end 'reaches'
+
+	// named is the type that the receiver's name stands for, where the receiver is one.
+	function named() returns NamedType
+		return NamedType.of(ty, written: written.clone(), made: false, generic: generic)
+	end 'named'
 end 'Receiver'
 
-// receiverType is the type the check gave the receiver: a value's, or the type a name of a type names.
-function receiverType(p ast.Project, module Count, receiver ast.NodeID) returns Option with Receiver
+// receiverType is the type the check gave the receiver: a value's, or the type that the receiver names.
+function receiverType(p ast.Project, module Count, functions ModuleFunctions, receiver ast.NodeID) returns Option with Receiver
 	let typed = p.typingAt(module).types.at(receiver as Count)
-	if typed != ast.noType then return Option.some(Receiver.of(typed, isValue: true))
-	var slot as Count
-	if not p.resolutionAt(module).decls.find(receiver as Count, slot: slot) then return Option.none
-	let ref = p.resolutionAt(module).decls.valueAt(slot)
-	match moduleOf(p, id: ref.module).tables.declType(ref.ordinal) 'named'
-		some(named) then return Option.some(Receiver.of(named, isValue: false))
-		none then return Option.none
+	if typed != ast.noType then return Option.some(Receiver.of(typed, isValue: true, written: Option.none, generic: false))
+	return match consumes namedType(p, module: module, functions: functions, e: receiver) 'named'
+		some(named) gives Option.some(Receiver.of(named.ty, isValue: false, written: named.written.clone(), generic: named.generic))
+		none gives Option.none
 	end 'named'
 end 'receiverType'
 

@@ -1,11 +1,13 @@
 // Both ends of a use are a module and a byte in the same snapshot. A name ends where ast.nameEnd says, as in sitesOf,
-// so the index keeps just the start. A declaration is implicit even if a check found no use of it.
+// so the index keeps just the start, and the end of each use that is written as what a literal holds (NameSite.inLiteral),
+// by its key. A declaration is implicit even if a check found no use of it.
 export type UseIndex
 	var byDeclaration as table.IntMap with table.Places
+	var literals as table.IntMap with Count
 	var incomplete as IncompleteModules
 
-	static function make(consumes byDeclaration table.IntMap with table.Places, consumes incomplete IncompleteModules) returns UseIndex
-		return UseIndex{byDeclaration: byDeclaration, incomplete: incomplete}
+	static function make(consumes byDeclaration table.IntMap with table.Places, consumes literals table.IntMap with Count, consumes incomplete IncompleteModules) returns UseIndex
+		return UseIndex{byDeclaration: byDeclaration, literals: literals, incomplete: incomplete}
 	end 'make'
 end 'UseIndex'
 
@@ -16,6 +18,7 @@ end 'declarationKey'
 export function useIndexOf(snapshot Snapshot) returns UseIndex
 	let p = share(snapshot.project)
 	var byDeclaration = table.IntMap.new() as table.IntMap with table.Places
+	var literals = table.IntMap.new() as table.IntMap with Count
 	var others = ProjectReading.new()
 	for m in 0 upto p.moduleCount() 'modules'
 		let module = p.moduleAt(m)
@@ -29,21 +32,26 @@ export function useIndexOf(snapshot Snapshot) returns UseIndex
 			end 'declared'
 			if place.module == diag.stdlibID then continue 'sites'
 			if place.module == module.id and place.at == site.at then continue 'sites'
-			table.pushPlace(byDeclaration, key: declarationKey(place), place: table.pairKey(m, value: site.at))
+			let use = table.pairKey(m, value: site.at)
+			if site.inLiteral then literals.insert(use, value: site.until)
+			table.pushPlace(byDeclaration, key: declarationKey(place), place: use)
 		end 'sites'
 	end 'modules'
-	return UseIndex.make(byDeclaration, incomplete: incompleteModules(snapshot))
+	return UseIndex.make(byDeclaration, literals: literals, incomplete: incompleteModules(snapshot))
 end 'useIndexOf'
 
 type UseSite
 	var module as Count
 	var at as Count
 	var until as Count
+	var inLiteral as bool
 
-	static function atKey(p ast.Project, key Count) returns UseSite
+	static function atKey(p ast.Project, index UseIndex, key Count) returns UseSite
 		let m = table.pairFirst(key)
 		let at = try key - table.pairKey(m, value: 0) otherwise panic("UseSite: a name before its module")
-		return UseSite{module: m, at: at, until: ast.nameEnd(p.moduleAt(m).tree, at: at)}
+		var slot as Count
+		if index.literals.find(key, slot: slot) then return UseSite{module: m, at: at, until: index.literals.valueAt(slot), inLiteral: true}
+		return UseSite{module: m, at: at, until: ast.nameEnd(p.moduleAt(m).tree, at: at), inLiteral: false}
 	end 'atKey'
 end 'UseSite'
 
@@ -64,10 +72,10 @@ type UseAnswer
 		return UseAnswer{sites: UseSites.create(0), name: "", library: false, conversionInit: false, sought: LeftOutSought.nothing, declarations: DeclarationPlaces.create(0)}
 	end 'empty'
 
-	static function ordered(p ast.Project, selected SelectedUses, consumes name String, library bool, conversionInit bool, consumes sought LeftOutSought, consumes declarations DeclarationPlaces) returns UseAnswer
+	static function ordered(p ast.Project, index UseIndex, selected SelectedUses, consumes name String, library bool, conversionInit bool, consumes sought LeftOutSought, consumes declarations DeclarationPlaces) returns UseAnswer
 		var sites = UseSites.create(0)
 		for slot in selected.inKeyOrder() 'slots'
-			sites.push(UseSite.atKey(p, key: selected.keyAt(slot)))
+			sites.push(UseSite.atKey(p, index: index, key: selected.keyAt(slot)))
 		end 'slots'
 		return UseAnswer{sites: sites, name: name, library: library, conversionInit: conversionInit, sought: sought, declarations: declarations}
 	end 'ordered'
@@ -116,7 +124,7 @@ function usesAt(asked Asked, position TextPosition, index UseIndex, includeDecla
 	end 'members'
 	let sought = soughtOfUses(p, target: target, members: members, name: name, library: library or connected)
 	let conversionInit = isConversionInit(p, target: target, name: name, members: members)
-	return UseAnswer.ordered(p, selected: selected, name: name, library: library or connected, conversionInit: conversionInit, sought: sought, declarations: declarations)
+	return UseAnswer.ordered(p, index: index, selected: selected, name: name, library: library or connected, conversionInit: conversionInit, sought: sought, declarations: declarations)
 end 'usesAt'
 
 // isConversionInit is whether target is the `init` of a type that says it is written from a literal: `Type from value` calls

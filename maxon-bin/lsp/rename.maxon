@@ -82,6 +82,10 @@ function renameAnswer(asked Asked, position TextPosition, index UseIndex, newNam
 		warnReader("Cannot rename the `{answer.name}` that `Type from value` calls.")
 		return jsonrpc.Reply.nothing()
 	end 'conversion'
+	if not answer.sites.isEmpty() and not isName(newName) 'unnamed'
+		warnReader("Cannot rename `{answer.name}` to `{newName}`: a name is letters, digits and underscores, and does not start with a digit.")
+		return jsonrpc.Reply.nothing()
+	end 'unnamed'
 	var incomplete = shortRename(asked, index: index, sought: answer.sought, standing: standing)
 	if not incomplete.isEmpty() then return incompleteRename(incomplete)
 	let captured = capturedUse(asked.snapshot.project, declarations: answer.declarations, newName: newName)
@@ -93,6 +97,13 @@ function renameAnswer(asked Asked, position TextPosition, index UseIndex, newNam
 	if not incomplete.isEmpty() then return incompleteRename(incomplete)
 	return renameReply(files, newName: newName)
 end 'renameAnswer'
+
+// isName is whether text is a name as the grammar writes one, which a rename writes in a declaration and in each use. A new
+// name of any other shape would leave a program that does not parse.
+function isName(text String) returns bool
+	if text.isEmpty() or syntax.isAsciiDigit(text.byteAt(0)) then return false
+	return ast.identEnd(text, at: 0, stop: text.byteLength()) == text.byteLength()
+end 'isName'
 
 // shortRename are the modules that may hide a use that a rename would have to write.
 function shortRename(asked Asked, index UseIndex, sought LeftOutSought, standing Option with Count) returns IncompleteModules
@@ -139,7 +150,7 @@ end 'nameSpelledAt'
 // keptAfterName is what a rename of the name at the site leaves after the new name: for a case that its literal names, ` = ` and the
 // literal, so that the case keeps the raw value its literal was; nothing for any other name.
 function keptAfterName(tree ast.Tree, site UseSite) returns String
-	if not ast.isLiteralName(tree.text, at: site.at) then return ""
+	if site.inLiteral or not ast.isLiteralName(tree.text, at: site.at) then return ""
 	return "{RawValueAssignment}{tree.text.sliceBytes(site.at, endPos: site.until)}"
 end 'keptAfterName'
 

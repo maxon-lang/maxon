@@ -21,6 +21,17 @@ export enum ServiceMember
 		end 'member'
 	end 'word'
 
+	// help says what the member is, in the words of docs/LANGUAGE_REFERENCE.md.
+	export function help() returns String
+		return match self 'member'
+			handle gives "One word that holds nothing and keeps nothing alive: a handle is copied freely, crosses in messages and may be kept anywhere."
+			owner gives "What `spawn` gives: the owner ends the service, with `o.stop()`. It is linear, like an open file."
+			request gives "A union with a case for each of the service's messages, which holds what the messages take."
+			sendError gives "The error of a send of a message that takes a value that cannot be dropped: its cases `serviceStopped` and `cancelled` each hold the arguments, so the sender gets them back."
+			awaitError gives "The error of an await that may fail with more than the handler throws: the handler's cases, then `busy`, then `serviceStopped`."
+		end 'member'
+	end 'help'
+
 	// ofMessage is whether the member is written after a message of its owner, `Owner.message.member`, rather than after the
 	// owner itself.
 	export function ofMessage() returns bool
@@ -46,6 +57,13 @@ function memberAt(raw Count) returns Option with ServiceMember
 	let member = try ServiceMember.fromRawValue(raw) otherwise return Option.none
 	return Option.some(member)
 end 'memberAt'
+
+// sentThrough is whether t is a service or an interface, the types a send reaches, which have the members the compiler makes;
+// the types it makes for one are neither, though they share its declaration.
+export function sentThrough(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if t == noType then return false
+	return typeEntry(tt, reads: reads, t: t).isService or typeKind(tt, reads: reads, t: t) == TypeKind.interfaceTy
+end 'sentThrough'
 
 // serviceMemberNamed is the member that word names after the declaration owner, or after a message of it where ofMessage says
 // so, or none where it names none: a word after the owner is then a typealias of it. A handle is of a type or an interface,
@@ -74,7 +92,7 @@ function namesThrough(p Project, member ServiceMember, decl DeclRef) returns boo
 	return match member 'member'
 		handle gives declKindOf(p, ref: decl) == DeclKind.typeDecl or declKindOf(p, ref: decl) == DeclKind.interfaceDecl
 		owner gives declKindOf(p, ref: decl) == DeclKind.typeDecl
-		request gives hasRequestUnion(p, ref: decl)
+		request gives hasServiceUnion(p, ref: decl, made: ServiceUnion.request)
 		sendError or
 		awaitError gives true
 	end 'member'
@@ -110,10 +128,17 @@ export function declaresMessageUnion(td TypeDecl) returns bool
 	return false
 end 'declaresMessageUnion'
 
-// hasRequestUnion is whether the declaration ref is a service that has a request union (declaresRequestUnion).
-export function hasRequestUnion(p Project, ref DeclRef) returns bool
+// ServiceUnion is a union that the compiler makes of a service's messages.
+export enum ServiceUnion
+	request
+	message
+end 'ServiceUnion'
+
+// hasServiceUnion is whether the declaration ref is a service that has the union (declaresRequestUnion,
+// declaresMessageUnion).
+export function hasServiceUnion(p Project, ref DeclRef, made ServiceUnion) returns bool
 	match moduleDecl(p, ref: ref) 'decl'
-		typeDecl(td) then return declaresRequestUnion(td)
+		typeDecl(td) then return declaresUnion(td, made: made)
 		funcDecl(_) then return false
 		enumDecl(_) then return false
 		unionDecl(_) then return false
@@ -122,4 +147,11 @@ export function hasRequestUnion(p Project, ref DeclRef) returns bool
 		interfaceDecl(_) then return false
 		extensionDecl(_) then return false
 	end 'decl'
-end 'hasRequestUnion'
+end 'hasServiceUnion'
+
+function declaresUnion(td TypeDecl, made ServiceUnion) returns bool
+	return match made 'union'
+		request gives declaresRequestUnion(td)
+		message gives declaresMessageUnion(td)
+	end 'union'
+end 'declaresUnion'

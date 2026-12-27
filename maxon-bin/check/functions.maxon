@@ -1013,14 +1013,14 @@ end 'KindNamed'
 
 // sendKindNamed is the kind of the service or interface nt named so: its message, or the requirement of that name that nt or
 // an interface it extends declares (requirementDeclarers), with the interface that declares it, whose error a derived
-// interface's `Keeper.take.sendError` names.
-function sendKindNamed(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns KindNamed
+// interface's `Keeper.take.sendError` names. checking is the module whose declare stage asks, none for a finished program.
+function sendKindNamed(checking Option with diag.ModuleID, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns KindNamed
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		let fid = methodNamed(p, ms: ms, t: nt, name: message)
 		if fid == ast.noFunc then return KindNamed.absent
 		return KindNamed.found(SendKind.make(fid, owner: nt))
 	end 'service'
-	let declaring = requirementDeclarers(c, p: p, ms: ms, iface: nt, name: message)
+	let declaring = requirementDeclarers(checking, p: p, ms: ms, iface: nt, name: message)
 	if declaring.count() == 0 then return KindNamed.absent
 	if declaring.count() > 1 'twice'
 		let pair = clashTypes(p, ms: ms, a: declaring.get(0), b: declaring.get(1))
@@ -1032,14 +1032,15 @@ function sendKindNamed(c Checker, p ast.Project, ms ast.ModuleState, nt ast.Type
 end 'sendKindNamed'
 
 // requirementDeclarers are the interfaces among iface and those it extends (ast.interfaceOrigins) that declare a requirement
-// called name. Those of this module are read from their declarations: the declare stage declares their requirements in source
-// order, and a header that names one before its interface is declared must find the interface one after it finds.
-function requirementDeclarers(c Checker, p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.TypeIDList
+// called name. Those of the module being checked are read from their declarations: the declare stage declares their
+// requirements in source order, and a header that names one before its interface is declared must find the interface one
+// after it finds.
+function requirementDeclarers(checking Option with diag.ModuleID, p ast.Project, ms ast.ModuleState, iface ast.TypeID, name String) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)
 	for origin in ast.interfaceOrigins(ms.types, reads: p.types, iface: iface) 'origins'
 		let entry = ast.typeEntry(ms.types, reads: p.types, t: origin)
-		if entry.hasDecl and entry.decl.module == c.modID 'own'
-			if declaresRequirement(p.moduleAt(c.modIdx).declAt(entry.decl.ordinal as Count), name: name) then out.push(origin)
+		if checking.isSome() and entry.hasDecl and entry.decl.module == checking.clone().unwrap() 'own'
+			if declaresRequirement(p.moduleAt(ast.modIndex(entry.decl.module)).declAt(entry.decl.ordinal as Count), name: name) then out.push(origin)
 			continue 'origins'
 		end 'own'
 		if entry.hasSig(name) then out.push(origin)

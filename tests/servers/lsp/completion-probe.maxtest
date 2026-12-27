@@ -32,11 +32,34 @@ function completionLabelsForAtUri(uri String, source String, line LspCoordinate,
 	panic("completionLabelsForAtUri: `abandonedSession` always throws, so this line is unreachable")
 end 'completionLabelsForAtUri'
 
+// completionLabelsAt are the labels offered at the start of word on the line of source, a member name after its receiver's
+// dot.
+function completionLabelsAt(source String, line LspCoordinate, word String) returns StringArray throws TestFailure
+	return try completionLabelsFor(source, line: line, character: columnOn(source, line: line as Count, word: word), after: "the dot before `{word}` on line {line}")
+end 'completionLabelsAt'
+
 function assertCompletionOffersEach(labels StringArray, wanted StringArray, after String) throws TestFailure
 	for name in wanted 'eachWanted'
 		try Expect.isTrue(completionOffersLabel(labels, label: name), message: "completion after {after} did not offer `{name}`. Each name asserted here is declared by the type the cursor sits on, so a list missing one is a list an editor would mislead with.")
 	end 'eachWanted'
 end 'assertCompletionOffersEach'
+
+// expectCompletionOffers expects completion at word on the line of source to offer each name of offered once, and none of
+// refused.
+function expectCompletionOffers(source String, line LspCoordinate, word String, offered StringArray, refused StringArray = StringArray.create(0)) throws TestFailure
+	let labels = try completionLabelsAt(source, line: line, word: word)
+	let listed = "completion at `{word}` on line {line} offered {labels.joined(separator: " ")}"
+	for name in offered 'eachOffered'
+		var count = 0 as Count
+		for label in labels 'eachLabel'
+			if label == name then count = try count + 1 otherwise panic("more items than a Count holds")
+		end 'eachLabel'
+		try Expect.equal(count, expected: 1, message: "`{name}` is to be offered once: {listed}")
+	end 'eachOffered'
+	for name in refused 'eachRefused'
+		try Expect.isFalse(completionOffersLabel(labels, label: name), message: "`{name}` is refused there, so it is not to be offered: {listed}")
+	end 'eachRefused'
+end 'expectCompletionOffers'
 
 function completionOffersLabel(labels StringArray, label String) returns bool
 	for offered in labels 'eachLabel'
