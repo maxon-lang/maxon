@@ -256,10 +256,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'stoppedInFrame'
 
 	// startStack gives the running thread a stack the runtime made, with no frames, where the switch to it dropped frames that
-	// held dropped bytes, and is true.
-	function startStack(mutates self, dropped Count) returns bool
+	// held dropped bytes, and is true. The one return that the stack holds is the switch's own, at sp to the start of code.
+	function startStack(mutates self, dropped Count, sp Count, code Count) returns bool
 		self.framesDropped(dropped)
 		thread.giveChain(FrameChain.none())
+		if holding.follows then thread.frames.heldReturns.push(HeldReturn.make(sp, address: code, top: true))
 		return true
 	end 'startStack'
 
@@ -501,6 +502,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let slot = thread.regs.sp()
 		let address = self.pop()
 		thread.pc = address
+		if holding.follows and not self.halted() then self.returnTaken(slot, value: address)
 		self.returnMade(slot, value: address)
 	end 'returnFrom'
 
@@ -582,7 +584,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let held = thread.frames.heldBytes()
 		thread.frames.setAfter(after)
 		self.framesMoved(held)
-		self.push(ir.wrapAdd(self.runningLayout().entry, b: returnOffset))
+		self.pushReturn(ir.wrapAdd(self.runningLayout().entry, b: returnOffset))
 		if self.halted() then return
 		thread.pc = target
 		thread.inFrame = false
@@ -793,6 +795,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		if self.halted() then return
 		let held = thread.frames.heldBytes()
 		thread.frames.push(layouts, place: place)
+		self.functionEntered(code)
 		self.framesMoved(held)
 		thread.frames.setPlace(0, at: f.blockAt(0).first)
 		let top = thread.regs.sp()
@@ -1024,6 +1027,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// leaveFrame gives the frame of the function that runs back and returns to its caller, whose frame, if it is the IR's, is
 	// the one that runs next.
 	function leaveFrame(mutates self)
+		self.functionLeft(self.runningCode())
 		if self.runningLayout().leaf 'bare'
 			thread.regs.setSp(wordsPast(thread.frames.callSp(), words: self.runningLayout().pushes))
 		end 'bare' else 'framed'
@@ -1203,7 +1207,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitLoadAcquire'
 
 	function visitStoreRelease(mutates self, f ir.IrFunction, x ir.Instr)
-		self.storeAs(self.word(ir.storeReleaseAddr(x)), value: self.word(ir.storeReleaseSrc(x)), width: ir.RawWidth.width64, how: AccessClass.release)
+		let address = self.word(ir.storeReleaseAddr(x))
+		let value = self.word(ir.storeReleaseSrc(x))
+		self.storeAs(address, value: value, width: ir.RawWidth.width64, how: AccessClass.release)
+		if not self.halted() then self.storedRelease(address, value: value)
 	end 'visitStoreRelease'
 
 	function visitGlobalAddr(mutates self, f ir.IrFunction, x ir.Instr)

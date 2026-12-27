@@ -69,7 +69,8 @@ test 'a thread that is held alone where no other can run is read to the end at o
 	Expect.isTrue(alone.m.thread.runnable())
 	Expect.equal(alone.m.holding.tally.taken, expected: 1)
 	Expect.equal(alone.m.holding.tally.reads, expected: readsWanted)
-	Expect.equal(alone.m.holding.tally.judged, expected: 1)
+	Expect.equal(alone.m.holding.tally.judgedBy(HoldReader.profiler), expected: 1)
+	Expect.equal(alone.m.holding.tally.judgedBy(HoldReader.debugger), expected: 0)
 	Expect.equal(alone.m.holding.due, expected: noHold)
 	var looked = Mover.idle()
 	let seen = trueThread(looked)
@@ -77,7 +78,8 @@ test 'a thread that is held alone where no other can run is read to the end at o
 	Expect.isFalse(looked.m.ended())
 	Expect.equal(looked.m.holding.tally.looks, expected: 1)
 	Expect.equal(looked.m.holding.tally.reads, expected: 0)
-	Expect.equal(looked.m.holding.tally.judged, expected: 1)
+	Expect.equal(looked.m.holding.tally.judgedBy(HoldReader.debugger), expected: 1)
+	Expect.equal(looked.m.holding.tally.judgedBy(HoldReader.profiler), expected: 0)
 end 'a thread that is held alone where no other can run is read to the end at once and runs on, and a look reads it where it stands'
 
 test 'each thing that a reader says wrong of a thread is a fault that says what'
@@ -86,16 +88,25 @@ test 'each thing that a reader says wrong of a thread is a fault that says what'
 	Expect.isFalse(threadFault(run.m, stand: Stand.of(run.m, index: run.m.current), seen: told).isSome())
 	var none = told.clone()
 	none.frames = SeenFrames.create(0)
-	expectReaderFault(run, says: none, what: "no frame of ")
+	expectReaderFault(run, says: none, what: "no frame")
 	var twice = told.clone()
 	twice.frames.push(told.frames.get(0).clone())
-	expectReaderFault(run, says: twice, what: "a frame of ")
+	expectReaderFault(run, says: twice, what: ", past the outermost one")
 	var outside = told.clone()
 	outside.frames.push(SeenFrame.make(leastCodeOfNothing, sp: 0, fp: 0, top: false))
 	expectReaderFault(run, says: outside, what: "a frame at {leastCodeOfNothing:x}, which holds no code")
 	var off = told.clone()
 	off.frames = [SeenFrame.make(told.frames.get(0).pc, sp: 0, fp: 0, top: true)]
-	expectReaderFault(run, says: off, what: " at 0, which is at ")
+	expectReaderFault(run, says: off, what: " with the stack pointer 0, which is ")
+	var further = told.clone()
+	further.frames = [SeenFrame.make(table.successor(told.frames.get(0).pc), sp: told.frames.get(0).sp, fp: told.frames.get(0).fp, top: true)]
+	expectReaderFault(run, says: further, what: ", where it stands at ")
+	var apart = told.clone()
+	apart.frames = [SeenFrame.make(told.frames.get(0).pc, sp: told.frames.get(0).sp, fp: 0, top: true)]
+	expectReaderFault(run, says: apart, what: " with the frame pointer 0, which is ")
+	var called = told.clone()
+	called.frames = [SeenFrame.make(told.frames.get(0).pc, sp: told.frames.get(0).sp, fp: told.frames.get(0).fp, top: false)]
+	expectReaderFault(run, says: called, what: " as a call's return, which is an instruction that runs next")
 	var missed = told.clone()
 	missed.missed = true
 	expectReaderFault(run, says: missed, what: "that it missed a frame, where it has them all")
@@ -103,8 +114,84 @@ test 'each thing that a reader says wrong of a thread is a fault that says what'
 	runs.runs = Option.some(leastCodeOfNothing)
 	expectReaderFault(run, says: runs, what: "that it runs the green thread {leastCodeOfNothing:x}, where it runs 0")
 	run.m.thread.frames.note = Option.some(StackNote.make(0, number: run.m.thread.tid, span: StackSpan.none(), sp: 0))
-	expectReaderFault(run, says: told, what: "an end at ")
+	expectReaderFault(run, says: told, what: "no place of its end, which is ")
 end 'each thing that a reader says wrong of a thread is a fault that says what'
+
+// madeGreen and overGreen are the records of a green thread that a test has the machine know as made, and of one that is over.
+let madeGreen = 0x5000 as Count
+
+let overGreen = 0x6000 as Count
+
+// seenOf is what a reader says of green threads at records, each by the id of its place, of which none has begun.
+function seenOf(records Words) returns SeenGreens
+	var seen = SeenGreens.create(0)
+	for (id, record) in records.enumerated() 'records'
+		seen.push(SeenGreen.make(record, id: id as Count, runner: Option.none, frames: SeenFrames.create(0)))
+	end 'records'
+	return seen
+end 'seenOf'
+
+function expectListFault(mutates run OneFunction, records Words, what String) throws TestFailure
+	let said = listFault(run.m, seen: seenOf(records))
+	try Expect.isTrue(said.clone().unwrap().contains(what) if said.isSome() else false, message: said.clone().unwrap() if said.isSome() else "no fault")
+end 'expectListFault'
+
+test 'a reader tells of each green thread that is made and not over once and of no other, and is excused for one that is being made or that is over and still named'
+	var run = Mover.idle()
+	run.m.holding.greens.made(madeGreen, id: 0)
+	run.m.holding.greens.made(overGreen, id: 1)
+	run.m.holding.greens.ended(overGreen, id: 1)
+	Expect.isFalse(listFault(run.m, seen: seenOf([madeGreen])).isSome())
+	Expect.equal(run.m.holding.tally.metAt(HoldMoment.greenEnds), expected: 0)
+	Expect.isFalse(listFault(run.m, seen: seenOf([madeGreen, overGreen])).isSome())
+	Expect.equal(run.m.holding.tally.metAt(HoldMoment.greenEnds), expected: 1)
+	expectListFault(run, records: Words.create(0), what: "nothing of the green thread 0 at {madeGreen:x}")
+	expectListFault(run, records: [madeGreen, madeGreen], what: "twice of the green thread 1 at {madeGreen:x}")
+	expectListFault(run, records: [overGreen, madeGreen], what: "of the green thread 0 at {overGreen:x}, which is none of the program's")
+	run.m.holding.greens.letGo(overGreen)
+	expectListFault(run, records: [madeGreen, overGreen], what: "of the green thread 1 at {overGreen:x}, which is none of the program's")
+	run.m.holding.greens.making = 1
+	Expect.isFalse(listFault(run.m, seen: seenOf([madeGreen, overGreen])).isSome())
+	Expect.equal(run.m.holding.tally.metAt(HoldMoment.greenMade), expected: 1)
+	expectListFault(run, records: [madeGreen, overGreen, table.successor(overGreen)], what: "of the green thread 2 at ")
+end 'a reader tells of each green thread that is made and not over once and of no other, and is excused for one that is being made or that is over and still named'
+
+test 'a move of a stack is by the distance that the place in the system record went, by none while that is as it was, and by no distance between'
+	Expect.isTrue(StackGoing.staying.isBy(0) and not StackGoing.staying.isBy(moverDistance))
+	Expect.isTrue(StackGoing.gone(moverDistance).isBy(moverDistance) and not StackGoing.gone(moverDistance).isBy(0))
+	Expect.isFalse(StackGoing.changing.isBy(0) or StackGoing.changing.isBy(moverDistance) or StackGoing.none.isBy(0))
+end 'a move of a stack is by the distance that the place in the system record went, by none while that is as it was, and by no distance between'
+
+test 'a thread that moves a stack is told on the old one until the place in its system record goes, on its own alone while that is 0, and on the new one after'
+	var run = Mover.idle()
+	let index = run.m.current
+	let standing = trueThread(run)
+	let sp = run.m.thread.regs.sp()
+	run.m.thread.frames.note = Option.some(StackNote.make(madeGreen, number: 0, span: StackSpan.make(ir.wrapSub(sp, b: 0x1000), high: ir.wrapAdd(sp, b: 0x1000)), sp: sp))
+	run.m.thread.going = StackGoing.staying
+	Expect.isFalse(walkFault(run.m, seen: standing.frames, walk: Stand.of(run.m, index: index).walk).isSome())
+	run.m.thread.going = StackGoing.changing
+	let between = Stand.of(run.m, index: index)
+	Expect.isTrue(between.moment.isSome() and between.other.frames.isEmpty())
+	run.m.thread.going = StackGoing.gone(moverDistance)
+	let gone = Stand.of(run.m, index: index)
+	Expect.isFalse(gone.moment.isSome())
+	Expect.isTrue(walkFault(run.m, seen: standing.frames, walk: gone.walk).isSome(), message: "the old stack is told of once the thread has gone")
+	Expect.equal(gone.walk.frames.get(0).sp, expected: sp + moverDistance)
+	Expect.equal(gone.walk.frames.get(0).fp.clone().unwrap(), expected: run.m.thread.frames.base() + moverDistance)
+end 'a thread that moves a stack is told on the old one until the place in its system record goes, on its own alone while that is 0, and on the new one after'
+
+test 'a return is dropped as it is taken, stays as the place of rt.asyncPreempt where the runtime changed it, and one from another place is a gap'
+	var run = Mover.idle()
+	run.m.holding.follows = true
+	let slot = 0x9000 as Count
+	run.m.thread.frames.heldReturns.push(HeldReturn.make(slot, address: oneFunctionStart, top: false))
+	run.m.returnTaken(slot, value: oneFunctionStart)
+	Expect.isTrue(run.m.thread.frames.heldReturns.isEmpty() and not run.m.ended())
+	run.m.thread.frames.heldReturns.push(HeldReturn.make(slot, address: oneFunctionStart, top: false))
+	run.m.returnTaken(slot + bytesPerWord, value: oneFunctionStart)
+	expectRefused(run, what: "a return at {slot + bytesPerWord:x}, where the last call made returns at {slot:x}")
+end 'a return is dropped as it is taken, stays as the place of rt.asyncPreempt where the runtime changed it, and one from another place is a gap'
 
 // leastCodeOfNothing is an address that the image of the mover has nothing at.
 let leastCodeOfNothing = 0x10 as Count
@@ -124,10 +211,12 @@ test 'a thread that a reader holds cannot run, and one held as the run ends is l
 	Expect.equal(run.m.holding.point, expected: noHold)
 end 'a thread that a reader holds cannot run, and one held as the run ends is let go and judged by nothing'
 
-test 'a note of whose stack one is goes with the stack, and with it the function that asks for a longer one'
+test 'a note of whose stack one is goes with the stack, and with it the returns that lie in what moves'
 	var chain = FrameChain.none()
 	chain.note = Option.some(StackNote.make(0x9000, number: 7, span: StackSpan.make(0x1000, high: 0x2000), sp: 0x1FF0))
-	chain.askers.push(Asker.make(0x400000, sp: 0x1E00, depth: 0))
+	for slot in [0x1E00, 0x800] as Words 'slots'
+		chain.heldReturns.push(HeldReturn.make(slot, address: 0x400000, top: true))
+	end 'slots'
 	let before = chain.note.clone().unwrap().place().text()
 	chain.noteGoes(StackMove.make(0x1D00, high: 0x2000, distance: moverDistance), low: 0x100000)
 	let gone = chain.note.clone().unwrap()
@@ -136,8 +225,9 @@ test 'a note of whose stack one is goes with the stack, and with it the function
 	Expect.equal(gone.sp, expected: 0x1FF0 + moverDistance)
 	Expect.equal(gone.span.high, expected: 0x2000 + moverDistance)
 	Expect.equal(gone.place().text(), expected: before)
-	Expect.equal(chain.askers.get(0).sp, expected: 0x1E00 + moverDistance)
-end 'a note of whose stack one is goes with the stack, and with it the function that asks for a longer one'
+	Expect.equal(chain.heldReturns.get(0).slot, expected: 0x1E00 + moverDistance)
+	Expect.equal(chain.heldReturns.get(1).slot, expected: 0x800)
+end 'a note of whose stack one is goes with the stack, and with it the returns that lie in what moves'
 
 test 'a seed draws the same holds every time, of both kinds and within the calibrated switch points, and none where nothing is calibrated'
 	let calibrated = 500 as Count
@@ -175,11 +265,13 @@ test 'the tallies of holds add, and say of each moment of the runtime how often 
 	tally.met(HoldMoment.stackMoves)
 	var other = tally.clone()
 	other.judged = 5
-	other.met(HoldMoment.threadBegins)
 	tally.add(other)
 	Expect.equal(tally.drawn, expected: 4)
 	Expect.equal(tally.judged, expected: 5)
 	Expect.equal(tally.metAt(HoldMoment.stackMoves), expected: 2)
-	Expect.equal(tally.metAt(HoldMoment.threadBegins), expected: 1)
-	Expect.isTrue(tally.text().contains("2 times in {momentPlace(HoldMoment.stackMoves)}, once in {momentPlace(HoldMoment.threadBegins)}, never in {momentPlace(HoldMoment.threadEnds)}"), message: tally.text())
+	for (times, excused) in ["2 times", "never", "once"].enumerated() 'excused'
+		if times > 0 then tally.moments = Words.filled(HoldMoment.allCases.count(), value: 0)
+		if times > 1 then tally.met(HoldMoment.stackMoves)
+		Expect.isTrue(tally.text().contains("; excused {excused} in {momentPlace(HoldMoment.stackMoves)}, never in {momentPlace(HoldMoment.greenMade)}, never in "), message: tally.text())
+	end 'excused'
 end 'the tallies of holds add, and say of each moment of the runtime how often it excused a reader, or never'

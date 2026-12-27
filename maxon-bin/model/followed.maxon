@@ -1,0 +1,187 @@
+// What the machine follows of a run that a reader holds (holds.maxon), besides what it runs the program by, for the oracle holdTrue to know
+// what is so: each return that a stack holds, noted as its call is made and dropped as it is taken; how far a move of a stack is; and
+// the green threads that the runtime has made and not ended. All of it is noted from what the machine does, and none of it is read again of a
+// word that the program keeps.
+
+// HeldReturn is a return that a stack holds: the word that it lies in, the address that it goes to, whether no call was made before that
+// address, so that an instruction stands there and no call's return, and, for the code that a signal stopped, the context of the frame that its
+// handler goes back by, 0 for any other.
+type HeldReturn
+	var slot as Count
+	var address as Count
+	var top as bool
+	var context as Count
+
+	static function make(slot Count, address Count, top bool, context Count = 0) returns HeldReturn
+		return HeldReturn{slot: slot, address: address, top: top, context: context}
+	end 'make'
+
+	// callerSp is the stack pointer of the code that the return goes to, once it has.
+	function callerSp() returns Count
+		return wordsPast(slot, words: 1)
+	end 'callerSp'
+end 'HeldReturn'
+
+typealias HeldReturns = Array with HeldReturn
+
+// StackGoing is how far a thread is in the move of the green thread's stack that it makes in rt.moveStack: in none; before the runtime takes
+// the place that the green thread left its stack at out of the thread's system record, while the green thread is on the stack that it had
+// (staying); until the runtime writes the new place there, while the words that name either stack change one by one (changing); and from
+// then on, while the green thread is on the new stack, distance further, though rt.moveStack has not gone back to it (gone).
+union StackGoing
+	none
+	staying
+	changing
+	gone(distance Count)
+
+	// isBy is whether a move that is over by a distance, 0 for a stack that stayed, is one that got so far.
+	function isBy(distance Count) returns bool
+		return match self 'going'
+			staying gives distance == 0
+			gone(by) gives by == distance
+			none or
+			changing gives false
+		end 'going'
+	end 'isBy'
+end 'StackGoing'
+
+// The functions of the runtime that make a green thread, that run at the bottom of its stack, and that switch it to its thread's scheduler.
+let greenMaker = "runtime::newGreen"
+
+let greenRunner = "runtime::greenMain"
+
+let greenSwitcher = "runtime::switchToScheduler"
+
+// GreensMade are the green threads of the program by the addresses of their records, each with its id: those that the runtime has made (live),
+// and those whose code is over while the thread that ran one still names it (over); and how many threads are making one.
+type GreensMade
+	var live as table.IntMap with Count
+	var over as table.IntMap with Count
+	var making as Count
+
+	static function none() returns GreensMade
+		return GreensMade{live: table.IntMap.new(), over: table.IntMap.new(), making: 0}
+	end 'none'
+
+	function made(mutates self, record Count, id Count)
+		if live.has(record) or over.has(record) then panic("model: a green thread is made in the record {record:x} of one that is not over")
+		live.insert(record, value: id)
+	end 'made'
+
+	function ended(mutates self, record Count, id Count)
+		if not live.remove(record).holds(id) then panic("model: the green thread {id} at {record:x}, which nothing made, is over")
+		over.insert(record, value: id)
+	end 'ended'
+
+	function letGo(mutates self, record Count)
+		if not over.remove(record).isSome() then panic("model: a thread lets go of a green thread at {record:x} that is not over")
+	end 'letGo'
+end 'GreensMade'
+
+extension Machine
+	// pushReturn is push of the address that a call returns to, or, where top says so, of one that no call was made before.
+	function pushReturn(mutates self, address Count, top bool = false)
+		self.push(address)
+		if holding.follows and not self.halted() then thread.frames.heldReturns.push(HeldReturn.make(thread.regs.sp(), address: address, top: top))
+	end 'pushReturn'
+
+	// returnTaken drops the return that lies at slot, by which the running thread has gone to value. One that the runtime changed goes through
+	// rt.returnPreempt first, and stays until rt.asyncPreempt has gone back to where it went to before, where an instruction then stands.
+	function returnTaken(mutates self, slot Count, value Count)
+		let held = try thread.frames.heldReturns.pop() otherwise 'unheld'
+			self.gap(GapKind.unmodelled, what: "a return at {slot:x} on a stack that no call is made on")
+			return
+		end 'unheld'
+		if held.slot != slot 'elsewhere'
+			self.gap(GapKind.unmodelled, what: "a return at {slot:x}, where the last call made returns at {held.slot:x}")
+			return
+		end 'elsewhere'
+		if value == held.address or not linked.resolve(ir.rtSymbol(ir.Rt.rtReturnPreempt)).holds(value) then return
+		thread.frames.heldReturns.push(HeldReturn.make(slot, address: held.address, top: true))
+	end 'returnTaken'
+
+	// handlerEntered notes the two returns of a signal's handler: its own, to restorer, on the frame at frame, and the kernel's, by the
+	// context of that frame, to the code at pc that the signal stopped with the stack pointer sp.
+	function handlerEntered(mutates self, sp Count, pc Count, frame Count, restorer Count, context Count)
+		if not holding.follows then return
+		thread.frames.heldReturns.push(HeldReturn.make(ir.wrapSub(sp, b: bytesPerWord), address: pc, top: true, context: context))
+		thread.frames.heldReturns.push(HeldReturn.make(frame, address: restorer, top: true))
+	end 'handlerEntered'
+
+	// handlerLeft drops the kernel's return by context, by which the running thread has gone to pc. Where the handler had it go to
+	// rt.asyncPreempt, the code that the signal stopped is what that returns to.
+	function handlerLeft(mutates self, context Count, pc Count)
+		if not holding.follows then return
+		let held = try thread.frames.heldReturns.pop() otherwise panic("model: a return from a signal's handler that none entered")
+		if held.context != context 'elsewhere'
+			self.gap(GapKind.unmodelled, what: "a return from a signal's handler by the context at {context:x}, where the last that was entered has the one at {held.context:x}")
+			return
+		end 'elsewhere'
+		if pc != held.address and self.isPreemptStart(pc) then thread.frames.heldReturns.push(HeldReturn.make(held.slot, address: held.address, top: true))
+	end 'handlerLeft'
+
+	function isPreemptStart(pc Count) returns bool
+		return linked.resolve(ir.rtSymbol(ir.Rt.rtAsyncPreempt)).holds(pc)
+	end 'isPreemptStart'
+
+	// storedRelease follows what a store with a release of the running thread says: that the stack which it moves changes or has gone, by the
+	// place in its system record, and that it lets go of a green thread that is over, by the one in its context.
+	function storedRelease(mutates self, address Count, value Count)
+		if address == thread.goingAt 'place'
+			let going = StackGoing.changing if value == 0 else StackGoing.gone(self.distanceGone())
+			thread.going = going
+		end 'place'
+		if address == thread.leftAt and value == 0 'letsGo'
+			holding.greens.letGo(thread.left)
+			thread.leftAt = 0
+		end 'letsGo'
+	end 'storedRelease'
+
+	// distanceGone is how far the stack that the running green thread's record names lies from the one that its frames are on.
+	function distanceGone(mutates self) returns Count
+		let green = self.runningGreen()
+		let stack = self.stackOfGreen(green)
+		return match thread.frames.note 'note'
+			some(known) gives ir.wrapSub(stack.high, b: known.span.high)
+			none gives panic("model: a move of a stack that nothing was noted to start on")
+		end 'note'
+	end 'distanceGone'
+
+	// isFunction is whether the function of the index at code is the one that name names.
+	function isFunction(code Count, name String) returns bool
+		return program.symbolOf(code) == name
+	end 'isFunction'
+
+	function functionEntered(mutates self, code Count)
+		if holding.follows and self.isFunction(code, name: greenMaker) then holding.greens.making = table.successor(holding.greens.making)
+	end 'functionEntered'
+
+	// functionLeft notes the green thread that greenMaker, the function of the index at code, gives as it returns.
+	function functionLeft(mutates self, code Count)
+		if not holding.follows or not self.isFunction(code, name: greenMaker) then return
+		holding.greens.making = table.predecessor(holding.greens.making)
+		let record = thread.regs.word(resultNumber(false))
+		let id = self.peekWord(ir.wrapAdd(record, b: greenIdOffset))
+		if not self.halted() then holding.greens.made(record, id: id)
+	end 'functionLeft'
+
+	// greenLeft notes that the green thread whose stack the running thread switches off is over, where the function at the bottom of the
+	// stack switches it: all that this one called has returned then.
+	function greenLeft(mutates self)
+		if not holding.follows or not self.runnerSwitches() then return
+		let note = thread.frames.note.clone().unwrap()
+		holding.greens.ended(note.green, id: note.number)
+		thread.left = note.green
+		let context = self.peekWord(thread.threadPointer)
+		thread.leftAt = ir.wrapAdd(context, b: contextGreenOffset)
+	end 'greenLeft'
+
+	function runnerSwitches() returns bool
+		for place in thread.frames.innermost(2) 'innermost'
+			let code = layouts.at(place).code
+			if self.isFunction(code, name: greenRunner) then return true
+			if not self.isFunction(code, name: greenSwitcher) then return false
+		end 'innermost'
+		return false
+	end 'runnerSwitches'
+end 'Machine'

@@ -512,15 +512,17 @@ function othersThan(runnable ThreadIndexes, running ThreadIndex) returns ThreadI
 	return others
 end 'othersThan'
 
-// Schedule is how a run decides which thread runs: round robin, as a calibration run does, or the search a seed draws over the
-// program's calibrated count of switch points.
+// Schedule is how a run decides which thread runs: round robin, as a calibration run does, round robin with each thread that ends left at
+// its exit for as long as another can run, or the search a seed draws over the program's calibrated count of switch points.
 export union Schedule
 	roundRobin
+	lingering(calibrated Count)
 	searched(calibrated Count, processors ProcessorChoices)
 
 	export function text(seed ir.Word) returns String
 		return match self 'schedule'
 			roundRobin gives "round robin"
+			lingering gives "round robin, with a thread's exit last"
 			searched(calibrated, processors) gives Search.drawn(seed, calibrated: calibrated, processors: processors).describe()
 		end 'schedule'
 	end 'text'
@@ -528,6 +530,7 @@ export union Schedule
 	function scheduler(seed ir.Word) returns Scheduler
 		match self 'schedule'
 			roundRobin then return RoundRobin.new()
+			lingering then return RoundRobin.new(true)
 			searched(calibrated, processors) then return Search.drawn(seed, calibrated: calibrated, processors: processors)
 		end 'schedule'
 	end 'scheduler'
@@ -536,6 +539,7 @@ export union Schedule
 	function holds(consumes holding Holding, seed ir.Word) returns Holds
 		return match self 'schedule'
 			roundRobin gives Holds.none()
+			lingering(calibrated) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
 			searched(calibrated, _) gives Holds.ofRun(holding, seed: seed, calibrated: calibrated)
 		end 'schedule'
 	end 'holds'

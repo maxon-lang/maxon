@@ -69,11 +69,6 @@ export type SeenFrame
 	export static function make(pc Count, sp Count, fp Count, top bool) returns SeenFrame
 		return SeenFrame{pc: pc, sp: sp, fp: fp, top: top}
 	end 'make'
-
-	// codeAddress is an address of the instruction that the frame is at.
-	function codeAddress() returns Count
-		return pc if top else ir.wrapSub(pc, b: 1)
-	end 'codeAddress'
 end 'SeenFrame'
 
 export typealias SeenFrames = Array with SeenFrame
@@ -129,50 +124,75 @@ export interface Holder
 	function lets(mutates self) returns SeenThread
 end 'Holder'
 
-// HoldMoment is a place in the runtime at which a reader may say something else of a thread than what the thread runs. At each of
-// them no word of the program leads a reader to the thread's frames.
+// HoldMoment is a place in the runtime at which a reader may say something else than what the machine has: while a stack moves, no word of
+// the program leads a reader to the thread's frames; and a green thread that is being made, that has a stack and has not started on it, or
+// that is over and still named by the thread that ran it, is there for a reader by the words of its record before or after it is for the
+// machine.
 export enum HoldMoment
 	stackMoves
-	threadBegins
-	threadEnds
+	greenMade
+	greenBegins
+	greenEnds
 end 'HoldMoment'
 
 function momentPlace(moment HoldMoment) returns String
 	return match moment 'moment'
 		stackMoves gives "stackMoved with the system record's pc 0"
-		threadBegins gives "rt.threadStart before the new thread's first step"
-		threadEnds gives "rt.threadStart past the worker's end"
+		greenMade gives "newGreen before it returns"
+		greenBegins gives "a green thread's stack before its first switch"
+		greenEnds gives "a finished green thread before its thread lets go of it"
 	end 'moment'
 end 'momentPlace'
+
+// HoldReader is which of the two holds a reader is asked by: the debugger's, which stops every thread, or the profiler's, which takes one.
+export enum HoldReader
+	debugger
+	profiler
+end 'HoldReader'
 
 function timesText(count Count) returns String
 	if count == 0 then return "never"
 	return "once" if count == 1 else "{count} times"
 end 'timesText'
 
-// HoldTally is what the holds of a run, or of many (add), came to: how many were drawn; how many looks at every thread there were; how
-// many threads were held alone, by how many reads, and how many of those the end of the run cut short; how many threads and green threads
-// were judged; and how often a reader was excused, by the moment's place in HoldMoment.
+// HoldTally is what the holds of a run, or of many (add), came to: how many were drawn, and how many of those of every thread; how many looks
+// at every thread there were; how many threads were held alone, by how many reads, and how many of those the end of the run cut short; how
+// many threads and green threads were judged by what a reader said of them, and how many of those by what the debugger said; and how often
+// a reader was excused, by the moment's place in HoldMoment.
 export type HoldTally
 	export var drawn as Count
+	export var drawnLooks as Count
 	export var looks as Count
 	export var taken as Count
 	export var reads as Count
 	export var unfinished as Count
 	export var judged as Count
+	var judgedLooks as Count
 	var moments as Words
 
 	export static function none() returns HoldTally
-		return HoldTally{drawn: 0, looks: 0, taken: 0, reads: 0, unfinished: 0, judged: 0, moments: Words.filled(HoldMoment.allCases.count(), value: 0)}
+		return HoldTally{drawn: 0, drawnLooks: 0, looks: 0, taken: 0, reads: 0, unfinished: 0, judged: 0, judgedLooks: 0, moments: Words.filled(HoldMoment.allCases.count(), value: 0)}
 	end 'none'
+
+	// ofDraws is the tally of a run that draws holds and has made none.
+	static function ofDraws(draws HoldDraws) returns HoldTally
+		var tally = HoldTally.none()
+		tally.drawn = draws.count()
+		for draw in draws 'draws'
+			if draw.every then tally.drawnLooks = table.successor(tally.drawnLooks)
+		end 'draws'
+		return tally
+	end 'ofDraws'
 
 	export function add(mutates self, other HoldTally)
 		drawn = heldSum(drawn, b: other.drawn)
+		drawnLooks = heldSum(drawnLooks, b: other.drawnLooks)
 		looks = heldSum(looks, b: other.looks)
 		taken = heldSum(taken, b: other.taken)
 		reads = heldSum(reads, b: other.reads)
 		unfinished = heldSum(unfinished, b: other.unfinished)
 		judged = heldSum(judged, b: other.judged)
+		judgedLooks = heldSum(judgedLooks, b: other.judgedLooks)
 		for moment in HoldMoment.allCases 'moments'
 			let at = moment.ordinal as Count
 			table.setItemAt(moments, at: at, value: heldSum(self.metAt(moment), b: other.metAt(moment)))
@@ -182,6 +202,20 @@ export type HoldTally
 	export function metAt(moment HoldMoment) returns Count
 		return table.itemAt(moments, at: moment.ordinal as Count)
 	end 'metAt'
+
+	// judges counts a thread or a green thread that is judged by what reader says of it.
+	function judges(mutates self, reader HoldReader)
+		judged = table.successor(judged)
+		if reader == HoldReader.debugger then judgedLooks = table.successor(judgedLooks)
+	end 'judges'
+
+	// judgedBy is how many threads and green threads were judged by what reader said of them.
+	export function judgedBy(reader HoldReader) returns Count
+		return match reader 'reader'
+			debugger gives judgedLooks
+			profiler gives ir.wrapSub(judged, b: judgedLooks)
+		end 'reader'
+	end 'judgedBy'
 
 	function met(mutates self, moment HoldMoment)
 		table.setItemAt(moments, at: moment.ordinal as Count, value: table.successor(self.metAt(moment)))
@@ -195,6 +229,8 @@ export type HoldTally
 			let count = self.metAt(moment)
 			excused = "{excused}{", " if excused != "" else ""}{timesText(count)} in {momentPlace(moment)}"
 		end 'moments'
-		return "; holds: {drawn} drawn, {looks} of every thread, {taken} of one by {reads} reads, {unfinished} cut short, {judged} threads judged, excused {excused}"
+		let ofEvery = "the debugger's {drawnLooks} drawn, {looks} made, {self.judgedBy(HoldReader.debugger)} threads judged"
+		let ofOne = "the profiler's {ir.wrapSub(drawn, b: drawnLooks)} drawn, {taken} made by {reads} reads, {unfinished} cut short, {self.judgedBy(HoldReader.profiler)} threads judged"
+		return "; holds: {drawn} drawn, {ir.wrapSub(drawn, b: heldSum(looks, b: taken))} never made; {ofEvery}; {ofOne}; excused {excused}"
 	end 'text'
 end 'HoldTally'

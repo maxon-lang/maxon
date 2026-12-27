@@ -127,7 +127,7 @@ function giveWordsBack(mutates m Machine, record Count, limit Count)
 	m.storeWord(stackWordPlace(m), value: record)
 	m.storeWord(ir.wrapAdd(stackWordPlace(m), b: ir.wordBytes), value: limit)
 	let span = m.peekWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
-	let stack = stackOf(m, span: span, record: record)
+	let stack = m.stackOf(span, record: record)
 	m.thread.stack = stack
 end 'giveWordsBack'
 
@@ -157,7 +157,8 @@ function passesCheck(mutates m Machine, entry Count, bytes Count, askedDepth Cou
 	if wanted > limit and under <= m.thread.regs.sp() then return true
 	let placed = askedDepth > 0 or bytes > backend.uncheckedChainBytes
 	if placed then m.thread.regs.set(backend.checkWanted, value: wanted)
-	callSymbol(m, symbol: backend.moreStackOf(placed), finish: checkReturn(entry))
+	let more = m.resolve(backend.moreStackOf(placed))
+	callAddress(m, target: more, finish: checkReturn(entry), top: true)
 	return false
 end 'passesCheck'
 
@@ -240,11 +241,11 @@ end 'switchPointOf'
 
 // The steps of rt.threadStart: its start, the new thread's first, the return of rt.workerMain, and the exit past the store that
 // gives the thread's stack away.
-let threadChildStep = 1 as Count
+export let threadChildStep = 1 as Count
 
 let threadWorkerReturned = 2 as Count
 
-let threadGone = 3 as Count
+export let threadGone = 3 as Count
 
 // threadStart is rt.threadStart: given the top of a stack and above it the thread's context, it starts the thread's areas below the top and
 // makes a thread with clone, the worker's flags, the stack below the areas and the context's word as the thread pointer, and returns its id,
@@ -293,7 +294,7 @@ function threadStart(mutates m Machine, step Count, start Count)
 end 'threadStart'
 
 // The steps of a door to the worker's stack, rt.onWorkerStack or rt.hostCall: its start, and the return of the function it calls.
-let doorFunctionReturned = 1 as Count
+export let doorFunctionReturned = 1 as Count
 
 // onWorkerStack is rt.onWorkerStack: it keeps the caller's registers in its frame, writes the thread's system record where that is
 // free, goes on the stack that the thread's switch to the running green thread kept where it was called on the green thread's, and calls
@@ -320,13 +321,16 @@ function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, star
 	if step == stubStart 'start'
 		doorOut(m)
 		if m.halted() then return
-		m.thread.movesStack = true
+		m.thread.going = StackGoing.staying
+		let context = m.peekWord(m.thread.threadPointer)
+		m.thread.goingAt = ir.wrapAdd(context, b: contextSystemRecordOffset + systemRecordPcOffset)
 		doorCallsWithWord(m, second: lowestInUse(m.thread.regs.of(backend.doorFrame)), start: start)
 		return
 	end 'start'
 	if step == doorFunctionReturned 'returned'
-		m.thread.movesStack = false
 		stackWent(m, lowered: lowered, distance: m.thread.regs.word(resultNumber(false)))
+		m.thread.going = StackGoing.none
+		m.thread.goingAt = 0
 		if not m.halted() then doorBack(m)
 		return
 	end 'returned'
@@ -342,13 +346,14 @@ end 'lowestInUse'
 // distance further, where it moved so far: the frames of the IR, the returns held to a stop and the door's own frame. What the green threads
 // that ran on the new stack before left parked there is dropped, as a start on it drops it.
 function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
+	if not m.thread.going.isBy(distance) 'otherwise'
+		m.found(interp.Oracle.runtimeState, what: "a move of a stack is over by {distance:x}, which the place that the thread's system record names did not go by")
+		return
+	end 'otherwise'
 	if distance == 0 then return
 	let frame = m.thread.regs.of(backend.doorFrame)
-	let context = m.peekWord(m.thread.threadPointer)
-	let green = m.peekWord(ir.wrapAdd(context, b: contextGreenOffset))
-	let switched = ir.wrapAdd(green, b: greenSwitchOffset)
-	let span = m.peekWord(ir.wrapAdd(switched, b: stackRecordSpanOffset))
-	let stack = stackOf(m, span: span, record: switched)
+	let green = m.runningGreen()
+	let stack = m.stackOfGreen(green)
 	if m.halted() then return
 	let high = ir.wrapSub(stack.high, b: distance)
 	let live = stack.heldFor(m.liveStackPointers())
@@ -399,7 +404,7 @@ end 'doorCallsWithWord'
 // doorCalls calls the code of a door on the stack that doorOut went to.
 function doorCalls(mutates m Machine, code Count, start Count)
 	m.thread.regs.setSp(ir.wrapSub(m.thread.regs.sp(), b: m.thread.regs.sp() mod callAlignment))
-	m.push(ir.wrapAdd(start, b: doorFunctionReturned))
+	m.pushReturn(ir.wrapAdd(start, b: doorFunctionReturned))
 	m.thread.pc = code
 end 'doorCalls'
 
@@ -427,24 +432,37 @@ function doorOut(mutates m Machine)
 	if context != 0 then doorLeaves(m, context: context, frame: frame)
 end 'doorOut'
 
-// stackOf is the stack that the span of the stack record at record says, as the runtime's spanLow and spanEnd give it, and the span of no
-// address for a span of 0. A span whose stack memory cannot hold ends the run, and says none too.
-function stackOf(mutates m Machine, span Count, record Count) returns StackSpan
-	if span == 0 then return StackSpan.none()
-	let class = span mod stackClassUnit
-	let high = ir.wrapSub(span, b: class)
-	// A class that the shift has no room for is a stack larger than any.
-	let bytes = try stackClassUnit shl class otherwise u64.max as Count
-	if bytes > high 'past'
-		let place = m.placeName()
-		let whose = m.recordText(record)
-		m.found(interp.Oracle.runtimeState, what: "{place} reads the span {span:x} of {whose}, which says a stack of class {class}: no memory holds one")
-		return StackSpan.none()
-	end 'past'
-	return StackSpan.make(ir.wrapSub(high, b: bytes), high: high)
-end 'stackOf'
-
 extension Machine
+	// stackOf is the stack that the span of the stack record at record says, as the runtime's spanLow and spanEnd give it, and the span of no
+	// address for a span of 0. A span whose stack memory cannot hold ends the run, and says none too.
+	function stackOf(mutates self, span Count, record Count) returns StackSpan
+		if span == 0 then return StackSpan.none()
+		let class = span mod stackClassUnit
+		let high = ir.wrapSub(span, b: class)
+		// A class that the shift has no room for is a stack larger than any.
+		let bytes = try stackClassUnit shl class otherwise u64.max as Count
+		if bytes > high 'past'
+			let place = self.placeName()
+			let whose = self.recordText(record)
+			self.found(interp.Oracle.runtimeState, what: "{place} reads the span {span:x} of {whose}, which says a stack of class {class}: no memory holds one")
+			return StackSpan.none()
+		end 'past'
+		return StackSpan.make(ir.wrapSub(high, b: bytes), high: high)
+	end 'stackOf'
+
+	// runningGreen is the record of the green thread that the running thread's context names.
+	function runningGreen(mutates self) returns Count
+		let context = self.peekWord(thread.threadPointer)
+		return self.peekWord(ir.wrapAdd(context, b: contextGreenOffset))
+	end 'runningGreen'
+
+	// stackOfGreen is the stack that the record of a green thread names.
+	function stackOfGreen(mutates self, green Count) returns StackSpan
+		let switched = ir.wrapAdd(green, b: greenSwitchOffset)
+		let span = self.peekWord(ir.wrapAdd(switched, b: stackRecordSpanOffset))
+		return self.stackOf(span, record: switched)
+	end 'stackOfGreen'
+
 	// recordText names the stack record at record: as that of the green thread that the running thread's context runs, where it is that one.
 	function recordText(mutates self, record Count) returns String
 		let green = self.peekWord(ir.wrapAdd(self.threadContext(), b: contextGreenOffset))
@@ -482,7 +500,7 @@ end 'onStackByDoorBounds'
 // stackOfDoorSpan is stackOf of the span that a door reads at address, a word of the stack record that the address lies in.
 function stackOfDoorSpan(mutates m Machine, address Count) returns StackSpan
 	let span = doorWord(m, address: address)
-	return stackOf(m, span: span, record: ir.wrapSub(address, b: stackRecordSpanOffset))
+	return m.stackOf(span, record: ir.wrapSub(address, b: stackRecordSpanOffset))
 end 'stackOfDoorSpan'
 
 // doorWord is a word of a green thread's record that a door reads. Another thread may have the green thread go over to another stack
@@ -521,7 +539,7 @@ let greenCodeReturned = 1 as Count
 function greenStart(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
 		m.thread.regs.setWord(argNumber(0), value: m.thread.regs.of(backend.greenStartWord))
-		m.push(ir.wrapAdd(start, b: greenCodeReturned))
+		m.pushReturn(ir.wrapAdd(start, b: greenCodeReturned))
 		m.thread.pc = m.thread.regs.of(backend.greenStartCode)
 		return
 	end 'start'
@@ -559,13 +577,14 @@ function stackSwitch(mutates m Machine)
 		m.found(interp.Oracle.runTwice, what: "a switch leaves a stack at {sp:x}, where the frames of another are parked")
 		return
 	end 'occupied'
+	m.greenLeft()
 	m.parked.park(sp, chain: m.thread.takeChain())
 	let liveSps = m.liveStackPointers()
 	let greenStartAddress = m.linked.resolve(ir.rtSymbol(ir.Rt.rtGreenStart))
 	var starting = false
 	match consumes switchIn(m.parked, sp: toSp, firstWord: firstWord, greenStart: greenStartAddress, stack: stack, liveSps: liveSps) 'found'
 		resumes(chain) then m.thread.giveChain(chain)
-		starts(dropped) then starting = m.startStack(dropped)
+		starts(dropped) then starting = m.startStack(dropped, sp: toSp, code: firstWord)
 		runsTwice(what) then runsTwice(m, left: sp, what: what)
 	end 'found'
 	if m.halted() then return
@@ -589,6 +608,7 @@ function noteGreenStack(mutates m Machine)
 	if m.halted() then return
 	let green = m.thread.regs.of(backend.greenStartWord)
 	let id = m.peekWord(ir.wrapAdd(green, b: greenIdOffset))
+	if m.holding.follows and not m.holding.greens.live.copied(green).holds(id) then panic("model: the green thread {id} at {green:x}, which nothing made, starts")
 	m.thread.frames.note = Option.some(StackNote.make(green, number: id, span: m.thread.stack.clone(), sp: m.thread.regs.sp()))
 end 'noteGreenStack'
 
@@ -669,14 +689,14 @@ function stubSetUp(mutates m Machine, start Count)
 	end 'dump'
 	m.thread.regs.setFp(deepestFrame)
 	noteOwnStack(m)
-	m.push(ir.wrapAdd(start, b: stubMainReturned))
+	m.pushReturn(ir.wrapAdd(start, b: stubMainReturned))
 	m.jumpToSymbol(backend.runMainSymbol)
 end 'stubSetUp'
 
 function stubCall(mutates m Machine, symbol String, first Count, consumes second Option with Count, start Count, step Count)
 	m.thread.regs.setWord(backend.internalArg(x64, index: 0) as Count, value: first)
 	setSecondArg(m, second: second)
-	m.push(ir.wrapAdd(start, b: step))
+	m.pushReturn(ir.wrapAdd(start, b: step))
 	m.jumpToSymbol(symbol)
 end 'stubCall'
 

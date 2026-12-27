@@ -8416,11 +8416,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     the largest against the limit, the mean milliseconds of a run, what the probes of the scheduler's state came to, `probes: J
     judged, P of them past work left to the monitor, K skipped (<reason> <count>, ...)`, and what `stopOwed` came to, `stops: J
     judged, T taken, E excused`, with how many times a green thread's stack moved, `moves: M`, and, for a harness with `holds`, what
-    they came to: `holds: N drawn, L of every thread, A of one by R reads, C cut short, J threads judged, excused <times> in <place>,
-    ...`, each place where a reader may be excused with how often it was, or `never`; then the same for every harness together (`every harness: probes: ...; stops: ...; moves: ...`). An oracle
+    they came to: `holds: N drawn, U never made; the debugger's D drawn, L made, J threads judged; the profiler's D drawn, A made by R
+    reads, C cut short, J threads judged; excused <times> in <place>, ...`. One is never made where its run is over before its switch
+    point, or where another is still held there. Each place where a reader may be excused has how often it was, or `never`. Then the same for every harness together (`every harness: probes: ...; stops: ...; moves: ...`). An oracle
     that skips every instant, or is asked at none, finds nothing and leaves a run as clean as one it judged, and these counts are
     what tells the two apart. The lane exits 1 where any run failed or met a gap, or a harness of `stops` ran and judged no stop, or
-    one with `holds` nothing that a reader said, and 2 where a harness cannot be found, built or run.
+    one with `holds` nothing that the debugger said or nothing that the profiler did, and 2 where a harness cannot be found, built or run.
   - **A list of races.** A run ends at the first race of raw memory that it meets (`rawRace`: see "The machine model"). With
     `--list-races` it goes on, the same run to the step, and the lane prints before the summary each race that any run met, once: the
     word, the two accesses, how often they came, in how many runs of which harnesses, and the command that replays the first, those
@@ -8692,28 +8693,41 @@ same routines and the same image.
   calibrated ones, and by another coin at once or up to 1,024 steps later. They change nothing of the draws of the search, and a look
   at every thread none of the run's steps. A run in turn and the calibration have none.
 
-  **What is true** is the machine's own state and no word that a reader reads: the calls that each chain of frames of the IR holds,
-  which the model takes with the thread at the switches that it makes itself; the function that asks for a longer stack, noted at its
-  check; and whose stack a chain is on, noted once as the stack starts, from the register that `rt.greenStart` hands `greenMain` its
-  green thread in, with the stack's span and the stack pointer it starts with, and taken along by each move that the model makes. A
-  stack that a later green thread starts on is noted anew. A walk has to name each of those calls in order, each with the frame
-  pointer it has, and end in the code that the stack began in, at the place that it began at; other code (a routine, a stub) may
-  stand between two of them only where the word that the frame above returns through leads to it. Besides the frames it holds the
-  reader to the place of the outermost frame, whose stack and how far below its high end, to the green thread that a thread runs, to
-  the thread that runs a green thread, and to have missed no frame. A reader that sees nothing, or that says of every hold that
-  it missed, is found at its first.
+  **What is true** is the machine's own state and no word that a reader reads (`followed.maxon`): each call that the machine makes, of
+  the IR, a routine or a stub, leaves on its stack where it returns to, and each return takes the last one from there, so that a return
+  through another place is a gap. A return that the runtime changed stays the one that the call made. A signal leaves where the thread
+  stood, and its handler's return. The machine takes the calls of a stack with the thread at the switches that it makes itself, and
+  along with each move of the stack. Whose stack it is is noted once as the stack starts, from the register that `rt.greenStart` hands
+  `greenMain` its green thread in, with the stack's span and the stack pointer it starts with. A stack that a later green thread starts
+  on is noted anew.
 
-  **Where a reader is excused** is a closed set (`HoldMoment`): in `stackMoved`, while the thread is in `rt.moveStack` and its system
-  record's pc is 0; and in `rt.threadStart`, before the first step of a new thread and past the return of its worker's main. At
-  each, no word of the program leads to the thread's frames. A reader is excused only after it was found wrong there, and in
-  `stackMoved` only where it walks exactly the frames of the thread's own stack. That one is a limit of the debugger, and not of the model:
-  stopped there, it lists the runtime's calls on the thread's own stack and none of the green thread's, while it still names the green
-  thread that the thread runs. The lane prints how often each was met.
+  A walk has to be exactly those calls, in order: none missing, none twice and none besides, each with its address, its stack pointer and
+  whether it is where the thread stands or where a call returns to, and, of a function of the IR that keeps a frame record, its frame
+  pointer. Besides the frames it holds the reader to the place of the outermost frame, whose stack and how far below its high end, to the
+  green thread that a thread runs, to the thread that runs a green thread, and to have missed no frame. The debugger is held to the list
+  of green threads too: each that `newGreen` has returned and that has not switched off its stack for the last time, once and by its id,
+  and no other. A reader that sees nothing, or that says of every hold that it missed, is found at its first.
+
+  While a thread moves a green thread's stack (`rt.moveStack`), the machine knows which of the two stacks the thread goes on on by
+  what `stackMoved` has stored in the system record: the old one until its pc is 0, and the new one, by the distance that the move goes,
+  from the store of the new pc on.
+
+  **Where a reader is excused** is a closed set (`HoldMoment`) of four places. A reader is excused only after it was found wrong, and only
+  where it says exactly what the place has it say. The lane prints how often each was met.
+
+  - In `stackMoved`, between the two: no word of the program leads to the green thread's frames there. The debugger lists the frames of
+    the thread's own stack alone, while it still names the green thread that the thread runs.
+  - In `newGreen`, before it returns: the debugger lists a green thread that is being made.
+  - A green thread's stack before its first switch: the debugger shows the start of `rt.greenStart`, which the switch goes to, for one
+    that has run nothing.
+  - A finished green thread, from its last switch off its stack until its thread names another or none: the debugger still lists it.
+
+  A thread before its first step in `rt.threadStart` and one past the return of its worker's main are held to what they run as any other.
 
   **What it does not see**: the hosts (`ptrace` with its latency, its races and the waits it breaks, Windows and macOS, a thread that
   ends as it is held, a signal that the hold keeps back), breakpoints, single steps, arm64, the instants inside a step of the
-  model (a prologue, an epilogue, inside `rt.stackSwitch` and the doors, a copy of a whole stack), inlined calls and lines, and a green thread
-  that the program's list lacks and no thread runs.
+  model (a prologue, an epilogue, inside `rt.stackSwitch` and the doors, a copy of a whole stack), inlined calls and lines, and the frame
+  pointer of a routine, a stub or a function that keeps no frame record.
 - **The race oracle.** `rawRace` (`races.maxon`) finds two threads' accesses of a byte of the process's memory of which one writes, at
   least one is plain and nothing orders the two: a race on a processor that reorders, arm64's, though the model runs its threads'
   steps one after another. It is a vector-clock detector over raw memory, FastTrack's, as the interpreter's race oracle is over the

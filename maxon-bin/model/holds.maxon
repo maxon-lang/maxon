@@ -38,6 +38,14 @@ end 'HoldDraw'
 
 typealias HoldDraws = Array with HoldDraw
 
+function looksAtEach(calibrated Count) returns HoldDraws
+	var draws = HoldDraws.create(0)
+	for before in 0 upto calibrated 'points'
+		draws.push(HoldDraw.make(true, point: table.successor(before), delay: 0))
+	end 'points'
+	return draws
+end 'looksAtEach'
+
 // HeldThread is the thread that a reader holds, by its place, and how it stands.
 type HeldThread
 	var index as ThreadIndex
@@ -50,15 +58,18 @@ end 'HeldThread'
 
 typealias HeldBy = Option with Holder
 
-// Holding is what a run is held for: nothing, or a reader with how many holds the run draws.
+// Holding is what a run is held for: nothing, a reader with how many holds the run draws, or a reader that looks at every thread at each of
+// the calibrated switch points, which meets a place that a thread stands at for a step or two wherever the schedule leaves it there.
 export union Holding
 	nothing
 	holds(holder Holder, count Count)
+	looks(holder Holder)
 end 'Holding'
 
 // Holds are the holds of a run: the reader, none for a run that has none; the holds still to come, the next one last; the switch point past
 // which the next is due, and the step at which something of a hold is due: the hold, or the next read of the thread that is held. Each is
-// noHold where nothing is, so that a step asks one compare.
+// noHold where nothing is, so that a step asks one compare. follows is whether the machine follows the run for the oracle (followed.maxon), from
+// its first step on, and greens are the green threads that it knows by that.
 type Holds
 	var holder as HeldBy
 	var draws as HoldDraws
@@ -67,17 +78,20 @@ type Holds
 	var due as Count
 	var taken as Option with HeldThread
 	var tally as HoldTally
+	var follows as bool
+	var greens as GreensMade
 
 	static function none() returns Holds
-		return Holds{holder: HeldBy.none, draws: HoldDraws.create(0), gaps: interp.Rng.stream(calibrationSeed, lo: gapStream), point: noHold, due: noHold, taken: Option.none, tally: HoldTally.none()}
+		return Holds{follows: false, greens: GreensMade.none(), holder: HeldBy.none, draws: HoldDraws.create(0), gaps: interp.Rng.stream(calibrationSeed, lo: gapStream), point: noHold, due: noHold, taken: Option.none, tally: HoldTally.none()}
 	end 'none'
 
 	// of are the holds draws of a run by holder.
 	static function of(consumes holder Holder, consumes draws HoldDraws, seed ir.Word) returns Holds
 		var holds = Holds.none()
 		holds.holder = HeldBy.some(holder)
+		holds.follows = true
 		holds.gaps = interp.Rng.stream(seed, lo: gapStream)
-		holds.tally.drawn = draws.count()
+		holds.tally = HoldTally.ofDraws(draws)
 		holds.draws = draws
 		holds.draws.sortBy(function(a HoldDraw, b HoldDraw) gives b.point.compare(a.point))
 		holds.awaitNext()
@@ -89,6 +103,7 @@ type Holds
 		return match consumes holding 'holding'
 			nothing gives Holds.none()
 			holds(holder, count) gives Holds.drawn(holder, count: count, seed: seed, calibrated: calibrated)
+			looks(holder) gives Holds.of(holder, draws: looksAtEach(calibrated), seed: seed)
 		end 'holding'
 	end 'ofRun'
 
@@ -235,6 +250,7 @@ function letGo(mutates m Machine)
 	let seen = holder.lets()
 	m.holding.holder = HeldBy.some(holder)
 	m.holding.awaitNext()
+	m.holding.tally.judges(HoldReader.profiler)
 	let fault = threadFault(m, stand: taken.stand, seen: seen)
 	if fault.isSome() then m.found(interp.Oracle.holdTrue, what: "a profiler that holds the thread {taken.stand.tid} alone is told {fault.unwrap()}{seenText(m, seen: seen.frames, walk: taken.stand.walk)}")
 end 'letGo'

@@ -393,8 +393,9 @@ typealias FrameChunks = Array with Words
 // running frame starts in its chunk, the block and the instruction it is at, which every step reads and its header has only once
 // a frame is pushed above it, the instruction before which its area is to be taken, or neverDue, where its marks are, or tagsNone, what the
 // frames whose header cannot say it do after their calls, the one of the running frame last, and what all of that holds of the host. A frame never lies in two chunks, and no word moves as the
-// chain grows. A chain with no frame holds nothing. For what a reader from outside is held to (holdtrue.maxon) it has besides how many frames
-// it holds, whose stack it is on, none for one that the machine saw nothing start on, and the functions that ask for a longer stack.
+// chain grows. A chain with no frame holds nothing. For what a reader from outside is held to (holdtrue.maxon) it has besides whose stack it
+// is on, none for one that the machine saw nothing start on, and the returns that the stack holds, the last call's last, where a reader
+// holds the run.
 type FrameChain
 	var chunk as Words
 	var full as FrameChunks
@@ -406,12 +407,11 @@ type FrameChain
 	var tagsAt as Count
 	var aside as AfterCalls
 	var held as Count
-	var depth as Count
 	var note as Option with StackNote
-	var askers as Askers
+	var heldReturns as HeldReturns
 
 	static function none() returns FrameChain
-		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, tagsAt: tagsNone, aside: AfterCalls.create(0), held: 0, depth: 0, note: Option.none, askers: Askers.create(0)}
+		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, tagsAt: tagsNone, aside: AfterCalls.create(0), held: 0, note: Option.none, heldReturns: HeldReturns.create(0)}
 	end 'none'
 
 	// isOn is whether the chain is on the stack that a note names by green and number (StackNote).
@@ -422,15 +422,15 @@ type FrameChain
 		end 'note'
 	end 'isOn'
 
-	// noteGoes has the note, and the functions that ask for a longer stack, go with a move of the stack, to one whose low end is low.
+	// noteGoes has the note, and the returns that lie in what moves, go with a move of the stack, to one whose low end is low.
 	function noteGoes(mutates self, move StackMove, low Count)
 		if note.isSome() 'noted'
 			let known = note.clone().unwrap()
 			note = Option.some(known.gone(move, low: low))
 		end 'noted'
-		for (at, asker) in askers.clone().enumerated() 'askers'
-			if move.moves(asker.sp) then table.setItemAt(askers, at: at as Count, value: Asker.make(asker.entry, sp: move.moved(asker.sp), depth: asker.depth))
-		end 'askers'
+		for mutates back in heldReturns 'returns'
+			if move.moves(back.slot) then back.slot = move.moved(back.slot)
+		end 'returns'
 	end 'noteGoes'
 
 	function hasFrame() returns bool
@@ -458,7 +458,6 @@ type FrameChain
 	// push makes a frame of the layout at place the running one, its words 0 but those that name it and the frame below.
 	function push(mutates self, layouts FrameLayouts, place Count)
 		if place > halfMask then panic("model: more layouts than a frame's header names")
-		depth = table.successor(depth)
 		let words = layouts.at(place).words
 		var below = 0 as Count
 		if self.hasFrame() 'above'
@@ -489,7 +488,6 @@ type FrameChain
 	// pop drops the running frame, and the one below it runs, where there is one.
 	function pop(mutates self)
 		self.dropAfter()
-		depth = table.predecessor(depth)
 		let below = self.word(belowWord)
 		if start > 0 'within'
 			start = below

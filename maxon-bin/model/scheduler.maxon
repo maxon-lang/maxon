@@ -54,6 +54,20 @@ function isTick(point SwitchPoint) returns bool
 	end 'point'
 end 'isTick'
 
+// isThreadExit is whether a switch point is the exit of the running thread alone.
+function isThreadExit(point SwitchPoint) returns bool
+	return match point 'point'
+		syscall(number) gives number == linuxSysExit
+		tick or
+		syncOp or
+		syncStep or
+		stackSwitch or
+		threadStart or
+		signalEntry or
+		sigreturn gives false
+	end 'point'
+end 'isThreadExit'
+
 // SpuriousKind is a wait that Linux may end with no cause: a futex's wait, which returns 0, and an event queue's, which
 // returns EINTR.
 enum SpuriousKind
@@ -100,25 +114,35 @@ end 'Scheduler'
 
 // RoundRobin is the schedule with no search: at each switch point the thread after the running one, by their places, that can
 // run, and none of the knobs: no wait ends early, the clock does not jump, a signal is delivered at once and the process has
-// one processor.
+// one processor. A lingering one lets a thread that has come to its exit, past its last use of its stack and its context, run again only where
+// no other can, so that whatever the others may do with the two they do while it stands there.
 type RoundRobin implements Scheduler
-	static function new() returns RoundRobin
-		return RoundRobin{}
+	var lingers as bool
+	var leaving as ThreadIndexes
+
+	static function new(lingers bool = false) returns RoundRobin
+		return RoundRobin{lingers: lingers, leaving: ThreadIndexes.create(0)}
 	end 'new'
 
 	function beforeSwitchPoint(mutates self, point SwitchPoint, running ThreadIndex)
-		return
+		if lingers and isThreadExit(point) then leaving.push(running)
 	end 'beforeSwitchPoint'
 
 	function pick(mutates self, runnable ThreadIndexes, running ThreadIndex) returns ThreadIndex
-		for thread in runnable 'after'
+		var first = Option.none as Option with ThreadIndex
+		for thread in runnable 'staying'
+			if leaving.contains(thread) then continue 'staying'
 			if thread > running then return thread
-		end 'after'
-		return table.itemAt(runnable, at: 0)
+			if not first.isSome() then first = Option.some(thread)
+		end 'staying'
+		return match first 'first'
+			some(thread) gives thread
+			none gives table.itemAt(runnable, at: 0)
+		end 'first'
 	end 'pick'
 
 	function created(mutates self, thread ThreadIndex)
-		return
+		leaving = othersThan(leaving, running: thread)
 	end 'created'
 
 	function yielded(mutates self, thread ThreadIndex)
