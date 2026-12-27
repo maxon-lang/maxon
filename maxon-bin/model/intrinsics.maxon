@@ -365,6 +365,7 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 	m.framesDropped(dropped)
 	let move = StackMove.make(lowestInUse(frame), high: high, distance: distance)
 	m.framesGoWith(lowered, move: move)
+	let from = notedStack(m)
 	m.thread.frames.noteGoes(move, low: stack.low)
 	let other = m.stops.moveWith(green, move: move)
 	if other.isSome() 'foreign'
@@ -372,6 +373,8 @@ function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
 		return
 	end 'foreign'
 	m.moves = table.successor(m.moves)
+	// A growth goes to a larger stack and a shrink to a smaller one, so a move to one of the same size is one that neither called for.
+	if ir.wrapSub(stack.high, b: stack.low) == ir.wrapSub(from.high, b: from.low) then m.forcedMoves = table.successor(m.forcedMoves)
 	m.thread.regs.set(backend.doorFrame, value: move.moved(frame))
 end 'stackWent'
 
@@ -617,6 +620,14 @@ function noteOwnStack(mutates m Machine)
 	let sp = m.thread.regs.sp()
 	m.thread.frames.note = Option.some(StackNote.make(0, number: m.thread.tid, span: StackSpan.make(0, high: ir.wrapAdd(sp, b: backend.ownAreasBytes())), sp: sp))
 end 'noteOwnStack'
+
+// notedStack is the stack that the running thread's frames are on, as it was noted to start and has moved since.
+function notedStack(m Machine) returns StackSpan
+	return match m.thread.frames.note 'note'
+		some(known) gives known.span.clone()
+		none gives panic("model: a move of a stack that nothing was noted to start on")
+	end 'note'
+end 'notedStack'
 
 // runsTwice ends the run for a switch to a stack that a thread runs on or ran off. The thread first takes back the frames that it
 // left parked at the stack pointer left, which the report names what it does by.
