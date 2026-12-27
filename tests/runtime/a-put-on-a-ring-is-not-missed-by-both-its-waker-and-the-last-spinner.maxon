@@ -1,0 +1,121 @@
+// A waker puts on its ring and loads the count of the spinning threads; the last spinner steps that count down and looks at the
+// ring. One of the two sees what the other wrote, since runqPut publishes the tail with a full fence: x64 may otherwise hold the
+// tail's store past the waker's load, and the green thread waits beside an idle processor. Main is the waker and a thread of the
+// test's own the spinner, on records made for the test, round after round for about a second on x64.
+// with: runtime/machinemodel
+// with: runtime/threads
+// runs: alone
+//> no round's put was missed by both
+
+// The record the two share: the records made for the test, then the round main is at, the round the spinner has done and whether it
+// saw nothing there, each on a line of the cache of its own.
+let testSchedulerOffset = 0 as Count
+
+let testSpinnerOffset = 8 as Count
+
+let testProcOffset = 16 as Count
+
+let testRoundOffset = 128 as Count
+
+let testDoneOffset = 256 as Count
+
+let testMissedOffset = 264 as Count
+
+let testDelayOffset = 384 as Count
+
+let testRecordBytes = 392 as Count
+
+let testNoMoreRounds = 0xFFFFFFFFFFFFFFFF as Count
+
+let testRunNanos = 1000000000 as Count
+
+// The rounds where no store waits behind a load, on the machine model and on arm64, whose release store does not pass a later
+// acquire load: enough to run the code.
+let testOrderedRounds = 64 as Count
+
+// The spans by which the waker's put is delayed, round after round, so that it meets the spinner's look at every distance.
+let testDelays = 256 as Count
+
+// An entry of a run queue that nobody runs.
+let testEntry = 8 as Count
+
+function main() returns ExitCode
+	let scheduler = alloc(__Raw.wrappingAdd(schedSpinningOffset, right: wordBytes))
+	let spinner = alloc(contextBytes)
+	let proc = alloc(procBytes)
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testSchedulerOffset, value: scheduler)
+	__Raw.storeWord(shared, offset: testSpinnerOffset, value: spinner)
+	__Raw.storeWord(shared, offset: testProcOffset, value: proc)
+	__Raw.storeWord(shared, offset: testRoundOffset, value: 0)
+	__Raw.storeWord(shared, offset: testDoneOffset, value: 0)
+	__Raw.storeWord(shared, offset: testDelayOffset, value: 0)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("testLastSpinner"), argument: shared)
+	#if arch(x64)
+		let ordered = onMachineModel()
+	#else
+		let ordered = true
+	#endif
+	let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testRunNanos)
+	var missed = 0 as Count
+	var round = 0 as Count
+	while true 'rounds'
+		if ordered and round == testOrderedRounds then break 'rounds'
+		if not ordered and monotonicNanos() >= deadline then break 'rounds'
+		round = __Raw.wrappingAdd(round, right: 1)
+		__Raw.storeRelease(proc, offset: procRunqHeadOffset, value: 0)
+		__Raw.storeRelease(proc, offset: procRunqTailOffset, value: 0)
+		__Raw.storeRelease(proc, offset: procRunNextOffset, value: noGreen)
+		__Raw.storeRelease(spinner, offset: contextSpinningOffset, value: set)
+		__Raw.storeRelease(scheduler, offset: schedSpinningOffset, value: 1)
+		__Raw.storeRelease(shared, offset: testRoundOffset, value: round)
+		for _ in 0 upto round mod testDelays 'delay'
+			_ = __Raw.loadAcquire(shared, offset: testDelayOffset)
+		end 'delay'
+		runqPut(proc, g: testEntry, next: false)
+		let sawSpinner = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0
+		while __Raw.loadAcquire(shared, offset: testDoneOffset) != round 'looking'
+			__Raw.spinPause()
+		end 'looking'
+		if sawSpinner and __Raw.loadWord(shared, offset: testMissedOffset) == set then missed = __Raw.wrappingAdd(missed, right: 1)
+	end 'rounds'
+	__Raw.storeRelease(shared, offset: testRoundOffset, value: testNoMoreRounds)
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) != testNoMoreRounds 'ending'
+		__Raw.spinPause()
+	end 'ending'
+	if missed != 0 then panic("{missed} of {round} rounds had the put missed by both")
+	free(shared)
+	free(proc)
+	free(spinner)
+	free(scheduler)
+	print("no round's put was missed by both\n")
+	return 0
+end 'main'
+
+function testLastSpinner(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let scheduler = __Raw.loadWord(shared, offset: testSchedulerOffset)
+	let spinner = __Raw.loadWord(shared, offset: testSpinnerOffset)
+	let proc = __Raw.loadWord(shared, offset: testProcOffset)
+	var round = 1 as Count
+	while true 'rounds'
+		var asked = __Raw.loadAcquire(shared, offset: testRoundOffset)
+		while asked != round and asked != testNoMoreRounds 'waiting'
+			// The tail's line is here as the round begins, so the waker's store of it waits for the line.
+			_ = __Raw.loadAcquire(proc, offset: procRunqTailOffset)
+			asked = __Raw.loadAcquire(shared, offset: testRoundOffset)
+		end 'waiting'
+		if asked == testNoMoreRounds then break 'rounds'
+		stopSpinning(spinner, scheduler: scheduler)
+		__Raw.storeWord(shared, offset: testMissedOffset, value: set if runqEmpty(proc) else unset)
+		__Raw.storeRelease(shared, offset: testDoneOffset, value: round)
+		round = __Raw.wrappingAdd(round, right: 1)
+	end 'rounds'
+	__Raw.storeRelease(shared, offset: testDoneOffset, value: testNoMoreRounds)
+	endTestThread(context)
+	return 0
+end 'testLastSpinner'
+
+// wasm32-wasi has one thread and no scheduler.
+// unsupported-targets: wasm32-wasi

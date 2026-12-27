@@ -492,6 +492,8 @@ goroutine's is. Where it differs from Go, and why:
 - **A hand-off answers an ask for a spinning thread.** `handOffProc` reads the ask (Go's `sched.needspinning`) in the hold of the
   lock that would idle the processor, as the search for work does, and starts a spinning thread on it. Go's handoffp reads only the
   global run queue there, so a green thread may wait on a running processor's ring beside the one just idled.
+- **A wake takes no lock to repeat an ask.** `wakeProc` returns where the ask for a spinning thread stands and no processor is
+  idle. Go's wakep takes the scheduler's lock there to set the ask again, for which every start beside busy processors contends.
 - **What the parking protocol owes can be asked, and only the machine model asks.** `schedOwed` (`deadlock.maxon`) is Go's
   `checkdead` extended from "can anything run" to "does anything wait that a thread was to have taken". It judges a processor that no
   thread holds and that is not among the idle ones, since the thread it was given to was never woken; a green thread on an idle

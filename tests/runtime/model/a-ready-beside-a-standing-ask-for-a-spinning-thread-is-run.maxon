@@ -1,0 +1,151 @@
+// A green thread readied while no thread spins is run, whatever stands of the ask for a spinning thread and of the idle processors: a
+// wake returns without the scheduler's lock only where the ask stands and no processor is idle (wakeProc), and whoever idles a
+// processor reads the ask. Main, at two processors, brings the runtime to each point by its own doors, from a state with every other
+// thread stopped and no ask:
+// - the thread of the other processor is past its last look at the queues and waits for the lock that idles the processor, not
+//   spinning, since main counted a spinning thread as it looked: a ready that finds no processor idle asks for one;
+// - the same, with the ask that a first ready's wake makes, and a second ready while it stands;
+// - the processor is idle and the ask stands, as a spinning thread that idles leaves it: a ready starts a thread.
+// The monitor is held, since it would be taken for the thread that waits for the lock.
+// A green thread is lost once every other thread has stopped and it has not run.
+//> a ready that found no processor idle was run
+//> two readies beside a standing ask were run
+//> a ready beside an idle processor and a standing ask was run
+// with: runtime/watches
+// model-harness: processors 2, steps 256225
+
+// The record main shares with its green threads: the word the partner sets as it runs, the word main sets to end it, the partner's
+// lock, which keeps it from being preempted, and how many of the readied green threads ran.
+let testMetOffset = 0 as Count
+
+let testGoOffset = 8 as Count
+
+let testLockOffset = 16 as Count
+
+let testRanOffset = 24 as Count
+
+let testRecordBytes = 32 as Count
+
+// The threads that run while main alone does.
+let testAlone = 1 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let held = procCount(scheduler) == 2
+	let shared = alloc(testRecordBytes)
+	if held then holdMonitor(scheduler)
+	if held then testReadyPastTheLastLook(scheduler, shared: shared)
+	print("a ready that found no processor idle was run\n")
+	if held then testSecondReadyWhileTheAskStands(scheduler, shared: shared)
+	print("two readies beside a standing ask were run\n")
+	if held then testReadyBesideAnIdleProcessor(scheduler, shared: shared)
+	print("a ready beside an idle processor and a standing ask was run\n")
+	if held then releaseMonitor(scheduler)
+	free(shared)
+	return 0
+end 'main'
+
+function testReadyPastTheLastLook(scheduler Count, shared Count)
+	testSettle(scheduler, shared: shared)
+	let partner = testSpawn(__Raw.codeAddress("testPartner"), argument: shared)
+	let readied = testSpawnCounted(shared)
+	testHoldPartnerPastItsLook(scheduler, shared: shared, partner: partner)
+	if not queueReady(__Raw.threadContext(), g: readied) then panic("the green thread was not new")
+	unlock(scheduler, offset: schedLockOffset)
+	wakeProc(scheduler)
+	testAwaitRun(scheduler, shared: shared, readied: 1, lost: "a ready that found no processor idle asked for no spinning thread")
+	_ = greenAwait(partner)
+	_ = greenAwait(readied)
+end 'testReadyPastTheLastLook'
+
+function testSecondReadyWhileTheAskStands(scheduler Count, shared Count)
+	testSettle(scheduler, shared: shared)
+	let partner = testSpawn(__Raw.codeAddress("testPartner"), argument: shared)
+	let first = testSpawnCounted(shared)
+	let second = testSpawnCounted(shared)
+	testHoldPartnerPastItsLook(scheduler, shared: shared, partner: partner)
+	// The first ready, and what its wake does in its hold of the lock.
+	if not queueReady(__Raw.threadContext(), g: first) then panic("the green thread was not new")
+	if idleProcGetSpinning(scheduler) != noProc then panic("a processor is idle at the ask")
+	// Under main's hold of the lock: this wake takes none.
+	greenReady(second)
+	unlock(scheduler, offset: schedLockOffset)
+	testAwaitRun(scheduler, shared: shared, readied: 2, lost: "two readies beside a standing ask left no ask for the thread that idles")
+	_ = greenAwait(partner)
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+end 'testSecondReadyWhileTheAskStands'
+
+function testReadyBesideAnIdleProcessor(scheduler Count, shared Count)
+	testSettle(scheduler, shared: shared)
+	let readied = testSpawnCounted(shared)
+	__Raw.storeRelease(scheduler, offset: schedNeedSpinningOffset, value: set)
+	greenReady(readied)
+	testAwaitRun(scheduler, shared: shared, readied: 1, lost: "a ready beside an idle processor started no thread for the ask that stood")
+	_ = greenAwait(readied)
+end 'testReadyBesideAnIdleProcessor'
+
+// testSettle returns once every other thread has stopped, with no ask left and the record clear.
+function testSettle(scheduler Count, shared Count)
+	while threadsRunning(scheduler) != testAlone 'running'
+		__Raw.spinPause()
+	end 'running'
+	__Raw.storeRelease(scheduler, offset: schedNeedSpinningOffset, value: unset)
+	__Raw.storeWord(shared, offset: testMetOffset, value: unset)
+	__Raw.storeWord(shared, offset: testGoOffset, value: unset)
+	__Raw.storeWord(shared, offset: testLockOffset, value: 0)
+	__Raw.storeWord(shared, offset: testRanOffset, value: 0)
+end 'testSettle'
+
+// testHoldPartnerPastItsLook runs the partner on the other processor and ends it, and returns with the scheduler's lock held once
+// that processor's thread waits for it to idle the processor.
+function testHoldPartnerPastItsLook(scheduler Count, shared Count, partner Count)
+	greenReady(partner)
+	while __Raw.loadAcquire(shared, offset: testMetOffset) == unset 'meeting'
+		__Raw.spinPause()
+	end 'meeting'
+	lock(scheduler, offset: schedLockOffset)
+	countSpinning(scheduler)
+	__Raw.storeRelease(shared, offset: testGoOffset, value: set)
+	while not bitsSet(scheduler, offset: schedLockOffset, bits: mutexSpinning or mutexSleeping) 'looking'
+		__Raw.spinPause()
+	end 'looking'
+	_ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
+end 'testHoldPartnerPastItsLook'
+
+function testAwaitRun(scheduler Count, shared Count, readied Count, lost String)
+	while __Raw.loadAcquire(shared, offset: testRanOffset) != readied 'waiting'
+		// The count of threads is read first: a thread that has stopped ran what it took before.
+		if threadsRunning(scheduler) == testAlone and __Raw.loadAcquire(shared, offset: testRanOffset) != readied then panic("{lost}")
+		__Raw.spinPause()
+	end 'waiting'
+end 'testAwaitRun'
+
+function testSpawn(code Count, argument Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: argument)
+	return g
+end 'testSpawn'
+
+function testSpawnCounted(shared Count) returns Count
+	return testSpawn(__Raw.codeAddress("testCounter"), argument: __Raw.wrappingAdd(shared, right: testRanOffset))
+end 'testSpawnCounted'
+
+function testPartner(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	lock(shared, offset: testLockOffset)
+	__Raw.storeRelease(shared, offset: testMetOffset, value: set)
+	while __Raw.loadAcquire(shared, offset: testGoOffset) == unset 'held'
+		__Raw.spinPause()
+	end 'held'
+	unlock(shared, offset: testLockOffset)
+	return 0
+end 'testPartner'
+
+function testCounter(g Count) returns Count
+	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+	return 0
+end 'testCounter'
+
+// wasm32-wasi has one thread and no scheduler.
+// unsupported-targets: wasm32-wasi

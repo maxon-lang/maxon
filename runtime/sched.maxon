@@ -1497,11 +1497,14 @@ function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
 end 'takeThreadFor'
 
 // wakeProc is Go's wakep: when no thread spins, a thread starts spinning on an idle processor, which steals what was just
-// readied or finds it on the global queue, or, with no processor idle, the wake asks for a spinning thread (takeThreadFor). It
-// never skips that ask for a count of idle processors read without the lock: a thread that is not spinning may hold the last busy
-// one past its last look at the queues, and only the ask makes it look again.
+// readied or finds it on the global queue, or, with no processor idle, the wake asks for a spinning thread (takeThreadFor).
+// Go's takes the lock for that whether or not an ask stands. Here a wake that would only set the ask again returns, since every start
+// of a service beside busy processors would contend for the lock. It loses nothing: the caller's put is published by a locked
+// operation or storeSequential before these loads, in this order, and whoever idles a processor reads the ask under the lock, but
+// for a spinning thread, which raises the idle count before it steps the spinning count down.
 function wakeProc(scheduler Count)
 	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return
+	if __Raw.loadAcquire(scheduler, offset: schedNeedSpinningOffset) == set and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 then return
 	_ = startSpinning(scheduler, proc: noProc)
 end 'wakeProc'
 
