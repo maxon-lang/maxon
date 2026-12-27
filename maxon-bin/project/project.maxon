@@ -857,6 +857,7 @@ end 'runAccessTool'
 enum EntryRole
 	directory
 	leftOutDirectory
+	leftOutFile
 	source
 	tests
 	projectFile
@@ -865,8 +866,8 @@ enum EntryRole
 	special
 	other
 
-	// shapesDiscovery is whether an entry of the role, added or removed, can change what a discovery finds: a directory discovery
-	// leaves out, a special file, and a file of no role, as a build's own output is, are never read.
+	// shapesDiscovery is whether an entry of the role, added or removed, can change what a discovery finds: a directory or file
+	// discovery leaves out, a special file, and a file of no role, as a build's own output is, are never read.
 	function shapesDiscovery() returns bool
 		return match self 'role'
 			directory or
@@ -875,6 +876,7 @@ enum EntryRole
 			projectFile or
 			ignoreMarker gives true
 			leftOutDirectory or
+			leftOutFile or
 			special or
 			other gives false
 		end 'role'
@@ -885,6 +887,7 @@ function entryRole(entry Entry) returns EntryRole
 	if entry.isDirectory() then return EntryRole.leftOutDirectory if isLeftOutDirectoryName(entry.name) else EntryRole.directory
 	// The marker is a flag that nothing opens, so a special file is one too.
 	if entry.name == ignoreMarkerName then return EntryRole.ignoreMarker
+	if isLeftOutFileName(entry.name) then return EntryRole.leftOutFile
 	if entry.isSpecial() then return EntryRole.special
 	if endsWithMaxon(entry.name) then return EntryRole.source
 	if ast.endsWithMaxtest(entry.name) then return EntryRole.tests
@@ -899,6 +902,12 @@ export function isLeftOutDirectoryName(name String) returns bool
 	let startsDot = name.byteLength() > 0 and name.byteAt(0 as Count) == dotByte
 	return startsDot or name == "bin" or name == "obj"
 end 'isLeftOutDirectoryName'
+
+// isLeftOutFileName is whether a file of this name is left out of a walk of a directory: one whose name starts with a dot
+// (an editor's swap or lock file, an AppleDouble resource fork), other than the ignore marker.
+export function isLeftOutFileName(name String) returns bool
+	return name.byteLength() > 0 and name.byteAt(0 as Count) == dotByte and name != ignoreMarkerName
+end 'isLeftOutFileName'
 
 // isWalked is whether a walk goes into the directory dir on disk: always where isGiven, the command having been given dir or a
 // path below it, whatever its name or what it holds, and otherwise unless its name is one discovery leaves out or it holds the
@@ -936,6 +945,7 @@ function listOverDisk(dir String, memory SourceFiles, mutates walk Walk) returns
 	if memory.files.isEmpty() then return DirectoryListed.listed(listing)
 	let held = memory.listed(dir)
 	for path in held.files 'files'
+		if isLeftOutFileName(ast.lastComponent(path)) then continue 'files'
 		if endsWithMaxon(path) 'source'
 			if not listsEntry(listing.files, path: path, places: walk.places) then listing.files.push(path.clone())
 		end 'source' else if not listsEntry(listing.tests, path: path, places: walk.places) 'tests'
@@ -1005,6 +1015,7 @@ export type DirectoryListing
 			match entryRole(entry) 'role'
 				directory then listing.dirs.push(entry.name.clone())
 				leftOutDirectory or
+				leftOutFile or
 				special then continue 'split'
 				source then listing.files.push(path)
 				tests then listing.tests.push(path)
@@ -1789,11 +1800,11 @@ export function listedFilesEndingIn(dir String, suffix String, mutates walk Walk
 	end 'listed'
 end 'listedFilesEndingIn'
 
-// filesOf are the paths of the entries of dir that are neither directories nor special files, in order.
+// filesOf are the paths of the entries of dir that are neither directories, special files, nor left-out file names, in order.
 function filesOf(dir String, entries Entries) returns ast.StringList
 	var found = ast.StringList.create(0)
 	for entry in entries 'each'
-		if not entry.isDirectory() and not entry.isSpecial() then found.push(FilePath.joinedSpelling(dir, name: entry.name))
+		if not entry.isDirectory() and not entry.isSpecial() and not isLeftOutFileName(entry.name) then found.push(FilePath.joinedSpelling(dir, name: entry.name))
 	end 'each'
 	found.sort()
 	return found
@@ -2903,6 +2914,7 @@ function testFilesOverDisk(dir String, memory SourceFileList, includesManual boo
 		none then return ast.StringList.create(0)
 	end 'listed'
 	for held in memory 'held'
+		if isLeftOutFileName(ast.lastComponent(held.path)) then continue 'held'
 		let tested = ast.endsWithMaxtest(held.path) and (includesManual or not isManualTestFile(held.path))
 		if tested and walk.places.samePlace(parentDir(held.path), b: dir) and not walk.places.holdsPlace(found, path: held.path) then found.push(held.path.clone())
 	end 'held'

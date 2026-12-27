@@ -500,3 +500,44 @@ test 'a link to a pipe under a directory whose stamp agrees is listed once a fil
 	requireReads(reads, listings: 0, contents: 0, what: "a view of a directory whose stamp agrees")
 	if before != 0 or after != 1 then panic("a link to a pipe, then to a file, lists {before} and {after} source files, not 0 and 1")
 end 'a link to a pipe under a directory whose stamp agrees is listed once a file takes the place of the pipe'
+
+test 'an ignore marker link to a file marks the directory, to a directory does not, and a dangling link refuses the listing'
+	let base = linkScratch("diskrecord-ignore-link")
+	let dirDir = base.join("dir-link")
+	let targetDir = base.join("target-dir")
+	table.madeDirectory(dirDir)
+	table.madeDirectory(targetDir)
+	let markerToDir = dirDir.join(ignoreMarkerName)
+	table.plantedLink(markerToDir, target: targetDir)
+	var walkDir = Walk.new()
+	let walksDirLink = listedThrough(dirDir, walk: walkDir).isWalked(false)
+	table.removedLink(markerToDir)
+	let dirDangling = base.join("dangling-link")
+	table.madeDirectory(dirDangling)
+	let markerDangling = dirDangling.join(ignoreMarkerName)
+	table.plantedLink(markerDangling, target: base.join("nothing"))
+	var walkDangling = Walk.new()
+	let danglingResult = DirectoryListing.of(dirDangling.path, walk: walkDangling)
+	table.removedLink(markerDangling)
+	let dirFile = base.join("file-link")
+	table.madeDirectory(dirFile)
+	let targetFile = base.join("target-file")
+	writtenFile(targetFile, text: "")
+	let markerToFile = dirFile.join(ignoreMarkerName)
+	var testedFileLink = false
+	var walksFileLink = true
+	if table.triedFileLink(markerToFile, target: targetFile) 'linked'
+		testedFileLink = true
+		var walkFile = Walk.new()
+		walksFileLink = listedThrough(dirFile, walk: walkFile).isWalked(false)
+		table.removedLink(markerToFile)
+	end 'linked'
+	_ = Directory.removeTree(base)
+	if not walksDirLink then panic("a .maxonignore link to a directory marked the directory ignored")
+	let danglingRefusal = match consumes danglingResult 'dangling'
+		listed(_) panic("a dangling .maxonignore link did not refuse the listing")
+		unlistable(refusal) gives refusal
+	end 'dangling'
+	if danglingRefusal.reason != ListingFailure.notFound then panic("a dangling .maxonignore link refused for another reason than notFound")
+	if testedFileLink and walksFileLink then panic("a .maxonignore symlink to a file did not mark the directory ignored")
+end 'an ignore marker link to a file marks the directory, to a directory does not, and a dangling link refuses the listing'

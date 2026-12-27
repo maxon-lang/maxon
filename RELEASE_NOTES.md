@@ -1270,6 +1270,10 @@ release's version as its heading when the release is cut.
   is refused: the command would run the target again to learn how the folder is built. 0.7.0 ran the generator.
   Fix: move the step to a task of a `.maxtasks` file that no target starts, move the folder out of the directory of the
   project file, or name the file itself (`maxon execute gen/main.maxon`) where the program is one file.
+- A command that is given a directory, a build of a project and the language server skip a source file, a test file and a
+  project file whose name starts with `.`, as they skip such a directory. 0.7.0 read them. A file named on the command line
+  is read whatever its name.
+  Fix: rename the file.
 
 #### Sampler
 
@@ -1435,6 +1439,8 @@ release's version as its heading when the release is cut.
 - `_ = "{x}"` and `_ = a == b` were `E3067`, which says that they do nothing, though they run a method of the program.
 - `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
   `sort` and `sortBy` were right.
+- A `.maxonignore` that is a symbolic link to a file did not mark its directory, whose files were compiled. One that leads
+  nowhere is `E1908`, as a source file's link is.
 - On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
 - `HttpClientLimits.timeoutMs` ends an exchange also where the server never stops sending, and so does the read deadline of a

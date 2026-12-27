@@ -2902,8 +2902,13 @@ is refused, naming those roots, and `--list` lists each project's tests under it
 ### Ignoring directories
 
 A build, `maxon test` and `maxon check` skip a directory whose name starts with `.` or is `bin` or `obj`, and any directory
-that holds a `.maxonignore` file, with everything beneath it. The file is a flag; its contents are never read.
-A walk for files, the language server's too, also leaves out a named pipe, a socket, a device and a link to one, whatever its name.
+that holds a `.maxonignore` file, with everything beneath it. The file is a flag; its contents are never read. `.maxonignore`
+may be a symbolic link to a file; a symbolic link to a directory is not an ignore marker, and a broken `.maxonignore` symbolic
+link refuses the listing (`E1908`).
+A walk for files, the language server's too, also skips any file whose name starts with `.` (`.maxon`, `.maxtest`, `.maxproj`,
+editor swap files, AppleDouble resource forks), other than `.maxonignore`, as well as a named pipe, a socket, a device and a
+link to one, whatever its name. An explicitly named file (such as `maxon build .x.maxon` or `maxon fmt --check .x.maxon`) is
+still read.
 
 The marker means "do not sweep me into somebody else's program", not "this may not be compiled":
 **it excludes a directory the walk discovers, and never a path you named**. `maxon build

@@ -100,20 +100,57 @@ test 'a corpus walk leaves out left-out directories below its root and under mod
 	tree.ended()
 end 'a corpus walk leaves out left-out directories below its root and under modules'
 
+function copiedTree(from String, of String) returns TestDirectory
+	let copy = TestDirectory.make("source-walk", of: of)
+	removeMadeTree(copy.process.scratches(), directory: copy.root)
+	copySourceTree(from, to: copy.path)
+	scratch.registered(copy.process.scratches(), path: copy.path)
+	return copy
+end 'copiedTree'
+
+function expectCopiedFile(dir String, name String, label String)
+	let path = FilePath.joinedSpelling(dir, name: name)
+	if not File.exists(try FilePath.from(path) otherwise panic("not a path")) then panic("copySourceTree dropped {label}")
+end 'expectCopiedFile'
+
 test 'copySourceTree skips left-out directory names and keeps ignore markers'
 	var tree = walkedTree("tier-copy", dirs: [".maxon", "bin", "obj", "sub"])
 	markIgnored(FilePath.joinedSpelling(tree.path, name: "sub"))
-	var copy = TestDirectory.make("source-walk", of: "tier-copy-out")
-	removeMadeTree(copy.process.scratches(), directory: copy.root)
-	copySourceTree(tree.path, to: copy.path)
-	scratch.registered(copy.process.scratches(), path: copy.path)
+	var copy = copiedTree(tree.path, of: "tier-copy-out")
 	for omitted in [".maxon", "bin", "obj"] 'omitted'
 		if project.isDirectoryPath(FilePath.joinedSpelling(copy.path, name: omitted)) then panic("copySourceTree copied {omitted}")
 	end 'omitted'
-	let copiedMarker = FilePath.joinedSpelling(FilePath.joinedSpelling(copy.path, name: "sub"), name: project.ignoreMarkerName)
-	if not File.exists(try FilePath.from(copiedMarker) otherwise panic("not a path")) then panic("copySourceTree dropped {project.ignoreMarkerName}")
-	let copiedSource = FilePath.joinedSpelling(FilePath.joinedSpelling(copy.path, name: "sub"), name: "inside.maxon")
-	if not File.exists(try FilePath.from(copiedSource) otherwise panic("not a path")) then panic("copySourceTree dropped sub/inside.maxon")
+	let copiedSub = FilePath.joinedSpelling(copy.path, name: "sub")
+	expectCopiedFile(copiedSub, name: project.ignoreMarkerName, label: project.ignoreMarkerName)
+	expectCopiedFile(copiedSub, name: "inside.maxon", label: "sub/inside.maxon")
 	tree.ended()
 	copy.ended()
 end 'copySourceTree skips left-out directory names and keeps ignore markers'
+
+test 'a walk and copySourceTree skip dot-prefixed files while reading an explicitly named one'
+	var tree = walkedTree("dot-files", dirs: ["sub"])
+	let dotSource = FilePath.joinedSpelling(tree.path, name: ".x.maxon")
+	writeTestFile(dotSource, text: "bad\n")
+	writeTestFile(FilePath.joinedSpelling(tree.path, name: ".x.maxtest"), text: "bad\n")
+	writeTestFile(FilePath.joinedSpelling(tree.path, name: ".x.maxproj"), text: "bad\n")
+	writeTestFile(FilePath.joinedSpelling(tree.path, name: ".x.md"), text: "bad\n")
+	let binary = [0 as Byte, 5 as Byte, 22 as Byte, 7 as Byte, 255 as Byte, 254 as Byte]
+	let appleDouble = FilePath.joinedSpelling(tree.path, name: "._kept.maxon")
+	try File.writeBinary(try FilePath.from(appleDouble) otherwise panic("not a path"), content: binary) otherwise panic("cannot write {appleDouble}")
+	markIgnored(FilePath.joinedSpelling(tree.path, name: "sub"))
+	var files = walkedFiles(tree.path, label: "the walk with dot files")
+	let kept = FilePath.joinedSpelling(tree.path, name: "kept.maxon")
+	if files.count() != 1 or files.get(0) != kept then panic("fmt walk did not skip dot-prefixed files: {files.joined(separator: ", ")}")
+	let explicit = walkedFiles(dotSource, label: "the walk of an explicit dot file")
+	if explicit.count() != 1 or explicit.get(0) != dotSource then panic("fmt walk did not read explicitly named {dotSource}: {explicit.joined(separator: ", ")}")
+	let programs = programsOf(tree.path, root: tree.path, includesBenchmarks: false)
+	if programs.count() != 1 or programs.get(0) != kept then panic("corpus walk did not skip dot-prefixed files: {programs.joined(separator: ", ")}")
+	var copy = copiedTree(tree.path, of: "dot-files-copy")
+	for omitted in [".x.maxon", ".x.maxtest", "._kept.maxon"] 'omitted'
+		if File.exists(try FilePath.from(FilePath.joinedSpelling(copy.path, name: omitted)) otherwise panic("not a path")) then panic("copySourceTree copied {omitted}")
+	end 'omitted'
+	expectCopiedFile(copy.path, name: "kept.maxon", label: "kept.maxon")
+	expectCopiedFile(FilePath.joinedSpelling(copy.path, name: "sub"), name: project.ignoreMarkerName, label: project.ignoreMarkerName)
+	tree.ended()
+	copy.ended()
+end 'a walk and copySourceTree skip dot-prefixed files while reading an explicitly named one'

@@ -168,3 +168,32 @@ test 'the record of a project moves once it is rewritten, and once the link the 
 	if not relinked then panic("a record did not move once the link to its project led to another project")
 	if not withoutRelinked then panic("a project with no record did not move once the link to it led to another project")
 end 'the record of a project moves once it is rewritten, and once the link the project is reached through leads to another, with or without a record'
+
+test 'discovery over disk skips dot-prefixed files including open buffers and honours an ignore marker symlink'
+	let base = scratchRoot("dot-files")
+	let mainFile = fileIn(base, name: "main.maxon", text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	let dotFile = fileIn(base, name: ".x.maxon", text: "bad\n")
+	let binary = [0 as Byte, 5 as Byte, 22 as Byte, 7 as Byte, 255 as Byte, 254 as Byte]
+	try File.writeBinary(base.join("._main.maxon"), content: binary) otherwise panic("cannot write ._main.maxon")
+	let skip = base.join("skip")
+	table.madeDirectory(skip)
+	let markerTarget = base.join("marker-target")
+	writtenFile(markerTarget, text: "")
+	var linkedMarker = false
+	if table.triedFileLink(skip.join(project.ignoreMarkerName), target: markerTarget) 'linked'
+		linkedMarker = true
+		_ = fileIn(skip, name: "bad.maxon", text: "bad\n")
+	end 'linked'
+	var held = project.SourceFileList.create(0)
+	held.push(project.SourceFile.make(dotFile.path.clone(), text: "bad\n"))
+	var p = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var walk = project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+	var errs = diag.ErrorList.create(0)
+	let found = project.discoverProjectInto(p, rootPath: base.path, testsRoot: Option.none, files: project.SourceFiles.overDisk(held), walk: walk, errs: errs)
+	if linkedMarker then table.removedLink(skip.join(project.ignoreMarkerName))
+	_ = Directory.removeTree(base)
+	if not found.isSome() or errs.count() != 0 then panic("discovery failed with dot-prefixed files: {errs.count()} error(s)")
+	let rootFiles = p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone()
+	if rootFiles.count() != 1 or rootFiles.get(0) != mainFile.path then panic("root module read unexpected files: {rootFiles.joined(separator: ", ")}")
+	if p.moduleCount() != 1 then panic("unexpected child module count: {p.moduleCount()}")
+end 'discovery over disk skips dot-prefixed files including open buffers and honours an ignore marker symlink'

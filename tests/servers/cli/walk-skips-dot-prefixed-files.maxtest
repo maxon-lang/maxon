@@ -1,0 +1,44 @@
+let DotFilesCaseDirName = "cli-walk-skips-dot-prefixed-files"
+
+let DotRenameCaseDirName = "cli-build-after-dot-rename"
+
+let DotGoodTestSource = "test 'passes'\n\treturn\nend 'passes'\n"
+
+let DotBadSource = "bad\n"
+
+let DotHelperSource = "let dotHelper = 1\n"
+
+test 'directory walks skip dot-prefixed source, test, and binary files while explicit CLI paths are still read'
+	let staged = harness.CommandCase.stagedIn(DotFilesCaseDirName, files: [harness.TreeFile.make("main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("main.maxtest", content: DotGoodTestSource), harness.TreeFile.make(".x.maxon", content: DotBadSource), harness.TreeFile.make(".x.maxtest", content: DotBadSource)])
+	let appleDouble = staged.tree.join("._main.maxon")
+	let binary = [0 as Byte, 5 as Byte, 22 as Byte, 7 as Byte, 255 as Byte, 254 as Byte]
+	try File.writeBinary(appleDouble, content: binary) otherwise panic("could not write {appleDouble.path}")
+	let built = staged.run([harness.BuildCommandName, "."])
+	if not built.succeeded() or not built.stdout.contains(harness.CompiledReportPrefix) then panic("`maxon build .` failed with dot-prefixed files ({built.status.description()}): {built.stderr}{built.stdout}")
+	for cmd in ["check", "test", "lint"] 'commands'
+		let ran = staged.run([cmd.clone(), "."])
+		if not ran.succeeded() then panic("`maxon {cmd} .` failed with dot-prefixed files ({ran.status.description()}): {ran.stderr}{ran.stdout}")
+	end 'commands'
+	let fmtCheck = staged.run(["fmt", "--check", "."])
+	if not fmtCheck.succeeded() or not fmtCheck.stdout.contains("0 left alone") then panic("`maxon fmt --check .` failed or parsed a dot-prefixed file ({fmtCheck.status.description()}): {fmtCheck.stdout}{fmtCheck.stderr}")
+	let explicitCheck = staged.run(["check", ".x.maxon"])
+	if explicitCheck.succeeded() or not explicitCheck.stderr.contains("E2010") then panic("`maxon check .x.maxon` did not read explicitly named dot-prefixed file ({explicitCheck.status.description()}): {explicitCheck.stderr}")
+	let explicitFmt = staged.run(["fmt", "--check", ".x.maxon"])
+	if not explicitFmt.stdout.contains("E2010") and not explicitFmt.stderr.contains("E2010") then panic("`maxon fmt --check .x.maxon` did not read explicitly named dot-prefixed file: {explicitFmt.stdout}{explicitFmt.stderr}")
+	staged.discard()
+end 'directory walks skip dot-prefixed source, test, and binary files while explicit CLI paths are still read'
+
+test 'a build compiles again when a source is renamed to or from a dot-prefixed name'
+	let program = BuildCase.stagedIn(DotRenameCaseDirName)
+	let helper = program.programDir.join("a.maxon")
+	let hidden = program.programDir.join(".a.maxon")
+	try File.writeText(helper, content: DotHelperSource) otherwise panic("could not write {helper.path}")
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the first build with a.maxon")
+	try program.expectUpToDate("the second build with a.maxon")
+	try File.rename(helper, to: hidden) otherwise panic("could not rename {helper.path} to {hidden.path}")
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the build after renaming a.maxon to .a.maxon")
+	try program.expectUpToDate("the build after .a.maxon was compiled")
+	try File.rename(hidden, to: helper) otherwise panic("could not rename {hidden.path} to {helper.path}")
+	try program.expectReport(program.build(), prefix: harness.CompiledReportPrefix, what: "the build after renaming .a.maxon back to a.maxon")
+	program.discard()
+end 'a build compiles again when a source is renamed to or from a dot-prefixed name'

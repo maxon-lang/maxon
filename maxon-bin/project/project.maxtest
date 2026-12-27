@@ -793,3 +793,62 @@ test 'a runtime directory that cannot be listed is refused, and the runtime s mo
 	if p.moduleAt(0).filePaths.count() != 0 then panic("a directory that was not listed gave files")
 	_ = Directory.removeTree(base)
 end 'a runtime directory that cannot be listed is refused, and the runtime s module has no file'
+
+test 'a walk skips dot-prefixed source, test, project, and binary files while reading an explicitly named one'
+	let base = linkScratch("dot-files")
+	let good = base.join("main.maxon")
+	let dotSource = base.join(".x.maxon")
+	try File.writeText(good, content: "let x = 1\n") otherwise panic("cannot write {good.path}")
+	try File.writeText(dotSource, content: "bad\n") otherwise panic("cannot write {dotSource.path}")
+	try File.writeText(base.join(".x.maxtest"), content: "bad\n") otherwise panic("cannot write .x.maxtest")
+	try File.writeText(base.join(".x.maxproj"), content: "bad\n") otherwise panic("cannot write .x.maxproj")
+	try File.writeText(base.join(".x.md"), content: "bad\n") otherwise panic("cannot write .x.md")
+	let binary = [0 as Byte, 5 as Byte, 22 as Byte, 7 as Byte, 255 as Byte, 254 as Byte]
+	try File.writeBinary(base.join("._main.maxon"), content: binary) otherwise panic("cannot write ._main.maxon")
+	var walk = Walk.new()
+	let listing = match consumes DirectoryListing.of(base.path, walk: walk) 'listed'
+		listed(found) gives found
+		unlistable(refusal) panic("cannot list {refusal.path}")
+	end 'listed'
+	var errs = diag.ErrorList.create(0)
+	let sources = sourceFiles(base.path, errs: errs)
+	let tests = testFilesUnder(base.path, includesManual: true, walk: walk, errs: errs)
+	let texts = maxonTextUnder(base.path, endings: [sourceExtension, ast.testFileExtension, projectFileExtension, markdownExtension], walk: walk, errs: errs)
+	let projects = projectFilesIn(base.path, walk: walk)
+	var single = ast.Project.new("", home: ast.Home.none(), target: ast.Target.host())
+	var singleErrs = diag.ErrorList.create(0)
+	let singleFound = discoverProjectInto(single, rootPath: dotSource.path, testsRoot: Option.none, files: SourceFiles.disk(), walk: walk, errs: singleErrs)
+	_ = Directory.removeTree(base)
+	if errs.count() != 0 then panic("dot-prefixed files caused discovery errors: {errs.get(0).format()}")
+	if listing.files.count() != 1 or listing.files.get(0) != good.path then panic("DirectoryListing.of listed unexpected files: {listing.files.joined(separator: ", ")}")
+	if listing.testFiles(true).count() != 0 or listing.projectFiles.count() != 0 or listing.others.count() != 0 then panic("DirectoryListing.of did not skip dot-prefixed entries")
+	if sources.count() != 1 or sources.get(0) != good.path then panic("sourceFiles listed: {sources.joined(separator: ", ")}")
+	if tests.count() != 0 then panic("testFilesUnder listed: {tests.joined(separator: ", ")}")
+	if texts.count() != 1 or texts.get(0) != good.path then panic("maxonTextUnder listed: {texts.joined(separator: ", ")}")
+	if projects.count() != 0 then panic("projectFilesIn listed: {projects.joined(separator: ", ")}")
+	if not singleFound.isSome() or singleErrs.count() != 0 then panic("discoverProjectInto did not read an explicitly named dot-prefixed file")
+end 'a walk skips dot-prefixed source, test, project, and binary files while reading an explicitly named one'
+
+test 'entriesDigest ignores dot-prefixed files and changes when a source is renamed to or from a dot-prefixed name'
+	let base = linkScratch("dot-digest")
+	let mainFile = base.join("main.maxon")
+	let aFile = base.join("a.maxon")
+	let dotA = base.join(".a.maxon")
+	let dotB = base.join(".b.maxon")
+	try File.writeText(mainFile, content: "let x = 1\n") otherwise panic("cannot write {mainFile.path}")
+	try File.writeText(aFile, content: "let a = 1\n") otherwise panic("cannot write {aFile.path}")
+	let initial = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	try File.writeText(dotB, content: "bad\n") otherwise panic("cannot write {dotB.path}")
+	let withDot = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	try File.delete(dotB) otherwise panic("cannot delete {dotB.path}")
+	let afterDelete = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	try File.rename(aFile, to: dotA) otherwise panic("cannot rename a.maxon to .a.maxon")
+	let afterHide = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	try File.rename(dotA, to: aFile) otherwise panic("cannot rename .a.maxon to a.maxon")
+	let afterRestore = recordedListingNow(base.path, names: EntryNames.every).unwrap().digest.clone()
+	_ = Directory.removeTree(base)
+	if not initial.equals(withDot) then panic("adding .b.maxon changed entriesDigest")
+	if not initial.equals(afterDelete) then panic("removing .b.maxon changed entriesDigest")
+	if initial.equals(afterHide) then panic("renaming a.maxon to .a.maxon did not change entriesDigest")
+	if not initial.equals(afterRestore) then panic("renaming .a.maxon back to a.maxon did not restore entriesDigest")
+end 'entriesDigest ignores dot-prefixed files and changes when a source is renamed to or from a dot-prefixed name'
