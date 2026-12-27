@@ -39,6 +39,11 @@ function main() returns ExitCode
 		// A program that waits has the scheduler, so main runs on a green thread.
 		sleepMs(0)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		// The monitor asks a green thread that may not stop again each millisecond, in step with the profile's period, so samples that found the
+		// refusal of one ask would find that of many.
+		enterBlocking()
+		holdMonitor(schedulerOfThread())
+		exitBlocking()
 		stackStands()
 		refuseTimers()
 		let profile = sourcedRingProfileBegun()
@@ -49,11 +54,10 @@ function main() returns ExitCode
 			testComputes()
 			rounds = __Raw.wrappingAdd(rounds, right: 1)
 		end 'computes'
-		let taken = samplesTaken(profile)
-		let through = samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"))
-		reportIs("samples come of it", ok: taken >= testLeast)
-		reportIs("nearly all of them of the computing function", ok: through != 0 and __Raw.wrappingSub(taken, right: through) <= taken / 10)
+		reportIs("samples come of it", ok: samplesTaken(profile) >= testLeast)
+		reportIs("nearly all of them of the computing function", ok: nearlyAllThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"), beside: [__Raw.codeAddress("main")]))
 		ringProfileEnded(profile)
+		releaseMonitor(schedulerOfThread())
 	#endif
 	return 0
 end 'main'

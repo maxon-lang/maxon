@@ -40,16 +40,20 @@
 	function testComputes(profile Count) returns Count
 		let start = clockNanosOf(linuxClockThreadCpu)
 		var used = 0 as Count
-		while testThrough(profile) < testLeast and used < testMostNanos 'computes'
+		while testThrough(ringRecords(profile), past: ringPast(profile)) < testLeast and used < testMostNanos 'computes'
 			computeFor(testTurnNanos)
 			used = __Raw.wrappingSub(clockNanosOf(linuxClockThreadCpu), right: start)
 		end 'computes'
 		return used
 	end 'testComputes'
 
-	function testThrough(profile Count) returns Count
-		return samplesThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes"))
+	function testThrough(first Count, past Count) returns Count
+		return samplesThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: testBeside())
 	end 'testThrough'
+
+	function testBeside() returns Functions
+		return [__Raw.codeAddress("main")]
+	end 'testBeside'
 
 	function testHasTimer() returns bool
 		return timerOf(__Raw.threadContext()) != 0
@@ -61,6 +65,11 @@ function main() returns ExitCode
 		// A program that waits has the scheduler, so main runs on a green thread.
 		sleepMs(0)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		// The monitor asks a green thread that may not stop again each millisecond, in step with the profile's period, so samples that found the
+		// refusal of one ask would find that of many.
+		enterBlocking()
+		holdMonitor(schedulerOfThread())
+		exitBlocking()
 		_ = schedPin()
 		stackStands()
 		let profile = sourcedRingProfileBegun()
@@ -68,17 +77,20 @@ function main() returns ExitCode
 		reportIs("its period is the rate's", ok: testHasTimer() and timerPeriodNanos(timerOf(__Raw.threadContext())) == testPeriodNanos)
 		reportIs("the process has its itimer while the profile runs", ok: processTimerMicros() != 0)
 		let used = testComputes(profile)
-		let taken = samplesTaken(profile)
-		let through = testThrough(profile)
-		let told = __Raw.wrappingAdd(through, right: lostThrough(ringRecords(profile), past: ringPast(profile), code: __Raw.codeAddress("testComputes")))
+		// The profile runs on, so what it has by now is what every count is of.
+		let first = ringRecords(profile)
+		let past = ringPast(profile)
+		let through = testThrough(first, past: past)
+		let told = __Raw.wrappingAdd(through, right: lostThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: testBeside()))
 		let due = used / testPeriodNanos
 		let whole = __Raw.wrappingAdd(told, right: testSlack) >= due and told <= __Raw.wrappingAdd(due, right: testSlack)
 		reportIs("its samples and the lost ones are as many as the rate and the time say", ok: whole)
 		if not whole then print("{through} samples, {told} with the lost, in {due} periods\n")
-		reportIs("nearly all of them of the computing function", ok: through >= testLeast and __Raw.wrappingSub(taken, right: through) <= taken / 10)
+		reportIs("nearly all of them of the computing function", ok: through >= testLeast and nearlyAllThrough(first, past: past, code: __Raw.codeAddress("testComputes"), beside: testBeside()))
 		ringProfileEnded(profile)
 		reportIs("the thread has no timer after the stop", ok: not testHasTimer())
 		reportIs("the process has no itimer after the stop", ok: processTimerMicros() == 0)
+		releaseMonitor(schedulerOfThread())
 	#endif
 	return 0
 end 'main'
