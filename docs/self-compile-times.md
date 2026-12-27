@@ -1891,6 +1891,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 03:38:44 | d0e4f4cf | The cache keeps an agreement of a file of foreign declarations with its C header and library | 502143 | 9050 | 8536 | 8329 | 25002852 | 1893.2 | 1987.3 | eric-pc x64-windows | Lint +18.9% since 96e129da | 5052 | 119481 | 0.5 | 2.3 | 1.5 | 25762 | — | 245749840117 (index 95.430800, 1385833d) |
 | 2026-12-27 03:50:13 | 2ee08403 | A store of a constant takes no register where the store can hold it | 502298 | 9081 | 8440 | 8460 | 25021284 | 1899.7 | 1992.4 | eric-pc x64-windows | Lint +18.2% since 96e129da | 5003 | 119481 | 2.7 | 1.9 | 1.1 | 25608 | — | 244570770340 (index 94.918203, d0e4f4cf) |
 | 2026-12-27 03:51:30 | ab602268 | A chain that a check further down has made short enough takes no second entry check | 502314 | 9203 | 8493 | 8639 | 25010724 | 1892.7 | 1986.6 | eric-pc x64-windows | Lint +17.3% since 96e129da | 5044 | 119481 | 3.5 | 2.0 | 0.3 | 25420 | — | 245168386822 (index 94.951505, 2ee08403) |
+| 2026-12-27 03:55:17 | 63b8a153 | An agreement keeps whether a library that it read is itself a link | 502365 | 9172 | 8762 | 8655 | 25011428 | 1886.8 | 1985.5 | eric-pc x64-windows | Lint +18.4% since 96e129da | 5023 | 119481 | 1.7 | 1.6 | 1.2 | 25652 | — | 244721861512 (index 94.837786, ab602268) |
 
 ## Accepted rises
 
@@ -2941,6 +2942,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 03:38:44 | d0e4f4cf | eric-pc x64-windows | 6 | 49682488 | 10943.5 | 14828 | 1132.0 | 1.998 | 2.08 | 1.81 | — | 32105395 | 2.000 |
 | 2026-12-27 03:50:13 | 2ee08403 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 15375 | 1132.2 | 1.998 | 2.11 | 1.82 | — | 32105395 | 2.000 |
 | 2026-12-27 03:51:30 | ab602268 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 15156 | 1128.6 | 1.998 | 1.87 | 1.77 | — | 32105395 | 2.000 |
+| 2026-12-27 03:55:17 | 63b8a153 | eric-pc x64-windows | 6 | 49700204 | 10943.8 | 15625 | 1134.9 | 1.998 | 2.51 | 1.93 | — | 32105395 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
