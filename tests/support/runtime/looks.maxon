@@ -196,6 +196,24 @@
 
 	// isStopped and hasLeftTable are one look, for a test that asks where a process stands once the event it waited for has come.
 	#if os(Linux)
+		let stateAsleep = 0x53 as Byte
+
+		// asleepBefore looks, until a deadline of the monotonic clock, for the first thread of a process to sleep in a call (sleepsInCall),
+		// and is whether it does. It is for a program with no scheduler, which lookUntil would give one, and reads the process's stat,
+		// which a child may read of its parent, where the parent's call is open to a tracer alone. So it makes no box, and sleeps its
+		// thread between looks.
+		export function asleepBefore(pid Count, deadline Count) returns bool
+			let scratch = __Raw.frameBuffer(statScratchBytes)
+			let numbers = fieldAt(scratch, offset: detailsStatBytes)
+			var last = monotonicNanos() >= deadline
+			while statState(numbers, read: statRead(pid, scratch: scratch)) != stateAsleep 'looks'
+				if last then return false
+				sleepMicros(__Raw.threadContext(), micros: lookPauseNanos / nanosPerMicro)
+				last = monotonicNanos() >= deadline
+			end 'looks'
+			return true
+		end 'asleepBefore'
+
 		export function isStopped(pid Count) returns bool
 			let scratch = alloc(statScratchBytes)
 			let state = statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch))

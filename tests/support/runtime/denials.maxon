@@ -58,7 +58,10 @@
 
 	let handedSend = 0xC0182101 as Count
 
-	let handedBytes = 80 as Count
+	export let handedBytes = 80 as Count
+
+	// Where a struct seccomp_notif holds the call's number, 32 bits, the first of its struct seccomp_data.
+	let handedNumberOffset = 16 as Count
 
 	let answerErrorOffset = 16 as Count
 
@@ -90,14 +93,45 @@
 		return filteredByArgument(number, argument: headedBytes(seccompFirstArgumentOffset, count: argument, each: wordBytes), test: filterJumpEqual, constant: value, held: seccompHandOver, unheld: seccompAllow, flags: seccompNewListener)
 	end 'callsHandedOver'
 
+	// callsOfNumbersHandedOver has every later call of each of count numbers, the words at numbers, on this OS thread wait for another
+	// thread's answer (handedCallTaken), and gives the descriptor that they come from.
+	export function callsOfNumbersHandedOver(numbers Count, count Count) returns Count
+		let instructions = __Raw.wrappingAdd(__Raw.wrappingAdd(count, right: count), right: 2)
+		let program = alloc(entriesBytes(instructions, each: filterInstructionBytes))
+		filterInstruction(program, index: 0, code: filterLoad, constant: seccompNumberOffset)
+		var index = 1 as Count
+		for i in 0 upto count 'numbers'
+			filterInstruction(program, index: index, code: filterJumpEqual, constant: __Raw.loadWord(numbers, offset: entriesBytes(i, each: wordBytes)), passesOver: 1)
+			filterInstruction(program, index: __Raw.wrappingAdd(index, right: 1), code: filterReturn, constant: seccompHandOver)
+			index = __Raw.wrappingAdd(index, right: 2)
+		end 'numbers'
+		filterInstruction(program, index: index, code: filterReturn, constant: seccompAllow)
+		return filterPut(program, instructions: instructions, flags: seccompNewListener)
+	end 'callsOfNumbersHandedOver'
+
 	// handedCallAnswered waits for the next call handed over and has it fail with an errno, or go on where that is 0. It is whether the call took the
 	// answer, which one that a signal has broken off meanwhile does not: the kernel hands it over again.
 	export function handedCallAnswered(calls Count, errno Count) returns bool
 		let call = __Raw.frameBuffer(handedBytes)
+		if not handedCallTaken(calls, call: call) then return false
+		return handedCallGiven(calls, call: call, errno: errno)
+	end 'handedCallAnswered'
+
+	// handedCallTaken waits for the next call handed over and writes it at call, of handedBytes, and is whether it did.
+	export function handedCallTaken(calls Count, call Count) returns bool
 		fillWords(call, bytes: handedBytes, word: 0)
 		let received = __Raw.syscall3(linuxSysIoctl, arg1: calls, arg2: handedReceive, arg3: call)
 		if interrupted(received) or errnoOf(received) == enoent then return false
 		if failed(received) then panic("the system handed no call over: {errnoOf(received)}")
+		return true
+	end 'handedCallTaken'
+
+	export function handedCallNumber(call Count) returns Count
+		return __Raw.loadWord32(call, offset: handedNumberOffset)
+	end 'handedCallNumber'
+
+	// handedCallGiven has a call that was taken fail with an errno, or go on where that is 0, and is whether it took the answer.
+	export function handedCallGiven(calls Count, call Count, errno Count) returns bool
 		let answer = __Raw.frameBuffer(answerBytes)
 		__Raw.storeWord(answer, offset: 0, value: __Raw.loadWord(call, offset: 0))
 		__Raw.storeWord(answer, offset: wordBytes, value: 0)
@@ -106,7 +140,7 @@
 		let sent = __Raw.syscall3(linuxSysIoctl, arg1: calls, arg2: handedSend, arg3: answer)
 		if failed(sent) and errnoOf(sent) != enoent then panic("the system took no answer to a call: {errnoOf(sent)}")
 		return not failed(sent)
-	end 'handedCallAnswered'
+	end 'handedCallGiven'
 
 	// callRefusedFrom is callRefused of the calls whose argument at an index, 0 for the first, is a value or above it.
 	export function callRefusedFrom(number Count, argument Count, value Count, errno Count)
@@ -139,15 +173,21 @@
 		filterInstruction(program, index: 4, code: filterReturn, constant: held)
 		filterInstruction(program, index: 5, code: filterReturn, constant: unheld)
 		filterInstruction(program, index: 6, code: filterReturn, constant: seccompAllow)
+		return filterPut(program, instructions: filterInstructions, flags: flags)
+	end 'filteredByArgument'
+
+	// filterPut puts a filter of a number of instructions on this OS thread, frees its program, and gives what the system answers for
+	// the flags.
+	function filterPut(program Count, instructions Count, flags Count) returns Count
 		let header = __Raw.frameBuffer(2 * wordBytes)
-		__Raw.storeWord(header, offset: 0, value: filterInstructions)
+		__Raw.storeWord(header, offset: 0, value: instructions)
 		__Raw.storeWord(header, offset: wordBytes, value: program)
 		if failed(__Raw.syscall5(linuxSysPrctl, arg1: prSetNoNewPrivileges, arg2: 1, arg3: 0, arg4: 0, arg5: 0)) then panic("the system refused to take the privileges to come from this thread")
 		let answered = __Raw.syscall3(sysSeccomp, arg1: seccompSetFilter, arg2: flags, arg3: header)
 		free(program)
 		if failed(answered) then panic("the system refused a filter of this thread's calls: {errnoOf(answered)}")
 		return answered
-	end 'filteredByArgument'
+	end 'filterPut'
 
 	// descriptorsRefused has the system give this process no new descriptor, whatever it opens, until descriptorsGiven is handed the
 	// limit that it gives.

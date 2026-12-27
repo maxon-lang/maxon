@@ -1,0 +1,199 @@
+// A file system may answer a signal with EINTR itself, as a FUSE daemon or a CIFS server does, which SA_RESTART does not cover, so
+// each call of the runtime's on a file is made again until the system says something else (syscallRetrying). Here the kernel hands
+// each of those calls of the test's thread to another thread of the test's to answer (callsOfNumbersHandedOver), which gives the
+// first call of the number that a row names EINTR and lets every other go on. A row holds where the runtime's function had its
+// answer, and the call was refused once.
+// with: runtime/denials
+// with: runtime/looks
+// with: runtime/rounds
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> a directory is made: made again
+//> a directory of the at family: made again
+//> the working directory: made again
+//> a symbolic link: made again
+//> a symbolic link is read: made again
+//> a hard link: made again
+//> a status by path: made again
+//> a status by descriptor: made again
+//> a file is cut: made again
+//> access: made again
+//> times are set: made again
+//> a birth time: made again
+//> a file system's kind: made again
+//> a list of entries: made again
+//> the priorities of the tasks: made again
+//> a rename: made again
+//> a rename of the at family: made again
+//> the running image's name: made again
+//> the running image's status: made again
+//> a file is removed: made again
+
+#if os(Linux)
+	#if arch(arm64)
+		let testRenameNumber = linuxSysRenameat2
+
+		let testMakeNumber = linuxSysMkdirat
+	#else
+		let testRenameNumber = linuxSysRename
+
+		let testMakeNumber = linuxSysMkdir
+	#endif
+
+	// The words that the test's threads share: the descriptor of the calls handed over, the number plus 1 of the calls whose next is
+	// refused, and whether the test is over.
+	let testCallsOffset = 0 as Count
+
+	let testRefuseOffset = 8 as Count
+
+	let testOverOffset = 16 as Count
+
+	let testEndedOffset = 24 as Count
+
+	let testReadyOffset = 32 as Count
+
+	let testWordsBytes = 40 as Count
+
+	let testNumberCount = 17 as Count
+
+	let testFileMode = 420 as Count
+
+	function testAnswers(context Count)
+		let words = testThreadArgument(context)
+		sleepUntil(schedulerOfThread(), record: words, offset: testReadyOffset, bits: set, value: set)
+		let calls = __Raw.loadWord(words, offset: testCallsOffset)
+		let call = __Raw.frameBuffer(handedBytes)
+		var over = false
+		while not over 'answers'
+			if handedCallTaken(calls, call: call) 'taken'
+				over = __Raw.loadAcquire(words, offset: testOverOffset) == set
+				let refuse = __Raw.loadAcquire(words, offset: testRefuseOffset) == __Raw.wrappingAdd(handedCallNumber(call), right: 1)
+				if handedCallGiven(calls, call: call, errno: eintr if refuse else 0) and refuse then __Raw.storeRelease(words, offset: testRefuseOffset, value: 0)
+			end 'taken'
+		end 'answers'
+		countTold(words, offset: testEndedOffset)
+		endTestThread(context)
+	end 'testAnswers'
+
+	// testRefuses has the next call of a number answered with EINTR.
+	function testRefuses(words Count, number Count)
+		__Raw.storeRelease(words, offset: testRefuseOffset, value: __Raw.wrappingAdd(number, right: 1))
+	end 'testRefuses'
+
+	// testSays says a row: whether the call was refused, and whether its function had its answer.
+	function testSays(words Count, name String, held bool)
+		let refused = __Raw.loadAcquire(words, offset: testRefuseOffset) == 0
+		print("{name}: {"made again" if held and refused else "not made again" if refused else "no call was refused"}\n")
+	end 'testSays'
+
+	// testCalls makes each call in a directory of the test's own.
+	function testCalls(words Count, directory String)
+		let error = keep(wordBytes)
+		let cDirectory = cPathOf(directory)
+		let inner = cPathOf("{directory}/inner")
+		let link = cPathOf("{directory}/link")
+		let hard = cPathOf("{directory}/hard")
+		let renamed = cPathOf("{directory}/renamed")
+		let stat = __Raw.frameBuffer(statRecordBytes)
+		testRefuses(words, number: testMakeNumber)
+		testSays(words, name: "a directory is made", held: osCreateDirectory(directory))
+		// A row that a later one stands on is made again by the test where the runtime did not.
+		_ = osCreateDirectory(directory)
+		testRefuses(words, number: linuxSysMkdirat)
+		testSays(words, name: "a directory of the at family", held: not failed(makeDirectoryAt(atCwd(), cPath: inner, mode: linuxDirectoryMode)))
+		testRefuses(words, number: linuxSysGetcwd)
+		var length as Count
+		testSays(words, name: "the working directory", held: currentDirectoryRead(keep(linuxPathBytes), length: length) == 0 and length != 0)
+		let file = "{directory}/file"
+		let cFile = cPathOf(file)
+		let made = openPath(file, flags: linuxOpenCreateNew, mode: testFileMode)
+		if failed(made) then panic("the test's file was not made")
+		testRefuses(words, number: linuxSysSymlinkat)
+		testSays(words, name: "a symbolic link", held: not failed(makeLinkAt(cFile, directory: atCwd(), cPath: link)))
+		_ = makeLinkAt(cFile, directory: atCwd(), cPath: link)
+		testRefuses(words, number: linuxSysReadlinkat)
+		testSays(words, name: "a symbolic link is read", held: readLinkCall(link, buffer: keep(linuxPathBytes), room: linuxPathBytes, directory: atCwd()) == __Raw.stringLength(file))
+		testRefuses(words, number: linuxSysLinkat)
+		testSays(words, name: "a hard link", held: not failed(hardLink(cFile, newPath: hard)))
+		testRefuses(words, number: linuxSysNewfstatat)
+		testSays(words, name: "a status by path", held: not failed(statCString(cFile, stat: stat, followLinks: true)))
+		testRefuses(words, number: linuxSysFstat)
+		testSays(words, name: "a status by descriptor", held: not failed(sysFstat(made, stat: stat)))
+		testRefuses(words, number: linuxSysFtruncate)
+		testSays(words, name: "a file is cut", held: not failed(sysFtruncate(made, bytes: 0)))
+		testRefuses(words, number: linuxSysFaccessat2)
+		testSays(words, name: "access", held: not failed(accessAt(atCwd(), cPath: cFile, mode: 0)))
+		testRefuses(words, number: linuxSysUtimensat)
+		testSays(words, name: "times are set", held: not failed(setTimesCall(cFile, times: 0)))
+		testRefuses(words, number: linuxSysStatx)
+		let created = keep(wordBytes)
+		let createdNanos = keep(wordBytes)
+		testSays(words, name: "a birth time", held: storeCreatedTime(cFile, stat: stat, created: created, createdNanos: createdNanos) == 0)
+		testRefuses(words, number: linuxSysFstatfs)
+		testSays(words, name: "a file system's kind", held: fileIdentitiesUnique(made))
+		testRefuses(words, number: linuxSysGetdents64)
+		let entries = osList(directory, suffix: "", errorAddress: error)
+		let listed = __Raw.loadWord(error, offset: 0) == 0
+		testSays(words, name: "a list of entries", held: listed)
+		if listed then dropListing(entries)
+		testRefuses(words, number: linuxSysGetdents64)
+		var changed as bool
+		testSays(words, name: "the priorities of the tasks", held: setTasksPriority(osPriority(), changed: changed) == prioritySet)
+		testRefuses(words, number: testRenameNumber)
+		osRename(file, destination: "{directory}/renamed", through: 0, errorAddress: error)
+		testSays(words, name: "a rename", held: __Raw.loadWord(error, offset: 0) == 0)
+		testRefuses(words, number: linuxSysRenameat2)
+		testSays(words, name: "a rename of the at family", held: not failed(renameAtCall(atCwd(), oldPath: renamed, newDirectory: atCwd(), newPath: cFile, flags: 0)))
+		let room = keep(imagePathRoomBytes)
+		var imageLength as Count
+		var statusLength as Count
+		testRefuses(words, number: linuxSysReadlinkat)
+		testSays(words, name: "the running image's name", held: presentImagePath(room, stat: stat, length: imageLength) != 0)
+		testRefuses(words, number: linuxSysNewfstatat)
+		testSays(words, name: "the running image's status", held: presentImagePath(room, stat: stat, length: statusLength) != 0)
+		testRefuses(words, number: linuxSysUnlinkat)
+		testSays(words, name: "a file is removed", held: not failed(unlinkPath(cFile, flags: 0)))
+		_ = unlinkPath(cFile, flags: 0)
+		closeFd(made)
+		_ = unlinkPath(link, flags: 0)
+		_ = unlinkPath(hard, flags: 0)
+		_ = unlinkPath(inner, flags: linuxAtRemoveDirectory)
+		_ = unlinkPath(cDirectory, flags: linuxAtRemoveDirectory)
+		for path in [cDirectory, cFile, inner, link, hard, renamed] 'paths'
+			freeUncounted(path)
+		end 'paths'
+	end 'testCalls'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt or testWatch)
+		// The filter is of the one OS thread.
+		_ = schedPin()
+		var refused = 0 as Count
+		let directory = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-eintr-{osProcessId()}-{monotonicNanos()}"
+		let numbers = keep(testNumberCount * wordBytes)
+		let each = [testMakeNumber, linuxSysMkdirat, linuxSysGetcwd, linuxSysSymlinkat, linuxSysReadlinkat, linuxSysLinkat, linuxSysNewfstatat, linuxSysFstat, linuxSysFtruncate, linuxSysFaccessat2, linuxSysUtimensat, linuxSysStatx, linuxSysFstatfs, linuxSysGetdents64, testRenameNumber, linuxSysRenameat2, linuxSysUnlinkat]
+		for i in 0 upto testNumberCount 'numbers'
+			__Raw.storeWord(numbers, offset: i * wordBytes, value: try each.get(i) otherwise panic("a number that the list has not"))
+		end 'numbers'
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		// The answering thread is started before the filter, which a thread it starts would have too.
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testAnswers"), argument: words)
+		__Raw.storeWord(words, offset: testCallsOffset, value: callsOfNumbersHandedOver(numbers, count: testNumberCount))
+		setAndWake(scheduler, round: words, offset: testReadyOffset)
+		testCalls(words, directory: directory)
+		// The answering thread ends with the next call that reaches it.
+		__Raw.storeRelease(words, offset: testOverOffset, value: set)
+		var left as Count
+		_ = currentDirectoryRead(keep(linuxPathBytes), length: left)
+		awaitCount(words, offset: testEndedOffset, count: 1)
+		closeFd(__Raw.loadWord(words, offset: testCallsOffset))
+		_ = schedUnpin()
+	#endif
+	return 0
+end 'main'

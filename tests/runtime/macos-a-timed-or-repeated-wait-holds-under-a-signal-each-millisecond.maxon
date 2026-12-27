@@ -6,6 +6,9 @@
 // after the row began. The runtime lock of its row is held by another thread of the test's, which needs no processor, so a program of
 // one processor has the wait too.
 //> a timed sleep on a note: held
+//> a thread's sleep: held
+//> a timed poll: held
+//> a poll with no deadline: held
 //> a green thread's sleep: held
 //> the gaps of the tries of a start that answers EAGAIN: held
 //> the wait for an anchor's answer: held
@@ -101,6 +104,9 @@ function main() returns ExitCode
 	let words = keep(testBytes)
 	_ = startTestThread(scheduler, code: __Raw.codeAddress("testSignals"), argument: words)
 	testNoteSleep(words)
+	testThreadSleep(words)
+	testTimedPoll(words)
+	testUntimedPoll(words)
 	testGreenSleep(words)
 	testRetries(words)
 	testAnchorWait(words)
@@ -164,6 +170,35 @@ function testNoteSleep(words Count)
 	if notetsleep(note, offset: 0, nanos: testWaitNanos) then panic("nobody woke the note")
 	row.say(words, name: "a timed sleep on a note", atLeast: testWaitNanos)
 end 'testNoteSleep'
+
+function testThreadSleep(words Count)
+	let row = TestRow.begin(words)
+	sleepMicros(__Raw.threadContext(), micros: testWaitNanos / nanosPerMicro)
+	row.say(words, name: "a thread's sleep", atLeast: testWaitNanos)
+end 'testThreadSleep'
+
+// A pipe that nobody writes.
+function testTimedPoll(words Count)
+	systemPipeMade(testPipe(words))
+	let row = TestRow.begin(words)
+	if pollReadable(pipeFd(testPipe(words), writeEnd: false), timeoutMs: testWaitMillis) then panic("a pipe that nobody writes has something to read")
+	row.say(words, name: "a timed poll", atLeast: testWaitNanos)
+	systemPipeClosed(testPipe(words))
+end 'testTimedPoll'
+
+function testUntimedPoll(words Count)
+	systemPipeMade(testPipe(words))
+	let row = TestRow.begin(words)
+	let g = testStarted(__Raw.codeAddress("testLateWriter"), words: words)
+	enterBlocking()
+	let ready = pollMac(pipeFd(testPipe(words), writeEnd: false), events: macosPollIn, timeoutMs: pollForever)
+	exitBlocking()
+	testEnded(words)
+	if failed(ready) or ready == 0 then panic("the poll gave {ready}")
+	_ = greenAwait(g)
+	row.say(words, name: "a poll with no deadline", atLeast: testWaitNanos)
+	systemPipeClosed(testPipe(words))
+end 'testUntimedPoll'
 
 // The sleep's timer ends the event queue's wait of an idle thread, or a round of the monitor.
 function testGreenSleep(words Count)

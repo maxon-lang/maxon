@@ -280,6 +280,7 @@
 				let ready = pollMac(fd, events: macosPollIn, timeoutMs: timeout)
 				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
 			#endif
+			// A signal that ends this pause leads back to the read, as its end does.
 			if failed(ready) and not interrupted(ready) 'refused'
 				result = ready
 				break 'again'
@@ -326,7 +327,7 @@
 				#else
 					let ready = pollMac(fd, events: macosPollOut, timeoutMs: pollForever)
 				#endif
-				if failed(ready) and not interrupted(ready) then return errnoOf(ready)
+				if failed(ready) then return errnoOf(ready)
 				continue 'write'
 			end 'failed'
 			if not advanceWrite(done, written: written) then return eio
@@ -801,21 +802,14 @@
 	let startTries = 20 as Count
 
 	// retryOnEAGAIN is Go's retryOnEAGAIN: code, which is called with argument and answers 0 or an errno, is called again while
-	// it answers EAGAIN, up to startTries times, a millisecond more apart at each. It gives the last answer. Each gap is slept
-	// to its end, as a timed wait is (timeLeft): a preemption's signal ends a sleep early, and the monitor sends one again and
-	// again to a green thread that it has asked to stop.
+	// it answers EAGAIN, up to startTries times, a millisecond more apart at each. It gives the last answer.
 	function retryOnEAGAIN(code Count, argument Count) returns Count
 		let context = __Raw.threadContext()
 		var gap = nanosPerMilli
 		for _ in 0 upto startTries 'tries'
 			let answer = __Raw.callCode1(code, arg1: argument)
 			if answer != eagain then return answer
-			let until = __Raw.wrappingAdd(nanotime(context), right: gap)
-			var left = gap
-			while left > 0 'gap'
-				sleepMicros(context, micros: __Raw.wrappingAdd(left, right: nanosPerMicro - 1) / nanosPerMicro)
-				left = timeLeft(context, deadline: until)
-			end 'gap'
+			sleepMicros(context, micros: gap / nanosPerMicro)
 			gap = __Raw.wrappingAdd(gap, right: nanosPerMilli)
 		end 'tries'
 		return eagain
@@ -840,8 +834,9 @@
 	end 'startRetried'
 
 	// sleepMicros sleeps a thread for at least a number of microseconds, through the timespec of its block, or of its frame on a thread
-	// that no scheduler has given a block (WSL's launcher); a signal that ends the sleep early only shortens the round. On macOS the
-	// monitor sleeps on its critical timer instead (monitorTimerSleep).
+	// that no scheduler has given a block (WSL's launcher). A signal ends a nanosleep, whatever SA_RESTART says, so the sleep is
+	// made again for the time left to its deadline on the monotonic clock. On macOS the monitor sleeps on its critical timer
+	// instead (monitorTimerSleep), whose round a signal only shortens.
 	function sleepMicros(context Count, micros Count)
 		#if os(macOS)
 			let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
@@ -853,15 +848,19 @@
 		let block = threadBlock(context)
 		let framed = __Raw.frameBuffer(timespecBytes)
 		let time = framed if block == noThreadBlock else __Raw.wrappingAdd(block, right: threadBlockClockOffset)
-		__Raw.storeWord(time, offset: 0, value: micros / microsPerSecond)
-		__Raw.storeWord(time, offset: wordBytes, value: (micros mod microsPerSecond) * nanosPerMicro)
-		#if os(macOS)
-			markAsleep(context)
-		#endif
-		_ = sysNanosleep(time, remaining: noRemaining)
-		#if os(macOS)
-			markAwake(context)
-		#endif
+		var left = try micros * nanosPerMicro otherwise eventNoDeadline
+		let deadline = try monotonicNanos() + left otherwise eventNoDeadline
+		while left != 0 'asleep'
+			storeTimespec(time, nanos: left)
+			#if os(macOS)
+				markAsleep(context)
+			#endif
+			_ = sysNanosleep(time, remaining: noRemaining)
+			#if os(macOS)
+				markAwake(context)
+			#endif
+			left = leftUntil(deadline, now: monotonicNanos())
+		end 'asleep'
 	end 'sleepMicros'
 
 	// storeTimespec writes a span of nanoseconds at an address as a struct timespec: its whole seconds, then the nanoseconds left.

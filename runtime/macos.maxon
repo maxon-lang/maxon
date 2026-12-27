@@ -61,7 +61,11 @@
 	function osCreateDirectory(path String) returns bool
 		let cPath = cPathOf(path)
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport2("mkdir", arg1: cPath, arg2: macosDirectoryMode))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport2("mkdir", arg1: cPath, arg2: macosDirectoryMode))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		freeUncounted(cPath)
 		return not failed(result)
@@ -350,7 +354,10 @@
 	// holds the blocking bracket: statCString fills a struct stat of a zero-terminated path, of a symbolic link itself (lstat)
 	// where followLinks is false, in the blocking bracket.
 	function sysFstat(fd Count, stat Count) returns Count
-		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'sysFstat'
 
 	function sysFchmod(fd Count, bits Count) returns Count
@@ -362,31 +369,49 @@
 	end 'sysFchown'
 
 	function sysFtruncate(fd Count, bytes Count) returns Count
-		return checkedInt(__Raw.callImport2("ftruncate", arg1: fd, arg2: bytes))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport2("ftruncate", arg1: fd, arg2: bytes))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'sysFtruncate'
 
 	function statCString(cPath Count, stat Count, followLinks bool, directory Count = atCwd()) returns Count
 		let flags = noFlags if followLinks else macosAtSymlinkNoFollow
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport4("fstatat", arg1: directory, arg2: cPath, arg3: stat, arg4: flags))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport4("fstatat", arg1: directory, arg2: cPath, arg3: stat, arg4: flags))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		return result
 	end 'statCString'
 
 	function executeAccess(cPath Count) returns Count
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport4("faccessat", arg1: atCwd(), arg2: cPath, arg3: macosAccessExecute, arg4: macosAtEaccess))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport4("faccessat", arg1: atCwd(), arg2: cPath, arg3: macosAccessExecute, arg4: macosAtEaccess))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		return result
 	end 'executeAccess'
 
 	function setTimesCall(cPath Count, times Count) returns Count
-		return checkedInt(__Raw.callImport4("utimensat", arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport4("utimensat", arg1: atCwd(), arg2: cPath, arg3: times, arg4: noFlags))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'setTimesCall'
 
 	function readLinkCall(cPath Count, buffer Count, room Count, directory Count) returns Count
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport4("readlinkat", arg1: directory, arg2: cPath, arg3: buffer, arg4: room))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport4("readlinkat", arg1: directory, arg2: cPath, arg3: buffer, arg4: room))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		return result
 	end 'readLinkCall'
@@ -464,21 +489,19 @@
 	// where none is given), or -errno, for an open that may wait for the other end of a FIFO. XNU's
 	// fifo_open counts an end that comes and never looks again, so an open that a signal breaks off (EINTR, SA_RESTART or not)
 	// may have lost an end that came as the signal did, and the open made again waits for one that never comes. So the thread
-	// blocks every signal meanwhile, where the program has a scheduler: the monitor takes those sent to the process, and those
-	// sent to the thread wait for the open's end. Without a scheduler no handler of the runtime's returns. A stop, the
-	// terminal's or a debugger's, still breaks the open off, so it is made again. Linux's fifo_open gives success once the other
-	// end has come, so nothing is blocked there. openat is variadic, so the mode is passed on the stack.
+	// blocks meanwhile the signals whose handlers return into the open. With a scheduler that is every asynchronous signal: the
+	// monitor takes those sent to the process, and those sent to the thread wait for the open's end. Without one it is SIGPROF
+	// alone, whose handler is then the only one that returns: every other signal still ends or stops a program whose one thread
+	// waits in the open. A stop, the terminal's or a debugger's, still breaks the open off, so it is made again. Linux's
+	// fifo_open gives success once the other end has come, so nothing is blocked there. openat is variadic, so the mode is
+	// passed on the stack.
 	function openHeld(path Count, flags Count, mode Count, directory Count = atCwd()) returns Count
-		let held = schedulerOfThread() != noScheduler
-		var kept = 0 as Count
-		if held then kept = asynchronousSignalsBlocked()
+		let kept = signalsBlockedWith(signalSetBit(profileSignal) if schedulerOfThread() == noScheduler else everySignal xor synchronousSignals)
 		var fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		while interrupted(fd) 'again'
 			fd = checkedInt(__Raw.callImport4("openat", arg1: directory, arg2: path, arg3: flags, arg4: mode))
 		end 'again'
-		if held 'givenBack'
-			if not changeSignalMask(signalMaskBecomes, set: kept) then panic("cannot give a thread its signals back after an open")
-		end 'givenBack'
+		if not changeSignalMask(signalMaskBecomes, set: kept) then panic("cannot give a thread its signals back after an open")
 		return fd
 	end 'openHeld'
 
@@ -505,23 +528,38 @@
 
 	// The calls of the at family that the held directory's entries make, each giving what libSystem returned or -errno.
 	function makeDirectoryAt(directory Count, cPath Count, mode Count) returns Count
-		return checkedInt(__Raw.callImport3("mkdirat", arg1: directory, arg2: cPath, arg3: mode))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport3("mkdirat", arg1: directory, arg2: cPath, arg3: mode))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'makeDirectoryAt'
 
 	function hardLink(oldPath Count, newPath Count) returns Count
-		return checkedInt(__Raw.callImport2("link", arg1: oldPath, arg2: newPath))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport2("link", arg1: oldPath, arg2: newPath))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'hardLink'
 
 	function makeLinkAt(cTarget Count, directory Count, cPath Count) returns Count
-		return checkedInt(__Raw.callImport3("symlinkat", arg1: cTarget, arg2: directory, arg3: cPath))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport3("symlinkat", arg1: cTarget, arg2: directory, arg3: cPath))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'makeLinkAt'
 
 	function renameAtCall(directory Count, oldPath Count, newDirectory Count, newPath Count, flags Count) returns Count
-		return checkedInt(__Raw.callImport5("renameatx_np", arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: flags))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport5("renameatx_np", arg1: directory, arg2: oldPath, arg3: newDirectory, arg4: newPath, arg5: flags))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'renameAtCall'
 
 	function unlinkPath(cPath Count, flags Count, directory Count = atCwd()) returns Count
-		return checkedInt(__Raw.callImport3("unlinkat", arg1: directory, arg2: cPath, arg3: flags))
+		while true 'call'
+			let result = checkedInt(__Raw.callImport3("unlinkat", arg1: directory, arg2: cPath, arg3: flags))
+			if not interrupted(result) then return result
+		end 'call'
 	end 'unlinkPath'
 
 	// openReading opens a file to read, and openReplacing opens one to replace, made with the executable mode when it is not
@@ -603,23 +641,30 @@
 		setFdStatusFlags(fd, flags: flags or macosOpenNonblock)
 	end 'readWithoutWaitingForClose'
 
-	// pollMac gives the events that came, zero at the timeout, or -errno.
+	// pollMac gives the events that came, zero at the timeout, or -errno. A signal ends a poll, whatever SA_RESTART says: one that
+	// only looks, or has no deadline, is made again here, and a timed one gives -EINTR, for its caller to decide what is left of it.
 	function pollMac(fd Count, events Count, timeoutMs Count) returns Count
 		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
 		var pollfd = __Raw.wrappingAdd(fd and lowHalfMask, right: (events and 0xFFFF) shl 32)
-		let ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: timeoutMs))
-		if failed(ready) then return ready
-		return pollfd shr pollReventsShift
+		while true 'call'
+			let ready = checkedInt(__Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: timeoutMs))
+			if not interrupted(ready) or (timeoutMs != 0 and timeoutMs != pollForever) then return ready if failed(ready) else pollfd shr pollReventsShift
+		end 'call'
 	end 'pollMac'
 
 	// poll takes an int timeout, with -1 for no deadline.
 	let pollForever = 0xFFFFFFFF as Count
 
 	// pollReadable waits up to timeoutMs in poll(2) for data on fd, or its end, and says whether either came: a read after it does not
-	// wait then.
+	// wait then. A poll that a signal ends is made again for the time left to its deadline on the monotonic clock.
 	function pollReadable(fd Count, timeoutMs Count) returns bool
-		let ready = pollMac(fd, events: macosPollIn, timeoutMs: timeoutMs)
-		return not failed(ready) and ready != 0
+		let deadline = boundAfter(monotonicNanos(), ms: timeoutMs)
+		var left = timeoutMs
+		while true 'wait'
+			let ready = pollMac(fd, events: macosPollIn, timeoutMs: left)
+			if not interrupted(ready) then return not failed(ready) and ready != 0
+			left = waitMillis(leftUntil(deadline, now: monotonicNanos()))
+		end 'wait'
 	end 'pollReadable'
 
 	let pollReventsShift = 48 as Count
@@ -674,7 +719,11 @@
 	function fileIdentitiesUnique(fd Count) returns bool
 		let statfs = allocUncounted(macosStatfsBytes)
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport2("fstatfs", arg1: fd, arg2: statfs))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport2("fstatfs", arg1: fd, arg2: statfs))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		let local = (__Raw.loadWord32(statfs, offset: macosStatfsFlagsOffset) and macosMountLocal) != 0
 		let name = __Raw.wrappingAdd(statfs, right: macosStatfsTypeNameOffset)
@@ -778,18 +827,29 @@
 		if imageRecord(__Raw.callImport0("getpid"), info: room) != 0 then return 0
 		let name = __Raw.wrappingAdd(room, right: macosRegionPathOffset)
 		_ = __Raw.callImport5("proc_pidinfo", arg1: __Raw.callImport0("getpid"), arg2: macosProcPidPathInfo, arg3: 0, arg4: name, arg5: macosPathBytes)
-		if intResult(__Raw.callImport2("stat", arg1: name, arg2: stat)) != 0 then return 0
+		if failed(statFollowed(name, stat: stat)) then return 0
 		if statDevice(stat) != __Raw.loadWord32(room, offset: macosRegionDeviceOffset) or __Raw.loadWord(stat, offset: statInodeOffset) != __Raw.loadWord(room, offset: macosRegionInodeOffset) then return 0
 		length = cLength(name)
 		return name
 	end 'presentImagePath'
 
+	// statFollowed fills a struct stat of what a zero-terminated path leads to, and gives 0 or -errno.
+	function statFollowed(path Count, stat Count) returns Count
+		while true 'call'
+			let result = checkedInt(__Raw.callImport2("stat", arg1: path, arg2: stat))
+			if not interrupted(result) then return result
+		end 'call'
+	end 'statFollowed'
+
 	// currentDirectoryRead writes the working directory in a buffer of pathRoomBytes, its length set, and gives 0, or the errno of
 	// why it could not.
 	function currentDirectoryRead(buffer Count, sets length Count) returns Count
 		enterBlocking()
-		let found = __Raw.callImport2("getcwd", arg1: buffer, arg2: macosPathBytes)
-		let failure = errno() if found == nullPointer else 0
+		var failure = eintr
+		while failure == eintr 'call'
+			let found = __Raw.callImport2("getcwd", arg1: buffer, arg2: macosPathBytes)
+			failure = errno() if found == nullPointer else 0
+		end 'call'
 		exitBlocking()
 		length = 0
 		if failure != 0 then return failure
@@ -875,7 +935,11 @@
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
-		let result = checkedInt(__Raw.callImport2("rename", arg1: oldPath, arg2: newPath))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport2("rename", arg1: oldPath, arg2: newPath))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		freeUncounted(oldPath)
 		freeUncounted(newPath)
@@ -890,7 +954,11 @@
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()
-		var result = checkedInt(__Raw.callImport3("renamex_np", arg1: oldPath, arg2: newPath, arg3: macosRenameExclusive))
+		var result = 0 as Count
+		while true 'call'
+			result = checkedInt(__Raw.callImport3("renamex_np", arg1: oldPath, arg2: newPath, arg3: macosRenameExclusive))
+			if not interrupted(result) then break 'call'
+		end 'call'
 		exitBlocking()
 		if failed(result) and (errnoOf(result) == macosEnotsup or errnoOf(result) == macosEinval) then result = linkThenUnlink(oldPath, newPath: newPath, refusal: result)
 		freeUncounted(oldPath)
@@ -948,8 +1016,12 @@
 	function osList(path String, suffix String, errorAddress Count) returns Count
 		let cPath = cPathOf(path)
 		enterBlocking()
-		let directory = __Raw.callImport1("opendir", arg1: cPath)
-		let openError = errno()
+		var directory = nullPointer
+		var openError = eintr
+		while directory == nullPointer and openError == eintr 'open'
+			directory = __Raw.callImport1("opendir", arg1: cPath)
+			openError = errno()
+		end 'open'
 		exitBlocking()
 		freeUncounted(cPath)
 		if directory == nullPointer 'open'
@@ -961,9 +1033,13 @@
 		var listing = true
 		while listing 'entries'
 			enterBlocking()
-			clearErrno()
-			let entry = __Raw.callImport1("readdir", arg1: directory)
-			let readError = errno()
+			var entry = nullPointer
+			var readError = eintr
+			while entry == nullPointer and readError == eintr 'read'
+				clearErrno()
+				entry = __Raw.callImport1("readdir", arg1: directory)
+				readError = errno()
+			end 'read'
 			exitBlocking()
 			if entry == nullPointer 'done'
 				listError = readError

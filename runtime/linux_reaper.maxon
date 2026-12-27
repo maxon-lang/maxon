@@ -1027,19 +1027,20 @@
 	end 'programLooked'
 
 	// readableBy is whether an fd is ready to be read, waited for on the calling thread itself, ppoll's, until a bound of the monotonic
-	// clock, or for as long as it takes where it has none; a wait that the bound or a signal ended has nothing ready.
+	// clock, or for as long as it takes where it has none. A wait that a signal ends is made again, for the time left to the bound.
 	function readableBy(fd Count, bound Count) returns bool
 		let poll = __Raw.frameBuffer(linuxPollFdBytes)
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
 		pollSet(poll, index: 0, fd: fd)
 		var timeout = noTimeout
-		if bound != eventNoDeadline 'bounded'
-			let left = leftUntil(bound, now: monotonicNanos())
-			storeTimespec(time, nanos: left)
-			timeout = time
-		end 'bounded'
-		let ready = __Raw.syscall5(linuxSysPpoll, arg1: poll, arg2: 1, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
-		return not failed(ready) and ready > 0
+		while true 'wait'
+			if bound != eventNoDeadline 'bounded'
+				storeTimespec(time, nanos: leftUntil(bound, now: monotonicNanos()))
+				timeout = time
+			end 'bounded'
+			let ready = __Raw.syscall5(linuxSysPpoll, arg1: poll, arg2: 1, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			if not interrupted(ready) then return not failed(ready) and ready > 0
+		end 'wait'
 	end 'readableBy'
 
 	// deadlineEnded ends the tree below the launcher at its program's deadline, the program among them, and then, given a token, frames

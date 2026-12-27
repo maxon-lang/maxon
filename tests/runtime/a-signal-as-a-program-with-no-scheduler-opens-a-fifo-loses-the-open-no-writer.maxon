@@ -1,0 +1,194 @@
+// On macOS a signal that breaks off an open of a FIFO can lose it an end that comes as the signal does (openHeld), and the one
+// thread of a program with no scheduler is where a signal of a CPU profile's goes. So the thread blocks SIGPROF for the open.
+// In each round the program opens a FIFO to read, and a process that it forks sends it SIGPROF, whose action is the runtime's
+// handler calling a counter of the test's, over and over until it can open the writer's end, which it can only once the reader
+// is counted, and writes a word. A round whose reader has not had the word by its deadline has lost its writer. Linux's
+// fifo_open keeps the end that came, so the same holds there with nothing blocked.
+// with: runtime/systempipes
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the program has no scheduler: true
+//> the opens of 100 readers had what their writer wrote
+//> signals reached the program: true
+
+#if os(Linux) or os(macOS)
+	let testRoundCount = 100 as Count
+
+	let testWritten = "go"
+
+	// How long a round's reader may take to have its word once it was asked to open: far past any load's delay.
+	let testRoundMillis = 5000 as Count
+
+	let testFifoMode = 384 as Count
+
+	// The words of the test: the signals counted, the pipe on which the helper says the program may open the next round, its writer
+	// of the round before closed, and the pipe on which the program says it had the word.
+	let testCountOffset = 0 as Count
+
+	let testReadyOffset = 8 as Count
+
+	let testHadOffset = 16 as Count
+
+	let testWordsBytes = 24 as Count
+
+	let testReadBytes = 16 as Count
+
+	// SIGPROF alone has this handler, as a program with no scheduler has no other that the test sets.
+	function testSignalled(signalContext Count)
+		_ = __Raw.atomicAdd(__Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset), offset: testCountOffset, value: 1)
+	end 'testSignalled'
+
+	#if os(Linux)
+		let testKillSignal = linuxSigkill
+
+		let testWriting = linuxOpenWriteOnly or openNonblock
+	#endif
+
+	#if os(macOS)
+		let testKillSignal = macosSigkill
+
+		let testWriting = macosOpenWriteOnly or openNonblock
+	#endif
+
+	function testReady(words Count) returns Count
+		return __Raw.wrappingAdd(words, right: testReadyOffset)
+	end 'testReady'
+
+	function testHad(words Count) returns Count
+		return __Raw.wrappingAdd(words, right: testHadOffset)
+	end 'testHad'
+
+	// testKilled sends a process a signal.
+	function testKilled(process Count, signal Count)
+		#if os(Linux)
+			if failed(__Raw.syscall2(linuxSysKill, arg1: process, arg2: signal)) then panic("the signal was not sent")
+		#endif
+		#if os(macOS)
+			if intResult(__Raw.callImport2("kill", arg1: process, arg2: signal)) != 0 then panic("the signal was not sent")
+		#endif
+	end 'testKilled'
+
+	function testForked() returns Count
+		#if os(Linux)
+			let child = __Raw.syscall5(linuxSysClone, arg1: linuxSigchld, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
+		#endif
+		#if os(macOS)
+			let child = checkedInt(__Raw.callImport0("fork"))
+		#endif
+		if failed(child) then panic("the system started no helper: {errnoOf(child)}")
+		return child
+	end 'testForked'
+
+	function testExited()
+		#if os(Linux)
+			_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+		#endif
+		#if os(macOS)
+			_ = __Raw.callImport1("_exit", arg1: 0)
+		#endif
+	end 'testExited'
+
+	function testAwaited(child Count)
+		let status = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(status, offset: 0, value: 0)
+		var waited = testWaited(child, status: status)
+		while interrupted(waited) 'waiting'
+			waited = testWaited(child, status: status)
+		end 'waiting'
+		if waited != child or __Raw.loadWord32(status, offset: 0) != 0 then panic("the helper failed")
+	end 'testAwaited'
+
+	function testWaited(child Count, status Count) returns Count
+		#if os(Linux)
+			return __Raw.syscall4(linuxSysWait4, arg1: child, arg2: status, arg3: 0, arg4: 0)
+		#endif
+		#if os(macOS)
+			return checkedInt(__Raw.callImport3("waitpid", arg1: child, arg2: status, arg3: 0))
+		#endif
+	end 'testWaited'
+
+	// testReadable is whether a pipe has something to read now.
+	function testReadable(fd Count) returns bool
+		#if os(Linux)
+			return readableBy(fd, bound: monotonicNanos())
+		#endif
+		#if os(macOS)
+			return pollReadable(fd, timeoutMs: 0)
+		#endif
+	end 'testReadable'
+
+	// testHelper is the forked process's part: the signals of each round, and its writer.
+	function testHelper(words Count, program Count, path String)
+		let byte = keep(wordBytes)
+		for _ in 0 upto testRoundCount 'rounds'
+			pipeByteWritten(testReady(words))
+			let deadline = boundAfter(monotonicNanos(), ms: testRoundMillis)
+			testKilled(program, signal: profileSignal)
+			var writer = openPath(path, flags: testWriting, mode: 0)
+			while failed(writer) 'uncounted'
+				testKilled(program, signal: profileSignal)
+				if monotonicNanos() > deadline then panic("no reader of the FIFO was counted")
+				writer = openPath(path, flags: testWriting, mode: 0)
+			end 'uncounted'
+			if sysWrite(writer, data: __Raw.stringBytes(testWritten), length: __Raw.stringLength(testWritten)) != __Raw.stringLength(testWritten) then panic("the word was not written")
+			closeFd(writer)
+			while not testReadable(pipeFd(testHad(words), writeEnd: false)) 'reading'
+				testKilled(program, signal: profileSignal)
+				if monotonicNanos() > deadline 'lost'
+					write(standardErrorStream, text: "a reader's open lost its writer\n")
+					testKilled(program, signal: testKillSignal)
+					testExited()
+				end 'lost'
+			end 'reading'
+			if readRetrying(pipeFd(testHad(words), writeEnd: false), buffer: byte, length: 1) != 1 then panic("the word was not said to be had")
+		end 'rounds'
+	end 'testHelper'
+
+	// testRounds is the program's part, and whether each reader had the word.
+	function testRounds(words Count, path String) returns bool
+		let buffer = keep(testReadBytes)
+		var all = true
+		for _ in 0 upto testRoundCount 'rounds'
+			if readRetrying(pipeFd(testReady(words), writeEnd: false), buffer: buffer, length: 1) != 1 then panic("no round was ready")
+			let fd = openPath(path, flags: openReadOnly, mode: 0)
+			if failed(fd) then panic("the FIFO was not opened to read")
+			if readRetrying(fd, buffer: buffer, length: testReadBytes) != __Raw.stringLength(testWritten) then all = false
+			closeFd(fd)
+			pipeByteWritten(testHad(words))
+		end 'rounds'
+		return all
+	end 'testRounds'
+#endif
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		print("the program has no scheduler: {schedulerOfThread() == noScheduler}\n")
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		systemPipeMade(testReady(words))
+		systemPipeMade(testHad(words))
+		var refused = 0 as Count
+		let path = "{osTemporaryPath(__Raw.addressOf(refused))}/maxon-profiled-open-{osProcessId()}-{monotonicNanos()}"
+		let cPath = cPathOf(path)
+		if failed(dsFifoMade(cPath)) then panic("the FIFO was not made")
+		freeUncounted(cPath)
+		if not setAction(profileSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalsPastHandler()) then panic("the action of SIGPROF was not set")
+		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalled"))
+		let program = osProcessId()
+		let child = testForked()
+		if child == 0 'helper'
+			testHelper(words, program: program, path: path)
+			testExited()
+		end 'helper'
+		let all = testRounds(words, path: path)
+		testAwaited(child)
+		print("the opens of {testRoundCount} readers had what their writer wrote\n" if all else "a reader had another word\n")
+		print("signals reached the program: {__Raw.loadAcquire(words, offset: testCountOffset) != 0}\n")
+		systemPipeClosed(testReady(words))
+		systemPipeClosed(testHad(words))
+		osDelete(path, takesLink: false, errorAddress: __Raw.addressOf(refused))
+	#endif
+	return 0
+end 'main'
