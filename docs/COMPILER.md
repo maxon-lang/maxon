@@ -8782,6 +8782,14 @@ lives longer) leaves the operation's own code, selected at its place first, with
 constant made an immediate, a comparison made into a branch's flags, a length compared in its box, an address made the
 operand of its load or store.
 
+The same pass then has each store of a constant that needs no register for it read none (`storedconstants.maxon`), and
+removes the constant's move where nothing reads it. On x64 a store whose register holds a constant that it alone reads
+holds the constant as an immediate, where a form does: a word that 32 bits sign-extend to, or the low bytes of any
+constant in a store of 4 bytes or 1, at a displacement or an index. A register that something else reads is stored, since
+an immediate takes more bytes than a register. A 0 stored by an immediate takes a byte or two more than the exclusive or
+and the register's store, and no register. On arm64 every store of a 0 takes the zero register, however many read the
+constant's register.
+
 **Register classes** (`classes.maxon`): the IR keeps no types, so selection gives each IR register its class by what reads
 and writes it (`ClassChoice`): a float operation wants its operands and its result in xmm registers, a constant, a load
 and a store take either, a call's arguments and result, a parameter and a returned value the class their float signature

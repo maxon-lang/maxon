@@ -48,6 +48,7 @@ type DeadCode
 				if self.sweepBlock(fn, b: fn.orderAt(o) as Count) then any = true
 			end 'blocks'
 		end 'rounds'
+		if self.releaseStoredConstants(fn) then any = true
 		if any then self.compact(fn, moves: moves)
 	end 'remove'
 
@@ -105,6 +106,24 @@ type DeadCode
 			if defines(fn.instrs.get(k)) and isVirtual(fn.instrs.get(k).a) then try defAt.set(vregIndex(fn.instrs.get(k).a), value: k) otherwise panic("defAt: index out of range")
 		end 'instrs'
 	end 'countUses'
+
+	// releaseStoredConstants has each store that needs no register for its constant (storedconstants.maxon) read it no more,
+	// and marks the constant's move that nothing reads then, which is whether it marked any. The counts are those the sweeps
+	// left, so no read by a dead instruction is among them.
+	function releaseStoredConstants(mutates self, mutates fn MirFunction) returns bool
+		var marked = false
+		for k in 0 upto fn.instrs.count() 'instrs'
+			if (try dead.get(k) otherwise panic("dead: index out of range")) then continue
+			let released = storeConstant(fn, k: k, defAt: defAt, readCount: readCount)
+			if not released.isSome() then continue
+			let r = released.unwrap()
+			self.countRead(r, adds: false)
+			if table.itemAt(readCount, at: vregIndex(r)) != 0 then continue
+			try dead.set(table.itemAt(defAt, at: vregIndex(r)), value: true) otherwise panic("dead: index out of range")
+			marked = true
+		end 'instrs'
+		return marked
+	end 'releaseStoredConstants'
 
 	// countOperands counts a read of each virtual register an instruction reads, its edge's arguments too, or with adds
 	// false takes the reads back.

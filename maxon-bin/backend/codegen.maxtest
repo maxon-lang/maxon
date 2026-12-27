@@ -698,6 +698,128 @@ test 'a raw access of every width holds a constant of its address up to the edge
 	end 'widths'
 end 'a raw access of every width holds a constant of its address up to the edges of its displacement'
 
+// constantStorer stores value, from one register, as a word at each of the offsets of the box it is given, which it
+// returns.
+function constantStorer(decl ast.FuncID, value ir.Word, offsets Array with Count) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "storer", paramCount: 1)
+	let box = loadedParam(b, param: 0)
+	let stored = b.constant(value)
+	for offset in offsets 'stores'
+		b.storeWord(box, offset: offset, src: stored)
+	end 'stores'
+	b.finish(ir.newRet(box))
+	return b.f
+end 'constantStorer'
+
+// constantByteStorer stores the low byte of value at the address it is given plus 40, and at the address plus its second
+// parameter, each from a register of its own, and returns the address.
+function constantByteStorer(decl ast.FuncID, value ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "storer", paramCount: 2)
+	let base = loadedParam(b, param: 0)
+	let index = loadedParam(b, param: 1)
+	let displaced = b.constant(value)
+	for (distance, stored) in [(b.constant(40), displaced), (index, b.constant(value))] 'stores'
+		let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+		b.emit(ir.newStoreRaw(address, src: stored, width: ir.RawWidth.width8))
+	end 'stores'
+	b.finish(ir.newRet(base))
+	return b.f
+end 'constantByteStorer'
+
+// constantElementStorer stores value as the word element of the buffer it is given at the index it is given.
+function constantElementStorer(decl ast.FuncID, value ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "storer", paramCount: 2)
+	let buffer = loadedParam(b, param: 0)
+	let index = loadedParam(b, param: 1)
+	let stored = b.constant(value)
+	let address = b.reg()
+	b.emit(ir.newElemAddrAt(address, data: buffer, index: index, shift: ir.wordElementShift, disp: ir.noDisplacement))
+	b.emit(ir.newStoreAt(address, src: stored))
+	b.finish(ir.newRet(buffer))
+	return b.f
+end 'constantElementStorer'
+
+// x64HoldsForm is whether code holds an instruction of the form with the displacement and the immediate, whatever its
+// registers.
+function x64HoldsForm(code ByteArray, form X64Form, aux Imm32, imm FullRangeInt) returns bool
+	for first in 0 upto target.x64FirstVector as Count 'first'
+		for second in 0 upto target.x64FirstVector as Count 'second'
+			let index = target.x64RegisterOf(regNumOfCount(second))
+			if index == target.X64Register.rsp then continue 'second'
+			var piece = ByteArray.create(0)
+			encodeMachineForm(piece, form: x64FormID(form), a: target.x64RegisterOf(regNumOfCount(first)), b: index, c: target.X64Register.rax, aux: aux, imm: imm, cond: MCond.overflow)
+			if holdsBytes(code, piece: piece) then return true
+		end 'second'
+	end 'first'
+	return false
+end 'x64HoldsForm'
+
+// x64SetsARegister is whether code moves value into a general register, by the move or, for 0, the exclusive or.
+function x64SetsARegister(code ByteArray, value FullRangeInt) returns bool
+	for r in 0 upto target.x64FirstVector as Count 'registers'
+		let dest = target.x64RegisterOf(regNumOfCount(r))
+		var move = ByteArray.create(0)
+		encodeMovRegImm(move, dest: dest, imm: value)
+		if holdsBytes(code, piece: move) then return true
+		var cleared = ByteArray.create(0)
+		encodeXorReg32Reg32(cleared, dest: dest, src: dest)
+		if value == 0 and holdsBytes(code, piece: cleared) then return true
+	end 'registers'
+	return false
+end 'x64SetsARegister'
+
+// storingCode is the body of f on a target.
+function storingCode(mutates p ast.Project, consumes f ir.IrFunction) returns ByteArray
+	return bodyCode(unitOf(p, f: f))
+end 'storingCode'
+
+// expectImmediateStore requires code to hold the store of imm by the form at the displacement, and to set no register to
+// value.
+function expectImmediateStore(code ByteArray, form X64Form, aux Imm32, imm FullRangeInt, value FullRangeInt)
+	if not x64HoldsForm(code, form: form, aux: aux, imm: imm) or x64SetsARegister(code, value: value) then panic("{value} is not stored by the immediate of {form.name} alone")
+end 'expectImmediateStore'
+
+test 'a constant is stored as an immediate on x64 where one store alone reads it and the field holds it'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	let wordId = addFunction(p, name: "word", errTy: ast.noType)
+	let bytesId = addFunction(p, name: "bytes", errTy: ast.noType)
+	let elementId = addFunction(p, name: "element", errTy: ast.noType)
+	let sharedId = addFunction(p, name: "shared", errTy: ast.noType)
+	let wideId = addFunction(p, name: "wide", errTy: ast.noType)
+	expectImmediateStore(storingCode(p, f: constantStorer(wordId, value: 0, offsets: [40])), form: X64Form.storeBaseDispImm32, aux: 40, imm: 0, value: 0)
+	// The byte of 200 is the signed -56.
+	let bytes = storingCode(p, f: constantByteStorer(bytesId, value: 200))
+	expectImmediateStore(bytes, form: X64Form.storeBaseDispImm8, aux: 40, imm: -56, value: 200)
+	expectImmediateStore(bytes, form: X64Form.storeBaseIndex1DispImm8, aux: 0, imm: -56, value: 200)
+	expectImmediateStore(storingCode(p, f: constantElementStorer(elementId, value: 7)), form: X64Form.storeBaseIndex8DispImm32, aux: 0, imm: 7, value: 7)
+	let shared = storingCode(p, f: constantStorer(sharedId, value: 0, offsets: [40, 64]))
+	if x64HoldsForm(shared, form: X64Form.storeBaseDispImm32, aux: 40, imm: 0) or not x64SetsARegister(shared, value: 0) then panic("a 0 that two stores read is not stored from a register")
+	let past = 4294967296 as FullRangeInt
+	let wide = storingCode(p, f: constantStorer(wideId, value: past as ir.Word, offsets: [40]))
+	if not x64SetsARegister(wide, value: past) then panic("a constant past 32 bits is not stored from a register")
+end 'a constant is stored as an immediate on x64 where one store alone reads it and the field holds it'
+
+test 'every store of a 0 takes the zero register on arm64'
+	var p = ir.irProject(target: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
+	let offsets = [40, 64]
+	let zerosId = addFunction(p, name: "zeros", errTy: ast.noType)
+	let code = storingCode(p, f: constantStorer(zerosId, value: 0, offsets: offsets))
+	for offset in offsets 'stores'
+		var found = false
+		for base in 0 upto target.arm64FirstVector 'bases'
+			var store = ByteArray.create(0)
+			encodeArm64Str64Off(store, src: arm64ZeroRegister, base: target.arm64RegisterOf(regNumOfCount(base)), disp: offset as Imm32)
+			if holdsBytes(code, piece: store) then found = true
+		end 'bases'
+		if not found then panic("no str of xzr at {offset}")
+	end 'stores'
+	for r in 0 upto target.arm64FirstVector 'registers'
+		var move = ByteArray.create(0)
+		encodeArm64MovzRegImm(move, dest: target.arm64RegisterOf(regNumOfCount(r)), imm: 0, shift: 0)
+		if holdsBytes(code, piece: move) then panic("a 0 that only stores read is moved to a register")
+	end 'registers'
+end 'every store of a 0 takes the zero register on arm64'
+
 // Shared is the accesses that the runtime's source shares a word between threads by, each kind made twice at one address:
 // a release store and an acquire load, two atomic adds, exchanges or compare-exchanges, two release stores of a constant that
 // is made between the address and the store, and the plain store and load that the first of them is on x64.
