@@ -1882,6 +1882,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 02:36:40 | 983f0cd8 | A hold that the debugger calls accepted holds | 499433 | 9205 | 8456 | 8419 | 24949220 | 1891.5 | 1980.1 | eric-pc x64-windows | Lint +16.5% since 96e129da | 5003 | 119168 | 2.8 | 1.4 | 1.1 | 25110 | — | 245184391091 (index 95.970109, 9f86c5d8) |
 | 2026-12-27 02:40:02 | a853bcc6 | The comparison with a C header reads a program as one plain value with a digest, and gives every library path it rested on | 500010 | 9190 | 8480 | 8644 | 24963108 | 1879.6 | 1977.0 | eric-pc x64-windows | Lint +16.1% since 96e129da | 5023 | 119168 | 1.0 | 1.3 | 0.4 | 25049 | — | 245487713286 (index 96.017356, 983f0cd8) |
 | 2026-12-27 02:50:14 | 1e5bf6eb | A read of the thread's context on x64 Linux is one move from fs:0 | 499994 | 8931 | 8874 | 8525 | 24962404 | 1880.7 | 1978.1 | eric-pc x64-windows | Lint +16.3% since 96e129da | 5044 | 119168 | 0.7 | 1.5 | 0.7 | 25083 | — | 245085410238 (index 95.885232, a853bcc6) |
+| 2026-12-27 02:55:53 | 7622cd76 | One look at the idle gate ends the MCP server's idle debug sessions and arms its next wait | 500003 | 9020 | 8468 | 8429 | 24962404 | 1882.0 | 1977.8 | eric-pc x64-windows | Lint +16.9% since 96e129da | 5078 | 119168 | 3.8 | 2.3 | 0.3 | 25221 | — | 245017037993 (index 95.885220, 1e5bf6eb) |
 
 ## Accepted rises
 
@@ -2923,6 +2924,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 02:36:40 | 983f0cd8 | eric-pc x64-windows | 6 | 49680919 | 10942.5 | 15515 | 1131.4 | 1.998 | 1.78 | 1.76 | — | 32105273 | 2.000 |
 | 2026-12-27 02:40:02 | a853bcc6 | eric-pc x64-windows | 6 | 49680919 | 10942.5 | 14953 | 1137.0 | 1.998 | 2.26 | 1.85 | — | 32105273 | 2.000 |
 | 2026-12-27 02:50:14 | 1e5bf6eb | eric-pc x64-windows | 6 | 49680919 | 10942.5 | 14546 | 1138.1 | 1.998 | 2.17 | 1.78 | — | 32105273 | 2.000 |
+| 2026-12-27 02:55:53 | 7622cd76 | eric-pc x64-windows | 6 | 49680919 | 10942.5 | 14765 | 1137.0 | 1.998 | 2.37 | 1.82 | — | 32105273 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
