@@ -1866,6 +1866,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 00:11:19 | b1aedd8e | An entry check in a shared function is weighed over all the functions that would share it | 498071 | 9131 | 8361 | 8388 | 24915108 | 1873.8 | 1975.4 | eric-pc x64-windows | Lint +15.7% since 96e129da | 5001 | 117874 | 5.8 | 2.4 | 0.5 | 24838 | — | 244244028843 (index 96.600908, cad1af4a) |
 | 2026-12-27 00:16:15 | c7545727 | The list of commands that the server tests hold breaks the summary of `init` where the help does | 498096 | 9133 | 8454 | 8341 | 24921316 | 1880.2 | 1974.5 | eric-pc x64-windows | Lint +15.5% since 96e129da | 5032 | 118798 | 0.8 | 2.0 | 0.8 | 24816 | — | 244353938450 (index 96.692702, b1aedd8e) |
 | 2026-12-27 00:23:45 | ad92732e | maxon mcp serves MCP 2026-07-28, skills, debug session handles and described tools | 498245 | 8968 | 8616 | 8257 | 24938532 | 1886.2 | 1976.7 | eric-pc x64-windows | Lint +15.6% since 96e129da | 5000 | 118798 | 3.9 | 2.3 | 0.9 | 24861 | — | 244699534902 (index 96.785292, c7545727) |
+| 2026-12-27 00:32:39 | 32f04c98 | The vectors that awaited publication are published: canra/http-client v4, url v4, x509 v4 and json v6 | 498245 | 9441 | 8629 | 8665 | 24938532 | 1876.5 | 1972.8 | eric-pc x64-windows | Lint +17.6% since 96e129da | 5135 | 118798 | 3.3 | 0.5 | 0.3 | 25286 | — | 244922301363 (index 96.869254, ad92732e) |
 
 ## Accepted rises
 
@@ -2891,6 +2892,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 00:11:19 | b1aedd8e | eric-pc x64-windows | 6 | 50724845 | 10959.1 | 14640 | 1137.5 | 1.998 | 1.98 | 1.78 | — | 33261068 | 2.000 |
 | 2026-12-27 00:16:15 | c7545727 | eric-pc x64-windows | 6 | 50794951 | 10968.6 | 14718 | 1131.2 | 1.998 | 2.04 | 1.79 | — | 33261068 | 2.000 |
 | 2026-12-27 00:23:45 | ad92732e | eric-pc x64-windows | 6 | 50794895 | 10968.6 | 14921 | 1129.1 | 1.998 | 2.20 | 1.82 | — | 33261036 | 2.000 |
+| 2026-12-27 00:32:39 | 32f04c98 | eric-pc x64-windows | 6 | 50794895 | 10968.6 | 15250 | 1132.9 | 1.998 | 2.16 | 1.80 | — | 33261036 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
