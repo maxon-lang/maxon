@@ -1,0 +1,238 @@
+// How the scheduler lane (fuzzscheduler.maxon) goes on past a seed that ends its process, as a panic of the model does. One worker at
+// a time runs the lane, since the harnesses that it holds built take the memory of a run and its seeds every processor. It prints
+// what the lane finds itself, and records what the run of each seed came to as the run ends. A worker that ends before the lane is over
+// is followed by one that takes the runs its record holds and makes the others.
+//
+// The worker runs several seeds at once, so a panic does not say which of them it is of. The supervisor runs each seed that the worker had
+// in hand again alone, in a worker of its own: a run on the model is the same run every time, so the one that ended the worker ends its
+// own too. That end is recorded as what the seed came to, a failure.
+
+// laneDeadlineMs ends no lane that anyone waits for: how long a lane may run is its caller's to say.
+let laneDeadlineMs = 30 * 24 * 60 * 60 * 1000 as WaitDeadlineMs
+
+let begunPrefix = "begun-"
+
+let endedPrefix = "ended-"
+
+let aloneName = "alone"
+
+let reportedName = "reported"
+
+let finishedName = "finished"
+
+// LaneRecord is the directory in which a worker of the lane records what its supervisor, or the worker after it, goes on from.
+type LaneRecord
+	var directory as String
+
+	static function at(directory String) returns LaneRecord
+		return LaneRecord{directory: directory.clone()}
+	end 'at'
+
+	function file(name String) returns String
+		return FilePath.joinedSpelling(directory, name: name)
+	end 'file'
+
+	// number is what the file name says, none where it is not there.
+	function number(name String) returns Option with Count
+		let text = project.readTextFile(self.file(name))
+		if not text.isSome() then return Option.none
+		return parseSeed(text.unwrap())
+	end 'number'
+
+	function write(name String, text String)
+		if not wroteKeptFile(self.file(name), text: text) then printError("fuzz: cannot record {name} in {directory}\n")
+	end 'write'
+
+	// begins has seed in hand from here until ends, with the notice that is given where it has not passed.
+	function begins(seed Count, notice String)
+		self.write("{begunPrefix}{seed}", text: notice)
+	end 'begins'
+
+	function ends(seed Count, run SeedRun)
+		var w = table.CacheWriter.new()
+		storeSeedRun(w, v: run)
+		let name = "{endedPrefix}{seed}"
+		try File.writeBinary(FilePath.init(self.file(name)), content: w.finish()) otherwise 'unwritten'
+			printError("fuzz: cannot record {name} in {directory}\n")
+		end 'unwritten'
+	end 'ends'
+
+	// ended is what the run of seed came to, or none where none has ended. A worker that dies may leave the file cut.
+	function ended(seed Count) returns Option with SeedRun
+		let bytes = try File.readBinary(FilePath.init(self.file("{endedPrefix}{seed}"))) otherwise return Option.none
+		var r = table.CacheReader.of(String.from(bytes))
+		let run = SeedRun.cacheLoad(r)
+		if r.broken or not r.atEnd() then return Option.none
+		return Option.some(run)
+	end 'ended'
+
+	// inHand are the seeds that a worker began and did not end, in their order.
+	function inHand() returns project.CountList
+		var seeds = project.CountList.create(0)
+		for entry in (try Directory.list(FilePath.init(directory)) otherwise panic("fuzz: the record {directory} cannot be listed")) 'entries'
+			let name = entry.filename().clone()
+			let digits = try name.cutPrefix(begunPrefix) otherwise continue 'entries'
+			let seed = parseSeed(digits)
+			if not seed.isSome() then panic("fuzz: the record {directory} holds {entry.path}, which names no seed")
+			if not self.ended(seed.clone().unwrap()).isSome() then seeds.push(seed.unwrap())
+		end 'entries'
+		seeds.sort()
+		return seeds
+	end 'inHand'
+
+	function noticeOf(seed Count) returns String
+		return match consumes project.readTextFile(self.file("{begunPrefix}{seed}")) 'notice'
+			some(text) gives text
+			none gives panic("fuzz: seed {seed} is in hand and has no notice")
+		end 'notice'
+	end 'noticeOf'
+
+	// alone is the seed that the worker is to run and no other, or none for a worker of the lane.
+	function alone() returns Option with Count
+		return self.number(aloneName)
+	end 'alone'
+
+	// reported is the first seed whose report no worker has printed, or none before the first batch of them.
+	function reported() returns Option with Count
+		return self.number(reportedName)
+	end 'reported'
+
+	function reports(next Count)
+		self.write(reportedName, text: "{next}")
+	end 'reports'
+
+	// finished is the code that a worker had for the whole lane, or none where none came to its end.
+	function finished() returns Option with Count
+		return self.number(finishedName)
+	end 'finished'
+
+	function finishes(code ExitCode)
+		self.write(finishedName, text: "{code}")
+	end 'finishes'
+end 'LaneRecord'
+
+// LaneEnd is how a worker of the lane ended, and what it wrote on standard error where its supervisor reads that.
+type LaneEnd
+	var status as TerminationStatus
+	var said as String
+
+	static function make(consumes status TerminationStatus, consumes said String) returns LaneEnd
+		return LaneEnd{status: status, said: said}
+	end 'make'
+end 'LaneEnd'
+
+// LaneWorkers runs the workers of the lane.
+interface LaneWorkers
+	// ranLane has a worker run what options.record leaves of the lane. Its standard error is the supervisor's own, so that a notice is seen
+	// as it is given, or, where hears says so, read.
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+end 'LaneWorkers'
+
+extension CompilerWorkers implements LaneWorkers
+	// The pins of the lane's runs are derived from its first seed where none is named, so the worker takes the environment as it is.
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		var config = Configuration.create(Executable.path(compiler.clone()), deadline: laneDeadlineMs)
+		config.arguments = workerArguments(options, first: options.first, count: options.count)
+		config.endsTreeAtExit = true
+		config.standardOutput = OutputDestination.inherit
+		if not hears then config.standardError = OutputDestination.inherit
+		let out = try config.run() otherwise (e) 'unended'
+			throw WorkerRefusal.unrunnable(e.displayReason())
+		end 'unended'
+		return LaneEnd.make(out.status.clone(), said: out.stderr.clone())
+	end 'ranLane'
+end 'CompilerWorkers'
+
+// laneEnd is how a worker of the lane ended, or none, said, where none could be run.
+function laneEnd(options FuzzOptions, workers W, hears bool) uses W returns Option with LaneEnd where W implements LaneWorkers
+	let ended = try workers.ranLane(options, hears: hears) otherwise (refusal) 'unrunnable'
+		match refusal 'refusal'
+			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
+		end 'refusal'
+		return Option.none
+	end 'unrunnable'
+	// An order ends the worker too: nothing is made of how it ended then.
+	scratch.runsOn(options.base.scratches)
+	return Option.some(ended)
+end 'laneEnd'
+
+// supervisedLane runs the lane in workers, one after the other, until one ends with every seed's run made or taken.
+function supervisedLane(options FuzzOptions, workers W) uses W returns ExitCode where W implements LaneWorkers
+	if not madeRecord(options) then return fuzzFailedExitCode
+	let record = LaneRecord.at(options.record)
+	var unblamed = false
+	while true 'workers'
+		let ran = laneEnd(options, workers: workers, hears: false)
+		if not ran.isSome() then return fuzzFailedExitCode
+		let status = ran.unwrap().status.clone()
+		let finished = record.finished()
+		if finished.isSome() 'finished'
+			let code = target.shellExitCodeOf(status)
+			if code as Count != finished.unwrap() 'unended'
+				printError("fuzz: the lane was over, and its process {target.endWords(status)}\n")
+				return fuzzFailedExitCode
+			end 'unended'
+			return diagnosticsExitCode if code == 0 and unblamed else code
+		end 'finished'
+		scratch.removeEndedScratches()
+		let seeds = record.inHand()
+		if seeds.isEmpty() 'none'
+			printError("fuzz: the lane's process {target.endWords(status)} with no seed in hand, so there is none to pass over\n")
+			return fuzzFailedExitCode
+		end 'none'
+		let named = "the lane's process {target.endWords(status)} with {seedsText(seeds)} in hand"
+		printError("fuzz: {named}, each of which runs again alone\n")
+		let blame = blamedSeeds(options, workers: workers, record: record, seeds: seeds)
+		if blame == Blame.unrunnable then return fuzzFailedExitCode
+		if blame == Blame.unfound 'unfound'
+			print("fuzz: {named}, and none of them ends one alone: the fault is of runs that go on at once, or of the host\n")
+			unblamed = true
+		end 'unfound'
+	end 'workers'
+	panic("fuzz: the lane has no end")
+end 'supervisedLane'
+
+// seedsText names seeds in a line.
+function seedsText(seeds project.CountList) returns String
+	if seeds.count() == 1 then return "seed {table.itemAt(seeds, at: 0)}"
+	var text = "seeds"
+	for (i, seed) in seeds.enumerated() 'seeds'
+		var before = ", "
+		if i == 0 then before = " "
+		if i > 0 and table.successor(i as Count) == seeds.count() then before = " and "
+		text = "{text}{before}{seed}"
+	end 'seeds'
+	return text
+end 'seedsText'
+
+// Blame is what the runs alone of the seeds that a worker had in hand say.
+enum Blame
+	// blamed is that at least one of the seeds ended its own worker too.
+	blamed
+	// unfound is that each of them ended with its worker going on.
+	unfound
+	unrunnable
+end 'Blame'
+
+// blamedSeeds runs each of seeds again alone. One that ends its worker is given its notice and that end as what it came to. Every one of
+// them has ended then, so the worker after goes on.
+function blamedSeeds(options FuzzOptions, workers W, record LaneRecord, seeds project.CountList) uses W returns Blame where W implements LaneWorkers
+	var blame = Blame.unfound
+	for seed in seeds 'seeds'
+		record.write(aloneName, text: "{seed}")
+		let ran = laneEnd(options, workers: workers, hears: true)
+		if not ran.isSome() then return Blame.unrunnable
+		let alone = ran.unwrap()
+		if record.ended(seed).isSome() 'innocent'
+			if alone.said != "" then printError(alone.said)
+			continue 'seeds'
+		end 'innocent'
+		scratch.removeEndedScratches()
+		printError(record.noticeOf(seed))
+		record.ends(seed, run: SeedRun.ofLostProcess("its run ended the lane's process, which {target.endWords(alone.status)}: {trimSpace(alone.said)}"))
+		if not record.ended(seed).isSome() then return Blame.unrunnable
+		blame = Blame.blamed
+	end 'seeds'
+	if not project.deleteFile(record.file(aloneName)) then return Blame.unrunnable
+	return blame
+end 'blamedSeeds'

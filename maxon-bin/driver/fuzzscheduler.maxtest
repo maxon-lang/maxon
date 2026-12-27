@@ -109,3 +109,139 @@ test 'a lane names a failing seed while its batch runs, so one that is ended the
 	Expect.isTrue(first.startsWith(noticeStart) and first.contains(" of red has not passed; replay: "), message: first)
 	Expect.equal(stdout, expected: "", message: "the batch had ended")
 end 'a lane names a failing seed while its batch runs, so one that is ended there has told of it'
+
+// plantedAtOnce is how many seeds a planted worker has in hand at once.
+let plantedAtOnce = 3 as Count
+
+typealias RunTexts = Array with String
+
+// PlantedLane stands for the workers of a lane. A worker of it takes the seeds that its record holds no end of plantedAtOnce at a time, and
+// ends as a panic does with all of them in hand where one of them is of ends, or, the first time, of crowded: that one ends no worker that it
+// has to itself.
+type PlantedLane implements LaneWorkers
+	var ends as project.CountList
+	var crowded as project.CountList
+	// starts is whether a worker comes to its first seed before it ends.
+	var starts as bool
+
+	static function of(consumes ends project.CountList, consumes crowded project.CountList, starts bool = true) returns PlantedLane
+		return PlantedLane{ends: ends, crowded: crowded, starts: starts}
+	end 'of'
+
+	function ranLane(options FuzzOptions, hears bool) returns LaneEnd throws WorkerRefusal
+		if not isMarkedRecord(options.record) then panic("fuzz scheduler: a worker was given a record that its supervisor did not make")
+		if not starts then return LaneEnd.make(TerminationStatus.exited(fuzzFailedExitCode as ExitInt), said: "")
+		let record = LaneRecord.at(options.record)
+		let alone = record.alone()
+		if hears != alone.isSome() then panic("fuzz scheduler: the supervisor reads the errors of a run alone, and no other's")
+		if alone.isSome() then return self.took(record, seeds: [alone.unwrap()] as project.CountList, atOnce: false)
+		var failures = 0 as Count
+		var seed = options.first
+		let last = try options.first + options.count otherwise panic("fuzz scheduler: the seeds pass the largest number")
+		while seed < last 'seeds'
+			var seeds = project.CountList.create(0)
+			while seed < last and seeds.count() < plantedAtOnce 'takes'
+				let made = record.ended(seed)
+				if not made.isSome() then seeds.push(seed)
+				if made.isSome() and made.unwrap().kind != ModelVerdictKind.passed then failures = table.successor(failures)
+				seed = table.successor(seed)
+			end 'takes'
+			let ran = self.took(record, seeds: seeds, atOnce: true)
+			if not ran.status.isSuccess() then return ran
+		end 'seeds'
+		let code = diagnosticsExitCode if failures > 0 else 0 as ExitCode
+		record.finishes(code)
+		return LaneEnd.make(TerminationStatus.exited(code as ExitInt), said: "")
+	end 'ranLane'
+
+	// took is how a worker goes on from having seeds in hand: ended by one of them, or with each of them ended.
+	function took(record LaneRecord, seeds project.CountList, atOnce bool) returns LaneEnd
+		for seed in seeds 'begun'
+			record.begins(seed, notice: "")
+		end 'begun'
+		for seed in seeds 'ends'
+			if ends.contains(seed) or (atOnce and crowded.contains(seed)) then return LaneEnd.make(TerminationStatus.exited(fuzzFailedExitCode as ExitInt), said: "panic: model: planted for seed {seed}\n")
+		end 'ends'
+		for seed in seeds 'ended'
+			record.ends(seed, run: SeedRun.waiting())
+		end 'ended'
+		return LaneEnd.make(TerminationStatus.exited(0), said: "")
+	end 'took'
+end 'PlantedLane'
+
+// PlantedEnd is what a supervised lane of planted workers came to: its code, and the seeds that did not pass with how each ended.
+type PlantedEnd
+	var code as ExitCode
+	var failed as project.CountList
+	var texts as RunTexts
+
+	static function of(workers PlantedLane, seeds Count) returns PlantedEnd
+		var process = TestProcess.start()
+		var options = FuzzOptions.new(process.options(checkoutHome()))
+		options.record = recordDirectory("lane-record")
+		options.count = seeds
+		let code = supervisedLane(options, workers: workers)
+		let record = LaneRecord.at(options.record)
+		var failed = project.CountList.create(0)
+		var texts = RunTexts.create(0)
+		let last = try options.first + seeds otherwise panic("fuzz scheduler: the seeds pass the largest number")
+		for seed in options.first upto last 'seeds'
+			let run = record.ended(seed)
+			if not run.isSome() 'lost'
+				if code != fuzzFailedExitCode then panic("fuzz scheduler: seed {seed} was not run")
+				continue 'seeds'
+			end 'lost'
+			if run.clone().unwrap().kind == ModelVerdictKind.passed then continue 'seeds'
+			failed.push(seed)
+			texts.push(run.unwrap().ended.clone())
+		end 'seeds'
+		removeKept(options.record)
+		process.ended()
+		return PlantedEnd{code: code, failed: failed, texts: texts}
+	end 'of'
+end 'PlantedEnd'
+
+let plantedLaneSeeds = 12 as Count
+
+test 'a seed whose run ends the process of the lane is told from those beside it, fails, and the other seeds go on'
+	// Seeds 5 and 6 are in hand at once.
+	let came = PlantedEnd.of(PlantedLane.of([5, 6, 11] as project.CountList, crowded: project.CountList.create(0)), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: diagnosticsExitCode)
+	Expect.equal(seedsText(came.failed), expected: "seeds 5, 6 and 11")
+	for (i, seed) in came.failed.enumerated() 'failed'
+		Expect.contains(came.texts.get(i), needle: "exited with 2: panic: model: planted for seed {seed}", message: "how the run of the seed ended")
+	end 'failed'
+end 'a seed whose run ends the process of the lane is told from those beside it, fails, and the other seeds go on'
+
+test 'an end of the lane that no seed gives alone fails the lane and no seed'
+	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: [4] as project.CountList), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: diagnosticsExitCode)
+	Expect.equal(came.failed.count(), expected: 0)
+end 'an end of the lane that no seed gives alone fails the lane and no seed'
+
+test 'a lane whose process ends with no seed in hand ends there'
+	let came = PlantedEnd.of(PlantedLane.of(project.CountList.create(0), crowded: project.CountList.create(0), starts: false), seeds: plantedLaneSeeds)
+	Expect.equal(came.code, expected: fuzzFailedExitCode)
+end 'a lane whose process ends with no seed in hand ends there'
+
+test 'what a record holds of a seed is its run, and a file that was cut holds none'
+	var process = TestProcess.start()
+	let record = LaneRecord.at(recordDirectory("lane-cut"))
+	if not markRecord(record.directory) then panic("fuzz scheduler: no directory for the record")
+	record.begins(7, notice: "seed 7\n")
+	record.begins(8, notice: "seed 8\n")
+	record.begins(9, notice: "seed 9\n")
+	record.ends(8, run: SeedRun.ofLostProcess("two\nlines"))
+	record.ends(9, run: SeedRun.waiting())
+	let whole = try File.readBinary(FilePath.init(record.file("{endedPrefix}8"))) otherwise panic("fuzz scheduler: the end of seed 8 cannot be read")
+	Expect.equal(record.ended(8).unwrap().ended, expected: "two\nlines")
+	Expect.equal(seedsText(record.inHand()), expected: "seed 7")
+	for length in 0 upto whole.count() 'cuts'
+		try File.writeBinary(FilePath.init(record.file("{endedPrefix}8")), content: whole.slice(0, endIndex: length)) otherwise panic("fuzz scheduler: the end of seed 8 cannot be cut")
+		Expect.isTrue(not record.ended(8).isSome(), message: "a record cut to {length} bytes")
+	end 'cuts'
+	Expect.equal(seedsText(record.inHand()), expected: "seeds 7 and 8")
+	Expect.equal(record.noticeOf(7), expected: "seed 7\n")
+	removeKept(record.directory)
+	process.ended()
+end 'what a record holds of a seed is its run, and a file that was cut holds none'

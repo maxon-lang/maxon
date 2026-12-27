@@ -660,7 +660,14 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
 	end 'invalid'
 	var options = read.unwrap()
-	if options.lane == FuzzLane.scheduler then return schedulerLane(options)
+	if options.record != "" and not isMarkedRecord(options.record) 'unmarked'
+		printError("fuzz: {commandline.fuzzWorkerFlag}{options.record} names a directory that no fuzz run made, and a worker records only in one that its run made for it\n")
+		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
+	end 'unmarked'
+	if options.lane == FuzzLane.scheduler 'scheduler'
+		if options.record == "" then return try fuzzSupervisor(options)
+		return schedulerLane(options)
+	end 'scheduler'
 	let found = laneLibrary(options.base.home, lane: options.lane)
 	if not found.isSome() 'noLibrary'
 		printError("fuzz: no {project.compilerDirName}/{fuzzDirName}/{options.lane.libraryFile().unwrap()} in the compiler's directory or above it\n")
@@ -676,13 +683,7 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 		if result != 0 then printError("{fuzzRerunNote(options, first: options.first, count: options.count)}\n")
 		return result
 	end 'services'
-	if options.record != "" 'worker'
-		if not isMarkedRecord(options.record) 'unmarked'
-			printError("fuzz: {commandline.fuzzWorkerFlag}{options.record} names a directory that no fuzz run made, and a worker records only in one that its run made for it\n")
-			return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
-		end 'unmarked'
-		return try fuzzWorker(options, library: library)
-	end 'worker'
+	if options.record != "" then return try fuzzWorker(options, library: library)
 	return try fuzzSupervisor(options)
 end 'fuzzCommand'
 
@@ -1386,7 +1387,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			proofs or
 			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: shared, tally: one)
 			services or
-			scheduler then panic("fuzz: the services and scheduler lanes run no worker")
+			scheduler then panic("fuzz: the services and scheduler lanes run no worker of a chunk")
 		end 'lane'
 		for held in written.others 'beside'
 			for clean in [CleanProgram.emptied, CleanProgram.parted] as CleanPrograms 'kinds'
@@ -1418,7 +1419,7 @@ function workerLibraries(options FuzzOptions) returns FixLibraries
 		modules or
 		stacks gives noFixLibraries()
 		services or
-		scheduler panic("fuzz: the services and scheduler lanes run no worker")
+		scheduler panic("fuzz: the services and scheduler lanes run no worker of a chunk")
 	end 'lane'
 end 'workerLibraries'
 
@@ -1469,7 +1470,7 @@ typealias CleanPrograms = Array with CleanProgram
 // fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
 // error, which ends the process it happens in, is only one failed program: the worker's record says which, and the rest of
 // its chunk is run again by new workers. Every worker is the run's copy of the compiler (checkout.compilerOfRun), in the run's
-// scratch directory.
+// scratch directory. The scheduler lane's workers take its seeds otherwise (supervisedLane).
 function fuzzSupervisor(mutates options FuzzOptions) returns ExitCode throws ast.OutputRefusal
 	let runScratch = try Scratch.make(options.base.scratches, store: options.base.store, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
 	options.record = FilePath.joinedSpelling(runScratch.directory, name: recordDirName)
@@ -1478,7 +1479,8 @@ function fuzzSupervisor(mutates options FuzzOptions) returns ExitCode throws ast
 		printError("fuzz: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
 		return fuzzFailedExitCode
 	end 'uncopied'
-	let code = supervisedChunks(options, workers: CompilerWorkers.of(compiler))
+	let workers = CompilerWorkers.of(compiler)
+	let code = supervisedLane(options, workers: workers) if options.lane == FuzzLane.scheduler else supervisedChunks(options, workers: workers)
 	if runScratch.finish() > 0 then return fuzzFailedExitCode
 	return code
 end 'fuzzSupervisor'
@@ -1532,6 +1534,7 @@ function seedArguments(options FuzzOptions, first Count, count Count) returns St
 	if options.native then args.push(commandline.fuzzNativeFlag)
 	if options.stackMoves > 0 then args.push("{commandline.moveStacksFlag}{options.stackMoves}")
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
+	if options.listsRaces then args.push(commandline.listRacesFlag)
 	let laneFlag = options.lane.flag()
 	if laneFlag.isSome() then args.push(laneFlag.unwrap())
 	return args
@@ -1585,17 +1588,20 @@ type WorkerHeard
 	end 'make'
 end 'WorkerHeard'
 
+// madeRecord makes the directory of options.record for a worker to record in, and says whether it could.
+function madeRecord(options FuzzOptions) returns bool
+	scratch.writingBegun(options.base.scratches)
+	let marked = markRecord(options.record)
+	scratch.placingEnded(options.base.scratches)
+	if not marked then printError("fuzz: cannot make a worker's record directory {options.record}\n")
+	return marked
+end 'madeRecord'
+
 // heardWorker has a worker run the seeds from first, count of them, recorded in options.record, and reads what it wrote: its
 // counts and the seeds it hands over, every other line printed. again is the seed that this is a second run of. A worker that
 // gives its counts and does not exit fails the run. None where no worker could be run.
 function heardWorker(options FuzzOptions, workers W, first Count, count Count, again Option with OverrunSeed, mutates tally FuzzTally) uses W returns Option with WorkerHeard where W implements ChunkWorkers
-	scratch.writingBegun(options.base.scratches)
-	let marked = markRecord(options.record)
-	scratch.placingEnded(options.base.scratches)
-	if not marked 'unmade'
-		printError("fuzz: cannot make a worker's record directory {options.record}\n")
-		return Option.none
-	end 'unmade'
+	if not madeRecord(options) then return Option.none
 	let run = try workers.ranWorker(options, first: first, count: count) otherwise (refusal) 'unrunnable'
 		match refusal 'refusal'
 			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
