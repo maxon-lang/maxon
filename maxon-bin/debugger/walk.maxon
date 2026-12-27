@@ -582,7 +582,7 @@ type FrameWalk
 			torn then return Option.none
 			recorded then break
 		end 'door'
-		let recorded = self.systemEntry(memory, base: base)
+		let recorded = self.systemEntry(memory, base: base, sp: seed.sp)
 		if recorded.isSome() then return recorded
 		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
@@ -711,12 +711,16 @@ type FrameWalk
 		end 'original'
 	end 'returnedTo'
 
-	// A record whose pc, its validity flag, is 0 is no record, whatever its sp and fp hold.
-	function systemEntry(memory M, base Option with Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
-		return match record 'record'
-			some(r) gives self.recordedEntry(memory, context: self.contextOf(memory, base: base), place: r)
-			none gives Option.none
-		end 'record'
+	// systemEntry is the code that called the outermost door, for code at a stack pointer. A record whose pc, its validity flag, is 0 is no
+	// record, whatever its sp and fp hold, and one of a door used later than that code, as by a signal's handler over it, is not the code's.
+	function systemEntry(memory M, base Option with Count, sp Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+		if not record.isSome() then return Option.none
+		let place = record.clone().unwrap()
+		let context = self.contextOf(memory, base: base)
+		if context == 0 then return Option.none
+		let called = place.calledAt(memory, context: context)
+		if called.isSome() and doorStands(self.stackPlaceIn(memory, context: context, sp: called.unwrap()), code: self.stackPlaceIn(memory, context: context, sp: sp)) == DoorStands.later then return Option.none
+		return self.recordedEntry(memory, context: context, place: place)
 	end 'systemEntry'
 
 	function recordedEntry(memory M, context Count, place SystemRecord) uses M returns Option with PhysicalFrame where M implements ProgramMemory

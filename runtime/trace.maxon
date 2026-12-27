@@ -264,6 +264,9 @@ end 'workerFrame'
 // mostNestedDoors is far past the doors that a thread uses in one another.
 let mostNestedDoors = 64 as Count
 
+// chainEnded is no frame record's address: a walk that comes to it ends or goes on at a door.
+let chainEnded = 0 as Count
+
 // noDoor is what the list of nested doors ends with (contextNestedDoorOffset).
 let noDoor = 0 as Count
 
@@ -563,12 +566,13 @@ end 'isStubStart'
 // (tracebackWithRuntime); what the first walk left in the line, the head and calls outside, is made again, unless the calls outside
 // filled the line and are written out. A list without a line leaves the head out. Go's traceback1 and traceback2.
 function traceFrames(line Count, at Count, g Count, first Count, registers Count, fp Count, low Count, high Count)
+	let context = __Raw.threadContext()
+	let from = fp if calledByProgram(registers, low: low, high: high) else frameBehind(context, g: g, place: first, frame: fp, low: low, high: high)
 	var calls = 1 as Count
-	var frame = fp
+	var frame = from
 	var least = low
 	var most = high
 	var slot = 0 as Count
-	let context = __Raw.threadContext()
 	while nextFrameRecord(context, g: g, frame: frame, low: least, high: most, slot: slot) 'counted'
 		calls = __Raw.wrappingAdd(calls, right: 1)
 	end 'counted'
@@ -581,7 +585,7 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 		var place = first
 		// pastHead is the call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
 		var pastHead = __Raw.wrappingSub(0, right: traceEndCalls)
-		frame = fp
+		frame = from
 		least = low
 		most = high
 		past = at
@@ -592,7 +596,7 @@ function traceFrames(line Count, at Count, g Count, first Count, registers Count
 			end 'full'
 			if pastHead >= leftOut 'kept'
 				past = traceCall(line, at: past, place: place)
-				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceCaller(line, at: past, g: g, first: first, registers: registers, fp: fp, low: low, high: high)
+				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceCaller(line, at: past, g: g, first: first, registers: registers, fp: from, low: low, high: high)
 			end 'kept' else if pastHead == 0 'cut'
 				past = traceItem(line, at: past)
 				__Raw.storeWord32(line, offset: past, value: leftOutStart)
@@ -619,7 +623,7 @@ end 'traceFrames'
 // program's code made: the system's may have a 0 there anywhere.
 function leavesOut(context Count, g Count, place Count, frame Count, low Count, high Count) returns bool
 	if isRecord(frame, low: low, high: high) then return false
-	if goesOnOver(context, g: g, high: high) 'over'
+	if goesOnOver(context, g: g, low: low, high: high) 'over'
 		if frame == high then return false
 		var torn as bool
 		_ = doorOver(context, g: g, sp: low, torn: torn)
@@ -738,7 +742,7 @@ function likelyReturn(g Count, registers Count, fp Count, low Count, high Count)
 	var slot = 0 as Count
 	var listed = noReturn
 	if nextFrameRecord(__Raw.threadContext(), g: g, frame: frame, low: least, high: most, slot: slot) 'framed'
-		if most == high then past = __Raw.wrappingSub(slot, right: frameReturnOffset)
+		if slot >= low and slot < high then past = __Raw.wrappingSub(slot, right: frameReturnOffset)
 		listed = returnHeld(g, slot: slot)
 	end 'framed'
 	var returned = listed
@@ -906,15 +910,14 @@ end 'frameWordsBytes'
 // above, as the 0 of the deepest frame is (emitDeepestFrame), and what it leaves out by that, leavesOut tells. A high below one record's
 // room, as the 0 of a stack whose bound nothing wrote, holds none.
 //
-// Where the chain ends on context's thread's own stack, below the frame record of the call that left the green thread's (runningStack),
-// the walk goes on at the door in whose call it ended, since the system's code keeps in the frame pointer what it likes: at the frame record of
-// one used in that call (doorOver), and else where the call left the green thread's stack, by the thread's system record. Go's unwinder goes so
-// from systemstack to the M's curg.
+// Where the chain ends on context's thread's own stack in the call of a door (goesOnOver), as it does behind the system's code (frameBehind),
+// the walk goes on at that door: at the frame record of a nested one (doorOver), and else where the outermost was called, on the green thread's
+// stack or on this one, by the thread's system record. Go's unwinder goes so from systemstack to the M's curg.
 function nextFrameRecord(context Count, g Count, mutates frame Count, mutates low Count, mutates high Count, mutates slot Count) returns bool
 	var record = frame
 	if not isRecord(record, low: low, high: high) 'ended'
 		slot = 0
-		if not goesOnOver(context, g: g, high: high) then return false
+		if not goesOnOver(context, g: g, low: low, high: high) then return false
 		var torn as bool
 		record = doorOver(context, g: g, sp: low, torn: torn)
 		if record == noDoor 'outermost'
@@ -922,20 +925,64 @@ function nextFrameRecord(context Count, g Count, mutates frame Count, mutates lo
 			slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
 			frame = __Raw.loadWord(left, offset: systemRecordFpOffset)
 			low = __Raw.loadWord(left, offset: systemRecordSpOffset)
-			high = spanEnd(switchedStackSpan(g))
+			if g != noGreen and leftGreenStack(context, g: g) then high = spanEnd(switchedStackSpan(g))
 			return true
 		end 'outermost'
 	end 'ended'
 	slot = __Raw.wrappingAdd(record, right: frameReturnOffset)
 	frame = __Raw.loadWord(record, offset: 0)
 	low = __Raw.wrappingAdd(record, right: frameRecordBytes)
+	frame = frameBehind(context, g: g, place: placeOfCall(returnHeld(g, slot: slot)), frame: frame, low: low, high: high)
 	return true
 end 'nextFrameRecord'
 
-// goesOnOver is whether a walk that ends below a bound goes on where context's thread left the stack of the green thread g.
-function goesOnOver(context Count, g Count, high Count) returns bool
-	return g != noGreen and context != noThread and leftGreenStack(context, g: g) and high == threadBound(context, g: g)
+// goesOnOver is whether a walk that has come to low, below a bound, and ends there goes on at a door that context's thread is in the call of:
+// where a call left the stack of the green thread g, or where one was made on the thread's own stack above low. The record of an earlier call
+// says so by its pc (recordedCall), and that of a later one, as the door by which a fault's handler lists has, by lying below low or on the
+// signal stack.
+function goesOnOver(context Count, g Count, low Count, high Count) returns bool
+	if context == noThread or not recordedCall(context) then return false
+	if g != noGreen and leftGreenStack(context, g: g) then return high == threadBound(context, g: g)
+	let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+	return high == __Raw.loadWord(context, offset: contextStackRootOffset) and low < called and called <= high
 end 'goesOnOver'
+
+// frameBehind is the frame pointer that a walk goes on from behind a call at place. The system's code may have any address of the live stack
+// there, and what lies at it need be no frame record. So behind such code a walk whose door is certain goes by the frame pointer only where the
+// records lead to that door's own, and else at the door itself (chainEnded).
+function frameBehind(context Count, g Count, place Count, frame Count, low Count, high Count) returns Count
+	if inCode(place) or not goesOnOver(context, g: g, low: low, high: high) then return frame
+	var torn as bool
+	var door = doorOver(context, g: g, sp: low, torn: torn)
+	if torn then return frame
+	if door == noDoor 'outermost'
+		let called = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+		door = high if g != noGreen and leftGreenStack(context, g: g) else __Raw.wrappingSub(called, right: frameRecordBytes)
+	end 'outermost'
+	return frame if leadsToRecord(frame, record: door, low: low, high: high) else chainEnded
+end 'frameBehind'
+
+// leadsToRecord is whether the chain of frame records from frame comes to a record.
+function leadsToRecord(frame Count, record Count, low Count, high Count) returns bool
+	var at = frame
+	var least = low
+	while at < record and isRecord(at, low: least, high: high) 'records'
+		least = __Raw.wrappingAdd(at, right: frameRecordBytes)
+		at = __Raw.loadWord(at, offset: 0)
+	end 'records'
+	return at == record
+end 'leadsToRecord'
+
+// calledByProgram is whether code outside the program's, which registers say was stopped at the stack pointer low, seems to have been called by
+// the program's with no door: a call of an address that holds no code. Its caller's frame is then in the frame pointer.
+function calledByProgram(registers Count, low Count, high Count) returns bool
+	if registers == noRegisters or registers == savedRegisters or high == noStackTop then return false
+	#if arch(arm64)
+		return inCode(placeOfCall(__Raw.loadWord(signalLinkAddress(registers), offset: 0)))
+	#else
+		return stoppedStackPointer(registers) == low and inCode(placeOfCall(__Raw.loadWord(low, offset: 0)))
+	#endif
+end 'calledByProgram'
 
 // isRecord is whether a frame record can lie at an address, whole inside the stack between low and high and word-aligned.
 function isRecord(record Count, low Count, high Count) returns bool

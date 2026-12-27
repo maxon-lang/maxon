@@ -90,7 +90,8 @@ that a backtrace, `pause` and `threads` place it by the program frame that made 
 record is made. The record's stack pointer is its
 owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk from the system's code uses a record
 whose return address is not 0, and one from a door goes by the stack pointer alone, under which the door's own frame record lies, also while
-the green thread's stack moves. The record is of the outermost door. Where the system's code was called by a door used in another's call, as a wait in a
+the green thread's stack moves. The record is of the outermost door, and is not used for code that a signal stopped before that door was called, as by the
+signal's handler. Where the system's code was called by a door used in another's call, as a wait in a
 function on the worker's stack is, the walk goes on from that door's frame, which the thread's list of nested doors names, so that such a
 function is in the backtrace. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
 kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted

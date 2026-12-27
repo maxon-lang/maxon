@@ -1,0 +1,191 @@
+// The list of a thread that failed in the system's code, which a door called: code outside the program's, whose frame pointer is what the
+// test says, on the thread's own stack below that door. What a list has to hold is read from the frame records themselves, from those of the
+// program's code that the doors hand on, and never by the walk that is tested.
+// with: runtime/frames
+// with: runtime/stops
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// systemPlace is an address outside the code, and no address of a stack.
+	let systemPlace = 8 as Count
+
+	// The stopped code's stack is that of calls that wait meanwhile: stopLevels of them have more than the stopWords words from its stack pointer
+	// up, which are written over for the lists and put back. None is a return into the code, and what lies at falseRecordOffset looks like a frame
+	// record, whose caller's would lie outside every stack.
+	let stopLevels = 16 as Count
+
+	let stopWords = 16 as Count
+
+	let stopBytes = 128 as Count
+
+	let falseRecordOffset = 96 as Count
+
+	let mostListed = 64 as Count
+
+	// A stop's words: its stack pointer, the frame record of the code that called the door, and the one of the function that the door ran.
+	let stopRoomOffset = 0 as Count
+
+	let stopCallerOffset = 8 as Count
+
+	let stopOwnOffset = 16 as Count
+
+	let stopStateBytes = 24 as Count
+
+	// systemStopsJudged judges the lists of stops in the call of one door, and in that of a door used in a callback of that call.
+	export function systemStopsJudged()
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("inOneDoor"), arg1: 0)
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("calledBack"), arg1: 0)
+	end 'systemStopsJudged'
+
+	function inOneDoor(_ Count, caller Count) returns Count
+		return stopped(__Raw.codeAddress("judgesOneDoor"), caller: caller, own: callersFrame())
+	end 'inOneDoor'
+
+	// calledBack stands for a function that the system's code calls back, which uses a door of its own.
+	function calledBack(_ Count) returns Count
+		return __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress("inCallback"), arg1: 0), right: 1)
+	end 'calledBack'
+
+	function inCallback(_ Count, caller Count) returns Count
+		return stopped(__Raw.codeAddress("judgesCallback"), caller: caller, own: callersFrame())
+	end 'inCallback'
+
+	// stopped has the code of a judge run below the frames of a stop, which it is given.
+	function stopped(judge Count, caller Count, own Count) returns Count
+		let stop = keep(stopStateBytes)
+		__Raw.storeWord(stop, offset: stopCallerOffset, value: caller)
+		__Raw.storeWord(stop, offset: stopOwnOffset, value: own)
+		return deepened(stopLevels, judge: judge, stop: stop)
+	end 'stopped'
+
+	function deepened(levels Count, judge Count, stop Count) returns Count
+		if levels == 0 then return overwritten(callersFrame(), judge: judge, stop: stop)
+		return __Raw.wrappingAdd(deepened(__Raw.wrappingSub(levels, right: 1), judge: judge, stop: stop), right: 1)
+	end 'deepened'
+
+	// overwritten runs a judge while the words at room, a frame record of its callers', are the stopped code's.
+	function overwritten(room Count, judge Count, stop Count) returns Count
+		let kept = keep(stopBytes)
+		copyBytes(room, target: kept, count: stopBytes)
+		fillWords(room, bytes: stopBytes, word: systemPlace)
+		__Raw.storeWord(stop, offset: stopRoomOffset, value: room)
+		let judged = __Raw.callCode1(judge, arg1: stop)
+		copyBytes(kept, target: room, count: stopBytes)
+		return judged
+	end 'overwritten'
+
+	function judgesOneDoor(stop Count) returns Count
+		let room = __Raw.loadWord(stop, offset: stopRoomOffset)
+		let record = __Raw.wrappingAdd(__Raw.threadContext(), right: contextSystemRecordOffset)
+		let returned = __Raw.loadWord(record, offset: systemRecordPcOffset)
+		let sp = __Raw.loadWord(record, offset: systemRecordSpOffset)
+		says("a frame pointer that is no address", line: listed(room, frame: systemPlace, link: systemPlace), wanted: fromDoor(stop, returned: returned))
+		says("a frame pointer to what is no frame record", line: listed(room, frame: __Raw.wrappingAdd(room, right: falseRecordOffset), link: systemPlace), wanted: fromDoor(stop, returned: returned))
+		__Raw.storeWord(room, offset: wordBytes, value: returnOfNone())
+		let above = listed(room, frame: systemPlace, link: systemPlace)
+		__Raw.storeWord(room, offset: wordBytes, value: systemPlace)
+		says("a return into the program above the stack pointer", line: above, wanted: likelyFromDoor(stop, returned: returned))
+		__Raw.storeWord(record, offset: systemRecordPcOffset, value: noReturn)
+		let ended = listed(room, frame: systemPlace, link: systemPlace)
+		__Raw.storeWord(record, offset: systemRecordPcOffset, value: returned)
+		says("the record of an earlier call", line: ended, wanted: placeAndMissing())
+		__Raw.storeWord(record, offset: systemRecordSpOffset, value: room)
+		let later = listed(room, frame: systemPlace, link: systemPlace)
+		__Raw.storeWord(record, offset: systemRecordSpOffset, value: sp)
+		says("the record of a call made further down", line: later, wanted: placeAndMissing())
+		return 0
+	end 'judgesOneDoor'
+
+	function judgesCallback(stop Count) returns Count
+		let room = __Raw.loadWord(stop, offset: stopRoomOffset)
+		let own = __Raw.loadWord(stop, offset: stopOwnOffset)
+		let returned = __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextNestedDoorOffset), offset: frameReturnOffset)
+		says("a frame pointer that is no address, in a callback", line: listed(room, frame: systemPlace, link: systemPlace), wanted: fromDoor(stop, returned: returned))
+		// The function of the door is the callback here: the system's code called it, and it calls an address that holds no code.
+		let keptFrame = __Raw.loadWord(own, offset: 0)
+		let keptReturn = __Raw.loadWord(own, offset: frameReturnOffset)
+		__Raw.storeWord(own, offset: 0, value: systemPlace)
+		__Raw.storeWord(own, offset: frameReturnOffset, value: systemPlace)
+		__Raw.storeWord(room, offset: 0, value: returned)
+		let line = listed(room, frame: own, link: returned)
+		__Raw.storeWord(own, offset: 0, value: keptFrame)
+		__Raw.storeWord(own, offset: frameReturnOffset, value: keptReturn)
+		let wanted = traceLine(keep(traceListBytes))
+		var past = traceCall(wanted, at: traceCall(wanted, at: 0, place: systemPlace), place: placeOfCall(returned))
+		__Raw.storeByte(wanted, offset: past, value: likelyMark)
+		past = traceCall(wanted, at: __Raw.wrappingAdd(past, right: 1), place: systemPlace)
+		says("a callback of the system's code that calls an address with no code", line: line, wanted: doorsPut(wanted, at: past, stop: stop, returned: returned))
+		return 0
+	end 'judgesCallback'
+
+	// listed is the line of the list of the running thread, as stopped in the system's code. The process keeps it.
+	function listed(room Count, frame Count, link Count) returns Count
+		let registers = stoppedWith(systemPlace, stackPointer: room, framePointer: frame, link: link)
+		var low as Count
+		var high as Count
+		_ = runningStack(room, low: low, high: high)
+		if low != room then panic("the stopped code's stack pointer is on no stack of the thread")
+		let line = traceLine(keep(traceListBytes))
+		traceFrames(line, at: 0, g: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset), first: systemPlace, registers: registers, fp: frame, low: low, high: high)
+		return line
+	end 'listed'
+
+	// fromDoor is the line of a list that goes on from the stopped place at the door that returns to returned.
+	function fromDoor(stop Count, returned Count) returns Count
+		let line = traceLine(keep(traceListBytes))
+		return doorsPut(line, at: traceCall(line, at: 0, place: systemPlace), stop: stop, returned: returned)
+	end 'fromDoor'
+
+	// returnOfNone is a return into the code that is none of the calls listed.
+	function returnOfNone() returns Count
+		return __Raw.wrappingAdd(__Raw.codeAddress("says"), right: 1)
+	end 'returnOfNone'
+
+	// likelyFromDoor is fromDoor with the likely caller that x64's list takes from the words above the stack pointer, and arm64's does not.
+	function likelyFromDoor(stop Count, returned Count) returns Count
+		let line = traceLine(keep(traceListBytes))
+		var past = traceCall(line, at: 0, place: systemPlace)
+		#if arch(x64)
+			past = traceCall(line, at: past, place: placeOfCall(returnOfNone()))
+			__Raw.storeByte(line, offset: past, value: likelyMark)
+			past = __Raw.wrappingAdd(past, right: 1)
+		#endif
+		return doorsPut(line, at: past, stop: stop, returned: returned)
+	end 'likelyFromDoor'
+
+	function placeAndMissing() returns Count
+		let line = traceLine(keep(traceListBytes))
+		return ended(line, past: traceMissing(line, at: traceCall(line, at: 0, place: systemPlace)))
+	end 'placeAndMissing'
+
+	// doorsPut puts the call of a door in a line, and the calls of the frame records from its caller's up, to the deepest or the bound of the
+	// stack. The record of the door that left the green thread's stack returns to what the thread did before, and the call is the system record's.
+	function doorsPut(line Count, at Count, stop Count, returned Count) returns Count
+		let context = __Raw.threadContext()
+		let root = __Raw.loadWord(context, offset: contextStackRootOffset)
+		let green = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+		var past = traceCall(line, at: at, place: placeOfCall(returned))
+		var record = __Raw.loadWord(stop, offset: stopCallerOffset)
+		for _ in 0 upto mostListed 'records'
+			if record == 0 or record == root then return ended(line, past: past)
+			let leaves = green and record == workerFrame(context)
+			let slot = __Raw.wrappingAdd(context, right: contextSystemRecordOffset + systemRecordPcOffset) if leaves else __Raw.wrappingAdd(record, right: frameReturnOffset)
+			past = traceCall(line, at: past, place: placeOfCall(__Raw.loadWord(slot, offset: 0)))
+			record = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordFpOffset) if leaves else __Raw.loadWord(record, offset: 0)
+		end 'records'
+		panic("the callers of a door have no end")
+	end 'doorsPut'
+
+	function ended(line Count, past Count) returns Count
+		__Raw.storeByte(line, offset: past, value: dumpLineEnd)
+		return line
+	end 'ended'
+
+	// says prints whether two lines are the same up to the end of the wanted one.
+	function says(name String, line Count, wanted Count)
+		var count = 1 as Count
+		while __Raw.loadByte(wanted, offset: __Raw.wrappingSub(count, right: 1)) != dumpLineEnd 'bytes'
+			count = __Raw.wrappingAdd(count, right: 1)
+		end 'bytes'
+		print("{name}: {"yes" if bytesEqual(line, other: wanted, count: count) else "no"}\n")
+	end 'says'
+#endif

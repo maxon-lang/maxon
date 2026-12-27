@@ -11102,10 +11102,17 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   (`stackOverflowed`). The list starts at the function that asked, the caller of the door in whose call the ending is: a function on the green
   thread's stack, or one on the worker's stack whose area is full. Where the list of doors is torn, or leads to no frame record, it starts at the
   runtime's own calls that ended the program, whose frame records lead to every other (`askerFrame`).
-- **What is not seen.** The system's code may have in the frame pointer an aligned address of the live stack that is no frame record. The
-  walk takes it for one, and what it then lists up to the next record that is one may be wrong. A return into the program's code is not asked for
-  there, as it is of a door's record, since the records of a library's own functions hold returns into the library. A record that a failure
-  left with a 0 for its caller's reads as the thread's deepest.
+- **A failure in the system's code.** Windows's code keeps no frame records, and any library's may have in the frame pointer what it likes. So
+  behind an address outside the code the walk goes by the frame pointer only where the frame records lead to the one of the door in whose call
+  that code is, and else goes on at that door (`frameBehind`): a nested one, or the outermost by the thread's system record, on a green thread's stack
+  or on the thread's own, in a program with the scheduler or without. It holds for the place of the failure and for the system's code that called a
+  callback. The record is the call's that the code is in where its return address is not 0, which the end of a call clears first, and
+  where its stack pointer lies above the last address read and in the same stack (`goesOnOver`): the door by which a fault's handler lists has made one on
+  the signal stack or further down. Where a return into the program's code lies at the stack pointer, on arm64 in the link register, the program called an
+  address that holds no code, and the frame pointer is its own (`calledByProgram`).
+- **What is not seen.** Where the thread is in no door's call, or the list of doors is torn, an aligned address of the live stack in the system's
+  frame pointer is taken for a frame record, and what is then listed up to the next record that is one may be wrong. So it is where such an address leads
+  to the door's record all the same. A record that a failure left with a 0 for its caller's reads as the thread's deepest.
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). It may have let
   go of it already, since a park changes the status before it empties the thread's word (`leaveGreen`), and another thread may have taken

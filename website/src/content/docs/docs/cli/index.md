@@ -2080,7 +2080,8 @@ one executable and say nothing about where the program was loaded. A return addr
 plain code offset, which `--symbolize` takes. The list begins with the runtime's own calls that end the program. It may also
 hold:
 
-- `outside`: an address that is not in the program's code, such as a fault inside a system library.
+- `outside`: an address that is not in the program's code, such as a fault inside a system library. The list goes on at the program's call that led
+  there.
 - a number marked `?`, such as `0x2c40?`: a likely caller. A function that has made no frame does not have its caller in the chain of
   frames. A program with the scheduler (see "Threads" below) holds a map of its code, which says where such a function returns to: its
   caller is listed as any other, for a fault, for the green thread that SIGQUIT stopped and for each green thread that the scheduler

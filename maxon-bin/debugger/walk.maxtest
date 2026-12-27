@@ -1207,6 +1207,42 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			placeInnermostDoor(greenWords, door: 0, low: walkWorkerStackBase, high: walkWorkerStackHigh)
 		end 'unlisted'
 
+		// calledOnOwn has the outermost door be one that no green thread's stack was left by, its frame at calledAt and called at pc from a frame at fp,
+		// while the thread names green. No other door is listed, and the frame that the thread's own stack begins with is the deepest.
+		function calledOnOwn(mutates self, calledAt Count, fp Count, pc Count, green Count)
+			let record = contractRecord()
+			self.unlisted()
+			placeWalkWord(greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: green)
+			placeWalkWord(greenWords, address: plus(walkContext, by: plus(record.at, by: record.sp)), value: plus(calledAt, by: frameRecordBytes))
+			placeWalkWord(greenWords, address: plus(walkContext, by: plus(record.at, by: record.fp)), value: fp)
+			placeWalkWord(greenWords, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: pc)
+			placeWalkWord(workerWords, address: walkWorkerDoorFp, value: 0, base: walkWorkerStackBase)
+		end 'calledOnOwn'
+
+		// handlerFp is the frame of the handler of a signal on Linux, and handlerDoor that of a door which it calls.
+		function handlerFp() returns Count
+			return minus(walkAltSignalFrame, by: walkX64RecordBytes if arch == ast.TargetArch.x64 else walkFrameBytes as Count)
+		end 'handlerFp'
+
+		function handlerDoor() returns Count
+			return minus(self.handlerFp(), by: frameRecordBytes)
+		end 'handlerDoor'
+
+		// handlerWords is the signal stack where a signal stopped the thread outside the program's code with registers.
+		function handlerWords(sp Count, fp Count, link Count) returns project.CountList
+			var words = linuxAltStackWords(arch, pc: walkOutsideImage, sp: sp, fp: fp, link: link)
+			placeWalkWord(words, address: plus(self.handlerFp(), by: wordBytes), value: walkSigreturnStart, base: walkAltStackBase)
+			return words
+		end 'handlerWords'
+
+		// handlerNames is the walk of the thread in the system's code that handlerDoor called.
+		function handlerNames(mutates self, what String, words project.CountList) returns String
+			placeWalkWord(greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: walkAltStackBase)
+			let code = workerDoorCode(triple, arch: arch, door: door)
+			let seed = contextSeed(stoppedRegisters(arch, pc: walkOutsideImage, sp: minus(self.handlerDoor(), by: 0x80), fp: walkSystemFp, link: walkOutsideImage))
+			return walkFrozenSnapshot(what, code: code, bases: [walkAltStackBase, walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(words), wordsToBytes(workerWords), wordsToBytes(greenWords)], contextWords: greenWords.clone(), seed: seed, base: self.base(), expectSignal: true)
+		end 'handlerNames'
+
 		// names is the walk of the hold from a stack pointer. The system's code keeps in the frame pointer and in the link register what it likes.
 		function names(what String, sp Count, link Count = walkOutsideImage) returns String
 			return self.walked(what, pc: walkOutsideImage, sp: sp, fp: walkSystemFp, link: link)
@@ -1250,14 +1286,8 @@ end 'a thread off its green thread stack is walked on from the call that left it
 					let name = ir.rtSymbol(door)
 					var hold = SystemHold.of(triple, door: door)
 					let inner = table.itemAt(hold.doors, at: 1)
-					let record = contractRecord()
-					hold.unlisted()
+					hold.calledOnOwn(walkWorkerDoorFp, fp: walkEntryFp, pc: walkEntryReturn, green: green)
 					placeWorkerFrame(hold.greenWords, arch: hold.arch, fp: inner)
-					placeWalkWord(hold.greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: green)
-					placeWalkWord(hold.greenWords, address: plus(walkContext, by: plus(record.at, by: record.sp)), value: plus(walkWorkerDoorFp, by: frameRecordBytes))
-					placeWalkWord(hold.greenWords, address: plus(walkContext, by: plus(record.at, by: record.fp)), value: walkEntryFp)
-					placeWalkWord(hold.greenWords, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: walkEntryReturn)
-					placeWalkWord(hold.workerWords, address: walkWorkerDoorFp, value: 0, base: walkWorkerStackBase)
 					let names = hold.walked("{triple} {name} on the thread's own stack", pc: walkDoorReturn, sp: inner, fp: inner)
 					expectWalked("{triple} in {name} used on the thread's own stack in another's call, green thread {hexWord(green)}", names: names, wanted: "{name} runtime::fault {name} rt.entry")
 				end 'named'
@@ -1348,24 +1378,26 @@ end 'a thread off its green thread stack is walked on from the call that left it
 	test 'a signal handler in the system over a thread in the system is walked from the door of each'
 		for triple in ["x64-linux", "arm64-linux"] 'triples'
 			var hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
-			let arch = hold.arch
-			let x64 = arch == ast.TargetArch.x64
 			let inner = table.itemAt(hold.doors, at: 0)
-			let code = workerDoorCode(triple, arch: arch, door: hold.door)
-			var altWords = linuxAltStackWords(arch, pc: walkOutsideImage, sp: minus(inner, by: 0x80), fp: walkSystemFp, link: walkOutsideImage)
-			let handlerFp = minus(walkAltSignalFrame, by: walkX64RecordBytes if x64 else walkFrameBytes as Count)
-			placeWalkWord(altWords, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart, base: walkAltStackBase)
-			let handlerDoor = minus(handlerFp, by: frameRecordBytes)
-			placeDoorOfFault(altWords, door: handlerDoor, caller: handlerFp, base: walkAltStackBase)
-			let below = figureNamed(mxdbg.NestedDoorBelowX64FigureName if x64 else mxdbg.NestedDoorBelowArm64FigureName)
+			let handlerDoor = hold.handlerDoor()
+			var altWords = hold.handlerWords(minus(inner, by: 0x80), fp: walkSystemFp, link: walkOutsideImage)
+			placeDoorOfFault(altWords, door: handlerDoor, caller: hold.handlerFp(), base: walkAltStackBase)
+			let below = figureNamed(mxdbg.NestedDoorBelowX64FigureName if hold.arch == ast.TargetArch.x64 else mxdbg.NestedDoorBelowArm64FigureName)
 			placeWalkWord(altWords, address: minus(handlerDoor, by: below), value: inner, base: walkAltStackBase)
-			placeWalkWord(hold.greenWords, address: plus(walkContext, by: figureNamed(mxdbg.ContextSignalStackOffsetFigureName)), value: walkAltStackBase)
 			placeInnermostDoor(hold.greenWords, door: handlerDoor, low: walkWorkerStackBase, high: walkWorkerStackHigh)
-			let seed = contextSeed(stoppedRegisters(arch, pc: walkOutsideImage, sp: minus(handlerDoor, by: 0x80), fp: walkSystemFp, link: walkOutsideImage))
-			let names = walkFrozenSnapshot("{triple} handler in the system", code: code, bases: [walkAltStackBase, walkWorkerStackBase, walkMemoryBase], spans: [wordsToBytes(altWords), wordsToBytes(hold.workerWords), wordsToBytes(hold.greenWords)], contextWords: hold.greenWords.clone(), seed: seed, base: hold.base(), expectSignal: true)
-			expectWalked("{triple} handler in the system", names: names, wanted: "runtime::fault rt.sigreturn runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
+			expectWalked("{triple} handler in the system", names: hold.handlerNames("{triple} handler in the system", words: altWords), wanted: "runtime::fault rt.sigreturn runtime::fault rt.hostCall runtime::fault rt.hostCall runtime::wait main rt.entry")
 		end 'triples'
 	end 'a signal handler in the system over a thread in the system is walked from the door of each'
+
+	// The handler's door is the outermost of the thread, whose system record is of the handler's call and not of the code that the signal stopped.
+	test 'code outside the program that a signal stopped in no door is not walked from the door of the handler'
+		for (triple, wanted) in [("x64-linux", "runtime::fault rt.sigreturn"), ("arm64-linux", "runtime::fault rt.sigreturn main rt.entry")] 'triples'
+			var hold = SystemHold.of(triple, door: ir.Rt.rtHostCall)
+			hold.calledOnOwn(hold.handlerDoor(), fp: hold.handlerFp(), pc: plus(walkFaultStart, by: 0x0C), green: 0)
+			let altWords = hold.handlerWords(minus(walkWorkerDoorFp, by: 0x80), fp: walkWorkerDoorFp, link: walkMainReturn)
+			expectWalked("{triple} handler over no door", names: hold.handlerNames("{triple} handler over no door", words: altWords), wanted: wanted)
+		end 'triples'
+	end 'code outside the program that a signal stopped in no door is not walked from the door of the handler'
 
 	test 'a frozen snapshot of a signal handler over a worker-stack call walks across all three stacks'
 		for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'

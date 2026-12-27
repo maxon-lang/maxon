@@ -455,6 +455,23 @@ test 'a fault in the system\'s code that a function on the worker stack called l
 	requireInOrderWithout(run.named, parts: ["outside 0x", "rt.hostCall", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "a caller may be missing", what: "system-fault")
 end 'a fault in the system\'s code that a function on the worker stack called lists that function before the callers of the green thread'
 
+// A program on Linux links no library of the system's.
+#if not os(Linux)
+	#if os(Windows)
+		let failsInLibrary = "__Raw.callImport4(\"RaiseException\", arg1: 0xE0001234, arg2: 0, arg3: 0, arg4: 0)"
+	#else
+		let failsInLibrary = "__Raw.callImport1(\"pthread_mutex_lock\", arg1: 16)"
+	#endif
+
+	test 'a failure in the code of a library lists the callers in a program without the scheduler, and those in a function on the worker stack'
+		let calling = "function calling(_ Count) returns Count\n\treturn __Raw.wrappingAdd({failsInLibrary}, right: 1)\nend 'calling'\n"
+		let plain = runtimeTraced("library-failure", source: "{mainEnding("calling(1)")}\n{calling}")
+		requireInOrderWithout(plain.named, parts: ["main thread: outside 0x", "::calling at ", "::main at "], left: missingCaller, what: "library-failure")
+		let nested = runtimeTraced("nested-library-failure", source: "{mainEnding("leaving(1)")}\nfunction leaving(word Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress(\"calling\"), arg1: word), right: 1)\nend 'leaving'\n\n{calling}")
+		requireInOrderWithout(nested.named, parts: ["main thread: outside 0x", "::calling at ", "::leaving at ", "::main at "], left: missingCaller, what: "nested-library-failure")
+	end 'a failure in the code of a library lists the callers in a program without the scheduler, and those in a function on the worker stack'
+#endif
+
 // fillingAreas is a test of the runtime whose recursion on the worker's stack fills that stack's area. Each level says that the blocks linked
 // so far take all that an area may, so the one after the first ends the program, long before the memory is taken.
 function fillingAreas() returns String
