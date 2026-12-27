@@ -2015,6 +2015,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 18:14:34 | fc9274e9 | A test of a CPU profile judges one reading of the ring, and holds the monitor whose asks it refuses | 518861 | 9347 | 9145 | 9065 | 25854336 | 1963.3 | 2069.5 | eric-pc x64-windows | Lint +34.5% since 04ea43cf | 5272 | 120325 | 0.8 | 3.6 | 0.6 | 29951 | — | 262021885940 (index 99.121890, 77adf1e2) |
 | 2026-12-27 18:18:33 | b9ceffa1 | The tests of what ends a failed program have their processor for certain, and say whether it was kept | 518860 | 9373 | 9506 | 9234 | 25854720 | 1965.5 | 2070.0 | eric-pc x64-windows | Lint +34.6% since 04ea43cf | 5239 | 120338 | 2.5 | 2.0 | 1.2 | 29972 | — | 262234003930 (index 99.242922, fc9274e9) |
 | 2026-12-27 18:24:44 | 71c4ff96 | The lines a build gives for a shared file of declarations are held in the process | 518860 | 9499 | 9515 | 9092 | 25854720 | 1964.2 | 2070.9 | eric-pc x64-windows | Lint +99.1% | 5220 | 120338 | 0.7 | 1.0 | 1.9 | 44339 | — | 262189285170 (index 99.400204, b9ceffa1) |
+| 2026-12-27 18:30:05 | 793cbcb5 | The Windows profiler's cases wait for its ticks and not for a time | 519251 | 10116 | 10316 | 10149 | 25781888 | 1960.3 | 2065.6 | eric-pc x64-windows | busy machine | 5417 | 120338 | 9.6 | 9.1 | 0.2 | 47301 | — | 262104445122 (index 99.277223, 71c4ff96) |
 
 ## Accepted rises
 
@@ -3189,6 +3190,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 18:14:34 | fc9274e9 | eric-pc x64-windows | 6 | 49643610 | 11115.8 | 15500 | 1143.8 | 1.998 | 2.19 | 1.81 | — | 31548904 | 2.000 |
 | 2026-12-27 18:18:33 | b9ceffa1 | eric-pc x64-windows | 6 | 49643812 | 11115.7 | 15328 | 1140.2 | 1.998 | 2.27 | 1.81 | — | 31548904 | 2.000 |
 | 2026-12-27 18:24:44 | 71c4ff96 | eric-pc x64-windows | 6 | 49643812 | 11115.7 | 15921 | 1145.9 | 1.998 | 1.81 | 1.75 | — | 31548904 | 2.000 |
+| 2026-12-27 18:30:05 | 793cbcb5 | eric-pc x64-windows | 6 | 49647260 | 11129.2 | 17250 | 1150.5 | 1.998 | 1.82 | 1.78 | — | 31548904 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
