@@ -1,0 +1,111 @@
+// A green thread grows its stack as it dives and shrinks it as it parks, again and again, while another readies it. A ready that finds
+// it moving its stack is its permit, so it runs again only once it has left its stack. Whoever reads the word of its stack finds its
+// record of that stack, or of a later one.
+// unsupported-targets: wasm32-wasi
+//> every dive summed right, and no look found the record behind the word of the stack
+// model-harness: processors 2 3 4, steps 310912, moves 30
+
+let testRounds = 3 as Count
+
+let testDepth = 56 as Count
+
+// How often the reader looks at the diver's stack while the diver dives.
+let testLooks = 16 as Count
+
+// What a diver tells the reader of in a round: that it dives, and that it waits.
+let testParts = 2 as Count
+
+// The words that each level of a dive reads, which are one each.
+let testHeldWords = 4 as Count
+
+// The sum of a dive: the levels, and the held words that each level read.
+let testDiveSum = testDepth * (testDepth + 1) / 2 + testDepth * testHeldWords
+
+// The words the two share: the semaphore that the diver tells the reader by, and the one it waits on for the reader's ready.
+let testToldOffset = 0 as Count
+
+let testGoOffset = 8 as Count
+
+let testHeldOffset = 16 as Count
+
+let testRecordBytes = testHeldOffset + testHeldWords * wordBytes
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		let shared = alloc(testRecordBytes)
+		fillWords(shared, bytes: testRecordBytes, word: 0)
+		fillWords(__Raw.wrappingAdd(shared, right: testHeldOffset), bytes: testHeldWords * wordBytes, word: 1)
+		let diver = greenSpawn(__Raw.codeAddress("testDiver"))
+		greenSetArgument(diver, index: 0, value: shared)
+		let reader = greenSpawn(__Raw.codeAddress("testReader"))
+		greenSetArgument(reader, index: 0, value: shared)
+		greenSetArgument(reader, index: 1, value: diver)
+		greenReady(reader)
+		greenReady(diver)
+		// The diver's record is kept until it is waited for, so the reader is waited for first.
+		_ = greenAwait(reader)
+		_ = greenAwait(diver)
+		free(shared)
+		print("every dive summed right, and no look found the record behind the word of the stack\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testAcquire(address Count)
+		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	end 'testAcquire'
+
+	// testDiver tells the reader as a round starts, which the reader then looks at while this one dives, and again as it is about to
+	// wait for the reader's ready.
+	function testDiver(g Count) returns Count
+		let shared = greenArgument(g, index: 0)
+		for _ in 0 upto testRounds 'rounds'
+			greenSemRelease(__Raw.wrappingAdd(shared, right: testToldOffset), handoff: false)
+			if testDive(testDepth, words: __Raw.wrappingAdd(shared, right: testHeldOffset)) != testDiveSum then panic("a dive over a stack that moved summed wrong")
+			greenSemRelease(__Raw.wrappingAdd(shared, right: testToldOffset), handoff: false)
+			testAcquire(__Raw.wrappingAdd(shared, right: testGoOffset))
+		end 'rounds'
+		return 0
+	end 'testDiver'
+
+	// testDive sums the levels and what each level read before its call, which the stack keeps across the call.
+	function testDive(level Count, words Count) returns Count
+		if level == 0 then return 0
+		let first = __Raw.loadAcquire(words, offset: 0)
+		let second = __Raw.loadAcquire(words, offset: wordBytes)
+		let third = __Raw.loadAcquire(words, offset: 2 * wordBytes)
+		let fourth = __Raw.loadAcquire(words, offset: 3 * wordBytes)
+		let deeper = testDive(level - 1, words: words)
+		return __Raw.wrappingAdd(deeper, right: __Raw.wrappingAdd(level, right: __Raw.wrappingAdd(__Raw.wrappingAdd(first, right: second), right: __Raw.wrappingAdd(third, right: fourth))))
+	end 'testDive'
+
+	// testReader readies the diver once a round. It looks at the diver's stack as the diver dives, and gives the ready a few looks
+	// later each round, so that it comes at different places of the diver's park.
+	function testReader(g Count) returns Count
+		let shared = greenArgument(g, index: 0)
+		let diver = greenArgument(g, index: 1)
+		let scheduler = schedulerOfThread()
+		var seen = noStack
+		var before = noStack
+		for round in 0 upto testRounds 'rounds'
+			for part in 0 upto testParts 'parts'
+				testAcquire(__Raw.wrappingAdd(shared, right: testToldOffset))
+				let looks = testLooks if part == 0 else round
+				for _ in 0 upto looks 'looks'
+					let word = __Raw.loadAcquire(diver, offset: greenStackOffset)
+					let record = switchedStackSpan(diver)
+					if word != seen 'moved'
+						before = seen
+						seen = word
+					end 'moved'
+					// Only where stacks move is a stack that was left given to nobody else for a while (retireStack), so that the
+					// record's span of an older word is no later stack at the same address.
+					if stackMoves(scheduler) != 0 and word != noStack and before != noStack and record == before then panic("the record of a stack is behind the word of the stack")
+				end 'looks'
+			end 'parts'
+			greenSemRelease(__Raw.wrappingAdd(shared, right: testGoOffset), handoff: false)
+		end 'rounds'
+		return 0
+	end 'testReader'
+#endif

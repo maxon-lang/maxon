@@ -1,0 +1,26 @@
+# The faults that a-green-thread-readied-as-it-moves-its-stack-runs-again-only-once-it-has-left-it.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# A park gives a ready the green thread while it still shrinks its stack: the ready has another thread run it, and two threads
+# run on one stack. The status says that it runs again before the switch, so only the shrink lies where a ready may take it.
+row a-shrink-while-a-ready-may-run-the-green-thread
+file runtime/green.maxon
+red a thread runs on
+seeds 2000
+-		if clock >= __Raw.loadWord(g, offset: greenShrinkAtOffset) then shrinkStack(clock, g: g)
++		if clock >= __Raw.loadWord(g, offset: greenShrinkAtOffset) 'shrinks'
++			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenWaiting)
++			shrinkStack(clock, g: g)
++			_ = __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenWaiting, desired: greenRunning)
++		end 'shrinks'
+
+# A move writes the green thread's word of its stack before the record of it, so whoever reads the word finds the record of the
+# stack before.
+row the-word-of-the-stack-written-before-its-record
+file runtime/stacks.maxon
+red behind the word of the stack
+seeds 2000
+-		stackIs(record, span: onto, limit: movedLimit(__Raw.loadWord(context, offset: contextSchedulerOffset), span: onto))
+-		__Raw.storeRelease(g, offset: greenStackOffset, value: onto)
++		__Raw.storeRelease(g, offset: greenStackOffset, value: onto)
++		stackIs(record, span: onto, limit: movedLimit(__Raw.loadWord(context, offset: contextSchedulerOffset), span: onto))
