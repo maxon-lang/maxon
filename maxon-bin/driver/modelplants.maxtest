@@ -243,6 +243,31 @@ function checkoutRootOfTests() returns String
 	return project.parentDir(homeTests())
 end 'checkoutRootOfTests'
 
+// laneStage copies trees of the checkout into the directory stage, where a compiler that stands in it (stagedCompiler) finds them, and is
+// that directory.
+function laneStage(consumes stage String, trees ast.StringList) returns String
+	let root = checkoutRootOfTests()
+	for tree in trees 'trees'
+		copySourceTree(FilePath.joinedSpelling(root, name: tree), to: FilePath.joinedSpelling(stage, name: tree))
+	end 'trees'
+	return stage
+end 'laneStage'
+
+// laneExecutable is the path of the executable called name that stands in a stage.
+function laneExecutable(stage String, name String) returns String
+	return FilePath.joinedSpelling(stage, name: "bin/{name}{ast.executableSuffix(ast.Target.host().system)}")
+end 'laneExecutable'
+
+// stagedCompiler is the path of a copy of the compiler under test that it puts into a stage, called name.
+function stagedCompiler(stage String, name String) returns String
+	let path = laneExecutable(stage, name: name)
+	try Directory.createAll(FilePath.init(project.parentDir(path))) otherwise panic("modelplants: the directory of {path} cannot be made")
+	let running = try TestCompiler.path() otherwise panic("modelplants: the test runs under no maxon test")
+	let image = try File.readBinary(running) otherwise panic("modelplants: the compiler under test cannot be read")
+	try File.writeBinary(FilePath.init(path), content: image, mode: FilePermission.executable) otherwise panic("modelplants: {path} cannot be written")
+	return path
+end 'stagedCompiler'
+
 // plantsFile is the plants file of the harness, named by its place below tests/runtime without its extension.
 function plantsFile(harness String) returns String
 	return runtimeTestFile("{harness}{plantsExtension}")

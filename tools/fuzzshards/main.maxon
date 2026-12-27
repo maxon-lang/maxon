@@ -11,8 +11,9 @@
 // GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0 when every shard passed, 1 when one failed,
 // and 2 when its arguments are wrong.
 //
-// A shard's standard output is written to its log as it comes, and its standard error, which fuzz writes only when it cannot
-// run, after it ends: the library's Configuration opens a file once for each stream it is given.
+// A shard's standard output is written to its log as it comes, and its standard error after it ends, since the library's Configuration
+// opens a file once for each stream it is given. The scheduler lane's is this program's own: it names a failing seed there before its
+// log does, which must be seen where the run is then cut.
 
 let exitPassed = 0 as ExitCode
 
@@ -284,7 +285,7 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	if shard.hashTier != "" then pins.upsert(replay.tierVariable.clone(), value: shard.hashTier.clone())
 	config.environment = Environment.inheritUpdating(pins)
 	config.standardOutput = OutputDestination.file(logFile)
-	config.standardError = OutputDestination.collect(errorLimit)
+	config.standardError = errorsOf(flags)
 	let ran = try config.run() otherwise (e) 'unstarted'
 		appendOrNot(log, text: "fuzzshards: {e.displayReason()}\n")
 		return TerminationStatus.exited(notStarted)
@@ -292,6 +293,12 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	appendOrNot(log, text: ran.stderr)
 	return ran.status.clone()
 end 'runShard'
+
+// errorsOf is where the standard error of a shard of the lane of flags goes. The notices of the scheduler lane are in no log, where they
+// would name each failing seed again.
+function errorsOf(flags StringArray) returns OutputDestination
+	return OutputDestination.inherit if flags.contains(schedulerFlag) else OutputDestination.collect(errorLimit)
+end 'errorsOf'
 
 // reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
 // the logs of the failed shards to failures/.

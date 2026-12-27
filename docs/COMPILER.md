@@ -485,7 +485,8 @@ Each command carries the shard's hash seed and any explicitly selected hash tier
 the summary also gives the lowest such seed across all shards and the command to reproduce it. A seed that `fuzz` found slow ("Tests") fails nothing, and the program names each in its output and in the summary. A job that fails keeps an artifact,
 `<job>-failures-<target>`, or `<job>-failures` on the services runner, of the whole of `FUZZ_OUT`: every shard's log, what each shard had kept (each form a failing seed is kept in, the directory of a program of several files whole) and, once the last shard has ended, `failures/`, which gathers the failing programs and the logs of the failed shards. The scheduler lane keeps no program: the report
 of each of its shards that passed shows the lane's counts whole, that of a failure gives the report of the lowest failing seed with the command that
-replays it, and the artifact holds the logs of the failed shards. The workflow writes nothing to the repository, and it runs the same locally, as in
+replays it, and the artifact holds the logs of the failed shards. Its standard error, with the notice of each failing seed as its run
+ends, goes to the program's own as it comes, so the job log holds it where the step is cut; the standard error of every other lane is added to its shard's log. The workflow writes nothing to the repository, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native` (on Windows both executables end in `.exe`).
 
 The same night runs the files of tests that are run by hand, in the job `manual-tests` ("Manual tests" below): one job of the template
@@ -8491,8 +8492,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     its IR verified (`--verify-ir`), when a seed first draws it, and its calibration run, the count of switch points other than the
     kernel's tick that the search draws its change points over, is made once as `interp --model` makes it. A seed then runs it under
     `Schedule.searched` of that count, the seed being the search's and `getrandom`'s and the processors one of the harness's list.
-    Seeds run on every processor of the process, 256 at a time, and the line of each that failed is printed in the order of the
-    seeds.
+    Seeds run on every processor of the process, a batch at a time (`seedsPerBatch`), and at the end of a batch the report of each
+    that failed is printed in the order of the seeds. As soon as a seed's run has ended and has not passed, a notice on standard
+    error says so, `fuzz: seed N of <harness> has not passed; replay: <command>`, in the order that the runs end and each in one
+    write, so a lane that is cut within a batch has told of the failures that it found.
   - **A searched run's inputs** are the same everywhere, as those of every run on the model are (see "The machine model", "The
     program's inputs"): a seed with the same pins gives the same run in any shell, checkout and host. The run's pins are those that
     its environment names (the gate and each shard of the nightly name a seed of their own, which gives the search its variety) and,

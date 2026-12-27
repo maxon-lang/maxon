@@ -189,6 +189,14 @@ type SchedulerHarness
 		end 'built'
 	end 'failureLine'
 
+	// notice says that seed has not passed, before its report comes.
+	function notice(seed Count) returns String
+		return match built 'built'
+			some(ready) gives "fuzz: seed {seed} of {name} has not passed; replay: {ready.replay(seed)}\n"
+			none gives panic("fuzz: {name} failed a seed before it was built")
+		end 'built'
+	end 'notice'
+
 	// lists puts the races that the run of a seed met in listed.
 	function lists(seed Count, run SeedRun, mutates listed RaceList)
 		match built 'built'
@@ -289,7 +297,8 @@ end 'foundHarnesses'
 let seedsPerBatch = 2048 as Count
 
 // searchedSeeds runs each seed of the options', a batch at a time, on the harness it draws, building a harness when a seed first
-// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. The races
+// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. A notice on
+// standard error names such a seed as soon as its run has ended, so that a lane which is cut within a batch has still told of it. The races
 // that the runs met go to listed. It is false where a harness cannot be built, which it has said.
 function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, runtimeNote String, mutates listed RaceList) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
@@ -312,7 +321,10 @@ function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions
 		var runs = SeedRuns.filled(size, value: SeedRun.waiting())
 		parallel (i, out) in runs.enumerated() 'seeds'
 			let harness = try harnesses.get(table.itemAt(drawn, at: i as Count)) otherwise panic("fuzz: a seed drew a harness past the set")
-			out = harness.run(try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number"))
+			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")
+			out = harness.run(seed)
+			// One call writes the whole notice, since other processors write theirs.
+			if out.kind != ModelVerdictKind.passed then printError(harness.notice(seed))
 		end 'seeds'
 		for (i, run) in runs.enumerated() 'runs'
 			let seed = try first + (i as Count) otherwise panic("fuzz: the seeds pass the largest number")

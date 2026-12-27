@@ -37,15 +37,10 @@ end 'stageRun'
 // project of this test, where the compiler that stands in it finds its runtime, library and tests.
 function plantStage(harness String, row Count) returns String
 	let scratch = try TestScratch.insideProject() otherwise panic("modelplants: the test runs under no maxon test")
-	let stage = FilePath.joinedSpelling(scratch.path, name: "plant-{row}")
-	let root = checkoutRootOfTests()
-	for tree in plantTrees() 'trees'
-		copySourceTree(FilePath.joinedSpelling(root, name: tree), to: FilePath.joinedSpelling(stage, name: tree))
-	end 'trees'
+	let stage = laneStage(FilePath.joinedSpelling(scratch.path, name: "plant-{row}"), trees: plantTrees())
 	let program = "{project.testsDirName}/{project.runtimeDirName}/{harness}{sourceExtension}"
-	let copy = FilePath.joinedSpelling(stage, name: program)
-	try Directory.createAll(FilePath.init(project.parentDir(copy))) otherwise panic("modelplants: the directory of {copy} cannot be made")
-	try File.writeText(FilePath.init(copy), content: withoutShare(readText(FilePath.joinedSpelling(root, name: program)))) otherwise panic("modelplants: {copy} cannot be written")
+	let staged = FilePath.joinedSpelling(stage, name: program)
+	if not writeStagedFile(staged, text: withoutShare(readText(FilePath.joinedSpelling(checkoutRootOfTests(), name: program)))) then panic("modelplants: {staged} cannot be written")
 	return stage
 end 'plantStage'
 
@@ -73,27 +68,13 @@ end 'withoutShare'
 // the stage's. The copy builds it, not the compiler under test, since a compiler takes the library tiers' names only in the
 // maxon-bin/ of the checkout that it stands in.
 function stageCompiler(stage String, row PlantRow) returns String
-	let bin = FilePath.joinedSpelling(stage, name: "bin")
-	try Directory.createAll(FilePath.init(bin)) otherwise panic("modelplants: {bin} cannot be made")
-	let suffix = ast.executableSuffix(ast.Target.host().system)
-	let compiler = FilePath.joinedSpelling(bin, name: "maxon{suffix}")
-	if not row.file.startsWith("{project.compilerDirName}/") 'copied'
-		copyCompiler(compiler)
-		return compiler
-	end 'copied'
-	let builder = FilePath.joinedSpelling(bin, name: "builder{suffix}")
-	copyCompiler(builder)
+	if not row.file.startsWith("{project.compilerDirName}/") then return stagedCompiler(stage, name: "maxon")
+	let compiler = laneExecutable(stage, name: "maxon")
+	let builder = stagedCompiler(stage, name: "builder")
 	let built = stageRun(builder, stage: stage, arguments: [commandline.buildCommandName.clone(), FilePath.joinedSpelling(stage, name: project.compilerDirName), "{commandline.outputFlag}{compiler}"])
 	if not built.status.isSuccess() then panic("modelplants: the compiler with the fault of `{row.name}` does not build:\n{built.stdout}{built.stderr}")
 	return compiler
 end 'stageCompiler'
-
-// copyCompiler writes the compiler under test to path.
-function copyCompiler(path String)
-	let running = try TestCompiler.path() otherwise panic("modelplants: the test runs under no maxon test")
-	let image = try File.readBinary(running) otherwise panic("modelplants: the compiler under test cannot be read")
-	try File.writeBinary(FilePath.init(path), content: image, mode: FilePermission.executable) otherwise panic("modelplants: {path} cannot be written")
-end 'copyCompiler'
 
 // searchedRed runs the lane of the stage's one harness from seed 1 until a batch holds a seed that is red with the row's text
 // or meets a gap of the model, or seeds are run. It is that batch's answer, and unfound where none has one. A run of the lane

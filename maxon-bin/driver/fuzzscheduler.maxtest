@@ -1,0 +1,111 @@
+// The scheduler lane of fuzz over a stage of its own (laneStage), as a process of the compiler under test.
+
+// redHarness ends every run otherwise than its directives say, in few steps, and greenHarness as they say.
+let redHarness = "// Every run of this harness fails.\n// model-harness: processors 1, steps 100000\nfunction main() returns ExitCode\n\treturn 3\nend 'main'\n"
+
+let greenHarness = "// Every run of this harness passes.\n// model-harness: processors 1, steps 100000\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// endlessHarness ends in the calibration run, which has one processor, and in no searched run, which has two and is over only after more
+// steps than a test waits for.
+let endlessHarness = "// No searched run of this harness ends.\n// model-harness: processors 2, steps 100000000000, share 10\nfunction main() returns ExitCode\n\twhile Scheduler.processorCount() != 1 'spins'\n\t\tScheduler.yield()\n\tend 'spins'\n\treturn 0\nend 'main'\n"
+
+let noticeStart = "fuzz: seed "
+
+let laneRunMs = 600000 as WaitDeadlineMs
+
+// StagedLane is the lane over the first seeds of a stage whose harnesses are `red` and one more, running.
+type StagedLane
+	var stage as String
+	var child as StreamingSubprocess
+	var stdout as ChildOutputReader
+	var stderr as ChildOutputReader
+
+	static function started(seeds Count, other String, source String) returns StagedLane
+		let scratch = try TestScratch.insideProject() otherwise panic("fuzz scheduler: the test runs under no maxon test")
+		let stage = laneStage(FilePath.joinedSpelling(scratch.path, name: "lane-{seeds}"), trees: [project.runtimeDirName.clone(), project.libraryDirName.clone()])
+		// The directory of the compiler's source is what makes the stage a checkout, whose tests the lane runs.
+		if not makeStagedDirectory(FilePath.joinedSpelling(stage, name: project.compilerDirName)) then panic("fuzz scheduler: {stage} cannot be made a checkout")
+		for (name, text) in [("red", redHarness), (other.clone(), source.clone())] 'harnesses'
+			let file = FilePath.joinedSpelling(stage, name: "{project.testsDirName}/{project.runtimeDirName}/{name}{sourceExtension}")
+			if not writeStagedFile(file, text: text) then panic("fuzz scheduler: {file} cannot be written")
+		end 'harnesses'
+		let compiler = stagedCompiler(stage, name: "maxon")
+		let arguments = [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.fuzzSeedFlag}1", "{commandline.fuzzCountFlag}{seeds}"]
+		var child = try StreamingSubprocess.spawnWithCwd(Executable.path(try FilePath.from(compiler) otherwise panic("fuzz scheduler: {compiler} is no path")), arguments: arguments, workingDirectory: WorkingDirectory.at(FilePath.init(stage))) otherwise panic("fuzz scheduler: the lane does not start")
+		let stdout = try child.takeStdout() otherwise panic("fuzz scheduler: the lane's output cannot be taken")
+		let stderr = try child.takeStderr() otherwise panic("fuzz scheduler: the lane's errors cannot be taken")
+		return StagedLane{stage: stage, child: child, stdout: stdout, stderr: stderr}
+	end 'started'
+end 'StagedLane'
+
+// endOf is how the lane that is child ended, whose stage it removes.
+function endOf(mutates child StreamingSubprocess, stage String) returns TerminationStatus
+	let status = try child.wait(WaitDeadline.within(laneRunMs)) otherwise panic("fuzz scheduler: the lane does not end")
+	child.release()
+	let left = Directory.removeTree(FilePath.init(stage))
+	if not left.isEmpty() then panic("fuzz scheduler: the stage {stage} cannot be removed")
+	return status
+end 'endOf'
+
+// readWhole is what a stream of the lane holds up to its end.
+function readWhole(consumes stream ChildOutputReader) returns String
+	var from = stream
+	return String.from(try from.readToEnd() otherwise panic("fuzz scheduler: a stream of the lane cannot be read"))
+end 'readWhole'
+
+// seedsOf are the seeds of the lines of text that begin with start and a seed.
+function seedsOf(text String, start String) returns project.CountList
+	var seeds = project.CountList.create(0)
+	for line in text.split("\n") 'lines'
+		if not line.startsWith(start) then continue 'lines'
+		let rest = afterPrefix(line, prefix: start)
+		let digits = (try rest.replace(":", with: " ").split(" ").get(0) otherwise panic("fuzz scheduler: a split of a text has a first part")).clone()
+		seeds.push(try Count.fromDigits(digits) otherwise panic("fuzz scheduler: `{line}` names no seed"))
+	end 'lines'
+	return seeds
+end 'seedsOf'
+
+let lanesSeeds = 40 as Count
+
+test 'each failing seed has one notice on standard error, and its report on standard output in the order of the seeds'
+	var lane = StagedLane.started(lanesSeeds, other: "green", source: greenHarness)
+	// Both streams are read at once: a lane whose notices nobody reads waits with its runs.
+	let errors = async readWhole(lane.stderr)
+	let stdout = readWhole(lane.stdout)
+	let stderr = await errors
+	let status = endOf(lane.child, stage: lane.stage)
+	Expect.isTrue(status.exitCode().holds(diagnosticsExitCode as ExitInt), message: "{stdout}{stderr}")
+	let reported = seedsOf(stdout, start: "seed ")
+	var noticed = seedsOf(stderr, start: noticeStart)
+	noticed.sort()
+	Expect.isTrue(reported.count() > 0 and reported.count() < lanesSeeds, message: "{reported.count()} of {lanesSeeds} seeds failed")
+	Expect.equal(stderr.split("\n").count(), expected: table.successor(noticed.count()), message: "a line of standard error is no notice:\n{stderr}")
+	Expect.equal(noticed.count(), expected: reported.count(), message: stderr)
+	for (i, seed) in reported.enumerated() 'reports'
+		Expect.equal(table.itemAt(noticed, at: i as Count), expected: seed, message: "the reports, which are in the order of the seeds, and the notices, sorted")
+	end 'reports'
+	for line in stdout.split("\n") 'commands'
+		if not line.startsWith("seed ") then continue 'commands'
+		let halves = line.split("; replay: ")
+		let replay = try halves.get(1) otherwise panic("fuzz scheduler: `{line}` ends with no command")
+		Expect.contains(stderr, needle: " of red has not passed; replay: {replay}\n", message: "the command of a notice")
+	end 'commands'
+	Expect.contains(stdout, needle: "\nred: {reported.count()} runs, {reported.count()} failures, ", message: "the counts of the failing harness")
+end 'each failing seed has one notice on standard error, and its report on standard output in the order of the seeds'
+
+// cutSeeds are the seeds of one batch, some of which draw the endless harness.
+let cutSeeds = 200 as Count
+
+test 'a lane names a failing seed while its batch runs, so one that is ended there has told of it'
+	Expect.isTrue(cutSeeds < seedsPerBatch)
+	var lane = StagedLane.started(cutSeeds, other: "endless", source: endlessHarness)
+	let first = match consumes (try lane.stderr.readLine() otherwise panic("fuzz scheduler: the lane's errors cannot be read")) 'line'
+		line(said) gives said
+		ended gives panic("fuzz scheduler: the lane ended with no notice: {readWhole(lane.stdout)}")
+	end 'line'
+	_ = lane.child.endTree()
+	let stdout = readWhole(lane.stdout)
+	_ = endOf(lane.child, stage: lane.stage)
+	Expect.isTrue(first.startsWith(noticeStart) and first.contains(" of red has not passed; replay: "), message: first)
+	Expect.equal(stdout, expected: "", message: "the batch had ended")
+end 'a lane names a failing seed while its batch runs, so one that is ended there has told of it'
