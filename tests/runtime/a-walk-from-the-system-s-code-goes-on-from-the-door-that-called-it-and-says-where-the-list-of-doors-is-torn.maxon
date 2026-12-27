@@ -13,8 +13,11 @@
 //> a list that begins at no address of a stack: the call that left the stack alone yes, and says that callers may be missing yes
 //> a list that begins on the green thread's stack: the call that left the stack alone yes, and says that callers may be missing yes
 //> a list that begins between two words: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that begins past the call that left the stack: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that begins at a record that no door made: the call that left the stack alone yes, and says that callers may be missing yes
 //> a list that goes round: the call that left the stack alone yes, and says that callers may be missing yes
 //> a list that goes down: the call that left the stack alone yes, and says that callers may be missing yes
+//> a list that goes on past the call that left the stack: the call that left the stack alone yes, and says that callers may be missing yes
 //> a list that leaves the stack: the call that left the stack alone yes, and says that callers may be missing yes
 //> the program goes on yes
 
@@ -70,13 +73,25 @@ function testInner(room Count) returns Count
 	#else
 		let link = __Raw.wrappingSub(door, right: nestedDoorBelowX64)
 	#endif
+	testTorn("begins past the call that left the stack", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: workerFrame(context), from: from)
+	testTorn("begins at a record that no door made", word: __Raw.wrappingAdd(context, right: contextNestedDoorOffset), torn: testFalseRecord(from), from: from)
 	// Both doors lie below the frame of testOuter, so a walk from there passes over them and reads the word that each keeps.
 	let above = __Raw.loadWord(room, offset: testOuterOffset)
 	testTorn("goes round", word: link, torn: door, from: above)
 	testTorn("goes down", word: link, torn: __Raw.wrappingSub(door, right: wordBytes), from: above)
+	testTorn("goes on past the call that left the stack", word: link, torn: workerFrame(context), from: above)
 	testTorn("leaves the stack", word: link, torn: __Raw.loadWord(context, offset: contextStackRootOffset), from: above)
 	return 1
 end 'testInner'
+
+// testFalseRecord is the first address of a word over a frame record that is no frame record, since no return lies above it.
+function testFalseRecord(from Count) returns Count
+	var at = __Raw.wrappingAdd(from, right: wordBytes)
+	while inCode(placeOfCall(__Raw.loadWord(at, offset: frameReturnOffset))) 'returns'
+		at = __Raw.wrappingAdd(at, right: wordBytes)
+	end 'returns'
+	return at
+end 'testFalseRecord'
 
 // testWhole holds the walk from code whose stack pointer is at a frame record, and whose frame pointer is stray, to the one that begins with
 // that record: the same callers, but for the one that the record itself holds.
@@ -85,7 +100,7 @@ function testWhole(name String, from Count)
 	let count = testFrames(from, frame: from, into: whole)
 	let walked = __Raw.frameBuffer(testFramesBytes)
 	let same = testSame(walked, count: testFrames(from, frame: strayFrame, into: walked), as: __Raw.wrappingAdd(whole, right: wordBytes), of: __Raw.wrappingSub(count, right: 1))
-	print("{name}: the walk has every caller {testYesNo(same)}, and says that it has them {testYesNo(testLeads(from))}\n")
+	print("{name}: the walk has every caller {testYesNo(same)}, and says that it has them {testYesNo(not testSays(from))}\n")
 end 'testWhole'
 
 // testLikely holds the likely caller of code of the system's that was stopped with its stack pointer at a frame record and a stray frame
@@ -107,10 +122,10 @@ function testTorn(name String, word Count, torn Count, from Count)
 	let walked = __Raw.frameBuffer(testFramesBytes)
 	__Raw.storeWord(word, offset: 0, value: torn)
 	let count = testFrames(from, frame: strayFrame, into: walked)
-	let leads = testLeads(from)
+	let says = testSays(from)
 	__Raw.storeWord(word, offset: 0, value: kept)
 	let left = count > 1 and __Raw.loadWord(walked, offset: 0) == __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
-	print("a list that {name}: the call that left the stack alone {testYesNo(left)}, and says that callers may be missing {testYesNo(not leads)}\n")
+	print("a list that {name}: the call that left the stack alone {testYesNo(left)}, and says that callers may be missing {testYesNo(says)}\n")
 end 'testTorn'
 
 // testFrames writes the returns that a walk from a frame pointer finds, on the worker's stack from a stack pointer up and on, and gives
@@ -130,9 +145,23 @@ function testFrames(sp Count, frame Count, into Count) returns Count
 	return count
 end 'testFrames'
 
-function testLeads(sp Count) returns bool
-	return leadsToRecordedCall(greenCurrent(), fp: strayFrame, low: sp, high: workerFrame(__Raw.threadContext()))
-end 'testLeads'
+// testSays is whether the list of code of the system's that was stopped with a stack pointer and a stray frame pointer says that a caller may be
+// missing.
+function testSays(sp Count) returns bool
+	let context = __Raw.threadContext()
+	let g = greenCurrent()
+	var place = strayFrame
+	var at = strayFrame
+	var low = sp
+	var high = workerFrame(context)
+	var slot = 0 as Count
+	for _ in 0 upto testFramesMost 'calls'
+		if leavesOut(context, g: g, place: place, frame: at, low: low, high: high) then return true
+		if not nextFrameRecord(context, g: g, frame: at, low: low, high: high, slot: slot) then return false
+		place = placeOfCall(returnHeld(g, slot: slot))
+	end 'calls'
+	panic("a walk with no end")
+end 'testSays'
 
 function testSame(found Count, count Count, as Count, of Count) returns bool
 	if count != of or count < 2 then return false

@@ -2083,7 +2083,9 @@ hold:
 - `...a caller may be missing...`: the function before it may have been called by another than the next number, and nothing tells which:
   the code stopped in such a routine of the runtime's, the word that would hold its return is not to be read, or, in a program with
   the scheduler, the stop is outside the program's code and neither a likely caller nor the call by which the program left its code
-  tells where it came from. A likely caller may stand before it.
+  tells where it came from. A likely caller may stand before it. A list of any thread also holds it where the frames in memory end before
+  the thread's first, as after a write over the stack: behind the last call where nothing leads on, and between two calls where the
+  program knows only a caller further out.
 - `...212 left out...`: a list of more than 100 calls shows the innermost 50, the number left out and the outermost 50.
 
 Calls that were inlined share one offset; each has a [line of names](#names) of its own.

@@ -4,8 +4,9 @@
 // test writes another instruction, and the words that its function would have on the stack, into the frame that the stop left.
 //
 // Where the word that would hold the return lies outside of the stack, as x64's does with the stack pointer at the stack's end, or the stopped instruction is of no code that the map knows, or the
-// stop's frame is not to be found, the list says that a caller may be missing, and names none. A return that is no address of the
-// code is written as outside, and nothing is read by it.
+// stop's frame is not to be found, the list says that a caller may be missing, and names none. It says so as well behind a caller that the
+// link register names where the records then lead nowhere. A return that is no address of the code is written as outside, and nothing is
+// read by it.
 // with: runtime/frames
 // with: runtime/leafstops
 // with: runtime/returns
@@ -215,11 +216,18 @@ end 'testPushes'
 	end 'testPops'
 #endif
 
+// testDeepestBytes is more than testBroken writes of a stack at its end.
+let testDeepestBytes = 256 as Count
+
 // testBroken lists the green thread with a frame that no stop leaves.
 function testBroken(stop Stop)
 	let leaf = __Raw.codeAddress("leafTurns")
 	let high = spanEnd(switchedStackSpan(stop.g))
 	let last = __Raw.wrappingSub(high, right: frameRecordBytes)
+	// The deepest frame records of the stack lie there, and the lists after this one go through them.
+	let deepest = __Raw.wrappingSub(high, right: testDeepestBytes)
+	let kept = __Raw.frameBuffer(testDeepestBytes)
+	copyBytes(deepest, target: kept, count: testDeepestBytes)
 	testRecordAt(stop, record: last, place: leaf, frame: stop.frame)
 	let ended = traceLine(__Raw.frameBuffer(traceListBytes))
 	var past = traceCall(ended, at: dumpGreenHead(ended, g: stop.g, now: 0), place: leaf)
@@ -227,11 +235,11 @@ function testBroken(stop Stop)
 		// The return is in the link register, which the stub keeps below its record.
 		__Raw.storeWord(__Raw.wrappingSub(last, right: asyncPreemptArm64LinkBelowRecordBytes), offset: 0, value: stop.returned)
 		past = traceCall(ended, at: past, place: __Raw.wrappingSub(stop.returned, right: 1))
-	#else
-		past = testMissing(ended, at: past)
 	#endif
+	past = testMissing(ended, at: past)
 	__Raw.storeByte(ended, offset: past, value: dumpLineEnd)
 	report("with the stack pointer at the end of the stack", ok: bytesEqual(testListed(stop.g), other: ended, count: __Raw.wrappingAdd(past, right: 1)))
+	copyBytes(kept, target: deepest, count: testDeepestBytes)
 	let garbled = Stop.make(stop.g, record: stop.record, frame: stop.frame, returned: testNowhere)
 	#if not arch(arm64)
 		__Raw.storeWord(stop.record, offset: frameRecordBytes, value: testNowhere)

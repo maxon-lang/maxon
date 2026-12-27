@@ -11001,13 +11001,17 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   stack. Where the chain ends before that, since a library's code keeps in the frame pointer what it likes, the list goes on from the door in whose
   call it ended (`doorOver`): at the frame record of the innermost nested door that lies above the last address read, through the functions
   on the worker's stack that led there, and where there is none by the system record. The memory may be what the failure left, so no word of a
-  nested door's frame is read before the frame is found on a stack of the thread, further out than the one before, and at most 64 are looked at. A
-  list that fails there is torn: the listing goes on by the system record alone, and says that a caller may be missing.
+  nested door's frame is read before the frame is found on a stack of the thread, further out than the one before and below the bound of the walk
+  (`threadBound`), and at most 64 are looked at. A door's record holds a return into the program's code. A list that fails there is torn: the
+  listing goes on by the system record alone, and says at that place that a caller may be missing.
 - **A full stack or area.** Nothing faults there: code on the worker's stack finds that the function left for it has no room
   (`stackOverflowed`). The list starts at the function that asked, the caller of the door in whose call the ending is: a function on the green
-  thread's stack, or one on the worker's stack whose area is full.
+  thread's stack, or one on the worker's stack whose area is full. Where the list of doors is torn, or leads to no frame record, it starts at the
+  runtime's own calls that ended the program, whose frame records lead to every other (`askerFrame`).
 - **What is not seen.** The system's code may have in the frame pointer an aligned address of the live stack that is no frame record. The
-  walk takes it for one, and what it then lists up to the next record that is one may be wrong.
+  walk takes it for one, and what it then lists up to the next record that is one may be wrong. A return into the program's code is not asked for
+  there, as it is of a door's record, since the records of a library's own functions hold returns into the library. A record that a failure
+  left with a 0 for its caller's reads as the thread's deepest.
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
   in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). It may have let
   go of it already, since a park changes the status before it empties the thread's word (`leaveGreen`), and another thread may have taken
@@ -11041,8 +11045,14 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   entry stub's, which may be a guess or none, where the word of the return is not in the stack, and where the frame of a stop is lost. It
   is said as well behind a stop outside the code that has no likely caller and whose frame records do not lead to the call by which the
   thread left for the system's code or for the worker's stack, which the thread's system record holds (`leadsToRecordedCall`): a thread
-  that waits there, whose caller that record gives for certain, says no such thing, unless its list of nested doors is torn. A program without the scheduler has no map, which
+  that waits there, whose caller that record gives for certain, says no such thing. A program without the scheduler has no map, which
   would tell such a stop, and says nothing there.
+- **A list that leaves callers out** says so at the place, in the same words. One function decides it for every list, at each step of the walk and at its end,
+  whether a panic, a fault, a full stack or a dump asked for it and whichever stack it is of (`leavesOut`). The walk may end with no frame
+  record at the frame pointer, or with a stack pointer in no stack of the thread, and then has every caller only at the bound of the stack or
+  at the 0 that the entry of each thread and the start of each green thread have for the deepest frame. Or it goes on at the call that left the
+  green thread's stack, and then leaves none out where the frame records led to that call's own or the list of doors is whole. Of a place among
+  the calls left out of a long list it says so too.
 - **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first sets a
   bit in the status of each green thread that runs on no thread but the listing's own (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that
   comes to run one stops for good where it finds the bit (`execute`, `leaveListed`), before it is on the stack, and a ready changes nothing. A green

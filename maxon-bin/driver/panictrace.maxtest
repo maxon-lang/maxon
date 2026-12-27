@@ -388,11 +388,11 @@ end 'a fault in a function with a frame lists its caller unmarked'
 // A top of the stack below the stack pointer puts that pointer in neither stack.
 let strayFaults = "function faulting(nowhere Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: 16)\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
 
-test 'a fault with its stack pointer in neither stack lists the pc alone'
+test 'a fault with its stack pointer in neither stack lists the pc, and says that a caller may be missing'
 	let run = runtimeTraced("stray-fault", source: faultingSource(strayFaults, starts: ""))
-	if run.failing("stray-fault").count() != 1 then panic("panic trace: a fault with its stack pointer in neither stack lists more than the pc: {run.named}")
-	requireInOrder(run.named, parts: ["faulting)\n"], what: "stray-fault")
-end 'a fault with its stack pointer in neither stack lists the pc alone'
+	if run.failing("stray-fault").count() != 2 then panic("panic trace: a fault with its stack pointer in neither stack lists more than the pc: {run.named}")
+	requireInOrder(run.named, parts: ["faulting)\n", "a caller may be missing"], what: "stray-fault")
+end 'a fault with its stack pointer in neither stack lists the pc, and says that a caller may be missing'
 
 // placedProbe exits 0 where a return is the call before it, but for the one that a stack starts with.
 let placedProbe = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet start = __Raw.greenStartAddress()\n\tif placeOfCall(100) != 99 then return 2\n\tif placeOfCall(start) != start then return 3\n\tif placeOfCall(__Raw.wrappingAdd(start, right: 1)) != start then return 4\n\treturn 0\nend 'main'\n"
@@ -459,3 +459,52 @@ test 'a recursion on the worker stack that fills its area lists its calls before
 	let run = runtimeTraced("worker-overflow", source: fillingAreas())
 	requireInOrderWithout(run.named, parts: ["panic: stack overflow\n", "\ngreen thread 0x", " running, id 1: ", "::filling at ", "::filling at ", "::between at ", "rt.onWorkerStack", "::leaving at ", "::main at "], left: "areaGrown", what: "worker-overflow")
 end 'a recursion on the worker stack that fills its area lists its calls before the callers of the green thread'
+
+// missingCaller is what a list says where a caller may be left out.
+let missingCaller = "a caller may be missing"
+
+// tornDoors has the thread's list of nested doors begin at no address of a stack, as a failure may leave it.
+let tornDoors = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextNestedDoorOffset, value: 8)\n"
+
+// strayRecord has the running function's frame record lead to no other.
+let strayRecord = "\t__Raw.storeWord(__Raw.framePointer(), offset: 0, value: 8)\n"
+
+// overflowsInDoors is a test of the runtime that finds a stack full in a function two doors deep on the worker's stack, once it has done torn.
+// asks stands for the runtime's routine that a function asks for room by, which has a frame record of its own over the door.
+function overflowsInDoors(torn String) returns String
+	return "{leavingMain("1")}function between(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress(\"asks\"), arg1: n), right: 1)\nend 'between'\n\nfunction asks(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.onWorkerStack(__Raw.codeAddress(\"fullThere\"), arg1: n), right: 1)\nend 'asks'\n\nfunction fullThere(n Count) returns Count\n{torn}\tstackOverflowed()\n\treturn n\nend 'fullThere'\n"
+end 'overflowsInDoors'
+
+test 'the list of a full stack has every caller, whole or torn as the thread\'s list of doors is'
+	let whole = runtimeTraced("overflow-in-doors", source: overflowsInDoors(""))
+	requireInOrderWithout(whole.named, parts: ["panic: stack overflow\n", " running, id 1: ", "::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "overflow-in-doors")
+	if whole.named.contains("::fullThere at ") or whole.named.contains("::asks at ") then panic("panic trace: the list of a full stack starts before the function that asked: {whole.named}")
+	let torn = runtimeTraced("overflow-in-torn-doors", source: overflowsInDoors(tornDoors))
+	requireInOrderWithout(torn.named, parts: ["panic: stack overflow\n", " running, id 1: ", "::fullThere at ", "::asks at ", "::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "overflow-in-torn-doors")
+end 'the list of a full stack has every caller, whole or torn as the thread\'s list of doors is'
+
+// failsAstray is a test of the runtime that panics on the worker's stack in a function whose frame record leads to no other, once it has done
+// torn.
+function failsAstray(torn String) returns String
+	return "{leavingMain("1")}function between(n Count) returns Count\n{torn}{strayRecord}\tpanic(\"astray\")\nend 'between'\n"
+end 'failsAstray'
+
+test 'a list says that a caller may be missing where its frame records end early, on whichever stack, and a panic\'s too'
+	let named = runtimeTraced("astray", source: failsAstray(""))
+	requireInOrderWithout(named.named, parts: ["::between at ", "::leaving at ", "::main at "], left: missingCaller, what: "astray")
+	let torn = runtimeTraced("astray-torn", source: failsAstray(tornDoors))
+	requireInOrder(torn.named, parts: ["::between at ", missingCaller, "::leaving at ", "::main at "], what: "astray-torn")
+	let waiting = runtimeTraced("astray-waiting", source: failsOnThreadSource.replace("\t_ = eventWait(", with: "{strayRecord}\t_ = eventWait("))
+	requireInOrder(waiting.named, parts: ["\nruntime stack:", "\ngreen thread 0x", " waiting, id 1", "::main at ", missingCaller], what: "astray-waiting")
+	let alone = runtimeTraced("astray-alone", source: "function main() returns ExitCode\n{strayRecord}\tpanic(\"astray\")\nend 'main'\n")
+	requireInOrder(alone.named, parts: ["\nmain thread:", "::main at ", missingCaller], what: "astray-alone")
+end 'a list says that a caller may be missing where its frame records end early, on whichever stack, and a panic\'s too'
+
+test 'the list of a thread that nothing broke says that no caller is missing'
+	for (i, source) in [mainEnding("down(3)"), "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if down(3) == 0 else 1\nend 'main'\n"].enumerated() 'programs'
+		let run = programTraced("unbroken-{i}", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{source}")
+		requireInOrderWithout(run.named, parts: ["(in export::down)", "(in export::main)"], left: missingCaller, what: "unbroken-{i}")
+	end 'programs'
+	let thread = runtimeTraced("unbroken-thread", source: failsOnThreadSource)
+	requireInOrderWithout(thread.named, parts: ["\nruntime stack:", "::failsAtOnce at ", "\ngreen thread 0x"], left: missingCaller, what: "unbroken-thread")
+end 'the list of a thread that nothing broke says that no caller is missing'
