@@ -10793,7 +10793,9 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   is never broken off. The system's word that it runs does not do alone: it holds from the wake that makes a thread ready, before it has a processor, so
   a thread that reads a pipe was said to run for twice as long as it ran. What is owed stops at ten periods, so that no run of samples
   tells of a call that is over; the whole periods past them are lost samples. A thread that had used nothing since the last question is not asked about for 10 ms while it stands in that call; its time
-  is still owed.
+  is still owed. The next blocking call is another one, though a loop makes it at the same place: the context holds the call's number and its processor too (`contextWaitCallOffset`). A
+  thread that is owed samples already is asked about sooner, before it could use more than its calls may be owed (`believedNanos`). With no tick left out, only a thread that tick after tick finds
+  waiting, though it ran since the last one, comes to more than the ten periods, and loses one for each such tick at most. No tick samples it, since the sample would give the wait for the place of the work before it.
 - **Ticks left out, on macOS.** The ticker counts them, and each thread's context holds as many as are told of it (`contextLeftOutOffset`). At the second tick after some were left out it asks the
   system about a thread in no call too, which it does otherwise only as it first meets one: the signal of the first has the system know what the thread used. The whole periods that the thread has come to owe since the last
   question, one for each tick left out at most, are lost samples (`missedPeriods`) and not owed to a later call. A thread that sleeps is asked once it is awake, and one that used nothing has lost none.
@@ -10839,7 +10841,7 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   profile stops, so many short threads lose a little each: of 50 threads of 4 ms at 1000 samples a second, about 20 of 205 samples due.
 - **Work in step with the period is misjudged.** The samples of a thread are a fixed period apart on every system, so where a program repeats itself in that
   period, a whole part of it or a few times it, as a frame or a poll of 10 ms does at 100 samples a second, each sample falls on the same places: a function's share can be far
-  off, nothing or all in place of a fifth, while the total is right and no sample is lost.
+  off, nothing or all in place of a fifth, while the total is right and no sample is lost. On macOS a thread that waits in a call at every tick has no sample of the work between, and what is past the ten periods that it may be owed is lost.
 - **Work between many short waits is misjudged on Linux.** The kernel looks at a thread's clock at its own tick, so work that many very short waits break off is counted low, and the work
   beside it high: about 10 points high beside reads of a pipe at 100 samples a second, against the thread's own clock, and the same by a bare timer of the kernel's with no profile.
 - **The writer** is on no list of the threads that run green threads, so the deadlock check, the exit and the dump's freeze do not know it. It writes

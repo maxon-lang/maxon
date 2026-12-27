@@ -41,7 +41,8 @@
 
 	// waitBelievedNanos is how long the ticker asks no more about a thread that it finds in the call of its last question, and that had used
 	// nothing since the one before: a question takes a few microseconds, and a thousand a second for each of many threads that wait would
-	// take more of a processor than the profile may. What the thread uses meanwhile is still owed.
+	// take more of a processor than the profile may. What the thread uses meanwhile is still owed, so it is less for one that is owed much
+	// already (believedNanos).
 	let waitBelievedNanos = 10000000 as Count
 
 	// mostOwedPeriods is the most samples that a thread's calls may be behind, so that no long run of them tells of a call that is over. What is
@@ -59,7 +60,7 @@
 	let tickTimeMask = u64.max - tickOwed
 
 	// A row of the table that a test has the ticker count in (tallied): the thread's context, the signals sent to it outside its calls and in them, the
-	// time of its samples outside calls that settleUse has taken, and the time that it lost.
+	// time of its samples outside calls that settleUse has taken, the time that it lost, and the part of that which it lost by ticks left out.
 	let tallyThreadOffset = 0 as Count
 
 	let tallyOutsideOffset = 8 as Count
@@ -70,7 +71,9 @@
 
 	let tallyLostOffset = 32 as Count
 
-	let tallyRowBytes = 40 as Count
+	let tallyMissedOffset = 40 as Count
+
+	let tallyRowBytes = 48 as Count
 
 	let tallyRows = 64 as Count
 
@@ -210,8 +213,13 @@
 		end 'computes'
 		let pc = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordPcOffset)
 		let sp = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
-		let same = pc == __Raw.loadWord(context, offset: contextWaitPcOffset) and sp == __Raw.loadWord(context, offset: contextWaitSpOffset)
-		if same and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then return false
+		// A loop makes call after call at one place, and each blocking call has a number of its own. It is stored before the place is, whose load
+		// (recordedCall) came first here: a place is never of a later call than the number.
+		let call = __Raw.loadAcquire(context, offset: contextSyscallOffset)
+		let proc = __Raw.loadAcquire(context, offset: contextProcOffset)
+		let samePlace = pc == __Raw.loadWord(context, offset: contextWaitPcOffset) and sp == __Raw.loadWord(context, offset: contextWaitSpOffset)
+		let sameCall = call == __Raw.loadWord(context, offset: contextWaitCallOffset) and proc == __Raw.loadWord(context, offset: contextWaitProcOffset)
+		if samePlace and sameCall and due < __Raw.loadWord(context, offset: contextWaitUntilOffset) then return false
 		var used as Count
 		let runs = threadUse(__Raw.loadAcquire(context, offset: contextThreadOffset), used: used)
 		let more = settleUse(context, profile: profile, used: used, period: period, leftOut: leftOut, leftBefore: leftBefore, spares: 1)
@@ -227,10 +235,20 @@
 		end 'owed'
 		__Raw.storeWord(context, offset: contextWaitPcOffset, value: pc)
 		__Raw.storeWord(context, offset: contextWaitSpOffset, value: sp)
+		__Raw.storeWord(context, offset: contextWaitCallOffset, value: call)
+		__Raw.storeWord(context, offset: contextWaitProcOffset, value: proc)
 		// It cannot be owed a period sooner than it can use what is left of one.
-		__Raw.storeWord(context, offset: contextWaitUntilOffset, value: __Raw.wrappingAdd(due, right: __Raw.wrappingSub(period, right: left) if more else waitBelievedNanos))
+		__Raw.storeWord(context, offset: contextWaitUntilOffset, value: __Raw.wrappingAdd(due, right: __Raw.wrappingSub(period, right: left) if more else believedNanos(left, period: period)))
 		return false
 	end 'usesProcessor'
+
+	// believedNanos is how long the ticker asks no more about a thread that waits and is owed what is left. If the thread ran from now on, the
+	// first tick past that time would still find it owed no more than it may be, though it came late by almost a period.
+	function believedNanos(left Count, period Count) returns Count
+		let begun = try __Raw.wrappingAdd(left, right: __Raw.wrappingSub(period, right: 1)) / period otherwise panic("a CPU profile has a period above 0")
+		let free = __Raw.wrappingSub(mostOwedPeriods, right: lesser(begun, right: mostOwedPeriods))
+		return lesser(waitBelievedNanos, right: try period * free otherwise panic("a period is a second at most"))
+	end 'believedNanos'
 
 	// settleUse takes what the system says that a thread has used of a processor, and what the thread has sampled outside its calls since the last
 	// question, into what it is owed, and is whether it has used more than at that question. The samples may be ahead of the use too: they come
@@ -261,6 +279,7 @@
 		if lost != 0 then _ = __Raw.atomicAdd(profile, offset: cpuProfileTickLostOffset, value: lost)
 		tallied(profile, context: context, column: tallySettledOffset, value: __Raw.wrappingSub(sampled, right: kept))
 		tallied(profile, context: context, column: tallyLostOffset, value: dropped)
+		tallied(profile, context: context, column: tallyMissedOffset, value: try missed * period otherwise panic("whole periods of a time are no longer than it"))
 		return more != 0
 	end 'settleUse'
 

@@ -1,6 +1,10 @@
 // A thread that reads a pipe that another fills waits for a moment in each read. From the wake that ends such a wait the system says that the thread
 // runs, though it has no processor yet, for about as long as it then does run, and longer on a loaded machine. A CPU profile on macOS samples it by the
 // processor time that it used all the same: a sample for each period of it, whatever the machine does.
+//
+// What the thread uses while the machine has the profile's ticker wake late is lost samples, whose place nobody saw: at most one for each tick that is
+// left out. So the thread reads on until it has used its time beside those. Nothing makes up for a sample that is lost by any other way: it is
+// missing in the fifth. The test holds the second profile's ticker back itself, for a while and again.
 // with: runtime/cpuprofiles
 // with: runtime/looks
 // with: runtime/lots
@@ -11,34 +15,52 @@
 // unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
 // deadline-ms: 60000
 //> the samples of the reader are its processor time, within a fifth: yes
+//> the ticker held back again and again, they are its processor time beside what the ticks left out lost, within a fifth: yes
+//> those ticks lost some: yes
 
 let testPath = "waits.mxcpu"
 
 let testRate = 1000 as Count
 
-// The processor time that the reader uses, of which it is given a small part of each second.
+// The processor time that the reader uses beside what ticks left out lose, of which it is given a small part of each second.
 let testNanos = 150000000 as Count
+
+let testPeriod = nanosPerSecond / testRate
+
+let testPeriods = testNanos / testPeriod
 
 let testBlockBytes = 65536 as Count
 
 // How much the writer computes before each block, in which the reader waits.
 let testWriterWork = 200 as Count
 
+// The processor time that the reader uses while the test holds the ticker as it wakes, and then while it lets it go, by turns.
+let testHeldNanos = 3000000 as Count
+
+// The words of the two threads: the pipe's ends, the context of the reader's thread, and whether the test holds the ticker back.
+let testContextOffset = pipeFdsBytes
+
+let testHeldBackOffset = pipeFdsBytes + wordBytes
+
+let testWordsBytes = pipeFdsBytes + 2 * wordBytes
+
 function main() returns ExitCode
 	#if os(macOS)
-		testProfiled()
+		testProfiled(false)
+		testProfiled(true)
 	#endif
 	return 0
 end 'main'
 
 #if os(macOS)
-	function testProfiled()
-		let ends = keep(pipeFdsBytes)
-		systemPipeMade(ends)
+	function testProfiled(heldBack bool)
+		let words = keep(testWordsBytes)
+		systemPipeMade(words)
 		ticksTallied()
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		let writer = lotStarted(__Raw.codeAddress("testWrites"), argument: ends, count: 1)
-		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: ends, count: 1)
+		__Raw.storeWord(words, offset: testHeldBackOffset, value: set if heldBack else unset)
+		let writer = lotStarted(__Raw.codeAddress("testWrites"), argument: words, count: 1)
+		let reader = lotStarted(__Raw.codeAddress("testReads"), argument: words, count: 1)
 		_ = lotAwaited(reader, count: 1)
 		_ = lotAwaited(writer, count: 1)
 		var length as Count
@@ -46,33 +68,59 @@ end 'main'
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
 		let past = __Raw.wrappingAdd(file, right: length)
 		let samples = samplesThrough(first, past: past, code: __Raw.codeAddress("testReads"), beside: [__Raw.codeAddress("testWrites")])
-		let wanted = testNanos / (nanosPerSecond / testRate)
-		let within = wanted / 5
-		let ok = samples >= __Raw.wrappingSub(wanted, right: within) and samples <= __Raw.wrappingAdd(wanted, right: within)
-		reportIs("the samples of the reader are its processor time, within a fifth", ok: ok)
+		let within = testPeriods / 5
+		let ok = samples >= __Raw.wrappingSub(testPeriods, right: within) and samples <= __Raw.wrappingAdd(testPeriods, right: within)
+		let thread = __Raw.loadAcquire(words, offset: testContextOffset)
+		let missed = ticksMissed(thread, rate: testRate)
+		if heldBack 'held'
+			reportIs("the ticker held back again and again, they are its processor time beside what the ticks left out lost, within a fifth", ok: ok)
+			reportIs("those ticks lost some", ok: missed != 0)
+		end 'held' else 'free'
+			reportIs("the samples of the reader are its processor time, within a fifth", ok: ok)
+		end 'free'
 		if not ok 'missed'
-			print("{samples} samples for {wanted} periods\n")
+			let leftOut = __Raw.loadWord(thread, offset: contextLeftOutOffset)
+			print("{samples} samples for {testPeriods} periods beside {missed} lost by {leftOut} ticks left out, {ticksLost(thread, rate: testRate)} lost in all\n")
 			printTicks(testRate)
 		end 'missed'
 		fileRemoved(testPath)
 	end 'testProfiled'
 
-	// testReads reads until its thread has used its time, and closes its end, at which the writer's next write fails.
+	// testReads reads until its thread has used its time beside what ticks left out lost and what its calls are still owed, and closes its end, at
+	// which the writer's next write fails. It holds the ticker and lets it go by turns, where the test holds it back.
 	function testReads(g Count) returns Count
-		let pipe = pipeFd(greenArgument(g, index: 0), writeEnd: false)
+		let words = greenArgument(g, index: 0)
+		let pipe = pipeFd(words, writeEnd: false)
 		let block = keep(testBlockBytes)
+		let scheduler = schedulerOfThread()
 		_ = schedPin()
-		let until = __Raw.wrappingAdd(threadCpuTime(), right: testNanos)
-		while threadCpuTime() < until 'reads'
+		let thread = __Raw.threadContext()
+		__Raw.storeRelease(words, offset: testContextOffset, value: thread)
+		let began = threadCpuTime()
+		var used = 0 as Count
+		let heldBack = __Raw.loadWord(words, offset: testHeldBackOffset) == set
+		var held = false
+		while used / testPeriod < __Raw.wrappingAdd(testPeriods, right: testUnsampled(thread)) 'reads'
+			let holds = heldBack and (used / testHeldNanos and 1) == 0
+			if holds != held then testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: testHoldTickWake if holds else 0)
+			held = holds
 			enterBlocking()
 			let got = __Raw.callImport3("read", arg1: pipe, arg2: block, arg3: testBlockBytes)
 			exitBlocking()
 			if got == 0 or got > testBlockBytes then panic("a read of the pipe gave {got}")
+			used = __Raw.wrappingSub(threadCpuTime(), right: began)
 		end 'reads'
+		testHoldsChange(scheduler, clear: testHoldTickWake or testTickWakeHeld, add: 0)
 		_ = schedUnpin()
 		closeFd(pipe)
 		return 0
 	end 'testReads'
+
+	// testUnsampled is how many of the periods that a thread has used are no samples that are due: those that ticks left out lost, and the few that
+	// its calls are still owed.
+	function testUnsampled(thread Count) returns Count
+		return __Raw.wrappingAdd(ticksMissed(thread, rate: testRate), right: __Raw.loadAcquire(thread, offset: contextOwedOffset) / testPeriod)
+	end 'testUnsampled'
 
 	function testWrites(g Count) returns Count
 		let pipe = pipeFd(greenArgument(g, index: 0), writeEnd: true)
