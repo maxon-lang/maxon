@@ -23,9 +23,10 @@ let cycleShare = 4.0 as CallWeight
 // checkSizeRuns is what the bytes of a kept check weigh beside its runs: as much as running once.
 let checkSizeRuns = 1.0 as CallWeight
 
-// threadFirsts are the functions of the runtime that a thread runs as the first thing of its kind that it does and never again, by their link
-// names. The shape of the calls says nothing of that, so weigh counts a call of one as next to never.
-export let threadFirsts = ["runtime::freeFirst"]
+// seldomRun are the functions of the runtime, by their link names, that run next to never though the shape of the calls says nothing of it, so
+// that weigh counts a call of one as such: the first free of a thread, and macOS's look at the zombies held for their groups, which only
+// the reap timer brings about and which the event loop's loops would make the busiest caller of the allocator.
+export let seldomRun = ["runtime::freeFirst", "runtime::heldZombiesLook"]
 
 // returnAddressBytes is what a call takes of its caller's stack before the callee runs: x64's return address, which arm64 keeps in x30.
 function returnAddressBytes(arch ast.TargetArch) returns Count
@@ -364,7 +365,7 @@ type CheckChoice
 	var runs as CallWeights
 	// taken is whether the code takes the address of the section, so that it may be entered by a call that no symbol names.
 	var taken as BoolList
-	// seldom is whether a call of the section runs next to never: its code never goes back to its caller, or it is one of threadFirsts.
+	// seldom is whether a call of the section runs next to never: its code never goes back to its caller, or it is one of seldomRun.
 	var seldom as BoolList
 	var callers as project.CountList
 	var stack as project.CountList
@@ -404,12 +405,12 @@ type CheckChoice
 			choice.readUnit(links.get(u), u: units.at(u), defined: defined, seen: seen)
 		end 'read'
 		choice.callsFrom.push(choice.callees.count())
-		for name in threadFirsts 'firsts'
+		for name in seldomRun 'seldom'
 			match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: name) 'live'
 				some(t) then table.setItemAt(choice.seldom, at: choice.nodeOf(t.unit, section: t.part), value: true)
-				none then continue 'firsts'
+				none then continue 'seldom'
 			end 'live'
-		end 'firsts'
+		end 'seldom'
 		var grown as Count
 		let ordered = choice.calleesFirst(grown)
 		choice.weigh(ordered)

@@ -31,8 +31,15 @@ function functionNameOf(section backend.LinkedSection) returns String
 	end 'source'
 end 'functionNameOf'
 
+// macosArm64 is the target whose programs hold the zombies of children.
+function macosArm64() returns ast.Target
+	return ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+end 'macosArm64'
+
 test 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
-	for machine in mappedMachines() 'machines'
+	for machine in ast.knownTargets() 'machines'
+		// No stack of a WebAssembly program grows.
+		if machine.isWasm() then continue 'machines'
 		var kept = StringArray.create(0)
 		for section in linkedImageOf(stringRowsSource(), machine: machine, label: "string-rows").sections() 'sections'
 			if section.body != section.start then kept.push(functionNameOf(section))
@@ -45,12 +52,14 @@ test 'a program of many types that hold Strings keeps few entry checks, and none
 	end 'machines'
 end 'a program of many types that hold Strings keeps few entry checks, and none in alloc or free'
 
-test 'each function that a thread runs first of its kind is a function of a linked program with the scheduler'
+test 'each function whose calls the link takes for seldom is a function of a linked program with the scheduler'
 	var functions = StringArray.create(0)
-	for section in linkedImageOf(sleepingMapSource(), machine: ast.Target.linuxX64(), label: "thread-firsts").sections() 'sections'
-		if not isData(section) then functions.push(functionNameOf(section))
-	end 'sections'
-	for name in backend.threadFirsts 'firsts'
+	for machine in [ast.Target.linuxX64(), macosArm64()] as ast.TargetList 'machines'
+		for section in linkedImageOf(sleepingMapSource(), machine: machine, label: "seldom-run").sections() 'sections'
+			if not isData(section) then functions.push(functionNameOf(section))
+		end 'sections'
+	end 'machines'
+	for name in backend.seldomRun 'seldom'
 		if not functions.contains(name) then panic("no function {name} is linked, whose calls the link's estimate is to take for seldom")
-	end 'firsts'
-end 'each function that a thread runs first of its kind is a function of a linked program with the scheduler'
+	end 'seldom'
+end 'each function whose calls the link takes for seldom is a function of a linked program with the scheduler'

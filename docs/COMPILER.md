@@ -9783,7 +9783,8 @@ functions that ask for them, where no sum of weights has reached the most that i
 none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how often
 each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on
 a side that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back
-runs once at most, and so does the first free of a thread (`threadFirsts`, which names `runtime::freeFirst`). `requireStackRoom` then
+runs once at most, and so do the functions that the shape of the calls says nothing
+of, which `seldomRun` names: the first free of a thread, and macOS's look at the held zombies. `requireStackRoom` then
 proves the result by a walk of its own, from the callers to the callees: a function that needs room for its whole depth has a
 check that asks for it, a check asks for no less than its function takes, the program's
 code without a check takes at most 128 bytes under the last check, and any other code that may run on a stack that grows 800, which each hand-written section says of
