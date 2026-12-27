@@ -1749,7 +1749,8 @@ end 'wrap'
 
      Where there is none the arguments do not join, and the call is refused (`E3180`) as a literal of them is: at the later
      written of two of them, the same two in every order, naming the type parameter and the argument that gives the other
-     type. An argument that is wrong by itself (an undefined name, a missing member) is reported instead. A literal beside an argument of
+     type. An argument that is wrong by itself (an undefined name, a missing member) is reported instead, and a closure
+     that names no type for its parameters is refused for that only where the others join or one of them is a bare number. A literal beside an argument of
      a declared type is no part of this join: it is built as `T` (4) and refused where it is written. An argument whose
      parameter no other shares the type parameter of is told what was expected of it.
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
@@ -1796,21 +1797,12 @@ end 'wrap'
   `E2011` where they alone fix the type argument, as in one literal, and admitted by the alias of an argument with a declared
   type or of the place of the result. One whose type the place of the result gives is typed once, for that. One with no type by itself, a
   conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. So does any other argument
-  with no type by itself, a case with no payload or a value built of one, where
+  with no type by itself, a case with no payload, a value built of one or a closure that leaves out its parameters' types, where
   its parameter names no type parameter or where the result goes gives every one that it names: it is typed for its
   parameter once the type arguments are fixed, as `take(Option.some(Option.none))` over a
   `take(o Option with (Option with Stock))`, and one that has a type by itself chooses as any argument does. With nothing to
   go by the call is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two
   bindings are the reason it names both.
-
-  A closure that leaves out its parameters' types takes the type that the other arguments give its parameter too, by
-  itself, in parentheses, in a conditional or a match, and in a case's payload: `apply(double, b: function(a) gives a)`
-  gives the closure the type of `double`. So does a tuple, an array or a map literal that holds one, or any other value
-  with no type by itself, whatever the literals beside it are made of. It chooses no type, but the integers that it
-  holds, written, declared or computed, span with those of the other literals:
-  `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`. The others are joined before such a
-  value is refused: where they do not join the call is refused for that (`E3180`), and where they join and give its
-  parameter no function type the closure is refused (`E2015`).
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
@@ -2870,7 +2862,10 @@ this literal are 'A' and 'B', and no one type holds both" (`E3005`; "or cast one
 a negative number and one above `i64.max`; two instances of a generic service's messages name both), unless an element is wrong by itself,
 which is reported instead. The others are joined before an element that waits is refused: where they do not join by their own types, that is
 what is told. An integer that an element that waits holds, and that the signed word of the others does not, joins theirs:
-`[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds `big()`'s type beside `wide`'s. A generic service's message that no
+`[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds `big()`'s type beside `wide`'s. A call differs from an
+array there: an argument with no type by itself (`Option.none`, `Array.create(0)`, a closure that names no type) takes none from the other
+arguments and is refused (`E3179`, `E3162`, `E2015`), and so is a literal that holds one beside a literal of bare numbers, as
+`both((wide, 500), b: (function(a) gives a, 3))` is. A generic service's message that no
 instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot

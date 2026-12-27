@@ -807,18 +807,16 @@ end 'readsAsStated'
 
 // GivenArgument is an argument given to a call at the parameter at slot: own is its type, form its open form, which is own
 // until a call needs it, written whether it is written for its place, so that it is built again as another type, and
-// writtenCase the number of the enum case it writes, or noType. isFormed is whether its form is that of a reading that is
-// not kept (formWaiting), so that no node of it is typed to take another from.
+// writtenCase the number of the enum case it writes, or noType.
 type GivenArgument
 	var slot as Count
 	var own as ast.TypeID
 	var form as ast.TypeID
 	var written as bool
 	var writtenCase as ast.TypeID
-	var isFormed as bool
 
 	static function make(slot Count, own ast.TypeID, form ast.TypeID, written bool, writtenCase ast.TypeID) returns Self
-		return Self{slot: slot, own: own, form: form, written: written, writtenCase: writtenCase, isFormed: false}
+		return Self{slot: slot, own: own, form: form, written: written, writtenCase: writtenCase}
 	end 'make'
 end 'GivenArgument'
 
@@ -903,7 +901,7 @@ function takeForms(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'params'
 	for i in 0 upto given.count() 'written'
 		let slot = table.itemAt(given, at: i).slot
-		if not table.itemAt(given, at: i).written or table.itemAt(given, at: i).isFormed then continue 'written'
+		if not table.itemAt(given, at: i).written then continue 'written'
 		let beside = ast.substituteType(ms.types, reads: p.types, t: table.itemAt(specs, at: slot).ty, params: params, args: held)
 		let form = openForm(c, p: p, ms: ms, e: table.itemAt(ordered, at: slot), own: table.itemAt(given, at: i).own, beside: beside)
 		given.get(i).form = form
@@ -933,77 +931,6 @@ function formAt(given GivenArguments, slot Count) returns ast.TypeID
 	end 'given'
 	panic("check: an argument that the call was not given is asked for")
 end 'formAt'
-
-// unfixedJoin is what the arguments given give the type parameter param that nothing else has fixed (openDefault), or noType
-// where they give none or their join is refused.
-function unfixedJoin(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, given GivenArguments, mutates targetReads ast.TargetReads) returns ast.TypeID
-	var join = GivenJoin.new()
-	let at = openDefault(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, join: join, targetReads: targetReads)
-	return ast.noType if join.isRefused() or join.refusal().isSome() else at
-end 'unfixedJoin'
-
-// formWaiting gives each of given whose value waits for its place (parts) the integers that it holds where the other
-// arguments give a range that no alias names (waitingNumbers), so that they span with those of the literals. The value is
-// read as that range's whole word, which says how its calls are made, and the reading is not kept. One that is no such value
-// is refused where it is read (closeArguments), in the words of this reading (JoinedPart.asWords), which names no range
-// that nothing wrote.
-function formWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, params ast.TypeIDList, specs ast.ParamSpecList, mutates given GivenArguments, mutates parts JoinedParts, args ast.TypeIDList)
-	// What the arguments that are read give, which is all that any waiting one is read for, whatever their order.
-	var others = args.clone()
-	for (pi, param) in params.enumerated() 'params'
-		if table.itemAt(others, at: pi as Count) != ast.noType then continue 'params'
-		let at = unfixedJoin(p, ms: ms, param: param, specs: specs, given: given, targetReads: c.reads)
-		if at != ast.noType then table.setItemAt(others, at: pi as Count, value: bareRange(p, ms: ms, t: at))
-	end 'params'
-	// What each waiting value is read for, where that has a range that no alias names, and noType for any other.
-	var wants = ast.TypeIDList.create(0)
-	for part in parts 'wants'
-		var want = waitingWant(p, ms: ms, part: part, specs: specs, params: params, args: others) if waitsAsWritten(part) else ast.noType
-		if want != ast.noType and not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [want]) then want = ast.noType
-		wants.push(want)
-	end 'wants'
-	for (i, want) in wants.enumerated() 'numbers'
-		if want == ast.noType then continue 'numbers'
-		let part = table.itemAt(parts, at: i as Count).clone()
-		takeForm(given, slot: part.slot, form: waitingNumbers(c, p: p, ms: ms, e: part.node, want: want))
-	end 'numbers'
-	silenceUnjoined(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
-	for i in 0 upto parts.count() 'words'
-		let want = table.itemAt(wants, at: i)
-		if want == ast.noType then continue 'words'
-		let part = table.itemAt(parts, at: i).clone()
-		let wide = wholeWords(p, ms: ms, t: want, beside: formAt(given, slot: part.slot))
-		parts.get(i).asWords = toldReadAs(c, p: p, ms: ms, part: part, call: call, want: wide)
-	end 'words'
-end 'formWaiting'
-
-// silenceUnjoined leaves every part of what the waiting values of given hold open where a type parameter has no join with it:
-// what such a value holds joins or says nothing, and a value that does not go is refused where it is read.
-function silenceUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, mutates given GivenArguments, args ast.TypeIDList)
-	for (pi, param) in params.enumerated() 'joined'
-		var join = GivenJoin.new(ofValues: true)
-		let outer = goingsOf(p, ms: ms, param: param, specs: specs, given: given)
-		_ = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: table.itemAt(args, at: pi as Count), outer: outer, join: join, targetReads: c.reads)
-		if not join.isRefused() and not join.refusal().isSome() then continue 'joined'
-		for g in 0 upto given.count() 'formed'
-			if not table.itemAt(given, at: g).isFormed then continue 'formed'
-			given.get(g).own = ast.noType
-			given.get(g).form = p.builtins.erasedTy
-		end 'formed'
-	end 'joined'
-end 'silenceUnjoined'
-
-// takeForm gives the one of given at slot the open form of what its value, which waits, gives the join.
-function takeForm(mutates given GivenArguments, slot Count, form ast.TypeID)
-	for i in 0 upto given.count() 'given'
-		if table.itemAt(given, at: i).slot != slot then continue 'given'
-		given.get(i).own = form
-		given.get(i).form = form
-		given.get(i).isFormed = true
-		return
-	end 'given'
-	panic("check: a value that waits is no argument that the call was given")
-end 'takeForm'
 
 // waitingNumbers is the open form of the integers that the value e, which waits for its place, holds where want, what that
 // place is to take, has a range that no alias names, a whole word among them. Its literals are walked part by part, and
@@ -1137,16 +1064,14 @@ function numbersOf(p ast.Project, mutates ms ast.ModuleState, form ast.TypeID, w
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: want), args: args)
 end 'numbersOf'
 
-// wholeWords is t with the whole word at each range of integers that no alias names, the one that holds what beside has
-// there too where that is an integer.
-function wholeWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, beside ast.TypeID = ast.noType) returns ast.TypeID
-	if typeIsAnonInt(ms.types, reads: p.types, t: t) then return wordSpanning(p, ms: ms, l: t, r: beside if ast.isIntType(ms.types, reads: p.types, t: beside) else t)
+// wholeWords is t with the whole word at each range of integers that no alias names.
+function wholeWords(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	if typeIsAnonInt(ms.types, reads: p.types, t: t) then return storedType(p, ms: ms, t: t)
 	let count = ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count()
 	if count == 0 or isFunction(p, ms: ms, t: t) then return t
-	let shaped = beside != ast.noType and isOneShape(p, ms: ms, a: beside, b: t)
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto count 'args'
-		args.push(wholeWords(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i), beside: ast.typeArgAt(ms.types, reads: p.types, t: beside, index: i) if shaped else ast.noType))
+		args.push(wholeWords(p, ms: ms, t: ast.typeArgAt(ms.types, reads: p.types, t: t, index: i)))
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: t), args: args)
 end 'wholeWords'
@@ -1228,57 +1153,12 @@ function refusesUnjoined(mutates c Checker, p ast.Project, mutates ms ast.Module
 	return false
 end 'refusesUnjoined'
 
-// refusesBeforeWaiting refuses a call for a value that waits for its parameter: at the join, where the other arguments do
-// not join, as a literal of them would not, the value being one that is refused too (a closure that is given no function
-// type, say), and otherwise in what was held back of its reading (JoinedPart.heldBack). It is whether it did.
-function refusesBeforeWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, given GivenArguments, parts JoinedParts, args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
-	var held = diag.ErrorList.create(0)
-	for part in parts 'held'
-		if held.isEmpty() then held.append(part.heldBack.clone())
-	end 'held'
-	var refused = RefusedParams.create(0)
-	for param in params 'params'
-		// The arguments stand here as the values of a literal do, a character among them no code point.
-		var join = GivenJoin.new(ofValues: true)
-		_ = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: c.reads)
-		noteRefused(param, join: join, refused: refused)
-	end 'params'
-	if not refused.isEmpty() and (not held.isEmpty() or waitingIsRefused(c, p: p, ms: ms, call: call, params: params, specs: specs, parts: parts, args: args)) 'apart'
-		if refusesUnjoined(c, p: p, ms: ms, call: call, callee: callee, refused: refused, specs: specs, ordered: ordered, given: given, parts: parts, errs: errs) then return true
-	end 'apart'
-	if held.isEmpty() then return false
-	errs.append(held)
-	return true
-end 'refusesBeforeWaiting'
-
-// waitsAsWritten is whether part is a value that waits to be read for its parameter (waitingAlone).
-function waitsAsWritten(part JoinedPart) returns bool
-	return part.literal and part.waits.isSome()
-end 'waitsAsWritten'
-
-// waitingWant is what args make of what the parameter of part, one of specs, takes, or noType where they leave it open.
-function waitingWant(p ast.Project, mutates ms ast.ModuleState, part JoinedPart, specs ast.ParamSpecList, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
-	return atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: part.slot)), params: params, args: args)
-end 'waitingWant'
-
-// waitingIsRefused is whether a value among parts, arguments of call, that waits for its parameter is no value of what args
-// make of that, or of nothing where they leave it open. Each reading is forgotten.
-function waitingIsRefused(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, params ast.TypeIDList, specs ast.ParamSpecList, parts JoinedParts, args ast.TypeIDList) returns bool
-	for part in parts 'waiting'
-		if not waitsAsWritten(part) then continue 'waiting'
-		let want = waitingWant(p, ms: ms, part: part, specs: specs, params: params, args: args)
-		if not toldReadAs(c, p: p, ms: ms, part: part, call: call, want: want).isEmpty() then return true
-	end 'waiting'
-	return false
-end 'waitingIsRefused'
-
 // argumentValues are the values that the arguments given give the type parameter param, one for each place where the type of
 // its parameter names it, each written by its argument.
 function argumentValues(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList, given GivenArguments) returns MetValues
 	var met = MetValues.create(0)
 	for each in given 'given'
-		// A value that waits gives its numbers alone, which span whatever else is given and so are in no clash.
-		if each.own == ast.noType or each.isFormed then continue 'given'
+		if each.own == ast.noType then continue 'given'
 		let declared = table.itemAt(specs, at: each.slot).ty
 		let node = table.itemAt(ordered, at: each.slot)
 		let forms = partsGiven(p, ms: ms, param: param, declared: declared, arg: each.form)
@@ -1480,8 +1360,9 @@ function bareSpans(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	var spans = openArgs(params.count())
 	for (pi, param) in params.enumerated() 'params'
 		if table.itemAt(args, at: pi as Count) != ast.noType then continue 'params'
-		let at = unfixedJoin(p, ms: ms, param: param, specs: specs, given: given, targetReads: c.reads)
-		if at == ast.noType or not isBareNumber(p, ms: ms, t: at) then continue 'params'
+		var join = GivenJoin.new()
+		let at = openDefault(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, join: join, targetReads: c.reads)
+		if at == ast.noType or join.isRefused() or not isBareNumber(p, ms: ms, t: at) then continue 'params'
 		for each in given 'given'
 			let declared = table.itemAt(specs, at: each.slot).ty
 			if declared == ast.noType or not ast.mentionsType(ms.types, reads: p.types, t: declared, target: param) then continue 'given'

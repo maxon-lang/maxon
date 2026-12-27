@@ -221,8 +221,8 @@ end 'joinedType'
 
 // joinedBesideWaiting is at, what the typed elements of a literal joined at, judged again for those that wait. An integer that
 // one of those holds, and that the signed word at its place does not, joins the others (waitingNumbers), and at is that join.
-// Where one is no value of at and the typed elements do not join by their own types, they are what is refused, as the
-// arguments of a call are (refusesBeforeWaiting), and it is noType.
+// Where one is no value of at and the typed elements do not join by their own types, they are what is refused, and it is
+// noType.
 function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values JoinedValues, nodes ast.NodeIDList, place JoinPlace, at ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let meeting = meetingOf(p, ms: ms, values: values, place: place)
 	var met = metValues(c, p: p, ms: ms, values: values, meeting: meeting)
@@ -237,13 +237,37 @@ function joinedBesideWaiting(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let outer = goingsAmong(c, p: p, ms: ms, values: met)
 	_ = joinWritten(p, ms: ms, parts: forms, over: Joining.values, outer: outer, join: join, targetReads: c.reads)
 	if not join.isRefused() and not join.unjoined.isSome() then return at
+	var isRefused = false
+	var hidden = diag.ErrorList.create(0)
 	for part in values.parts 'waiting'
-		if not part.waits.isSome() or toldReadAs(c, p: p, ms: ms, part: part, call: 0 as ast.NodeID, want: at).isEmpty() then continue 'waiting'
-		if not refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
-		return ast.noType
+		if not part.waits.isSome() then continue 'waiting'
+		let told = toldReadAs(c, p: p, ms: ms, part: part, want: at)
+		if told.isEmpty() then continue 'waiting'
+		isRefused = true
+		if hidden.isEmpty() then hidden = toldBothWays(c, p: p, ms: ms, part: part, placed: told)
 	end 'waiting'
-	return at
+	if not isRefused then return at
+	if refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then return ast.noType
+	if hidden.isEmpty() then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
+	errs.append(hidden)
+	return ast.noType
 end 'joinedBesideWaiting'
+
+// toldBothWays are those of placed, what is told of the value of part, which waits, read as what its place takes, that are told
+// too where it is read with nothing expected, past what only the place could mend (Checker.pastPlaces): the value has them
+// wrong whatever its place takes.
+function toldBothWays(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, placed diag.ErrorList) returns diag.ErrorList
+	let outer = exchange(c.pastPlaces, value: true)
+	let alone = toldReadAs(c, p: p, ms: ms, part: part, want: ast.noType)
+	c.pastPlaces = outer
+	var both = diag.ErrorList.create(0)
+	for one in placed 'placed'
+		for other in alone 'alone'
+			if one.message == other.message and saysAt(other, site: one.site) and not needsPlaceType(one) then both.push(one.clone())
+		end 'alone'
+	end 'placed'
+	return both
+end 'toldBothWays'
 
 // widenedByWaiting is the join of met, the typed values of a place, and of the integers that the values of parts that wait hold,
 // where one of those is one that the signed word of at at its place does not hold, and otherwise at, as where they do not join.
@@ -277,12 +301,10 @@ function outgrows(p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, at
 	return false
 end 'outgrows'
 
-// toldReadAs is what is told of the value of part, which waits, read as want, as an argument of call where that is one. The
-// reading is forgotten.
-function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, call ast.NodeID, want ast.TypeID) returns diag.ErrorList
+// toldReadAs is what is told of the value of part, which waits, read as want. The reading is forgotten.
+function toldReadAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, want ast.TypeID) returns diag.ErrorList
 	var read = part.clone()
 	read.want = want
-	if call != 0 then read.stands = JoinStand.argument(call)
 	let from = leftNow(c)
 	var told = diag.ErrorList.create(0)
 	_ = readStanding(c, p: p, ms: ms, part: read, errs: told)
