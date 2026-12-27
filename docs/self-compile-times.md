@@ -1951,6 +1951,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 11:24:11 | 36b1b9df | The seed is frozen and published by tools/release, and `gate seed` renews it | 514825 | 9283 | 8946 | 8865 | 25628288 | 1951.5 | 2049.7 | eric-pc x64-windows | Lint +31.3% since 04ea43cf | 5128 | 119624 | 0.8 | 1.4 | 0.4 | 29029 | — | 258136833575 (index 96.850452, 6e7bf6ee) |
 | 2026-12-27 11:25:07 | a9289281 | fuzz: the program that ends in a panic stands beside the main one, which keeps its leak check | 514854 | 9264 | 9271 | 9006 | 25630848 | 1939.2 | 2046.7 | eric-pc x64-windows | Lint +32.3% since 04ea43cf | 5145 | 119624 | 2.0 | 1.2 | 0.3 | 29239 | — | 257840684721 (index 96.787621, 36b1b9df) |
 | 2026-12-27 11:30:39 | 5e3b7d6b | The profiler samples the stack below every signal that stopped another one's handler | 515176 | 9348 | 9066 | 9225 | 25646144 | 1945.0 | 2048.9 | eric-pc x64-windows | Lint +31.2% since 04ea43cf | 5105 | 119624 | 3.9 | 0.6 | 2.4 | 29027 | — | 258096093700 (index 96.794836, a9289281) |
+| 2026-12-27 11:34:11 | a39f716e | The tests of the seed's fetch, the installers and the unpacking are Maxon, and run on every host | 515176 | 9362 | 9025 | 9011 | 25646144 | 1944.6 | 2048.0 | eric-pc x64-windows | Lint +34.1% since 04ea43cf | 5093 | 119624 | 1.6 | 1.5 | 1.3 | 29671 | — | 257974923850 (index 96.831449, 5e3b7d6b) |
 
 ## Accepted rises
 
@@ -3061,6 +3062,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 11:24:11 | 36b1b9df | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15375 | 1130.1 | 1.998 | 2.16 | 1.82 | — | 31520251 | 2.000 |
 | 2026-12-27 11:25:07 | a9289281 | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15140 | 1131.4 | 1.998 | 2.05 | 1.78 | — | 31520251 | 2.000 |
 | 2026-12-27 11:30:39 | 5e3b7d6b | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15125 | 1137.6 | 1.998 | 2.09 | 1.81 | — | 31520251 | 2.000 |
+| 2026-12-27 11:34:11 | a39f716e | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15468 | 1140.4 | 1.998 | 2.11 | 1.82 | — | 31520251 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
