@@ -571,6 +571,83 @@ test 'askers that need two checks elect both or neither'
 	end 'archs'
 end 'askers that need two checks elect both or neither'
 
+// n can have p keep its check, but not q, which busy calls in a loop: it keeps its own, and p's would serve nobody.
+test 'a function that keeps its own check leaves none under it that would not let it go'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 0, calls: ["n", "busy"])
+		code.checked("n", stack: 64, calls: ["q", "p"])
+		code.lastCall(CallChance.sometimes)
+		code.checked("busy", stack: 16, calls: ["q"])
+		code.lastCall(CallChance.repeated)
+		code.checked("p", stack: 80, calls: noCalls)
+		code.checked("q", stack: 72, calls: noCalls)
+		code.slowPath(wordBytes)
+		expectKept(code, kept: "n", label: "a caller that gives up on q after it chose p")
+	end 'archs'
+end 'a function that keeps its own check leaves none under it that would not let it go'
+
+// wideCalls is a program in which one walk has each of width functions keep its check, one in each round: under wide, which alone calls
+// them, under asker, whose calls of them busy makes too, or under through, which calls them by way of door.
+function wideCalls(arch ast.TargetArch, shape String, width Count) returns CheckedCode
+	var code = CheckedCode.new(arch)
+	let deep = numberedNames("c", count: width)
+	code.checked(checkRoot, stack: 0, calls: ["wide"] if shape == "alone" else ["wide", "busy"] if shape == "asker" else ["through"])
+	if shape == "through" 'through'
+		code.checked("through", stack: 64, calls: ["door"])
+		code.checked("door", stack: 0, calls: deep)
+		code.lastCall(CallChance.sometimes, calls: width)
+	end 'through' else 'direct'
+		code.checked("wide", stack: 64, calls: deep)
+	end 'direct'
+	if shape == "asker" 'asker'
+		code.checked("busy", stack: 16, calls: deep)
+		code.lastCall(CallChance.repeated, calls: width)
+	end 'asker'
+	for name in deep 'deep'
+		code.checked(name, stack: 72, calls: noCalls)
+	end 'deep'
+	code.slowPath(wordBytes)
+	return code
+end 'wideCalls'
+
+// Looking at all the calls of a function again for each check that it has kept would look at them as often as it has them.
+test 'a walk looks at each call of a function a few times, however many of them it cuts'
+	let width = 200 as Count
+	for shape in ["alone", "asker", "through"] 'shapes'
+		let code = wideCalls(ast.TargetArch.arm64, shape: shape, width: width)
+		var linked = DepthLink.of(code.u)
+		let choice = CheckChoice.made(linked.links, units: linked.units, symbols: linked.symbols, defined: linked.defined, arch: code.arch)
+		let calls = choice.callees.count() as Count
+		let bound = try calls * 32 otherwise panic("the bound")
+		if choice.looks > bound then panic("a walk over {calls} calls in the shape '{shape}' looked at a call {choice.looks} times, more than {bound}")
+	end 'shapes'
+end 'a walk looks at each call of a function a few times, however many of them it cuts'
+
+// Past its first rounds a walk goes by what CallDepths holds, which is to give each round the deepest call that is left.
+test 'a long walk has the deep callees of a function keep their checks, and none of the shallow ones'
+	let deep = numberedNames("c", count: 24)
+	let shallow = numberedNames("b", count: 24)
+	var calls = StringArray.create(0)
+	for i in 0 upto deep.count() 'calls'
+		calls.push(shallow.get(i).clone())
+		calls.push(deep.get(i).clone())
+	end 'calls'
+	for arch in checkArchs 'archs'
+		var code = CheckedCode.new(arch)
+		code.checked(checkRoot, stack: 0, calls: ["wide"])
+		code.checked("wide", stack: 64, calls: calls)
+		for name in shallow 'shallow'
+			code.checked(name, stack: 8, calls: noCalls)
+		end 'shallow'
+		for name in deep 'deep'
+			code.checked(name, stack: 72, calls: noCalls)
+		end 'deep'
+		code.slowPath(wordBytes)
+		expectKept(code, kept: deep.joined(separator: " "), label: "a function with deep and shallow callees")
+	end 'archs'
+end 'a long walk has the deep callees of a function keep their checks, and none of the shallow ones'
+
 // earlyAsker is a program in which early runs less than shared, which late has keep its check, written in the order of names. A first
 // section takes the address of the root, so that the link keeps all of it whatever the order.
 function earlyAsker(arch ast.TargetArch, names StringArray) returns CheckedCode

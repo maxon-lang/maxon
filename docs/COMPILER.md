@@ -9743,11 +9743,12 @@ its check, so a cycle of calls through a function value or the table of an inter
 one. Where a function does not fit, the check is weighed over all the functions that would share it (`CheckChoice`): a check
 costs how often its function runs, and its bytes count as one run (`checkSizeRuns`). A first choice goes from the callees to the
 callers, and gives a function that does not fit a check under it on its deepest chain, in the function there that runs least
-often, where that one runs no more often than it does; else it keeps its own. Each function that keeps its own for this reason
-then splits what its check costs over the shared checks that would let it do without, and a shared check is elected where the
-shares that it draws come to what it costs; a function that wants one that draws less takes back all its shares. The choice is
-then made once more with the elected checks, and those that the first choice had placed under another function, kept from the
-start. The elected checks together so cost no more than the checks of the functions that ask for them: the door of a lock has
+often, where that one runs no more often than it does; else it keeps its own, and leaves none under it that it chose. Each
+function that keeps its own for this reason then splits what its check costs over the shared checks that would let it do
+without, and a shared check is elected where the shares that it draws come to what it costs; a function that wants one that
+draws less takes back all its shares. The choice is then made once more with the elected checks, and those that the first choice
+had placed under another function, kept from the start. The elected checks together so cost no more than the checks of the
+functions that ask for them, where no sum of weights has reached the most that is held: the door of a lock has
 none, and its slow way does. How often a function runs is an estimate (`CheckChoice.weigh`), from its callers and from how often
 each call runs for each time that its function does, which a unit says of its calls (`Asm.callRuns`, `chanceIn`): in a loop, on
 a side that a run of the function may pass by, or in a block of a check that fails; a call of a function that never comes back

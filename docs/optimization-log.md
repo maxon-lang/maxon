@@ -3347,17 +3347,17 @@ The harnesses that force a hash tier through `MAXON_HASH_TIER` (`bench-hash.py`,
 
 The link gave a function that did not fit a check under it only where one there ran no more often than the function itself, so a callee that many callers share, which runs more often than any one of them, kept none, and each caller kept its own. It now weighs such a check against the sum of what it saves (docs/COMPILER.md, "Entry checks"), and a call of `runtime::freeFirst`, which a thread makes on its first free alone, weighs next to nothing in the estimate.
 
-The sources of `origin/main` at d590637f6d, built for each target by its own compiler (base) and by one with this rule (on arm64-macos, an Apple M3):
+The sources of `origin/main` at 6fbeafd4 built for each target by their own compiler (base), and those of the change by its own (on arm64-macos, an Apple M3):
 
 | target | kept checks, base to change | bytes of them | in code no stop lands in | rows of the code map | text | file |
 |---|---:|---:|---:|---:|---:|---:|
-| arm64-linux | 30,273 to 20,259 | 737,264 to 496,924 | 4,826 to 550 | 11,478 to 2,996 | −261,888 | −287,542 |
-| arm64-macos | 30,179 to 20,244 | 734,960 to 496,520 | 4,786 to 698 | 11,348 to 3,209 | −258,816 | −297,232 |
-| x64-linux | 21,096 to 20,346 | 397,589 to 384,084 | 997 to 749 | 3,899 to 3,410 | −7,488 | −9,595 |
-| x64-windows | 25,830 to 22,012 | 534,428 to 458,063 | 2,053 to 1,067 | 5,738 to 3,983 | −84,992 | −90,624 |
+| arm64-linux | 30,307 to 19,086 | 738,084 to 468,776 | 4,827 to 531 | 11,482 to 2,964 | −287,360 | −312,226 |
+| arm64-macos | 30,219 to 19,095 | 735,924 to 468,948 | 4,793 to 698 | 11,363 to 3,213 | −283,520 | −313,744 |
+| x64-linux | 21,128 to 19,238 | 398,165 to 364,140 | 997 to 701 | 3,902 to 3,318 | −20,352 | −22,168 |
+| x64-windows | 25,872 to 20,697 | 535,268 to 431,753 | 2,057 to 923 | 5,750 to 3,707 | −105,024 | −111,616 |
 
-Hello with a scheduler moves by −768 to +64 bytes of text and the small server of `bench/README.md` by −3,520 to −128 across the four; a program without the scheduler keeps no check and does not change.
+Hello with a scheduler moves by −384 to 0 bytes of text and the small server of `bench/README.md` by −3,008 to −64 across the four; a program without the scheduler keeps no check and does not change.
 
-A self compile of the base's sources on arm64-macos retires 291.97 G instructions with the change's compiler against 293.73 G with the base's (−0.60%), medians of six runs a side by turns. The link stage takes 787.5 ms against 769.5 (+2.3%), medians of three pairs on a quiet machine.
+A self compile of the base's sources on arm64-macos retires 292.57 G instructions with the change's compiler against 294.22 G with the base's (−0.56%), and its link stage takes 785.0 ms against 761.5 (+3.1%), medians of three runs a side by turns.
 
-On arm64-macos with the scheduler linked, a call of `free` of a small box runs 30 instructions where it ran 33, a call of `alloc` 46 as before, and a call of `allocUnzeroed` 37 where it ran 34: the check moved there from `free`. A loop that drops records, one that makes them and one that makes and drops a String that does not fit in its words with a record retire 1.83%, 1.83% and 0.87% fewer instructions in whole (the last by the check of `runtime::concat`), one of boxes past the largest size class 0.03% and one whose boxes services drop on other threads 1.17% fewer. The first three, each in six programs that differ only in runtime code that they link and never run, run the change's side by side with the base's and the base's against itself: `free` is 0.7% (best runs) to 2.1% (medians) quicker, `alloc` within 0.1%, the String and record within 0.3%, against a base that differs from itself by up to 0.6%.
+On arm64-macos with the scheduler linked, a call of `free` of a small box runs 30 instructions where it ran 33, a call of `alloc` 46 as before, and a call of `allocUnzeroed` 37 where it ran 34: the check moved there from `free`. A loop that drops records, one that makes them and one that makes and drops a String that does not fit in its words with a record retire 1.83%, 1.83% and 0.87% fewer instructions in whole (the last by the check of `runtime::concat`), one of boxes past the largest size class 0.01% and one whose boxes services drop on other threads 1.08% fewer. The first three, each in six programs that differ only in runtime code that they link and never run, run side by side with the base's, on the sources of d590637f6d, and the base's against itself: `free` is 0.7% (best runs) to 2.1% (medians) quicker, `alloc` within 0.1%, the String and record within 0.3%, against a base that differs from itself by up to 0.6%.

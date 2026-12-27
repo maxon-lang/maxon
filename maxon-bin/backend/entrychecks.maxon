@@ -139,6 +139,12 @@ function cutEntryChecks(mutates links LinkUnitList, units LinkUnits, symbols Sym
 	end 'units'
 end 'cutEntryChecks'
 
+// DeepestCall is a call that takes more than the code that makes it, and none where no call does.
+typealias DeepestCall = Option with Count
+
+// scannedRounds is how many rounds of a walk scan calls (CheckChoice).
+let scannedRounds = 8 as Count
+
 // CheckNeed is what code takes of the stack with the chains of calls under it.
 type CheckNeed
 	// stops is whether a stop may land on a chain, and toStop what the chains take down to the last place where one may.
@@ -156,6 +162,11 @@ type CheckNeed
 		return CheckNeed{stops: stops, toStop: returnBytes if stops else 0, all: addCounts(growth, b: returnBytes)}
 	end 'ofKept'
 
+	// held is a need whose words CallDepths has held.
+	static function held(stops bool, toStop Count, all Count) returns CheckNeed
+		return CheckNeed{stops: stops, toStop: toStop, all: all}
+	end 'held'
+
 	// under is this need of code that is called with taken bytes of its caller's on the stack.
 	function under(taken Count) returns CheckNeed
 		return CheckNeed{stops: stops, toStop: addCounts(toStop, b: taken) if stops else 0, all: addCounts(all, b: taken)}
@@ -172,6 +183,10 @@ type CheckNeed
 		all = maxOf(all, b: whole)
 		return deeper
 	end 'take'
+
+	function isSame(other CheckNeed) returns bool
+		return stops == other.stops and toStop == other.toStop and all == other.all
+	end 'isSame'
 
 	// isTooDeep is whether the chains have no room under one check, and isTooDeepToStop whether it is the room of a stop that they lack.
 	function isTooDeep() returns bool
@@ -285,7 +300,7 @@ type CheckElection
 
 	// elect adds to held the elected checks. A check that is bid less than it costs is out, and every asker that wants one that is out
 	// withdraws all that it bid, until nothing changes. A bid only falls, so what is left is the one greatest set whatever the order of the
-	// work, and its checks together cost no more than those of the askers that are left.
+	// work, and its checks together cost no more than those of the askers that are left, but where addWeights has held a sum at mostWeight.
 	function elect(mutates self, mutates held BoolList)
 		var wantsOf = table.Csr.new()
 		wantsOf.buildIndexes(wanted, nodes: costs.count())
@@ -331,6 +346,10 @@ end 'CheckElection'
 // A call that closes a cycle has one of its two functions keep a check, and a call that no symbol names has the function that makes it. A
 // function that needs room for its whole depth from its entry (CodeSection.asksDepth) keeps its own check, which asks for it, however often
 // it runs and however little its calls take.
+//
+// A walk (cutUnder) scans the calls of the sections that it looks at in each of its first scannedRounds rounds, and keeps them in CallDepths
+// after that: keeping them costs more than the few scans of a short walk, and a scan in every round would cost a long one the square of its
+// calls.
 type CheckChoice
 	var returnBytes as Count
 	// firstOf is the number of each unit's first section.
@@ -364,15 +383,21 @@ type CheckChoice
 	var keptStopped as CheckNeed
 	var keptUnstopped as CheckNeed
 	// needs is what the code of a section takes of the stack below its caller's down to the next checks, once it is settled. A cut rewrites it
-	// for the sections of its chain alone, so another's may be more than needOf now counts: deepestUnder counts a section's calls again.
+	// for the sections of its chain alone, so another's may be more than its calls now come to: a walk reads the calls of each section that it
+	// looks at.
 	var needs as Array with CheckNeed
 	var settled as BoolList
+	// looking is whether the walk under way has gone on past scannedRounds, depths then the calls of the sections that it has looked at since,
+	// and looks how often a call was looked at, which a case holds to a few times for each.
+	var looking as bool
+	var depths as CallDepths
+	var looks as Count
 
 	static function made(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, arch ast.TargetArch) returns CheckChoice
 		var count as Count
 		let firstOf = firstSections(links, count: count)
 		let returnBytes = returnAddressBytes(arch)
-		var choice = CheckChoice{returnBytes: returnBytes, firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), weights: CallWeights.create(0), runs: CallWeights.create(0), taken: falses(count), seldom: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), askers: falses(count), cuts: falses(count), stopped: BoolList.create(0), growers: project.CountList.create(0), keptStopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: true), keptUnstopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: false), needs: Array.filled(count, value: CheckNeed.of(0, stops: false)), settled: falses(count)}
+		var choice = CheckChoice{returnBytes: returnBytes, firstOf: firstOf, callsFrom: project.CountList.create(0), callees: project.CountList.create(0), passing: BoolList.create(0), weights: CallWeights.create(0), runs: CallWeights.create(0), taken: falses(count), seldom: BoolList.create(0), callers: zeros(count), stack: project.CountList.create(0), checks: BoolList.create(0), kept: falses(count), askers: falses(count), cuts: falses(count), stopped: BoolList.create(0), growers: project.CountList.create(0), keptStopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: true), keptUnstopped: CheckNeed.ofKept(returnBytes, growth: 0, stops: false), needs: Array.filled(count, value: CheckNeed.of(0, stops: false)), settled: falses(count), depths: CallDepths.over(count), looking: false, looks: 0}
 		// seen is, for each section, the place among callees of the last call of it, one past, by which a function's second call of it is found.
 		var seen = zeros(count)
 		for u in 0 upto links.count() 'read'
@@ -638,21 +663,28 @@ type CheckChoice
 		table.setItemAt(settled, at: n, value: true)
 		if self.checksAt(n) then return
 		if not self.hasCheckAt(n) 'unchecked'
-			table.setItemAt(needs, at: n, value: self.needOf(n))
+			let need = self.needOf(n)
+			table.setItemAt(needs, at: n, value: need)
 			return
 		end 'unchecked'
 		var changes = CutChanges.none()
 		match consumes self.cutUnder(n, most: table.itemAt(runs, at: n), changes: changes) 'cut'
-			some(need) then table.setItemAt(needs, at: n, value: need)
-			none then self.ask(n)
+			some(need) then self.goWithout(n, need: need, changes: changes)
+			none then self.ask(n, changes: changes)
 		end 'cut'
+	end 'settle'
+
+	// goWithout settles n without its check, whose need is need once the functions of changes keep theirs.
+	function goWithout(mutates self, n Count, consumes need CheckNeed, changes CutChanges)
+		table.setItemAt(needs, at: n, value: need)
 		for section in changes.kept 'kept'
 			table.setItemAt(cuts, at: section, value: true)
 		end 'kept'
-	end 'settle'
+	end 'goWithout'
 
-	// ask has n keep its own check as an asker.
-	function ask(mutates self, n Count)
+	// ask has n keep its own check as an asker, and takes back changes: a check under n that would not let it go would serve nobody.
+	function ask(mutates self, n Count, changes CutChanges)
+		self.undo(changes)
 		table.setItemAt(askers, at: n, value: true)
 		self.keep(n)
 	end 'ask'
@@ -662,7 +694,7 @@ type CheckChoice
 	end 'ownNeed'
 
 	// needOf is what the code of n takes of the stack below its caller's down to the next checks.
-	function needOf(n Count) returns CheckNeed
+	function needOf(mutates self, n Count) returns CheckNeed
 		var need = self.ownNeed(n)
 		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
 			_ = self.takeCall(n, at: at, need: need, toStops: false)
@@ -671,12 +703,74 @@ type CheckChoice
 	end 'needOf'
 
 	// takeCall has need, which is of n, take the call of n at place at among callees (CheckNeed.take).
-	function takeCall(n Count, at Count, mutates need CheckNeed, toStops bool) returns bool
+	function takeCall(mutates self, n Count, at Count, mutates need CheckNeed, toStops bool) returns bool
+		looks = table.successor(looks)
 		let callee = self.calleeAt(at)
 		let onStack = 0 as Count if table.itemAt(passing, at: at) else self.stackAt(n)
 		if self.checksAt(callee) then return need.take(self.keptNeed(callee), taken: onStack, toStops: toStops)
 		return need.take(table.itemAt(needs, at: callee), taken: onStack, toStops: toStops)
 	end 'takeCall'
+
+	// depthOfCall is what the call of n at place at takes with all under it.
+	function depthOfCall(mutates self, n Count, at Count) returns CheckNeed
+		var depth = CheckNeed.of(0, stops: false)
+		_ = self.takeCall(n, at: at, need: depth, toStops: false)
+		return depth
+	end 'depthOfCall'
+
+	// lookAt has the walk under way know the calls of n.
+	function lookAt(mutates self, n Count)
+		if depths.hasLookedAt(n) then return
+		var count = 0 as Count
+		for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
+			let depth = self.depthOfCall(n, at: at)
+			depths.add(n, at: at, callee: self.calleeAt(at), depth: depth)
+			count = table.successor(count)
+		end 'calls'
+		depths.look(n, count: count)
+	end 'lookAt'
+
+	// countAgain has the walk under way know that section keeps its check now, or needs other than it did: the calls of it are read again.
+	function countAgain(mutates self, section Count)
+		if not looking then return
+		var next = depths.lastCallTo(section)
+		while next > 0 'calls'
+			let place = table.predecessor(next)
+			let depth = self.depthOfCall(depths.callerAt(place), at: depths.callAt(place))
+			depths.set(place, depth: depth)
+			depths.replay(place)
+			next = depths.callBefore(place)
+		end 'calls'
+	end 'countAgain'
+
+	// needNow is needOf of n for the walk under way, from the deepest of its calls in either measure once it keeps them.
+	function needNow(mutates self, n Count) returns CheckNeed
+		if not looking then return self.needOf(n)
+		self.lookAt(n)
+		var need = self.ownNeed(n)
+		if depths.hasCalls(n) 'calls'
+			_ = need.take(depths.depthAt(depths.deepest(n, toStops: true)), taken: 0, toStops: true)
+			_ = need.take(depths.depthAt(depths.deepest(n, toStops: false)), taken: 0, toStops: false)
+		end 'calls'
+		return need
+	end 'needNow'
+
+	// deepestCallOf is the first of the calls of n that take the most, down to a stop where toStops says so and else of all, and none where
+	// the code of n takes as much.
+	function deepestCallOf(mutates self, n Count, toStops bool) returns DeepestCall
+		var deepest = self.ownNeed(n)
+		if not looking 'scanned'
+			var follow = DeepestCall.none
+			for at in self.callsFromAt(n) upto self.callsFromAt(table.successor(n)) 'calls'
+				if self.takeCall(n, at: at, need: deepest, toStops: toStops) then follow = Option.some(at)
+			end 'calls'
+			return follow
+		end 'scanned'
+		self.lookAt(n)
+		if not depths.hasCalls(n) then return Option.none
+		let place = depths.deepest(n, toStops: toStops)
+		return Option.some(depths.callAt(place)) if deepest.take(depths.depthAt(place), taken: 0, toStops: toStops) else Option.none
+	end 'deepestCallOf'
 
 	// keptNeed is what a call of n takes where n keeps its check.
 	function keptNeed(n Count) returns borrowed CheckNeed
@@ -689,7 +783,14 @@ type CheckChoice
 	// up, with none, where a chain has no such function, keeping those of the chains before it. changes gains what it changed.
 	function cutUnder(mutates self, n Count, most CallWeight, mutates changes CutChanges) returns Option with CheckNeed
 		var need = self.needOf(n)
+		var round = 0 as Count
+		looking = false
 		while need.isTooDeep() 'deep'
+			if round == scannedRounds 'long'
+				depths.startWalk()
+				looking = true
+			end 'long'
+			round = table.successor(round)
 			let down = self.deepestUnder(n, toStops: need.isTooDeepToStop())
 			var caller = n
 			var least = most
@@ -712,33 +813,34 @@ type CheckChoice
 			let chosen = self.calleeAt(table.itemAt(down, at: cut))
 			self.keep(chosen)
 			changes.kept.push(chosen)
+			self.countAgain(chosen)
 			while cut > 0 'above'
 				cut = table.predecessor(cut)
 				let section = self.calleeAt(table.itemAt(down, at: cut))
+				let before = table.itemAt(needs, at: section).clone()
+				let now = self.needNow(section)
+				if now.isSame(before) then continue 'above'
 				changes.rewritten.push(section)
-				changes.before.push(table.itemAt(needs, at: section).clone())
-				table.setItemAt(needs, at: section, value: self.needOf(section))
+				changes.before.push(before)
+				table.setItemAt(needs, at: section, value: now)
+				self.countAgain(section)
 			end 'above'
-			need = self.needOf(n)
+			need = self.needNow(n)
 		end 'deep'
 		return Option.some(need)
 	end 'cutUnder'
 
 	// deepestUnder is the calls from n down that take the most of the room that n is short of, down to a check: a call of n, then one of
 	// the section that it goes to, and so on. Of calls that take as much it follows the first, and none where a section's own code takes as much.
-	function deepestUnder(n Count, toStops bool) returns project.CountList
+	function deepestUnder(mutates self, n Count, toStops bool) returns project.CountList
 		var down = project.CountList.create(0)
 		var last = n
 		while true 'down'
-			var deepest = self.ownNeed(last)
-			var follows = false
 			var follow = 0 as Count
-			for at in self.callsFromAt(last) upto self.callsFromAt(table.successor(last)) 'calls'
-				if not self.takeCall(last, at: at, need: deepest, toStops: toStops) then continue 'calls'
-				follows = true
-				follow = at
-			end 'calls'
-			if not follows then return down
+			match self.deepestCallOf(last, toStops: toStops) 'deepest'
+				some(at) then follow = at
+				none then return down
+			end 'deepest'
 			last = self.calleeAt(follow)
 			if self.checksAt(last) then return down
 			down.push(follow)

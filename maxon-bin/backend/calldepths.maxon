@@ -1,0 +1,165 @@
+// What the calls of the sections that a long walk under a section looks at take of the stack, and which call of each of those sections takes
+// the most in either measure of CheckNeed, kept as the walk cuts (CheckChoice.cutUnder). The calls of a section play a tournament in each
+// measure, in which the deeper of two goes on and the first of equals, so a call whose depth changes is played again against one other in
+// each round and no call of the section is looked at anew.
+
+// CallDepths holds the calls of each looked-at section together and in their order, each at a place of its own.
+type CallDepths
+	// walk numbers the walks, and lookedBy is the last that looked at each section, whose calls are the counted ones from the place firstOf.
+	var walk as Count
+	var lookedBy as project.CountList
+	var firstOf as project.CountList
+	var counted as project.CountList
+	// The call at each place: where it is among the program's calls, the section that makes it and the one that it goes to.
+	var calls as project.CountList
+	var callers as project.CountList
+	var callees as project.CountList
+	// stops, stopAt and whole are what each takes with all under it: CheckNeed's words, of the callee's need under what its caller holds on
+	// the stack at the call.
+	var stops as BoolList
+	var stopAt as project.CountList
+	var whole as project.CountList
+	// byStop and byWhole are the tournaments of the two measures, two words for each place. The n calls of a section whose first is at f are
+	// the leaves n up to 2n of a tree whose node i, under n, has the place of its winner at 2f + i.
+	var byStop as project.CountList
+	var byWhole as project.CountList
+	// The places are listed by the section that their call goes to: lastTo is the last of each, one past, and beforeIt the one before each
+	// place, one past, with 0 at the end of a list.
+	var lastTo as project.CountList
+	var beforeIt as project.CountList
+
+	static function over(sections Count) returns CallDepths
+		return CallDepths{walk: 0, lookedBy: zeros(sections), firstOf: zeros(sections), counted: zeros(sections), calls: project.CountList.create(0), callers: project.CountList.create(0), callees: project.CountList.create(0), stops: BoolList.create(0), stopAt: project.CountList.create(0), whole: project.CountList.create(0), byStop: project.CountList.create(0), byWhole: project.CountList.create(0), lastTo: zeros(sections), beforeIt: project.CountList.create(0)}
+	end 'over'
+
+	// startWalk forgets what the last walk looked at.
+	function startWalk(mutates self)
+		for callee in callees 'calls'
+			table.setItemAt(lastTo, at: callee, value: 0)
+		end 'calls'
+		calls = project.CountList.create(0)
+		callers = project.CountList.create(0)
+		callees = project.CountList.create(0)
+		stops = BoolList.create(0)
+		stopAt = project.CountList.create(0)
+		whole = project.CountList.create(0)
+		byStop = project.CountList.create(0)
+		byWhole = project.CountList.create(0)
+		beforeIt = project.CountList.create(0)
+		walk = table.successor(walk)
+	end 'startWalk'
+
+	function hasLookedAt(section Count) returns bool
+		return table.itemAt(lookedBy, at: section) == walk
+	end 'hasLookedAt'
+
+	// add holds the next call of the section that is being looked at, which is at among the program's calls, goes to callee and takes depth.
+	function add(mutates self, section Count, at Count, callee Count, depth CheckNeed)
+		let place = calls.count()
+		calls.push(at)
+		callers.push(section)
+		callees.push(callee)
+		stops.push(depth.stops)
+		stopAt.push(depth.toStop)
+		whole.push(depth.all)
+		byStop.push(0)
+		byStop.push(0)
+		byWhole.push(0)
+		byWhole.push(0)
+		beforeIt.push(table.itemAt(lastTo, at: callee))
+		table.setItemAt(lastTo, at: callee, value: table.successor(place))
+	end 'add'
+
+	// look has the walk know the section, all of whose calls, count of them, were added last.
+	function look(mutates self, section Count, count Count)
+		table.setItemAt(lookedBy, at: section, value: walk)
+		table.setItemAt(firstOf, at: section, value: try calls.count() - count otherwise panic("link: more calls of a section than were added"))
+		table.setItemAt(counted, at: section, value: count)
+		var node = count
+		while node > 1 'nodes'
+			node = table.predecessor(node)
+			self.play(section, node: node)
+		end 'nodes'
+	end 'look'
+
+	function hasCalls(section Count) returns bool
+		return table.itemAt(counted, at: section) > 0
+	end 'hasCalls'
+
+	function callAt(place Count) returns Count
+		return table.itemAt(calls, at: place)
+	end 'callAt'
+
+	function callerAt(place Count) returns Count
+		return table.itemAt(callers, at: place)
+	end 'callerAt'
+
+	// lastCallTo and callBefore go over the places whose calls go to section, each one past and 0 after the last.
+	function lastCallTo(section Count) returns Count
+		return table.itemAt(lastTo, at: section)
+	end 'lastCallTo'
+
+	function callBefore(place Count) returns Count
+		return table.itemAt(beforeIt, at: place)
+	end 'callBefore'
+
+	function set(mutates self, place Count, depth CheckNeed)
+		table.setItemAt(stops, at: place, value: depth.stops)
+		table.setItemAt(stopAt, at: place, value: depth.toStop)
+		table.setItemAt(whole, at: place, value: depth.all)
+	end 'set'
+
+	// replay plays again the tournaments that the call at place takes part in.
+	function replay(mutates self, place Count)
+		let section = self.callerAt(place)
+		let leaf = try place - table.itemAt(firstOf, at: section) otherwise panic("link: a call before its section's first")
+		var node = addCounts(table.itemAt(counted, at: section), b: leaf)
+		while node > 1 'nodes'
+			node = node shr 1
+			self.play(section, node: node)
+		end 'nodes'
+	end 'replay'
+
+	function depthAt(place Count) returns CheckNeed
+		return CheckNeed.held(table.itemAt(stops, at: place), toStop: table.itemAt(stopAt, at: place), all: table.itemAt(whole, at: place))
+	end 'depthAt'
+
+	// deepest is the place of the call of a section that has calls which takes the most: down to a stop where toStops says so, and else all of
+	// it.
+	function deepest(section Count, toStops bool) returns Count
+		return self.winner(section, node: 1, toStops: toStops)
+	end 'deepest'
+
+	function winner(section Count, node Count, toStops bool) returns Count
+		let first = table.itemAt(firstOf, at: section)
+		let count = table.itemAt(counted, at: section)
+		if node >= count then return try addCounts(first, b: node) - count otherwise panic("link: a leaf before the first call")
+		let at = addCounts(addCounts(first, b: first), b: node)
+		return table.itemAt(byStop, at: at) if toStops else table.itemAt(byWhole, at: at)
+	end 'winner'
+
+	function play(mutates self, section Count, node Count)
+		let first = table.itemAt(firstOf, at: section)
+		let at = addCounts(addCounts(first, b: first), b: node)
+		let toStop = self.meeting(section, node: node, toStops: true)
+		table.setItemAt(byStop, at: at, value: toStop)
+		let all = self.meeting(section, node: node, toStops: false)
+		table.setItemAt(byWhole, at: at, value: all)
+	end 'play'
+
+	// meeting is the winner of the two places that meet at the node, in the measure of toStops.
+	function meeting(section Count, node Count, toStops bool) returns Count
+		let left = addCounts(node, b: node)
+		return self.deeper(self.winner(section, node: left, toStops: toStops), other: self.winner(section, node: table.successor(left), toStops: toStops), toStops: toStops)
+	end 'meeting'
+
+	// deeper is the one of two places whose call takes more in the measure of toStops, as CheckNeed.take compares them, and the first of two
+	// equals.
+	function deeper(one Count, other Count, toStops bool) returns Count
+		if toStops and table.itemAt(stops, at: one) != table.itemAt(stops, at: other) then return one if table.itemAt(stops, at: one) else other
+		let mine = table.itemAt(stopAt, at: one) if toStops else table.itemAt(whole, at: one)
+		let theirs = table.itemAt(stopAt, at: other) if toStops else table.itemAt(whole, at: other)
+		if mine == theirs then return one if one < other else other
+		return one if mine > theirs else other
+	end 'deeper'
+end 'CallDepths'
