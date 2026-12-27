@@ -129,11 +129,12 @@ function doorStands(door StackPlace, code StackPlace) returns DoorStands
 end 'doorStands'
 
 // StackRecords are the figures by which the ends of a thread's stacks are found in the program's records: a green thread's in
-// the one word of its record that has both, and the thread's own and its signals' in its context.
+// a word that has both, of its record (greenStack) and of its stack's (stackSpan), and the thread's own and its signals' in its context.
 type StackRecords
 	var contextGreen as Count
 	var greenId as Count
 	var greenStack as Count
+	var stackSpan as Count
 	var stackUnit as Count
 	var ownLow as Count
 	var ownHigh as Count
@@ -151,7 +152,7 @@ type StackRecords
 			windows gives Option.none as Option with Count
 			wasi gives panic("debugger: no debug session walks a Wasi program")
 		end 'system'
-		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
+		let records = StackRecords{contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenId: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), stackSpan: plus(figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), by: figureOf(reader, name: mxdbg.StackRecordSpanOffsetFigureName, lacks: lacks)), stackUnit: figureOf(reader, name: mxdbg.StackClassUnitFigureName, lacks: lacks), ownLow: figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), ownHigh: figureOf(reader, name: mxdbg.ContextStackRootOffsetFigureName, lacks: lacks), signalLow: signalLow, signalBytes: figureOf(reader, name: mxdbg.FaultStackGuaranteeFigureName, lacks: lacks)}
 		if lacks then return Option.none
 		return Option.some(records)
 	end 'read'
@@ -162,6 +163,7 @@ type StackRecords
 		if green != 0 'green'
 			_ = recorder.recordWord(plus(green, by: greenId))
 			_ = recorder.recordWord(plus(green, by: greenStack))
+			_ = recorder.recordWord(plus(green, by: stackSpan))
 		end 'green'
 		if signalLow.isSome() then _ = recorder.recordWord(plus(context, by: signalLow.clone().unwrap()))
 		_ = recorder.recordWord(plus(context, by: ownLow))
@@ -171,13 +173,16 @@ type StackRecords
 	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
 	// thread is asked first: the low end of the thread's own stack is not known everywhere. A thread names the green thread that it has
 	// just parked, which another may run and move while the profiler holds this one alone: its ends come of one word, so that they are
-	// never one of each stack.
+	// never one of each stack. As a stack moves, the green thread's record names the old one until its frames are on the new, and the
+	// stack's record the new one from before that (stackMoved), so one of the two words has the stack that the frames lie on.
 	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
 		if context == 0 then return StackEnds.unrecorded()
 		let green = memory.knownWord(plus(context, by: contextGreen))
 		if green != 0 'green'
-			let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: greenStack)), unit: stackUnit)
-			if ends.holds(sp) then return ends
+			for word in [greenStack, stackSpan] 'words'
+				let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: word)), unit: stackUnit)
+				if ends.holds(sp) then return ends
+			end 'words'
 		end 'green'
 		if signalLow.isSome() 'signals'
 			let low = memory.knownWord(plus(context, by: signalLow.clone().unwrap()))

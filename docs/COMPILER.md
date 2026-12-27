@@ -4885,8 +4885,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack (`leftThrough`): its frame record on the worker's stack is the one that the door put where the thread's switch had left that stack
     (`workerFrameBelowX64`, `workerFrameBelowArm64`), if the record says that the door was called on the green thread's (`isWorkerFrame`), and the
     walk goes on from the frame record right under the record's stack pointer, on the stack that the door left. That word and what it leads to
-    are whole at every instant of a move of the stack, so a thread that moves one is walked through the move to the program's calls. Between the
-    store of the green thread's new stack and that of the record's stack pointer, which follow each other in `stackMoved`, no word has the bounds of the stack that those frames lie on: they are listed, and their stack is one of no record.
+    are whole at every instant of a move of the stack, so a thread that moves one is walked through the move to the program's calls.
     A routine that an entry check calls for a longer stack (`rt.moreStack`, `rt.moreStackBig`) returns into
     the check of a function that has no frame yet, which is walked as a top frame, at every instruction of the two (`askedReturn`). A return address at the first
     instruction of `rt.greenStart`, which the runtime placed on a stack that has not run, is a top frame there (`resumedAt`). A
@@ -4955,8 +4954,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack. What a motion keeps (the return point of a step, `finish` and `until`, a walk's frame return and where its thread
     stood before the instruction it steps, a step owed to a signal's handler) is a `StackPlace`: the stack by name and the
     distance of the stack pointer from that stack's high end. The stack is the one of the thread's records that holds the
-    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from the one word that has both
-    (`greenStackOffset`, `stackClassUnit`), since the profiler holds one thread alone while others may move a stack; a thread's signal stack on Linux and macOS
+    stack pointer at that stop, its ends read again each time: a green thread's, by its id, from one word that has both
+    (`greenStackOffset`, `stackRecordSpanOffset`, `stackClassUnit`), since the profiler holds one thread alone while others may move a stack: the
+    green thread's own word, and then the one in its stack's record, which is of the new stack first as a stack moves; a thread's signal stack on Linux and macOS
     (`contextSignalStackOffset`, `faultStackGuarantee` bytes); or the thread's own, a worker's among them
     (`contextStackGuardOffset`, `contextStackRootOffset`). A frame on a worker's stack and one on the green stack it came
     from are so told each by its own end. A stack of no record never moves and is measured from the end of memory. The CPU
@@ -8819,12 +8819,9 @@ same routines and the same image.
   what `stackMoved` has stored in the system record: the old one until the store of the new stack pointer, and the new one, by the distance
   that the move goes, from then on.
 
-  **Where a reader is excused** is a closed set (`HoldMoment`) of five places. A reader is excused only where it says exactly what the
+  **Where a reader is excused** is a closed set (`HoldMoment`) of four places. A reader is excused only where it says exactly what the
   place has it say, and not what the machine has. The lane prints how often each was met.
 
-  - In `stackMoved`, between the store of the green thread's new stack and that of the system record's new stack pointer: no word of the
-    program has the bounds of the stack that the frames lie on. A reader is held to every frame, and may say that the outermost one is on a
-    stack of no record.
   - In `newGreen`, before it returns: the debugger lists a green thread that is being made.
   - A green thread's stack before its first switch: the debugger shows the start of `rt.greenStart`, which the switch goes to, for one
     that has run nothing.
@@ -10273,8 +10270,9 @@ fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/d
 - **What changes in a move** (`stackMoved`). The words from the stack pointer up are copied to the same place under the new top. No object of
   a frame that has an address outside its function is among them ("The area of a stack"), so the only words of a frame that name the
   stack are the links of the frame records, and those are followed and moved. In the runtime's records it is the changed return
-  (`greenReturnSlotOffset`), the record of the stack with its limit, the stack itself (`greenStackOffset`), and the thread's system record, by
-  which the door goes back.
+  (`greenReturnSlotOffset`), the record of the stack with its limit, the thread's system record, by which the door goes back, and the stack
+  itself (`greenStackOffset`). That one is written after the place in the system record, and the stack's record before it, so that one of the
+  two has at every instant the bounds of the stack that the green thread's frames lie on, for a debugger that stops the thread there.
 - **The bounds are one word**, the span (`stackRecordSpanOffset`): the end of the stack, a multiple of 2,048, with how often 2,048 is
   doubled to the stack's size in the bits below. Whoever reads the bounds of another thread's green thread reads it once, so no reader has the
   end of one stack with the size of another. `runtimestacks.maxtest` lists every function that reads a stack pointer, a frame pointer or a

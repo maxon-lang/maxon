@@ -862,12 +862,14 @@ function placeWorkerFrame(mutates words project.CountList, arch ast.TargetArch, 
 	let below = figureNamed(mxdbg.WorkerFrameBelowX64FigureName if arch == ast.TargetArch.x64 else mxdbg.WorkerFrameBelowArm64FigureName)
 	placeWalkWord(words, address: plus(walkContext, by: contractRecord().workerSp), value: plus(fp, by: below))
 	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: walkRecordAt)
-	placeGreenSpan(words, span: walkMainSpan)
+	placeGreenSpans(words, green: walkMainSpan, stack: walkMainSpan)
 end 'placeWorkerFrame'
 
-function placeGreenSpan(mutates words project.CountList, span Count)
-	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: span)
-end 'placeGreenSpan'
+// placeGreenSpans places the span of the green thread's stack in its own record and in the stack's.
+function placeGreenSpans(mutates words project.CountList, green Count, stack Count)
+	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenStackOffsetFigureName)), value: green)
+	placeWalkWord(words, address: plus(walkRecordAt, by: plus(figureNamed(mxdbg.GreenSwitchOffsetFigureName), by: figureNamed(mxdbg.StackRecordSpanOffsetFigureName))), value: stack)
+end 'placeGreenSpans'
 
 // placeNestedDoor places, under the frame at outer of a door on the worker's stack, the frames of runtime::fault, which that door runs, and
 // of the same door used by it, and gives the inner door's.
@@ -1194,6 +1196,12 @@ end 'a thread off its green thread stack is walked on from the call that left it
 			return walkTsd if triple == "arm64-macos" else walkLinuxBase(arch)
 		end 'base'
 
+		// placeOf is where a stack pointer of the held thread stands.
+		function placeOf(sp Count) returns StackPlace
+			let walk = FrameWalk.of(workerDoorCode(triple, arch: arch, door: door).sidecar(), imageBase: 0, textRva: 0)
+			return walk.placeOf(FrozenWindow.of(HeldWindow.of(walkMemoryBase, bytes: wordsToBytes(greenWords))), base: Option.some(self.base()), thread: walkStacksThread, sp: sp)
+		end 'placeOf'
+
 		// unlisted has no door on the thread's list.
 		function unlisted(mutates self)
 			placeInnermostDoor(greenWords, door: 0, low: walkWorkerStackBase, high: walkWorkerStackHigh)
@@ -1257,19 +1265,20 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		end 'triples'
 	end 'a door in the call of one that left no stack leads to its own caller, though its frame lies where the last switch left the stack'
 
-	// While the words of a stack that moves change, the record's pc is 0, and its sp may name the old stack when the green thread's record has
-	// the new one's bounds.
+	// While the words of a stack that moves change, the record's pc is 0, and one of the two spans may be of the stack that the frames are not
+	// on: the stack's own before the record's sp changes, and the green thread's after it.
 	test 'a thread that moves the stack of its green thread is walked on from the call that left it, whichever of the stack\'s words have changed'
 		for triple in systemHoldTriples 'triples'
-			for (what, span) in [("before the bounds of the new stack", walkMainSpan), ("after them", walkGreenSpan)] 'spans'
+			for (what, green, stack) in [("before the first of them", walkMainSpan, walkMainSpan), ("before the frames are on the new stack", walkMainSpan, walkGreenSpan), ("after that", walkGreenSpan, walkMainSpan)] 'spans'
 				var hold = SystemHold.of(triple, door: ir.Rt.rtMoveStack)
 				let record = contractRecord()
 				hold.unlisted()
 				placeWalkWord(hold.greenWords, address: plus(walkContext, by: plus(record.at, by: record.pc)), value: 0)
-				placeWalkWord(hold.greenWords, address: plus(walkContext, by: record.moving), value: 2)
-				placeGreenSpan(hold.greenWords, span: span)
+				placeGreenSpans(hold.greenWords, green: green, stack: stack)
 				let names = hold.walked("{triple} {what}", pc: plus(walkParkStart, by: 8), sp: walkWorkerRunFp, fp: walkWorkerRunFp)
 				expectWalked("{triple} in a move {what}", names: names, wanted: "runtime::park rt.moveStack runtime::wait main rt.entry")
+				let place = hold.placeOf(minus(walkWaitFp, by: frameRecordBytes))
+				if kindOfStack(place.stack) != StackKind.green then panic("{triple}: a frame of the green thread is on {place.key()} {what}")
 			end 'spans'
 		end 'triples'
 	end 'a thread that moves the stack of its green thread is walked on from the call that left it, whichever of the stack\'s words have changed'

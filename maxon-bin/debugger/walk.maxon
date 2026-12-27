@@ -88,7 +88,7 @@ end 'keyed'
 
 // SystemRecord is where a thread's context holds the words of its system record, and by which words the frame is found that a door which
 // left a green thread's stack runs with on the worker's: the stack pointer that the thread's switch to the green thread kept, at
-// workerSp, and how far below it the frame lies. moving is where the context says that a move of the green thread's stack goes on.
+// workerSp, and how far below it the frame lies.
 type SystemRecord
 	var at as Count
 	var sp as Count
@@ -96,7 +96,6 @@ type SystemRecord
 	var pc as Count
 	var workerSp as Count
 	var frameBelow as Count
-	var moving as Count
 	// nested is where the context names the innermost door used in another call, and linkBelow how far below its frame record such a door keeps
 	// the one before it.
 	var nested as Count
@@ -110,7 +109,7 @@ type SystemRecord
 			wasm32 gives panic("debugger: wasm32 has no read")
 		end 'arch'
 		let worker = figureOf(reader, name: mxdbg.ContextSwitchOffsetFigureName, lacks: lacks)
-		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), workerSp: plus(worker, by: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks)), frameBelow: figureOf(reader, name: below, lacks: lacks), moving: figureOf(reader, name: mxdbg.ContextMovingOffsetFigureName, lacks: lacks), nested: figureOf(reader, name: mxdbg.ContextNestedDoorOffsetFigureName, lacks: lacks), linkBelow: figureOf(reader, name: link, lacks: lacks)}
+		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), workerSp: plus(worker, by: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks)), frameBelow: figureOf(reader, name: below, lacks: lacks), nested: figureOf(reader, name: mxdbg.ContextNestedDoorOffsetFigureName, lacks: lacks), linkBelow: figureOf(reader, name: link, lacks: lacks)}
 		if lacks then return Option.none
 		return Option.some(record)
 	end 'read'
@@ -835,12 +834,11 @@ type FrameWalk
 
 	// isWorkerFrame is whether the frame record at frameAt is the one that the door which was called at calledAt runs with on the worker's
 	// stack. The stack pointer that a switch kept of that stack tells it for a door that left a green thread's alone: once the thread is back
-	// on its own, the word is of a switch long past, and any frame there may lie where it says. The green thread's stack is known by its
-	// bounds, but while it moves.
+	// on its own, the word is of a switch long past, and any frame there may lie where it says.
 	function isWorkerFrame(memory M, context Count, place SystemRecord, frameAt Count, calledAt Count) uses M returns bool where M implements ProgramMemory
 		let kept = memory.knownWord(plus(context, by: place.workerSp))
 		if kept < place.frameBelow or minus(kept, by: place.frameBelow) != frameAt then return false
-		return memory.knownWord(plus(context, by: place.moving)) != 0 or kindOfStack(self.stackPlaceIn(memory, context: context, sp: calledAt).stack) == StackKind.green
+		return kindOfStack(self.stackPlaceIn(memory, context: context, sp: calledAt).stack) == StackKind.green
 	end 'isWorkerFrame'
 
 	function leavesStack(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns bool where M implements ProgramMemory, C implements CodeSource
@@ -1123,7 +1121,6 @@ type FrameWalk
 				recordedSp = Option.some(called)
 				_ = recorder.recordWord(plus(at, by: r.fp))
 				_ = recorder.recordWord(plus(context, by: r.workerSp))
-				_ = recorder.recordWord(plus(context, by: r.moving))
 				recordFrame(recorder, at: minus(called, by: frameRecordBytes))
 			end 'recorded'
 			recordNestedDoors(recorder, context: context, place: r)

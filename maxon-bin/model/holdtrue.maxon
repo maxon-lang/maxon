@@ -190,14 +190,12 @@ function isUnmade(m Machine, part Count, pc Count) returns bool
 	return pc == entry or pc == checkReturn(entry)
 end 'isUnmade'
 
-// Stand is a thread where it stands: its id, the record of the green thread whose stack its frames are on, 0 for none, what a walk of it
-// has to find, and, at the moment of a move of its stack that a reader is excused at (HoldMoment.stackMoves), the place that it may give the
-// outermost frame in place of the noted one.
+// Stand is a thread where it stands: its id, the record of the green thread whose stack its frames are on, 0 for none, and what a walk of it
+// has to find.
 type Stand
 	var tid as Count
 	var green as Count
 	var walk as TrueWalk
-	var unbound as Option with SeenPlace
 
 	static function of(m Machine, index ThreadIndex) returns Stand
 		let t = threadAt(m.thread, slots: m.threads, current: m.current, index: index)
@@ -205,17 +203,10 @@ type Stand
 		let walk = walkOf(m, t: t, pc: standingPc(m, index: index))
 		return match t.going 'going'
 			none or
-			staying gives Stand{tid: t.tid, green: green, walk: walk, unbound: Option.none}
-			changing gives Stand{unbound: Option.some(SeenPlace.make(StackOwner.unrecorded, below: ir.wrapSub(0, b: walk.note.clone().unwrap().sp))), tid: t.tid, green: green, walk: walk}
-			gone(distance) gives Stand{tid: t.tid, green: green, walk: walk.gone(distance), unbound: Option.none}
+			staying gives Stand{tid: t.tid, green: green, walk: walk}
+			gone(distance) gives Stand{tid: t.tid, green: green, walk: walk.gone(distance)}
 		end 'going'
 	end 'of'
-
-	// isUnbound is whether a reader gives the outermost frame the place that it is excused for.
-	function isUnbound(place Option with SeenPlace) returns bool
-		if not place.isSome() or not unbound.isSome() then return false
-		return place.clone().unwrap().text() == unbound.clone().unwrap().text()
-	end 'isUnbound'
 end 'Stand'
 
 // walkOf is what a walk of a thread that stands at pc has to find. rt.returnPreempt is no code that the thread called: one that stands there
@@ -286,10 +277,8 @@ function threadFault(mutates m Machine, stand Stand, seen SeenThread) returns Op
 		return Option.none
 	end 'full'
 	var fault = walkFault(m, seen: seen.frames, walk: stand.walk)
-	let unbound = stand.isUnbound(seen.place)
-	if not fault.isSome() and not unbound then fault = placeFault(seen.place, walk: stand.walk)
+	if not fault.isSome() then fault = placeFault(seen.place, walk: stand.walk)
 	if not fault.isSome() and seen.missed then fault = Option.some("that it missed a frame, where it has them all")
-	if not fault.isSome() and unbound then m.holding.tally.met(HoldMoment.stackMoves)
 	return fault
 end 'threadFault'
 

@@ -8,6 +8,7 @@ file maxon-bin/debugger/stacks.maxon
 red 's own stack; it walks [runtime::leaveGreen
 seeds 2000
 -			_ = recorder.recordWord(plus(green, by: greenStack))
+-			_ = recorder.recordWord(plus(green, by: stackSpan))
 -		end 'green'
 -		if signalLow.isSome() then _ = recorder.recordWord(plus(context, by: signalLow.clone().unwrap()))
 -		_ = recorder.recordWord(plus(context, by: ownLow))
@@ -17,12 +18,16 @@ seeds 2000
 -	// endsHolding is the stack that holds sp among those of the thread of a context, 0 for a thread with none yet. The green
 -	// thread is asked first: the low end of the thread's own stack is not known everywhere. A thread names the green thread that it has
 -	// just parked, which another may run and move while the profiler holds this one alone: its ends come of one word, so that they are
--	// never one of each stack.
+-	// never one of each stack. As a stack moves, the green thread's record names the old one until its frames are on the new, and the
+-	// stack's record the new one from before that (stackMoved), so one of the two words has the stack that the frames lie on.
 -	function endsHolding(memory M, context Count, thread Count, sp Count) uses M returns StackEnds where M implements ProgramMemory
 -		if context == 0 then return StackEnds.unrecorded()
 -		let green = memory.knownWord(plus(context, by: contextGreen))
 -		if green != 0 'green'
--			let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: greenStack)), unit: stackUnit)
+-			for word in [greenStack, stackSpan] 'words'
+-				let ends = StackEnds.ofSpan(StackName.green(memory.knownWord(plus(green, by: greenId))), span: memory.knownWord(plus(green, by: word)), unit: stackUnit)
+-				if ends.holds(sp) then return ends
+-			end 'words'
 +			_ = recorder.recordWord(plus(green, by: @abi(greenSwitchOffset+switchStackBaseOffset)))
 +		end 'green'
 +		if signalLow.isSome() then _ = recorder.recordWord(plus(context, by: signalLow.clone().unwrap()))
@@ -38,16 +43,19 @@ seeds 2000
 +			let id = memory.knownWord(plus(green, by: greenId))
 +			let high = memory.knownWord(plus(green, by: @abi(greenSwitchOffset+switchStackBaseOffset)))
 +			let ends = StackEnds.make(StackName.green(id), low: memory.knownWord(plus(green, by: @abi(greenSwitchOffset+switchStackLowOffset))), high: high)
++			if ends.holds(sp) then return ends
 
-# A move leaves the place that the green thread left its stack at while it changes the stack and its bounds, so a walk goes on from the
-# old stack, which is the green thread's no more.
-row the-place-of-the-call-left-as-the-stack-moves
+# A move writes the green thread's word of its stack before the place that the green thread left its stack at, so between the two that word
+# and the stack's record name the new stack, and the frames are on the old one. The debugger then takes the door for one that left no green thread's
+# stack, and walks on down the worker's.
+row the-word-of-the-stack-written-before-the-place-on-it
 file runtime/stacks.maxon
-red bytes below the high end of a stack of no record, which is
+red rt.moveStack+1 < runtime::execute
 seeds 2000
--		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: 0)
--		if slot >= lowest and slot < top then __Raw.storeRelease(g, offset: greenReturnSlotOffset, value: __Raw.wrappingAdd(slot, right: distance))
-+		if slot >= lowest and slot < top then __Raw.storeRelease(g, offset: greenReturnSlotOffset, value: __Raw.wrappingAdd(slot, right: distance))
+-		__Raw.storeRelease(system, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(door, right: distance))
+-		__Raw.storeRelease(g, offset: greenStackOffset, value: onto)
++		__Raw.storeRelease(g, offset: greenStackOffset, value: onto)
++		__Raw.storeRelease(system, offset: systemRecordSpOffset, value: __Raw.wrappingAdd(door, right: distance))
 
 # A start gives a green thread its stack before the place that it starts at, so whoever finds the stack there finds the place that the
 # green thread before it left the record with.
