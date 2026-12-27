@@ -1941,6 +1941,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 09:40:57 | 466d247d | A test of the runtime asks uname whether the machine model runs it | 511783 | 9061 | 9213 | 8601 | 25403520 | 1933.9 | 2031.5 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5032 | 119617 | 4.7 | 1.8 | 0.6 | 27008 | — | 249206578801 (index 94.086183, 6e4598ea) |
 | 2026-12-27 09:42:46 | 879bf00a | `build` and `execute` of a described file take the settings of its project | 511813 | 9210 | 8792 | 8601 | 25405376 | 1931.4 | 2033.8 | eric-pc x64-windows | Lint +23.2% since 96e129da | 5050 | 119617 | 0.7 | 5.9 | 0.9 | 27101 | — | 249667247699 (index 94.148033, 466d247d) |
 | 2026-12-27 09:51:37 | e6865063 | The table of the fields that a handler writes itself names them as HTTP fields | 511813 | 9208 | 8967 | 8597 | 25405376 | 1942.4 | 2041.0 | eric-pc x64-windows | Lint +22.6% since 96e129da | 5069 | 119617 | 1.4 | 1.2 | 0.7 | 26963 | — | 249149317999 (index 93.911423, 879bf00a) |
+| 2026-12-27 09:57:35 | 04ea43cf | A harness of the scheduler's lane holds the debugger and the profiler as green threads start, park and grow | 513260 | 9505 | 9136 | 8813 | 25513472 | 1946.3 | 2045.3 | eric-pc x64-windows | Lint +83.5% | 5036 | 119617 | 2.3 | 2.8 | 0.3 | 40459 | — | 250734855204 (index 94.048224, e6865063) |
 
 ## Accepted rises
 
@@ -3041,6 +3042,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 09:40:57 | 466d247d | eric-pc x64-windows | 6 | 49378405 | 11037.7 | 15359 | 1129.7 | 1.998 | 2.25 | 1.86 | — | 31529481 | 2.000 |
 | 2026-12-27 09:42:46 | 879bf00a | eric-pc x64-windows | 6 | 49378405 | 11037.7 | 15375 | 1136.5 | 1.998 | 2.26 | 1.86 | — | 31529481 | 2.000 |
 | 2026-12-27 09:51:37 | e6865063 | eric-pc x64-windows | 6 | 49378405 | 11037.7 | 14875 | 1139.1 | 1.998 | 2.38 | 1.87 | — | 31529481 | 2.000 |
+| 2026-12-27 09:57:35 | 04ea43cf | eric-pc x64-windows | 6 | 49378411 | 11037.7 | 15312 | 1136.5 | 1.998 | 1.79 | 1.74 | — | 31529481 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
