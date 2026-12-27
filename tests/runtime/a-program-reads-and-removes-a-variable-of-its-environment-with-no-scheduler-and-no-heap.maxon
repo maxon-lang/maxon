@@ -1,0 +1,108 @@
+// What a start does with a variable of its environment before the program's code, with no scheduler and no heap: it reads the
+// value into a buffer of its frame and takes the variable out. The program gives itself the variable first, on Linux and macOS
+// by putting two entries of the name into the vector of its start, as the system hands over one that was started so, and on
+// Linux the auxiliary vector, which lies behind that vector, reads as before.
+// wasm32-wasi: a start there may hand over no two entries to take the places of.
+// unsupported-targets: wasm32-wasi
+// expect-scheduler: none
+//> read as it was set: yes
+//> secure execution: no
+//> read after the removal: nothing
+//> an entry of the name is left: no
+
+let doorName = "MX_DOOR_VARIABLE"
+
+let doorValue = "100:profile.mxcpu"
+
+let doorRoomBytes = 4096 as Count
+
+#if os(Windows)
+	let doorTextBytes = 128 as Count
+#else
+	let doorTextBytes = 64 as Count
+
+	let firstEntry = "MX_DOOR_VARIABLE=100:profile.mxcpu"
+
+	let secondEntry = "MX_DOOR_VARIABLE=1:another"
+#endif
+
+function main() returns ExitCode
+	#if os(Windows)
+		let name = __Raw.frameBuffer(doorTextBytes)
+		let value = __Raw.frameBuffer(doorTextBytes)
+		_ = utf16FromUtf8(__Raw.stringBytes(doorName), byteLength: __Raw.stringLength(doorName), dst: name)
+		_ = utf16FromUtf8(__Raw.stringBytes(doorValue), byteLength: __Raw.stringLength(doorValue), dst: value)
+		if dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: value)) == 0 then panic("the variable was not set")
+	#else
+		#if os(Linux)
+			let pageBytes = auxiliaryValue(linuxAtPagesz)
+			let ticks = auxiliaryValue(linuxAtClktck)
+			let image = auxiliaryValue(linuxAtSysinfoEhdr)
+		#endif
+		let entries = startEnvironment()
+		if __Raw.loadWord(entries, offset: 0) == terminatorWord or __Raw.loadWord(entries, offset: wordBytes) == terminatorWord then panic("the start has fewer than two entries")
+		let first = __Raw.frameBuffer(doorTextBytes)
+		let second = __Raw.frameBuffer(doorTextBytes)
+		planted(first, text: firstEntry)
+		planted(second, text: secondEntry)
+		__Raw.storeWord(entries, offset: 0, value: first)
+		__Raw.storeWord(entries, offset: wordBytes, value: second)
+	#endif
+	let room = __Raw.frameBuffer(doorRoomBytes)
+	let length = doorRead(room)
+	print("read as it was set: ")
+	printAnswer(bytesAreText(room, length: length, text: doorValue))
+	print("secure execution: ")
+	printAnswer(secureExecution())
+	removeVariableAtStart(doorName)
+	print("read after the removal: ")
+	print("nothing\n" if doorRead(room) == 0 else "something\n")
+	print("an entry of the name is left: ")
+	#if os(Windows)
+		printAnswer(variableFound())
+	#else
+		printAnswer(__Raw.loadWord(entryPlace(startEnvironment(), name: __Raw.stringBytes(doorName), length: __Raw.stringLength(doorName)), offset: 0) != terminatorWord)
+		#if os(Linux)
+			if pageBytes == 0 or auxiliaryValue(linuxAtPagesz) != pageBytes or auxiliaryValue(linuxAtClktck) != ticks or auxiliaryValue(linuxAtSysinfoEhdr) != image then panic("the auxiliary vector reads differently after the removal")
+		#endif
+	#endif
+	return 0
+end 'main'
+
+// doorRead reads the variable as a start does, and gives the bytes of its value in room.
+function doorRead(room Count) returns Count
+	#if os(Windows)
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy(doorName, value: value, units: units) otherwise return 0
+		let length = utf8FromUtf16(value, units: units, dst: room)
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		return length
+	#else
+		return heldValueBytes(doorName, room: room, capacity: doorRoomBytes)
+	#endif
+end 'doorRead'
+
+#if os(Windows)
+	// variableFound is whether the read of a start finds the variable, an empty one among them.
+	function variableFound() returns bool
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy(doorName, value: value, units: units) otherwise return false
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		return true
+	end 'variableFound'
+#endif
+
+function printAnswer(yes bool)
+	print("yes\n" if yes else "no\n")
+end 'printAnswer'
+
+#if os(Linux) or os(macOS)
+	// planted writes a text and its zero to room.
+	function planted(room Count, text String)
+		let length = __Raw.stringLength(text)
+		copyBytes(__Raw.stringBytes(text), target: room, count: length)
+		__Raw.storeByte(room, offset: length, value: terminatorByte)
+	end 'planted'
+#endif

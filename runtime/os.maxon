@@ -611,8 +611,9 @@ let infoNotReportedFlag = 4
 	// and the one that reads it.
 	let maxEnvironmentReads = 4
 
-	// osEnvironmentBytes's frame: the UTF-16 name, of at most environmentNameUnits units with its zero, and the UTF-8 of the
-	// value's first units, which holds environmentRoomLimit + 1 units at maxUtf8BytesPerUnit bytes each.
+	// The frames of the reads of the environment: the UTF-16 name, of at most environmentNameUnits units with its zero, and for
+	// osEnvironmentBytes the UTF-8 of the value's first units, which holds environmentRoomLimit + 1 of them at maxUtf8BytesPerUnit
+	// bytes each.
 	let environmentNameUnits = 64 as Count
 
 	let environmentNameBytes = 128 as Count
@@ -622,6 +623,11 @@ let infoNotReportedFlag = 4
 	let environmentStagingBytes = 1024 as Count
 
 	let entrySeparatorUnit = 0x3D as Count
+
+	// Why a read of a variable in a copy of the environment gives no value.
+	enum EnvironmentValueError implements Error
+		unset
+	end 'EnvironmentValueError'
 #endif
 
 #if os(Windows)
@@ -1102,38 +1108,54 @@ let nanosPerFileTimeStep = 100 as Count
 		return noBox
 	end 'environmentUnits'
 
-	// osEnvironmentBytes writes the first bytes of the value of a variable to room, as UTF-8, at most capacity of them, and
-	// gives how many: 0 for a variable that is not set and for an empty one. It takes no memory but its frame and the copy of
-	// the environment that GetEnvironmentStringsW hands over, which is the system's: a page it took and gave back before main
-	// would be a free page of a program that freed nothing, which an-idle-heap-releases-nothing's second scavenge gives back.
-	// The variable is the first entry whose name is the name ignoring case, as GetEnvironmentVariableW finds it.
-	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
-		let nameLength = __Raw.stringLength(name)
-		if bytesHoldNul(__Raw.stringBytes(name), length: nameLength) then return 0
-		if nameLength >= environmentNameUnits then panic("environment variable name too long to read")
-		if capacity > environmentRoomLimit then panic("environment variable room too large to read into")
+	// environmentNameIn writes a variable's name to a frame of environmentNameBytes, as zero-terminated UTF-16, and gives its units.
+	function environmentNameIn(name String, room Count) returns Count
+		let length = __Raw.stringLength(name)
+		if length >= environmentNameUnits then panic("environment variable name too long to read")
+		return utf16FromUtf8(__Raw.stringBytes(name), byteLength: length, dst: room)
+	end 'environmentNameIn'
+
+	// environmentValueInCopy is the read of a variable that takes no memory. It gives a copy of the environment, the system's,
+	// which the caller gives back with FreeEnvironmentStringsW, and sets value to where the variable's value lies in it,
+	// zero-terminated, and units to how many units that is, as the system holds them, a surrogate with no partner among them. It
+	// throws for a variable that is not set, and then leaves no copy to give back. The copy is the system's: a page the runtime
+	// took and gave back before main would be a free page of a program that freed nothing, which an-idle-heap-releases-nothing's
+	// second scavenge gives back. GetEnvironmentVariableW would need a room for the whole value. The variable is the first entry
+	// whose name is the name ignoring case, as GetEnvironmentVariableW finds it.
+	function environmentValueInCopy(name String, sets value Count, sets units Count) returns Count throws EnvironmentValueError
 		let wideName = __Raw.frameBuffer(environmentNameBytes)
-		let staging = __Raw.frameBuffer(environmentStagingBytes)
-		let nameUnits = utf16FromUtf8(__Raw.stringBytes(name), byteLength: nameLength, dst: wideName)
-		let block = __Raw.callImport0("GetEnvironmentStringsW")
-		if block == 0 then panic("the environment cannot be read")
-		var length = 0 as Count
-		var at = block
+		let nameUnits = environmentNameIn(name, room: wideName)
+		let copy = __Raw.callImport0("GetEnvironmentStringsW")
+		if copy == 0 then panic("the environment cannot be read")
+		var at = copy
 		while unitAt(at, index: 0) != 0 'entries'
-			let units = wideLength(at)
-			if units >= textUnitLimit then panic("environment entry too long to read")
-			if entryNameUnits(at, units: units) == nameUnits and nameUnits < units and dword(__Raw.callImport5("CompareStringOrdinal", arg1: at, arg2: nameUnits, arg3: wideName, arg4: nameUnits, arg5: ordinalIgnoreCase)) == ordinalEqual 'named'
-				let valueUnits = __Raw.wrappingSub(units, right: __Raw.wrappingAdd(nameUnits, right: 1))
-				var taken = __Raw.wrappingAdd(capacity, right: 1)
-				if valueUnits < taken then taken = valueUnits
-				length = utf8FromUtf16(__Raw.wrappingAdd(at, right: (nameUnits + 1) * wideUnitBytes), units: taken, dst: staging)
-				if length > capacity then length = capacity
-				if length != 0 then copyBytes(staging, target: room, count: length)
-				break 'entries'
+			let entryUnits = wideLength(at)
+			if entryUnits >= textUnitLimit then panic("environment entry too long to read")
+			if entryNameUnits(at, units: entryUnits) == nameUnits and nameUnits < entryUnits and dword(__Raw.callImport5("CompareStringOrdinal", arg1: at, arg2: nameUnits, arg3: wideName, arg4: nameUnits, arg5: ordinalIgnoreCase)) == ordinalEqual 'named'
+				value = __Raw.wrappingAdd(at, right: (nameUnits + 1) * wideUnitBytes)
+				units = __Raw.wrappingSub(entryUnits, right: __Raw.wrappingAdd(nameUnits, right: 1))
+				return copy
 			end 'named'
-			at = __Raw.wrappingAdd(at, right: (units + 1) * wideUnitBytes)
+			at = __Raw.wrappingAdd(at, right: (entryUnits + 1) * wideUnitBytes)
 		end 'entries'
-		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: block)
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		throw EnvironmentValueError.unset
+	end 'environmentValueInCopy'
+
+	// osEnvironmentBytes writes the first bytes of the value of a variable to room, as UTF-8, at most capacity of them, and
+	// gives how many: 0 for a variable that is not set and for an empty one. It takes no memory (environmentValueInCopy).
+	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
+		if capacity > environmentRoomLimit then panic("environment variable room too large to read into")
+		let staging = __Raw.frameBuffer(environmentStagingBytes)
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy(name, value: value, units: units) otherwise return 0
+		// A unit past the capacity, for the second half of a pair that begins in the last.
+		if units > __Raw.wrappingAdd(capacity, right: 1) then units = __Raw.wrappingAdd(capacity, right: 1)
+		var length = utf8FromUtf16(value, units: units, dst: staging)
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		if length > capacity then length = capacity
+		if length != 0 then copyBytes(staging, target: room, count: length)
 		return length
 	end 'osEnvironmentBytes'
 
@@ -1158,13 +1180,30 @@ let nanosPerFileTimeStep = 100 as Count
 		return changed
 	end 'osSetEnvironmentVariable'
 
-	// osRemoveEnvironmentVariable removes a variable from the process's environment: SetEnvironmentVariableW with no value.
+	// osRemoveEnvironmentVariable removes a variable from the process's environment.
 	function osRemoveEnvironmentVariable(name String) returns bool
 		let wideName = wideOf(name)
-		let changed = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: noBytes)) != 0 or win32Error() == win32EnvvarNotFound
+		let removed = wideVariableRemoved(wideName)
 		freeUncounted(wideName)
-		return changed
+		return removed
 	end 'osRemoveEnvironmentVariable'
+
+	// wideVariableRemoved removes every variable of a zero-terminated UTF-16 name, and is false where the system refuses. An
+	// environment that a start was handed may hold a name more than once, and SetEnvironmentVariableW with no value takes the
+	// first of them alone.
+	function wideVariableRemoved(wideName Count) returns bool
+		while dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: wideName, arg2: noBytes)) != 0 or win32Error() == win32EnvvarNotFound 'taken'
+			if dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: wideName, arg2: noBytes, arg3: 0)) == 0 then return true
+		end 'taken'
+		return false
+	end 'wideVariableRemoved'
+
+	// removeVariableAtStart is osRemoveEnvironmentVariable with no memory taken, for a program that has no heap.
+	function removeVariableAtStart(name String)
+		let wideName = __Raw.frameBuffer(environmentNameBytes)
+		_ = environmentNameIn(name, room: wideName)
+		if not wideVariableRemoved(wideName) then panic("an environment variable cannot be removed")
+	end 'removeVariableAtStart'
 
 	// currentProcess is what GetCurrentProcess gives, a constant of the system.
 	let currentProcess = 0xFFFFFFFFFFFFFFFF as Count

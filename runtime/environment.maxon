@@ -247,14 +247,22 @@ end 'appendBytesOf'
 	// many: 0 for a variable that is not set and for an empty one. Unlike osEnvironmentVariable it allocates nothing.
 	function osEnvironmentBytes(name String, room Count, capacity Count) returns Count
 		lockEnvironment()
+		let length = heldValueBytes(name, room: room, capacity: capacity)
+		unlockEnvironment()
+		return length
+	end 'osEnvironmentBytes'
+
+	// heldValueBytes is osEnvironmentBytes with no lock, for who holds the store's lock and for the start before main's code,
+	// where no thread changes the environment and a program is to link no lock. capacity is a value that fills the room, or a
+	// longer one.
+	function heldValueBytes(name String, room Count, capacity Count) returns Count
 		let value = heldValue(name)
 		var length = 0 as Count
 		if value != noBox then length = cLength(value)
 		if length > capacity then length = capacity
 		if length != 0 then copyBytes(value, target: room, count: length)
-		unlockEnvironment()
 		return length
-	end 'osEnvironmentBytes'
+	end 'heldValueBytes'
 
 	// environmentSnapshot is the environment of this moment in a new block, which the caller frees with freeUncounted: a vector of the
 	// addresses of the entries' texts, which a null ends, and past the room of the walk (firstEntries) the texts. A start hands it to its
@@ -330,6 +338,27 @@ end 'appendBytesOf'
 		changeEnvironment(name, entry: noBox)
 		return true
 	end 'osRemoveEnvironmentVariable'
+
+	// removeVariableAtStart takes a variable out of the environment before main's code, with no memory taken and no lock, for a
+	// program that has no heap. In the start's own vector, which is libc's environ on macOS, the place of each entry of the name
+	// takes the entry's own end, an empty entry, which is no variable (firstEntries): no entry moves, so the null behind which
+	// Linux's auxiliary vector lies stays where it was (auxiliaryValue). Where a change has made the store's vector before main
+	// (hostSeal), the name's one entry there is cut to an empty text, which the store still owns.
+	function removeVariableAtStart(name String)
+		let names = __Raw.stringBytes(name)
+		let length = __Raw.stringLength(name)
+		var place = startEnvironment()
+		while __Raw.loadWord(place, offset: 0) != terminatorWord 'entries'
+			let entry = __Raw.loadWord(place, offset: 0)
+			if namesEntry(entry, name: names, length: length) then __Raw.storeWord(place, offset: 0, value: __Raw.wrappingAdd(entry, right: cLength(entry)))
+			place = __Raw.wrappingAdd(place, right: wordBytes)
+		end 'entries'
+		let owned = __Raw.loadWord(__Raw.environmentAddress(), offset: environmentEntriesOffset)
+		if owned != noBox 'owned'
+			let entry = __Raw.loadWord(entryPlace(owned, name: names, length: length), offset: 0)
+			if entry != terminatorWord then __Raw.storeByte(entry, offset: 0, value: terminatorByte)
+		end 'owned'
+	end 'removeVariableAtStart'
 
 	// changeEnvironment is Go's Setenv with an entry of the name, which the store takes in place of the name's entry or last, and Go's
 	// Unsetenv with noBox, after which the rest keep their order. The store's vector holds a name once (ownedEntries).
@@ -496,3 +525,18 @@ end 'appendBytesOf'
 		freeUncounted(line)
 	end 'appendCommandLineArg'
 #endif
+
+// secureExecution is whether the system says that the process has privileges that its starter has not, as of a set-user-id or
+// set-group-id file, so that the starter's variables are not to be obeyed: Go's initSecureMode (security_linux.go, AT_SECURE;
+// security_issetugid.go). Windows and wasm have no such start.
+function secureExecution() returns bool
+	#if os(Linux)
+		return auxiliaryValue(linuxAtSecure) != 0
+	#endif
+	#if os(macOS)
+		return intResult(__Raw.callImport0("issetugid")) != 0
+	#endif
+	#if os(Windows) or os(Wasi)
+		return false
+	#endif
+end 'secureExecution'

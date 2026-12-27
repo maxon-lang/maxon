@@ -1,0 +1,150 @@
+// A variable that a start takes out of its environment with no memory taken is gone for every reader after it: the program's own
+// read, the reading of the whole environment, and the children it starts, which on Linux are started by a reaper. The program
+// runs itself again as its subject, which was started with the variable, once with the tracking of its descendants not asked for,
+// once armed, where the start has written a variable of its own before main's code, so that on Linux and macOS the environment
+// is the runtime's own copy, and once with an environment that holds the variable's name twice, which Windows and macOS hand
+// over as it is and Linux's reaper with the first of the two alone. The program's own removal of a variable
+// (osRemoveEnvironmentVariable) leaves none of the two either.
+// with: runtime/members
+// with: runtime/runs
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+//> tracking not asked for:
+//> the start wrote a variable: no
+//> set at the start: yes
+//> a child is given it: yes
+//> its own read after the removal: unset
+//> entries fewer in the whole environment: 1
+//> the other variable: set
+//> a child is given it: no
+//> tracking armed:
+//> the start wrote a variable: yes
+//> set at the start: yes
+//> a child is given it: yes
+//> its own read after the removal: unset
+//> entries fewer in the whole environment: 1
+//> the other variable: set
+//> a child is given it: no
+//> given twice, taken out as a start does:
+//> its own read after the removal: unset
+//> entries of the name left: 0
+//> a child is given it: no
+//> given twice, removed by the program:
+//> its own read after the removal: unset
+//> entries of the name left: 0
+//> a child is given it: no
+
+let goneName = "MX_DOOR_VARIABLE"
+
+let otherName = "MX_DOOR_OTHER"
+
+let subjectMode = "subject"
+
+let twiceMode = "twice"
+
+let twiceRemovedMode = "twiceRemoved"
+
+let childMode = "child"
+
+let inertValue = "D"
+
+let armedValue = "Amx862door"
+
+// twiceEnvironment is the whole environment of the last subject, its entries and the block's end.
+let twiceEnvironment = "MX_DOOR_VARIABLE=1\0MX_DOOR_OTHER=kept\0MX_DOOR_VARIABLE=2\0\0"
+
+function main() returns ExitCode
+	if streq(ownArgument(1), right: childMode) then return childSays()
+	if streq(ownArgument(1), right: subjectMode) then return subject()
+	if streq(ownArgument(1), right: twiceMode) then return subjectGivenTwice(true)
+	if streq(ownArgument(1), right: twiceRemovedMode) then return subjectGivenTwice(false)
+	_ = osSetEnvironmentVariable(goneName, value: "100:profile.mxcpu")
+	_ = osSetEnvironmentVariable(otherName, value: "kept")
+	print("tracking not asked for:\n{subjectUnder(inertValue)}")
+	print("tracking armed:\n{subjectUnder(armedValue)}")
+	print("given twice, taken out as a start does:\n{givenTwice(twiceMode)}")
+	print("given twice, removed by the program:\n{givenTwice(twiceRemovedMode)}")
+	return 0
+end 'main'
+
+function subjectUnder(tracking String) returns String
+	_ = osSetEnvironmentVariable(trackDescendantsVariable, value: tracking)
+	return runOfMode(subjectMode)
+end 'subjectUnder'
+
+function runOfMode(mode String) returns String
+	return runOutput(runStarted(modeTokens(mode), argc: 2, output: spawnOutputCollect, flags: 0), ms: memberWithinMs)
+end 'runOfMode'
+
+function modeTokens(mode String) returns Count
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: mode)
+	return argv
+end 'modeTokens'
+
+function givenTwice(mode String) returns String
+	let argv = modeTokens(mode)
+	let block = bytesWithOwnBox()
+	appendBytesOf(block, address: __Raw.stringBytes(twiceEnvironment), length: __Raw.stringLength(twiceEnvironment))
+	let run = subprocessSpawn(programOf(argv), argv: argv, argc: 2, cwd: "", env: block, envInherit: spawnEnvironmentBlock, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(block)
+	dropBytes(argv)
+	if run == noHandle then panic("the subject given the name twice did not start")
+	return runOutput(run, ms: memberWithinMs)
+end 'givenTwice'
+
+function childSays() returns ExitCode
+	print("a child is given it: {"yes" if environmentIsSet(goneName) else "no"}\n")
+	return 0
+end 'childSays'
+
+function subject() returns ExitCode
+	var failure = 0 as Count
+	let tracking = osEnvironmentVariable(trackDescendantsVariable, errorAddress: __Raw.addressOf(failure))
+	let written = not streq(tracking, right: inertValue) and not streq(tracking, right: armedValue)
+	print("the start wrote a variable: {"yes" if written else "no"}\n")
+	#if not os(Windows)
+		let copied = __Raw.loadWord(__Raw.environmentAddress(), offset: environmentEntriesOffset) != noBox
+		if copied != written then panic("the runtime's copy of the environment is not there as the case needs it")
+	#endif
+	print("set at the start: {"yes" if environmentIsSet(goneName) else "no"}\n")
+	print(runOfMode(childMode))
+	let before = entryCount()
+	removeVariableAtStart(goneName)
+	print("its own read after the removal: {"set" if environmentIsSet(goneName) else "unset"}\n")
+	print("entries fewer in the whole environment: {__Raw.wrappingSub(before, right: entryCount())}\n")
+	print("the other variable: {"set" if environmentIsSet(otherName) else "unset"}\n")
+	print(runOfMode(childMode))
+	return 0
+end 'subject'
+
+function subjectGivenTwice(atStart bool) returns ExitCode
+	#if os(Windows)
+		if entriesOfTheName() != 2 then panic("the start was not given the name twice")
+	#endif
+	if atStart 'start'
+		removeVariableAtStart(goneName)
+	end 'start' else 'program'
+		_ = osRemoveEnvironmentVariable(goneName)
+	end 'program'
+	print("its own read after the removal: {"set" if environmentIsSet(goneName) else "unset"}\n")
+	print("entries of the name left: {entriesOfTheName()}\n")
+	print(runOfMode(childMode))
+	return 0
+end 'subjectGivenTwice'
+
+// entryCount is how many entries the reading of the whole environment gives.
+function entryCount() returns Count
+	let entries = try __Builtins.osEnvironmentEntries() otherwise panic("the environment cannot be read")
+	return entries.count() as Count
+end 'entryCount'
+
+function entriesOfTheName() returns Count
+	let entries = try __Builtins.osEnvironmentEntries() otherwise panic("the environment cannot be read")
+	var named = 0 as Count
+	for entry in entries 'each'
+		if entry.startsWith("{goneName}=") then named = __Raw.wrappingAdd(named, right: 1)
+	end 'each'
+	return named
+end 'entriesOfTheName'

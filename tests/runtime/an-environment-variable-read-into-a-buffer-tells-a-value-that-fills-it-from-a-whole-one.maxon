@@ -1,0 +1,64 @@
+// The read of a variable that takes no memory, into a buffer of the caller's frame of 4,096 bytes: it gives as many bytes as it
+// wrote, so fewer than the buffer holds is the whole value, and as many as it holds is a value that fills it or a longer one. A
+// variable that is not set reads as an empty one does.
+// Windows gives the value where it lies, with its units (windows-a-variable-s-units-are-read-as-the-system-holds-them).
+// unsupported-targets: x64-windows
+//> unset: 0
+//> empty: 0
+//> one short of the room: 4095, as set: yes
+//> the room: 4096, as set: yes
+//> one past the room: 4096, as set: yes
+//> its first bytes as UTF-8: 32, as set: yes
+
+let fillName = "MX_DOOR_VARIABLE"
+
+// fillRoom is what the buffer holds, in bytes.
+let fillRoom = 4096 as Count
+
+let shownBytes = 32 as Count
+
+function main() returns ExitCode
+	#if not os(Windows)
+		let room = __Raw.frameBuffer(4096)
+		_ = osRemoveEnvironmentVariable(fillName)
+		print("unset: {heldValueBytes(fillName, room: room, capacity: fillRoom)}\n")
+		_ = osSetEnvironmentVariable(fillName, value: "")
+		print("empty: {heldValueBytes(fillName, room: room, capacity: fillRoom)}\n")
+		readBack("one short of the room", length: fillRoom - 1, room: room)
+		readBack("the room", length: fillRoom, room: room)
+		readBack("one past the room", length: fillRoom + 1, room: room)
+		let bytes = __Raw.frameBuffer(shownBytes)
+		let shown = osEnvironmentBytes(fillName, room: bytes, capacity: shownBytes)
+		var asSet = true
+		for i in 0 upto shown 'shown'
+			if __Raw.loadByte(bytes, offset: i) != 0x61 then asSet = false
+		end 'shown'
+		print("its first bytes as UTF-8: {shown}, as set: {"yes" if asSet else "no"}\n")
+	#endif
+	return 0
+end 'main'
+
+#if not os(Windows)
+	// readBack sets a value of so many letters and reads it into room.
+	function readBack(what String, length Count, room Count)
+		_ = osSetEnvironmentVariable(fillName, value: letters(length))
+		let read = heldValueBytes(fillName, room: room, capacity: fillRoom)
+		var asSet = true
+		for i in 0 upto read 'read'
+			if __Raw.loadByte(room, offset: i) != 0x61 then asSet = false
+		end 'read'
+		print("{what}: {read}, as set: {"yes" if asSet else "no"}\n")
+	end 'readBack'
+
+	function letters(count Count) returns String
+		var text = ""
+		var piece = "a"
+		var left = count
+		while left > 0 'doubling'
+			if left mod 2 == 1 then text = "{text}{piece}"
+			left = left / 2
+			piece = "{piece}{piece}"
+		end 'doubling'
+		return text
+	end 'letters'
+#endif

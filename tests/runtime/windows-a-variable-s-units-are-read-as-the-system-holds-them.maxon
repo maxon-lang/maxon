@@ -1,0 +1,105 @@
+// On Windows the read of a variable that takes no memory gives the value where it lies in the system's copy of the
+// environment, zero-terminated, with its units as the system holds them, so that a path with a surrogate that has no partner
+// names the file the system names; as UTF-8, the read built on it gives U+FFFD for that one. A value of any length is given
+// whole, a variable that is not set is told from an empty one, the name is found in any case, and a removal as a start does it
+// leaves the copy as it was.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> unset: not found
+//> empty: 0, as set: yes
+//> 4095 letters: 4095, as set: yes
+//> 4096 letters: 4096, as set: yes
+//> 4097 letters: 4097, as set: yes
+//> its first bytes as UTF-8: 32, as set: yes
+//> units: 3, as set: yes
+//> bytes: 5, as set: yes
+//> of a buffer of two bytes: 2, as set: yes
+//> the copy after the removal, as set: yes
+//> after the removal: not found
+
+let unitsName = "MX_DOOR_VARIABLE"
+
+let loneSurrogate = 0xD800 as Count
+
+let unitsSet = 3 as Count
+
+let shownBytes = 32 as Count
+
+function main() returns ExitCode
+	#if os(Windows)
+		_ = osRemoveEnvironmentVariable(unitsName)
+		print("unset: {foundText()}\n")
+		readBack("empty", letterCount: 0)
+		readBack("4095 letters", letterCount: 4095)
+		readBack("4096 letters", letterCount: 4096)
+		readBack("4097 letters", letterCount: 4097)
+		let bytes = __Raw.frameBuffer(64)
+		let shown = osEnvironmentBytes(unitsName, room: bytes, capacity: shownBytes)
+		var lettersShown = true
+		for i in 0 upto shown 'shown'
+			if __Raw.loadByte(bytes, offset: i) != 0x61 then lettersShown = false
+		end 'shown'
+		print("its first bytes as UTF-8: {shown}, as set: {"yes" if lettersShown else "no"}\n")
+		let name = __Raw.frameBuffer(64)
+		let set = __Raw.frameBuffer(64)
+		_ = utf16FromUtf8(__Raw.stringBytes(unitsName), byteLength: __Raw.stringLength(unitsName), dst: name)
+		storeUnit(set, index: 0, value: 0x61)
+		storeUnit(set, index: 1, value: loneSurrogate)
+		storeUnit(set, index: 2, value: 0x62)
+		storeUnit(set, index: unitsSet, value: 0)
+		if dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: set)) == 0 then panic("the variable was not set")
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy("mx_door_variable", value: value, units: units) otherwise panic("the variable that was set is not found")
+		print("units: {units}, as set: {"yes" if units == unitsSet and holdsTheUnitsSet(value) else "no"}\n")
+		let length = osEnvironmentBytes(unitsName, room: bytes, capacity: shownBytes)
+		print("bytes: {length}, as set: {"yes" if bytesAreText(bytes, length: length, text: "a\uFFFDb") else "no"}\n")
+		let short = osEnvironmentBytes(unitsName, room: bytes, capacity: 2)
+		let cut = __Raw.loadByte(bytes, offset: 0) == 0x61 and __Raw.loadByte(bytes, offset: 1) == 0xEF
+		print("of a buffer of two bytes: {short}, as set: {"yes" if cut else "no"}\n")
+		removeVariableAtStart(unitsName)
+		print("the copy after the removal, as set: {"yes" if holdsTheUnitsSet(value) else "no"}\n")
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		print("after the removal: {foundText()}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows)
+	function holdsTheUnitsSet(value Count) returns bool
+		return unitAt(value, index: 0) == 0x61 and unitAt(value, index: 1) == loneSurrogate and unitAt(value, index: 2) == 0x62 and unitAt(value, index: unitsSet) == 0
+	end 'holdsTheUnitsSet'
+
+	function foundText() returns String
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy(unitsName, value: value, units: units) otherwise return "not found"
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+		return "found"
+	end 'foundText'
+
+	// readBack sets a value of so many letters and reads it where it lies.
+	function readBack(what String, letterCount Count)
+		_ = osSetEnvironmentVariable(unitsName, value: letters(letterCount))
+		var value as Count
+		var units as Count
+		let copy = try environmentValueInCopy(unitsName, value: value, units: units) otherwise panic("the variable that was set is not found")
+		var asSet = unitAt(value, index: units) == 0
+		for i in 0 upto units 'units'
+			if unitAt(value, index: i) != 0x61 then asSet = false
+		end 'units'
+		print("{what}: {units}, as set: {"yes" if asSet else "no"}\n")
+		_ = __Raw.callImport1("FreeEnvironmentStringsW", arg1: copy)
+	end 'readBack'
+
+	function letters(count Count) returns String
+		var text = ""
+		var piece = "a"
+		var left = count
+		while left > 0 'doubling'
+			if left mod 2 == 1 then text = "{text}{piece}"
+			left = left / 2
+			piece = "{piece}{piece}"
+		end 'doubling'
+		return text
+	end 'letters'
+#endif
