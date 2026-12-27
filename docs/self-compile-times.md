@@ -1909,6 +1909,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 06:02:47 | dab469b6 | The duplication ledger has the rows of the test of a comparison that copies read | 505692 | 9154 | 8698 | 8662 | 25174208 | 1913.3 | 2007.3 | eric-pc x64-windows | Lint +20.5% since 96e129da | 5021 | 119522 | 4.6 | 1.0 | 0.4 | 26254 | — | 246931296740 (index 94.937491, b7423916) |
 | 2026-12-27 06:05:39 | d4a4a44f | A wait past its deadline is asked about once it is parked for its unit, and a run of a compiler has one deadline | 505696 | 9266 | 8652 | 8825 | 25174272 | 1912.1 | 2007.9 | eric-pc x64-windows | Lint +19.3% since 96e129da | 5045 | 119522 | 2.5 | 1.3 | 0.2 | 25995 | — | 246900352113 (index 94.746925, dab469b6) |
 | 2026-12-27 06:10:36 | c78735b0 | The stacks of the machine model grow, move and shrink as native ones do | 506512 | 9158 | 8636 | 8546 | 25213056 | 1916.9 | 2014.1 | eric-pc x64-windows | Lint +18.9% since 96e129da | 5023 | 119522 | 5.5 | 1.0 | 0.7 | 25937 | — | 247433703220 (index 94.649583, d4a4a44f) |
+| 2026-12-27 06:20:27 | f960cff5 | fuzz --ownership calls a closure over T, whose type has no way out, with a lent function value | 506722 | 9034 | 9243 | 8432 | 25243520 | 1917.2 | 2012.4 | eric-pc x64-windows | Lint +19.1% since 96e129da | 5017 | 119522 | 1.8 | 1.9 | 0.4 | 25998 | — | 247199700635 (index 94.454396, c78735b0) |
 
 ## Accepted rises
 
@@ -2977,6 +2978,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 06:02:47 | dab469b6 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 15015 | 1130.5 | 1.998 | 2.33 | 1.84 | — | 32118627 | 2.000 |
 | 2026-12-27 06:05:39 | d4a4a44f | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 15015 | 1139.5 | 1.998 | 2.01 | 1.79 | — | 32118627 | 2.000 |
 | 2026-12-27 06:10:36 | c78735b0 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 15062 | 1136.1 | 1.998 | 2.16 | 1.84 | — | 32118627 | 2.000 |
+| 2026-12-27 06:20:27 | f960cff5 | eric-pc x64-windows | 6 | 49820173 | 10973.2 | 15125 | 1136.8 | 1.998 | 2.12 | 1.83 | — | 32118627 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
