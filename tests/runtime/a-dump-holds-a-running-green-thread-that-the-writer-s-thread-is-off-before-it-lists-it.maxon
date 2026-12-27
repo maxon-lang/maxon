@@ -1,0 +1,54 @@
+// The thread that writes a dump may name a green thread while it stands off that one's stack, though another thread has taken it since and
+// runs it. The dump holds it even so, where its status says that it runs, and lists it only while the hold stands: a park or an end of the
+// other thread writes over a held status.
+//
+// The state is made by hand, and the dump's two steps are the test's: the green thread never runs, its status is stored, and the thread
+// writes it into its own context.
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> one that runs and that the thread does not name is not held: yes
+//> one that runs and that the thread is off is held: yes
+//> it is listed while the hold stands: yes
+//> it is not listed once the hold is written over: yes
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	// No ask reaches the thread while its context names another green thread than it runs.
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let g = greenSpawn(__Raw.codeAddress("testNeverRuns"))
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunning)
+	let unnamed = heldForList(g, switched: false) == greenRunning and __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning
+	// Taken now: while the context names the other green thread, the stack and its area are not to grow, which would take the one named for
+	// the thread's own.
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
+	let wanted = traceLine(__Raw.frameBuffer(traceListBytes))
+	let context = __Raw.threadContext()
+	let own = greenCurrent()
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
+	let status = heldForList(g, switched: true)
+	let held = __Raw.loadAcquire(g, offset: greenStatusOffset) >= greenListed
+	let listed = testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " not started")
+	__Raw.storeRelease(g, offset: greenStatusOffset, value: greenRunnable)
+	let refused = testLists(scheduler, g: g, status: status, line: line, wanted: wanted, text: " changing threads, its stack unavailable")
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: own)
+	testReport("one that runs and that the thread does not name is not held", ok: unnamed)
+	testReport("one that runs and that the thread is off is held", ok: held)
+	testReport("it is listed while the hold stands", ok: listed)
+	testReport("it is not listed once the hold is written over", ok: refused)
+	__Raw.exitProcess(0)
+end 'main'
+
+function testNeverRuns(g Count) returns Count
+	return g
+end 'testNeverRuns'
+
+// testLists is whether the dump's line of a green thread that the thread is off says a text.
+function testLists(scheduler Count, g Count, status Count, line Count, wanted Count, text String) returns bool
+	dumpGreenStack(line, scheduler: scheduler, g: g, status: status, switched: true, now: 0)
+	return bytesEqual(line, other: wanted, count: dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: 0), text: text))
+end 'testLists'
+
+function testReport(name String, ok bool)
+	writeText(standardSlot(standardOutputStream), text: name)
+	writeText(standardSlot(standardOutputStream), text: ": yes\n" if ok else ": no\n")
+end 'testReport'

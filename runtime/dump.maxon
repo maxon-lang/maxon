@@ -436,7 +436,7 @@ function dumpThreads(line Count, scheduler Count, registers Count, own Count, no
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = greenStatus(g)
-		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g), switched: g == switched, now: now)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, status: heldForList(g, switched: g == switched), switched: g == switched, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpThreads'
@@ -450,11 +450,12 @@ function inStop(g Count, registers Count, place Count, low Count, high Count) re
 end 'inStop'
 
 // heldForList is the status of a green thread, whose stack nothing changes from then on where it waits, on a queue or for a ready: Go's
-// castogscanstatus. The compare-exchange fails where another thread takes the green thread on, or readies it, first, and each thread that
-// the freeze has missed does so a last time and stops.
-function heldForList(g Count) returns Count
+// castogscanstatus. A running one is held where the list's own thread names it off its stack (switched, dumpThreads), since another thread
+// may run it by now (dumpGreenStack). The compare-exchange fails where another thread takes the green thread on, or readies it, first, and
+// each thread that the freeze has missed does so a last time and stops.
+function heldForList(g Count, switched bool) returns Count
 	var status = greenStatus(g)
-	while status == greenRunnable or status == greenWaiting or status == greenNotified 'waits'
+	while status == greenRunnable or status == greenWaiting or status == greenNotified or switched and status == greenRunning 'waits'
 		let found = __Raw.compareExchange(g, offset: greenStatusOffset, expected: status, desired: status or greenListed)
 		if found == status or found >= greenListed then return status
 		status = found
@@ -506,9 +507,14 @@ end 'threadRunning'
 
 // dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
 // tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
-// greenNotified runs or waits on a queue (markReady), which only the threads tell. One that is switched is off its stack, whatever its
-// status and the listing's own thread say (dumpThreads), unless another thread has it. A run that ends between the look at the status and
-// the look for its thread leaves a green thread that no thread has.
+// greenNotified runs or waits on a queue (markReady), which only the threads tell. A run that ends between the look at the status and the
+// look for its thread leaves a green thread that no thread has.
+//
+// One that is switched is off the stack of the listing's own thread, which names it (dumpThreads). That thread may have let go of it already,
+// since a park changes the status before it empties the thread's word (leaveGreen), and another may have taken it. So it is listed only
+// where no other thread names it and the status is held after the look for one, as every other listed one is. A thread that runs it parks or
+// finishes it by writing over a held status, which takes the hold off; its yield leaves the hold, and whoever takes it from the queue stops.
+// No other running one is listed, though its status may hold the bit, which a list before this one set.
 //
 // A thread that the freeze missed may be about to run the green thread on, at any point of this: it stops where it finds the status held, before
 // it is on the stack (heldForList, leaveListed), so the words of the stack hold still while the list reads them, the registers in the frame
@@ -517,9 +523,9 @@ end 'threadRunning'
 // (dumpThreads, putFreeStack).
 //
 // status is what heldForList gave, before anything else is looked at: a green thread whose status says that it left its thread has the stack
-// that it left on, whatever it went over to before, and is held on it. One that is notified may run even so: its thread then says so, or is
-// no longer to be found while the hold is gone, since a run's start and its end write the status before the thread's word is emptied (execute,
-// leaveGreen).
+// that it left on, whatever it went over to before, and is held on it. One held as notified or running may run even so: its thread then says
+// so, or is no longer to be found while the hold is gone, since a run's start and its end write the status before the thread's word is
+// emptied (execute, leaveGreen).
 //
 // A green thread that an ask stopped is listed from the code that it stopped, whose registers the frame of rt.asyncPreempt holds, on every
 // system the same (resumeAt).
@@ -527,9 +533,9 @@ function dumpGreenStack(line Count, scheduler Count, g Count, status Count, swit
 	let at = dumpGreenHead(line, g: g, now: now)
 	let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
 	let left = switched and thread == __Raw.threadContext()
-	if not left and (thread != noThread or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed) 'running'
+	if not left and (thread != noThread or status == greenRunning) or __Raw.loadAcquire(g, offset: greenStatusOffset) < greenListed 'running'
 		var said as Count
-		if thread == noThread 'unnamed'
+		if thread == noThread or left 'unnamed'
 			said = dumpText(line, at: at, text: " changing threads")
 		end 'unnamed' else if thread == __Raw.threadContext() 'own'
 			said = dumpText(line, at: at, text: " in a signal's handler")

@@ -10839,8 +10839,10 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   green thread's, and at the frame record of the door, or wherever the chain ends before it, since a library's code keeps in the frame
   pointer what it likes, the list goes on by the thread's system record at the call that left the green thread's stack.
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
-  in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
-  another thread names it too, that one runs it, and the line says so. Where the
+  in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). It may have let
+  go of it already, since a park changes the status before it empties the thread's word (`leaveGreen`), and another thread may have taken
+  it: so it is held even where its status says that it runs, and is listed only where no other thread names it and the status is still held
+  after the look for one (`dumpGreenStack`). Where another thread names it too, that one runs it, and the line says so. Where the
   thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
   the record may be an old one and the line says `in a signal's handler, its stack unavailable`. A thread names a green thread for as long as its
   status says that it runs (`execute`, `leaveGreen`), but the listing reads the status before it looks for the thread, so one whose run
@@ -10871,14 +10873,14 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   thread left for the system's code or for the worker's stack, which the thread's system record holds (`leadsToRecordedCall`): a thread
   that waits there, whose caller that record gives for certain, says no such thing. A program without the scheduler has no map, which
   would tell such a stop, and says nothing there.
-- **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first
-  sets a bit in the status of each green thread that runs on no thread (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that comes to run
-  one stops for good where it finds the bit (`execute`, `leaveListed`), before it is on the stack, and a ready changes nothing. A green thread
-  whose status has no bit has no list: it runs on another thread, or is `changing threads`. One that had its ready already (`greenNotified`) may
-  run with the bit, until a park or its end takes it away. `greenStatus` reads the status without the bit, and so does the debugger
-  (`GreenRecord.at`), which may stop a program inside such a list. A green thread that was listed as offsets and that the pass of names
-  cannot list again, a thread having gone to run it meanwhile, has a line there that says why, in the words of its list
-  (`dumpUnlisted`, `greenTracedOffset`).
+- **A stack that holds still.** A thread that the freeze missed may take a green thread off its queue while its stack is read. The list first sets a
+  bit in the status of each green thread that runs on no thread but the listing's own (`greenListed`, `heldForList`, Go's `_Gscan`). A thread that
+  comes to run one stops for good where it finds the bit (`execute`, `leaveListed`), before it is on the stack, and a ready changes nothing. A green
+  thread whose status has no bit has no list: it runs on another thread, or is `changing threads`. One that had its ready already (`greenNotified`),
+  or that another thread took after the listing's own let go of it, may run with the bit, until a park or its end takes it away. `greenStatus` reads
+  the status without the bit, and so does the debugger (`GreenRecord.at`), which may stop a program inside such a list. A green thread that was listed
+  as offsets and that the pass of names cannot list again, a thread having gone to run it meanwhile, has a line there that says why, in the words of
+  its list (`dumpUnlisted`, `greenTracedOffset`).
 - **One end.** `endFatally` (`runtime/output.maxon`), which a panic, a fatal error, an abort, a fault and the sanitizer all
   pass, sets `g.fatalBegun`. A failure that finds it set writes its line and exits, with no second trace and no exit hook run
   again. The scheduler's word of the dump (`schedDumpOffset`) names what froze the world: the fatal door's context, or the
