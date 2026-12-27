@@ -6617,6 +6617,14 @@ body (`backend.emitCaptureDrop`), named `captures` and the body's symbol, since 
 type names them. Natively the count is stepped by one locked add (`lock xadd`), as a frozen value's is: a function value
 is immutable, so a copy of it may reach another thread, as the argument of a message will.
 
+Outside `--sanitize` neither routine takes a frame. The copy is the locked add on the box whose address is in the argument's
+register, which is also the result. The drop returns for 0, subtracts 1, returns where another owner is left, and else jumps
+to `runtime::free` where the drop word is 0 and to `rt.closureLastDrop` where it is not. That routine
+(`backend.emitClosureLastDrop`), which every unit whose drops jump to it writes once and the link keeps one of, has a frame
+to keep the box in across the call of the drop word, gives it back and jumps to `runtime::free`. WebAssembly's drop routine,
+which has no frame to go without, calls the drop word itself and then frees. Under `--sanitize` the copy and the drop keep a
+frame and go through the runtime's count doors.
+
 **A closure that is only lent lies in the frame.** `check.framesClosure` decides it once for each closure written as an
 argument of a call (`ast.Typing.framedClosures`), and lowering makes a `frameclosure` of those and a `closure` of every
 other. A closure lies in the frame where all of these hold, and keeps a box on the heap where one does not or the check

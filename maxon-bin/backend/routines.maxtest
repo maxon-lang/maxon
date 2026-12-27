@@ -156,3 +156,174 @@ test 'an op of a routine gives the address of the stack to nothing, and reaches 
 		if takesStackValue(op) then panic("an op that takes no address of the stack as a value is refused")
 	end 'taken'
 end 'an op of a routine gives the address of the stack to nothing, and reaches memory from it and compares it'
+
+// functionValueRoutine is the routine of a kind of a function type, written for the architecture a, with the checks of
+// --sanitize where sanitizes says.
+function functionValueRoutine(a ast.TargetArch, kind RoutineKind, sanitizes bool) returns CodeUnit
+	let system = ast.TargetSystem.wasi if a == ast.TargetArch.wasm32 else ast.TargetSystem.linux
+	var p = ir.irProject(target: ast.Target.make(a, system: system))
+	p.switches.sanitizes = sanitizes
+	var ms = ast.lendProject(p)
+	let ty = ast.internFuncType(ms.types, reads: p.types, params: ast.TypeIDList.create(0), shape: ast.FuncShape.make(ast.ConventionList.create(0), mutatesCaptures: false), result: p.builtins.countTy)
+	ast.giveBack(p, ms: ms)
+	return emittedRoutine(p, kind: kind, ty: ty)
+end 'functionValueRoutine'
+
+function opText(op RoutineOp) returns String
+	let kept = keptOpOf(op)
+	return "{kept.tag.name} {kept.first.name} {kept.second.name} {kept.count} {kept.other} {kept.signed} {kept.symbol}"
+end 'opText'
+
+function opsText(ops RoutineOps) returns String
+	var lines = ast.StringList.create(0)
+	for op in ops 'ops'
+		lines.push(opText(op))
+	end 'ops'
+	return lines.joined(separator: "\n")
+end 'opsText'
+
+typealias RoutineOps = Array with RoutineOp
+
+function routineStepsText(u CodeUnit) returns String
+	var lines = ast.StringList.create(0)
+	for step in u.steps 'steps'
+		lines.push(opText(step.op))
+	end 'steps'
+	return lines.joined(separator: "\n")
+end 'routineStepsText'
+
+function sharedCopyOps() returns RoutineOps
+	let ops = [RoutineOp.moveImm(rWork, imm: 1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.move(rResult, src: rArg), RoutineOp.ret]
+	return ops
+end 'sharedCopyOps'
+
+// lastDropOps are the drop of a function value, where lastOwner is what calls the drop word of a closure that holds one.
+function lastDropOps(consumes lastOwner RoutineOp) returns RoutineOps
+	let done = 0 as LabelID
+	let bare = 1 as LabelID
+	let ops = [RoutineOp.branchTest(MCond.equal, left: rArg, right: rArg, label: done), RoutineOp.moveImm(rWork, imm: -1), RoutineOp.lockAdd(rArg, disp: closureCountOffset, src: rWork), RoutineOp.branchCompareImm(MCond.notEqual, left: rWork, imm: 1, label: done), RoutineOp.load(rArgThird, base: rArg, disp: closureDropOffset), RoutineOp.branchTest(MCond.equal, left: rArgThird, right: rArgThird, label: bare), lastOwner, RoutineOp.bind(bare), RoutineOp.jumpSymbol(ir.rtSymbol(ir.Rt.rtFree)), RoutineOp.bind(done), RoutineOp.ret]
+	return ops
+end 'lastDropOps'
+
+// lastDropRoutineOps are the routine that the drop jumps to where there is a drop word, written for the architecture a.
+function lastDropRoutineOps(a ast.TargetArch) returns RoutineOps
+	// The frame record and one word, which arm64 keeps aligned.
+	let frame = 16 as Count if a == ast.TargetArch.x64 else 32 as Count
+	let ops = [RoutineOp.checkStack(frame), RoutineOp.prologue(1), RoutineOp.callRegister(rArgThird), RoutineOp.load(rArg, base: rFrame, disp: routineArg), RoutineOp.leaveFrame, RoutineOp.tailSymbol(ir.rtSymbol(ir.Rt.rtFree))]
+	return ops
+end 'lastDropRoutineOps'
+
+// expectRoutine holds the unit to the ops of a routine that keeps no frame record, and of what stands behind it.
+function expectRoutine(u CodeUnit, ops RoutineOps, behind RoutineOps, label String)
+	var whole = ops.clone()
+	whole.append(behind.clone())
+	table.assertEqStr(routineStepsText(u), expected: opsText(whole), label: label)
+	if not (try u.sections.get(0) otherwise panic("a unit of no section")).walk.equals(CodeWalk.framedLeaf) then panic("{label}: the map of the code takes it for one that keeps a frame record")
+end 'expectRoutine'
+
+test 'a function value is copied and dropped with no frame and no call, and its last owner jumps to the free'
+	let none = RoutineOps.create(0)
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		expectRoutine(functionValueRoutine(a, kind: RoutineKind.copyRoutine, sanitizes: false), ops: sharedCopyOps(), behind: none, label: "{a.name} copy")
+		expectRoutine(functionValueRoutine(a, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.jumpSymbol(closureLastDropSymbol)), behind: lastDropRoutineOps(a), label: "{a.name} drop")
+	end 'targets'
+	// WebAssembly has no frame to go without, so its drop calls the drop word itself.
+	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.copyRoutine, sanitizes: false), ops: sharedCopyOps(), behind: none, label: "wasm32 copy")
+	expectRoutine(functionValueRoutine(ast.TargetArch.wasm32, kind: RoutineKind.dropRoutine, sanitizes: false), ops: lastDropOps(RoutineOp.callRegister(rArgThird)), behind: none, label: "wasm32 drop")
+end 'a function value is copied and dropped with no frame and no call, and its last owner jumps to the free'
+
+// startOfSymbol is where the code of a symbol that the unit defines starts.
+function startOfSymbol(u CodeUnit, symbol String) returns Count
+	for def in u.codeSymbols 'symbols'
+		if def.symbol == symbol then return def.offset
+	end 'symbols'
+	panic("the unit does not define {symbol}")
+end 'startOfSymbol'
+
+let routineInstructionBytes = 4 as Count
+
+// The check of the last drop's stack, on its way past the growth, and its own instructions.
+let lastDropArm64Instructions = 12 as Count
+
+test 'the copy of a function value is three instructions on arm64, its drop twelve and its last drop twelve'
+	let copy = functionValueRoutine(ast.TargetArch.arm64, kind: RoutineKind.copyRoutine, sanitizes: false)
+	let drop = functionValueRoutine(ast.TargetArch.arm64, kind: RoutineKind.dropRoutine, sanitizes: false)
+	if copy.asm.code.count() != 3 * routineInstructionBytes then panic("the copy takes {copy.asm.code.count()} bytes")
+	let dropped = (try drop.sections.get(1) otherwise panic("no last drop")).code
+	if dropped != 12 * routineInstructionBytes then panic("the drop takes {dropped} bytes")
+	let last = try drop.asm.code.count() - startOfSymbol(drop, symbol: closureLastDropSymbol) otherwise panic("a symbol past the code")
+	if last != lastDropArm64Instructions * routineInstructionBytes then panic("the last drop takes {last} bytes")
+end 'the copy of a function value is three instructions on arm64, its drop twelve and its last drop twelve'
+
+// The bytes by which the walk of a stop knows a jump that a routine makes once it has given its frame back (x64JumpsOn and
+// arm64RecordGivenBack of runtime/green.maxon): x64's mov rsp, rbp and pop rbp before the jump's opcode, and arm64's
+// ldp x29, x30, [sp], #16.
+let x64GivesBackAndJumps = "4889ec5de9"
+
+let arm64GivesBack = "fd7bc1a8"
+
+let givenBackBytes = 4 as Count
+
+// expectGivenBack holds the jump at to standing right behind the give of the routine's frame.
+function expectGivenBack(u CodeUnit, a ast.TargetArch, at Count)
+	let opcode = 1 as Count if a == ast.TargetArch.x64 else 0 as Count
+	let expected = x64GivesBackAndJumps if a == ast.TargetArch.x64 else arm64GivesBack
+	let from = try at - givenBackBytes otherwise panic("a jump with nothing before it")
+	let bytes = try u.asm.code.slice(from, endIndex: addCounts(at, b: opcode)) otherwise panic("a jump past the code")
+	table.assertEqStr(Hex.encode(bytes.toArray()), expected: expected, label: "{a.name}: the jump of the last drop")
+end 'expectGivenBack'
+
+// The map of the code says of each part of a drop where its caller's return lies: a routine that keeps no frame record has it
+// where its caller left it, as does the check of the stack of one that has not made its frame, and a framed one is walked by
+// its record up to the jump that follows the give of its frame. Both jumps to the free leave the stack and the link register
+// as the drop was entered with them.
+test 'a stop in the drop of a function value, in its last drop and at a jump to the free finds the caller'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		let u = functionValueRoutine(a, kind: RoutineKind.dropRoutine, sanitizes: false)
+		let map = mapOf(u, arch: a)
+		var rows = ast.StringList.create(0)
+		for row in 0 upto map.starts.count() 'rows'
+			rows.push(rowText(map, row: row))
+		end 'rows'
+		table.assertEqStr(rows.joined(separator: ", "), expected: "framed leaf, leaf 0 0, framed, outside", label: "{a.name}: the rows of a drop")
+		let behind = (try u.sections.get(1) otherwise panic("no last drop")).steps
+		for (i, step) in u.steps.enumerated() 'steps'
+			if i < behind and step.op.framing() != RoutineFraming.anywhere then panic("{a.name}: the drop moves the stack or calls")
+			let named = match consumes routineSymbolOf(step.op) 'named'
+				some(symbol) gives symbol == ir.rtSymbol(ir.Rt.rtFree)
+				none gives false
+			end 'named'
+			if named and i >= behind then expectGivenBack(u, a: a, at: step.at)
+		end 'steps'
+	end 'targets'
+end 'a stop in the drop of a function value, in its last drop and at a jump to the free finds the caller'
+
+test 'a unit writes the last drop once however many function types it drops'
+	var p = ir.irProject(target: ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux))
+	var ms = ast.lendProject(p)
+	let counting = ast.internFuncType(ms.types, reads: p.types, params: ast.TypeIDList.create(0), shape: ast.FuncShape.make(ast.ConventionList.create(0), mutatesCaptures: false), result: p.builtins.countTy)
+	let texting = ast.internFuncType(ms.types, reads: p.types, params: ast.TypeIDList.create(0), shape: ast.FuncShape.make(ast.ConventionList.create(0), mutatesCaptures: false), result: p.builtins.stringTy)
+	var u = CodeUnit.new()
+	u.system = Option.some(ast.TargetSystem.linux)
+	emitRoutine(u, a: ast.TargetArch.x64, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.dropRoutine, ty: counting, symbol: "one drop"))
+	emitRoutine(u, a: ast.TargetArch.x64, p: p, ms: ms, routine: TypeRoutine.make(RoutineKind.dropRoutine, ty: texting, symbol: "another drop"))
+	ast.giveBack(p, ms: ms)
+	var written = 0 as Count
+	for def in u.codeSymbols 'symbols'
+		if def.symbol == closureLastDropSymbol then written = table.successor(written)
+	end 'symbols'
+	if written != 1 then panic("the unit writes the last drop {written} times")
+end 'a unit writes the last drop once however many function types it drops'
+
+function namesDoor(u CodeUnit, entry ir.Rt) returns bool
+	return routineStepsText(u).contains(ir.rtSymbol(entry))
+end 'namesDoor'
+
+test 'under --sanitize the copy and the drop of a function value keep their frames and go through the count doors'
+	for a in [ast.TargetArch.x64, ast.TargetArch.arm64] 'targets'
+		let copy = functionValueRoutine(a, kind: RoutineKind.copyRoutine, sanitizes: true)
+		let drop = functionValueRoutine(a, kind: RoutineKind.dropRoutine, sanitizes: true)
+		if not namesDoor(copy, entry: ir.Rt.rtSanitizeShare) or not routineStepsText(copy).contains("prologue ") then panic("{a.name}: the copy does not share through the door in a frame")
+		if not namesDoor(drop, entry: ir.Rt.rtSanitizeRelease) or not routineStepsText(drop).contains("prologue ") then panic("{a.name}: the drop does not release through the door in a frame")
+	end 'targets'
+end 'under --sanitize the copy and the drop of a function value keep their frames and go through the count doors'
