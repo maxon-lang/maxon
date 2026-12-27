@@ -1,0 +1,108 @@
+// With MAXON_MOVE_STACKS every entry check comes to the runtime, and one in so many moves the stack. Every take and give of an area comes
+// there too, by a slow path that keeps all the registers. So what a check that moves nothing runs on the thread's own stack takes nothing of
+// that stack's area, as a function does that gives another the address of a variable: a program of calls would take several times as long.
+// A take leaves its header where the area's top was, over a word of the test's.
+// with: runtime/frames
+// with: runtime/moves
+// with: runtime/returns
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> each check came to the runtime: yes, and one took of the area: no
+//> under a function that asks for its whole depth: yes, and one took of the area: no
+//> a function that gives the address of a variable took of the area: yes
+
+// testFar is more checks than the test makes, so that none of them moves the stack.
+let testFar = 1000000 as Count
+
+let testCalls = 20 as Count
+
+// testCheckedBytes is a frame that no function has without a check of its own.
+let testCheckedBytes = 1024 as Count
+
+// testWord is what no header of a room holds.
+let testWord = 0x5EED5EED5EED as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		_ = onMovingStack(__Raw.codeAddress("testChecks"))
+	#endif
+	return 0
+end 'main'
+
+function testYesNo(yes bool) returns String
+	return "yes" if yes else "no"
+end 'testYesNo'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testChecks(g Count) returns Count
+		_ = schedPin()
+		// An ask of the monitor's would have the thread run its code meanwhile.
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt)
+		greenYield()
+		__Raw.storeRelease(schedulerOfThread(), offset: schedMoveStacksOffset, value: testFar)
+		let area = threadSwitch(__Raw.threadContext())
+		let limit = __Raw.loadWord(area, offset: stackRecordAreaEndOffset)
+		if areaPast(area) == limit then moveArea(area)
+		_ = __Raw.setStackLimit(everyCheck)
+		let plain = testCame(area, asks: false)
+		print("each check came to the runtime: {testYesNo(plain)}, and one took of the area: {testYesNo(testTaken(area))}\n")
+		let asked = testCame(area, asks: true)
+		print("under a function that asks for its whole depth: {testYesNo(asked)}, and one took of the area: {testYesNo(testTaken(area))}\n")
+		testMark(area)
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testTakes"), arg1: g)
+		print("a function that gives the address of a variable took of the area: {testYesNo(testTaken(area))}\n")
+		__Raw.storeWord(area, offset: stackRecordAreaEndOffset, value: limit)
+		return 0
+	end 'testChecks'
+
+	// testCame marks the area and makes the calls, and gives whether the check of each came to the runtime.
+	function testCame(area Count, asks bool) returns bool
+		testMark(area)
+		let context = __Raw.threadContext()
+		let before = __Raw.loadWord(context, offset: contextMoveChecksOffset)
+		if asks 'asks'
+			testAsking()
+		end 'asks' else 'plain'
+			testCallsChecked()
+		end 'plain'
+		return __Raw.wrappingSub(__Raw.loadWord(context, offset: contextMoveChecksOffset), right: before) >= testCalls
+	end 'testCame'
+
+	function testMark(area Count)
+		__Raw.storeWord(__Raw.loadWord(area, offset: stackRecordAreaTopOffset), offset: areaReachOffset, value: testWord)
+	end 'testMark'
+
+	function testTaken(area Count) returns bool
+		return __Raw.loadWord(__Raw.loadWord(area, offset: stackRecordAreaTopOffset), offset: areaReachOffset) != testWord
+	end 'testTaken'
+
+	function testAsking()
+		__Raw.askWholeStack()
+		testCallsChecked()
+	end 'testAsking'
+
+	function testCallsChecked()
+		for n in 0 upto testCalls 'calls'
+			if testChecked(n) != n then panic("a call lost its word")
+		end 'calls'
+	end 'testCallsChecked'
+
+	function testChecked(n Count) returns Count
+		if __Raw.framePointer() == 0 then panic("a function has no frame record")
+		let room = __Raw.frameBuffer(testCheckedBytes)
+		__Raw.storeWord(room, offset: 0, value: n)
+		return __Raw.loadWord(room, offset: 0)
+	end 'testChecked'
+
+	function testTakes(g Count) returns Count
+		var given as Count
+		testGives(g, given: given)
+		return given
+	end 'testTakes'
+
+	function testGives(g Count, sets given Count)
+		if __Raw.framePointer() == 0 then panic("a function has no frame record")
+		given = g
+	end 'testGives'
+#endif

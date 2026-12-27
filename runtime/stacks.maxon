@@ -160,7 +160,7 @@ let stackChanges = 2 as Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let span = switchedStackSpan(g)
 		let moves = stackMoves(scheduler)
-		let below = moves != 0 and noteAsker(context, g: g, lowest: lowest, top: spanEnd(span))
+		let below = moves != 0 and noteAsker(context, g: g, wanted: wanted, lowest: lowest, top: spanEnd(span))
 		if hasRoom(span, wanted: wanted, top: spanEnd(span)) 'fits'
 			if moves == 0 then runtimeFatal(checkFailed)
 			// A signal comes as a call into the system returns, which most of a move is, and no stop is taken in one: a green thread that moved at
@@ -168,7 +168,7 @@ let stackChanges = 2 as Count
 			if askPending(g) and __Raw.loadWord(g, offset: greenReturnSlotOffset) == noReturnSlot then return 0
 			if addWord(context, offset: contextMoveChecksOffset, change: 1) < moves then return 0
 			// No growth comes under a function that asked for its whole depth, so no move of the mode's does.
-			if below and underAsked(context, g: g, lowest: lowest, top: spanEnd(span)) then return 0
+			if below and underAsked(context, g: g, wanted: wanted, lowest: lowest, top: spanEnd(span)) then return 0
 		end 'fits'
 		__Raw.storeWord(context, offset: contextMoveChecksOffset, value: 0)
 		mayShrink(g)
@@ -261,30 +261,32 @@ let stackChanges = 2 as Count
 	// How deep a function stands is how far its caller's frame record lies below the top of the stack, which a move leaves as it is. A
 	// check as deep as the noted function or above it says that this one has returned. One below may be of a call that it makes or of a later
 	// one of its callers', and leaves the note, which is so never deeper than the outermost function that asks and runs.
-	function noteAsker(context Count, g Count, lowest Count, top Count) returns bool
-		var frame as Count
-		var low as Count
-		var high as Count
-		var slot = 0 as Count
-		let check = checkCalled(context, g: g, lowest: lowest, top: top, frame: frame, low: low, high: high)
-		if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then runtimeFatal(checkFailed)
-		let depth = depthOf(frame, low: low, top: top)
+	//
+	// The map of the code is searched only for a check that wants a place below the frame records of rt.moreStackBig. A function that asks for
+	// its whole depth wants one lower than its entry by its own record and what its calls take, and one that calls nothing needs no note. Most
+	// checks want the stack pointer that their function was entered with, which lies above the records.
+	function noteAsker(context Count, g Count, wanted Count, lowest Count, top Count) returns bool
+		let checked = checkRecord(context, lowest: lowest, top: top)
+		let called = __Raw.loadWord(checked, offset: 0)
+		let depth = depthOf(__Raw.loadWord(called, offset: 0), low: __Raw.wrappingAdd(called, right: frameRecordBytes), top: top)
 		let noted = __Raw.loadWord(g, offset: greenAskerOffset)
 		if noted != noAsker and depth > noted then return true
-		__Raw.storeWord(g, offset: greenAskerOffset, value: depth if checkAsks(check) else noAsker)
+		let placed = wanted < __Raw.wrappingAdd(called, right: frameRecordBytes)
+		let asks = placed and checkAsks(placeOfCall(returnHeld(g, slot: __Raw.wrappingAdd(checked, right: frameReturnOffset))))
+		__Raw.storeWord(g, offset: greenAskerOffset, value: depth if asks else noAsker)
 		return false
 	end 'noteAsker'
 
-	// checkCalled is the place of the check that called for the running green thread's stack, and starts a walk of the returns above it, the
-	// first that of the checking function: frame, low and high are what nextFrameRecord reads next.
-	function checkCalled(context Count, g Count, lowest Count, top Count, sets frame Count, sets low Count, sets high Count) returns Count
-		frame = __Raw.loadWord(__Raw.wrappingAdd(context, right: contextSystemRecordOffset), offset: systemRecordFpOffset)
-		low = lowest
-		high = top
-		var slot = 0 as Count
-		if not nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) then runtimeFatal(checkFailed)
-		return placeOfCall(returnHeld(g, slot: slot))
-	end 'checkCalled'
+	// checkRecord is the frame record with the return into the check that called for the running green thread's stack. The one that it leads to
+	// has the return of the checking function and the frame pointer that this was called with (rt.moreStackBig). A check that moves nothing is
+	// not to walk by nextFrameRecord, which changes variables of its caller's: those lie in the area of the thread's stack, whose every take and
+	// give comes to the runtime too in this mode (moveArea).
+	function checkRecord(context Count, lowest Count, top Count) returns Count
+		let checked = __Raw.loadWord(__Raw.wrappingAdd(context, right: contextSystemRecordOffset), offset: systemRecordFpOffset)
+		if not isRecord(checked, low: lowest, high: top) then runtimeFatal(checkFailed)
+		if not isRecord(__Raw.loadWord(checked, offset: 0), low: __Raw.wrappingAdd(checked, right: frameRecordBytes), high: top) then runtimeFatal(checkFailed)
+		return checked
+	end 'checkRecord'
 
 	// depthOf is how deep a function stands that was called with a frame pointer, where the stack from low up to its top holds the callers.
 	function depthOf(frame Count, low Count, top Count) returns Count
@@ -303,18 +305,18 @@ let stackChanges = 2 as Count
 	// underAsked is whether a caller of the function whose check called for the running green thread's stack, below the noted one's place
 	// (noteAsker), is one that asks for its whole depth (rowAsks). Where none is, the noted one has returned, and noteAsker takes the check as
 	// one that found no note, since its own function may ask.
-	function underAsked(context Count, g Count, lowest Count, top Count) returns bool
+	function underAsked(context Count, g Count, wanted Count, lowest Count, top Count) returns bool
 		let noted = __Raw.loadWord(g, offset: greenAskerOffset)
-		var frame as Count
-		var low as Count
-		var high as Count
+		let checked = checkRecord(context, lowest: lowest, top: top)
+		var frame = __Raw.loadWord(checked, offset: 0)
+		var low = __Raw.wrappingAdd(checked, right: frameRecordBytes)
+		var high = top
 		var slot = 0 as Count
-		_ = checkCalled(context, g: g, lowest: lowest, top: top, frame: frame, low: low, high: high)
 		while depthOf(frame, low: low, top: top) > noted and nextFrameRecord(context, g: g, frame: frame, low: low, high: high, slot: slot) 'callers'
 			if rowAsks(codeFieldsAt(placeOfCall(returnHeld(g, slot: slot)))) then return true
 		end 'callers'
 		__Raw.storeWord(g, offset: greenAskerOffset, value: noAsker)
-		return noteAsker(context, g: g, lowest: lowest, top: top)
+		return noteAsker(context, g: g, wanted: wanted, lowest: lowest, top: top)
 	end 'underAsked'
 
 	// hasRoom is whether a place as far below the top of a stack of a span as wanted is below top is above the limit there.

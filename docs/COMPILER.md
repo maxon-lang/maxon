@@ -10358,8 +10358,10 @@ fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/d
   the nightly run all of `tests/runtime` and `tests/run` at every 13th.
 - **The mode and a function that asks for its whole depth.** No growth comes while such a function runs, so the mode makes no move then. The
   function's own check comes to the runtime too, which notes in the green thread's record how deep the outermost such function stands
-  (`noteAsker`). A check below that place walks the callers up to it, and the map of the code says whether one asked (`underAsked`,
-  `rowAsks`), so the look does not grow with the depth of the stack. The checks and the takes under it
+  (`noteAsker`). Every check of the mode comes by there, so the note reads the two frame records of `rt.moreStackBig` and takes nothing of an
+  area, each take and give of which comes to the runtime too, and it searches the map of the code only for a check that wants a place
+  below its function's entry, as each of a function that asks does. A check below the noted place that is to move the stack walks the callers
+  up to it, and the map says whether one asked (`underAsked`, `rowAsks`), so the look does not grow with the depth of the stack. The checks and the takes under it
   come to the runtime all the same, which a real run's do not, and keep registers below what the function's calls take, words of a key among
   them. So in this mode `rt.stackWipe` goes 16 KiB further down (`movedWipeBytes`), and a run of the mode says nothing of whether a depth
   falls short.
