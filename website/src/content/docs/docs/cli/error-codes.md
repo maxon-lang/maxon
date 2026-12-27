@@ -1499,6 +1499,7 @@ The compiler reports it as:
 - `{said}; remove the declaration, or give the C library '{entry}' of {projectFile} the library's file that has it`
 - `{said}; remove the declaration from the foreign type of the C library '{entry}' of {projectFile}, and declare it in a foreign type of its own for the system's C library`
 - `{said}; name {library} in the type's 'has library', or give the C library '{entry}' of {projectFile} the file that the type names`
+- `{said}; the type's library name comes from {which}: change it there, or give the C library '{entry}' of {projectFile} the file that it names`
 
 ### E3938 — `foreignLacks`
 

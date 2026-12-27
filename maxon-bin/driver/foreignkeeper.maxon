@@ -251,6 +251,9 @@ function keepsAsked(mutates places project.RestedPlaces, asked cheader.AskedPath
 	return true
 end 'keepsAsked'
 
+// readingAttempts is how often one reading of headers reads an entry under which a file moves.
+let readingAttempts = 2
+
 // ForeignHeaderReading reads what the last whole check of a project owes, for the keeper of the session.
 type ForeignHeaderReading implements lsp.HeaderReading
 	var owed as OwedReadings
@@ -262,23 +265,30 @@ type ForeignHeaderReading implements lsp.HeaderReading
 		return Self{owed: owed.clone(), options: options.clone(), gates: gates.clone(), keeper: keeper.clone()}
 	end 'make'
 
-	function read(stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle)
+	function read(stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns bool
 		let work = spawn ForeignWork.create()
+		var isKept = false
 		for each in owed 'owed'
-			self.readOne(each, work: work.handle, stop: stop, records: records)
+			if self.readOne(each, work: work.handle, stop: stop, records: records) then isKept = true
 		end 'owed'
 		work.stop()
+		return isKept
 	end 'read'
 
-	// readOne reads the entry of asked until no file moves under the reading, or stop is asked for, which drops it.
-	function readOne(asked OwedReading, work ForeignWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle)
-		while not stop.isStopRequested() 'attempts'
+	// readOne reads the entry of asked, and once more where a file moved under the reading, and is whether it kept what it found.
+	// An entry that stop ends is dropped, and one under which a file moved each time: the next check owes that one still, so a
+	// header that keeps moving is not read without pause and holds back no other entry.
+	function readOne(asked OwedReading, work ForeignWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns bool
+		for _ in 0 upto readingAttempts 'attempts'
+			if stop.isStopRequested() then return false
 			let view = await (try records.view() otherwise panic("driver: the record of the disk ended before a reading of headers"))
 			var ended = await (try work.reads(asked.clone(), options: options.clone(), headers: StoppableHeaders.make(gates, stop: stop), view: view) otherwise panic("driver: the service of a reading of headers ended before it"))
 			try records.learn(exchange(ended.learned, value: project.DiskRecord.new())) otherwise panic("driver: the record of the disk ended before a reading of headers")
-			if stop.isStopRequested() or not ended.look.isSome() then continue 'attempts'
+			if stop.isStopRequested() then return false
+			if not ended.look.isSome() then continue 'attempts'
 			try keeper.keep(asked.served.key.clone(), look: ended.look.clone().unwrap()) otherwise panic("driver: the keeper of the headers ended before a reading of them")
-			return
+			return true
 		end 'attempts'
+		return false
 	end 'readOne'
 end 'ForeignHeaderReading'

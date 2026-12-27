@@ -112,14 +112,23 @@ end 'mustSay'
 
 function comparisonSaid(found AgreementAtComparison) returns String
 	return match found 'found'
-		agrees(_, notices) gives "agrees\n{notices.joined(separator: "\n")}"
+		agrees(_, notices) gives "agrees\n{noticesSaid(notices)}"
 		reads(reason) gives saidOf(reason)
 	end 'found'
 end 'comparisonSaid'
 
-function mustAgree(found AgreementAtComparison, notices StringArray)
-	table.assertEqStr(comparisonSaid(found), expected: "agrees\n{notices.joined(separator: "\n")}", label: "what an agreement says of the program")
+function mustAgree(found AgreementAtComparison, notices NoticeLines)
+	table.assertEqStr(comparisonSaid(found), expected: "agrees\n{noticesSaid(notices)}", label: "what an agreement says of the program")
 end 'mustAgree'
+
+// noticesSaid are notices at their places in the files of a case, which are those that the compile read.
+function noticesSaid(notices NoticeLines) returns String
+	var lines = StringArray.create(0)
+	for notice in notices 'notices'
+		lines.push(notice.onDisk(DeclarationsPlans.create(0)))
+	end 'notices'
+	return lines.joined(separator: "\n")
+end 'noticesSaid'
 
 function readSaid(content String) returns String
 	return match agreementIn(content.clone()) 'read'
@@ -133,7 +142,7 @@ test 'an agreement that a comparison without a difference writes is read back be
 	case.agreed()
 	if not case.file().endsWith(".x64-linux{agreementExtension}") then panic("the agreement is kept as {case.file()}")
 	let found = case.asked().atComparison(case.program())
-	mustAgree(found, notices: StringArray.create(0))
+	mustAgree(found, notices: NoticeLines.create(0))
 	let asked = match found 'found'
 		agrees(paths, _) gives paths.clone()
 		reads panic("the agreement does not hold")
@@ -155,9 +164,9 @@ function everyKind() returns ForeignAgreement
 	asked.push(cheader.AskedPath.make(root.join("a.h").path.clone(), held: cheader.PathHeld.read(cheader.fileDigest("int a;".toByteArray()), identity: "elsewhere/a.h", ownLink: cheader.OwnLink.unasked)))
 	asked.push(cheader.AskedPath.make(root.join("b.h").path.clone(), held: cheader.PathHeld.absent))
 	asked.push(cheader.AskedPath.make(root.join("c.h").path.clone(), held: cheader.PathHeld.unread("it is empty")))
-	let notices = ForeignNotices from [ForeignNotice.make(NoticePlace.ofFunction(1, functionAt: 2), text: "'f' is not decided"), ForeignNotice.make(NoticePlace.ofConstant(3), text: "'C' is not decided")]
+	let notices = ForeignNotices from [ForeignNotice.make(NoticePlace.ofFunction(1, functionAt: 2), kind: NoticeKind.notDecided, text: "'f' is not decided"), ForeignNotice.make(NoticePlace.ofConstant(3), kind: NoticeKind.condition, text: "'C' agrees if it is not written to"), ForeignNotice.make(NoticePlace.ofUncovered(0), kind: NoticeKind.uncovered, text: "`Second` is not compared")]
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.some(root.path.clone()), asked: asked, notices: notices)
+	return ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.some(root.path.clone()), asked: asked, notices: notices, taken: "not added:\n- a reason\n")
 end 'everyKind'
 
 test 'notices that name paths from a directory are read back to be said to a compile there alone'
@@ -548,7 +557,7 @@ end 'pathsAsked'
 // writtenAndRead is an agreement that rests on asked, as a later compile reads it from its file.
 function writtenAndRead(asked cheader.AskedPaths) returns ForeignAgreement
 	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
-	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.none, asked: asked.clone(), notices: ForeignNotices.create(0))
+	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), noticesFrom: Option.none, asked: asked.clone(), notices: ForeignNotices.create(0), taken: "")
 	match consumes agreementIn(String.from(written.content())) 'read'
 		read(agreement) then return agreement
 		unread(reason) then panic("the agreement is not read back: {reason.name()}")
@@ -648,7 +657,7 @@ test 'what the directory declares is held to before the compile, and what crosse
 	let declared = textIn(case.dir.join("program"), name: "decls.maxon")
 	case.writeDeclarations("// A comment.\n\n{declared}")
 	mustSay(case.asked(), wanted: "holds")
-	mustAgree(case.asked().atComparison(case.program()), notices: StringArray.create(0))
+	mustAgree(case.asked().atComparison(case.program()), notices: NoticeLines.create(0))
 	case.writeDeclarations("{declared}\nfunction added() returns ExitCode\n\treturn 0\nend 'added'\n")
 	mustSay(case.asked(), wanted: "declarationsChanged")
 	case.writeDeclarations("foreign type")
@@ -677,14 +686,14 @@ end 'noticedCase'
 test 'the notices of a comparison are kept, and come back at the lines where the declarations stand now'
 	var case = noticedCase("notices")
 	let fresh = case.compared(case.asked())
-	if not fresh.checked.acceptsEntry() then panic("what is not decided refutes the entry:\n{fresh.notices.joined(separator: "\n")}")
+	if not fresh.checked.acceptsEntry() then panic("what is not decided refutes the entry:\n{noticesSaid(fresh.notices)}")
 	var kinds = StringArray.create(0)
 	for notice in fresh.notices 'notices'
 		for kind in ["'total' is not decided", "'TOTAL_READY' is not decided", "'total_gone' is not found in"] 'kinds'
-			if notice.contains(kind) then kinds.push(kind.clone())
+			if notice.text.contains(kind) then kinds.push(kind.clone())
 		end 'kinds'
 	end 'notices'
-	if fresh.notices.count() != 3 or kinds.count() != 3 then panic("the comparison says:\n{fresh.notices.joined(separator: "\n")}")
+	if fresh.notices.count() != 3 or kinds.count() != 3 then panic("the comparison says:\n{noticesSaid(fresh.notices)}")
 	mustAgree(case.asked().atComparison(case.program()), notices: fresh.notices)
 	let declared = textIn(case.dir.join("program"), name: "decls.maxon")
 	case.writeDeclarations("// One.\n// Two.\n\n{declared.replace("foreign type", with: "// Three.\nforeign type")}")
@@ -692,7 +701,7 @@ test 'the notices of a comparison are kept, and come back at the lines where the
 	mustSay(asked, wanted: "holds")
 	let program = case.program()
 	let now = askedPlan(case.asked(), options: case.options).comparedAnew(program, options: case.options)
-	if now.notices == fresh.notices then panic("the lines did not move")
+	if noticesSaid(now.notices) == noticesSaid(fresh.notices) then panic("the lines did not move")
 	mustAgree(asked.atComparison(program), notices: now.notices)
 	case.ended()
 end 'the notices of a comparison are kept, and come back at the lines where the declarations stand now'
@@ -700,10 +709,10 @@ end 'the notices of a comparison are kept, and come back at the lines where the 
 test 'a notice of what the program does not declare has the header read anew'
 	var case = AgreementCase.linux("notice-place")
 	let program = case.program()
-	for place in [NoticePlace.ofFunction(0, functionAt: 1), NoticePlace.ofFunction(1, functionAt: 0), NoticePlace.ofConstant(0)] 'places'
+	for place in [NoticePlace.ofFunction(0, functionAt: 1), NoticePlace.ofFunction(1, functionAt: 0), NoticePlace.ofConstant(0), NoticePlace.ofUncovered(0)] 'places'
 		var agreement = everyKind()
 		agreement.crossing = program.digest()
-		agreement.notices = ForeignNotices from [ForeignNotice.make(place.clone(), text: "said")]
+		agreement.notices = ForeignNotices from [ForeignNotice.make(place.clone(), kind: NoticeKind.notDecided, text: "said")]
 		table.assertEqStr(comparisonSaid(heldAgainst(agreement, program: program)), expected: "agreementUnreadable", label: "a notice past the program")
 	end 'places'
 	case.ended()

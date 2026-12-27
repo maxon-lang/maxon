@@ -31,8 +31,10 @@ type ComparedType
 	var declared as PlacedName
 	var libraries as StringArray
 	var functions as ComparedFunctions
+	// definedBy are the defines that set a name of libraries (ForeignDeclaration.definesOfLibraries).
+	var definedBy as StringArray
 
-	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates source CrossingSource) returns ComparedType
+	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID, mutates source CrossingSource, defines projectfile.Defines) returns ComparedType
 		let held = ForeignDeclaration.of(p, t: t)
 		let entry = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t))
 		source.enter(p, ms: ms, entered: t)
@@ -42,7 +44,7 @@ type ComparedType
 			let parameters = source.parameters(p, ms: ms, f: f)
 			functions.push(ComparedFunction.make(declared.clone(), parameters: parameters, result: source.result(p, ms: ms, f: f)))
 		end 'functions'
-		return ComparedType{declared: held.declared(p), libraries: held.libraries(p), functions: functions}
+		return ComparedType{declared: held.declared(p), libraries: held.libraries(p), functions: functions, definedBy: held.definesOfLibraries(p, defines: defines)}
 	end 'of'
 
 	// lookedUpIn is the type as the lookup in its libraries takes it, for a program that is taken to be in directory.
@@ -51,7 +53,7 @@ type ComparedType
 		for function_ in functions 'functions'
 			names.push(function_.declared.clone())
 		end 'functions'
-		return DeclaredLibraryType.make(declared.clone(), directory: directory.clone(), libraries: libraries.clone(), functions: names)
+		return DeclaredLibraryType.make(declared.clone(), directory: directory.clone(), libraries: libraries.clone(), functions: names, definedBy: definedBy.clone())
 	end 'lookedUpIn'
 end 'ComparedType'
 
@@ -138,23 +140,35 @@ type ComparedProgram
 	// constants are those of each directory that declares one of the types, in the order of their declarations, but for those of
 	// files of tests: a build has none, and compares as `maxon test` does.
 	var constants as ComparedConstants
+	// uncovered are the foreign types of the program that no entry of the build covers, gathered for a comparison of an entry.
+	var uncovered as UncoveredTypes
 
 	// of gathers what is compared of the foreign types of p, in their order, and beside them. p compiled with no error.
-	static function of(p ast.Project, types ast.TypeIDList) returns ComparedProgram
+	static function of(p ast.Project, types ast.TypeIDList, defines projectfile.Defines) returns ComparedProgram
 		let ms = ast.ModuleState.ofProject()
 		var reads = ast.TargetReads.none()
 		let scope = ast.ForeignScope.of(p, module: p.rootModule, reads: reads)
 		var source = CrossingSource.of(scope.clone())
 		var compared = ComparedTypes.create(0)
 		for t in types 'types'
-			compared.push(ComparedType.of(p, ms: ms, t: t, source: source))
+			compared.push(ComparedType.of(p, ms: ms, t: t, source: source, defines: defines))
 		end 'types'
-		return ComparedProgram{target: p.targetReadBy(reads).clone(), wideUnit: scope.wideUnit(), wideBytes: scope.textUnitBytes(true), types: compared, constants: comparedConstants(p, ms: ms, types: types)}
+		return ComparedProgram{target: p.targetReadBy(reads).clone(), wideUnit: scope.wideUnit(), wideBytes: scope.textUnitBytes(true), types: compared, constants: comparedConstants(p, ms: ms, types: types), uncovered: UncoveredTypes.create(0)}
 	end 'of'
 
-	// ofEntry is of the one foreign type called typeName that the file at output declares, or of no type where it declares none.
-	static function ofEntry(p ast.Project, typeName String, output String) returns ComparedProgram
-		return ComparedProgram.of(p, types: entryTypes(p, declared: foreignLibraryTypes(p), typeName: typeName, output: output))
+	// ofEntry is of the one foreign type called typeName that the file at output declares, or of no type where it declares none,
+	// in a build of options.
+	static function ofEntry(p ast.Project, typeName String, output String, options Options) returns ComparedProgram
+		let declared = foreignLibraryTypes(p)
+		let compared = entryTypes(p, declared: declared, typeName: typeName, output: output)
+		var program = ComparedProgram.of(p, types: compared, defines: options.defines)
+		for t in uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target) 'uncovered'
+			// What is compared here is covered, whatever entries the options list.
+			if compared.contains(t) then continue 'uncovered'
+			let held = ForeignDeclaration.of(p, t: t)
+			program.uncovered.push(UncoveredType.make(held.declared(p), libraries: held.libraries(p)))
+		end 'uncovered'
+		return program
 	end 'ofEntry'
 
 	// digest is of all of it but the places, which say only where a line about it points.
@@ -174,6 +188,31 @@ function entryTypes(p ast.Project, declared ast.TypeIDList, typeName String, out
 	end 'declared'
 	return covered
 end 'entryTypes'
+
+// uncoveredTypes are those of declared that no entry of entries for target covers.
+function uncoveredTypes(p ast.Project, declared ast.TypeIDList, entries projectfile.ForeignEntries, target ast.Target) returns ast.TypeIDList
+	var covered = ast.TypeIDList.create(0)
+	for entry in entries 'entries'
+		if entry.isFor(target) then covered.append(entryTypes(p, declared: declared, typeName: entry.name, output: entry.output))
+	end 'entries'
+	var uncovered = ast.TypeIDList.create(0)
+	for t in declared 'declared'
+		if not covered.contains(t) then uncovered.push(t)
+	end 'declared'
+	return uncovered
+end 'uncoveredTypes'
+
+// UncoveredType is a foreign type that names libraries and that no entry covers, so that no header is held against it.
+type UncoveredType
+	var declared as PlacedName
+	var libraries as StringArray
+
+	static function make(consumes declared PlacedName, consumes libraries StringArray) returns UncoveredType
+		return UncoveredType{declared: declared, libraries: libraries}
+	end 'make'
+end 'UncoveredType'
+
+typealias UncoveredTypes = Array with UncoveredType
 
 // comparedConstants are the constants and number types of the modules that declare one of the types, each module once.
 function comparedConstants(p ast.Project, ms ast.ModuleState, types ast.TypeIDList) returns ComparedConstants

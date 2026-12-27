@@ -1,0 +1,64 @@
+// A declaration that the header asks for and whose name the module has for something else is added by no build: every command that
+// compares says so, with the words of `safeffi generate`, the build that takes an agreement among them, and nothing fails.
+
+let TakenPointHeader = "typedef struct point \{ int x; int y; \} point;\nint total(int a, int b);\nint total_of_every_row(point a);\n"
+
+let PointFunction = "export function point() returns String\n\treturn \"p\"\nend 'point'\n"
+
+let TakenName = "src/clib/point.maxon"
+
+// pointedMain is the program that uses `clib.point`, after the text greeting.
+function pointedMain(greeting String) returns String
+	return "function main() returns ExitCode\n\tprint(\"{greeting}\{clib.sum()\} \{clib.point()\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'pointedMain'
+
+// TotalMember is a method of the foreign type under the name of a function of BothTotalsHeader.
+let TotalMember = "extension Total\n\tfunction total_of_every_row(a CInt) returns CInt\n\t\treturn a\n\tend 'total_of_every_row'\nend 'Total'\n"
+
+let NotAdded = "not added:\n- the declarations have `point` for something else: rename that declaration\n    total_of_every_row\n"
+
+function expectSaid(said String, needle String, what String) throws TestFailure
+	try Expect.equal(said.split(needle).count(), expected: PiecesAroundOneMention, message: "{what} does not say `{needle}` once:\n{said}")
+end 'expectSaid'
+
+test 'a function whose record has a taken name is said by each command, and the header is not read again for it'
+	let project = ForeignBuild.stagedIn("taken-record", more: declaring(TotalRow))
+	_ = try project.built("the build before the header gained a function")
+	project.write(TakenName, content: PointFunction)
+	project.write(ForeignHeaderName, content: TakenPointHeader)
+	project.write(ForeignMainName, content: pointedMain(""))
+	let said = try project.built("the build that cannot add it")
+	try expectSaid(said, needle: NotAdded, what: "the build that cannot add it")
+	try expectSaid(said, needle: "`Total` of {harness.StagedProjectFileName}", what: "the build that cannot add it")
+	project.write(ForeignMainName, content: pointedMain("again "))
+	try expectSaid(try project.expectSkipped("the build after it"), needle: NotAdded, what: "the build after it")
+	for words in [[harness.CheckCommandName, "src"], [LintCommandName, "src"], [SafeffiCommandWord, SafeffiVerb, "src"]] 'reading'
+		let what = "`maxon {words.joined(separator: " ")}`"
+		try expectSaid(try project.expectAccepted(words, what: what), needle: NotAdded, what: what)
+	end 'reading'
+	project.stageTest()
+	try expectSaid(try project.tested("`maxon test`"), needle: NotAdded, what: "`maxon test`")
+	project.discard()
+end 'a function whose record has a taken name is said by each command, and the header is not read again for it'
+
+test 'a function whose name a member of the foreign type has is said by a build and by check'
+	let project = ForeignBuild.stagedIn("taken-member", more: declaring(TotalRow))
+	_ = try project.built("the build before the header gained a function")
+	project.write("src/clib/member.maxon", content: TotalMember)
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	let wanted = "- `Total` has a member of that name already\n    total_of_every_row\n"
+	try expectSaid(try project.built("the build that cannot add it"), needle: wanted, what: "the build that cannot add it")
+	try expectSaid(try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check"), needle: wanted, what: "the check")
+	project.discard()
+end 'a function whose name a member of the foreign type has is said by a build and by check'
+
+test 'a constant of C whose name the module gives to something else is said'
+	let project = ForeignBuild.stagedIn("taken-constant", header: "#define LIMIT 5\n{OneTotalHeader}")
+	_ = try project.built("the build that writes the constant")
+	let written = project.declarations()
+	try Expect.isTrue(written.contains("let LIMIT = 5 as CInt"), message: "the build wrote no such constant:\n{written}")
+	project.write(ForeignDeclarationsName, content: written.replace("let LIMIT = 5 as CInt", with: "typealias LIMIT = int(0 to 5)"))
+	let wanted = "the declarations have `LIMIT` for something else: rename that declaration\n    LIMIT\n"
+	try expectSaid(try project.built("the build over the typealias"), needle: wanted, what: "the build over the typealias")
+	project.discard()
+end 'a constant of C whose name the module gives to something else is said'

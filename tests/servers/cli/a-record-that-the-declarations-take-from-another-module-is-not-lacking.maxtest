@@ -1,0 +1,44 @@
+// A name of C that the declarations write as another module's, `shapes.point`, is declared there, so nothing of it is lacking:
+// no build adds a `type point` beside them, and no command says that one lacks.
+
+let PointedHeader = "typedef struct point \{ int x; int y; \} point;\nint total(point a, int b);\nint total_of_every_row(int a);\n"
+
+let PointRecordName = "src/shapes/point.maxon"
+
+let PointRecord = "export type point\n\texport var x as CInt\n\texport var y as CInt\n\n\texport static function create() returns Self\n\t\treturn Self\{x: 2, y: 0\}\n\tend 'create'\nend 'point'\n"
+
+let PointedRows = "\tforeign function total(consumes a shapes.point, b CInt) returns CInt\n"
+
+let EveryRow = "\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let PointedSum = "export function sum() returns String\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(shapes.point.create(), b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+
+function stagedPointed(name String, rows String) returns ForeignBuild
+	var more = declaring(rows)
+	more.push(harness.TreeFile.make(PointRecordName, content: PointRecord))
+	let project = ForeignBuild.stagedIn(name, header: PointedHeader, more: more)
+	project.write(ForeignCallerName, content: PointedSum)
+	return project
+end 'stagedPointed'
+
+test 'check and lint of declarations that take a record of another module say nothing lacks, and a build writes nothing'
+	let project = stagedPointed("elsewhere-record", rows: "{PointedRows}{EveryRow}")
+	for words in [[harness.CheckCommandName, "src"], [LintCommandName, "src"]] 'reading'
+		_ = try project.expectAccepted(words, what: "`maxon {words.joined(separator: " ")}`")
+	end 'reading'
+	let written = project.declarations()
+	_ = try project.built("the build")
+	try Expect.equal(project.declarations(), expected: written, message: "the build changed the declarations")
+	project.discard()
+end 'check and lint of declarations that take a record of another module say nothing lacks, and a build writes nothing'
+
+test 'a build that adds a function beside them declares no record of that name'
+	let project = stagedPointed("elsewhere-record-added", rows: PointedRows)
+	_ = try project.built("the build that adds the function")
+	let written = project.declarations()
+	try Expect.isTrue(written.contains("total_of_every_row") and not written.contains("type point"), message: "the build wrote:\n{written}")
+	for words in [[harness.CheckCommandName, "src"], [LintCommandName, "src"]] 'reading'
+		_ = try project.expectAccepted(words, what: "`maxon {words.joined(separator: " ")}` after the build")
+	end 'reading'
+	project.discard()
+end 'a build that adds a function beside them declares no record of that name'

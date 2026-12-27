@@ -1,0 +1,79 @@
+// A C header that is written while the server reads it is read once more, and no third time: the reading goes on to the other
+// libraries, and a later check reads it.
+
+let MovingHeaderFileName = "total.h"
+
+let PartHeaderFileName = "part.h"
+
+// HeaderWithPart is read before the header that it includes, so that a reading held at that one has read this one already.
+let HeaderWithPart = "#include \"part.h\"\nint total(int a, int b);\n"
+
+let OneRowLacks = "E3938@0"
+
+let OtherDeclarationsName = "src/second/decls.maxon"
+
+// OtherCaller has a live use of the second library's type, so that no lint of it is published beside what its header says.
+let OtherCaller = "export function seconded() returns String\n\tvar lib = try Second.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(2, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'seconded'\n"
+
+let BothCalled = "function main() returns ExitCode\n\tprint(\"\{clib.sum()\} \{second.seconded()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+function stagedIncluding(name String) returns cli.ForeignBuild
+	var more = cli.declaring(cli.TotalRow)
+	more.push(harness.TreeFile.make("c/part.h", content: "// Nothing.\n"))
+	return cli.ForeignBuild.stagedIn(name, header: HeaderWithPart, more: more)
+end 'stagedIncluding'
+
+// movedUnderBothReadings writes the header while each of the two readings of one round is held at part, and gives the gate of the
+// reads of the header itself, closed: a third reading of the round would be held there.
+function movedUnderBothReadings(build cli.ForeignBuild, mutates session ForeignSession, part WorkGate) returns WorkGate throws TestFailure
+	try session.heldAt(part)
+	let total = part.besideClosedOnHeaderReadsOf(MovingHeaderFileName)
+	build.write(cli.ForeignHeaderName, content: "// Written under the first reading.\n{build.text(cli.ForeignHeaderName)}")
+	part.open()
+	try session.heldAt(total)
+	part.close()
+	total.open()
+	try session.heldAt(part)
+	build.write(cli.ForeignHeaderName, content: "// Written under the second reading.\n{build.text(cli.ForeignHeaderName)}")
+	total.close()
+	part.open()
+	return total
+end 'movedUnderBothReadings'
+
+test 'a header that moves under its reading holds back no other library, and is read after a later check'
+	let entries = "{cli.totalEntry()}, ForeignLibrary.create(\"Second\", header: \"c/other.h\", library: \"{cli.HostTotalLibrary}\", output: \"{OtherDeclarationsName}\")"
+	let declarations = "foreign type Second has library \"{cli.HostTotalLibrary}\"\n{cli.TotalRow}end 'Second'\n"
+	var more = cli.declaring(cli.TotalRow)
+	more.push(harness.TreeFile.make("c/part.h", content: "// Nothing.\n"))
+	more.push(harness.TreeFile.make("c/other.h", content: cli.BothTotalsHeader))
+	more.push(harness.TreeFile.make(OtherDeclarationsName, content: declarations))
+	more.push(harness.TreeFile.make("src/second/Second.maxon", content: OtherCaller))
+	let build = cli.ForeignBuild.stagedIn("lsp-moving-header", header: "{HeaderWithPart}int total_of_every_row(int a);\n", project: cli.foreignProject(entries), more: more)
+	build.write(cli.ForeignMainName, content: BothCalled)
+	let part = WorkGate.closedOnHeaderReadsOf(PartHeaderFileName, gatesDirName: "lsp-moving-header-gates")
+	var session = try ForeignSession.over([build.clone()], what: "the session whose header moves", overrides: part.overrides())
+	try session.opens(build.path(cli.ForeignMainName))
+	let total = try movedUnderBothReadings(build, session: session, part: part)
+	_ = try session.publishes(build.path(OtherDeclarationsName), codes: OneRowLacks)
+	total.open()
+	_ = try session.publishes(build.path(cli.ForeignDeclarationsName), codes: OneRowLacks)
+	try session.ends()
+	part.discard()
+	build.discard()
+end 'a header that moves under its reading holds back no other library, and is read after a later check'
+
+test 'a header that moved under both readings of the only library is read at the check of the next change'
+	let build = stagedIncluding("lsp-moved-twice")
+	let part = WorkGate.closedOnHeaderReadsOf(PartHeaderFileName, gatesDirName: "lsp-moved-twice-gates")
+	var session = try ForeignSession.over([build.clone()], what: "the session whose header moves twice", overrides: part.overrides())
+	let main = build.path(cli.ForeignMainName)
+	try session.opens(main)
+	build.write(cli.ForeignHeaderName, content: "{HeaderWithPart}int total_of_every_row(int a);\n")
+	let total = try movedUnderBothReadings(build, session: session, part: part)
+	total.open()
+	try session.types(main, content: "{build.text(cli.ForeignMainName)}// A change.\n")
+	_ = try session.publishes(build.path(cli.ForeignDeclarationsName), codes: OneRowLacks)
+	try session.ends()
+	part.discard()
+	build.discard()
+end 'a header that moved under both readings of the only library is read at the check of the next change'

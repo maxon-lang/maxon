@@ -269,7 +269,7 @@ function printedGeneration(plan GenerationPlan, line GenerationLine) returns Exi
 		unchecked or
 		marked then break
 	end 'comparison'
-	print(additionsReport(plan, line: line))
+	print(additionsReport(plan, line: line, saysTaken: true))
 	return 0 if plan.isSettled() else diagnosticsExitCode
 end 'printedGeneration'
 
@@ -280,12 +280,14 @@ function printCheckOf(directory CheckedDirectory, line GenerationLine, isUnwritt
 end 'printCheckOf'
 
 // additionsReport says what was added to declarations that are there, or would be, what cannot be declared, what they keep
-// from being added and what is left to decide.
-function additionsReport(plan GenerationPlan, line GenerationLine) returns String
+// from being added and what is left to decide. saysTaken is false for a build, which says what a name keeps out apart
+// (takenLines).
+function additionsReport(plan GenerationPlan, line GenerationLine, saysTaken bool) returns String
 	var all = plan.added.clone()
 	all.append(plan.declared.clone())
 	if all.isEmpty() then return "{declaredLines(plan, line: line)}{markedLines(plan)}"
-	if not plan.writes() then return "nothing is written to {line.output}, which would gain:\n{memberLines(all)}{apartLines(plan)}"
+	let apart = apartLines(plan.generated) if saysTaken else ""
+	if not plan.writes() then return "nothing is written to {line.output}, which would gain:\n{memberLines(all)}{apart}"
 	var report as String
 	if plan.added.isEmpty() 'declarations'
 		report = "added {counted(plan.declared.count(), one: "declaration", many: "declarations")} of {plan.header} to {line.output}, for {line.cTarget.rawValue}:\n{memberLines(plan.declared)}"
@@ -294,34 +296,46 @@ function additionsReport(plan GenerationPlan, line GenerationLine) returns Strin
 		if not plan.declared.isEmpty() then report = "{report}and these declarations that were not there:\n{memberLines(plan.declared)}"
 	end 'functions'
 	report = "{report}{testLines(plan.tests, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
-	let undeclarable = undeclarableLines(plan)
+	let undeclarable = undeclarableLines(plan, saysTaken: saysTaken)
 	if not undeclarable.isEmpty() then report = "{report}left out:\n{undeclarable}"
-	return "{report}{apartLines(plan)}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"
+	return "{report}{apart}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"
 end 'additionsReport'
 
 // undeclarableLines are the functions asked for that no declaration can be written of and none is there of, by reason.
-function undeclarableLines(plan GenerationPlan) returns String
+function undeclarableLines(plan GenerationPlan, saysTaken bool) returns String
 	var undeclarable = safeffigen.NoteGroups.new()
 	for left in plan.generated.leftFunctions 'left'
+		if not saysTaken and left.isNameTaken then continue 'left'
 		if left.isOfLibrary and not plan.present.declaresFunction(left.symbol) then undeclarable.add(left.why, member: left.name)
 	end 'left'
 	return headedLines(undeclarable)
 end 'undeclarableLines'
 
 // apartLines are what the declarations keep from being added, by reason.
-function apartLines(plan GenerationPlan) returns String
+function apartLines(asked safeffigen.ForeignFile) returns String
 	var apart = safeffigen.NoteGroups.new()
-	for note in plan.generated.apart 'apart'
+	for note in asked.apart 'apart'
 		apart.add(note.text, member: subjectOf(note))
 	end 'apart'
 	if apart.groups.isEmpty() then return ""
 	return "not added:\n{headedLines(apart)}"
 end 'apartLines'
 
+// takenLines is what a name of the declarations keeps out of them, of what asked was to add to them, as `safeffi generate`
+// says it.
+function takenLines(asked safeffigen.ForeignFile) returns String
+	var members = safeffigen.NoteGroups.new()
+	for left in asked.leftFunctions 'left'
+		if left.isNameTaken and left.isOfLibrary then members.add(left.why, member: left.name)
+	end 'left'
+	let left = "" if members.groups.isEmpty() else "left out:\n{headedLines(members)}"
+	return "{left}{apartLines(asked)}"
+end 'takenLines'
+
 // declaredLines say that the foreign type declares each function asked for, or what keeps the rest from being added.
 function declaredLines(plan GenerationPlan, line GenerationLine) returns String
-	let apart = apartLines(plan)
-	let undeclarable = undeclarableLines(plan)
+	let apart = apartLines(plan.generated)
+	let undeclarable = undeclarableLines(plan, saysTaken: true)
 	if not apart.isEmpty() 'kept'
 		let left = "" if undeclarable.isEmpty() else "left out:\n{undeclarable}"
 		return "nothing is added to {line.output}\n{left}{apart}"

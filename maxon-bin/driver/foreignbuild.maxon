@@ -43,6 +43,14 @@ type ForeignLook
 		return Self{entry: entry.clone(), found: found}
 	end 'make'
 
+	// taken is what a name of the declarations keeps out of them (DeclarationsPlan.taken).
+	function taken() returns String
+		return match found 'found'
+			holds(asked) gives asked.taken()
+			planned(plan) gives plan.plan.taken()
+		end 'found'
+	end 'taken'
+
 	// lacking is the plan of the look where it adds something, or none.
 	function lacking() returns Option with DeclarationsPlan
 		return match found 'found'
@@ -90,9 +98,19 @@ function followedOptions(path String, options Options, mutates errs diag.ErrorLi
 	if options.foreignLibraries.isEmpty() then return options.clone()
 	var followed = withCache(options, makesProgram: true)
 	followed.foreignLibraries = spelledFrom(table.workingDirectory(), entries: options.foreignLibraries)
-	followed.foreignLooks = freeze(followedDeclarations(path, options: followed, errs: errs))
+	let looks = followedDeclarations(path, options: followed, errs: errs)
+	warnOfTaken(looks)
+	followed.foreignLooks = freeze(looks)
 	return followed
 end 'followedOptions'
+
+// warnOfTaken says of each look what a name of its declarations keeps out of them, which stops no compile.
+function warnOfTaken(looks ForeignLooks)
+	for look in looks 'looks'
+		let taken = look.taken()
+		if not taken.isEmpty() then printError("warning: {look.entry.output} of the C library `{look.entry.name}` of {look.entry.projectFileName()}:\n{taken}")
+	end 'looks'
+end 'warnOfTaken'
 
 // spelledFrom is entries with each path of theirs that lies below the directory here spelled from it. `build`, `run` and `test`
 // read one project file's paths spelled apart, and the notices that an agreement keeps hold the spelling.
@@ -282,7 +300,7 @@ function writeLacking(looks ForeignLooks, path String, options Options, mutates 
 	if not errs.isEmpty() then return false
 	for plan in plans 'report'
 		let report = GenerationPlan.writing(plan)
-		printError(writtenReport(report, line: plan.line) if report.isNew else additionsReport(report, line: plan.line))
+		printError(writtenReport(report, line: plan.line) if report.isNew else additionsReport(report, line: plan.line, saysTaken: false))
 	end 'report'
 	return true
 end 'writeLacking'
@@ -418,35 +436,62 @@ function writePlans(plans DeclarationsPlans, mutates errs diag.ErrorList)
 end 'writePlans'
 
 // comparedDeclarations compares what p, a compile that found no error, declares for the C libraries of its build with their headers
-// and library files, or takes an agreement for it, says what is not decided, and gives what the build read for them. errs takes
-// what is not C's.
+// and library files, or takes an agreement for it, says what refutes nothing (warnOfNotices), and gives what the build read for
+// them. errs takes what is not C's.
 function comparedDeclarations(p ast.Project, options Options, known Known, mutates errs diag.ErrorList) returns ForeignInputs
 	var asked = cheader.AskedRecord.new()
+	var said = NoticeLines.create(0)
 	var isTold = true
 	for look in options.foreignLooks 'looks'
-		let compared = comparedLook(look, p: p, options: options, errs: errs)
+		let compared = comparedLook(look, p: p, options: options, said: said, errs: errs)
 		match compared 'compared'
 			some(paths) then asked.append(paths)
 			none then isTold = false
 		end 'compared'
 		isTold = isTold and isOfTheCompile(look.found.seen(), output: look.entry.output, known: known)
 	end 'looks'
+	warnOfNotices(said, plans: heldPlans(options))
 	return ForeignInputs.read(asked.paths.clone()) if isTold else ForeignInputs.untold
 end 'comparedDeclarations'
 
+// heldPlans are the plans of the looks of options whose additions its compile holds in memory (Options.heldSources).
+function heldPlans(options Options) returns DeclarationsPlans
+	var plans = DeclarationsPlans.create(0)
+	if options.heldSources.isEmpty() then return plans
+	for look in options.foreignLooks 'looks'
+		let lacking = look.lacking()
+		if lacking.isSome() then plans.push(lacking.unwrap())
+	end 'looks'
+	return plans
+end 'heldPlans'
+
+// warnOfNotices says on standard error each warning of said, once, at its line on disk. plans are those whose additions the
+// compile holds in memory.
+function warnOfNotices(said NoticeLines, plans DeclarationsPlans)
+	var lines = StringArray.create(0)
+	for notice in said 'said'
+		if not notice.kind.isWarning() then continue 'said'
+		let line = notice.onDisk(plans)
+		if not lines.contains(line) then lines.push(line.clone())
+	end 'said'
+	for line in lines 'lines'
+		printError("warning: {line}\n")
+	end 'lines'
+end 'warnOfNotices'
+
 // comparedLook is comparedDeclarations of one entry, and gives the paths that its comparison rests on, or none where a later build
-// could not hold it to them.
-function comparedLook(look ForeignLook, p ast.Project, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
-	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output)
+// could not hold it to them. said takes what the comparison says and refutes nothing.
+function comparedLook(look ForeignLook, p ast.Project, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+	let program = ComparedProgram.ofEntry(p, typeName: look.entry.name, output: look.entry.output, options: options)
 	return match look.found 'found'
-		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, errs: errs)
-		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, errs: errs)
+		planned(plan) gives comparedByPlan(plan, entry: look.entry, program: program, options: options, said: said, errs: errs)
+		holds(asked) gives comparedByAgreement(asked, entry: look.entry, program: program, options: options, said: said, errs: errs)
 	end 'found'
 end 'comparedLook'
 
-function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	match asked.atComparison(program) 'agreement'
-		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options)
+		agrees(paths, notices) then return agreed(paths, notices: notices, entry: entry, options: options, said: said)
 		reads(reason) then logReading(options, entry: entry, reason: reason)
 	end 'agreement'
 	let planned = try AskedPlan.of(asked, options: options) otherwise (refusal) 'unwritable'
@@ -454,14 +499,14 @@ function comparedByAgreement(asked AskedAgreement, entry projectfile.ForeignEntr
 		return Option.none
 	end 'unwritable'
 	return match consumes planned 'planned'
-		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, errs: errs)
+		planned(plan) gives comparedByPlan(plan, entry: entry, program: program, options: options, said: said, errs: errs)
 		refused(refusal) gives refusedLook(refusal, entry: entry, options: options, errs: errs)
 	end 'planned'
 end 'comparedByAgreement'
 
-function agreed(paths cheader.AskedPaths, notices StringArray, entry projectfile.ForeignEntry, options Options) returns Option with cheader.AskedPaths
+function agreed(paths cheader.AskedPaths, notices NoticeLines, entry projectfile.ForeignEntry, options Options, mutates said NoticeLines) returns Option with cheader.AskedPaths
 	options.log.logger(LogCategory.build).info(agreeMessage, attrs: [LogAttr.string(declarationsAttribute, value: entry.output.clone())])
-	printNotices(notices)
+	said.append(notices.clone())
 	return Option.some(paths.clone())
 end 'agreed'
 
@@ -470,18 +515,12 @@ function refusedLook(consumes refusal PlanRefusal, entry projectfile.ForeignEntr
 	return Option.none
 end 'refusedLook'
 
-function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
+function comparedByPlan(plan AskedPlan, entry projectfile.ForeignEntry, program ComparedProgram, options Options, mutates said NoticeLines, mutates errs diag.ErrorList) returns Option with cheader.AskedPaths
 	let compared = plan.comparedAnew(program, options: options)
-	printNotices(compared.notices)
+	said.append(compared.notices)
 	addDifferences(errs, entry: entry, checked: compared.checked, header: plan.plan.reading.header)
 	return compared.asked.clone()
 end 'comparedByPlan'
-
-function printNotices(notices StringArray)
-	for notice in notices 'notices'
-		printError("warning: {notice}\n")
-	end 'notices'
-end 'printNotices'
 
 // isOfTheCompile is whether the compile read the texts seen of the directory of output: an editor may have saved another in between,
 // of which the comparison says nothing.
@@ -541,6 +580,7 @@ function reportedDeclarations(place ProgramPlace, options Options) returns Repor
 	looking.foreignLibraries = spelledFrom(table.workingDirectory(), entries: options.foreignLibraries)
 	var errs = diag.ErrorList.create(0)
 	let looks = lookedAt(looking, use: AgreementUse.read, errs: errs)
+	warnOfTaken(looks)
 	var entries = projectfile.ForeignEntries.create(0)
 	let plans = writtenPlans(looks, options: looking, entries: entries, errs: errs)
 	let stops = not errs.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
@@ -680,12 +720,12 @@ end 'addRefuted'
 function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport)
 	for (t, declaredType) in findings.types.enumerated() 'types'
 		for error in findings.optionErrors 'unfitting'
-			errs.push(differenceAt(declaredType.at, message: diag.foreignLibraryUnfit(error, entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)))
+			errs.push(differenceAt(declaredType.at, message: unfitMessage(error, declaredType: declaredType, entry: entry)))
 		end 'unfitting'
 		for (f, finding) in declaredType.functions.enumerated() 'functions'
 			match finding.verdict 'verdict'
 				missing(nearest) then errs.push(differenceAt(finding.declared.at, message: missingMessage(findings.missingSaid(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)), entry: entry)))
-				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, entry: entry, isSaid: not findings.optionErrors.isEmpty())
+				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, declaredType: declaredType, entry: entry, isSaid: not findings.optionErrors.isEmpty())
 				found or
 				foundNeeded or
 				notFound then continue 'functions'
@@ -704,10 +744,22 @@ function missingMessage(said MissingSaid, entry projectfile.ForeignEntry) return
 end 'missingMessage'
 
 // addUnchecked adds that a function was looked up in no library, where isSaid is not that its type says so for all of them.
-function addUnchecked(mutates errs diag.ErrorList, finding FunctionFinding, why String, entry projectfile.ForeignEntry, isSaid bool)
+function addUnchecked(mutates errs diag.ErrorList, finding FunctionFinding, why String, declaredType TypeFinding, entry projectfile.ForeignEntry, isSaid bool)
 	if isSaid then return
-	errs.push(differenceAt(finding.declared.at, message: diag.foreignLibraryUnfit("'{finding.declared.name}' is not checked: {why}", entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)))
+	errs.push(differenceAt(finding.declared.at, message: unfitMessage("'{finding.declared.name}' is not checked: {why}", declaredType: declaredType, entry: entry)))
 end 'addUnchecked'
+
+// unfitMessage says that the library file of entry answers for no library of the type. Where a define sets the name of one, the
+// define is what to change.
+function unfitMessage(said String, declaredType TypeFinding, entry projectfile.ForeignEntry) returns String
+	if declaredType.definedBy.isEmpty() then return diag.foreignLibraryUnfit(said, entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)
+	var quoted = StringArray.create(0)
+	for define in declaredType.definedBy 'defines'
+		quoted.push("`{define}`")
+	end 'defines'
+	let word = "define" if quoted.count() == 1 else "defines"
+	return diag.foreignLibraryDefined(said, which: "the {word} {quoted.joined(separator: " and ")}", entry: entry.name, projectFile: entry.projectFileName())
+end 'unfitMessage'
 
 function addHeaderDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, answers HeaderAnswers, header String)
 	for held in answers.types 'types'

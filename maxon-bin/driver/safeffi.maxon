@@ -58,8 +58,8 @@ function checkedNamedProgram(place ProgramPlace, subject String, named StringArr
 	return checkedForeignFunctions(place, subject: subject, named: named, headers: headers, json: json, options: options)
 end 'checkedNamedProgram'
 
-// checkedBesideEntries compares each entry for the target as `check` does, and reports the foreign types that no entry covers as
-// `safeffi check` reports them with no header.
+// checkedBesideEntries compares each entry for the target as `check` does, says the conditions of what agrees, and reports the
+// foreign types that no entry covers as `safeffi check` reports them with no header.
 function checkedBesideEntries(place ProgramPlace, subject String, named StringArray, json bool, options Options) returns ExitCode
 	let reported = reportedDeclarations(place, options: declarationsOptions(place, options: options))
 	var errs = reported.errors.clone()
@@ -77,9 +77,11 @@ function checkedBesideEntries(place ProgramPlace, subject String, named StringAr
 	end 'uncompiled'
 	let declared = foreignLibraryTypes(p)
 	if declared.isEmpty() then return refusedWithoutForeignType(subject)
+	var said = NoticeLines.create(0)
 	for look in looks 'looks'
-		_ = comparedLook(look, p: p, options: compiled, errs: found)
+		_ = comparedLook(look, p: p, options: compiled, said: said, errs: found)
 	end 'looks'
+	printSafeffiNotices(said, plans: reported.plans, json: json)
 	placeAllOnDisk(found, plans: reported.plans)
 	errs.append(found)
 	let printed = printedUncovered(p, declared: declared, plans: reported.plans, named: named, json: json, options: compiled)
@@ -87,22 +89,38 @@ function checkedBesideEntries(place ProgramPlace, subject String, named StringAr
 	return code if code != 0 else printed
 end 'checkedBesideEntries'
 
+// printSafeffiNotices prints what the comparisons of `safeffi check` say and refute nothing: the warnings, but those of the types
+// that no entry covers, which its report has, and each condition as a line of the report, which `--json` keeps off its document.
+function printSafeffiNotices(said NoticeLines, plans DeclarationsPlans, json bool)
+	var warnings = NoticeLines.create(0)
+	for notice in said 'said'
+		match notice.kind 'kind'
+			notDecided then warnings.push(notice.clone())
+			uncovered then continue 'said'
+			condition then printReportLine("{notice.onDisk(plans)}\n", json: json)
+		end 'kind'
+	end 'said'
+	warnOfNotices(warnings, plans: plans)
+end 'printSafeffiNotices'
+
+// printReportLine prints a line of the report of `safeffi check`, on standard error where standard output is the JSON document.
+function printReportLine(line String, json bool)
+	if json 'document'
+		printError(line)
+		return
+	end 'document'
+	print(line)
+end 'printReportLine'
+
 // printedUncovered prints what the libraries of the types of declared that no entry for the target covers have of their
 // functions. p compiled what plans hold, so each place is moved to its line on disk.
 function printedUncovered(p ast.Project, declared ast.TypeIDList, plans DeclarationsPlans, named StringArray, json bool, options Options) returns ExitCode
-	var covered = ast.TypeIDList.create(0)
 	var coveringFile = Option.none as Option with String
 	for entry in options.foreignLibraries 'entries'
-		if not entry.isFor(options.target) then continue 'entries'
-		covered.append(entryTypes(p, declared: declared, typeName: entry.name, output: entry.output))
-		coveringFile = Option.some(entry.projectFileName())
+		if entry.isFor(options.target) then coveringFile = Option.some(entry.projectFileName())
 	end 'entries'
-	var uncovered = ast.TypeIDList.create(0)
-	for t in declared 'types'
-		if not covered.contains(t) then uncovered.push(t)
-	end 'types'
 	var types = DeclaredLibraryTypes.create(0)
-	for each in declaredLibraryTypes(p, types: uncovered) 'uncovered'
+	for each in declaredLibraryTypes(p, types: uncoveredTypes(p, declared: declared, entries: options.foreignLibraries, target: options.target)) 'uncovered'
 		types.push(each.onDisk(plans))
 	end 'uncovered'
 	let findings = lookedUpOnHost(types, named: named, target: options.target, coveringFile: coveringFile)
@@ -257,9 +275,11 @@ type DeclaredLibraryType
 	var directory as String
 	var libraries as StringArray
 	var functions as PlacedNames
+	// definedBy are the defines that set a name of its libraries (ForeignDeclaration.definesOfLibraries).
+	var definedBy as StringArray
 
-	static function make(consumes declared PlacedName, consumes directory String, consumes libraries StringArray, consumes functions PlacedNames) returns Self
-		return Self{declared: declared, directory: directory, libraries: libraries, functions: functions}
+	static function make(consumes declared PlacedName, consumes directory String, consumes libraries StringArray, consumes functions PlacedNames, consumes definedBy StringArray) returns Self
+		return Self{declared: declared, directory: directory, libraries: libraries, functions: functions, definedBy: definedBy}
 	end 'make'
 
 	// onDisk is the type as it stands in the files on disk, read by a compile that held what plans add.
@@ -268,7 +288,7 @@ type DeclaredLibraryType
 		for f in functions 'functions'
 			placed.push(placedOnDisk(f, plans: plans))
 		end 'functions'
-		return Self{declared: placedOnDisk(declared, plans: plans), directory: directory.clone(), libraries: libraries.clone(), functions: placed}
+		return Self{declared: placedOnDisk(declared, plans: plans), directory: directory.clone(), libraries: libraries.clone(), functions: placed, definedBy: definedBy.clone()}
 	end 'onDisk'
 end 'DeclaredLibraryType'
 
@@ -348,15 +368,39 @@ type ForeignDeclaration
 
 	// libraries are those that the clause of the type names, in order.
 	function libraries(p ast.Project) returns StringArray
-		let clause = ast.foreignLibraries(p, ms: ast.ModuleState.idle(module), module: module, td: record)
-		if not clause.isSome() then panic("driver: a program with no error names a library by a name that binds nothing")
 		var names = StringArray.create(0)
-		for library in clause.unwrap() 'clause'
+		for library in self.clause(p) 'clause'
 			if not library.name.isSome() then panic("driver: a program with no error names a library by what the compile does not know")
 			names.push(library.name.clone().unwrap())
 		end 'clause'
 		return names
 	end 'libraries'
+
+	// definesOfLibraries are those of defines that set a name of a library of the type, each as `name=value`, in the order of
+	// the names.
+	function definesOfLibraries(p ast.Project, defines projectfile.Defines) returns StringArray
+		var setting = StringArray.create(0)
+		if defines.isEmpty() then return setting
+		for library in self.clause(p) 'clause'
+			if not library.constant.isSome() then continue 'clause'
+			let constant = library.constant.clone().unwrap()
+			let holder = p.moduleAt(ast.modIndex(constant.module))
+			if not holder.tier.bindsDefines() then continue 'clause'
+			let bare = ast.declName(p, ref: constant)
+			var last = Option.none as Option with String
+			for define in defines 'defines'
+				if define.namesConstant(bare, path: holder.path) then last = Option.some("{define.name}={define.value}")
+			end 'defines'
+			if last.isSome() and not setting.contains(last.clone().unwrap()) then setting.push(last.unwrap())
+		end 'clause'
+		return setting
+	end 'definesOfLibraries'
+
+	function clause(p ast.Project) returns ast.ForeignLibraries
+		let read = ast.foreignLibraries(p, ms: ast.ModuleState.idle(module), module: module, td: record)
+		if not read.isSome() then panic("driver: a program with no error names a library by a name that binds nothing")
+		return read.unwrap()
+	end 'clause'
 
 	// functions are the `foreign function`s of the type, in order.
 	function functions(p ast.Project) returns PlacedNames
@@ -375,7 +419,7 @@ function declaredLibraryTypes(p ast.Project, types ast.TypeIDList) returns Decla
 		let held = ForeignDeclaration.of(p, t: t)
 		let name = held.declared(p)
 		let directory = project.parentDir(name.at.file)
-		declared.push(DeclaredLibraryType.make(name, directory: directory, libraries: held.libraries(p), functions: held.functions(p)))
+		declared.push(DeclaredLibraryType.make(name, directory: directory, libraries: held.libraries(p), functions: held.functions(p), definedBy: StringArray.create(0)))
 	end 'types'
 	return declared
 end 'declaredLibraryTypes'
@@ -937,9 +981,11 @@ type TypeFinding
 	var at as ast.ErrorLocation
 	var libraries as project.CountList
 	var functions as FunctionFindings
+	// definedBy are the defines that set a name of its libraries.
+	var definedBy as StringArray
 
-	static function make(consumes name String, consumes at ast.ErrorLocation, consumes libraries project.CountList, consumes functions FunctionFindings) returns Self
-		return Self{name: name, at: at, libraries: libraries, functions: functions}
+	static function make(consumes name String, consumes at ast.ErrorLocation, consumes libraries project.CountList, consumes functions FunctionFindings, consumes definedBy StringArray) returns Self
+		return Self{name: name, at: at, libraries: libraries, functions: functions, definedBy: definedBy}
 	end 'make'
 end 'TypeFinding'
 
@@ -1361,6 +1407,11 @@ type LibrarySearch
 		if chosen.isSome() then return chosen
 		return refused
 	end 'namedAnswer'
+
+	// answers is whether the `--library=` file library is the one for the declared name.
+	function answers(library NamedLibrary, declared String) returns bool
+		return self.fits(library, declared: declared, asked: askedNameOf(declared, system: target.system))
+	end 'answers'
 
 	// fits is whether the `--library=` file is for the declared library: by its file name, which an archive has no say with, or by a
 	// name that it gives itself.
@@ -2113,7 +2164,7 @@ function lookedUp(types DeclaredLibraryTypes, consumes search LibrarySearch, con
 			let verdict = lookup.verdictOf(declared.name, libraries: libraries, known: known)
 			functions.push(FunctionFinding.make(declared.clone(), verdict: verdict))
 		end 'functions'
-		findings.push(TypeFinding.make(declaredType.declared.name.clone(), at: declaredType.declared.at.clone(), libraries: libraries, functions: functions))
+		findings.push(TypeFinding.make(declaredType.declared.name.clone(), at: declaredType.declared.at.clone(), libraries: libraries, functions: functions, definedBy: declaredType.definedBy.clone()))
 	end 'types'
 	let optionErrors = optionErrorsOf(lookup.search, record: lookup.record)
 	let reports = exchange(lookup.reports, value: LibraryReports.create(0))

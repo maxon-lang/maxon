@@ -1,0 +1,38 @@
+// A declaration that agrees with its header only on a condition is the author's choice, which no build repeats: `safeffi check`
+// with no header given shows the condition of each type that an entry covers, over an agreement of a build as before one.
+
+// LentHeader takes by a pointer that C may write to what LentRows lends for C to read.
+let LentHeader = "int total(int *a, int b);\nint total_of_every_row(int a);\n"
+
+let LentRows = "\tforeign function total(a Array with CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let LentSum = "export function sum() returns String\n\tvar lib = try Total.open() otherwise panic(\"the library does not open\")\n\tlet values = [2, 3] as Array with CInt\n\tlet made = try lib.total(values, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'sum'\n"
+
+let Condition = "'total' agrees if C writes nothing to parameter 1 'a'"
+
+let ConditionCheckWords = [SafeffiCommandWord, SafeffiVerb, "src"]
+
+function expectCondition(said String, what String) throws TestFailure
+	try Expect.equal(said.split(Condition).count(), expected: PiecesAroundOneMention, message: "{what} does not say the condition once:\n{said}")
+end 'expectCondition'
+
+test 'safeffi check says the conditions of the types that entries cover, and no other command does'
+	let project = ForeignBuild.stagedIn("safeffi-conditions", header: LentHeader, more: declaring(LentRows))
+	project.write(ForeignCallerName, content: LentSum)
+	for what in ["before a build", "over the build's agreement"] 'laps'
+		let ran = try project.commandWritingNothing(ConditionCheckWords, what: "safeffi check {what}")
+		let said = harness.withoutCarriageReturns(ran.stdout)
+		try Expect.isTrue(ran.succeeded(), message: "safeffi check {what} {ran.status.description()}: {said}{ran.stderr}")
+		try expectCondition(said, what: "safeffi check {what}")
+		try Expect.isTrue(said.contains(placeIn(ForeignDeclarationsName, at: "2:2")), message: "safeffi check {what} places it elsewhere: {said}")
+		let json = try project.commandWritingNothing([SafeffiCommandWord, SafeffiVerb, "--json", "src"], what: "safeffi check --json {what}")
+		try Expect.isTrue(harness.withoutCarriageReturns(json.stdout).startsWith("\{"), message: "the document is not alone on its stream: {json.stdout}")
+		try expectCondition(harness.withoutCarriageReturns(json.stderr), what: "safeffi check --json {what}")
+		project.write(ForeignMainName, content: printingSum("{what} "))
+		let built = try project.built("the build {what}")
+		try Expect.isFalse(built.contains("agrees if"), message: "the build says a condition:\n{built}")
+		let checked = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check {what}")
+		try Expect.isFalse(checked.contains("agrees if"), message: "the check says a condition:\n{checked}")
+	end 'laps'
+	project.discard()
+end 'safeffi check says the conditions of the types that entries cover, and no other command does'

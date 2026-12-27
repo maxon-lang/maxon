@@ -1453,7 +1453,9 @@ type that is not a number is the value itself, moved or borrowed as the operand 
 A `foreign type Name has library "<name>"` declares the functions of a C library
 ([Foreign Libraries](LANGUAGE_REFERENCE.md#foreign-libraries)). Where the `.maxproj` file lists the library in
 `foreignLibraries:` ([C Libraries](CLI_REFERENCE.md#c-libraries)), `maxon build`, `check` and `safeffi check` of the source
-root compare its declarations with the header. A declaration with no such entry is compared only when asked: after writing or
+root compare its declarations with the header. An entry compares the one foreign type that it names, so another type of the
+same library needs an entry of its own. `maxon safeffi check <path>` shows the `agrees if` conditions of what the entries
+cover. A declaration with no such entry is compared only when asked: after writing or
 changing one, run `maxon safeffi check <path> --header=<header.h> --include=<dir>` with the library's header, once for each
 `--target=` that the program is built for. It finds a name that the library does not have, and each parameter, result, field
 and function type that differs from the header. Change the declarations until nothing differs, and read each `agrees if` line

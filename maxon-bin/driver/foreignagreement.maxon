@@ -11,15 +11,17 @@ let agreementExtension = ".mxfa"
 
 let agreementMagic = "maxon foreign agreement"
 
-let agreementFormat = 3 as Count
+let agreementFormat = 4 as Count
 
 // unreadPathTag writes a path of which nothing was read, beside fileInputTag and absentInputTag, which write the others.
 let unreadPathTag = 4 as Count
 
-// functionNoticeTag and constantNoticeTag write what a kept notice is of (NoticePlace).
+// functionNoticeTag, constantNoticeTag and uncoveredNoticeTag write what a kept notice is of (NoticePlace).
 let functionNoticeTag = 0 as Count
 
 let constantNoticeTag = 1 as Count
+
+let uncoveredNoticeTag = 2 as Count
 
 // AgreementReason is why the header is read, though a file of declarations is there.
 union AgreementReason
@@ -191,12 +193,15 @@ end 'libraryKey'
 union NoticePlace
 	ofFunction(typeAt Count, functionAt Count)
 	ofConstant(at Count)
+	// ofUncovered is a foreign type that no entry covers.
+	ofUncovered(at Count)
 
 	// declaredIn is where the declaration stands in program, or none where it has none at this place.
 	function declaredIn(program ComparedProgram) returns Option with ast.ErrorLocation
 		return match self 'place'
 			ofFunction(typeAt, functionAt) gives functionPlace(program, typeAt: typeAt, functionAt: functionAt)
 			ofConstant(at) gives constantPlace(program, at: at)
+			ofUncovered(at) gives uncoveredPlace(program, at: at)
 		end 'place'
 	end 'declaredIn'
 end 'NoticePlace'
@@ -213,18 +218,64 @@ function constantPlace(program ComparedProgram, at Count) returns Option with as
 	return Option.some(table.itemAt(program.constants, at: at).declared.at.clone())
 end 'constantPlace'
 
-// ForeignNotice is a line that a comparison says of a declaration and that refutes nothing: what is not decided, and a function
-// that no file read has.
+function uncoveredPlace(program ComparedProgram, at Count) returns Option with ast.ErrorLocation
+	if at >= program.uncovered.count() then return Option.none
+	return Option.some(table.itemAt(program.uncovered, at: at).declared.at.clone())
+end 'uncoveredPlace'
+
+// NoticeKind decides which commands say a notice.
+enum NoticeKind
+	// notDecided is what nothing refutes or confirms, a function that no file read has among it: every command that compares.
+	notDecided
+	// uncovered is a foreign type of an entry's library that no entry covers: every command that compares but `safeffi check`,
+	// which reports those types itself.
+	uncovered
+	// condition is what a declaration that agrees depends on, which the author chose at the mark: `safeffi check` alone.
+	condition
+
+	// isWarning is whether every command that compares says a notice of the kind as a warning.
+	function isWarning() returns bool
+		return match self 'kind'
+			notDecided or
+			uncovered gives true
+			condition gives false
+		end 'kind'
+	end 'isWarning'
+end 'NoticeKind'
+
+// ForeignNotice is a line that a comparison says of a declaration and that refutes nothing.
 type ForeignNotice
 	var place as NoticePlace
+	var kind as NoticeKind
 	var text as String
 
-	static function make(consumes place NoticePlace, consumes text String) returns Self
-		return Self{place: place, text: text}
+	static function make(consumes place NoticePlace, kind NoticeKind, consumes text String) returns Self
+		return Self{place: place, kind: kind, text: text}
 	end 'make'
 end 'ForeignNotice'
 
 typealias ForeignNotices = Array with ForeignNotice
+
+// NoticeLine is a notice at its place in the program that was compiled.
+type NoticeLine
+	var kind as NoticeKind
+	var at as ast.ErrorLocation
+	var text as String
+
+	static function make(kind NoticeKind, consumes at ast.ErrorLocation, consumes text String) returns Self
+		return Self{kind: kind, at: at, text: text}
+	end 'make'
+
+	// onDisk is the line at its place in the files as they are, where plans are those whose additions the compile holds in
+	// memory.
+	function onDisk(plans DeclarationsPlans) returns String
+		var place = at.clone()
+		place.line = lineOnDisk(place.file, line: place.line, plans: plans)
+		return "{placePrefix(place)}{text}"
+	end 'onDisk'
+end 'NoticeLine'
+
+typealias NoticeLines = Array with NoticeLine
 
 // foreignNotices are the notices of checked, a comparison of program.
 function foreignNotices(checked CheckedDirectory, program ComparedProgram) returns ForeignNotices
@@ -251,7 +302,7 @@ function addLibraryNotices(mutates notices ForeignNotices, findings LibraryFindi
 	for (t, declaredType) in findings.types.enumerated() 'types'
 		for (f, finding) in declaredType.functions.enumerated() 'functions'
 			match finding.verdict 'verdict'
-				notFound(nearest, _, why) then notices.push(ForeignNotice.make(NoticePlace.ofFunction(t as Count, functionAt: f as Count), text: notFoundText(finding.declared.name, libraries: findings.declaredNamesAt(declaredType.libraries), nearest: nearest, why: why)))
+				notFound(nearest, _, why) then notices.push(ForeignNotice.make(NoticePlace.ofFunction(t as Count, functionAt: f as Count), kind: NoticeKind.notDecided, text: notFoundText(finding.declared.name, libraries: findings.declaredNamesAt(declaredType.libraries), nearest: nearest, why: why)))
 				found or
 				foundNeeded or
 				missing or
@@ -264,19 +315,42 @@ end 'addLibraryNotices'
 function addHeaderNotices(mutates notices ForeignNotices, answers HeaderAnswers, program ComparedProgram)
 	for (t, held) in answers.types.enumerated() 'types'
 		for (f, answer) in held.functions.enumerated() 'functions'
-			addUndecided(notices, place: NoticePlace.ofFunction(t as Count, functionAt: f as Count), answer: answer)
+			addOfAnswer(notices, place: NoticePlace.ofFunction(t as Count, functionAt: f as Count), answer: answer)
 		end 'functions'
 	end 'types'
 	for held in answers.constants 'constants'
-		addUndecided(notices, place: NoticePlace.ofConstant(constantAt(program, answer: held)), answer: held.answer)
+		addOfAnswer(notices, place: NoticePlace.ofConstant(constantAt(program, answer: held)), answer: held.answer)
 	end 'constants'
 end 'addHeaderNotices'
 
-function addUndecided(mutates notices ForeignNotices, place NoticePlace, answer HeaderAnswer)
+// addOfAnswer adds what answer says beside its differences: what is not decided, and each condition that no other line says.
+function addOfAnswer(mutates notices ForeignNotices, place NoticePlace, answer HeaderAnswer)
 	for finding in answer.findings 'findings'
-		if finding.kind == HeaderFindingKind.undecided then notices.push(ForeignNotice.make(place.clone(), text: finding.sentence(answer.declared)))
+		match finding.kind 'kind'
+			undecided then notices.push(ForeignNotice.make(place.clone(), kind: NoticeKind.notDecided, text: finding.sentence(answer.declared)))
+			condition then addCondition(notices, place: place, finding: finding, declared: answer.declared)
+			difference or
+			note or
+			absent then continue 'findings'
+		end 'kind'
 	end 'findings'
-end 'addUndecided'
+end 'addOfAnswer'
+
+function addCondition(mutates notices ForeignNotices, place NoticePlace, finding HeaderFinding, declared PlacedName)
+	if not finding.saidUnder.isSome() then notices.push(ForeignNotice.make(place.clone(), kind: NoticeKind.condition, text: finding.sentence(declared)))
+end 'addCondition'
+
+// addUncoveredNotices adds each foreign type of program that no entry covers and that library, the file of an entry, answers
+// for as search takes it: nothing else compares it with a header.
+function addUncoveredNotices(mutates notices ForeignNotices, program ComparedProgram, library NamedLibrary, search LibrarySearch)
+	for (at, held) in program.uncovered.enumerated() 'types'
+		for declared in held.libraries 'libraries'
+			if not search.answers(library, declared: declared) then continue 'libraries'
+			notices.push(ForeignNotice.make(NoticePlace.ofUncovered(at as Count), kind: NoticeKind.uncovered, text: "`{held.declared.name}` names {declared}, the library of a C library of the project, and no entry covers it: it is not compared with a header; an entry of its own compares it"))
+			break 'libraries'
+		end 'libraries'
+	end 'types'
+end 'addUncoveredNotices'
 
 // constantAt is the place among the constants of program of the one that answer is of.
 function constantAt(program ComparedProgram, answer ConstantAnswer) returns Count
@@ -287,11 +361,11 @@ function constantAt(program ComparedProgram, answer ConstantAnswer) returns Coun
 end 'constantAt'
 
 // noticeLines are the notices as lines at the places of program, or none where one is of what the program does not declare.
-function noticeLines(notices ForeignNotices, program ComparedProgram) returns Option with StringArray
-	var lines = StringArray.create(0)
+function noticeLines(notices ForeignNotices, program ComparedProgram) returns Option with NoticeLines
+	var lines = NoticeLines.create(0)
 	for notice in notices 'notices'
 		match notice.place.declaredIn(program) 'place'
-			some(at) then lines.push("{placePrefix(at)}{notice.text}")
+			some(at) then lines.push(NoticeLine.make(notice.kind, at: at.clone(), text: notice.text.clone()))
 			none then return Option.none
 		end 'place'
 	end 'notices'
@@ -310,9 +384,12 @@ type ForeignAgreement
 	// asked are the paths that the comparison rested on, absolute, with what each held, in the order of asking.
 	var asked as cheader.AskedPaths
 	var notices as ForeignNotices
+	// taken is what a name of the declarations keeps out of them (DeclarationsPlan.taken), which a compile that takes the
+	// agreement says without the header.
+	var taken as String
 
-	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom Option with String, consumes asked cheader.AskedPaths, consumes notices ForeignNotices) returns Self
-		return Self{keys: keys, declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices}
+	static function make(consumes keys AgreementKeys, consumes declared table.Digest, consumes crossing table.Digest, consumes noticesFrom Option with String, consumes asked cheader.AskedPaths, consumes notices ForeignNotices, consumes taken String) returns Self
+		return Self{keys: keys, declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken}
 	end 'make'
 
 	// content is the file: a digest of its contents stands before them, so that none that is damaged is taken for whole.
@@ -332,6 +409,7 @@ type ForeignAgreement
 		for notice in notices 'notices'
 			writeNotice(w, notice: notice)
 		end 'notices'
+		w.text(taken)
 		var file = headWriter(agreementMagic, format: agreementFormat, key: table.digestOfBytes(w.bytes))
 		file.run(w.bytes)
 		return file.bytes.clone()
@@ -422,21 +500,31 @@ function writeNotice(mutates w table.ByteWriter, notice ForeignNotice)
 	let counts = match notice.place 'place'
 		ofFunction(typeAt, functionAt) gives [functionNoticeTag, typeAt, functionAt]
 		ofConstant(at) gives [constantNoticeTag, at]
+		ofUncovered(at) gives [uncoveredNoticeTag, at]
 	end 'place'
 	for count in counts 'counts'
 		w.count(count)
 	end 'counts'
+	w.text(notice.kind.name)
 	w.text(notice.text)
 end 'writeNotice'
 
 // readNotice reads what writeNotice wrote, as readAskedPath reads a path.
 function readNotice(mutates r table.ByteReader) returns Option with ForeignNotice
 	let tag = r.count()
-	if tag != functionNoticeTag and tag != constantNoticeTag then return Option.none
-	let at = r.count()
-	var place = NoticePlace.ofConstant(at)
-	if tag == functionNoticeTag then place = NoticePlace.ofFunction(at, functionAt: r.count())
-	return Option.some(ForeignNotice.make(place, text: r.text()))
+	var place = NoticePlace.ofConstant(0)
+	if tag == functionNoticeTag 'function'
+		let typeAt = r.count()
+		place = NoticePlace.ofFunction(typeAt, functionAt: r.count())
+	end 'function' else if tag == constantNoticeTag 'constant'
+		place = NoticePlace.ofConstant(r.count())
+	end 'constant' else if tag == uncoveredNoticeTag 'uncovered'
+		place = NoticePlace.ofUncovered(r.count())
+	end 'uncovered' else 'other'
+		return Option.none
+	end 'other'
+	let kind = try NoticeKind.fromName(r.text()) otherwise return Option.none
+	return Option.some(ForeignNotice.make(place, kind: kind, text: r.text()))
 end 'readNotice'
 
 // ReadAgreement is a file of an agreement, read: only a whole one of this format is one.
@@ -487,8 +575,9 @@ function agreementOf(consumes contents table.ByteReader) returns Option with For
 			none then return Option.none
 		end 'notice'
 	end 'notices'
+	let taken = r.text()
 	if r.broken or not r.atEnd() then return Option.none
-	return Option.some(ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices))
+	return Option.some(ForeignAgreement.make(AgreementKeys.make(compiler, entry: entry, library: library), declared: declared, crossing: crossing, noticesFrom: noticesFrom, asked: asked, notices: notices, taken: taken))
 end 'agreementOf'
 
 // AgreementStanding is what is known of an agreement before the compile.
@@ -503,19 +592,19 @@ end 'AgreementStanding'
 union AgreementAtComparison
 	// agrees is a comparison that need not be made: asked are the paths that it rests on, absolute, and notices the lines that it
 	// says, at their present places.
-	agrees(asked cheader.AskedPaths, notices StringArray)
+	agrees(asked cheader.AskedPaths, notices NoticeLines)
 	reads(reason AgreementReason)
 end 'AgreementAtComparison'
 
 // ComparedAnew is a comparison that was made, with the lines that it says and that refute nothing.
 type ComparedAnew
 	var checked as CheckedDirectory
-	var notices as StringArray
+	var notices as NoticeLines
 	// asked are the paths that it rests on, absolute, those of an agreement that held before the compile first, or none where a
 	// later look could not tell that one of them holds the same.
 	var asked as Option with cheader.AskedPaths
 
-	static function make(consumes checked CheckedDirectory, consumes notices StringArray, consumes asked Option with cheader.AskedPaths) returns Self
+	static function make(consumes checked CheckedDirectory, consumes notices NoticeLines, consumes asked Option with cheader.AskedPaths) returns Self
 		return Self{checked: checked, notices: notices, asked: asked}
 	end 'make'
 end 'ComparedAnew'
@@ -553,6 +642,14 @@ type AskedAgreement
 	static function make(line GenerationLine, from FilePath, consumes place Option with AgreementPlace, use AgreementUse, consumes standing AgreementStanding) returns Self
 		return Self{line: line.clone(), from: from.clone(), place: place, use: use, standing: standing}
 	end 'make'
+
+	// taken is what the agreement that holds keeps of what a name keeps out of the declarations (ForeignAgreement).
+	function taken() returns String
+		return match standing 'standing'
+			holds(agreement, _) gives agreement.taken.clone()
+			reads gives panic("driver: an agreement that is read anew passes for one that holds")
+		end 'standing'
+	end 'taken'
 
 	// atComparison is what the agreement says of program, the entry's as it compiled.
 	function atComparison(program ComparedProgram) returns AgreementAtComparison
@@ -610,7 +707,8 @@ type AskedPlan
 	// to keep. A plan that adds something keeps none: declarations that were written are planned again.
 	function comparedAnew(program ComparedProgram, options Options) returns ComparedAnew
 		let checked = comparedEntry(program, line: plan.line, reading: plan.reading, options: options)
-		let notices = foreignNotices(checked, program: program)
+		var notices = foreignNotices(checked, program: program)
+		addUncoveredNotices(notices, program: program, library: plan.reading.library, search: entrySearch(plan.line, library: plan.reading.library, options: options))
 		let lines = noticeLines(notices, program: program)
 		let read = keptPaths(self.comparisonPaths(checked), from: asked.from)
 		let made = self.agreementFrom(checked, program: program, read: read, notices: notices, options: options)
@@ -647,7 +745,7 @@ type AskedPlan
 		let keys = keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, from: asked.from)
 		if not keys.isSome() or not keys.clone().unwrap().areSame(held.keys) then return Option.none
 		if not read.isSome() or not asked.readsWhatHeld(keptPaths(plan.reading.askedPaths(), from: asked.from)) then return Option.none
-		return Option.some(ForeignAgreement.make(held.keys.clone(), declared: declared.unwrap(), crossing: program.digest(), noticesFrom: directoryOfNotices(plan.line, notices: notices, from: asked.from), asked: read.clone().unwrap(), notices: notices.clone()))
+		return Option.some(ForeignAgreement.make(held.keys.clone(), declared: declared.unwrap(), crossing: program.digest(), noticesFrom: directoryOfNotices(plan.line, notices: notices, from: asked.from), asked: read.clone().unwrap(), notices: notices.clone(), taken: plan.taken()))
 	end 'agreementFrom'
 end 'AskedPlan'
 

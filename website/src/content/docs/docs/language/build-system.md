@@ -197,6 +197,9 @@ headers that the header includes), `macros:` (C macros to read it with) and `tar
 - `output` is a `.maxon` file below the source root that the build compiles, in a directory that the build reads.
 - **A target takes one entry for each output.** An entry with `target:` is for that target alone, and one without is for
   every target.
+- **An entry compares one foreign type**, the one called `name` in `output`. Another foreign type of the program that names
+  the entry's library is compared with no header, which `build`, `run`, `test`, `check` and `lint` say at the type: give it
+  an entry of its own.
 - An entry whose header or library is not there fails the build ([E3939](/docs/cli/error-codes/#e3939--foreignentry)). To build where
   they are absent, as on a machine without the library's SDK, leave the entry out of the list: the build then compiles the
   declarations as they are.

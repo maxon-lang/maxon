@@ -130,7 +130,7 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			quiet(ident, gated) then session.questionsLapsed(ident, gated: gated)
 			judge(arrival) then judgeRead(session, arrival: arrival)
-			headersRead(ident) then session.headersRead(ident)
+			headersRead(ident, isFound) then session.headersRead(ident, isFound: isFound)
 		end 'event'
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
@@ -297,6 +297,8 @@ type ProjectEntry
 	var stop as Option with projectfile.StopRequest.handle
 	// reading is the request that stops the reading of C headers that goes beside the project's checks (HeaderReading).
 	var reading as Option with projectfile.StopRequest.handle
+	// changedUnderReading is whether the project was superseded since the reading that goes began.
+	var changedUnderReading as bool
 	var snapshot as Option with frozen with Snapshot
 	// Built on demand. Only a check whose snapshot we accept invalidates the indexes.
 	var useIndex as Option with frozen with UseIndex
@@ -309,7 +311,7 @@ type ProjectEntry
 	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, reading: Option.none, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, reading: Option.none, changedUnderReading: false, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -329,6 +331,7 @@ type ProjectEntry
 	// supersede marks the project due, and asks its running check to stop: what that check finds is of texts no longer current.
 	function supersede(mutates self)
 		due = true
+		if reading.isSome() then changedUnderReading = true
 		match stop 'stop'
 			some(request) then request.requestStop()
 			none then return
@@ -488,7 +491,7 @@ union SessionEvent
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 	quiet(ident ProjectIdent, gated bool)
 	judge(arrival RelayArrival)
-	headersRead(ident ProjectIdent)
+	headersRead(ident ProjectIdent, isFound bool)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
@@ -635,9 +638,9 @@ end 'checkedEvent'
 
 // headersEvent reads the headers that reading is of, beside the session.
 function headersEvent(ident ProjectIdent, consumes reading HeaderReading, consumes stop projectfile.StopRequest.handle, consumes records DiskRecords.handle) returns SessionEvent
-	reading.read(stop, records: records)
+	let isFound = reading.read(stop, records: records)
 	stop.requestStop()
-	return SessionEvent.headersRead(ident)
+	return SessionEvent.headersRead(ident, isFound: isFound)
 end 'headersEvent'
 
 type Session
@@ -1735,22 +1738,24 @@ type Session
 		let request = spawn projectfile.StopRequest.create()
 		if at >= projects.count() then panic("Session.startReading: a placement dropped the project")
 		projects.get(at).reading = Option.some(request.handle.clone())
+		projects.get(at).changedUnderReading = false
 		events.push(async headersEvent(projects.get(at).ident, reading: reading, stop: request.handle.clone(), records: records.clone()))
 		sources.push(EventSource.headers(request))
 	end 'startReading'
 
-	// headersRead takes in the end of a reading of C headers of the project ident, which is then checked again.
-	function headersRead(mutates self, ident ProjectIdent)
+	// headersRead takes in the end of a reading of C headers of the project ident, which is then checked again. One that found
+	// nothing asks for no check of its own, which would ask for the same reading without pause, unless a change came while it went.
+	function headersRead(mutates self, ident ProjectIdent, isFound bool)
 		match self.projectPlace(ProjectKey.ident(ident)) 'held'
-			some(at) then self.readingEnded(at)
+			some(at) then self.readingEnded(at, isFound: isFound)
 			none then return
 		end 'held'
 	end 'headersRead'
 
-	function readingEnded(mutates self, at Count)
+	function readingEnded(mutates self, at Count, isFound bool)
 		if at >= projects.count() then panic("Session.readingEnded: no project is at the place")
 		projects.get(at).reading = Option.none
-		projects.get(at).supersede()
+		if isFound or projects.get(at).changedUnderReading then projects.get(at).supersede()
 	end 'readingEnded'
 
 	// startCheck is the one door of a project's checks: it begins a check of the project at `at`, of buffers over the disk,
@@ -2012,7 +2017,7 @@ type Session
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
 			resolved(ident, ending) then self.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
-			headersRead(ident) then self.headersRead(ident)
+			headersRead(ident, isFound) then self.headersRead(ident, isFound: isFound)
 			client or
 			quiet or
 			judge panic("Session.takeIn: only a check, a run, a generate or a reading of headers is taken in")

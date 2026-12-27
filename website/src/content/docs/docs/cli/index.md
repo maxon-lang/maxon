@@ -634,7 +634,9 @@ target (E3104); on another host than the program's, `--target=` with `--library=
 [C libraries](/docs/cli/project-structure/#c-libraries) and no `--header=` is given, each entry for the target is compared with its header and its
 library's file as [`maxon check` compares it](/docs/cli/project-structure/#checking-without-writing): the header, the library's file, `includes:`,
 `macros:` and `only:` come from the entry, the header is read anew, and nothing is written. What the declarations lack is
-E3938, what differs E3937, what cannot be read E3939, and what the header does not decide is a `warning:` line. The report
+E3938, what differs E3937, what cannot be read E3939, and what the header does not decide is a `warning:` line. The
+condition of each function that agrees only on one is a line at its declaration, on standard output, and with `--json` on
+standard error, being no part of the document. The report
 below, as text or as JSON, is then of the foreign types that no entry covers, and lists none where the entries cover them all;
 a `--library=` file is for those types alone. With `--header=` no entry is taken: every foreign type is checked as the
 command line says.
@@ -1112,6 +1114,7 @@ header.
 header that the library exports and that a declaration can be written of, those that `--only=` gives where it is given,
 that the foreign type called `--type=` in that file does not declare. With them go the declarations that they use, the
 constants that a new file would hold, and any type that a file of the directory names, where no file of the directory declares it. A
+name that a declaration writes with its module (`shapes.point`) is that module's, and is not lacking. A
 function is known by its C name and any other declaration by its name: what the directory declares stands as it is, in
 whichever of its files it is, and a function that you delete is added again by the next run that asks for it, a
 constant by the next run.
@@ -1301,6 +1304,8 @@ program's own diagnostics are those of the program with what `maxon build` would
   request, with no notification, and says what it said before until the new reading has ended.
 - An edit of a text stops no reading. A reading stops when its project leaves the session and when the session ends, and nothing
   is kept of it.
+- A header or library that changes while it is read is read once more. Where it changes again, the other libraries are read
+  without it, and it is read at the next check of the project, which a change brings.
 - Where an agreement that a build kept holds, the header is read only once the declarations or the program are no longer those of
   the agreement.
 - The header and the library of each entry are inputs of the project file's run, as those that it declares in `inputs`, so an

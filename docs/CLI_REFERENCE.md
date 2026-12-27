@@ -630,7 +630,9 @@ target (E3104); on another host than the program's, `--target=` with `--library=
 [C libraries](#c-libraries) and no `--header=` is given, each entry for the target is compared with its header and its
 library's file as [`maxon check` compares it](#checking-without-writing): the header, the library's file, `includes:`,
 `macros:` and `only:` come from the entry, the header is read anew, and nothing is written. What the declarations lack is
-E3938, what differs E3937, what cannot be read E3939, and what the header does not decide is a `warning:` line. The report
+E3938, what differs E3937, what cannot be read E3939, and what the header does not decide is a `warning:` line. The
+condition of each function that agrees only on one is a line at its declaration, on standard output, and with `--json` on
+standard error, being no part of the document. The report
 below, as text or as JSON, is then of the foreign types that no entry covers, and lists none where the entries cover them all;
 a `--library=` file is for those types alone. With `--header=` no entry is taken: every foreign type is checked as the
 command line says.
@@ -1108,6 +1110,7 @@ header.
 header that the library exports and that a declaration can be written of, those that `--only=` gives where it is given,
 that the foreign type called `--type=` in that file does not declare. With them go the declarations that they use, the
 constants that a new file would hold, and any type that a file of the directory names, where no file of the directory declares it. A
+name that a declaration writes with its module (`shapes.point`) is that module's, and is not lacking. A
 function is known by its C name and any other declaration by its name: what the directory declares stands as it is, in
 whichever of its files it is, and a function that you delete is added again by the next run that asks for it, a
 constant by the next run.
@@ -1297,6 +1300,8 @@ program's own diagnostics are those of the program with what `maxon build` would
   request, with no notification, and says what it said before until the new reading has ended.
 - An edit of a text stops no reading. A reading stops when its project leaves the session and when the session ends, and nothing
   is kept of it.
+- A header or library that changes while it is read is read once more. Where it changes again, the other libraries are read
+  without it, and it is read at the next check of the project, which a change brings.
 - Where an agreement that a build kept holds, the header is read only once the declarations or the program are no longer those of
   the agreement.
 - The header and the library of each entry are inputs of the project file's run, as those that it declares in `inputs`, so an
@@ -2438,7 +2443,9 @@ writes. A build that finds it held says `waiting for another build to write C de
 **The comparison.** As the compile ends, and before the output is placed, the declarations are compared with the header and
 the library's file, as [`safeffi check`](#checking-foreign-declarations) compares them, except that the entry's library file
 alone is looked in, with no search of the system's directories. A declaration that is not what C has is
-[E3937](../maxon-bin/diag/codes.tsv#e3937), at the declaration. An entry that cannot be read is
+[E3937](../maxon-bin/diag/codes.tsv#e3937), at the declaration. Where a `--define` or a `defines` pair sets the name that
+a type's `has library` reads and the entry's file answers for no library of the type, the error names the define, which is
+what to change. An entry that cannot be read is
 [E3939](../maxon-bin/diag/codes.tsv#e3939), at the place in the header where the reader stopped, and otherwise at the project
 file. Both fail the build, and the executable of the build before stays. What the header does not decide is a `warning:`
 line at the declaration, and the build goes on.
@@ -2449,6 +2456,20 @@ entry's one needs, so it is a `warning:` line at every compile that names each s
 Windows the DLL alone is looked in, so there it is always E3937. A function of the system's C library is declared in a
 foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
 error says so.
+
+**What else a comparison says** refutes nothing and fails nothing:
+
+- **A type that no entry covers.** An entry compares one foreign type. Another foreign type of the program that names the
+  entry's library is compared with no header: `build`, `run`, `test`, `check` and `lint` say so in a `warning:` line at the
+  type, and an entry of its own compares it. `maxon safeffi check` reports it among the types that no entry covers. The
+  editor says nothing of it.
+- **A name that is taken.** Where the declarations hold a name for something else than the header means by it, or the
+  foreign type has a member of a function's name, what needs the name is not added. Every command that compares says so at
+  each run, on standard error, in the words of `safeffi generate` under a `warning:` line that names the file and the entry.
+  A compile that takes an agreement says it too.
+- **A condition.** A declaration that agrees only on a condition (`agrees if C writes nothing to ...`) is the choice that
+  was made at its mark, and `build`, `run`, `test`, `check` and `lint` say nothing of it.
+  `maxon safeffi check <dir>` shows the conditions of the types that entries cover.
 
 ##### Checking without writing
 

@@ -1,0 +1,81 @@
+// An entry compares one foreign type. Another type of the program that names the entry's library is compared by nobody, which every
+// command that compares says, at the type, and `safeffi check` reports apart as a type that no entry covers.
+
+let SecondName = "src/second/Second.maxon"
+
+function secondTotal() returns String
+	return "foreign type Second has library \"{HostTotalLibrary}\"\n\tforeign function total(a CDouble) returns CDouble\nend 'Second'\n"
+end 'secondTotal'
+
+// SecondUse and ThirdUse give each type a live use, without which a lint refuses it.
+let SecondUse = "export function seconded() returns String\n\tvar lib = try Second.open() otherwise panic(\"the library does not open\")\n\tlet made = try lib.total(2.0) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'seconded'\n"
+
+let ThirdUse = "export function thirded() returns String\n\tvar lib = try Third.open() otherwise return \"none\"\n\tlet made = try lib.total(2, b: 3) otherwise panic(\"total failed\")\n\tlib.close()\n\treturn \"\{made\}\"\nend 'thirded'\n"
+
+// callingAll is the program that uses the three types, after the text greeting.
+function callingAll(greeting String) returns String
+	return "function main() returns ExitCode\n\tprint(\"{greeting}\{clib.sum()\} \{second.seconded()\} \{third.thirded()\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'callingAll'
+
+// A type over a library that no entry names is not said.
+let ThirdName = "src/third/Third.maxon"
+
+let ThirdTotal = "foreign type Third has library \"elsewhere.library\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Third'\n"
+
+function secondSaid() returns String
+	return "`Second` names {HostTotalLibrary}, the library of a C library of the project, and no entry covers it: it is not compared with a header; an entry of its own compares it"
+end 'secondSaid'
+
+// secondAt is the line that says it, at line of the file name.
+function secondAt(name String, line String) returns String
+	return "warning: {placeIn(name, at: line)}{secondSaid()}"
+end 'secondAt'
+
+function stagedWithSecond(name String) returns ForeignBuild
+	var more = declaring(TotalRow)
+	more.push(harness.TreeFile.make(SecondName, content: secondTotal()))
+	more.push(harness.TreeFile.make(ThirdName, content: ThirdTotal))
+	return ForeignBuild.stagedIn(name, more: more)
+end 'stagedWithSecond'
+
+// expectSaidOnce holds said to say line once, and nothing of the type over another library.
+function expectSaidOnce(said String, line String, what String) throws TestFailure
+	try Expect.equal(said.split(line).count(), expected: PiecesAroundOneMention, message: "{what} does not say `{line}` once:\n{said}")
+	try Expect.isFalse(said.contains("`Third`"), message: "{what} says of a type over another library:\n{said}")
+end 'expectSaidOnce'
+
+test 'each command that compares says that a second type of an entry\'s library is not compared'
+	let project = stagedWithSecond("second-type")
+	project.write("src/second/uses.maxon", content: SecondUse)
+	project.write("src/third/uses.maxon", content: ThirdUse)
+	project.write(ForeignMainName, content: callingAll(""))
+	project.stageTest()
+	let line = secondAt(SecondName, line: "1:1")
+	try expectSaidOnce(try project.built("the build"), line: line, what: "the build")
+	project.write(ForeignMainName, content: callingAll("again "))
+	try expectSaidOnce(try project.expectSkipped("the build that takes the agreement"), line: line, what: "the build that takes the agreement")
+	for words in [[harness.CheckCommandName, "src"], [LintCommandName, "src"]] 'reading'
+		let what = "`maxon {words.joined(separator: " ")}`"
+		try expectSaidOnce(try project.expectAccepted(words, what: what), line: line, what: what)
+	end 'reading'
+	// `maxon test` names a file of the program by its whole path.
+	try expectSaidOnce(try project.tested("`maxon test`"), line: "{placeIn(SecondName, at: "1:1")}{secondSaid()}", what: "`maxon test`")
+	project.discard()
+end 'each command that compares says that a second type of an entry\'s library is not compared'
+
+test 'a second type is said once where two entries name one library'
+	let entries = "{totalEntry()}, ForeignLibrary.create(\"More\", header: \"c/more.h\", library: \"{HostTotalLibrary}\", output: \"src/more/decls.maxon\")"
+	let more = [harness.TreeFile.make(ForeignDeclarationsName, content: declaredTotals(TotalRow)), harness.TreeFile.make(SecondName, content: secondTotal()), harness.TreeFile.make("c/more.h", content: OneTotalHeader), harness.TreeFile.make("src/more/decls.maxon", content: "foreign type More has library \"{HostTotalLibrary}\"\n{TotalRow}end 'More'\n")]
+	let project = ForeignBuild.stagedIn("second-type-two-entries", project: foreignProject(entries), more: more)
+	try expectSaidOnce(try project.built("the build"), line: secondAt(SecondName, line: "1:1"), what: "the build")
+	project.discard()
+end 'a second type is said once where two entries name one library'
+
+// A build would add a function to `Total` above `Second`, and the check compiles that text, whose lines are not the disk's.
+test 'check places a second type below declarations that lack something at its line on disk'
+	let both = "{declaredTotals(TotalRow)}{secondTotal()}"
+	let project = ForeignBuild.stagedIn("second-type-below", header: BothTotalsHeader, more: [harness.TreeFile.make(ForeignDeclarationsName, content: both)])
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3938", wanted: ["`total_of_every_row`"], what: "the check of a type below one that lacks")
+	try expectSaidOnce(said, line: secondAt(ForeignDeclarationsName, line: "4:1"), what: "the check of a type below one that lacks")
+	project.discard()
+end 'check places a second type below declarations that lack something at its line on disk'

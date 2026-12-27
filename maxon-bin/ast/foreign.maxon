@@ -189,13 +189,14 @@ function isForeignPointer(p Project, ms ModuleState, t TypeID) returns bool
 end 'isForeignPointer'
 
 // ForeignLibrary is a library that the clause of a foreign type names at the node `at` of the declaring module, or none where
-// that element is no text the compile knows.
+// that element is no text the compile knows. constant is the one that the text stands in, none where the clause writes it.
 export type ForeignLibrary
 	export var at as NodeID
 	export var name as Option with String
+	export var constant as Option with DeclRef
 
-	static function make(at NodeID, consumes name Option with String) returns ForeignLibrary
-		return ForeignLibrary{at: at, name: name}
+	static function make(at NodeID, consumes name Option with String, consumes constant Option with DeclRef) returns ForeignLibrary
+		return ForeignLibrary{at: at, name: name, constant: constant}
 	end 'make'
 end 'ForeignLibrary'
 
@@ -207,25 +208,25 @@ export typealias ForeignLibraries = Array with ForeignLibrary
 export function foreignLibraries(p Project, ms ModuleState, module diag.ModuleID, td TypeDecl) returns Option with ForeignLibraries
 	var out = ForeignLibraries.create(0)
 	var seen = DeclRefList.create(0)
-	if not readClause(p, ms: ms, module: module, e: td.library, at: td.library, inArray: false, seen: seen, out: out) then return Option.none
+	if not readClause(p, ms: ms, module: module, e: td.library, at: td.library, inArray: false, constant: Option.none, seen: seen, out: out) then return Option.none
 	return Option.some(out)
 end 'foreignLibraries'
 
 // readClause adds to out what e, an expression of module, names, and is false where a name of it binds nothing. at is the
 // node of the declaring module that a refusal of it points at.
-function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, at NodeID, inArray bool, mutates seen DeclRefList, mutates out ForeignLibraries) returns bool
+function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, at NodeID, inArray bool, consumes constant Option with DeclRef, mutates seen DeclRefList, mutates out ForeignLibraries) returns bool
 	let tree = treeOf(p, ms: ms, module: module)
 	let kind = tree.kindOf(e)
 	if kind == NodeKind.strLit and tree.strIsPlain(strLitPartsRef(tree, id: e)) 'literal'
-		out.push(ForeignLibrary.make(at, name: Option.some(strPartsText(tree, partsRef: strLitPartsRef(tree, id: e)))))
+		out.push(ForeignLibrary.make(at, name: Option.some(strPartsText(tree, partsRef: strLitPartsRef(tree, id: e))), constant: constant.clone()))
 		return true
 	end 'literal'
-	if kind == NodeKind.castExpr then return readClause(p, ms: ms, module: module, e: castExprE(tree, id: e), at: at, inArray: inArray, seen: seen, out: out)
+	if kind == NodeKind.castExpr then return readClause(p, ms: ms, module: module, e: castExprE(tree, id: e), at: at, inArray: inArray, constant: constant.clone(), seen: seen, out: out)
 	if kind == NodeKind.collectionLitExpr and not inArray and tree.listLen(collectionLitExprValuesRef(tree, id: e)) == 0 'array'
 		let elements = collectionLitExprElemsRef(tree, id: e)
 		for i in 0 upto tree.listLen(elements) 'elements'
 			let element = tree.listAt(elements, index: i) as NodeID
-			if not readClause(p, ms: ms, module: module, e: element, at: element if module == ms.module else at, inArray: true, seen: seen, out: out) then return false
+			if not readClause(p, ms: ms, module: module, e: element, at: element if module == ms.module else at, inArray: true, constant: constant.clone(), seen: seen, out: out) then return false
 		end 'elements'
 		return true
 	end 'array'
@@ -236,12 +237,12 @@ function readClause(p Project, ms ModuleState, module diag.ModuleID, e NodeID, a
 		if ref.module != diag.stdlibID and declKindOf(p, ref: ref) == DeclKind.constDecl and not holdsRef(seen, ref: ref) 'constant'
 			// seen holds the constants on the way to this one, so that a constant may stand twice in an array.
 			seen.push(ref.clone())
-			let read = readClause(p, ms: ms, module: ref.module, e: constantValueNode(p, ref: ref), at: at, inArray: inArray, seen: seen, out: out)
+			let read = readClause(p, ms: ms, module: ref.module, e: constantValueNode(p, ref: ref), at: at, inArray: inArray, constant: Option.some(ref.clone()), seen: seen, out: out)
 			_ = try seen.pop() otherwise panic("readClause: the constant just pushed")
 			return read
 		end 'constant'
 	end 'name'
-	out.push(ForeignLibrary.make(at, name: Option.none))
+	out.push(ForeignLibrary.make(at, name: Option.none, constant: constant))
 	return true
 end 'readClause'
 

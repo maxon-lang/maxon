@@ -183,11 +183,19 @@ type DeclarationsPlan
 		end 'lack'
 	end 'isMarked'
 
+	// taken is what a name of the directory's declarations keeps out of them (takenLines), empty where none does.
+	function taken() returns String
+		return match lack 'lack'
+			file gives ""
+			additions(additions, _, _, _, _) gives takenLines(additions.asked)
+		end 'lack'
+	end 'taken'
+
 	// declaredWhole is the digest of what the directory declares, where the plan leaves nothing to add, to finish or to mend by hand.
 	function declaredWhole() returns Option with table.Digest
 		return match lack 'lack'
 			file gives Option.none
-			additions(additions, present, _, _, marks) gives Option.some(present.declared.digest()) if additions.isEmpty() and marks.isEmpty() and additions.asked.apart.isEmpty() else Option.none
+			additions(additions, present, _, _, marks) gives Option.some(present.declared.digest()) if additions.isEmpty() and marks.isEmpty() else Option.none
 		end 'lack'
 	end 'declaredWhole'
 
@@ -563,7 +571,7 @@ function comparedAdditions(plans DeclarationsPlans, place ProgramPlace, options 
 	if errs.count() > 0 then return CheckedAdditions.uncompiled(errs)
 	var entries = CheckedDirectories.create(0)
 	for plan in plans 'entries'
-		entries.push(comparedEntry(ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output), line: plan.line, reading: plan.reading, options: checked))
+		entries.push(comparedEntry(ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output, options: options), line: plan.line, reading: plan.reading, options: checked))
 	end 'entries'
 	return CheckedAdditions.compared(entries)
 end 'comparedAdditions'
@@ -578,13 +586,17 @@ function comparedEntry(program ComparedProgram, line GenerationLine, reading For
 	for declared in program.types 'types'
 		types.push(declared.lookedUpIn(directory))
 	end 'types'
-	var named = NamedLibraries.create(0)
-	named.push(reading.library.clone())
-	let none = StringArray.create(0)
-	let search = LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: line.headers.asker)
-	let findings = lookedUp(types, search: search, disk: LibraryDisk.new())
+	let findings = lookedUp(types, search: entrySearch(line, library: reading.library, options: options), disk: LibraryDisk.new())
 	return CheckedDirectory.compared(findings, headers: entryHeaders(program, line: line, reading: reading, options: options, bare: bare))
 end 'comparedEntry'
+
+// entrySearch takes the library file of line alone, and searches no directory of the host.
+function entrySearch(line GenerationLine, library NamedLibrary, options Options) returns LibrarySearch
+	var named = NamedLibraries.create(0)
+	named.push(library.clone())
+	let none = StringArray.create(0)
+	return LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: line.headers.asker)
+end 'entrySearch'
 
 // entryHeaders is the comparison of program with the header of line.
 function entryHeaders(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options, bare KeptBare) returns HeaderReport

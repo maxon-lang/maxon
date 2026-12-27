@@ -207,7 +207,9 @@ writes. A build that finds it held says `waiting for another build to write C de
 **The comparison.** As the compile ends, and before the output is placed, the declarations are compared with the header and
 the library's file, as [`safeffi check`](/docs/cli/#checking-foreign-declarations) compares them, except that the entry's library file
 alone is looked in, with no search of the system's directories. A declaration that is not what C has is
-[E3937](/docs/cli/error-codes/#e3937--foreigndiffers), at the declaration. An entry that cannot be read is
+[E3937](/docs/cli/error-codes/#e3937--foreigndiffers), at the declaration. Where a `--define` or a `defines` pair sets the name that
+a type's `has library` reads and the entry's file answers for no library of the type, the error names the define, which is
+what to change. An entry that cannot be read is
 [E3939](/docs/cli/error-codes/#e3939--foreignentry), at the place in the header where the reader stopped, and otherwise at the project
 file. Both fail the build, and the executable of the build before stays. What the header does not decide is a `warning:`
 line at the declaration, and the build goes on.
@@ -218,6 +220,20 @@ entry's one needs, so it is a `warning:` line at every compile that names each s
 Windows the DLL alone is looked in, so there it is always E3937. A function of the system's C library is declared in a
 foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
 error says so.
+
+**What else a comparison says** refutes nothing and fails nothing:
+
+- **A type that no entry covers.** An entry compares one foreign type. Another foreign type of the program that names the
+  entry's library is compared with no header: `build`, `run`, `test`, `check` and `lint` say so in a `warning:` line at the
+  type, and an entry of its own compares it. `maxon safeffi check` reports it among the types that no entry covers. The
+  editor says nothing of it.
+- **A name that is taken.** Where the declarations hold a name for something else than the header means by it, or the
+  foreign type has a member of a function's name, what needs the name is not added. Every command that compares says so at
+  each run, on standard error, in the words of `safeffi generate` under a `warning:` line that names the file and the entry.
+  A compile that takes an agreement says it too.
+- **A condition.** A declaration that agrees only on a condition (`agrees if C writes nothing to ...`) is the choice that
+  was made at its mark, and `build`, `run`, `test`, `check` and `lint` say nothing of it.
+  `maxon safeffi check <dir>` shows the conditions of the types that entries cover.
 
 #### Checking without writing
 
