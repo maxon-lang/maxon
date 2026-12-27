@@ -1,0 +1,92 @@
+// A dump lists no green thread that another thread runs, though the thread that writes it names it too. The state is made by hand: a
+// thread of the test's writes the green thread into its own context, as the context of a thread holds it in leaveGreen between a park's
+// change of the status and the store that lets go, while another thread may run the green thread already. The window is a few steps long,
+// so a search of schedules seldom has a dump in it.
+// with: runtime/signals
+// with: runtime/threads
+// Windows has no signals to ask the dump by.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a green thread that runs is not listed
+// model-harness: processors 1 2 3, steps 687664
+
+// The words the parties share: the green thread that runs, how many turns it has taken, the unit that it gives main as it starts its turns,
+// and one that nobody gives.
+let testGreenOffset = 0 as Count
+
+let testTurnsOffset = 8 as Count
+
+let testStartedOffset = 16 as Count
+
+let testNeverOffset = 24 as Count
+
+let testRecordBytes = 32 as Count
+
+let testNanos = 1000000 as Count
+
+let testListed = 10 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let scheduler = schedulerOfThread()
+		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("testDumped"))
+		let shared = alloc(testRecordBytes)
+		fillWords(shared, bytes: testRecordBytes, word: 0)
+		let g = greenSpawn(__Raw.codeAddress("testRuns"))
+		greenSetArgument(g, index: 0, value: shared)
+		__Raw.storeRelease(shared, offset: testGreenOffset, value: g)
+		greenReady(g)
+		greenSemAcquire(__Raw.wrappingAdd(shared, right: testStartedOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+		// From here on the green thread stays where it runs, on a thread made before the writer's, so that the list of the threads has the
+		// writer's first.
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testWriter"), argument: shared)
+		// Main waits without a processor, so that the green thread runs on one with any count of them.
+		greenSemAcquire(__Raw.wrappingAdd(shared, right: testNeverOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	#endif
+	return 1
+end 'main'
+
+#if os(Linux) or os(macOS)
+	// testRuns yields once, so that its switch record holds a stop of its own, then takes turns for good.
+	function testRuns(g Count) returns Count
+		let shared = greenArgument(g, index: 0)
+		greenYield()
+		greenSemRelease(__Raw.wrappingAdd(shared, right: testStartedOffset), handoff: false)
+		while true 'turns'
+			testTurn(shared)
+		end 'turns'
+		return 0
+	end 'testRuns'
+
+	function testTurn(shared Count)
+		_ = __Raw.atomicAdd(shared, offset: testTurnsOffset, value: 1)
+	end 'testTurn'
+
+	function testWriter(context Count) returns Count
+		setThreadIdentity(context)
+		let shared = testThreadArgument(context)
+		let turns = __Raw.loadAcquire(shared, offset: testTurnsOffset)
+		while __Raw.loadAcquire(shared, offset: testTurnsOffset) == turns 'waits'
+			threadNap(testNanos)
+		end 'waits'
+		__Raw.storeRelease(context, offset: contextGreenOffset, value: __Raw.loadAcquire(shared, offset: testGreenOffset))
+		signalThread(__Raw.loadWord(context, offset: contextThreadOffset), signal: dumpSignal)
+		while true 'sleeps'
+			threadNap(testNanos)
+		end 'sleeps'
+		return 0
+	end 'testWriter'
+
+	// testDumped is what the handler of SIGQUIT calls on the writer.
+	function testDumped(signalContext Count, scheduler Count)
+		let context = __Raw.threadContext()
+		let shared = testThreadArgument(context)
+		__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context or set)
+		freezeWorld(scheduler, writer: context)
+		let line = traceLine(__Raw.frameBuffer(traceListBytes))
+		dumpThreads(line, scheduler: scheduler, registers: signalContext, own: noListingFrame, now: 0)
+		if __Raw.loadWord(__Raw.loadAcquire(shared, offset: testGreenOffset), offset: greenTracedOffset) == set then __Raw.exitProcess(testListed)
+		writeText(standardSlot(standardOutputStream), text: "a green thread that runs is not listed\n")
+		__Raw.exitProcess(0)
+	end 'testDumped'
+#endif

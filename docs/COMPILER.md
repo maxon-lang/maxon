@@ -8353,7 +8353,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     `-`, and the new lines, one after each `+` (none where the fault deletes). The text after the mark is the line exactly, tabs
     and all, and a mark alone is an empty line. The old lines must stand in the file once, as whole lines. `red` is a text that
     the first line of the report of a red seed holds. `seeds` is how many seeds, from 1, may find the fault with that text,
-    at most 2000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
+    at most 10000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where no test of
     `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (where the
