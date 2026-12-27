@@ -443,11 +443,7 @@ let callAlignment = 16 as Count
 // doorLeaves goes on the worker's stack where a door's frame is on the stack of the green thread that the context names.
 function doorLeaves(mutates m Machine, context Count, frame Count)
 	let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
-	if m.halted() or green == 0 then return
-	let switched = ir.wrapAdd(green, b: greenSwitchOffset)
-	// Another thread may have the green thread go over to another stack meanwhile: the word is that of one stack or the other, and nothing rests on which.
-	let span = m.loadAs(ir.wrapAdd(switched, b: stackRecordSpanOffset), width: ir.RawWidth.width64, how: AccessClass.relaxed)
-	if m.halted() or frame >= ir.wrapSub(span, b: span mod stackClassUnit) or frame < spanLow(span) then return
+	if m.halted() or green == 0 or not onStackByDoorBounds(m, green: green, frame: frame) then return
 	let worker = ir.wrapAdd(context, b: contextSwitchOffset)
 	let kept = m.loadWord(ir.wrapAdd(worker, b: switchSpOffset))
 	let workerFp = m.loadWord(ir.wrapAdd(worker, b: switchRbpOffset))
@@ -457,6 +453,25 @@ function doorLeaves(mutates m Machine, context Count, frame Count)
 	m.push(workerFp)
 	m.thread.regs.setFp(m.thread.regs.sp())
 end 'doorLeaves'
+
+// onStackByDoorBounds is whether a door's frame is on the stack of a green thread, by the words and the test of the backend's DoorBounds.
+function onStackByDoorBounds(mutates m Machine, green Count, frame Count) returns bool
+	let stack = match backend.doorBounds() 'bounds'
+		span(at) gives stackOfSpan(doorWord(m, address: ir.wrapAdd(green, b: at)))
+		ends(low, high) gives StackSpan.make(doorWord(m, address: ir.wrapAdd(green, b: low)), high: doorWord(m, address: ir.wrapAdd(green, b: high)))
+	end 'bounds'
+	return not m.halted() and ir.wrapSub(ir.wrapSub(stack.high, b: frame), b: 1) < ir.wrapSub(stack.high, b: stack.low)
+end 'onStackByDoorBounds'
+
+function stackOfSpan(span Count) returns StackSpan
+	return StackSpan.make(spanLow(span), high: spanEnd(span))
+end 'stackOfSpan'
+
+// doorWord is a word of a green thread's record that a door reads. Another thread may have the green thread go over to another stack
+// meanwhile: the word is that of one stack or the other.
+function doorWord(mutates m Machine, address Count) returns Count
+	return m.loadAs(address, width: ir.RawWidth.width64, how: AccessClass.relaxed)
+end 'doorWord'
 
 function doorBack(mutates m Machine)
 	let frame = m.thread.regs.of(backend.doorFrame)
