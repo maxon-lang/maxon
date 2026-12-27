@@ -1,0 +1,67 @@
+// Two signals that wait together are given together: the system enters the first one's handler, and where that lets the second through, it stops
+// the handler before its first instruction. The preemption signal finds a watched signal's handler there, on the signal stack, with the
+// green thread's registers but for the stack pointer and the arguments: it stops nothing and changes no return, and the ask stands.
+// with: runtime/cpuprofiles
+// with: runtime/looks
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the watched signal's handler was stopped at its start: yes
+//> the ask stands: yes, and no return was changed: yes
+//> the watched signal came: yes
+
+let testStoppedOffset = 0 as Count
+
+let testAskedOffset = 8 as Count
+
+let testReturnOffset = 16 as Count
+
+let testWordsBytes = 24 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		let watch = osInterruptWatch(signalBit(interruptSignal), record: 0)
+		if watch == interruptRefused then panic("the system refused the action of a watch")
+		let scheduler = schedulerOfThread()
+		// The one ask is the test's.
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		let context = __Raw.threadContext()
+		let words = keep(testWordsBytes)
+		fillWords(words, bytes: testWordsBytes, word: 0)
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: words)
+		let code = __Raw.loadWord(context, offset: contextSignalCodeOffset)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testInHandler"))
+		let both = signalSetBit(interruptSignal) or signalSetBit(preemptionSignal)
+		if not changeSignalMask(signalMaskAdds, set: both) then panic("the signals could not be blocked")
+		signalOwnThread(interruptSignal)
+		signalOwnThread(preemptionSignal)
+		_ = unblockSignals(both)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: code)
+		releaseMonitor(scheduler)
+		reportIs("the watched signal's handler was stopped at its start", ok: __Raw.loadWord(words, offset: testStoppedOffset) == interruptHandlerAddress())
+		print("the ask stands: {testWord(__Raw.loadWord(words, offset: testAskedOffset) == set)}, and no return was changed: {testWord(__Raw.loadWord(words, offset: testReturnOffset) == noReturnSlot)}\n")
+		reportIs("the watched signal came", ok: osInterruptCancel(watch) == signalBit(interruptSignal))
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testWord(holds bool) returns String
+		return "yes" if holds else "no"
+	end 'testWord'
+
+	// testInHandler is what the preemption signal's handler calls, with an ask that stands.
+	function testInHandler(signalContext Count)
+		let context = __Raw.threadContext()
+		let words = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		__Raw.storeWord(words, offset: testStoppedOffset, value: stoppedRegister(signalContext, register: SignalRegister.pc))
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		preemptSignal(signalContext)
+		__Raw.storeWord(words, offset: testAskedOffset, value: __Raw.loadAcquire(g, offset: greenPreemptOffset))
+		__Raw.storeWord(words, offset: testReturnOffset, value: __Raw.loadWord(g, offset: greenReturnSlotOffset))
+	end 'testInHandler'
+#endif

@@ -2,8 +2,8 @@
 // up, by force_sig_fault's rules, and one sent to it at its next point of delivery, the boundary of an instruction of the IR,
 // which is its return from a system call too, through its action: a handler runs on a frame of the kernel's (sigframe.maxon), and
 // rt_sigreturn goes back to the code the signal stopped. Routines and intrinsic code take no sent signal, but for the code that an entry
-// check calls at its start (ir.growsStack), and whatever code a handler goes back to (signalsOnReturn): one waits for the next instruction of
-// the IR.
+// check calls at its start (ir.growsStack), and whatever code the kernel gives a thread, a handler or what one goes back to
+// (signalOnGivenCode): one waits for the next instruction of the IR.
 
 // Interruption is what becomes of a call whose wait a signal broke off: it is made again, it fails with EINTR, or its wait goes on
 // to its deadline.
@@ -200,29 +200,25 @@ extension Machine
 		end 'taken'
 	end 'signalAtStart'
 
-	// signalsOnReturn has the running thread, which rt_sigreturn has given the code of kind at its pc, take the signals that the mask of the
-	// handler held, and is true where it took one or gave the processor away before: the kernel gives them before the code runs an
-	// instruction. The one of a function of the IR that goes on in its body is its next boundary.
-	function signalsOnReturn(mutates self, consumes kind CodeKind, entry Count) returns bool
+	// signalOnGivenCode has the running thread, which the kernel has given the code of kind at its pc, take the first signal that its mask lets
+	// through there, and is true where it took one or gave the processor away before: the kernel gives them all before the code runs an
+	// instruction, each on the frame of the one before. The one of a function of the IR that goes on in its body is its next boundary.
+	function signalOnGivenCode(mutates self, consumes kind CodeKind, entry Count) returns bool
 		if not self.signalDue() or (kind.irFunction().isSome() and thread.pc != entry) 'none'
-			thread.handlerOver = false
+			thread.codeGiven = false
 			return false
 		end 'none'
 		if self.switchesAt(SwitchPoint.signalEntry) then return true
-		thread.handlerOver = false
 		thread.running = match consumes kind 'kind'
 			irCode gives Running.irRunning
 			intrinsicCode(symbol) gives Running.intrinsicRunning(symbol)
 			routineCode or
 			unloweredCode or
-			dataBytes gives panic("model: a handler went back to code that is not resumable")
+			dataBytes gives panic("model: the kernel gave a thread code that no signal stops at its start")
 		end 'kind'
-		let pc = thread.pc
-		while thread.pc == pc and not self.halted() and self.signalDue() 'due'
-			self.signalAtStart()
-		end 'due'
+		self.signalAtStart()
 		return true
-	end 'signalsOnReturn'
+	end 'signalOnGivenCode'
 
 	function stopped(mutates self, signal Count)
 		self.gap(GapKind.unmodelled, what: "the stop of the process by the signal {signal}")
@@ -313,6 +309,7 @@ extension Machine
 		self.handlerEntered(thread.regs.sp(), pc: pc, frame: place.frame, restorer: action.restorer, context: place.ucontext())
 		thread.regs.setSp(place.frame)
 		thread.pc = action.handler
+		thread.codeGiven = true
 		thread.inFrame = false
 		self.preemptHandlerEntered(signal, ucontext: place.ucontext())
 	end 'enterHandler'
@@ -357,8 +354,9 @@ extension Machine
 
 	// sigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
 	// whose ucontext is at its stack pointer (the alternate stack only where the thread is not on its own), from the address the
-	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or the start of rt.asyncPreempt or of the code
-	// that an entry check calls; any other is a gap. A frame it cannot read is the kernel's SIGSEGV.
+	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or the start of intrinsic code, such as
+	// rt.asyncPreempt, the code that an entry check calls or another signal's handler; any other is a gap. A frame it cannot read is the
+	// kernel's SIGSEGV.
 	function sigreturnCall(mutates self) returns SyscallOutcome
 		let ucontext = ir.wrapAdd(thread.regs.sp(), b: linuxX64SigframeUcontextOffset)
 		let restored = try restoredFrom(memory, regs: thread.regs) otherwise 'unread'
@@ -371,7 +369,7 @@ extension Machine
 		if not thread.altstack.holds(restored.regs.sp()) then thread.altstack = restored.alt.clone()
 		thread.regs = restored.regs.clone()
 		thread.pc = restored.pc
-		thread.handlerOver = true
+		thread.codeGiven = true
 		self.handlerLeft(ucontext, pc: restored.pc)
 		self.preemptHandlerReturned(ucontext)
 		return SyscallOutcome.restored
@@ -388,7 +386,7 @@ end 'Machine'
 function resumableIn(part CodePart, pc Count) returns bool
 	return match part.kind 'kind'
 		irCode gives true
-		intrinsicCode(symbol) gives pc == part.start and (symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt) or ir.growsStack(symbol))
+		intrinsicCode gives pc == part.start
 		routineCode or
 		unloweredCode or
 		dataBytes gives false
