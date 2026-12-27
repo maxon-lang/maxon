@@ -21,6 +21,14 @@ union Installer
 		end 'installer'
 	end 'name'
 
+	// What the line that asks again says a stalled download answered.
+	function stalledAnswer() returns String
+		return match self 'installer'
+			shell gives curlStalledAnswer
+			powershell(_) gives powershellStalledAnswer
+		end 'installer'
+	end 'stalledAnswer'
+
 	// A request that installs into `root`, the version where one is given and else the latest.
 	function request(root FilePath, version Option with String) returns ProcessRequest
 		var request = match self 'installer'
@@ -184,17 +192,23 @@ test 'an installer fails at once on a latest release that the host answers 404 f
 	_ = Directory.removeTree(mirror)
 end 'an installer fails at once on a latest release that the host answers 404 for, and installs nothing'
 
-#if not os(Windows)
-	test 'install.sh ends a body that stalls and asks for it again'
-		let mirror = installMirror()
-		let archive = installArchive()
-		var script = HostScript.make()
-		script.once(archive, answer: HostAnswer.stall)
-		let attempt = installOver(Installer.shell, mirror: mirror, script: script, version: Option.some(installVersion.clone()), stallSeconds: Option.some("1"))
-		try attempt.expectInstalled()
-		Expect.contains(attempt.hosted.run.said, needle: "{attempt.hosted.base}/{archive} answered curl exit 28")
-		Expect.equal(answersStarting(attempt.hosted.answered, start: "stalled {archive}"), expected: 1)
-		attempt.remove()
-		_ = Directory.removeTree(mirror)
-	end 'install.sh ends a body that stalls and asks for it again'
-#endif
+// The installer, over a host whose first answer of the archive stalls, with a short stall limit, ends that request, says
+// so, asks again and installs.
+function expectStalledArchiveAskedAgain(installer Installer, mirror FilePath) throws TestFailure
+	let archive = installArchive()
+	var script = HostScript.make()
+	script.once(archive, answer: HostAnswer.stall)
+	let attempt = installOver(installer, mirror: mirror, script: script, version: Option.some(installVersion.clone()), stallSeconds: Option.some("1"))
+	try attempt.expectInstalled()
+	try Expect.contains(attempt.hosted.run.said, needle: "{attempt.hosted.base}/{archive} {installer.stalledAnswer()}", message: installer.name())
+	try Expect.equal(answersStarting(attempt.hosted.answered, start: "stalled {archive}"), expected: 1, message: installer.name())
+	attempt.remove()
+end 'expectStalledArchiveAskedAgain'
+
+test 'an installer ends a body that stalls and asks for it again'
+	let mirror = installMirror()
+	for installer in installers() 'installers'
+		expectStalledArchiveAskedAgain(installer, mirror: mirror)
+	end 'installers'
+	_ = Directory.removeTree(mirror)
+end 'an installer ends a body that stalls and asks for it again'

@@ -23,18 +23,31 @@ type SeedRepo
 		return Self{dir: dir, checkout: checkout, tree: tree, target: try printedBy(asking)}
 	end 'make'
 
+	// The seed's compiler at .bootstrap/maxon, where a ref's build-from-seed.sh asks for it.
 	function seedIn(root FilePath) returns FilePath
 		return root.joinPath(FilePath.init(".bootstrap/maxon{executableSuffix()}"))
 	end 'seedIn'
+
+	// The staging of the seed of tag A below a tree.
+	function stagingIn(root FilePath) returns FilePath
+		return root.joinPath(FilePath.init(".bootstrap/lib-{tagA}-{target}"))
+	end 'stagingIn'
+
+	function stagedIn(root FilePath) returns FilePath
+		return stagingIn(root).join("maxon{executableSuffix()}")
+	end 'stagedIn'
 
 	// pinned writes the tag that the tree pins.
 	function pinned() throws Failure
 		try writeFile(tree.joinPath(FilePath.init("tools/scripts/seed-tag")), text: "{tagA}\n")
 	end 'pinned'
 
-	// staged puts a seed in the repository, with the record given where it is not empty.
+	// staged puts the staging of tag A in the repository, with the record given where it is not empty.
 	function staged(record String) throws Failure
-		let seed = seedIn(checkout.root)
+		let seed = stagedIn(checkout.root)
+		for directory in ["runtime", "stdlib"] 'library'
+			try writeFile(stagingIn(checkout.root).join(directory.clone()).join("files.txt"), text: "seed-a\n")
+		end 'library'
 		try writeFile(seed, text: "#!/bin/sh\necho seed-a\n")
 		#if not os(Windows)
 			_ = try printedBy(Command.make("chmod", arguments: ["u+x", seed.path.clone()]))
@@ -59,11 +72,37 @@ test 'a ref s tree takes the checkout s seed and its record where they are curre
 	try repo.staged("{tagA} {repo.target}")
 	try repo.place()
 	if repo.fetched() then panic("a current seed was fetched again")
-	try Expect.contains(try readText(repo.seedIn(repo.tree)), needle: "seed-a")
-	let record = try readText(FilePath.init("{repo.seedIn(repo.tree).path}.tag"))
-	if record.trim() != "{tagA} {repo.target}" then panic("the record copied is {record:q}")
+	for seed in [repo.stagedIn(repo.tree), repo.seedIn(repo.tree)] 'copies'
+		try Expect.contains(try readText(seed), needle: "seed-a")
+		let record = try readText(FilePath.init("{seed.path}.tag"))
+		if record.trim() != "{tagA} {repo.target}" then panic("the record copied beside {seed.path} is {record:q}")
+		#if not os(Windows)
+			let mode = try File.mode(seed) otherwise panic("cannot read {seed.path}")
+			Expect.isTrue(mode.isExecutableByOwner(), message: "{seed.path} does not run")
+		#endif
+	end 'copies'
+	for directory in ["runtime", "stdlib"] 'library'
+		try Expect.contains(try readText(repo.stagingIn(repo.tree).join(directory.clone()).join("files.txt")), needle: "seed-a")
+	end 'library'
 	try removeWhole(repo.dir)
 end 'a ref s tree takes the checkout s seed and its record where they are current, and fetches nothing'
+
+test 'a seed whose compiler or library is gone makes the ref s tree fetch its own'
+	let repo = try SeedRepo.make("seed-partial")
+	try repo.pinned()
+	for part in ["maxon{executableSuffix()}", "runtime/files.txt"] 'parts'
+		try repo.staged("{tagA} {repo.target}")
+		if part.startsWith("runtime") 'library'
+			try removeWhole(repo.stagingIn(repo.checkout.root).join("runtime"))
+		end 'library' else 'compiler'
+			try File.delete(repo.stagingIn(repo.checkout.root).join(part.clone())) otherwise panic("cannot delete the compiler")
+		end 'compiler'
+		try repo.place()
+		if not repo.fetched() then panic("nothing was fetched without {part}")
+		try File.delete(repo.tree.join("fetched")) otherwise panic("cannot forget the fetch")
+	end 'parts'
+	try removeWhole(repo.dir)
+end 'a seed whose compiler or library is gone makes the ref s tree fetch its own'
 
 test 'a seed with no record, of another tag or of another target makes the ref s tree fetch its own'
 	let repo = try SeedRepo.make("seed-stale")
@@ -73,7 +112,7 @@ test 'a seed with no record, of another tag or of another target makes the ref s
 		try repo.staged(record)
 		try repo.place()
 		if not repo.fetched() then panic("nothing was fetched for the record {record:q}")
-		if File.exists(repo.seedIn(repo.tree)) then panic("a stale seed was copied for the record {record:q}")
+		if File.exists(repo.seedIn(repo.tree)) or Directory.exists(repo.stagingIn(repo.tree)) then panic("a stale seed was copied for the record {record:q}")
 		try File.delete(repo.tree.join("fetched")) otherwise panic("cannot forget the fetch")
 	end 'records'
 	try removeWhole(repo.dir)

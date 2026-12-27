@@ -1,0 +1,155 @@
+// What the gate removes from a checkout's `.bootstrap/`, and what it leaves, in a tree of the test's own.
+
+// Longer ago than an unfinished fetch is kept.
+let longAgoSeconds = 172800
+
+let sweptRelease = "v1.2.3"
+
+// The targets whose stagings the host shares a `.bootstrap/` with, the host's own left out.
+function anotherTarget() returns String
+	for target in hosts.fixtureTargets().all 'targets'
+		if target != hosts.target() then return target.clone()
+	end 'targets'
+	panic("one target is the whole table")
+end 'anotherTarget'
+
+// below is the path of the entry of the tree's .bootstrap/, whose names are spelled with slashes.
+function below(tree String, entry String) returns String
+	return FilePath.joinedSpelling(tree, name: ".bootstrap/{entry}")
+end 'below'
+
+function writeBelow(tree String, entry String)
+	let path = below(tree, entry: entry)
+	try sys.makeDirectories(try sys.directoryOf(path) otherwise panic("no directory")) otherwise panic("cannot make the directory of {path}")
+	try sys.writeText(path, text: "x\n") otherwise panic("cannot write {path}")
+end 'writeBelow'
+
+function aged(tree String, entry String)
+	let path = try sys.pathOf(below(tree, entry: entry)) otherwise panic("no path")
+	let past = try WallClock.nowUnixSeconds() - longAgoSeconds otherwise panic("the clock reads before 1970")
+	let at = Timestamp.fromUnixSeconds(past)
+	try File.setTimes(path, accessedTime: at, modifiedTime: at) otherwise panic("cannot age {path.path}")
+end 'aged'
+
+// SweptTree is a tree whose .bootstrap/ holds what fetches of the pinned seed and release, and of others, left.
+type SweptTree
+	var tree as String
+	var kept as StringArray
+	var swept as StringArray
+
+	static function make() returns SweptTree
+		let tree = try sys.temporaryDirectory("maxon-sweep-") otherwise panic("no temporary directory")
+		try sys.makeDirectories(FilePath.joinedSpelling(tree, name: "tools/scripts")) otherwise panic("no tools/scripts")
+		try sys.writeText(FilePath.joinedSpelling(tree, name: seedPinFile), text: "seed-a\n") otherwise panic("no seed pin")
+		try sys.writeText(FilePath.joinedSpelling(tree, name: releasePinFile), text: "{sweptRelease}\n") otherwise panic("no release pin")
+		let host = hosts.target()
+		let exe = hosts.executableSuffix()
+		var kept = StringArray.create(0)
+		kept.append(["lib-seed-a-{host}/maxon", "lib-seed-old-{anotherTarget()}/maxon", "lib-seed-a-{anotherTarget()}.replaced.Ab12Cd/maxon", "release/lib-{sweptRelease}-{host}/maxon", "release/v0.9.0/lib-v0.9.0-{host}/maxon", "gate{exe}.lock", "lib-seed-b-{host}.partial.fresh/half"])
+		var swept = StringArray.create(0)
+		swept.append(["lib-seed-old-{host}/maxon", "lib-seed-old-{host}.lock/owner", "maxon{exe}.lock/owner", "maxon{exe}", "maxon{exe}.tag", "release/maxon{exe}", "release/maxon{exe}.tag", "release/lib-v1.0.0-{host}/maxon", "lib-seed-a-{host}.partial.old/half", "lib-seed-a-{host}.replaced.Ab12Cd/maxon", "release/lib-{sweptRelease}-{host}.replaced.Ab12Cd/maxon", "maxon{exe}.partial.old", "maxon{exe}.tag.partial"])
+		for entry in kept 'kept'
+			writeBelow(tree, entry: entry)
+		end 'kept'
+		for entry in swept 'swept'
+			writeBelow(tree, entry: entry)
+		end 'swept'
+		aged(tree, entry: "lib-seed-a-{host}.partial.old")
+		aged(tree, entry: "maxon{exe}.partial.old")
+		aged(tree, entry: "maxon{exe}.tag.partial")
+		return SweptTree{tree: tree, kept: kept, swept: swept}
+	end 'make'
+
+	// present is which of the entries are there.
+	function present(entries StringArray) returns StringArray
+		var held = StringArray.create(0)
+		for entry in entries 'entries'
+			if File.exists(try sys.pathOf(below(tree, entry: entry)) otherwise panic("no path")) then held.push(entry.clone())
+		end 'entries'
+		return held
+	end 'present'
+
+	function expectSwept() throws TestFailure
+		try Expect.equal(self.present(kept).joined(separator: " "), expected: kept.joined(separator: " "))
+		try Expect.equal(self.present(swept).joined(separator: " "), expected: "")
+	end 'expectSwept'
+
+	function expectWhole() throws TestFailure
+		try Expect.equal(self.present(kept).joined(separator: " "), expected: kept.joined(separator: " "))
+		try Expect.equal(self.present(swept).joined(separator: " "), expected: swept.joined(separator: " "))
+	end 'expectWhole'
+
+	function remove()
+		sys.removeTree(tree)
+	end 'remove'
+end 'SweptTree'
+
+test 'the sweep removes other releases\' stagings of the host, what old fetches left, and the seed\'s old place'
+	let staged = SweptTree.make()
+	sweepSeeds(staged.tree)
+	try staged.expectSwept()
+	staged.remove()
+end 'the sweep removes other releases\' stagings of the host, what old fetches left, and the seed\'s old place'
+
+test 'the sweep leaves everything while the build lock is held'
+	let staged = SweptTree.make()
+	let path = try sys.pathOf(below(staged.tree, entry: "gate{hosts.executableSuffix()}.lock")) otherwise panic("no path")
+	let lock = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic("cannot take the build lock")
+	sweepSeeds(staged.tree)
+	try lock.release() otherwise panic("the build lock was given up with an error")
+	try staged.expectWhole()
+	sweepSeeds(staged.tree)
+	try staged.expectSwept()
+	staged.remove()
+end 'the sweep leaves everything while the build lock is held'
+
+test 'the sweep of a tree with no .bootstrap/ makes none'
+	let tree = try sys.temporaryDirectory("maxon-sweep-") otherwise panic("no temporary directory")
+	sweepSeeds(tree)
+	Expect.isFalse(Directory.exists(try sys.pathOf(FilePath.joinedSpelling(tree, name: ".bootstrap")) otherwise panic("no path")))
+	sys.removeTree(tree)
+end 'the sweep of a tree with no .bootstrap/ makes none'
+
+// A program that says it runs, and ends once it is given a line. The tree's compiler builds it, and it needs no file beside it.
+function buildWaitingProgram(at String)
+	let directory = try sys.directoryOf(at) otherwise panic("no directory")
+	let source = FilePath.joinedSpelling(directory, name: "waiting.maxon")
+	try sys.writeText(source, text: "function main() returns ExitCode\n\tprint(\"running\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise return 1\n\treturn 0\nend 'main'\n") otherwise panic("no source")
+	let compiler = try sys.absolute(repositoryRoot, path: compilerPath()) otherwise panic("no compiler")
+	let built = try sys.ran(directory, env: sys.noEnvironment(), name: compiler, args: ["build", source, "--output={at}"]) otherwise panic("the compiler did not run")
+	if not built.succeeded then panic("the waiting program was not built: {built.output}")
+end 'buildWaitingProgram'
+
+let waitingDeadlineMs = 60000 as WaitDeadlineMs
+
+// endWaiting tells the waiting program to end, which it must do as it would have.
+function endWaiting(mutates child StreamingSubprocess) throws TestFailure
+	try child.writeStdinLine("go") otherwise panic("the waiting program cannot be told to end")
+	let status = try child.wait(deadline: WaitDeadline.within(waitingDeadlineMs)) otherwise panic("the waiting program did not end")
+	child.release()
+	try Expect.isTrue(status.isSuccess(), message: "the waiting program failed")
+end 'endWaiting'
+
+test 'the sweep takes a seed that a fetch set aside once no program runs from it'
+	let staged = SweptTree.make()
+	let aside = "lib-seed-a-{hosts.target()}.replaced.Ef34Gh"
+	let compiler = below(staged.tree, entry: "{aside}/maxon{hosts.executableSuffix()}")
+	try sys.makeDirectories(below(staged.tree, entry: "{aside}/stdlib")) otherwise panic("no stdlib/")
+	writeBelow(staged.tree, entry: "{aside}/stdlib/core.maxon")
+	buildWaitingProgram(compiler)
+	var child = try StreamingSubprocess.spawn(Executable.name(compiler.clone()), arguments: StringArray.create(0)) otherwise panic("cannot start {compiler}")
+	var output = try child.takeStdout() otherwise panic("no output of {compiler}")
+	_ = try output.readLine() otherwise panic("{compiler} did not say that it runs")
+	sweepSeeds(staged.tree)
+	#if os(Windows)
+		// Windows deletes no running program's file, so the seed stays whole.
+		Expect.equal(staged.present(["{aside}/maxon{hosts.executableSuffix()}", "{aside}/stdlib/core.maxon"]).count(), expected: 2)
+	#else
+		Expect.equal(staged.present(["{aside}/maxon{hosts.executableSuffix()}", "{aside}/stdlib/core.maxon"]).count(), expected: 0)
+	#endif
+	endWaiting(child)
+	sweepSeeds(staged.tree)
+	Expect.isFalse(Directory.exists(try sys.pathOf(below(staged.tree, entry: aside)) otherwise panic("no path")))
+	staged.expectSwept()
+	staged.remove()
+end 'the sweep takes a seed that a fetch set aside once no program runs from it'

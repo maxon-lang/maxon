@@ -59,6 +59,9 @@ export let seedPinFile = "tools/scripts/seed-tag"
 
 let fetchSeedScript = "tools/scripts/fetch-seed.sh"
 
+// Has the fetch keep a seed that is installed whole.
+let ifStaleFlag = "--if-stale"
+
 // releaseFetchDeadlineMs bounds the whole of a fetch of a release, whose script bounds only the connecting: the gate holds the
 // machine's lock meanwhile.
 let releaseFetchDeadlineMs = 300000 as WaitDeadlineMs
@@ -69,13 +72,13 @@ let baseCompilerFix = ": pass a compiler of your own (gate selfab: --base-compil
 // repositoryTree is the repository itself as a tree: a tree is named from the repository's root, or by an absolute path.
 export let repositoryTree = "."
 
-// librarySeed is the seed of the repository at root for the host as every build by a seed runs it, as an absolute path: the copy that
-// fetch-seed.sh stages beside the runtime/ and stdlib/ of the seed's release, which it finds by walking up from itself. It builds C1,
+// librarySeed is the seed of the repository at root for the host as every build by a seed runs it, as an absolute path: the one that
+// fetch-seed.sh installs beside the runtime/ and stdlib/ of its release, which it finds by walking up from itself. It builds C1,
 // tools/gate/, tools/gen/, tools/sitesync/ and tools/ci/, and so the tree's runtime/ and stdlib/ are compiled by the tree's compiler
 // alone and may use what it has the day they land. Every run of the seed asks for it here: a rebase can move the pin under a
 // running gate, after the launcher fetched the seed of the pin before it.
 export function librarySeed(root String, table hosts.Targets) returns String throws sys.Failure
-	var fetcher = ScriptFetcher.make()
+	var fetcher = ScriptFetcher.make(StringArray.create(0))
 	return try stagedSeed(root, tree: repositoryTree, target: hosts.target(), table: table, fetcher: fetcher)
 end 'librarySeed'
 
@@ -92,12 +95,15 @@ export type Release
 	end 'make'
 end 'Release'
 
-// installedRelease is the release that releasePinFile names, fetched by tools/scripts/fetch-seed.sh into its own slot unless the slot
-// holds it, with its compiler as an absolute path.
+// installedRelease is the release that releasePinFile names, fetched by tools/scripts/fetch-seed.sh into a directory of its own
+// unless that holds it, with its compiler as an absolute path.
 export function installedRelease(root String) returns Release throws sys.Failure
-	let pin = try readPin(root, path: releasePinFile, missing: "gate: {releasePinFile} is missing: it names the release that compiles maxon.maxtasks", empty: "gate: {releasePinFile} is empty: it names the release that compiles maxon.maxtasks")
-	return try releaseIn(root, directory: hosts.releaseDirectory, tag: try releaseTag(pin), source: releasePinFile)
+	return try releaseIn(root, directory: hosts.releaseDirectory, tag: try releaseTag(try releasePin(root)), source: releasePinFile)
 end 'installedRelease'
+
+function releasePin(root String) returns String throws sys.Failure
+	return try readPin(root, path: releasePinFile, missing: "gate: {releasePinFile} is missing: it names the release that compiles maxon.maxtasks", empty: "gate: {releasePinFile} is empty: it names the release that compiles maxon.maxtasks")
+end 'releasePin'
 
 let versionParts = 3
 
@@ -115,41 +121,34 @@ end 'releaseTag'
 
 export function publishedRelease(root String, version String) returns Release throws sys.Failure
 	let tag = try releaseTag(version)
-	// A fetch prunes the other staging directories of the same target beside its slot.
+	// The sweep of .bootstrap/release/ keeps the installed release alone, so each compared one has its own directory.
 	let directory = FilePath.joinedSpelling(hosts.releaseDirectory, name: tag)
 	return try releaseIn(root, directory: directory, tag: tag, source: "gate compare")
 end 'publishedRelease'
 
 function releaseIn(root String, directory String, tag String, source String) returns Release throws sys.Failure
 	let target = hosts.target()
-	let slot = try SeedSlot.ofRelease(root, directory: directory, target: target, tag: tag, source: source)
-	var fetcher = ReleaseFetcher.make(tag, slot: try sys.absolute(root, path: try hosts.releaseSlotPath(directory, target: target)))
-	try fetchUnlessHeld(slot, fetcher: fetcher)
-	for part in ["runtime", "stdlib"] 'parts'
-		let path = FilePath.joinedSpelling(try sys.directoryOf(slot.library), name: part)
-		if not Directory.isDirectory(try sys.pathOf(path)) then throw sys.fail("gate: {tag} lacks its own {part} at {path}")
-	end 'parts'
-	return Release.make(tag, compiler: slot.library)
+	let installed = try SeedStaging.ofRelease(root, directory: directory, target: target, tag: tag, source: source)
+	let output = try sys.absolute(root, path: try hosts.releaseOutputPath(directory, target: target))
+	var fetcher = ScriptFetcher.make([tag.clone(), "--output={output}"])
+	try fetchUnlessInstalled(installed, fetcher: fetcher)
+	return Release.make(tag, compiler: installed.compiler)
 end 'releaseIn'
 
-// stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
-// it pins; a release that carries no library is refused, naming the renewal.
+// stagedSeed is the tree's seed installed whole, fetched first unless the tree holds the release it pins.
 function stagedSeed(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try currentSlot(root, tree: tree, target: target, table: table, fetcher: fetcher)
-	if not File.exists(try sys.pathOf(slot.library)) then throw sys.fail("gate: the seed {slot.pin} carries no runtime/ and stdlib/ ({slot.library} is not staged, only its record), and C1, tools/gate/, tools/gen/, tools/sitesync/ and tools/ci/ are built against no other library: renew the seed, {seedRenewal}")
-	return slot.library.clone()
+	let seed = try SeedStaging.of(root, tree: tree, target: target, table: table, fix: "")
+	try fetchUnlessInstalled(seed, fetcher: fetcher)
+	return seed.compiler.clone()
 end 'stagedSeed'
 
-// seedRenewal is how a new seed is frozen and published (maxon-bin/AGENTS.md).
-let seedRenewal = ".\\tools\\seed.ps1 (./tools/seed.sh on Linux and macOS)"
-
 // seedFor is the seed that builds C1 of the tree, as an absolute path: the repository's at root for the repository, else the one in the
-// tree's own .bootstrap/; either is the copy staged beside its release's library.
+// tree's own .bootstrap/.
 export function seedFor(root String, tree String, table hosts.Targets) returns String throws sys.Failure
 	let own = try isRepository(root, tree: tree)
 	if own then return try librarySeed(root, table: table)
-	var fetcher = ScriptFetcher.make()
-	return try treeSeed(root, tree: tree, target: hosts.target(), table: table, rootSeed: try sys.absolute(root, path: try table.seedPath(hosts.target())), fetcher: fetcher)
+	var fetcher = ScriptFetcher.make(StringArray.create(0))
+	return try treeSeed(root, tree: tree, target: hosts.target(), table: table, repository: repositoryTree, fetcher: fetcher)
 end 'seedFor'
 
 // isRepository is whether the tree, a path from the repository's root, is the repository itself.
@@ -164,68 +163,94 @@ function physicalPath(root String, path String) returns String throws sys.Failur
 	return physical.path
 end 'physicalPath'
 
-// treeSeed is the tree's staged seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins,
-// else a copy of the absolute rootSeed, the repository's, with its staging when that is the release, else the release fetched into the
-// tree.
-function treeSeed(root String, tree String, target String, table hosts.Targets, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(root, tree: tree, target: target, table: table, fix: baseCompilerFix)
-	if not (try slot.holdsParts()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(root, seedPath: rootSeed, slot: slot, target: target)
+// treeSeed is the tree's seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins,
+// else a copy of the repository's where that holds the release installed whole, else the release fetched into the tree.
+function treeSeed(root String, tree String, target String, table hosts.Targets, repository String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
+	let own = try SeedStaging.of(root, tree: tree, target: target, table: table, fix: baseCompilerFix)
+	if not (try own.isInstalled()) 'unstaged'
+		let held = try seedCompilerIn(root, directory: repository, target: target, table: table, pin: own.pin)
+		if (try installedWhole(held, record: own.expected)) then try copySeed(held, to: own.compiler)
+	end 'unstaged'
 	return try stagedSeed(root, tree: tree, target: target, table: table, fetcher: fetcher)
 end 'treeSeed'
 
-// copySeed puts the seed, an absolute path, into the slot of the target with the slot's record, through the fetch-seed.sh of the
-// repository at root: a slot is installed by one implementation, which stages the copy and renames it in under the slot's lock, so that
-// a concurrent fetch or reader of the slot never meets a seed half written.
-function copySeed(root String, seedPath String, slot SeedSlot, target String) throws sys.Failure
-	var args = StringArray.create(0)
-	args.push(fetchSeedScript)
-	args.push(slot.pin.clone())
-	args.push(target.clone())
-	args.push("--output={slot.seed}")
-	args.push("--copy-from={seedPath}")
-	_ = try sys.capture(root, env: sys.noEnvironment(), name: try hosts.bashProgram(root), args: args)
+// seedCompilerIn is the compiler of the pinned seed for the target below the directory, as an absolute path.
+function seedCompilerIn(root String, directory String, target String, table hosts.Targets, pin String) returns String throws sys.Failure
+	return try sys.absolute(root, path: FilePath.joinedSpelling(directory, name: try table.librarySeedPath(target, release: pin)))
+end 'seedCompilerIn'
+
+// copySeed copies the seed installed whole whose compiler is at from to the place of the compiler at to, as fetch-seed.sh puts one
+// in place: into a partial directory beside its own, which is renamed to its name whole, what was there set aside first.
+function copySeed(from String, to String) throws sys.Failure
+	let source = try sys.directoryOf(from)
+	let place = try sys.directoryOf(to)
+	let partial = try sys.temporaryDirectoryIn(try sys.directoryOf(place), prefix: "{try sys.baseName(place)}{partialMarker}")
+	let compiler = try sys.baseName(from)
+	for library in libraryTrees() 'libraries'
+		try sys.copyTree(FilePath.joinedSpelling(source, name: library), to: FilePath.joinedSpelling(partial, name: library))
+	end 'libraries'
+	try sys.copyFile(from, to: FilePath.joinedSpelling(partial, name: compiler))
+	let record = "{compiler}{hosts.seedRecordSuffix}"
+	try sys.writeText(FilePath.joinedSpelling(partial, name: record), text: try sys.readText(FilePath.joinedSpelling(source, name: record)))
+	let target = try sys.pathOf(place)
+	if Directory.exists(target) then _ = try removedSeed(try setAside(place))
+	let made = try sys.pathOf(partial)
+	try File.rename(made, to: target) otherwise (e) 'unplaced'
+		sys.removeTree(partial)
+		throw sys.fail("gate: cannot put the seed at {place} ({e.name})")
+	end 'unplaced'
 end 'copySeed'
 
-// SeedSlot is a place for a pinned release of a target, and the release that the pin names, read when it is made: a tree's seed, or the
-// installed release. Its paths are absolute, since a script that installs a release into it runs in the repository's root.
-type SeedSlot
+// setAside renames the directory of a seed to a new name beside it that the sweep takes at any age, and gives that name. It
+// throws where Windows refuses the rename, as for a directory that a program stands in.
+function setAside(path String) returns String throws sys.Failure
+	// A name that nothing has: a rename onto a directory that is there is refused by Windows.
+	let aside = try sys.temporaryDirectoryIn(try sys.directoryOf(path), prefix: "{try sys.baseName(path)}{replacedMarker}")
+	sys.removeTree(aside)
+	let from = try sys.pathOf(path)
+	let into = try sys.pathOf(aside)
+	try File.rename(from, to: into) otherwise (e) 'kept'
+		throw sys.fail("cannot rename {path} aside ({e.name}): a program may stand in it or hold a file of it open")
+	end 'kept'
+	return aside
+end 'setAside'
+
+// SeedStaging is a place for a pinned release of a target, and the release that the pin names, read when it is made: a tree's seed, or
+// the installed release. Its paths are absolute, since a script that installs a release into it runs in the repository's root.
+type SeedStaging
 	var tree as String
-	var seed as String
-	// library is the copy of the seed staged beside its release's runtime/ and stdlib/; an installed release has that one compiler alone,
-	// and its seed is it.
-	var library as String
+	var compiler as String
 	var pin as String
 	// pinFile names the source of the pin, for a message.
 	var pinFile as String
-	// expected is the record of a staging of the pinned release for the target, as fetch-seed.sh writes it.
+	// expected is the record of the pinned release for the target, as fetch-seed.sh writes it.
 	var expected as String
 
-	// of is the tree's slot for the target; fix ends the refusal of a tree that pins no release.
-	static function of(root String, tree String, target String, table hosts.Targets, fix String) returns SeedSlot throws sys.Failure
+	// of is the tree's seed for the target; fix ends the refusal of a tree that pins no release.
+	static function of(root String, tree String, target String, table hosts.Targets, fix String) returns SeedStaging throws sys.Failure
 		let pinPath = FilePath.joinedSpelling(tree, name: seedPinFile)
 		let pin = try readPin(root, path: pinPath, missing: "gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}", empty: "gate: {pinPath} is empty, so there is no seed to build {tree} with{fix}")
-		let library = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.librarySeedPath(target, release: pin)))
-		let seed = try sys.absolute(root, path: FilePath.joinedSpelling(tree, name: try table.seedPath(target)))
-		return SeedSlot{tree: try sys.absolute(root, path: tree), seed: seed, library: library, pin: pin.clone(), pinFile: seedPinFile.clone(), expected: "{pin} {target}"}
+		let compiler = try seedCompilerIn(root, directory: tree, target: target, table: table, pin: pin)
+		return SeedStaging{tree: try sys.absolute(root, path: tree), compiler: compiler, pin: pin.clone(), pinFile: seedPinFile.clone(), expected: "{pin} {target}"}
 	end 'of'
 
-	static function ofRelease(root String, directory String, target String, tag String, source String) returns SeedSlot throws sys.Failure
+	static function ofRelease(root String, directory String, target String, tag String, source String) returns SeedStaging throws sys.Failure
 		let compiler = try sys.absolute(root, path: try hosts.stagedCompilerIn(directory, target: target, release: tag))
-		return SeedSlot{tree: try sys.absolute(root, path: repositoryTree), seed: compiler.clone(), library: compiler, pin: tag.clone(), pinFile: source.clone(), expected: "{tag} {target}"}
+		return SeedStaging{tree: try sys.absolute(root, path: repositoryTree), compiler: compiler, pin: tag.clone(), pinFile: source.clone(), expected: "{tag} {target}"}
 	end 'ofRelease'
 
-	// holdsParts is whether the slot holds a seed of the pinned release and the record of the staging of its release's library, which
-	// fetch-seed.sh writes with it.
-	function holdsParts() returns bool throws sys.Failure
-		return (try seedHolds(seed, record: expected)) and (try recordHolds(library, record: expected))
-	end 'holdsParts'
+	function isInstalled() returns bool throws sys.Failure
+		return try installedWhole(compiler, record: expected)
+	end 'isInstalled'
 
-	// state is what the slot holds, for a message.
+	// state is what stands in the place, for a message.
 	function state() returns String throws sys.Failure
-		if seed == library then return "{library} is {try seedRecordOf(library)}"
-		return "{seed} is {try seedRecordOf(seed)} and the staging of its library is {try recordText(library)}"
+		return match try missingPart(compiler) 'missing'
+			some(part) gives part.clone()
+			none gives "{compiler} is {try recordText(compiler)}"
+		end 'missing'
 	end 'state'
-end 'SeedSlot'
+end 'SeedStaging'
 
 // SeedFetcher puts the release that the tree's pin names into the tree's .bootstrap/, for the host. The tree is an absolute path.
 interface SeedFetcher
@@ -233,53 +258,30 @@ interface SeedFetcher
 end 'SeedFetcher'
 
 // ScriptFetcher fetches with tools/scripts/fetch-seed.sh, which every launcher fetches with and which holds the release's bytes to
-// its checksums.
+// its checksums: with no words of its own, the release that the tree pins.
 type ScriptFetcher implements SeedFetcher
-	static function make() returns ScriptFetcher
-		return ScriptFetcher{}
+	var words as StringArray
+
+	static function make(words StringArray) returns ScriptFetcher
+		return ScriptFetcher{words: words.clone()}
 	end 'make'
 
 	function fetch(mutates self, tree String) throws sys.Failure
-		var args = StringArray.create(0)
-		args.push(fetchSeedScript)
+		var args = [fetchSeedScript.clone(), ifStaleFlag.clone()]
+		args.append(words.clone())
 		try sys.execute(tree, env: sys.noEnvironment(), name: try hosts.bashProgram(tree), args: args, deadline: releaseFetchDeadlineMs)
 	end 'fetch'
 end 'ScriptFetcher'
 
-// ReleaseFetcher installs the release into the slot at the output, an absolute path, with tools/scripts/fetch-seed.sh.
-type ReleaseFetcher implements SeedFetcher
-	var tag as String
-	var slot as String
-
-	static function make(tag String, slot String) returns ReleaseFetcher
-		return ReleaseFetcher{tag: tag.clone(), slot: slot.clone()}
-	end 'make'
-
-	function fetch(mutates self, tree String) throws sys.Failure
-		var args = StringArray.create(0)
-		args.push(fetchSeedScript)
-		args.push(tag.clone())
-		args.push("--output={slot}")
-		try sys.execute(tree, env: sys.noEnvironment(), name: try hosts.bashProgram(tree), args: args, deadline: releaseFetchDeadlineMs)
-	end 'fetch'
-end 'ReleaseFetcher'
-
-// currentSlot is the tree's slot for the target, fetched first unless it holds the parts of the release that the tree pins now.
-function currentSlot(root String, tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns SeedSlot throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(root, tree: tree, target: target, table: table, fix: "")
-	try fetchUnlessHeld(slot, fetcher: fetcher)
-	return slot
-end 'currentSlot'
-
-// fetchUnlessHeld has the fetcher fetch into the slot unless it holds the parts of the release that its pin names, and refuses a fetch
-// that leaves it without them.
-function fetchUnlessHeld(slot SeedSlot, mutates fetcher F) uses F throws sys.Failure where F implements SeedFetcher
-	if not (try slot.holdsParts()) 'stale'
-		print("gate: {try slot.state()}, not {slot.expected}, which {slot.pinFile} names: fetching it\n")
-		try fetcher.fetch(slot.tree)
-		if not (try slot.holdsParts()) then throw sys.fail("gate: {fetchSeedScript} left {try slot.state()}, not {slot.expected}, which {slot.pinFile} names")
+// fetchUnlessInstalled has the fetcher fetch unless the seed is installed whole in its place, and refuses a fetch that leaves it
+// otherwise.
+function fetchUnlessInstalled(seed SeedStaging, mutates fetcher F) uses F throws sys.Failure where F implements SeedFetcher
+	if not (try seed.isInstalled()) 'stale'
+		print("gate: {try seed.state()}, not {seed.expected}, which {seed.pinFile} names: fetching it\n")
+		try fetcher.fetch(seed.tree)
+		if not (try seed.isInstalled()) then throw sys.fail("gate: {fetchSeedScript} left {try seed.state()}, not {seed.expected}, which {seed.pinFile} names")
 	end 'stale'
-end 'fetchUnlessHeld'
+end 'fetchUnlessInstalled'
 
 // readPin is the release that the pin file at path, relative to root, names; a file that is missing or empty fails with the message
 // that is given for it.
@@ -291,34 +293,32 @@ function readPin(root String, path String, missing String, empty String) returns
 	return pin
 end 'readPin'
 
-// seedHolds is whether the seed is there and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
-function seedHolds(seedPath String, record String) returns bool throws sys.Failure
-	if not File.exists(try sys.pathOf(seedPath)) then return false
-	return try recordHolds(seedPath, record: record)
-end 'seedHolds'
-
-// recordHolds is whether the record of the seed at seedPath is the line that is given, whether or not the seed is there: the staging of
-// a release that carries no library is its record alone.
-function recordHolds(seedPath String, record String) returns bool throws sys.Failure
-	let path = "{seedPath}{hosts.seedRecordSuffix}"
-	if not File.exists(try sys.pathOf(path)) then return false
-	let text = try sys.readText(path)
+// installedWhole is whether the seed whose compiler is at path is installed whole: the compiler and the runtime/ and stdlib/ beside it
+// are there, and its record is the line "<release tag> <target>" that is given, as fetch-seed.sh writes it.
+function installedWhole(path String, record String) returns bool throws sys.Failure
+	if (try missingPart(path)).isSome() then return false
+	let file = "{path}{hosts.seedRecordSuffix}"
+	if not File.exists(try sys.pathOf(file)) then return false
+	let text = try sys.readText(file)
 	return text == record or text == "{record}\n" or text == "{record}\r\n"
-end 'recordHolds'
+end 'installedWhole'
 
-// recordText is what the record of the seed at seedPath says, for a message, whether or not the seed is there: the staging of a release
-// that carries no library is its record alone.
+// missingPart is what of the seed at the compiler's path is not there, none where the compiler and its library all are.
+function missingPart(path String) returns Option with String throws sys.Failure
+	if not File.exists(try sys.pathOf(path)) then return Option.some("{path} is missing")
+	let directory = try sys.directoryOf(path)
+	for library in libraryTrees() 'libraries'
+		if not Directory.isDirectory(try sys.pathOf(FilePath.joinedSpelling(directory, name: library))) then return Option.some("{path} has no {library}/ beside it")
+	end 'libraries'
+	return Option.none
+end 'missingPart'
+
+// recordText is what the record of the seed at seedPath says, for a message.
 function recordText(seedPath String) returns String throws sys.Failure
 	let path = "{seedPath}{hosts.seedRecordSuffix}"
 	if not File.exists(try sys.pathOf(path)) then return "unrecorded"
 	return (try sys.readText(path)).trim().clone()
 end 'recordText'
-
-// seedRecordOf is what the seed's record says, for a message.
-function seedRecordOf(seedPath String) returns String throws sys.Failure
-	if not File.exists(try sys.pathOf(seedPath)) then return "missing"
-	return try recordText(seedPath)
-end 'seedRecordOf'
 
 // verifyIrFlag is what every corpus of every target, the host's included, is compiled with: it holds the selection and the
 // allocation of every function to their invariants, which a target's native run of a program does not (x64's allocation of

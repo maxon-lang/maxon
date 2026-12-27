@@ -110,8 +110,8 @@ function Update-GateBinary {
 		try { $build = Invoke-Native (Join-Path $root $seed) (@('build', 'tools/gate') + $seedFlags + "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 		if ($build.ExitCode -ne 0) {
 			foreach ($line in $build.Output) { [Console]::Error.WriteLine("$line") }
-			$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()
-			if (-not $seedTag) { $seedTag = 'none' }
+			$record = Join-Path $root "$seed.tag"
+			$seedTag = if ([IO.File]::Exists($record)) { [IO.File]::ReadAllText($record).Trim() } else { 'none' }
 			[Console]::Error.WriteLine("tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)")
 			exit 1
 		}
@@ -166,18 +166,16 @@ function Get-LaunchWords($bound) {
 }
 
 # The seed is the release tools/scripts/seed-tag pins, checked and fetched from its public URL by PowerShell alone: a machine that builds the
-# tree has no bash, no Git for Windows and no gh to need. What the fetch says of itself, on the host (stream 6) or as a warning (stream 3),
-# would otherwise be on this process's standard output.
-& "$PSScriptRoot\scripts\fetch-seed.ps1" -IfStale 3>&1 6>&1 | ForEach-Object { [Console]::Error.WriteLine("$_") }
+# tree has no bash, no Git for Windows and no gh to need. The fetch prints the seed's compiler on the process's standard output, which is
+# the gate's alone.
+$standardOutput = [Console]::Out
+[Console]::SetOut([IO.TextWriter]::Null)
+try { & "$PSScriptRoot\scripts\fetch-seed.ps1" -IfStale } finally { [Console]::SetOut($standardOutput) }
 if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine("tools/gate.ps1: tools/scripts/fetch-seed.ps1 failed (exit $LASTEXITCODE)"); exit 1 }
-# The copy of the seed that tools/scripts/fetch-seed.ps1 stages beside its release's library builds the gate, never the slot's seed, which
-# compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
+# The seed stands beside its release's library, which it compiles tools/gate/ against: the generators must write the tree's generated
+# files from its tables whatever the tree's runtime reads.
 $library = ".bootstrap\lib-$(([IO.File]::ReadAllText((Join-Path $root 'tools\scripts\seed-tag'))).Trim())-x64-windows"
 $seed = "$library\maxon.exe"
-if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
-	[Console]::Error.WriteLine("tools/gate.ps1: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)")
-	exit 1
-}
 $env:MAXON_LAUNCH_DIR = (Get-Location).ProviderPath
 Push-Location $root
 $gatePath = [IO.Path]::GetFullPath((Join-Path $root $gate))

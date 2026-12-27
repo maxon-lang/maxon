@@ -32,10 +32,10 @@ function launchArguments(command StringArray, args StringArray) returns StringAr
 end 'launchArguments'
 
 // launched runs the command in the directory with args after its words and gives how it ended.
-function launched(dir String, command StringArray, args StringArray) returns sys.Ran
+function launched(dir String, command StringArray, args StringArray, env EnvMap = sys.noEnvironment()) returns sys.Ran
 	let all = launchArguments(command, args: args)
 	let program = try command.get(0) otherwise panic("a command of no program")
-	return try sys.ran(dir, env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
+	return try sys.ran(dir, env: env, name: program, args: all) otherwise (error) 'unstarted'
 		panic("{error.text()}")
 	end 'unstarted'
 end 'launched'
@@ -43,7 +43,8 @@ end 'launched'
 test 'a path in a flag that the gate resolves reaches it whole through every launcher'
 	var args = StringArray.create(0)
 	args.push("selfargs")
-	let compiler = try hosts.fixtureTargets().seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
+	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
+	let compiler = try hosts.fixtureTargets().librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has no seed")
 	args.append([compiler.clone(), "maxon-bin"])
 	let directory = FilePath.joinedSpelling(try sys.absolute(repositoryRoot, path: "tools"), name: "a directory with spaces")
 	var wanted = StringArray.create(0)
@@ -296,6 +297,156 @@ test 'gate settled passes a checkout at rest and refuses one whose git is in the
 	sys.removeTree(root)
 end 'gate settled passes a checkout at rest and refuses one whose git is in the middle of something'
 
+// seededTree is a tree with the launchers, tools/scripts/, and the host's seed staged as the repository's is.
+function seededTree(tree String, staged String) throws sys.Failure
+	try copyScripts(tree, files: ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh"])
+	let staging = try sys.directoryOf(staged)
+	try sys.copyTree(sys.inRoot(repositoryRoot, path: staging), to: FilePath.joinedSpelling(tree, name: staging))
+	try sys.copyFile(sys.inRoot(repositoryRoot, path: staged), to: FilePath.joinedSpelling(tree, name: staged))
+end 'seededTree'
+
+function stagedLauncher(sets staged String, gateSource String = printingGate()) returns String
+	let table = hosts.fixtureTargets()
+	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
+	staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has no seed")
+	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
+	try launchTree(tree, staged: staged, gateSource: gateSource) otherwise (error) 'unmade'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unmade'
+	return tree
+end 'stagedLauncher'
+
+// The pin of a release that carries no library, which the mirror below holds.
+let bareSeedTag = "seed-2026-01-02-bbbbbbbbbbbb"
+
+// packRelease lays out below mirror/ the release of the tag for the target, whose archive holds a compiler of the text and,
+// where libraries says so, a runtime/ and stdlib/, with its SHA256SUMS. The archive is named by the table of targets.
+function packRelease(tree String, tag String, target String, compiler String, libraries bool) throws sys.Failure
+	let stem = "maxon-{tag}-{target}"
+	let stage = FilePath.joinedSpelling(tree, name: "stage-{tag}")
+	let binary = "maxon{".exe" if target.endsWith("-windows") else ""}"
+	writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/{binary}"), text: compiler)
+	if libraries 'library'
+		for directory in ["runtime", "stdlib"] 'parts'
+			writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/{directory}/files.txt"), text: "")
+		end 'parts'
+	end 'library'
+	let release = FilePath.joinedSpelling(tree, name: "mirror/{tag}")
+	try sys.makeDirectories(release)
+	let suffixes = try hosts.tableColumn(repositoryRoot, column: "archive", selectors: ["target={target}"])
+	let archive = "{stem}.{try suffixes.get(0) otherwise throw sys.fail("{target} ships no archive")}"
+	#if os(Windows)
+		let windows = try Process.environmentVariable("SYSTEMROOT") otherwise panic("this process has no SYSTEMROOT")
+		let tar = FilePath.joinedSpelling(windows, name: "System32/tar.exe")
+	#else
+		let tar = "tar"
+	#endif
+	let packed = try sys.ran(release, env: sys.noEnvironment(), name: tar, args: ["-a", "-cf", archive.clone(), "-C", stage.clone(), stem.clone()])
+	if not packed.succeeded then throw sys.fail("tar: {packed.output}")
+	let packedFile = try sys.pathOf(FilePath.joinedSpelling(release, name: archive))
+	let bytes = try File.readBinary(packedFile) otherwise throw sys.fail("cannot read {archive}")
+	try sys.writeText(FilePath.joinedSpelling(release, name: "SHA256SUMS"), text: "{Hex.encode(sha256(bytes))}  {archive}\n")
+end 'packRelease'
+
+function writeExecutable(path String, text String)
+	let file = try FilePath.from(path) otherwise panic("{path} is no path")
+	try Directory.createAll(try file.parent() otherwise panic("{path} has no directory")) otherwise panic("cannot make the directory of {path}")
+	try File.writeText(file, content: text, mode: FilePermission.executable) otherwise panic("cannot write {path}")
+end 'writeExecutable'
+
+// mirrorBase is the `file:` URL of the tree's mirror/, which a fetch reads releases from.
+function mirrorBase(tree String) returns EnvMap
+	let mirror = FilePath.toSlash(FilePath.joinedSpelling(tree, name: "mirror"))
+	var env = EnvMap.create()
+	#if os(Windows)
+		env.upsert("MAXON_DOWNLOAD_BASE", value: "file:///{mirror}")
+	#else
+		env.upsert("MAXON_DOWNLOAD_BASE", value: "file://{mirror}")
+	#endif
+	return env
+end 'mirrorBase'
+
+test 'a launcher builds the gate against the library of the seed release and refuses a release without one'
+	var staged as String
+	let tree = stagedLauncher(staged)
+	var gateWords = StringArray.create(0)
+	gateWords.push("run")
+	let commands = launchCommands()
+	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	let built = launched(tree, command: command, args: gateWords)
+	// Standard output is the gate's alone, whatever the launcher said of the build that came before it.
+	if not built.succeeded or built.standardOutput.trim() != stagedGateOutput 'unbuilt'
+		sys.removeTree(tree)
+		panic("{command.joined(separator: " ")} in a tree whose runtime/ and stdlib/ are junk: {built.ending}\n{built.output}")
+	end 'unbuilt'
+	try packRelease(tree, tag: bareSeedTag, target: hosts.target(), compiler: "no compiler\n", libraries: false) otherwise (error) 'unpacked'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unpacked'
+	try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{bareSeedTag}\n") otherwise panic("no pin")
+	let refused = launched(tree, command: command, args: gateWords, env: mirrorBase(tree))
+	sys.removeTree(tree)
+	if refused.succeeded or not refused.output.contains(renewalAnswer) then panic("{command.joined(separator: " ")} with a release that carries no library: {refused.ending}\n{refused.output}")
+end 'a launcher builds the gate against the library of the seed release and refuses a release without one'
+
+// The gate of a staged tree that says it waits, and ends once it is told to, as a gate running across a rebase does.
+let waitingGate = "function main() returns ExitCode\n\tprint(\"waiting\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise return 1 as ExitCode\n\tprint(\"the old gate ran on\\n\")\n\treturn 0 as ExitCode\nend 'main'\n"
+
+// The `.bootstrap/` that scripts which also put the seed at `.bootstrap/maxon` leave beside its staging, with what a fetch of
+// theirs that was killed leaves.
+function leaveOldSlot(tree String, staged String)
+	let staging = try sys.directoryOf(staged) otherwise panic("{staged} has no directory")
+	let seed = FilePath.joinedSpelling(tree, name: ".bootstrap/maxon{hosts.executableSuffix()}")
+	try sys.writeText(seed, text: "the old seed\n") otherwise panic("the old seed was not left")
+	let record = try sys.readText(FilePath.joinedSpelling(tree, name: "{staged}{hosts.seedRecordSuffix}")) otherwise panic("no record")
+	try sys.writeText("{seed}{hosts.seedRecordSuffix}", text: record) otherwise panic("the old record was not left")
+	for lock in ["{seed}.lock", FilePath.joinedSpelling(tree, name: "{staging}.lock")] 'locks'
+		try sys.makeDirectories(lock) otherwise panic("no {lock}")
+		try sys.writeText(FilePath.joinedSpelling(lock, name: "owner"), text: "999999999\n") otherwise panic("no owner of {lock}")
+	end 'locks'
+	try sys.writeText("{seed}.partial.Ab12Cd", text: "half a copy\n") otherwise panic("no half copy")
+end 'leaveOldSlot'
+
+test 'a launcher in a checkout that old scripts left takes it over while an old gate runs'
+	var staged as String
+	let tree = stagedLauncher(staged, gateSource: waitingGate)
+	let commands = launchCommands()
+	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	var old = startLauncher(tree, command: command)
+	var oldOutput = try old.takeStdout() otherwise panic("no output of the old gate")
+	Expect.equal(firstLineOf(oldOutput), expected: "waiting")
+	leaveOldSlot(tree, staged: staged)
+	try sys.writeText(FilePath.joinedSpelling(tree, name: "tools/gate/main.maxon"), text: printingGate()) otherwise panic("the gate was not changed")
+	var env = mirrorBase(tree)
+	env.upsert("MAXON_DOWNLOAD_BASE", value: "file:///nowhere")
+	let taken = launched(tree, command: command, args: ["run"], env: env)
+	try old.writeStdinLine("go") otherwise panic("the old gate cannot be told to end")
+	let oldSaid = firstLineOf(oldOutput)
+	let oldCode = exitOfLocked(old)
+	sys.removeTree(tree)
+	if not taken.succeeded or taken.standardOutput.trim() != stagedGateOutput then panic("the first command after the change did not run the new gate: {taken.ending}\n{taken.output}")
+	Expect.equal(oldSaid, expected: "the old gate ran on")
+	Expect.equal(oldCode, expected: 0)
+end 'a launcher in a checkout that old scripts left takes it over while an old gate runs'
+
+test 'a command of the gate sweeps .bootstrap/ of the seed of a release that is not pinned'
+	let tree = try sys.temporaryDirectory("maxon-gatesweep-") otherwise panic("no directory")
+	for mark in rootMarks() 'marks'
+		try sys.makeDirectories(FilePath.joinedSpelling(tree, name: mark)) otherwise panic("no directory {mark}")
+	end 'marks'
+	try copyScripts(tree, files: StringArray.create(0)) otherwise panic("cannot copy tools/scripts")
+	let unpinned = FilePath.joinedSpelling(tree, name: ".bootstrap/lib-seed-unpinned-{hosts.target()}/maxon")
+	writeExecutable(unpinned, text: "x\n")
+	var env = EnvMap.create()
+	env.upsert(sys.heavyOwnerVariable.clone(), value: "{Process.id()}")
+	// A build with a word it does not take fails once the gate has taken the lock and cleaned.
+	let out = launched(tree, command: [builtGate()], args: ["build", "extra"], env: env)
+	let kept = File.exists(try sys.pathOf(unpinned) otherwise panic("no path"))
+	sys.removeTree(tree)
+	Expect.isFalse(kept, message: "{out.ending}\n{out.output}")
+end 'a command of the gate sweeps .bootstrap/ of the seed of a release that is not pinned'
+
 // junkSource is what every source of the runtime/ and stdlib/ of a tree that a launcher builds a gate in holds: no Maxon, so a gate
 // built against that tree's library, rather than the one of the seed's release, fails to compile.
 let junkSource = "this is not Maxon\n"
@@ -303,7 +454,7 @@ let junkSource = "this is not Maxon\n"
 // stagedGateOutput is what the gate of that tree prints.
 let stagedGateOutput = "the gate of the staged tree ran"
 
-// renewalAnswer is what a launcher says when the pinned seed's release staged no library.
+// renewalAnswer is what a launcher says when the pinned seed's release carries no library.
 let renewalAnswer = "renew the seed"
 
 // The gate of a staged tree that prints stagedGateOutput, and one that prints each word that it is given.
@@ -313,10 +464,10 @@ end 'printingGate'
 
 let wordPrintingGate = "function main() returns ExitCode\n\tfor (i, word) in CommandLine.args().enumerated() 'words'\n\t\tif i > 0 then print(\"\{word\}\\n\")\n\tend 'words'\n\treturn 0 as ExitCode\nend 'main'\n"
 
-// launchTree is a tree with the launchers, tools/scripts/, the host's seed and the library of its release staged as the repository's are,
-// junk in its own runtime/ and stdlib/, and a gate of the source.
-function launchTree(tree String, seed String, staged String, gateSource String) throws sys.Failure
-	try seededTree(tree, seed: seed, staged: staged)
+// launchTree is a tree with the launchers, tools/scripts/, the host's seed staged as the repository's is, junk in its own
+// runtime/ and stdlib/, and a gate of the source.
+function launchTree(tree String, staged String, gateSource String) throws sys.Failure
+	try seededTree(tree, staged: staged)
 	for dir in ["runtime", "stdlib"] 'junk'
 		let at = FilePath.joinedSpelling(tree, name: dir)
 		try sys.makeDirectories(at)
@@ -338,51 +489,6 @@ function copyScripts(tree String, files StringArray) throws sys.Failure
 		try sys.copyFile(sys.inRoot(repositoryRoot, path: file), to: target)
 	end 'files'
 end 'copyScripts'
-
-// seededTree is a tree with the launchers, tools/scripts/, and the host's seed and the library of its release staged as the
-// repository's are.
-function seededTree(tree String, seed String, staged String) throws sys.Failure
-	try copyScripts(tree, files: ["tools/gate.ps1", "tools/gate.sh", "tools/seed.ps1", "tools/seed.sh"])
-	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: try sys.directoryOf(seed)))
-	try sys.copyFile(sys.inRoot(repositoryRoot, path: seed), to: FilePath.joinedSpelling(tree, name: seed))
-	let record = "{seed}{hosts.seedRecordSuffix}"
-	try sys.copyFile(sys.inRoot(repositoryRoot, path: record), to: FilePath.joinedSpelling(tree, name: record))
-	let staging = try sys.directoryOf(staged)
-	try sys.copyTree(sys.inRoot(repositoryRoot, path: staging), to: FilePath.joinedSpelling(tree, name: staging))
-	try sys.copyFile(sys.inRoot(repositoryRoot, path: staged), to: FilePath.joinedSpelling(tree, name: staged))
-end 'seededTree'
-
-function stagedLauncher(sets staged String, gateSource String = printingGate()) returns String
-	let table = hosts.fixtureTargets()
-	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
-	let seed = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
-	staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
-	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
-	try launchTree(tree, seed: seed, staged: staged, gateSource: gateSource) otherwise (error) 'unmade'
-		sys.removeTree(tree)
-		panic("{error.text()}")
-	end 'unmade'
-	return tree
-end 'stagedLauncher'
-
-test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
-	var staged as String
-	let tree = stagedLauncher(staged)
-	var gateWords = StringArray.create(0)
-	gateWords.push("run")
-	let commands = launchCommands()
-	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
-	let built = launched(tree, command: command, args: gateWords)
-	// Standard output is the gate's alone, whatever the launcher said of the build that came before it.
-	if not built.succeeded or built.standardOutput.trim() != stagedGateOutput 'unbuilt'
-		sys.removeTree(tree)
-		panic("{command.joined(separator: " ")} in a tree whose runtime/ and stdlib/ are junk: {built.ending}\n{built.output}")
-	end 'unbuilt'
-	sys.remove(FilePath.joinedSpelling(tree, name: staged))
-	let refused = launched(tree, command: command, args: gateWords)
-	sys.removeTree(tree)
-	if refused.succeeded or not refused.output.contains(renewalAnswer) then panic("{command.joined(separator: " ")} with a staging of only its record: {refused.ending}\n{refused.output}")
-end 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
 
 let staleLauncher = "launcher-stale"
 
@@ -504,30 +610,6 @@ end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with 
 	// The target whose release the mirror holds, which both spellings of its CPU name.
 	let otherCpuTarget = "arm64-linux"
 
-	function writeExecutable(path String, text String)
-		let file = try FilePath.from(path) otherwise panic("{path} is no path")
-		try Directory.createAll(try file.parent() otherwise panic("{path} has no directory")) otherwise panic("cannot make the directory of {path}")
-		try File.writeText(file, content: text, mode: FilePermission.executable) otherwise panic("cannot write {path}")
-	end 'writeExecutable'
-
-	// stageMirror lays out below mirror/ the release of otherCpuSeedTag for otherCpuTarget, whose compiler is standInSeed.
-	function stageMirror(tree String) throws sys.Failure
-		let stem = "maxon-{otherCpuSeedTag}-{otherCpuTarget}"
-		let stage = FilePath.joinedSpelling(tree, name: "stage")
-		writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/maxon"), text: standInSeed)
-		for directory in ["runtime", "stdlib"] 'library'
-			writeExecutable(FilePath.joinedSpelling(stage, name: "{stem}/{directory}/files.txt"), text: "")
-		end 'library'
-		let release = FilePath.joinedSpelling(tree, name: "mirror/{otherCpuSeedTag}")
-		try sys.makeDirectories(release)
-		let archive = "{stem}.tar.gz"
-		let packed = try sys.ran(release, env: sys.noEnvironment(), name: "tar", args: ["-czf", archive.clone(), "-C", stage.clone(), stem.clone()])
-		if not packed.succeeded then throw sys.fail("tar: {packed.output}")
-		let packedFile = try sys.pathOf(FilePath.joinedSpelling(release, name: archive))
-		let bytes = try File.readBinary(packedFile) otherwise throw sys.fail("cannot read {archive}")
-		try sys.writeText(FilePath.joinedSpelling(release, name: "SHA256SUMS"), text: "{Hex.encode(sha256(bytes))}  {archive}\n")
-	end 'stageMirror'
-
 	// otherCpuTree is a tree with gate.sh, the fetch and the stand-ins, which pins otherCpuSeedTag, and the mirror of its release.
 	function otherCpuTree() returns String
 		let tree = try sys.temporaryDirectory("maxon-othercpu-") otherwise panic("no directory")
@@ -535,7 +617,7 @@ end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with 
 		try sys.writeText(FilePath.joinedSpelling(tree, name: compilers.seedPinFile), text: "{otherCpuSeedTag}\n") otherwise panic("no pin")
 		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/uname"), text: fakeUname)
 		writeExecutable(FilePath.joinedSpelling(tree, name: "stand-ins/flock"), text: fakeFlock)
-		try stageMirror(tree) otherwise (error) 'unmade'
+		try packRelease(tree, tag: otherCpuSeedTag, target: otherCpuTarget, compiler: standInSeed, libraries: true) otherwise (error) 'unmade'
 			panic("{error.text()}")
 		end 'unmade'
 		return tree
@@ -572,7 +654,6 @@ end 'tools/seed.sh and tools/seed.ps1 start gate seed through the launcher with 
 			Expect.contains(out.output, needle: "build tools/gate {flags.trim()} --output=bin/gate", message: cpu)
 			let wanted = "{otherCpuSeedTag} {otherCpuTarget}"
 			Expect.equal(recordIn(tree, path: ".bootstrap/lib-{otherCpuSeedTag}-{otherCpuTarget}/maxon{hosts.seedRecordSuffix}"), expected: wanted, message: cpu)
-			Expect.equal(recordIn(tree, path: ".bootstrap/maxon{hosts.seedRecordSuffix}"), expected: wanted, message: cpu)
 			sys.removeTree(tree)
 		end 'cpus'
 	end 'gate.sh takes either spelling of an arm64 CPU for arm64-linux, and gives standard output to the gate alone'

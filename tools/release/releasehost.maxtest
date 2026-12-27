@@ -10,6 +10,8 @@ union HostAnswer
 	redirect(target String)
 	// The head that the file at the path would have, no byte of its body, and the connection held until the client hangs up.
 	stall
+	// Nothing at all, and the connection held until the client hangs up.
+	silence
 end 'HostAnswer'
 
 // One answer to a path. A rule of one request is spent by it.
@@ -78,7 +80,7 @@ let hostReason = "Answer"
 typealias HostedBytes = int(0 to u32.max)
 
 // Serves the directory on the listener until a request of hostStopMethod, and gives its answers, `<status> <path>` or
-// `stalled <path>` a line.
+// `stalled <path>` or `silent <path>` a line.
 function serveReleases(mutates server TcpListener, root String, mutates rules HostScript) returns StringArray
 	let base = hostBase(server.port())
 	var answered = StringArray.create(0)
@@ -124,6 +126,7 @@ function answeredByRule(mutates connection TcpClient, path String, answer HostAn
 		status(code) gives answeredWithStatus(connection, path: path, status: code)
 		redirect(target) gives answeredWithRedirect(connection, path: path, location: "{base}/{target}")
 		stall gives answeredWithStall(connection, path: path, root: root)
+		silence gives answeredWithSilence(connection, path: path)
 	end 'answer'
 end 'answeredByRule'
 
@@ -145,6 +148,11 @@ function answeredWithStall(mutates connection TcpClient, path String, root Strin
 	awaitHangUp(connection)
 	return "stalled {path}"
 end 'answeredWithStall'
+
+function answeredWithSilence(mutates connection TcpClient, path String) returns String
+	awaitHangUp(connection)
+	return "silent {path}"
+end 'answeredWithSilence'
 
 let hostRedirectStatus = 302 as HttpStatusNumber
 

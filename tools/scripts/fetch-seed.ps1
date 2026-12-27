@@ -1,27 +1,28 @@
-# Place the pinned seed compiler at `.bootstrap\maxon.exe` (with its `.tag` record) and stage the library its release carries in
-# `.bootstrap\lib-<tag>-x64-windows\`, as tools/scripts/fetch-seed.sh does for every host: this is its twin for the download of the
-# pinned x64-windows seed, which tools/gate.ps1 runs so that a Windows machine needs no bash to build the tree. It needs Windows
-# PowerShell 5.1 or PowerShell 7 and nothing else: no `gh`, no sign-in, no Git. fetch-seed.sh keeps every other use (`--from`,
-# `--copy-from`, another target) and must accept every slot this script writes (compilers.SeedSlot.holdsParts in tools/gate/ re-reads it).
+# Install the pinned seed compiler as `.bootstrap\lib-<tag>-x64-windows\maxon.exe` beside the runtime\ and stdlib\ its release
+# carries, and print that compiler's path: standard output is that path alone, with forward slashes and ended by a line feed,
+# and every message goes to standard error. It is tools/scripts/fetch-seed.sh's twin for Windows, which that script starts
+# under Git Bash, so that a Windows machine needs no bash to build the tree. It needs Windows PowerShell 5.1 or PowerShell 7
+# and nothing else: no `gh`, no sign-in, no Git.
 #
-# ⛔ The slot's records, its library staging and its `<path>.lock` directories (with the owner's Windows pid in `owner`) are written
-# exactly as tools/scripts/lib/seed.sh writes them, so that a bash fetch and this one never install one slot at once.
-# ⛔ The archive is checked against the SHA256SUMS beside it before it is unpacked.
-# ⛔ Only .NET types are used (WebClient, SHA256, ZipFile), so the PowerShell module path cannot matter.
+# A seed is one directory, put in place by one rename, its record `<tag> <target>` beside its compiler, as tools/scripts/lib/seed.sh
+# names it (the gate reads it again: tools/gate/compilers). A staging it replaces is set aside first, as
+# `<staging>.replaced.<random>`: Windows renames a directory whose program runs and deletes no running program's file, so what
+# stays of one is the gate's to remove. A released compiler runs `fetch-seed.ps1 TAG -Output PATH` in a checkout
+# (maxon-bin/driver/repositorytasks.maxon), so those words and the staging's place, layout and record stay as they are.
+# The archive is checked against the SHA256SUMS beside it before it is unpacked. Only .NET types read and unpack it, so the
+# PowerShell module path cannot matter.
 #
 # Usage:
-#   tools\scripts\fetch-seed.ps1               # the pinned seed (tools\scripts\seed-tag)
-#   tools\scripts\fetch-seed.ps1 -IfStale      # nothing when the slot already holds the tag and its library's staging
-#   tools\scripts\fetch-seed.ps1 -PrintRecord  # the slot's recorded `<tag> <target>`, or `none`
-#   tools\scripts\fetch-seed.ps1 seed-...      # that seed
-#   tools\scripts\fetch-seed.ps1 -Output PATH  # the slot at PATH (from the root) instead of .bootstrap\maxon.exe, the library staged beside it
+#   tools\scripts\fetch-seed.ps1 [TAG] [-IfStale] [-Output PATH]
+#     TAG          a seed-* or v* release, in place of the pin (tools\scripts\seed-tag)
+#     -IfStale     fetch nothing where that seed is installed whole; without it the seed is installed again (the repair)
+#     -Output PATH stage beside PATH, from the caller's directory, in place of .bootstrap\; PATH itself is not written
 #
 # A release is read from <base>/<tag>/<asset>, <base> being MAXON_DOWNLOAD_BASE (a mirror, a fork or a test's `file:///` directory)
 # or https://github.com/maxon-lang/maxon/releases/download. `lib\download.ps1` reads it, asking again after a 5xx answer or a cut connection.
 param(
 	[Parameter(Position = 0)][string]$Tag,
 	[switch]$IfStale,
-	[switch]$PrintRecord,
 	[string]$Output
 )
 
@@ -32,23 +33,19 @@ $ExeName = 'maxon.exe'
 $ChecksumsAsset = 'SHA256SUMS'
 $RecordSuffix = '.tag'
 $StageMarker = '.partial.'
-$LockSuffix = '.lock'
-$LockOwnerFile = 'owner'
-$LockPollMilliseconds = 100
-$LockUnownedPolls = 100
+$AsideMarker = '.replaced.'
 $LibraryPrefix = 'lib-'
 $LibraryDirectories = @('runtime', 'stdlib')
-$AlreadyExists = 183
+$UsageExit = 2
 $Caller = 'fetch-seed.ps1'
 
 . (Join-Path $PSScriptRoot 'lib\download.ps1')
 
 $root = Split-Path (Split-Path $PSScriptRoot)
-$seed = if ($Output) { [IO.Path]::GetFullPath([IO.Path]::Combine($root, $Output)) } else { Join-Path $root ".bootstrap\$ExeName" }
-$bootstrap = Split-Path $seed
 
-function Get-StageName([string]$Path) {
-	return "$Path$StageMarker$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+# A name beside $Path that nothing has.
+function Get-NameBeside([string]$Path, [string]$Marker) {
+	return "$Path$Marker$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 }
 
 function Get-PinnedTag {
@@ -67,125 +64,18 @@ function Read-SeedRecord([string]$Path) {
 	if ($text.EndsWith("`n")) { $text = $text.Substring(0, $text.Length - 1) }
 	if ($text.Contains("`n")) { return $null }
 	if ($text.EndsWith("`r")) { $text = $text.Substring(0, $text.Length - 1) }
-	if ($text -notmatch '^[^ ]+ [^ ]+$') { return $null }
 	return $text
 }
 
-function Write-SeedRecord([string]$Path, [string]$ForTag) {
-	$record = "$Path$RecordSuffix"
-	[IO.File]::WriteAllText("$record.partial", "$ForTag $Target`n")
-	[IO.File]::Move("$record.partial", $record)
-}
-
-function Get-LibraryDirectory([string]$ForTag) {
-	return Join-Path $bootstrap "$LibraryPrefix$ForTag-$Target"
-}
-
-function Test-SeedCurrent([string]$ForTag) {
-	return [IO.File]::Exists($seed) -and ((Read-SeedRecord $seed) -eq "$ForTag $Target")
-}
-
-function Test-LibraryCurrent([string]$ForTag) {
-	return (Read-SeedRecord (Join-Path (Get-LibraryDirectory $ForTag) $ExeName)) -eq "$ForTag $Target"
-}
-
-# CreateDirectoryW fails when the directory exists, atomically, as `mkdir` does for tools/scripts/lib/seed.sh.
-function New-LockDirectory([string]$Lock) {
-	if (-not ('Maxon.SeedDirectories' -as [type])) {
-		Add-Type -Namespace Maxon -Name SeedDirectories -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)] public static extern bool CreateDirectoryW(string path, System.IntPtr attributes);'
+# Whether the directory holds the seed of the tag installed whole: its record names the tag and target, and the compiler,
+# runtime\ and stdlib\ are there.
+function Test-SeedInstalled([string]$Library, [string]$ForTag) {
+	$compiler = Join-Path $Library $ExeName
+	if (-not [IO.File]::Exists($compiler)) { return $false }
+	foreach ($directory in $LibraryDirectories) {
+		if (-not [IO.Directory]::Exists((Join-Path $Library $directory))) { return $false }
 	}
-
-	if ([Maxon.SeedDirectories]::CreateDirectoryW($Lock, [IntPtr]::Zero)) { return $true }
-	$win32 = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-	if ($win32 -eq $AlreadyExists) { return $false }
-	throw "${Caller}: cannot create $Lock (Win32 error $win32)"
-}
-
-function Enter-Lock([string]$Lock) {
-	$unowned = 0
-	while (-not (New-LockDirectory $Lock)) {
-		$ownerFile = Join-Path $Lock $LockOwnerFile
-		$owner = if ([IO.File]::Exists($ownerFile)) { ([IO.File]::ReadAllText($ownerFile)).Trim() } else { '' }
-
-		if (-not $owner) {
-			$unowned++
-			if ($unowned -ge $LockUnownedPolls) { throw "${Caller}: $Lock names no owner process: remove $Lock and retry" }
-		} elseif (-not (($owner -match '^\d+$') -and (Get-Process -Id ([int]$owner) -ErrorAction SilentlyContinue))) {
-			throw "${Caller}: $Lock is held by process $owner, which has ended: remove $Lock and retry"
-		}
-
-		Start-Sleep -Milliseconds $LockPollMilliseconds
-	}
-
-	[IO.File]::WriteAllText((Join-Path $Lock $LockOwnerFile), "$PID`n")
-}
-
-function Invoke-UnderLock([string]$Lock, [scriptblock]$Action) {
-	Enter-Lock $Lock
-	try { & $Action } finally { Remove-Item -LiteralPath $Lock -Recurse -Force -ErrorAction SilentlyContinue }
-}
-
-# A slot already holding the release is kept; otherwise the record is deleted before the binary is replaced and written after, so a
-# crash leaves no record and the slot reads as stale. The staged file is consumed either way.
-function Install-SeedBinary([string]$Source, [string]$ForTag) {
-	$staged = Get-StageName $seed
-	[IO.File]::Copy($Source, $staged)
-	try {
-		Invoke-UnderLock "$seed$LockSuffix" {
-			if (Test-SeedCurrent $ForTag) { return }
-			if ([IO.File]::Exists("$seed$RecordSuffix")) { [IO.File]::Delete("$seed$RecordSuffix") }
-			try {
-				if ([IO.File]::Exists($seed)) { [IO.File]::Delete($seed) }
-				[IO.File]::Move($staged, $seed)
-			} catch {
-				throw "${Caller}: cannot replace ${seed}: $($_.Exception.Message) (a likely cause is that the seed binary is in use, for example by another build or an editor's language server; stop it and retry)"
-			}
-			Write-SeedRecord $seed $ForTag
-		}
-	} finally {
-		if ([IO.File]::Exists($staged)) { [IO.File]::Delete($staged) }
-	}
-}
-
-# Stages the library of the seed in $Source (a directory holding maxon.exe and, where its release carries one, runtime\ and stdlib\):
-# first, so that a release whose library is refused leaves the slot as it was. Returns whether the release carries one.
-function Install-SeedLibrary([string]$Source, [string]$ForTag) {
-	$library = Get-LibraryDirectory $ForTag
-	$held = @($LibraryDirectories | Where-Object { [IO.Directory]::Exists((Join-Path $Source $_)) })
-	$missing = @($LibraryDirectories | Where-Object { -not [IO.Directory]::Exists((Join-Path $Source $_)) })
-	if ($held.Count -gt 0 -and $missing.Count -gt 0) {
-		throw "${Caller}: the seed $ForTag ($Target) carries $(($held | ForEach-Object { "$_/" }) -join ' ') but not $(($missing | ForEach-Object { "$_/" }) -join ' ')"
-	}
-
-	$staged = Get-StageName $library
-	[void][IO.Directory]::CreateDirectory($staged)
-	try {
-		if ($held.Count -gt 0) {
-			foreach ($directory in $LibraryDirectories) { [IO.Directory]::Move((Join-Path $Source $directory), (Join-Path $staged $directory)) }
-			[IO.File]::Copy((Join-Path $Source $ExeName), (Join-Path $staged $ExeName))
-		}
-		Write-SeedRecord (Join-Path $staged $ExeName) $ForTag
-
-		Invoke-UnderLock "$library$LockSuffix" {
-			if (Test-LibraryCurrent $ForTag) { return }
-			try {
-				if ([IO.Directory]::Exists($library)) { [IO.Directory]::Delete($library, $true) }
-				[IO.Directory]::Move($staged, $library)
-			} catch {
-				throw "${Caller}: cannot replace ${library}: $($_.Exception.Message) (a likely cause is that its seed is in use; stop it and retry)"
-			}
-
-			foreach ($other in [IO.Directory]::GetDirectories($bootstrap, "$LibraryPrefix*")) {
-				if ($other -eq $library -or $other.Contains($StageMarker) -or $other.EndsWith($LockSuffix)) { continue }
-				if ((Read-SeedRecord (Join-Path $other $ExeName)) -notlike "* $Target") { continue }
-				try { [IO.Directory]::Delete($other, $true) } catch { Write-Warning "${Caller}: cannot remove $other, the library of another seed: remove it once nothing runs from it" }
-			}
-		}
-	} finally {
-		if ([IO.Directory]::Exists($staged)) { [IO.Directory]::Delete($staged, $true) }
-	}
-
-	return $held.Count -gt 0
+	return (Read-SeedRecord $compiler) -ceq "$ForTag $Target"
 }
 
 function Get-FileDigest([string]$Path) {
@@ -198,62 +88,116 @@ function Get-FileDigest([string]$Path) {
 	}
 }
 
-function Install-ReleaseSeed([string]$ForTag) {
+# Every line of the archive's digest must give one digest, its digits compared without case.
+function Get-ListedDigest([string]$Sums, [string]$Name, [string]$ForTag) {
+	$listed = $null
+	foreach ($line in [IO.File]::ReadAllLines($Sums)) {
+		if (-not (($line -match '^([0-9a-fA-F]{64})\s+\*?(\S+)\s*$') -and $Matches[2] -ceq $Name)) { continue }
+		if ($listed -and $listed -ne $Matches[1]) { throw "${Caller}: $ChecksumsAsset of $ForTag gives $Name two different digests" }
+		$listed = $Matches[1]
+	}
+	if (-not $listed) { throw "${Caller}: $ChecksumsAsset of $ForTag does not list $Name" }
+	return $listed
+}
+
+# Downloads the release's archive into $Work, checks it and gives the directory it holds.
+function Expand-Release([string]$ForTag, [string]$Work) {
 	# As in seed_archive_file, a release archive uses the version, while a seed keeps its whole tag.
 	$version = $ForTag -creplace '^v(?=[0-9])', ''
 	$archiveName = "maxon-$version-$Target.zip"
-	[void][IO.Directory]::CreateDirectory($bootstrap)
-	$work = Get-StageName (Join-Path $bootstrap 'fetch')
-	[void][IO.Directory]::CreateDirectory($work)
+	$sums = Join-Path $Work $ChecksumsAsset
+	if (-not (Get-ReleaseAsset $Caller $ForTag $ChecksumsAsset $sums)) { throw "${Caller}: $ForTag is not published in this repository (not found: $(Get-ReleaseUrl $ForTag $ChecksumsAsset))" }
+	$archive = Join-Path $Work $archiveName
+	if (-not (Get-ReleaseAsset $Caller $ForTag $archiveName $archive)) { throw "${Caller}: $ForTag publishes no $archiveName (not found: $(Get-ReleaseUrl $ForTag $archiveName))" }
+	if ((Get-ListedDigest $sums $archiveName $ForTag) -ne (Get-FileDigest $archive)) { throw "${Caller}: $archiveName does not match $ChecksumsAsset of $ForTag" }
+
+	Add-Type -AssemblyName System.IO.Compression.FileSystem
+	$unpacked = Join-Path $Work 'unpacked'
+	[IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked)
+
+	$entries = @([IO.Directory]::GetFileSystemEntries($unpacked))
+	if ($entries.Count -ne 1 -or -not [IO.Directory]::Exists($entries[0])) { throw "${Caller}: $archiveName does not hold one top directory" }
+	$release = $entries[0]
+	if (-not [IO.File]::Exists((Join-Path $release $ExeName))) { throw "${Caller}: no maxon binary in ${ForTag}'s $Target archive" }
+	$missing = @($LibraryDirectories | Where-Object { -not [IO.Directory]::Exists((Join-Path $release $_)) })
+	if ($missing.Count -gt 0) {
+		throw "${Caller}: ${ForTag}'s $Target archive holds no $(($missing | ForEach-Object { "$_/" }) -join ' '), and a seed carries the runtime/ and stdlib/ of its release beside its compiler: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)"
+	}
+	return $release
+}
+
+# Renames the staged seed to its place, what is there set aside first, and gives that for the caller to remove; a seed that
+# another fetch put there first stays.
+function Move-IntoPlace([string]$Staged, [string]$Library, [string]$ForTag) {
+	$inUse = "a likely cause is that a program has it as its current directory or holds a file of it open; end that and retry"
+	$aside = $null
+	if ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library)) {
+		$name = Get-NameBeside $Library $AsideMarker
+		try {
+			[IO.Directory]::Move($Library, $name)
+			$aside = $name
+		} catch {
+			# Another fetch may have set it aside first.
+			if ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library)) { throw "${Caller}: cannot replace ${Library}: $($_.Exception.Message) ($inUse)" }
+		}
+	}
 	try {
-		$sums = Join-Path $work $ChecksumsAsset
-		if (-not (Get-ReleaseAsset $Caller $ForTag $ChecksumsAsset $sums)) { throw "${Caller}: $ForTag is not published in this repository (not found: $(Get-ReleaseUrl $ForTag $ChecksumsAsset))" }
-		$archive = Join-Path $work $archiveName
-		if (-not (Get-ReleaseAsset $Caller $ForTag $archiveName $archive)) { throw "${Caller}: $ForTag publishes no $archiveName (not found: $(Get-ReleaseUrl $ForTag $archiveName))" }
-
-		$expected = $null
-		foreach ($line in [IO.File]::ReadAllLines($sums)) {
-			if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $archiveName) { $expected = $Matches[1].ToLowerInvariant() }
+		[IO.Directory]::Move($Staged, $Library)
+	} catch {
+		$refusal = $_.Exception.Message
+		if (-not (Test-SeedInstalled $Library $ForTag)) {
+			# A gate's sweep may have taken what was set aside; a second fetch installs the seed then.
+			if ($aside -and [IO.Directory]::Exists($aside)) { [IO.Directory]::Move($aside, $Library) }
+			throw "${Caller}: cannot replace ${Library}: $refusal ($inUse)"
 		}
-		if (-not $expected) { throw "${Caller}: $ChecksumsAsset of $ForTag does not list $archiveName" }
-		if ($expected -ne (Get-FileDigest $archive)) { throw "${Caller}: $archiveName does not match $ChecksumsAsset of $ForTag" }
+	}
+	return $aside
+}
 
-		Add-Type -AssemblyName System.IO.Compression.FileSystem
-		$unpacked = Join-Path $work 'unpacked'
-		[IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked)
-
-		$found = @([IO.Directory]::GetDirectories($unpacked) | Where-Object { [IO.File]::Exists((Join-Path $_ $ExeName)) })
-		if ($found.Count -eq 0) { throw "${Caller}: no maxon binary in ${ForTag}'s $Target archive" }
-		$source = $found[0]
-
-		if (Install-SeedLibrary $source $ForTag) {
-			Write-Host "${Caller}: $(Get-LibraryDirectory $ForTag) holds the seed with the runtime/ and stdlib/ of $ForTag"
-		} else {
-			Write-Host "${Caller}: $ForTag carries no runtime/ and stdlib/, so $(Get-LibraryDirectory $ForTag) records only that"
-		}
-
-		Install-SeedBinary (Join-Path $source $ExeName) $ForTag
-		Write-Host "${Caller}: $seed is $ForTag ($Target)"
-	} finally {
-		Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+# Removes a seed set aside, its compiler first: one whose compiler Windows will not delete, as it runs, stays whole for the
+# gate's sweep.
+function Remove-SetAside([string]$Aside) {
+	try {
+		[IO.File]::Delete((Join-Path $Aside $ExeName))
+		[IO.Directory]::Delete($Aside, $true)
+	} catch {
+		[Console]::Error.WriteLine("${Caller}: $Aside stays for a later command of the gate: $($_.Exception.Message)")
 	}
 }
 
-function Invoke-Fetch {
-	if ($PrintRecord) {
-		$recorded = Read-SeedRecord $seed
-		if ($recorded) { $recorded } else { 'none' }
-		return
+function Install-Seed([string]$ForTag, [string]$Library) {
+	# Without -IfStale the staging that is there is replaced; one that another fetch puts there meanwhile is kept.
+	$replace = -not $IfStale -and ([IO.Directory]::Exists($Library) -or [IO.File]::Exists($Library))
+	$staged = Get-NameBeside $Library $StageMarker
+	$aside = $null
+	try {
+		$work = Join-Path $staged 'fetch'
+		[void][IO.Directory]::CreateDirectory($work)
+		$release = Expand-Release $ForTag $work
+		[IO.File]::Move((Join-Path $release $ExeName), (Join-Path $staged $ExeName))
+		foreach ($directory in $LibraryDirectories) { [IO.Directory]::Move((Join-Path $release $directory), (Join-Path $staged $directory)) }
+		[IO.Directory]::Delete($work, $true)
+		[IO.File]::WriteAllText((Join-Path $staged "$ExeName$RecordSuffix"), "$ForTag $Target`n")
+		if ($replace -or -not (Test-SeedInstalled $Library $ForTag)) { $aside = Move-IntoPlace $staged $Library $ForTag }
+	} finally {
+		if ([IO.Directory]::Exists($staged)) { Remove-Item -LiteralPath $staged -Recurse -Force -ErrorAction SilentlyContinue }
+		if ($aside -and [IO.Directory]::Exists($aside)) { Remove-SetAside $aside }
 	}
+	if (-not (Test-SeedInstalled $Library $ForTag)) { throw "${Caller}: $Library is not whole after the fetch" }
+	[Console]::Error.WriteLine("${Caller}: installed $ForTag ($Target) in $Library")
+}
 
-	if (-not $Tag) { $script:Tag = Get-PinnedTag }
-	if ($IfStale -and (Test-SeedCurrent $Tag) -and (Test-LibraryCurrent $Tag)) { return }
-
-	Install-ReleaseSeed $Tag
+if ($Tag -and $Tag -cnotmatch '^(v[0-9]|seed-.)') {
+	[Console]::Error.WriteLine("${Caller}: unknown argument: $Tag")
+	exit $UsageExit
 }
 
 try {
-	Invoke-Fetch
+	$beside = if ($Output) { Split-Path ([IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $Output))) } else { Join-Path $root '.bootstrap' }
+	if (-not $Tag) { $Tag = Get-PinnedTag }
+	$library = Join-Path $beside "$LibraryPrefix$Tag-$Target"
+	if (-not ($IfStale -and (Test-SeedInstalled $library $Tag))) { Install-Seed $Tag $library }
+	[Console]::Out.Write("$((Join-Path $library $ExeName).Replace('\', '/'))`n")
 } catch {
 	[Console]::Error.WriteLine($_.Exception.Message)
 	exit 1

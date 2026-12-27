@@ -21,10 +21,6 @@ esac
 # The compiler in <tree> — the one everything here runs. Gitignored; `./tools/gate.sh build` makes it.
 maxon_compiler_path() { printf '%s/maxon-bin/.maxon/maxon%s' "${1:-.}" "${2-$MAXON_EXE_EXT}"; }
 
-# The pinned seed compiler, placed here by tools/scripts/fetch-seed.sh, used to build the tree when the slot above is
-# empty. It is a previous build of THIS compiler and not a second implementation.
-maxon_downloaded_path() { printf '%s/.bootstrap/maxon%s' "${1:-.}" "${2-$MAXON_EXE_EXT}"; }
-
 # The directories a compiler finds by walking up from its executable and compiles every program against, which an
 # archive carries beside it.
 MaxonLibraryDirectories="runtime stdlib"

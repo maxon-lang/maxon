@@ -1,34 +1,28 @@
 # WHAT A BOOTSTRAP SEED IS CALLED AND WHERE ITS PIECES LIVE — written ONCE, for every script that
 # pins, fetches or proves one, so no two of them disagree about a tag or a path.
+#
+# ⭐ A SEED IS ONE DIRECTORY, `lib-<tag>-<target>/`: the compiler, the `runtime/` and `stdlib/` of its release,
+# which the compiler finds by walking up from itself, and beside the compiler the record `<tag> <target>`.
+# It is put in place by a rename of the whole. Each target has its own: Windows and WSL share one
+# checkout's `.bootstrap/`, and neither may replace the other's.
 
-# Sourced here, not left to the caller: `mac-host.sh` and benchrun's harnesses source this file alone.
+# Sourced here, not left to the caller: `mac-host.sh` and benchrun's harness source this file alone.
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/checksums.sh
-. tools/scripts/lib/system-temp.sh
 . tools/scripts/lib/download.sh
 
 SeedPinFile="tools/scripts/seed-tag"
+SeedDirectory=".bootstrap"
+SeedLibraryPrefix="lib-"
 SeedRecordSuffix=".tag"
 SeedExitNotCurrent=10
-SeedStageSuffix=".partial"
-SeedLockSuffix=".lock"
-SeedLockOwnerFile="owner"
-SeedLockPollSeconds="0.1"
-SeedLockUnownedPolls=100
-SeedHeldSuffix=".held"
-SeedLibraryPrefix="lib-"
 SeedDownloadBase="https://github.com/maxon-lang/maxon/releases/download"
 SeedExitNotPublished=44
 SeedHttpNotFound=404
 SeedCurlCannotRead=37
-SeedDiscard="/dev/null"
-
-seed_record_path() {
-	printf '%s%s' "$1" "$SeedRecordSuffix"
-}
 
 seed_pinned_tag() {
-	local caller="${1:-$(basename "$0")}" pin_file="${2:-$SeedPinFile}" tag
+	local caller="${1:-${0##*/}}" pin_file="${2:-$SeedPinFile}" tag
 
 	[ -f "$pin_file" ] || { echo "$caller: $pin_file is missing — it names the seed release this tree is built with" >&2; return 1; }
 	tag="$(tr -d '[:space:]' < "$pin_file")"
@@ -36,254 +30,49 @@ seed_pinned_tag() {
 	printf '%s' "$tag"
 }
 
-seed_read_record() {
-	local record line extra tag target rest
+# Whether the record at $1 is the one line $2 and nothing after it.
+seed_record_is() {
+	local line extra
 
-	record="$(seed_record_path "$1")"
-	[ -f "$record" ] || return 1
-	IFS= read -r line < "$record" || [ -n "$line" ] || return 1
+	[ -f "$1" ] || return 1
 
-	if { IFS= read -r _; IFS= read -r extra || [ -n "$extra" ]; } < "$record"; then
-		return 1
-	fi
+	{
+		IFS= read -r line || [ -n "$line" ] || return 1
+		! IFS= read -r extra && [ -z "$extra" ] || return 1
+	} < "$1"
 
-	line="${line%$'\r'}"
-	IFS=' ' read -r tag target rest <<< "$line"
-	[ -n "$tag" ] && [ -n "$target" ] && [ -z "$rest" ] && [ "$line" = "$tag $target" ] || return 1
-	printf '%s' "$line"
+	[ "${line%$'\r'}" = "$2" ]
 }
 
-seed_is_current() {
-	local seed="$1" expected_tag="$2" expected_target="$3" record
-
-	[ -f "$seed" ] && [ -x "$seed" ] || return 1
-	record="$(seed_read_record "$seed")" || return 1
-	[ "$record" = "$expected_tag $expected_target" ]
-}
-
-# ⛔ A lock's owner file names the HOST's process id, which on Windows is the Windows pid and never the MSYS one:
-# tools/scripts/fetch-seed.ps1 takes and reads the same locks, and a bash waiter must see its owner alive.
-seed_process_id() {
-	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
-		cat "/proc/$1/winpid"
-	else
-		printf '%s' "$1"
-	fi
-}
-
-# `ps` lists MSYS processes alone, `ps -W` all, with the Windows pid in its fourth column.
-seed_process_alive() {
-	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
-		ps -W | awk -v pid="$1" '$4 == pid { found = 1 } END { exit !found }'
-	else
-		kill -0 "$1" 2>/dev/null
-	fi
-}
-
-# Waits while another process holds the lock. A lock whose owner has ended (killed outright, so its
-# trap never ran) is refused with the fix rather than taken: two waiters that both took it would race.
-seed_lock_acquire() {
-	local lock="$1" owner unowned_polls=0
-
-	until mkdir "$lock" 2>/dev/null; do
-		owner="$(cat "$lock/$SeedLockOwnerFile" 2>/dev/null)" || owner=""
-
-		if [ -z "$owner" ]; then
-			unowned_polls=$((unowned_polls + 1))
-			[ "$unowned_polls" -lt "$SeedLockUnownedPolls" ] \
-				|| { echo "$(basename "$0"): $lock names no owner process — remove $lock and retry" >&2; return 1; }
-		elif ! seed_process_alive "$owner"; then
-			echo "$(basename "$0"): $lock is held by process $owner, which has ended — remove $lock and retry" >&2
-			return 1
-		fi
-
-		sleep "$SeedLockPollSeconds"
-	done
-
-	printf '%s\n' "$(seed_process_id "$$")" > "$lock/$SeedLockOwnerFile"
-}
-
-# A test holds an install here, inside the lock, to order a concurrent fetch against it.
-seed_install_hold() {
-	[ -n "${MAXON_SEED_INSTALL_HOLD:-}" ] || return 0
-	: > "$MAXON_SEED_INSTALL_HOLD$SeedHeldSuffix"
-
-	until [ -e "$MAXON_SEED_INSTALL_HOLD" ]; do
-		sleep "$SeedLockPollSeconds"
-	done
-}
-
-# Runs the command with its arguments in a subshell that holds lock (seed_lock_acquire) and releases it however
-# the subshell ends.
-seed_under_lock() {
-	local lock="$1"
-	shift
-
-	(
-		held=0
-		trap '[ "$held" = 0 ] || rm -rf "$lock"' EXIT
-		trap 'exit 129' HUP
-		trap 'exit 130' INT
-		trap 'exit 143' TERM
-		seed_lock_acquire "$lock" || exit 1
-		held=1
-		"$@"
-	)
-}
-
-# Installs under the slot's lock, so that callers fetching into one slot at once (a launcher and the
-# gate's `librarySeed` on a fresh tree) never interleave. A slot already holding the release is kept:
-# its bytes are that release's, and replacing them would open a window with no record, in which a
-# concurrent reader sees the slot as stale (and on Windows the rename fails while the seed runs).
-# Otherwise the record is deleted before the rename and written after, so a crash leaves no record
-# and the slot reads as stale. The staged file is consumed either way.
-seed_install_binary() {
-	mkdir -p "$(dirname "$2")" || return 1
-	seed_under_lock "$2$SeedLockSuffix" seed_replace_binary "$@"
-}
-
-seed_replace_binary() {
-	local staged="$1" seed="$2" tag="$3" target="$4" record
-
-	record="$(seed_record_path "$seed")"
-	seed_install_hold
-
-	if seed_is_current "$seed" "$tag" "$target"; then
-		rm -f "$staged"
-		return 0
-	fi
-
-	rm -f "$record" || return 1
-
-	if ! mv -f "$staged" "$seed"; then
-		if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
-			echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
-		fi
-
-		return 1
-	fi
-
-	printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; return 1; }
-	mv -f "$record.partial" "$record" || { rm -f "$record.partial"; return 1; }
-}
-
-# Each call stages its own copy beside the seed (a rename crosses no file system), so concurrent
-# callers never write, rename or clean up each other's.
-seed_install_from() {
-	local source="$1" seed="$2" tag="$3" target="$4" staged
-
-	mkdir -p "$(dirname "$seed")" || return 1
-	staged="$(mktemp "$seed$SeedStageSuffix.XXXXXX")" || return 1
-	temp_register "$staged"
-	cp "$source" "$staged" && chmod +x "$staged" && seed_install_binary "$staged" "$seed" "$tag" "$target"
-}
-
-# Installs another slot's seed, which its record must say is the release, into the seed's slot, and its library's
-# staging with it where the other slot has one.
-seed_install_copy() {
-	local source="$1" seed="$2" tag="$3" target="$4" record
-
-	[ -f "$source" ] && record="$(seed_read_record "$source")" && [ "$record" = "$tag $target" ] || return "$SeedExitNotCurrent"
-	seed_install_from "$source" "$seed" "$tag" "$target" || return 1
-	seed_library_is_current "$source" "$tag" "$target" || return 0
-	seed_install_library "$(seed_library_directory "$source" "$tag" "$target")" "$seed" "$tag" "$target"
-}
-
-# ⭐ A SEED'S OWN LIBRARY IS STAGED IN `lib-<tag>-<target>/` BESIDE ITS SLOT: a second copy of the seed with the `runtime/` and
-# `stdlib/` its archive carries beside it, where that copy finds them by walking up from itself, as the seed in the
-# slot finds the tree's. It is a directory below the slot's, never the slot's own directory: a `stdlib/` beside the
-# slot would be the one the seed in it compiles against. The copy's record says that the staging of the tag and
-# target is complete; a release whose archive carries no library leaves that record alone, without the copy. Each target
-# has its own: Windows and WSL share one checkout's slot directory, and neither may replace the other's staging.
+# The staging of the seed of a tag for a target below a directory.
 seed_library_directory() {
-	printf '%s/%s%s-%s' "$(dirname "$1")" "$SeedLibraryPrefix" "$2" "$3"
+	printf '%s/%s%s-%s' "$1" "$SeedLibraryPrefix" "$2" "$3"
 }
 
-seed_library_seed() {
-	printf '%s/maxon%s' "$(seed_library_directory "$1" "$2" "$3")" "$(maxon_target_exe_ext "$3")"
-}
+# Whether the staging $1 holds the seed of the tag $2 for this host's target $3 installed whole: its record names them,
+# and the compiler, runtime/ and stdlib/ are there.
+seed_installed_whole() {
+	local compiler="$1/maxon$MAXON_EXE_EXT" directory
 
-seed_library_is_current() {
-	local record
-
-	record="$(seed_read_record "$(seed_library_seed "$1" "$2" "$3")")" || return 1
-	[ "$record" = "$2 $3" ]
-}
-
-# Stages the library of the seed in source, a directory holding it and, where its release carries one, the library
-# beside it, for the slot seed; a source holding a part of the library and not the rest is refused.
-seed_install_library() {
-	local source="$1" seed="$2" tag="$3" target="$4" library name staged directory held="" missing=""
-
-	library="$(seed_library_directory "$seed" "$tag" "$target")"
-	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
+	[ -f "$compiler" ] || return 1
 
 	for directory in $MaxonLibraryDirectories; do
-		if [ -d "$source/$directory" ]; then
-			held="$held $directory/"
-		else
-			missing="$missing $directory/"
-		fi
+		[ -d "$1/$directory" ] || return 1
 	done
 
-	if [ -n "$held" ] && [ -n "$missing" ]; then
-		echo "$(basename "$0"): the seed $tag ($target) carries$held but not$missing" >&2
-		return 1
-	fi
-
-	mkdir -p "$(dirname "$seed")" || return 1
-	staged="$(mktemp -d "$library$SeedStageSuffix.XXXXXX")" || return 1
-	temp_register "$staged"
-
-	if [ -n "$held" ]; then
-		for directory in $MaxonLibraryDirectories; do
-			cp -R "$source/$directory" "$staged/$directory" || return 1
-		done
-
-		cp "$source/$name" "$staged/$name" && chmod +x "$staged/$name" || return 1
-	fi
-
-	printf '%s %s\n' "$tag" "$target" > "$(seed_record_path "$staged/$name")" || return 1
-	seed_under_lock "$library$SeedLockSuffix" seed_replace_library "$staged" "$seed" "$tag" "$target"
+	seed_record_is "$compiler$SeedRecordSuffix" "$2 $3"
 }
 
-# Replaces the staging of the tag with staged, under its lock, and removes every other staging of the target beside the slot.
-seed_replace_library() {
-	local staged="$1" seed="$2" tag="$3" target="$4" library name other record
+# The staging in this checkout, from its root, of the seed that the pin file $1 names for this host; SeedExitNotCurrent
+# where it is not installed whole.
+seed_current_staging() {
+	local tag target directory
 
-	library="$(seed_library_directory "$seed" "$tag" "$target")"
-	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
-
-	if seed_library_is_current "$seed" "$tag" "$target"; then
-		rm -rf "$staged"
-		return 0
-	fi
-
-	if ! { rm -rf "$library" && mv "$staged" "$library"; }; then
-		echo "$(basename "$0"): cannot replace $library — on Windows a likely cause is that its seed is in use; stop it and retry" >&2
-		return 1
-	fi
-
-	for other in "$(dirname "$seed")/$SeedLibraryPrefix"*; do
-		case "$other" in
-			"$library" | *"$SeedStageSuffix".* | *"$SeedLockSuffix") continue ;;
-		esac
-
-		record="$(seed_read_record "$other/$name")" || continue
-		[ "${record##* }" = "$target" ] || continue
-		rm -rf "$other" || echo "$(basename "$0"): cannot remove $other, the library of another seed — remove it once nothing runs from it" >&2
-	done
-}
-
-seed_copy_if_current() {
-	local source_root="$1" dest_root="$2" dest_tag host_target source_seed dest_seed
-
-	dest_tag="$(seed_pinned_tag seed_copy_if_current "$dest_root/$SeedPinFile")" || return 1
-	host_target="$(maxon_host_target)" || return 1
-	source_seed="$(maxon_downloaded_path "$source_root")"
-	dest_seed="$(maxon_downloaded_path "$dest_root")"
-	seed_install_copy "$source_seed" "$dest_seed" "$dest_tag" "$host_target" || return
-	echo "$dest_seed is $dest_tag ($host_target), copied from $source_seed"
+	tag="$(seed_pinned_tag seed_current_staging "$1")" || return 1
+	target="$(maxon_host_target)" || return 1
+	directory="$(seed_library_directory "$SeedDirectory" "$tag" "$target")"
+	seed_installed_whole "$directory" "$tag" "$target" || return "$SeedExitNotCurrent"
+	printf '%s' "$directory"
 }
 
 # ⭐ A PUBLISHED RELEASE IS READ FROM ITS PUBLIC URL, `<base>/<tag>/<asset>`, with no credentials and no `gh`: a developer
@@ -308,13 +97,13 @@ seed_release_get() {
 		return 0
 	fi
 
-	[ "$destination" = "$SeedDiscard" ] || rm -f "$destination"
+	rm -f "$destination"
 
 	if [ "$DownloadCurlExit" = "$SeedCurlCannotRead" ] || { [ "$DownloadCurlExit" = 0 ] && [ "$DownloadStatus" = "$SeedHttpNotFound" ]; }; then
 		return "$SeedExitNotPublished"
 	fi
 
-	echo "$(basename "$0"): cannot read $url ($(download_answer))" >&2
+	echo "${0##*/}: cannot read $url ($(download_answer))" >&2
 	return 1
 }
 
@@ -334,29 +123,27 @@ seed_release_url() {
 	printf '%s/%s/%s' "$(seed_download_base)" "$1" "$2"
 }
 
-# A release is published when its SHA256SUMS is: the archives are checked against it, so a release without one is not a seed.
-# Sets SeedReleaseTag for seed_release_download.
-seed_release_published() {
-	local tag="$1" found=0
-
-	seed_release_get "$tag" "$ChecksumsAsset" "$SeedDiscard" || found=$?
-	[ "$found" != "$SeedExitNotPublished" ] || return 1
-	[ "$found" = 0 ] || exit 1
-	SeedReleaseTag="$tag"
-}
-
+# Downloads the release's SHA256SUMS and then its archive for the target into the directory. A release is published when its
+# SHA256SUMS is: the archives are checked against it, so a release without one is not a seed.
 seed_release_download() {
-	local target="$1" directory="$2" asset found
+	local tag="$1" target="$2" directory="$3" asset found=0
 
-	for asset in "$(seed_archive_file "$SeedReleaseTag" "$target")" "$ChecksumsAsset"; do
-		found=0
-		seed_release_get "$SeedReleaseTag" "$asset" "$directory/$asset" || found=$?
+	seed_release_get "$tag" "$ChecksumsAsset" "$directory/$ChecksumsAsset" || found=$?
 
-		if [ "$found" = "$SeedExitNotPublished" ]; then
-			echo "$(basename "$0"): $SeedReleaseTag publishes no $asset (not found: $(seed_release_url "$SeedReleaseTag" "$asset"))" >&2
-			return 1
-		fi
+	if [ "$found" = "$SeedExitNotPublished" ]; then
+		echo "${0##*/}: $tag is not published in this repository (not found: $(seed_release_url "$tag" "$ChecksumsAsset"))" >&2
+		return 1
+	fi
 
-		[ "$found" = 0 ] || return 1
-	done
+	[ "$found" = 0 ] || return 1
+	asset="$(seed_archive_file "$tag" "$target")" || return 1
+	found=0
+	seed_release_get "$tag" "$asset" "$directory/$asset" || found=$?
+
+	if [ "$found" = "$SeedExitNotPublished" ]; then
+		echo "${0##*/}: $tag publishes no $asset (not found: $(seed_release_url "$tag" "$asset"))" >&2
+		return 1
+	fi
+
+	[ "$found" = 0 ]
 }

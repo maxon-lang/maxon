@@ -14,17 +14,16 @@ the one it takes is **the seed: the `seed-*` pre-release named by [`tools/script
 for its own target. `tools/scripts/fetch-seed.sh` downloads it from the release's public URL with `curl` (no sign-in and no
 `gh`; `MAXON_DOWNLOAD_BASE` names another base laid out as `<base>/<tag>/<asset>`; a 5xx answer or a cut connection is retried with a growing wait, and a 404 fails at once, naming the URL), checks the archive against the release's
 `SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
-facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
-stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the binary,
-and refuses a non-host target without `--output=PATH`. Each seed archive holds, for one target, the compiler and, beside it,
+facts that have bitten") and renames the compiler, its `<tag> <target>` record and the `runtime/` and `stdlib/` the archive carries
+into place as one directory, `.bootstrap/lib-<tag>-<target>/` (docs/COMPILER.md, "Use"). Each seed archive holds, for one target, the compiler and, beside it,
 the `runtime/` and `stdlib/` of the commit `release freeze-seed` froze, laid out as a release archive is. `tools/gate.sh` calls
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally, and `tools/gate.ps1` its PowerShell twin for the x64 Windows seed,
-`tools/scripts/fetch-seed.ps1 -IfStale`, so absent or stale seeds are replaced. CI and `release.yml` start there. No compiler binary
+`tools/scripts/fetch-seed.ps1 -IfStale`, so a seed not installed whole is fetched. CI and `release.yml` start there. No compiler binary
 is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has
 the seed build `tools/gate/` and the intermediate compiler `C1` against the `runtime/` and `stdlib/` of its own release (the copy
-staged in `.bootstrap/lib-<tag>-<target>/`), and `C1` build `maxon-bin/` against the tree's, so the result carries today's code
+in `.bootstrap/lib-<tag>-<target>/`), and `C1` build `maxon-bin/` against the tree's, so the result carries today's code
 generator and runtime even where the seed's are older. The tree's `runtime/` and `stdlib/` are compiled only by `C1` and the
 compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
 library API only once a seed's library has it, and where the seed's library and the tree's differ in something it uses it writes

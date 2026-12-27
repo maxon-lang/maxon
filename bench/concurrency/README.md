@@ -165,8 +165,9 @@ On Windows the two paths are `maxon-bin\.maxon\maxon.exe` and `bin\benchrun.exe`
   lock on `out/` for its whole life; a second run on the same `out/` is refused, naming the holder, and takes
   its own `--out-dir`. `--out-dir` may not be a checkout (a directory holding `.git`) or this repository's
   root or one of its parents. A ref is built the way CI builds it, from the seed its
-  `tools/scripts/seed-tag` pins. When the invoking tree's `.bootstrap/maxon` carries a `.tag` record matching
-  the ref's pin and host target, both binary and record are copied into the worktree; otherwise the
+  `tools/scripts/seed-tag` pins. When the invoking tree holds that seed installed whole for the host, its staging is
+  copied into the worktree, and its compiler and record to `.bootstrap/maxon` there too, where a commit's
+  `build-from-seed.sh` asks for them; otherwise the
   worktree's own `tools/scripts/fetch-seed.sh` downloads it with `curl`, with no sign-in. The worktree's own
   `tools/scripts/build-from-seed.sh`, or its `tools/gate.sh build` where the commit has no such script, then builds `C1` and then
   `C2`, so the control carries its own runtime.

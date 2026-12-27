@@ -1,207 +1,188 @@
 #!/usr/bin/env bash
 #
-# Place the pinned seed compiler at `.bootstrap/maxon` (with its `.tag` record), the compiler that
-# builds this tree, and stage the library its release carries in `.bootstrap/lib-<tag>-<target>/`.
+# Install the pinned seed compiler, which builds this tree, as `.bootstrap/lib-<tag>-<target>/maxon` beside the `runtime/`
+# and `stdlib/` its release carries, and print that compiler's path: standard output is that path alone, and every message
+# goes to standard error. On Windows, under Git Bash, this starts fetch-seed.ps1, so that each host has one implementation.
 #
-# ⭐ THE SEED IS THE RELEASE `tools/scripts/seed-tag` NAMES. It is a compiler frozen by
-# `release freeze-seed` and published as a `seed-*` pre-release by `release publish-seed`, and it
-# stays the seed until a commit moves the pin: a new release does not change what builds this tree.
-# The pin is read from the checkout, so a commit and the seed that builds it travel together.
+# ⭐ THE SEED IS THE RELEASE `tools/scripts/seed-tag` NAMES. It is a compiler frozen by `release freeze-seed` and published
+# as a `seed-*` pre-release by `release publish-seed`, and it stays the seed until a commit moves the pin: a new release
+# does not change what builds this tree. The pin is read from the checkout, so a commit and the seed that builds it travel
+# together.
 #
-# ⛔ THE SEED'S SLOT HOLDS THE BINARY ALONE. An archive carries its own `stdlib/` and `runtime/`, and the
-# compiler resolves both by walking UP from its own executable — so an archive unpacked into `.bootstrap/`
-# would leave the release's stdlib and runtime beside the seed, and this checkout's own would never be read.
-# The build would succeed and compile the wrong sources, silently. The archive is unpacked in a temporary
-# directory and only the executable is copied into the slot.
+# ⭐ A SEED IS ONE DIRECTORY, put in place by one rename (lib/seed.sh), so no fetch takes a lock: of two at once one wins
+# and the other drops its own. A staging it replaces is set aside first, as `<staging>.replaced.<random>`, which the gate
+# removes where this does not.
 #
-# ⭐ THE RELEASE'S OWN LIBRARY IS STAGED APART, in `lib-<tag>-<target>/` beside the slot (`seed_install_library`):
-# a second copy of the executable with the archive's `runtime/` and `stdlib/` beside it, which compiles
-# against the library the seed was frozen with. A release whose archive carries none stages only the
-# record that says so. `--if-stale` counts the staging as part of the slot, and `--copy-from` copies it
-# with the seed where the other slot has it.
-#
-# ⛔ THE ARCHIVE IS CHECKED AGAINST THE `SHA256SUMS` BESIDE IT BEFORE IT IS UNPACKED, and a release
-# or `--from` directory without one is refused: a pinned seed means exactly the bytes that were
-# frozen.
+# ⛔ THE ARCHIVE IS CHECKED AGAINST THE `SHA256SUMS` BESIDE IT BEFORE IT IS UNPACKED, and a release without one is refused:
+# a pinned seed means exactly the bytes that were frozen.
 #
 # Usage:
-#   tools/scripts/fetch-seed.sh                        # the pinned seed, for this host
-#   tools/scripts/fetch-seed.sh seed-2026-10-20-0123456789ab
-#                                                # that seed
-#   tools/scripts/fetch-seed.sh v0.2.2                 # that release
-#   tools/scripts/fetch-seed.sh --if-stale             # exit 0 without fetching when the slot already holds
-#                                                # the tag and target (checked via `<seed>.tag`) and
-#                                                # `lib-<tag>-<target>/` records their staging
-#   tools/scripts/fetch-seed.sh --print-record         # print the slot's recorded `<tag> <target>` (or `none`)
-#                                                # and exit 0 without fetching
-#   tools/scripts/fetch-seed.sh --allow-none           # a pinned release this repository has not published is a
-#                                                # notice, not a failure (a fork, before it publishes its own)
-#   tools/scripts/fetch-seed.sh arm64-macos --output=PATH
-#                                                # another target to PATH, leaving this host's slot untouched;
-#                                                # a relative PATH is from the caller's directory
-#   tools/scripts/fetch-seed.sh TAG --from=DIR         # from DIR's archives and SHA256SUMS, as
-#                                                # `release freeze-seed` writes them to
-#                                                # temp/seed/dist, before TAG is published
-#   tools/scripts/fetch-seed.sh TAG --copy-from=SEED   # the seed at SEED, whose `.tag` record must name TAG and the
-#                                                # target, instead of a release's (exit 10
-#                                                # when it names another); how the gate gives another tree
-#                                                # the repository's seed
+#   tools/scripts/fetch-seed.sh [TAG] [TARGET] [--if-stale] [--output=PATH]
+#     TAG            a seed-* or v* release, in place of the pin
+#     TARGET         asserts this host's target; any other word is refused (exit 2)
+#     --if-stale     fetch nothing where that seed is installed whole; without it the seed is installed again (the repair)
+#     --output=PATH  stage beside PATH, from the caller's directory, in place of .bootstrap/; PATH itself is not written
 #
-# A missing or empty `tools/scripts/seed-tag` is always a failure. A release is downloaded from its public URL
-# (`seed_download_base` in `lib/seed.sh`: needs `curl`, no sign-in and no `gh`; MAXON_DOWNLOAD_BASE names another
-# base laid out as `<base>/<tag>/<asset>`; `download_get` in `lib/download.sh` asks again after a 5xx answer or a cut connection),
-# except with `--from` or `--copy-from`.
+# A released compiler runs `fetch-seed.sh TAG --output=PATH` in a checkout (maxon-bin/driver/repositorytasks.maxon), so those
+# words and the staging's place, layout and record stay as they are.
+#
+# A release is downloaded from its public URL (`seed_download_base` in `lib/seed.sh`: needs `curl`, no sign-in and no `gh`;
+# MAXON_DOWNLOAD_BASE names another base laid out as `<base>/<tag>/<asset>`; `download_get` in `lib/download.sh` asks again
+# after a 5xx answer or a cut connection).
 
 set -euo pipefail
 
-caller_dir="$(pwd)"
-repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
-cd "$repo_root"
-. tools/scripts/lib/seed.sh
+usage_exit=2
+caller=$PWD
+scripts=${0%/*}
+[ "$scripts" != "$0" ] || scripts=.
 
 tag=""
-target=""
-allow_none=0
+word=""
 if_stale=0
-print_record=0
 output=""
-from=""
-copy_from=""
-
-caller_path() {
-	case "$1" in
-		/*|[A-Za-z]:*) printf '%s' "$1" ;;
-		*)             printf '%s/%s' "$caller_dir" "$1" ;;
-	esac
-}
 
 for argument in "$@"; do
-	if maxon_is_target "$argument"; then
-		target="$argument"
-		continue
-	fi
-
 	case "$argument" in
-		--allow-none)                               allow_none=1 ;;
-		--if-stale)                                 if_stale=1 ;;
-		--print-record)                             print_record=1 ;;
-		--from=?*)                                  from="$(caller_path "${argument#--from=}")" ;;
-		--copy-from=?*)                             copy_from="$(caller_path "${argument#--copy-from=}")" ;;
-		--output=?*)                                output="$(caller_path "${argument#--output=}")" ;;
-		v[0-9]*|seed-?*)                            tag="$argument" ;;
-		*) echo "fetch-seed.sh: unknown argument: $argument" >&2; exit 2 ;;
+		--if-stale)     if_stale=1 ;;
+		--output=?*)    output="${argument#--output=}" ;;
+		v[0-9]*|seed-?*) tag="$argument" ;;
+		*)
+			[ -z "$word" ] || { echo "fetch-seed.sh: unknown argument: $argument" >&2; exit "$usage_exit"; }
+			word="$argument" ;;
 	esac
 done
 
-seed="$(maxon_downloaded_path)"
-[ -z "$output" ] || seed="$output"
+# The one other word it takes is this host's target.
+check_target_word() {
+	[ -z "$word" ] || [ "$word" = "$1" ] \
+		|| { echo "fetch-seed.sh: unknown argument: $word (the one TARGET it takes is this host's, $1)" >&2; exit "$usage_exit"; }
+}
 
-if [ "$print_record" = 1 ]; then
-	[ -z "$from" ] && [ -z "$copy_from" ] && [ "$allow_none" = 0 ] && [ "$if_stale" = 0 ] && [ -z "$tag" ] && [ -z "$target" ] \
-		|| { echo "fetch-seed.sh: --print-record accepts only --output=PATH" >&2; exit 2; }
+case "$OSTYPE" in
+	msys*|cygwin*)
+		if [ -n "$word" ]; then
+			MAXON_TARGETS_TABLE="$scripts/targets/targets.tsv"
+			. "$scripts/lib/host-binaries.sh"
+			check_target_word "$(maxon_host_target)"
+		fi
 
-	if record="$(seed_read_record "$seed")"; then
-		printf '%s\n' "$record"
-	else
-		printf 'none\n'
-	fi
+		words=()
+		[ -z "$tag" ] || words+=("$tag")
+		[ "$if_stale" = 0 ] || words+=(-IfStale)
+		[ -z "$output" ] || words+=(-Output "$output")
 
+		# Windows PowerShell builds its own module path, where one it inherited may be another edition's; and a path in a
+		# word reaches it as Windows spells it.
+		unset PSModulePath MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+		exec powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$scripts/fetch-seed.ps1" ${words[@]+"${words[@]}"}
+		;;
+esac
+
+case "$output" in
+	""|/*) ;;
+	*)     output="$caller/$output" ;;
+esac
+
+cd "$scripts/../.."
+. tools/scripts/lib/seed.sh
+
+target="$(maxon_host_target)"
+check_target_word "$target"
+[ -n "$tag" ] || tag="$(seed_pinned_tag fetch-seed.sh)"
+[ -n "$output" ] || output="$PWD/$SeedDirectory/maxon"
+library="$(seed_library_directory "${output%/*}" "$tag" "$target")"
+compiler="$library/maxon"
+
+if [ "$if_stale" = 1 ] && seed_installed_whole "$library" "$tag" "$target"; then
+	printf '%s\n' "$compiler"
 	exit 0
 fi
 
-host_target="$(maxon_host_target)"
-[ -n "$target" ] || target="$host_target"
-[ -z "$from" ] || [ "$allow_none" = 0 ] || { echo "fetch-seed.sh: --from and --allow-none cannot be combined — a local directory either holds the seed or does not" >&2; exit 2; }
-[ -z "$copy_from" ] || { [ -z "$from" ] && [ "$allow_none" = 0 ]; } || { echo "fetch-seed.sh: --copy-from takes a seed, not a release, so it cannot be combined with --from or --allow-none" >&2; exit 2; }
-[ -z "$from" ] || [ -n "$tag" ] || { echo "fetch-seed.sh: --from needs the tag its archives were frozen as" >&2; exit 2; }
-[ "$target" = "$host_target" ] || [ -n "$output" ] || { echo "fetch-seed.sh: target $target is not this host ($host_target) — pass --output=PATH so the host's seed slot is not overwritten" >&2; exit 2; }
-
-if [ -z "$tag" ]; then
-	tag="$(seed_pinned_tag fetch-seed.sh)"
-fi
-
-if [ "$if_stale" = 1 ] && seed_is_current "$seed" "$tag" "$target" && seed_library_is_current "$seed" "$tag" "$target"; then
-	exit 0
-fi
-
-if [ -n "$copy_from" ]; then
-	copied=0
-	seed_install_copy "$copy_from" "$seed" "$tag" "$target" || copied=$?
-	[ "$copied" != "$SeedExitNotCurrent" ] || echo "fetch-seed.sh: $copy_from is $(seed_read_record "$copy_from" || echo unrecorded), not $tag $target" >&2
-	[ "$copied" = 0 ] || exit "$copied"
-	echo "fetch-seed.sh: $seed is $tag ($target), copied from $copy_from"
-	exit 0
-fi
+# Without --if-stale the staging that is there is replaced; one that another fetch puts there meanwhile is kept.
+replace=0
+[ "$if_stale" = 1 ] || [ ! -e "$library" ] || replace=1
 
 . tools/scripts/lib/archive.sh
 
-download_release() {
-	local missing
+mkdir -p "${library%/*}"
+partial="$(mktemp -d "$library.partial.XXXXXX")"
+aside=""
+trap 'rm -rf "$partial" ${aside:+"$aside"}' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-	if ! seed_release_published "$tag"; then
-		missing="$tag is not published in this repository (not found: $(seed_release_url "$tag" "$ChecksumsAsset"))"
+work="$partial/fetch"
+mkdir "$work"
+seed_release_download "$tag" "$target" "$work"
+archive_file="$(seed_archive_file "$tag" "$target")"
+archive="$work/$archive_file"
 
-		if [ "$allow_none" = 1 ]; then
-			echo "fetch-seed.sh: $missing — no seed to build with"
-			exit 0
-		fi
+# Every line of the archive's digest must give one digest, its digits compared without case.
+expected=""
+shopt -s nocasematch
 
-		echo "fetch-seed.sh: $missing" >&2
+while read -r digest name rest || [ -n "$digest" ]; do
+	name="${name%$'\r'}"
+	[ "${name#\*}" = "$archive_file" ] && [ -z "$rest" ] && [[ $digest =~ ^[0-9a-f]{64}$ ]] || continue
+
+	if [ -n "$expected" ] && [[ $digest != "$expected" ]]; then
+		echo "fetch-seed.sh: $ChecksumsAsset of $tag gives $archive_file two different digests" >&2
 		exit 1
 	fi
 
-	seed_release_download "$target" "$work"
-}
+	expected="$digest"
+done < "$work/$ChecksumsAsset"
 
-copy_local_release() {
-	local archive_file archive
-
-	[ -d "$from" ] || { echo "fetch-seed.sh: --from=$from is not a directory" >&2; exit 1; }
-
-	archive_file="$(seed_archive_file "$tag" "$target")"
-	archive="$from/$archive_file"
-	[ -f "$archive" ] || { echo "fetch-seed.sh: $from holds no $(basename "$archive") — no $target archive frozen as $tag" >&2; exit 1; }
-	[ -f "$from/$ChecksumsAsset" ] || { echo "fetch-seed.sh: $from holds no $ChecksumsAsset" >&2; exit 1; }
-
-	cp "$archive" "$from/$ChecksumsAsset" "$work"
-}
-
-temp_make dir fetch-seed
-work="$TempMade"
-
-if [ -n "$from" ]; then
-	copy_local_release
-else
-	download_release
-fi
-
-archive_ext="$(maxon_target_archive_ext "$target")"
-archive="$(find "$work" -maxdepth 1 -type f -name "*-$target.$archive_ext" | head -n1)"
-[ -n "$archive" ] || { echo "fetch-seed.sh: $tag publishes no archive for $target" >&2; exit 1; }
-[ -f "$work/$ChecksumsAsset" ] || { echo "fetch-seed.sh: $tag publishes no $ChecksumsAsset" >&2; exit 1; }
-
-expected="$(awk -v name="$(basename "$archive")" '$2 == name || $2 == "*" name { print $1 }' "$work/$ChecksumsAsset")"
-[ -n "$expected" ] || { echo "fetch-seed.sh: $ChecksumsAsset of $tag does not list $(basename "$archive")" >&2; exit 1; }
+[ -n "$expected" ] || { echo "fetch-seed.sh: $ChecksumsAsset of $tag does not list $archive_file" >&2; exit 1; }
 actual="$(sha256_of "$archive")"
-[ "$expected" = "$actual" ] || { echo "fetch-seed.sh: $(basename "$archive") does not match $ChecksumsAsset of $tag" >&2; exit 1; }
+[[ $actual == "$expected" ]] || { echo "fetch-seed.sh: $archive_file does not match $ChecksumsAsset of $tag" >&2; exit 1; }
+shopt -u nocasematch
 
 unpack_archive "$archive" "$work/unpacked"
 
-exe_ext="$(maxon_target_exe_ext "$target")"
-binary_name="maxon$exe_ext"
-found="$(find "$work/unpacked" -mindepth 2 -maxdepth 2 -type f -name "$binary_name")"
-[ -n "$found" ] || { echo "fetch-seed.sh: no maxon binary in $tag's $target archive" >&2; exit 1; }
+set -- "$work/unpacked"/*
+[ $# = 1 ] && [ -d "$1" ] || { echo "fetch-seed.sh: $archive_file does not hold one top directory" >&2; exit 1; }
+release="$1"
+[ -f "$release/maxon" ] || { echo "fetch-seed.sh: no maxon binary in $tag's $target archive" >&2; exit 1; }
 
-# The library is staged first, so that an archive whose library is refused leaves the slot as it was.
-seed_install_library "$(dirname "$found")" "$seed" "$tag" "$target"
+missing=""
 
-# -f, not -x: Git Bash answers -x from a file's extension or its first bytes (#! or MZ), which the ELF or Mach-O seed
-# of another target fetched there lacks.
-if [ -f "$(seed_library_seed "$seed" "$tag" "$target")" ]; then
-	echo "fetch-seed.sh: $(seed_library_directory "$seed" "$tag" "$target") holds the seed with the runtime/ and stdlib/ of $tag"
-else
-	echo "fetch-seed.sh: $tag carries no runtime/ and stdlib/, so $(seed_library_directory "$seed" "$tag" "$target") records only that"
+for directory in $MaxonLibraryDirectories; do
+	[ -d "$release/$directory" ] || missing="$missing $directory/"
+done
+
+if [ -n "$missing" ]; then
+	echo "fetch-seed.sh: $tag's $target archive holds no$missing, and a seed carries the runtime/ and stdlib/ of its release beside its compiler: renew the seed, ./tools/seed.sh (.\\tools\\seed.ps1 on Windows)" >&2
+	exit 1
 fi
 
-seed_install_from "$found" "$seed" "$tag" "$target"
-echo "fetch-seed.sh: $seed is $tag ($target)"
+mv "$release/maxon" "$release/runtime" "$release/stdlib" "$partial/"
+chmod +x "$partial/maxon"
+printf '%s %s\n' "$tag" "$target" > "$partial/maxon$SeedRecordSuffix"
+rm -rf "$work"
+
+if [ "$replace" = 1 ] || ! seed_installed_whole "$library" "$tag" "$target"; then
+	if [ -e "$library" ]; then
+		# A name of its own, which no directory has: `mv` would move into one that is there. Another fetch may set the
+		# staging aside first.
+		aside="$(mktemp -d "$library.replaced.XXXXXX")"
+		rmdir "$aside"
+		mv "$library" "$aside" || [ ! -e "$library" ] || { echo "fetch-seed.sh: cannot replace $library" >&2; exit 1; }
+	fi
+
+	if ! mv "$partial" "$library"; then
+		# A gate's sweep may have taken what was set aside; a second fetch installs the seed then.
+		[ -z "$aside" ] || [ ! -e "$aside" ] || mv "$aside" "$library"
+		echo "fetch-seed.sh: cannot put the seed at $library" >&2
+		exit 1
+	fi
+
+	# `mv` moves into a directory that is there, which another fetch put there first.
+	rm -rf "$library/${partial##*/}"
+fi
+
+seed_installed_whole "$library" "$tag" "$target" || { echo "fetch-seed.sh: $library is not whole after the fetch" >&2; exit 1; }
+echo "fetch-seed.sh: installed $tag ($target) in $library" >&2
+printf '%s\n' "$compiler"

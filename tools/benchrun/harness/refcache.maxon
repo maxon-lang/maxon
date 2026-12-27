@@ -30,6 +30,15 @@ let seedFetchScript = "tools/scripts/fetch-seed.sh"
 
 let seedLibrary = "tools/scripts/lib/seed.sh"
 
+let seedPinFile = "tools/scripts/seed-tag"
+
+let seedDirectory = ".bootstrap"
+
+// The seed's compiler and the suffix of its record beside it, as the fetch writes them.
+let seedCompilerName = "maxon"
+
+let seedRecordSuffix = ".tag"
+
 function refLabel(sha String) returns String
 	return "{refLabelPrefix}{sha}"
 end 'refLabel'
@@ -120,7 +129,7 @@ function shellPath(path FilePath) returns String
 	return path.path.replace("\\", with: "/")
 end 'shellPath'
 
-// seedNotCurrentExit is how the seed's library answers that a seed is not the one a tree pins.
+// seedNotCurrentExit is how the seed's library answers that the checkout holds no seed that a tree pins.
 function seedNotCurrentExit(checkout Checkout, shell String) returns ExitInt throws Failure
 	var asked = checkout.command(shell, arguments: ["-c", ". {seedLibrary} && printf \"%s\" \"$SeedExitNotCurrent\""])
 	asked.directory = checkout.root.path.clone()
@@ -132,20 +141,38 @@ function seedNotCurrentExit(checkout Checkout, shell String) returns ExitInt thr
 	throw Failure.build("cannot read SeedExitNotCurrent from {seedLibrary} {answer.transcript()}")
 end 'seedNotCurrentExit'
 
-// placeRefSeed gives the tree the seed it pins: the checkout's own where its record matches, else the one the tree's own
+// checkoutSeed is the staging in the checkout of the seed that the tree pins, none where the checkout holds it not
+// installed whole.
+function checkoutSeed(checkout Checkout, shell String, tree FilePath) returns Option with FilePath throws Failure
+	let notCurrent = try seedNotCurrentExit(checkout, shell: shell)
+	var asking = checkout.command(shell, arguments: ["-c", ". {seedLibrary} && seed_current_staging \"$1\"", "_", shellPath(tree.joinPath(FilePath.init(seedPinFile)))])
+	asking.directory = checkout.root.path.clone()
+	asking.deadlineMs = scriptDeadlineMs
+	let answer = try ranForBuild(asking)
+	if answer.succeeded() then return Option.some(checkout.root.joinPath(FilePath.init(answer.stdout.trim().clone())))
+	if not answer.status.exitCode().holds(notCurrent) then throw Failure.build("checking {checkout.root.path}'s seed for {tree.path} failed {answer.transcript()}")
+	return Option.none
+end 'checkoutSeed'
+
+// copySeed puts the checkout's staging into the tree, and its compiler and record at .bootstrap/maxon too, where a ref's
+// build-from-seed.sh asks for them.
+function copySeed(staging FilePath, tree FilePath) throws Failure
+	let bootstrap = tree.join(seedDirectory)
+	try copyTree(staging, to: bootstrap.join(staging.filename()))
+	let compiler = "{seedCompilerName}{executableSuffix()}"
+	for name in [compiler.clone(), "{compiler}{seedRecordSuffix}"] 'parts'
+		try copyFile(staging.join(name), to: bootstrap.join(name))
+	end 'parts'
+	print("{tree.path} is given the seed in {staging.path}\n")
+end 'copySeed'
+
+// placeRefSeed gives the tree the seed it pins: a copy of the checkout's where it holds that one, else what the tree's own
 // script fetches.
 function placeRefSeed(checkout Checkout, shell String, tree FilePath) throws Failure
-	let notCurrent = try seedNotCurrentExit(checkout, shell: shell)
-	var copying = checkout.command(shell, arguments: ["-c", ". {seedLibrary} && seed_copy_if_current \"$1\" \"$2\"", "_", shellPath(checkout.root), shellPath(tree)])
-	copying.directory = checkout.root.path.clone()
-	copying.deadlineMs = scriptDeadlineMs
-	let copied = try ranForBuild(copying)
-	if copied.succeeded() 'current'
-		if copied.stdout.trim() != "" then print("{copied.stdout.trim()}\n")
-		return
-	end 'current'
-	if not copied.status.exitCode().holds(notCurrent) then throw Failure.build("checking {checkout.root.path}'s seed for {tree.path} failed {copied.transcript()}")
-	try runTreeScript(checkout, shell: shell, tree: tree, words: [seedFetchScript.clone()])
+	match consumes try checkoutSeed(checkout, shell: shell, tree: tree) 'held'
+		some(staging) then try copySeed(staging, tree: tree)
+		none then try runTreeScript(checkout, shell: shell, tree: tree, words: [seedFetchScript.clone()])
+	end 'held'
 end 'placeRefSeed'
 
 // runTreeScript runs a script of the tree's commit in the tree, words being its path and then its arguments.

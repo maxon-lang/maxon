@@ -1,0 +1,73 @@
+// When a fetch of the seed, tools/scripts/fetch-seed.sh, takes what is installed for the pinned seed and when it installs it
+// again, and the words it takes.
+
+test 'if-stale fetches nothing where the staging holds the pinned tag'
+	let seeded = SeededCheckout.make(fetchRequest)
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: ["--if-stale"])
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: [seedTagA.clone(), "--if-stale"])
+	expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'if-stale fetches nothing where the staging holds the pinned tag'
+
+test 'if-stale installs another tag beside the staging that is there, which stays'
+	let seeded = SeededCheckout.make(fetchRequest)
+	installed(seeded.checkout, base: fileBase(seeded.mirror), words: [seedTagB.clone(), "--if-stale"])
+	expectSeed(seeded.checkout, tag: seedTagB, payload: "seed-b")
+	expectSeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'if-stale installs another tag beside the staging that is there, which stays'
+
+test 'if-stale installs again where the compiler, runtime/ or stdlib/ is gone'
+	let seeded = SeededCheckout.make(fetchRequest)
+	try File.delete(seeded.checkout.stagedCompiler(seedTagA)) otherwise panic("cannot delete the compiler")
+	seeded.expectRestored()
+	for directory in libraryNames 'directories'
+		Expect.equal(Directory.removeTree(seeded.checkout.staging(seedTagA).join(directory.clone())).count(), expected: 0)
+		seeded.expectRestored()
+	end 'directories'
+	seeded.remove()
+end 'if-stale installs again where the compiler, runtime/ or stdlib/ is gone'
+
+test 'a staging without its record is stale, and a fetch restores it'
+	let seeded = SeededCheckout.make(fetchRequest)
+	try File.delete(seeded.checkout.stagedRecord(seedTagA)) otherwise panic("cannot delete the record")
+	seeded.expectRestored()
+	seeded.remove()
+end 'a staging without its record is stale, and a fetch restores it'
+
+test 'a staging whose record is not one line of the pinned tag and the host\'s target is stale'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let target = scriptTarget().name.clone()
+	for record in ["{seedTagA} {otherScriptTarget().name}\n", "malformed-single-token\n", "{seedTagA} {target} extra\n", "{seedTagA} {target}\nsecond-line\n"] 'records'
+		writeTestFile(seeded.checkout.stagedRecord(seedTagA), text: record.clone())
+		seeded.expectStale()
+	end 'records'
+	seeded.expectRestored()
+	seeded.remove()
+end 'a staging whose record is not one line of the pinned tag and the host\'s target is stale'
+
+test 'a fetch without --if-stale installs again over a whole staging'
+	let seeded = SeededCheckout.make(fetchRequest)
+	let library = seeded.checkout.staging(seedTagA).join("stdlib").join("files.txt")
+	writeTestFile(library, text: "damaged\n")
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: ["--if-stale"])
+	Expect.equal(fileText(library), expected: "damaged\n")
+	installed(seeded.checkout, base: fileBase(seeded.mirror), words: StringArray.create(0))
+	expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'a fetch without --if-stale installs again over a whole staging'
+
+let usageStatus = 2
+
+test 'a TARGET word is this host\'s target, and any other word is refused'
+	let seeded = SeededCheckout.make(fetchRequest)
+	installed(seeded.checkout, base: nowhereBase(seeded.checkout), words: [scriptTarget().name.clone(), "--if-stale"])
+	for word in [otherScriptTarget().name.clone(), "--from=elsewhere"] 'refused'
+		let run = fetchRan(seeded.checkout, base: fileBase(seeded.mirror), words: [word.clone()])
+		Expect.equal(run.status, expected: usageStatus, message: run.said)
+		Expect.contains(run.said, needle: word)
+		Expect.equal(run.stdout, expected: "")
+	end 'refused'
+	expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+	seeded.remove()
+end 'a TARGET word is this host\'s target, and any other word is refused'

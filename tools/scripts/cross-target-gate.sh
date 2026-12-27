@@ -80,8 +80,8 @@ for arg in "$@"; do
 	esac
 done
 
-# shellcheck source=lib/seed.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib/seed.sh" || { echo "cannot source tools/scripts/lib/seed.sh" >&2; exit 2; }
+# shellcheck source=lib/host-binaries.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/host-binaries.sh" || { echo "cannot source tools/scripts/lib/host-binaries.sh" >&2; exit 2; }
 IS_WINDOWS="$MAXON_HOST_IS_WINDOWS"
 
 MAXON="$(maxon_compiler_path .)"

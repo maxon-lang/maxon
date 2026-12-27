@@ -25,7 +25,7 @@ The documentation of the compiler is in `docs/`:
 
 ## Building
 
-The compiler is built from the seed that `tools/scripts/seed-tag` pins (fetched by `tools/scripts/fetch-seed.sh` into `.bootstrap/` with its `.tag` record whenever absent or stale):
+The compiler is built from the seed that `tools/scripts/seed-tag` pins (fetched by `tools/scripts/fetch-seed.sh` into `.bootstrap/lib-<tag>-<target>/` wherever it is not installed whole):
 
 ```powershell
 .\tools\gate.ps1 build

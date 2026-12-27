@@ -12,21 +12,18 @@ export MAXON_LAUNCH_DIR
 cd "$(dirname "$0")/.."
 
 . tools/scripts/lib/host-binaries.sh
-seed_target=$(maxon_host_target)
 if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	# PowerShell holds the shared gate's build lock. The shell passes the user's arguments directly to the gate.
 	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1 --prepare-gate-only >&2
 	exec "bin/gate$MAXON_EXE_EXT" "$@"
 fi
 
-bash tools/scripts/fetch-seed.sh --if-stale >&2 || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
-# Even for suites, the gate must compile against the seed's library. The supplied compiler runs the suites.
-library=.bootstrap/lib-$(tr -d '[:space:]' < tools/scripts/seed-tag)-$seed_target
-builder=$library/maxon
-if [ ! -f "$builder" ]; then
-	printf '%s\n' "tools/gate.sh: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, ./tools/seed.sh (.\\tools\\seed.ps1 on Windows)" >&2
-	exit 1
-fi
+# The fetch prints the seed's compiler. Even for suites, which the supplied compiler runs, the gate must compile against the
+# seed's library, the one beside that compiler.
+builder=$(bash tools/scripts/fetch-seed.sh --if-stale) || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
+# From the root, as the fingerprint keeps the inputs' names.
+builder=${builder#"$PWD/"}
+library=${builder%/*}
 
 gate=bin/gate
 # Each executable has its stamp: a checkout that both Windows and WSL run has two gates.
@@ -85,8 +82,7 @@ prepare_gate() {
 			# Unquoted: the file holds one flag to a word.
 			MAXON_RUN_CACHE_ROOT=off "$builder" build tools/gate $seed_flags --output="$gate" >&2 || build_status=$?
 			if [ "$build_status" -ne 0 ]; then
-				seed_tag=$(bash tools/scripts/fetch-seed.sh --print-record --output="$builder" 2>/dev/null) || seed_tag=none
-				[ -n "$seed_tag" ] || seed_tag=none
+				seed_tag=$(cat "$builder.tag" 2>/dev/null) || seed_tag=none
 				echo "tools/gate.sh: $builder build tools/gate failed (exit $build_status, seed $seed_tag)" >&2
 				exit 1
 			fi

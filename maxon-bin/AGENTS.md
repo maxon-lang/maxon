@@ -65,12 +65,12 @@ root `AGENTS.md` says otherwise, this file wins for them.
 ## Building and testing
 
 The compiler is `maxon-bin/`, written in Maxon, and nothing else in the repository compiles Maxon. Every build starts from
-the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
-as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch from its public URL
-(`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
-`runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
+the seed, `.bootstrap/lib-<tag>-<target>/maxon` (`maxon.exe` on Windows): a compiler built from `maxon-bin/` and published
+as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, installed beside the `runtime/` and `stdlib/` of its release, which
+`tools/gate.ps1` and `tools/gate.sh` fetch from its public URL
+(`tools/scripts/fetch-seed.ps1` with PowerShell alone, `tools/scripts/fetch-seed.sh` with `curl`; no `gh` and no sign-in) wherever it is not installed whole for the pin and host target, and the gate
 again before each run of it (`compilers.librarySeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
-(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
+(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`, `gate site` builds `tools/sitesync/` and the gate and CI's jobs build `tools/ci/`, and every build of `maxon-bin/` by the seed builds C1: docs/COMPILER.md, "Use"), and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. No landing needs Go; CI's part `fuzz` does, for `fuzz archives`,
 and sets up the version of `tools/scripts/go-version`. Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) also builds the Go side of the benchmarks' comparisons.
@@ -106,7 +106,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 - **Under WSL**, on a checkout of a Windows drive, permission bits bind only where the mount records them (the `metadata` option of
   `/etc/wsl.conf`). Without it the permission-denial cases of `specs/directory.md` pass without exercising a denial, and CI's native
   Linux lane is the evidence for them.
-- **On Linux** (x64 and arm64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./tools/gate.sh check`
+- **On Linux** (x64 and arm64) and **on macOS** (arm64) the seed is fetched the same way, and the gate is `./tools/gate.sh check`
   on each host. Every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.

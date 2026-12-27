@@ -1,0 +1,118 @@
+// The gate removes from a checkout's `.bootstrap/`, at the start of a command, what no command reads: the stagings of releases
+// other than the pinned ones for the host, what a fetch set aside, what a fetch left unfinished a day ago or more, and the seed's
+// old place, `.bootstrap/maxon` with its record and the lock directories of a fetch. A launcher builds the gate from a staging
+// under the build lock, so while that lock is held nothing is removed. What a program keeps the system from removing is left
+// for a later command.
+
+// partialMarker is in the name of everything an install puts beside its staging, or beside a record, before it is in place,
+// and replacedMarker in that of a staging it set aside, which no install writes to.
+let partialMarker = ".partial."
+
+let unfinishedRecordSuffix = ".partial"
+
+let replacedMarker = ".replaced."
+
+let lockDirectorySuffix = ".lock"
+
+// The name of the seed's old place, before its suffix.
+let oldSeedStem = "maxon"
+
+let partialKeptSeconds = 86400
+
+// buildLockPath is the file under .bootstrap/ whose lock a launcher holds while it builds the gate, as tools/gate.sh and
+// tools/gate.ps1 name it.
+function buildLockPath(bootstrap String) returns String
+	return FilePath.joinedSpelling(bootstrap, name: "gate{hosts.executableSuffix()}.lock")
+end 'buildLockPath'
+
+// sweepSeeds sweeps the .bootstrap/ of the checkout at root. It never fails a command: what it cannot do, it says.
+export function sweepSeeds(root String)
+	try sweptSeeds(root) otherwise (error) 'unswept'
+		print("bootstrap: not swept: {error.text()}\n")
+	end 'unswept'
+end 'sweepSeeds'
+
+function sweptSeeds(root String) throws sys.Failure
+	let bootstrap = sys.inRoot(root, path: hosts.bootstrapDirectory)
+	if not Directory.isDirectory(try sys.pathOf(bootstrap)) then return
+	let lockPath = try sys.pathOf(buildLockPath(bootstrap))
+	let attempt = try FileLock.tryAcquire(lockPath, kind: FileLockKind.exclusive) otherwise (e) 'untried'
+		throw sys.fail("the build lock cannot be tried ({e.name})")
+	end 'untried'
+	match consumes attempt 'attempt'
+		acquired(lock) then try sweptUnder(root, lock: lock)
+		heldByAnother then return
+	end 'attempt'
+end 'sweptSeeds'
+
+// sweptUnder sweeps the directories of seeds under the build lock, and gives it up.
+function sweptUnder(root String, consumes lock FileLock) throws sys.Failure
+	try sweptDirectories(root) otherwise (error) 'failed'
+		releaseBuildLock(lock)
+		throw error
+	end 'failed'
+	releaseBuildLock(lock)
+end 'sweptUnder'
+
+function releaseBuildLock(consumes lock FileLock)
+	try lock.release() otherwise (e) 'kept'
+		print("bootstrap: the build lock was given up with an error ({e.name})\n")
+	end 'kept'
+end 'releaseBuildLock'
+
+function sweptDirectories(root String) throws sys.Failure
+	try sweptDirectory(root, directory: hosts.bootstrapDirectory, pinned: try pinnedSeedRelease(root))
+	try sweptDirectory(root, directory: hosts.releaseDirectory, pinned: try releaseTag(try releasePin(root)))
+end 'sweptDirectories'
+
+// sweptDirectory removes from the directory of seeds, from the repository's root, what no command reads, the staging of the
+// pinned release kept.
+function sweptDirectory(root String, directory String, pinned String) throws sys.Failure
+	let held = sys.inRoot(root, path: directory)
+	if not Directory.isDirectory(try sys.pathOf(held)) then return
+	let kept = try sys.baseName(try sys.directoryOf(try hosts.stagedCompilerIn(directory, target: hosts.target(), release: pinned)))
+	for name in try sys.sortedNames(held) 'names'
+		let path = FilePath.joinedSpelling(held, name: name)
+		match try leftover(path, name: name, kept: kept) 'found'
+			some(why) then try sweptAway(path, name: "{directory}/{name}", why: why)
+			none then continue 'names'
+		end 'found'
+	end 'names'
+end 'sweptDirectory'
+
+// leftover is why the entry at path is one that no command reads, none for one that stays.
+function leftover(path String, name String, kept String) returns Option with String throws sys.Failure
+	if name.contains(replacedMarker) then return Option.some("a seed that a fetch set aside") if name.contains("-{hosts.target()}{replacedMarker}") else Option.none
+	if name.contains(partialMarker) or name.endsWith(unfinishedRecordSuffix) then return try unfinished(path)
+	if name.endsWith(lockDirectorySuffix) and Directory.isDirectory(try sys.pathOf(path)) then return Option.some("a lock of a fetch")
+	if name.startsWith(hosts.libraryStagingPrefix) and name.endsWith("-{hosts.target()}") and name != kept then return Option.some("the seed of a release that is not pinned")
+	let oldSeed = "{oldSeedStem}{hosts.executableSuffix()}"
+	if name == oldSeed or name == "{oldSeed}{hosts.seedRecordSuffix}" then return Option.some("the seed's old place")
+	return Option.none
+end 'leftover'
+
+// unfinished is why the partial entry at path goes, none while it may be a running fetch's.
+function unfinished(path String) returns Option with String throws sys.Failure
+	let at = try sys.pathOf(path)
+	let info = try File.info(at) otherwise throw sys.fail("cannot read {path}")
+	let age = try WallClock.nowUnixSeconds() - info.modifiedTime.unixSeconds() otherwise return Option.none
+	return Option.some("an unfinished fetch") if age > partialKeptSeconds else Option.none
+end 'unfinished'
+
+// removedSeed removes the directory of a seed, or another entry, its compiler first, so that one whose compiler the system will
+// not delete, as Windows will not delete a running program, stays whole; it answers whether nothing is left. Windows holds the
+// image of a program that has just ended for a moment more, which each removal waits out.
+function removedSeed(path String) returns bool throws sys.Failure
+	let compiler = try sys.pathOf(FilePath.joinedSpelling(path, name: "{compilerName}{hosts.executableSuffix()}"))
+	if not Directory.removeTree(compiler, waitForBusy: Directory.afterRunWait).isEmpty() then return false
+	return Directory.removeTree(try sys.pathOf(path), waitForBusy: Directory.afterRunWait).isEmpty()
+end 'removedSeed'
+
+// sweptAway removes the entry and says so.
+function sweptAway(path String, name String, why String) throws sys.Failure
+	if not (try removedSeed(path)) 'left'
+		print("bootstrap: {name}, which nothing reads, is left for a later command: a program runs from it or holds it\n")
+		return
+	end 'left'
+	print("bootstrap: removed {name}: {why}\n")
+end 'sweptAway'

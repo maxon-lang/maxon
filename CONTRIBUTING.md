@@ -151,12 +151,9 @@ For the gate's other commands and the repository's scripts:
 ### Build and test
 
 `tools/gate.ps1` runs `tools/scripts/fetch-seed.ps1 -IfStale` and `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` on every
-start, downloading the `seed-*` pre-release pinned by `tools/scripts/seed-tag` from its public URL into `.bootstrap/maxon` (`.exe` on
-Windows) alongside its `<seed>.tag` (`<tag> <target>`) record whenever the slot is absent or stale, then build `tools/gate/` with it
-and run the command. Only the binary and its `.tag` record
-are placed: the compiler resolves `stdlib/` and its sibling `runtime/` by walking up from its own executable, and released
-ones left beside it would be compiled in place of this tree's. `tools/scripts/fetch-seed.sh` refuses a non-host target without
-`--output=PATH`.
+start, then build `tools/gate/` with the seed and run the command. Where it is not installed whole, the fetch downloads the `seed-*`
+pre-release pinned by `tools/scripts/seed-tag` from its public URL into `.bootstrap/lib-<tag>-<target>/`: the compiler, the `runtime/`
+and `stdlib/` it was frozen with, and beside the compiler its `<tag> <target>` record.
 
 ```powershell
 .\tools\gate.ps1 build                      # through the seed: the seed builds C1, C1 builds maxon-bin/ into maxon-bin\.maxon\maxon.exe

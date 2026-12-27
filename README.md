@@ -149,7 +149,7 @@ seed is published for x64 Windows, x64 and arm64 Linux, and arm64 macOS. Once a 
 - Node.js 22+ (only needed to build the VS Code extension)
 
 **Build and run.** Every command of the repository is `.\tools\gate.ps1 <command>` (`./tools/gate.sh <command>`): the launcher fetches
-the seed `tools/scripts/seed-tag` pins for this host into `.bootstrap/maxon` when it is absent or stale (checked via `<seed>.tag`),
+the seed `tools/scripts/seed-tag` pins for this host into `.bootstrap/lib-<tag>-<target>/` where it is not installed whole,
 builds the gate, and runs the command.
 
 ```powershell

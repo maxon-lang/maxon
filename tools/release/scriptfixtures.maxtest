@@ -12,6 +12,23 @@ let seedTagUnpublished = "seed-2026-01-03-cccccccccccc"
 
 let seedTagForbidden = "seed-2026-01-04-dddddddddddd"
 
+// The environment variable that shortens how long a download may move nothing, in seconds.
+let stallVariable = "MAXON_DOWNLOAD_STALL_SECONDS"
+
+// What the line that asks again says a stalled download answered, as curl and as PowerShell name it.
+let curlStalledAnswer = "answered curl exit 28"
+
+let powershellStalledAnswer = "answered Timeout"
+
+// The same of fetch-seed.sh, which starts fetch-seed.ps1 on Windows.
+function fetchStalledAnswer() returns String
+	#if os(Windows)
+		return powershellStalledAnswer
+	#else
+		return curlStalledAnswer
+	#endif
+end 'fetchStalledAnswer'
+
 // The tag of a release, whose archives are named by the version after its `v`.
 let publishedTag = "v1.2.3"
 
@@ -60,6 +77,25 @@ function writeSums(directory FilePath, name String)
 		panic("{refusal.message()}")
 	end 'refused'
 end 'writeSums'
+
+// The hex digits of a SHA-256 digest.
+let sha256HexLength = 64
+
+// Packs the directories of `release` with the host's tar into the archive of the tag's release for the target, which the release
+// packer would refuse to make, and writes its SHA256SUMS.
+function packWithTar(release FilePath, directories StringArray, target ReleaseTarget, tag String)
+	#if os(Windows)
+		let windows = try Process.environmentVariable(windowsRootVariable) otherwise panic("this process has no {windowsRootVariable}")
+		let program = FilePath.joinedSpelling(windows, name: windowsSystemTar)
+	#else
+		let program = "tar"
+	#endif
+	let archive = stagedArchiveName(tag, target: target)
+	var arguments = ["-a", "-cf", archive.clone()]
+	arguments.append(directories.clone())
+	try scriptRan(ProcessRequest.of(program, arguments: arguments, directory: release.path)).expectSuccess() otherwise panic("tar made no {archive}")
+	writeSums(release, name: archive)
+end 'packWithTar'
 
 // Stages in `into` the archive of the tag's release for the target and its SHA256SUMS. The compiler is a script that says the
 // payload, or a copy of `binary`, and each of the directories holds one file that says the payload.
@@ -140,11 +176,6 @@ type ScriptCheckout
 		return self.root.join(".bootstrap")
 	end 'bootstrap'
 
-	// The seed that the fetch puts where a build by it finds no library of its own.
-	function slot() returns FilePath
-		return self.bootstrap().join("{compilerName}{scriptTarget().executableSuffix}")
-	end 'slot'
-
 	function stagingName(tag String, target String) returns String
 		return "lib-{tag}-{target}"
 	end 'stagingName'
@@ -159,14 +190,8 @@ type ScriptCheckout
 	end 'stagedCompiler'
 
 	function stagedRecord(tag String) returns FilePath
-		return self.staging(tag).join("{compilerName}{scriptTarget().executableSuffix}{seedRecordSuffix}")
+		return suffixed(self.stagedCompiler(tag), suffix: seedRecordSuffix)
 	end 'stagedRecord'
-
-	// The names of what `.bootstrap/` holds once a fetch of the tag has installed and left nothing else.
-	function installedListing(tag String) returns String
-		let slot = "{compilerName}{scriptTarget().executableSuffix}"
-		return "{self.stagingName(tag, target: scriptTarget().name)} {slot} {slot}{seedRecordSuffix}"
-	end 'installedListing'
 
 	function listing() returns String
 		return assetListing(self.bootstrap())
@@ -196,27 +221,43 @@ function expectRecord(record FilePath, tag String, target String) throws TestFai
 	try Expect.equal(fileText(record).trim(), expected: "{tag} {target}", message: record.path)
 end 'expectRecord'
 
-// The slot holds the seed of the release that the tag names, whose compiler says the payload.
-function expectSlot(checkout ScriptCheckout, tag String, payload String) throws TestFailure
-	try Expect.contains(fileText(checkout.slot()), needle: payload)
-	try expectRecord(suffixed(checkout.slot(), suffix: seedRecordSuffix), tag: tag, target: scriptTarget().name)
-end 'expectSlot'
-
-// The tag's release is installed whole: the seed beside its library, the record that says so, and the slot.
-function expectSeed(checkout ScriptCheckout, tag String, payload String) throws TestFailure
-	try Expect.contains(fileText(checkout.stagedCompiler(tag)), needle: payload)
+// The tag's release is installed whole in the staging: its compiler, which says the payload, beside the library and the record.
+function expectStaging(staging FilePath, tag String, payload String) throws TestFailure
+	let compiler = staging.join("{compilerName}{scriptTarget().executableSuffix}")
+	try Expect.isTrue(File.exists(compiler), message: "no {compiler.path}")
+	try Expect.contains(fileText(compiler), needle: payload)
 	for directory in libraryNames 'directories'
-		try Expect.contains(fileText(checkout.staging(tag).join(directory.clone()).join("files.txt")), needle: payload)
+		try Expect.contains(fileText(staging.join(directory.clone()).join("files.txt")), needle: payload)
 	end 'directories'
-	try expectRecord(checkout.stagedRecord(tag), tag: tag, target: scriptTarget().name)
-	try expectSlot(checkout, tag: tag, payload: payload)
+	try expectRecord(suffixed(compiler, suffix: seedRecordSuffix), tag: tag, target: scriptTarget().name)
+end 'expectStaging'
+
+// The tag's release is installed whole in `.bootstrap/`.
+function expectSeed(checkout ScriptCheckout, tag String, payload String) throws TestFailure
+	try expectStaging(checkout.staging(tag), tag: tag, payload: payload)
 end 'expectSeed'
 
 // The tag's release is installed whole, and nothing else is left in `.bootstrap/`.
 function expectOnlySeed(checkout ScriptCheckout, tag String, payload String) throws TestFailure
 	try expectSeed(checkout, tag: tag, payload: payload)
-	try Expect.equal(checkout.listing(), expected: checkout.installedListing(tag))
+	try Expect.equal(checkout.listing(), expected: checkout.stagingName(tag, target: scriptTarget().name))
 end 'expectOnlySeed'
+
+function physicalPath(path FilePath) returns String
+	let physical = try path.resolvedPhysically() otherwise panic("{path.path} is not a file that exists")
+	return physical.path.clone()
+end 'physicalPath'
+
+// A fetch's standard output is the path of the compiler alone: absolute, with forward slashes, ended by one newline.
+function expectPrinted(run ScriptRun, compiler FilePath) throws TestFailure
+	try run.expectSuccess()
+	if not run.stdout.endsWith("\n") then try Expect.fail("standard output does not end its line: {run.stdout:q}")
+	let printed = try run.stdout.cutSuffix("\n") otherwise panic("a text that ends in a newline refuses its cut")
+	if printed.contains("\n") or printed.contains("\r") or printed.contains("\\") then try Expect.fail("standard output is not one line of a path with forward slashes: {run.stdout:q}")
+	let path = try FilePath.from(printed.clone()) otherwise panic("{printed} is no path")
+	try Expect.isTrue(path.isAbsolute(), message: "the printed path is not absolute: {printed}")
+	try Expect.equal(physicalPath(path), expected: physicalPath(compiler))
+end 'expectPrinted'
 
 // How one run of a script ended and what it said.
 type ScriptRun

@@ -1,0 +1,154 @@
+// A fetch in a checkout that is in use: a `.bootstrap/` left by scripts that also installed the seed at `.bootstrap/maxon`
+// under lock directories, a seed whose compiler runs and a staging that a program stands in.
+
+// A process id that no process has.
+let endedOwner = "999999999"
+
+// The `.bootstrap/` that such scripts leave: the seed at its old place with its record, its staging, and what a fetch of
+// theirs that was killed leaves, lock directories and unfinished copies.
+function leftByOldScripts(checkout ScriptCheckout, tag String, payload String)
+	let target = scriptTarget().name.clone()
+	let compiler = "{compilerName}{scriptTarget().executableSuffix}"
+	let bootstrap = checkout.bootstrap()
+	let staging = checkout.stagingName(tag, target: target)
+	for directory in [bootstrap.clone(), checkout.staging(tag)] 'holders'
+		writeTestFile(directory.join(compiler.clone()), text: "#!/bin/sh\necho {payload}\n", mode: FilePermission.executable)
+		writeTestFile(directory.join("{compiler}{seedRecordSuffix}"), text: "{tag} {target}\n")
+	end 'holders'
+	for directory in libraryNames 'directories'
+		writeTestFile(checkout.staging(tag).join(directory.clone()).join("files.txt"), text: "{payload}\n")
+	end 'directories'
+	for lock in ["{compiler}.lock", "{staging}.lock"] 'locks'
+		writeTestFile(bootstrap.join(lock.clone()).join("owner"), text: "{endedOwner}\n")
+	end 'locks'
+	writeTestFile(bootstrap.join("{compiler}.partial.Ab12Cd"), text: "half a copy\n")
+	writeTestFile(bootstrap.join("{staging}.partial.Ab12Cd").join("half"), text: "half a copy\n")
+end 'leftByOldScripts'
+
+test 'a fetch takes the staging that old scripts left, past their dead locks, and changes nothing'
+	let checkout = ScriptCheckout.make()
+	leftByOldScripts(checkout, tag: seedTagA, payload: "seed-a")
+	let before = checkout.listing()
+	let run = fetchRan(checkout, base: nowhereBase(checkout), words: ["--if-stale"])
+	expectPrinted(run, compiler: checkout.stagedCompiler(seedTagA))
+	Expect.equal(checkout.listing(), expected: before)
+	checkout.remove()
+end 'a fetch takes the staging that old scripts left, past their dead locks, and changes nothing'
+
+test 'a pin that moved in a checkout of old scripts installs beside what they left'
+	let mirror = seedMirror()
+	let checkout = ScriptCheckout.make(seedTagB)
+	leftByOldScripts(checkout, tag: seedTagA, payload: "seed-a")
+	let run = fetchRan(checkout, base: fileBase(mirror), words: ["--if-stale"])
+	expectPrinted(run, compiler: checkout.stagedCompiler(seedTagB))
+	expectSeed(checkout, tag: seedTagB, payload: "seed-b")
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a")
+	checkout.remove()
+	_ = Directory.removeTree(mirror)
+end 'a pin that moved in a checkout of old scripts installs beside what they left'
+
+// A repair of the seed tag A: the fetch of a mirror's release of that tag, whose library says the payload.
+function repaired(checkout ScriptCheckout, payload String) returns ScriptRun
+	let mirror = mirrorOfRelease(seedTagA, payload: payload, directories: libraryNames)
+	let run = fetchRan(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	_ = Directory.removeTree(mirror)
+	return run
+end 'repaired'
+
+// A program that says it runs, and ends once it is given a line. The tree's compiler builds it, and it needs no file beside it.
+function waitingProgram() returns FilePath
+	let directory = testDirectory("waiting")
+	let source = directory.join("main.maxon")
+	writeTestFile(source, text: "function main() returns ExitCode\n\tprint(\"running\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise return 1\n\tprint(\"finished\\n\")\n\treturn 0\nend 'main'\n")
+	let program = directory.join("waiting{scriptTarget().executableSuffix}")
+	let compiler = physicalPath(standInPath(repositoryRoot, name: liveHost().compilerProgram()))
+	let built = scriptRan(ProcessRequest.of(compiler.clone(), arguments: ["build", source.path.clone(), "--output={program.path}"], directory: directory.path))
+	if not built.succeeded then panic("the waiting program was not built: {built.said}")
+	return program
+end 'waitingProgram'
+
+// A checkout in which the compiler installed for seed tag A is a copy of the program.
+function installedProgram(program FilePath) returns ScriptCheckout throws TestFailure
+	let mirror = testDirectory("mirror")
+	stageRelease(mirror.join(seedTagA), tag: seedTagA, target: scriptTarget(), payload: "seed-a", directories: libraryNames, binary: Option.some(program.path.clone()))
+	let checkout = ScriptCheckout.make()
+	try installed(checkout, base: fileBase(mirror), words: StringArray.create(0))
+	_ = Directory.removeTree(mirror)
+	return checkout
+end 'installedProgram'
+
+let runningDeadlineMs = 60000 as WaitDeadlineMs
+
+// A run of a waiting program, past the line that says it runs.
+type WaitingRun
+	var child as StreamingSubprocess
+	var output as ChildOutputReader
+
+	static function make(program FilePath, directory FilePath) returns WaitingRun
+		var child = try StreamingSubprocess.spawnWithCwd(Executable.name(program.path.clone()), arguments: StringArray.create(0), workingDirectory: WorkingDirectory.at(directory.clone())) otherwise panic("cannot start {program.path}")
+		var output = try child.takeStdout() otherwise panic("no output of {program.path}")
+		if runningLine(output) != "running" then panic("{program.path} did not say that it runs")
+		return WaitingRun{child: child, output: output}
+	end 'make'
+
+	// finish has the program end, which it must do as it would have.
+	function finish(mutates self) throws TestFailure
+		try child.writeStdinLine("go") otherwise panic("the waiting program cannot be told to end")
+		let last = runningLine(output)
+		let status = try child.wait(deadline: WaitDeadline.within(runningDeadlineMs)) otherwise panic("the waiting program did not end")
+		child.release()
+		try Expect.equal(last, expected: "finished")
+		try Expect.isTrue(status.isSuccess(), message: "the waiting program failed")
+	end 'finish'
+end 'WaitingRun'
+
+function runningLine(mutates output ChildOutputReader) returns String
+	let read = try output.readLine() otherwise panic("the waiting program's output cannot be read")
+	return match read 'read'
+		line(text) gives text.clone()
+		ended gives panic("the waiting program said nothing more")
+	end 'read'
+end 'runningLine'
+
+test 'a repair while the staged compiler runs replaces the staging and leaves the run alone'
+	let program = waitingProgram()
+	let checkout = installedProgram(program)
+	var running = WaitingRun.make(checkout.stagedCompiler(seedTagA), directory: checkout.root)
+	let repair = repaired(checkout, payload: "seed-a2")
+	repair.expectSuccess()
+	expectSeed(checkout, tag: seedTagA, payload: "seed-a2")
+	let staging = checkout.stagingName(seedTagA, target: scriptTarget().name)
+	#if os(Windows)
+		// Windows deletes no running program's file, so what was set aside stays, whole, for the gate to remove.
+		let held = checkout.listing().split(" ")
+		Expect.equal(held.count(), expected: 2, message: checkout.listing())
+		let aside = try held.get(1) otherwise panic("nothing was set aside")
+		Expect.isTrue(aside.startsWith("{staging}.replaced."), message: aside)
+		let kept = checkout.bootstrap().join(aside)
+		Expect.isTrue(File.exists(kept.join("{compilerName}{scriptTarget().executableSuffix}")), message: "the running compiler's file is gone")
+		for directory in libraryNames 'directories'
+			Expect.equal(fileText(kept.join(directory.clone()).join("files.txt")), expected: "seed-a\n")
+		end 'directories'
+	#else
+		Expect.equal(checkout.listing(), expected: staging)
+	#endif
+	running.finish()
+	checkout.remove()
+	_ = Directory.removeTree(parentDirectory(program))
+end 'a repair while the staged compiler runs replaces the staging and leaves the run alone'
+
+#if os(Windows)
+	// Windows renames no directory that a program has as its current directory.
+	test 'a repair is refused while a program stands in the staging, which stays whole'
+		let program = waitingProgram()
+		let seeded = SeededCheckout.make(fetchRequest)
+		var standing = WaitingRun.make(program, directory: seeded.checkout.staging(seedTagA))
+		let repair = repaired(seeded.checkout, payload: "seed-a2")
+		standing.finish()
+		repair.expectFailure(["cannot replace"])
+		Expect.equal(repair.status, expected: 1)
+		expectOnlySeed(seeded.checkout, tag: seedTagA, payload: "seed-a")
+		seeded.remove()
+		_ = Directory.removeTree(parentDirectory(program))
+	end 'a repair is refused while a program stands in the staging, which stays whole'
+#endif

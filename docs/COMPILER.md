@@ -20,26 +20,47 @@ own), which that verb builds where `go` is on the `PATH`.
 
 The seed is the compiler built from `maxon-bin/` and published as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, for
 x64 Windows, x64 and arm64 Linux, and arm64 macOS. Each seed archive holds the compiler with
-the `runtime/` and `stdlib/` of the commit it was frozen from beside it. `tools/scripts/fetch-seed.sh` puts the binary alone into the
-seed's slot and records `<tag> <target>` beside it in `<seed>.tag` (refusing a non-host target without `--output=PATH`); it stages the
-archive's `runtime/` and `stdlib/` in `lib-<tag>-<target>/` beside the slot, with a second copy of the binary that finds them by walking
-up from itself, and with that copy's own record, which alone says that the staging is complete (a seed whose archive carries no library
-stages only the record), and replaces any other seed's staging for the same target beside the slot, leaving another target's (a WSL
-fetch beside a Windows one).
-`tools/scripts/fetch-seed.sh --print-record` prints the binary's record (or `none`) without fetching. Fetches into one slot at once are safe:
-each stages its own copy beside the seed and installs it under the slot's lock (`<seed>.lock`), keeping a slot that already holds the
-release, so no caller sees a partial seed or a missing record; a lock whose process ended without releasing it is refused, naming the
-lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, with its library's staging
-where SEED has one, when its record names TAG and the target (else it exits 10): the gate gives another tree the repository's seed with
-it. A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
-repository's releases unless `MAXON_DOWNLOAD_BASE` names another). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. A transfer that moves nothing for 30 seconds is ended by `download.sh`, with curl's low-speed limit, and asked for again (`MAXON_DOWNLOAD_STALL_SECONDS` names another time). The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door. `tools/release` asks again on the same answers in its own reads of a release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `tools/sitesync/` writes and its `--check` (the gate's step `site pages`) holds to the libraries. `tools/scripts/fetch-seed.ps1` is its twin for the download of
-the pinned x64 Windows seed, with Windows PowerShell's .NET alone, and writes the slot, its library's staging and its locks exactly
-as `fetch-seed.sh` does. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
-`tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so
-absent or stale seeds, and seeds whose library's staging is not recorded, are replaced, and on
-a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). The gate checks the
-record again against the pin as it is before each run of the seed, and runs `tools/scripts/fetch-seed.sh` when they differ, so a
-seed the pin moved past under a running gate (by a rebase, say) is replaced before it builds anything. `tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) freezes and publishes a new seed
+the `runtime/` and `stdlib/` of the commit it was frozen from beside it. A seed is installed as one directory,
+`.bootstrap/lib-<tag>-<target>/`: the compiler, its `runtime/` and `stdlib/`, which it finds by walking up from itself, and beside the
+compiler the record `<tag> <target>` (`<compiler>.tag`). It is **installed whole** where that record names the tag and target and the
+compiler, `runtime/` and `stdlib/` are there.
+
+```
+tools/scripts/fetch-seed.sh [TAG] [TARGET] [--if-stale] [--output=PATH]
+tools\scripts\fetch-seed.ps1 [TAG] [-IfStale] [-Output PATH]
+```
+
+The fetch installs the pinned seed, or the release TAG names, for the host, and prints the staged compiler's path alone on standard
+output, with forward slashes; every message goes to standard error. `--if-stale` fetches nothing where the seed is installed whole;
+without it the seed is installed again, which repairs a damaged one. `--output=PATH` (from the caller's directory) installs beside
+PATH in place of `.bootstrap/`, and writes no PATH. TARGET only asserts the host's, and any other word exits 2. Under Git Bash
+`fetch-seed.sh` starts `fetch-seed.ps1`, so each host has one implementation. A released compiler calls these words in a checkout
+(`fetchRelease` in `maxon-bin/driver/repositorytasks.maxon`), so they and the staging's place, layout and record stay.
+
+No fetch takes a lock. It downloads and unpacks into `<staging>.partial.<random>` beside the staging, checks the archive against the
+release's `SHA256SUMS` (64 hex digits, compared without case; two different digests for one name are refused), requires one top
+directory holding the compiler, `runtime/` and `stdlib/` (a release without the library is refused, naming the renewal), and renames
+the directory to its name. Of two fetches at once one wins and the other drops its own. A staging that is there and is replaced is set
+aside first, as `<staging>.replaced.<random>`, and removed. Windows renames a directory whose program runs, so a repair replaces the
+seed under a running compiler; it deletes no running program's file, so the seed set aside stays, whole, for the gate to remove once
+that program has ended. Windows refuses the rename where a program has the staging as its current directory or holds a file of it
+open: the fetch then exits 1 and the staging stays whole.
+
+The gate removes what no command reads from `.bootstrap/` and `.bootstrap/release/` as a command of it takes the machine's lock, and
+leaves all of it while a launcher holds the build lock: the stagings of releases for the host other than the pinned ones, what a fetch
+set aside, at any age, `.partial.` entries a day old, and the seed's old place, `.bootstrap/maxon` with its record and `.lock`
+directories. A seed's compiler is removed first, so one that the system will not delete stays whole for a later command.
+
+A release is downloaded from its public URL, `<base>/<tag>/<asset>`, with `curl`, no sign-in and no `gh` (`<base>` is the
+repository's releases unless `MAXON_DOWNLOAD_BASE` names another; with the repository's, every redirect must be https). A 5xx answer and a connection that was reset, cut short or timed out are retried, six attempts with 1, 2, 4, 8 and 16 seconds between them (`tools/scripts/lib/download.sh`, `download.ps1`); a 404 or another client error fails at once, naming the URL. A transfer that moves nothing for 30 seconds is ended and asked for again, by `download.sh` with curl's low-speed limit and by `download.ps1`, which waits no longer for an answer's headers or for a read of its body (`MAXON_DOWNLOAD_STALL_SECONDS` names another time). The installers' lookup of the latest release (`releases/latest`, or `<base>/latest` of a mirror) is read through the same door. `tools/release` asks again on the same answers in its own reads of a release and the site. The installers, which are served on their own and cannot source the libraries, hold a copy of that policy between marker lines that `tools/sitesync/` writes and its `--check` (the gate's step `site pages`) holds to the libraries.
+
+The fetch and the launchers stay in shell and PowerShell: they run before any compiler is there to run anything, and a downloader
+written in Maxon would need one. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
+`tools/scripts/fetch-seed.ps1 -IfStale` on every start, so that building the tree on Windows needs no bash, and so a seed not
+installed whole is fetched, and on a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or
+`seed none`). The gate checks the staging again against the pin as it is before each run of the seed, and runs the fetch when it is
+not installed whole, so a seed the pin moved past under a running gate (by a rebase, say) is replaced before it builds anything.
+`tools/seed.ps1` (`tools/seed.sh` on Linux and macOS) freezes and publishes a new seed
 (`maxon-bin/AGENTS.md`, "Building and testing"): each is a shell script that only starts `gate seed` through the launcher with its
 arguments, and the work is Maxon (`tools/gate/seed/`, `tools/release/`; docs/RELEASING.md, "Renewing the seed"). No binary is committed. The day-to-day compiler is built from the host's
 seed:
@@ -84,9 +105,9 @@ local build starts `built local`, which every other command takes for not curren
 recorded of it. The code of a compiler built so is made by the code generator before it: after a change that made the compiler itself
 wrong, `gate build` starts again from the seed.
 
-The seed compiles against its own release's library, never the tree's: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, `gate generate` builds `tools/gen/`, `gate site` and the step `site pages` build `tools/sitesync/`, the gate's steps `CI tool's tests` and `CI workflows` build `tools/ci/`, its step `release tool's tests` and `gate seed` build `tools/release/`, and every build of `maxon-bin/` by the seed (the C1 of `gate build`, which the gate's compiler step, `tools/scripts/cross-target-gate.sh` and `release.yml` run, the chain's C1, and `selfab`'s and `selftime`'s C1) runs the copy of the seed staged in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`, `compilers.seedFor`; a program's stamp holds the library its compiler finds, `programs.key`). C1 builds C2, and every compiler after it, against the tree's `runtime/` and `stdlib/`, as Go's `cmd/dist` builds toolchain1 with the bootstrap toolchain from the bootstrap's own standard library. So the tree's `runtime/` and `stdlib/` are compiled by the tree's compiler alone, and may use a new row, intrinsic or language form in the commit that adds it: a move of a declaration from a built-in to the library is an ordinary landing, and a table can gain a row that the tree's `runtime/` reads in the same commit as the row. `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` and `tools/release/` may use only what the seed and its release's library have: a new library API reaches them at the next seed renewal, where the seed's library and the tree's differ in something they use, the code writes both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else` (a build by a seed is given `--bootstrap`, as Go's `cmd/dist` builds toolchain1 with `-tags=compiler_bootstrap`), and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name; the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes every build by the seed fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library.
+The seed compiles against its own release's library, never the tree's: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, `gate generate` builds `tools/gen/`, `gate site` and the step `site pages` build `tools/sitesync/`, the gate's steps `CI tool's tests` and `CI workflows` build `tools/ci/`, its step `release tool's tests` and `gate seed` build `tools/release/`, and every build of `maxon-bin/` by the seed (the C1 of `gate build`, which the gate's compiler step, `tools/scripts/cross-target-gate.sh` and `release.yml` run, the chain's C1, and `selfab`'s and `selftime`'s C1) runs the seed in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`, `compilers.seedFor`; a program's stamp holds the library its compiler finds, `programs.key`). C1 builds C2, and every compiler after it, against the tree's `runtime/` and `stdlib/`, as Go's `cmd/dist` builds toolchain1 with the bootstrap toolchain from the bootstrap's own standard library. So the tree's `runtime/` and `stdlib/` are compiled by the tree's compiler alone, and may use a new row, intrinsic or language form in the commit that adds it: a move of a declaration from a built-in to the library is an ordinary landing, and a table can gain a row that the tree's `runtime/` reads in the same commit as the row. `maxon-bin/`, `tools/gate/`, `tools/gen/`, `tools/sitesync/`, `tools/ci/` and `tools/release/` may use only what the seed and its release's library have: a new library API reaches them at the next seed renewal, where the seed's library and the tree's differ in something they use, the code writes both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else` (a build by a seed is given `--bootstrap`, as Go's `cmd/dist` builds toolchain1 with `-tags=compiler_bootstrap`), and the commit of the new pin deletes the `bootstrap(true)` branches, since a build by the renewed seed compiles them against a library that no longer has the spelling they name; the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes every build by the seed fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library.
 
-Every build the gate runs with the seed (`gen/`, `sitesync/`, `ci/`, `release/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts and of CI's jobs with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, and the action `.github/actions/seed-tool`), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the staged copy of the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's seed, its record and its library's staging there when the tree's `tools/scripts/seed-tag` pins the same release, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
+Every build the gate runs with the seed (`gen/`, `sitesync/`, `ci/`, `release/`, the C1 of the compiler, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts and of CI's jobs with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, and the action `.github/actions/seed-tool`), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the seed in that tree's own `.bootstrap/`, which finds its release's `runtime/` and `stdlib/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's staging there when the tree's `tools/scripts/seed-tag` pins a release the repository holds installed whole, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
 
 ```powershell
 .\maxon-bin\.maxon\maxon.exe execute tests/run/arithmetic.maxon
@@ -149,7 +170,7 @@ run's seed.
 
 ### Building on Linux
 
-On x64 and arm64 Linux the compiler is built and gated from `.bootstrap/maxon` (the fetched seed), with a POSIX shell and nothing
+On x64 and arm64 Linux the compiler is built and gated from the fetched seed, with a POSIX shell and nothing
 from Windows:
 
 ```sh
@@ -188,7 +209,7 @@ then miss.
 
 ### Building on macOS
 
-On an arm64 Mac the compiler is built and gated from `.bootstrap/maxon` (the fetched seed) in the same way, with nothing
+On an arm64 Mac the compiler is built and gated from the fetched seed in the same way, with nothing
 else: `./tools/gate.sh check` is the gate, ending `all checks passed`, and `./tools/gate.sh build` (or `maxon run build`) builds `./maxon-bin/.maxon/maxon`. The native
 lanes run the `arm64-macos` corpus (with `--verify-ir`, as every corpus is compiled) and its reruns, which no other host's gate
 runs: the Mac's gate and CI's macOS jobs hold that target's executables. The gate says of each step it skips that it skips it and why: the
@@ -982,7 +1003,7 @@ The growth of the ladder is in the output too, after the watch: `growth linear: 
 
 `.\tools\gate.ps1 selftime --control --tree=<checkout of the commit> --commit=<rev>` measures a commit that has a row again, as `selftime` measures, and writes a row of the table "Controls" with the commit of the host's last row in its After cell. The watch reads it right after that row: for each figure, a control that differs from the commit's own row by more than the line begins the base again at the control, which is a machine that changed, and one within it changes nothing. A control says what the machine now takes for its commit, not from which row on: the watch judges the rows that follow the commit's own, up to the control, again against that base, so a rise that stood over the commit and is still past it stays one rise, named by the first of those rows past it, and one no longer past it has ended. An acceptance among those rows begins the base at its row, as anywhere. The Watch cells already written stay as they are. It refuses a commit with no row of the host, one whose row is busy, unsettled or throttled or, for any figure it has, neither in the base nor within it (naming the newest row that qualifies), and a control measured busy, unsettled or throttled, of which nothing is written.
 
-`selftime` (`.\tools\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`) builds `maxon-bin/` of the tree (the repository's own by default) with the seed in that tree's own `.bootstrap/` (which makes C1; for another tree it is a copy, with its `.tag` record, of the repository's seed when the tree's `tools/scripts/seed-tag` pins that release, else the release the tree pins, fetched by that tree's `tools/scripts/fetch-seed.sh`, and a tree that has no pin there is refused with the fix named: give `selfab` a `--base-compiler`),
+`selftime` (`.\tools\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`) builds `maxon-bin/` of the tree (the repository's own by default) with the seed in that tree's own `.bootstrap/` (which makes C1; for another tree it is a copy of the repository's staging when the tree's `tools/scripts/seed-tag` pins a release it holds installed whole, else the release the tree pins, fetched by that tree's `tools/scripts/fetch-seed.sh`, and a tree that has no pin there is refused with the fix named: give `selfab` a `--base-compiler`),
 with C1 (which makes C2) and with C2, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
 writes one row to `docs/self-compile-times.md`, which whoever runs it by hand commits, to time an older commit again (`--table` names another file, `--commit` the revision the row is for, HEAD by default, which the tree must have checked out, `--note` its text, that commit's subject by
 default). For the native timings, the seed and C1 build once, and C2 builds three times. Its time and the peaks of its memory are each the median of the three, since one run, or the fastest of two, falls anywhere in the spread of one binary's runs, and the spread of the three is what the watch reads beside the rows'. A row has the date of the commit, its first eight digits, the note, the lines of `maxon-bin/` that are not blank, the

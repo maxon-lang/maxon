@@ -43,17 +43,17 @@ words after the task (`maxon run install-extension -- --extensions-dir <director
 
 The seed is a `seed-*` pre-release named by `tools/scripts/seed-tag`. `tools/scripts/fetch-seed.sh` downloads the one for the host from the
 release's public URL with `curl` (`tools/scripts/fetch-seed.ps1`, with PowerShell alone, on Windows), checks the
-archive against the release's `SHA256SUMS`, places the binary alone at `.bootstrap/maxon` (`maxon.exe` on Windows) alongside
-`<seed>.tag` holding `<tag> <target>`, stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a
-second copy of the binary, and refuses a non-host target without `--output=PATH`; `tools/scripts/fetch-seed.sh --print-record`
-prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools/gate.sh` runs
-`tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs `tools/scripts/fetch-seed.ps1 -IfStale` on every start so absent or stale
-seeds are replaced, and when building `tools/gate/` fails they report
-`build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Fetching needs no sign-in: `MAXON_DOWNLOAD_BASE` names another base than the
-repository's releases, laid out as `<base>/<tag>/<asset>`. Only the binary and its
-`.tag` record are placed in `.bootstrap/`: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a
-released library left beside the seed would be compiled in place of the checkout's own. The seed's own library sits one directory
-lower, in `.bootstrap/lib-<tag>-<target>/`, where only the copy of the seed there finds it, and that copy builds `tools/gate/`, `tools/gen/` and `tools/sitesync/`, so they compile against the seed's library and never the tree's; a seed whose release staged no library makes the gate fail, naming the renewal.
+archive against the release's `SHA256SUMS`, and renames the compiler, the `runtime/` and `stdlib/` the archive carries and a
+`<tag> <target>` record beside the compiler into place as one directory, `.bootstrap/lib-<tag>-<target>/`. It prints that compiler's
+path. `--if-stale` (`-IfStale`) fetches nothing where the seed is installed whole, and without it the seed is installed again, which
+repairs a damaged one. `tools/gate.sh` runs `tools/scripts/fetch-seed.sh --if-stale` and `tools/gate.ps1` runs
+`tools/scripts/fetch-seed.ps1 -IfStale` on every start, so a seed that is missing or not whole is replaced, and when building
+`tools/gate/` fails they report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). Fetching needs no sign-in:
+`MAXON_DOWNLOAD_BASE` names another base than the repository's releases, laid out as `<base>/<tag>/<asset>`. The seed's library stays
+inside the seed's directory: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, so a released library
+left above it would be compiled in place of the checkout's own. That seed builds `tools/gate/`, `tools/gen/` and `tools/sitesync/`, so
+they compile against its release's library and never the tree's; the fetch refuses a release that carries no library, naming the
+renewal.
 
 **The seed is frozen, not rolling.** A release does not change it. It changes when a commit moves `tools/scripts/seed-tag`, so a commit and
 the compiler that builds it travel together, and a published release can be deleted or superseded without breaking the build of any
