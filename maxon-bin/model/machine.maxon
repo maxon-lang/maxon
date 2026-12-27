@@ -115,7 +115,7 @@ let unsetWord = 0xBAD0BAD0BAD0BAD0 as Count
 // (stops.maxon), the layouts of the functions of
 // the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
 // whether the run asks what the runtime owes (probes, probe.maxon), whether the running thread is a probe's, with the steps that it has
-// taken, and what the probes came to, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
+// taken, and what the probes came to, how many times a green thread's stack moved, the names of the words of the races found (raceMet), and how the run ended once it has. Once it has ended, nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
 	var kernel as Kernel
@@ -142,16 +142,19 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var probeSteps as Count
 	var tally as ProbeTally
 	var stops as StopsOwed
+	var moves as Count
 	var raceWords as ast.StringList
 	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
 	var carried as Words
+	// leaving is the registers whose words the instruction that runs takes out of its function, a field for the same reason.
+	var leaving as ir.RegList
 
 	// make is the process at its start: its main thread at the entry stub, with the process's id.
 	static function make(consumes memory Memory, consumes kernel Kernel, consumes program ProgramIndex, consumes linked backend.Linked, consumes scheduler Scheduler, pc Count, limit Count) returns Machine
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, sharedKernel: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), raceWords: ast.StringList.create(0), carried: Words.create(0)}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, schedule: ScheduleFold.new(), sharedPending: 0, sharedKernel: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, probes: true, probing: false, probeSteps: 0, tally: ProbeTally.none(), stops: StopsOwed.none(), moves: 0, raceWords: ast.StringList.create(0), carried: Words.create(0), leaving: ir.RegList.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -170,6 +173,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		outcome.scheduleDigest = schedule.digest()
 		outcome.probes = tally.clone()
 		outcome.stops = stops.tally.clone()
+		outcome.moves = moves
 		return outcome
 	end 'outcome'
 
@@ -273,8 +277,13 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function gap(mutates self, kind GapKind, consumes what String)
 		let symbol = self.placeName()
-		self.finish(ModelEnd.gap(kind, what: what, symbol: symbol))
+		self.gapIn(symbol, kind: kind, what: what)
 	end 'gap'
+
+	// gapIn is gap for code that is not the one that runs.
+	function gapIn(mutates self, consumes symbol String, kind GapKind, consumes what String)
+		self.finish(ModelEnd.gap(kind, what: what, symbol: symbol))
+	end 'gapIn'
 
 	// faulted raises the SIGSEGV of a load or a store that memory refused: SEGV_ACCERR where a mapping holds the address and
 	// SEGV_MAPERR where none does, with the address.
@@ -794,7 +803,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			thread.frames.setBase(top)
 			thread.regs.setSp(self.frameTop())
 		end 'framed'
-		let paramsAt = self.runningLayout().paramsAt()
+		let paramsAt = self.runningLayout().paramsAt
 		for i in 0 upto self.runningLayout().places.count() 'params'
 			let passed = table.itemAt(self.runningLayout().places, at: i)
 			var value = 0 as Count
@@ -1025,15 +1034,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.framesMoved(held)
 	end 'leaveFrame'
 
-	// goTo goes to a block of f, its parameters set from count of f's arguments from start, all read before any is set.
+	// goTo goes to a block of f, its parameters set from count of f's arguments from start, with their marks (addresses.maxon), all read
+	// before any is set.
 	function goTo(mutates self, f ir.IrFunction, target ir.BlockID, start Count, count Count)
 		let block = try target as Count otherwise panic("model: a jump to no block")
+		let marks = thread.frames.tagsAt != tagsNone
 		carried.clear()
 		for i in 0 upto count 'read'
 			let r = operandAt(f, start: start, at: i)
 			for k in 0 upto kindWords(f.kindAt(f.blockParam(block, i: i))) 'lanes'
 				carried.push(self.lane(r, lane: k))
 			end 'lanes'
+			if marks then carried.push(1 if thread.frames.isMarked(ir.regIndex(r)) else 0)
 		end 'read'
 		var next = 0 as Count
 		for i in 0 upto count 'write'
@@ -1042,6 +1054,10 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 				self.setLane(r, lane: k, value: table.itemAt(carried, at: next))
 				next = table.successor(next)
 			end 'lanes'
+			if marks 'marks'
+				thread.frames.mark(ir.regIndex(r), isAddress: table.itemAt(carried, at: next) != 0)
+				next = table.successor(next)
+			end 'marks'
 		end 'write'
 		thread.frames.setPlace(block, at: f.blockAt(block).first)
 	end 'goTo'
@@ -1116,7 +1132,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitSlotAddr'
 
 	function visitLoadParam(mutates self, f ir.IrFunction, x ir.Instr)
-		let at = try self.runningLayout().paramsAt() + table.itemAt(self.runningLayout().wordAt, at: ir.loadParamParam(x)) otherwise panic("model: a parameter past memory")
+		let at = try self.runningLayout().paramsAt + table.itemAt(self.runningLayout().wordAt, at: ir.loadParamParam(x)) otherwise panic("model: a parameter past memory")
 		self.setWord(x.dst, value: thread.frames.word(at))
 		if f.kindAt(x.dst) == ir.IrKind.kindString then self.setLane(x.dst, lane: 1, value: thread.frames.word(table.successor(at)))
 	end 'visitLoadParam'

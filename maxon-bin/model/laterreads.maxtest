@@ -1,0 +1,138 @@
+// Whether a function reads a value of its frame again from a place on.
+
+// Reader is a function of a first block and more, whose reads each test asks about.
+type Reader
+	var fn as ir.BpFn
+	var entry as ir.BlockID
+
+	static function new() returns Reader
+		var p = ir.irProject()
+		var fn = ir.BpFn.new(p)
+		let entry = fn.block()
+		return Reader{fn: fn, entry: entry}
+	end 'new'
+
+	// value is a register that the first block sets.
+	function value(mutates self) returns ir.Reg
+		return fn.konst(entry, value: 3)
+	end 'value'
+
+	function sum(mutates self, block ir.BlockID, left ir.Reg, right ir.Reg) returns ir.Reg
+		return self.sumOr(block, left: left, right: right, fail: ir.noBlock)
+	end 'sum'
+
+	function sumOr(mutates self, block ir.BlockID, left ir.Reg, right ir.Reg, fail ir.BlockID) returns ir.Reg
+		return fn.bin(block, op: ir.BinOp.binAdd, left: left, right: right, fail: fail)
+	end 'sumOr'
+
+	function gives(mutates self, block ir.BlockID, r ir.Reg)
+		fn.b.terminate(block, t: ir.newRet(r))
+	end 'gives'
+
+	function done(consumes self) returns Read
+		return Read.of(fn.b.finish())
+	end 'done'
+end 'Reader'
+
+// Read is a Reader's finished function.
+type Read
+	var f as ir.IrFunction
+
+	static function of(consumes f ir.IrFunction) returns Read
+		return Read{f: f}
+	end 'of'
+
+	// later is whether the function reads r from the instruction at of block on, past a call that reads none of its operands again.
+	function later(r ir.Reg, block ir.BlockID, at Count) returns bool
+		return self.laterPast(r, block: block, at: at, pending: false)
+	end 'later'
+
+	function laterPast(r ir.Reg, block ir.BlockID, at Count, pending bool) returns bool
+		let index = ir.blockIndex(block)
+		return LaterReads.find(f, value: FrameValue.register(ir.regIndex(r)), block: index, at: ir.wrapAdd(f.blockAt(index).first, b: at), pending: pending)
+	end 'laterPast'
+end 'Read'
+
+test 'a value that is read further on in its block is read later, and one whose reads are all behind is not'
+	var made = Reader.new()
+	let entry = made.entry
+	let early = made.value()
+	let late = made.value()
+	let sum = made.sum(entry, left: early, right: late)
+	let last = made.sum(entry, left: sum, right: late)
+	made.gives(entry, r: last)
+	let read = made.done()
+	for (r, at, isLater) in [(early, 2, true), (early, 3, false), (late, 3, true), (last, 4, true), (sum, 2, false)] 'places'
+		Expect.equal(read.later(r, block: entry, at: at as Count), expected: isLater, message: "the register {ir.regIndex(r)} from {at} on")
+	end 'places'
+end 'a value that is read further on in its block is read later, and one whose reads are all behind is not'
+
+test 'a value that only the next round of a loop reads is read later from a place past its read, and not from past the loop'
+	var made = Reader.new()
+	let entry = made.entry
+	let held = made.value()
+	let body = made.fn.block()
+	let exit = made.fn.block()
+	made.fn.jumpTo(entry, target: body, args: ir.regs1(held))
+	let round = made.fn.param(body)
+	let next = made.sum(body, left: round, right: held)
+	made.fn.branchWith(body, cond: next, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	made.fn.returnsConstant(exit, value: 0)
+	let read = made.done()
+	Expect.isTrue(read.later(held, block: body, at: 1), message: "the next round reads it")
+	Expect.isFalse(read.later(round, block: body, at: 1), message: "the next round is given it anew")
+	Expect.isTrue(read.later(next, block: body, at: 1), message: "the next round is given its word")
+	Expect.isFalse(read.later(held, block: exit, at: 0))
+end 'a value that only the next round of a loop reads is read later from a place past its read, and not from past the loop'
+
+test 'a value that is passed on as the parameter of a block is read later'
+	var made = Reader.new()
+	let entry = made.entry
+	let held = made.value()
+	let other = made.value()
+	let next = made.fn.block()
+	made.fn.jumpTo(entry, target: next, args: ir.regs1(held))
+	_ = made.fn.returnsParam(next)
+	let read = made.done()
+	Expect.isTrue(read.later(held, block: entry, at: 2))
+	Expect.isFalse(read.later(other, block: entry, at: 2))
+end 'a value that is passed on as the parameter of a block is read later'
+
+test 'a value that only the way of an operation that fails reads is read later, from the place past that operation too'
+	var made = Reader.new()
+	let entry = made.entry
+	let failed = made.fn.block()
+	let held = made.value()
+	let operand = made.value()
+	let sum = made.sumOr(entry, left: operand, right: operand, fail: failed)
+	made.gives(entry, r: sum)
+	made.gives(failed, r: held)
+	let read = made.done()
+	Expect.isTrue(read.later(held, block: entry, at: 2), message: "before the operation")
+	Expect.isTrue(read.later(held, block: entry, at: 3), message: "the operation is under way, and may still fail")
+	Expect.isFalse(read.later(operand, block: entry, at: 3), message: "its operands are read already")
+end 'a value that only the way of an operation that fails reads is read later, from the place past that operation too'
+
+test 'the operands of a call that reads them again once it returns are read later, and those of another call are not'
+	var made = Reader.new()
+	let entry = made.entry
+	let box = made.value()
+	let stored = made.value()
+	made.fn.b.emit(entry, i: ir.newStoreField(box, offset: 0, src: stored, borrow: false))
+	made.fn.returnsConstant(entry, value: 0)
+	let read = made.done()
+	Expect.isTrue(read.laterPast(stored, block: entry, at: 3, pending: true))
+	Expect.isFalse(read.laterPast(stored, block: entry, at: 3, pending: false))
+end 'the operands of a call that reads them again once it returns are read later, and those of another call are not'
+
+test 'a parameter is read later until the function loads it for the last time'
+	var p = ir.irProject()
+	let decl = ir.interpFunction(p, name: "loads", convs: ir.convs0())
+	var b = ir.FnBuilder.new(decl, name: "loads", paramCount: 2)
+	let first = b.loadedParam(0)
+	_ = b.loadedParam(1)
+	b.finish(ir.newRet(first))
+	Expect.isTrue(LaterReads.find(b.f, value: FrameValue.parameter(1), block: 0, at: 1, pending: false))
+	Expect.isFalse(LaterReads.find(b.f, value: FrameValue.parameter(0), block: 0, at: 1, pending: false))
+	Expect.isFalse(LaterReads.find(b.f, value: FrameValue.parameter(1), block: 0, at: 2, pending: false))
+end 'a parameter is read later until the function loads it for the last time'

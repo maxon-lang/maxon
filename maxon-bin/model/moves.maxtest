@@ -1,0 +1,152 @@
+// What a move of the stack does with the words of a frame that was made by hand: an address into the stack goes with it, and a word whose
+// mark is wrong ends the run in the frame's function.
+
+let moverName = "mover"
+
+// moverRoom is what the mover's frame holds under its frame record: its slot, and more.
+let moverRoom = 64 as Count
+
+// moverDistance is how far each test moves the stack.
+let moverDistance = 0x100000 as Count
+
+// The mover's registers: the address of its slot, and a word that a test sets.
+let slotAddress = 0 as ir.Reg
+
+let testedWord = 1 as ir.Reg
+
+// moverSteps is the instructions that give those two, past which a test has the stack move.
+let moverSteps = 2 as Count
+
+// Mover is a function that takes the address of its slot and has a word that a test sets, and goes on as the test builds it.
+type Mover
+	var p as ast.Project
+	var b as ir.FnBuilder
+
+	static function new() returns Mover
+		var p = ir.irProject(target: ast.Target.linuxX64())
+		var b = builderOf(p, name: moverName)
+		let slot = b.slot(ir.IrKind.kindScalar)
+		let address = b.reg()
+		b.emit(ir.newSlotAddr(address, slot: slot))
+		let word = b.constant(0)
+		if address != slotAddress or word != testedWord then panic("moves: the mover's registers are {address} and {word}")
+		return Mover{p: p, b: b}
+	end 'new'
+
+	// idle is the machine in the frame of a mover that reads neither of its registers again.
+	static function idle() returns OneFunction
+		var mover = Mover.new()
+		let other = mover.b.constant(1)
+		mover.b.finish(ir.newRet(other))
+		return mover.entered()
+	end 'idle'
+
+	// entered is the machine in the mover's frame, past the first moverSteps instructions.
+	function entered() returns OneFunction
+		let take = backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
+		var run = OneFunction.of(p, f: b.f.clone(), stackBytes: ir.wrapAdd(frameRecordBytes, b: moverRoom), areaBytes: 0, take: take)
+		run.enter()
+		steps(run, count: moverSteps)
+		return run
+	end 'entered'
+end 'Mover'
+
+// steps runs count instructions of the mover.
+function steps(mutates run OneFunction, count Count)
+	for _ in 0 upto count 'count'
+		stepInstr(run.m, f: functionAlong(run.lowered, path: [0, 0]))
+	end 'count'
+end 'steps'
+
+// moves moves the stack of the mover.
+function moves(mutates run OneFunction)
+	let move = StackMove.make(run.m.thread.regs.sp(), high: wordsPast(run.m.thread.frames.base(), words: 2), distance: moverDistance)
+	run.m.framesGoWith(run.lowered, move: move)
+end 'moves'
+
+// expectRefused holds the run to have ended as a gap that names the mover and says what.
+function expectRefused(mutates run OneFunction, what String) throws TestFailure
+	try Expect.isTrue(run.m.ended(), message: "the run goes on where {what}")
+	let ending = run.m.takeEnding()
+	let text = ending.text()
+	try Expect.isTrue(ending.gapKind().holds(GapKind.unmodelled), message: text)
+	try Expect.isTrue(text.contains(moverName) and text.contains(what), message: text)
+end 'expectRefused'
+
+test 'the frame and the addresses that it made go with the stack, an address worked out of one too, and a distance does not'
+	var mover = Mover.new()
+	let further = mover.b.reg()
+	mover.b.emit(ir.newFieldAddr(further, obj: slotAddress, offset: 4))
+	let distance = mover.b.bin(ir.BinOp.binSub, left: further, right: slotAddress, unsigned: false, fail: ir.noBlock)
+	mover.b.finish(ir.newRet(distance))
+	var run = mover.entered()
+	steps(run, count: 2)
+	let base = run.m.thread.frames.base()
+	let address = run.m.word(slotAddress)
+	Expect.isTrue(address < base and address >= run.m.thread.regs.sp(), message: "the slot lies in the frame")
+	moves(run)
+	Expect.isFalse(run.m.ended())
+	Expect.equal(run.m.thread.frames.base(), expected: base + moverDistance)
+	Expect.equal(run.m.word(slotAddress), expected: address + moverDistance)
+	Expect.equal(run.m.word(further), expected: address + 4 + moverDistance)
+	Expect.equal(run.m.word(distance), expected: 4)
+end 'the frame and the addresses that it made go with the stack, an address worked out of one too, and a distance does not'
+
+test 'an address that a String is made of goes with the stack, in the String and in the word that is read of it'
+	var mover = Mover.new()
+	let made = mover.b.regOf(ir.IrKind.kindString)
+	mover.b.emit(ir.newStrMake(made, bytes: slotAddress, word: testedWord))
+	let bytes = mover.b.reg()
+	mover.b.emit(ir.newStrPtr(bytes, src: made))
+	mover.b.finish(ir.newRet(testedWord))
+	var run = mover.entered()
+	steps(run, count: 2)
+	moves(run)
+	Expect.isFalse(run.m.ended())
+	for r in [made, bytes] 'words'
+		Expect.equal(run.m.word(r), expected: run.m.word(slotAddress), message: "the register {ir.regIndex(r)}")
+	end 'words'
+end 'an address that a String is made of goes with the stack, in the String and in the word that is read of it'
+
+test 'a word that lies in the stack with no mark ends the run at a move where the function reads it later'
+	var mover = Mover.new()
+	let sum = mover.b.addConstant(testedWord, value: 1)
+	mover.b.finish(ir.newRet(sum))
+	var run = mover.entered()
+	run.m.setWord(testedWord, value: run.m.word(slotAddress))
+	moves(run)
+	expectRefused(run, what: "the register {ir.regIndex(testedWord)} holds")
+end 'a word that lies in the stack with no mark ends the run at a move where the function reads it later'
+
+test 'a word that lies in the stack with no mark and that the function reads no more stays as it is at a move'
+	var run = Mover.idle()
+	let held = run.m.word(slotAddress)
+	run.m.setWord(testedWord, value: held)
+	moves(run)
+	Expect.isFalse(run.m.ended())
+	Expect.equal(run.m.word(testedWord), expected: held)
+end 'a word that lies in the stack with no mark and that the function reads no more stays as it is at a move'
+
+test 'a word that is marked and lies outside the stack ends the run at a move, though the function reads it no more'
+	var run = Mover.idle()
+	run.m.setWord(slotAddress, value: oneFunctionStart)
+	moves(run)
+	expectRefused(run, what: "the register {ir.regIndex(slotAddress)} holds {oneFunctionStart:x}, which is marked as an address into the stack and lies outside of it")
+end 'a word that is marked and lies outside the stack ends the run at a move, though the function reads it no more'
+
+test 'an address into the stack that a function stores ends the run'
+	var mover = Mover.new()
+	mover.b.emit(ir.newStoreRaw(slotAddress, src: slotAddress, width: ir.RawWidth.width64))
+	mover.b.finish(ir.newRet(testedWord))
+	var run = mover.entered()
+	steps(run, count: 1)
+	expectRefused(run, what: "of the register {ir.regIndex(slotAddress)}, whose word")
+end 'an address into the stack that a function stores ends the run'
+
+test 'an address into the stack that a function returns ends the run'
+	var mover = Mover.new()
+	mover.b.finish(ir.newRet(slotAddress))
+	var run = mover.entered()
+	steps(run, count: 1)
+	expectRefused(run, what: "of the register {ir.regIndex(slotAddress)}, whose word")
+end 'an address into the stack that a function returns ends the run'

@@ -158,7 +158,7 @@ type ParkedTable
 		return chains.remove(sp)
 	end 'take'
 
-	// discardWithin drops every chain parked on a stack the runtime made again: at a stack pointer in [low, high). It is the
+	// discardWithin drops every chain parked on a stack the runtime gave out again, to start on or to move to: at a stack pointer in [low, high). It is the
 	// bytes of the host that the dropped frames held (FrameChain.heldBytes).
 	function discardWithin(mutates self, low Count, high Count) returns Count
 		var within = Counts.create(0)
@@ -205,6 +205,18 @@ type StackSpan
 	function holds(address Count) returns bool
 		return address >= low and address < high
 	end 'holds'
+
+	// heldFor is the first of the stack pointers liveSps that lies in it.
+	function heldFor(liveSps Words) returns Option with Count
+		for live in liveSps 'live'
+			if self.holds(live) then return Option.some(live)
+		end 'live'
+		return Option.none
+	end 'heldFor'
+
+	function text() returns String
+		return "the stack [{low:x}, {high:x})"
+	end 'text'
 end 'StackSpan'
 
 // switchIn is what a switch to the stack pointer sp finds, where firstWord is the word at sp, greenStart the address of
@@ -217,9 +229,8 @@ function switchIn(mutates parked ParkedTable, sp Count, firstWord Count, greenSt
 		none then break
 	end 'parked'
 	if not greenStart.holds(firstWord) then return SwitchIn.runsTwice("a switch to the stack at {sp:x}, which no frames are parked at and which does not start: a thread runs on it or ran off it")
-	for live in liveSps 'live'
-		if stack.holds(live) then return SwitchIn.runsTwice("a start of the stack [{stack.low:x}, {stack.high:x}), which a thread runs on at {live:x}")
-	end 'live'
+	let live = stack.heldFor(liveSps)
+	if live.isSome() then return SwitchIn.runsTwice("a start of {stack.text()}, which a thread runs on at {live.unwrap():x}")
 	return SwitchIn.starts(parked.discardWithin(stack.low, high: stack.high))
 end 'switchIn'
 

@@ -54,13 +54,17 @@ end 'runCode'
 function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	m.memory.races.stands(at, step: 0)
 	let entry = m.program.part(at).entry
-	let checks = m.program.part(at).kind.irFunction().isSome() and m.thread.pc == entry and (m.program.part(at).checkedBytes > 0 or m.program.part(at).askedDepth > 0)
-	if checks and not passesCheck(m, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) then return
+	let checks = m.program.part(at).checkedBytes > 0 or m.program.part(at).askedDepth > 0
+	let isFunction = m.program.part(at).kind.irFunction().isSome()
+	if checks and isFunction and m.thread.pc == entry and not passesCheck(m, entry: entry, bytes: m.program.part(at).checkedBytes, askedDepth: m.program.part(at).askedDepth) then return
+	// Code whose check had the stack grown goes on in its body.
+	let grown = checks and m.thread.pc == checkReturn(entry)
+	if grown and not isFunction then m.thread.pc = m.program.part(at).body
 	let kind = m.program.part(at).kind.clone()
 	match consumes kind 'kind'
-		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, part: at, entry: entry)
+		irCode(code, unit) then runFunction(m, lowered: lowered, code: code, unit: unit, part: at, entered: grown or m.thread.pc == entry)
 		routineCode(routine) then runRoutine(m, routine: routine)
-		intrinsicCode(symbol) then runIntrinsic(m, symbol: symbol, start: entry)
+		intrinsicCode(symbol) then runIntrinsic(m, lowered: lowered, symbol: symbol, start: entry)
 		unloweredCode(symbol) then m.gap(GapKind.unmodelled, what: "{symbol}, whose IR the build kept none of")
 		dataBytes then unheldCode(m)
 	end 'kind'
@@ -74,11 +78,11 @@ function unheldCode(mutates m Machine)
 	if not m.halted() then m.gap(GapKind.unmodelled, what: "a jump to {address:x}, which holds no code of the image")
 end 'unheldCode'
 
-// runFunction runs the function at code, whose code is the part of the image at part, which a call enters at entry.
-function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, part Count, entry Count)
+// runFunction runs the function at code, whose code is the part of the image at part, from its start where it is entered.
+function runFunction(mutates m Machine, lowered opt.LoweredLists, code Count, unit Count, part Count, entered bool)
 	let path = m.program.pathOf(code).clone()
 	let f = functionAlong(lowered, path: path)
-	if m.thread.pc == entry 'entered'
+	if entered 'entered'
 		m.enterFrame(f, code: code, unit: unit, part: part)
 	end 'entered' else 'resumed'
 		// The call that returns is before the instruction that its frame goes on at.
@@ -101,7 +105,8 @@ end 'functionAlong'
 // that takes the answer of its system call has not reached yet. At a switch point the scheduler is asked first, and the frame
 // stays at the instruction when another thread is given the processor. An instruction that raised a signal stays where it
 // was, with the frame as it found it, where its signal's handler goes back to. The area that is due at an instruction is taken before all of
-// that: where the runtime's slow path takes it, the frame comes back to the instruction with it.
+// that: where the runtime's slow path takes it, the frame comes back to the instruction with it. In a function that makes an address of its
+// frame, what an instruction and a terminator do with such an address is kept here for all of them (addresses.maxon).
 function stepInstr(mutates m Machine, f ir.IrFunction)
 	m.memory.races.steps(instrStep(m.thread.frames.atInstr))
 	if m.thread.frames.atInstr == m.thread.frames.areaDue and not m.takesDueArea(f) then return
@@ -119,13 +124,17 @@ function stepInstr(mutates m Machine, f ir.IrFunction)
 		if x.op == ir.Opcode.opSyscall and m.switchesAt(SwitchPoint.syscall(m.syscallNumberOf(f, x: x))) then return
 		if x.op == ir.Opcode.opExitProcess and m.switchesAt(SwitchPoint.syscall(linuxSysExitGroup)) then return
 		m.stepped()
+		let marks = m.thread.frames.tagsAt != tagsNone
+		if marks and m.addressLeaves(f, x: x) then return
 		m.thread.frames.atInstr = table.successor(at)
 		ir.visitInstr(m, f: f, x: x)
+		if marks then m.marksResult(f, x: x, block: block, next: table.successor(at))
 		if m.thread.raised.isSome() and m.thread.inFrame then m.restoreFrame(block, at: at)
 		return
 	end 'instr'
 	m.stepped()
 	m.memory.races.steps(termStep(block))
+	if m.thread.frames.tagsAt != tagsNone and m.addressReturned(f, t: f.blockAt(block).term) then return
 	ir.visitTerm(m, f: f, t: f.blockAt(block).term)
 	if m.thread.raised.isSome() and m.thread.inFrame then m.restoreFrame(block, at: at)
 end 'stepInstr'

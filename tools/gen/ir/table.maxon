@@ -17,8 +17,8 @@ enum RowKind
 	case = tsv.Shape.of(5)
 	flag = tsv.Shape.of(3)
 	termflag = tsv.Shape.of(3)
-	instr = tsv.Shape.of(7)
-	term = tsv.Shape.of(7)
+	instr = tsv.Shape.of(8)
+	term = tsv.Shape.of(8)
 	operand = tsv.Shape.of(9)
 end 'RowKind'
 
@@ -107,6 +107,53 @@ union Eval
 	byCase(of String, over Domain)
 end 'Eval'
 
+// CaseFlow is what the case name of an enum operand makes of an address: with differs the distance of its two registers where
+// both are addresses, and else the one of them that is an address, moved by the other.
+type CaseFlow
+	var name as String
+	var differs as bool
+
+	static function make(consumes name String, differs bool) returns CaseFlow
+		return CaseFlow{name: name, differs: differs}
+	end 'make'
+end 'CaseFlow'
+
+typealias CaseFlows = Array with CaseFlow
+
+// Flow is what the result of an operation is to an address into the stack (the header's address cell).
+union Flow
+	drops
+	makes(orKeeps Option with String)
+	keeps(operand String)
+	offsets(operand String)
+	byCase(of String, cases CaseFlows)
+	edges
+end 'Flow'
+
+// Leaving is an operand whose words leave the function, or, for a list with rest set, all of them but the first.
+type Leaving
+	var operand as String
+	var rest as bool
+
+	static function make(consumes operand String, rest bool) returns Leaving
+		return Leaving{operand: operand, rest: rest}
+	end 'make'
+end 'Leaving'
+
+typealias Leavings = Array with Leaving
+
+// AddressUse is what an operation does with an address into the stack: what its result is to it, the operands that leave, and those that
+// leave only where it makes a call.
+type AddressUse
+	var flow as Flow
+	var leaves as Leavings
+	var passes as Leavings
+
+	static function make(consumes flow Flow, consumes leaves Leavings, consumes passes Leavings) returns AddressUse
+		return AddressUse{flow: flow, leaves: leaves, passes: passes}
+	end 'make'
+end 'AddressUse'
+
 // CaseCall is the function a case names, and the constant argument it passes after the operands.
 type CaseCall
 	var func as String
@@ -193,10 +240,11 @@ export type Op
 	var effects as StringArray
 	var text as String
 	var eval as Eval
+	var address as AddressUse
 	var line as Count
 
-	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes eval Eval, consumes text String, consumes doc String, line Count) returns Op
-		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, text: text, eval: eval, line: line}
+	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
+		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, text: text, eval: eval, address: address, line: line}
 	end 'make'
 
 	// givesValue is whether the operation always gives a register's value.
@@ -314,7 +362,13 @@ function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 		some(ev) gives ev
 		none throws Problem.computes(row.line, cell: cell.clone())
 	end 'computes'
-	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), eval: ev, text: row.text(5), doc: doc(row.text(6)), line: row.line))
+	let addressed = row.column(5)
+	if addressed == tsv.noneCell then throw Problem.addressUnset(row.line, op: row.column(1))
+	let address = match consumes addressUse(addressed.splitOn()) 'address'
+		some(use) gives use
+		none throws Problem.addressing(row.line, cell: addressed.clone())
+	end 'address'
+	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), eval: ev, address: address, text: row.text(6), doc: doc(row.text(7)), line: row.line))
 end 'readOp'
 
 // readOperand adds an operand row to the operation above it.
@@ -360,6 +414,62 @@ function opEval(w StringArray) returns Option with Eval
 	end 'cases'
 	return Option.none
 end 'opEval'
+
+let leavesWord = "leaves"
+
+let passesWord = "passes"
+
+// restMark ends the name of a list of which all but the first register are meant.
+let restMark = "+1"
+
+// addressUse is what the words of an operation's address cell say, none where they say nothing the table knows.
+function addressUse(w StringArray) returns Option with AddressUse
+	var flowing = StringArray.create(0)
+	var leaves = Leavings.create(0)
+	var passes = Leavings.create(0)
+	var part = ""
+	for x in w 'words'
+		if x == leavesWord or x == passesWord 'part'
+			part = x.clone()
+			continue 'words'
+		end 'part'
+		if part == "" 'flow'
+			flowing.push(x.clone())
+			continue 'words'
+		end 'flow'
+		let rest = x.endsWith(restMark)
+		let operand = x.sliceBytes(0, endPos: try x.byteLength() - restMark.byteLength() otherwise 0).clone() if rest else x.clone()
+		if part == leavesWord 'leaves'
+			leaves.push(Leaving.make(operand, rest: rest))
+		end 'leaves' else 'passes'
+			passes.push(Leaving.make(operand, rest: rest))
+		end 'passes'
+	end 'words'
+	if part != "" and leaves.isEmpty() and passes.isEmpty() then return Option.none
+	return match consumes addressFlow(flowing) 'flow'
+		some(flow) gives Option.some(AddressUse.make(flow, leaves: leaves, passes: passes))
+		none gives Option.none
+	end 'flow'
+end 'addressUse'
+
+function addressFlow(w StringArray) returns Option with Flow
+	let n = w.count()
+	if n == 0 then return Option.none
+	let head = word(w, at: 0)
+	if n == 1 and head == "drops" then return Option.some(Flow.drops)
+	if n == 1 and head == "edges" then return Option.some(Flow.edges)
+	if (n == 1 or n == 2) and head == "makes" then return Option.some(Flow.makes(optionalWord(w, at: 1)))
+	if n == 2 and head == "keeps" then return Option.some(Flow.keeps(word(w, at: 1)))
+	if n == 2 and head == "offsets" then return Option.some(Flow.offsets(word(w, at: 1)))
+	if n < 4 or n mod 2 != 0 or head != "cases" then return Option.none
+	var cases = CaseFlows.create(0)
+	for at in 1 upto n / 2 'cases'
+		let how = word(w, at: at * 2 + 1)
+		if how != "offsets" and how != "differs" then return Option.none
+		cases.push(CaseFlow.make(word(w, at: at * 2), differs: how == "differs"))
+	end 'cases'
+	return Option.some(Flow.byCase(word(w, at: 1), cases: cases))
+end 'addressFlow'
 
 // word is the word at i of a cell's words, which the caller has counted the cell to have.
 function word(w StringArray, at Count) returns String

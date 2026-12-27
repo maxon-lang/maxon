@@ -1,18 +1,17 @@
 // What the model's kernel answers a system call with, and the vocabulary of what the model does not run.
 
-// GapKind is what a program meets that the model has no meaning for. The first five are the kinds that a `// model-gap:`
+// GapKind is what a program meets that the model has no meaning for. All but unmodelled are the kinds that a `// model-gap:`
 // directive of a program names (isDirective): the corpus holds a program that meets one to ending in exactly that gap, short of
 // the program's end. residue is a program that inspects the register or stack residue of the machine, which the IR model keeps
-// no state for. memory is a program that holds more of the host than a run may (heldBound). growth is a program whose
-// stack goes over to another one, which the frames of the IR do not follow. Each step of a move is seen by a test that runs natively, with
-// what a signal finds there; what two threads do to each other in one is searched by nothing. unmodelled is a call or a feature
+// no state for. memory is a program that holds more of the host than a run may (heldBound). instructions is a program that steps
+// or reads the machine instructions of its own code, which the model does not run. unmodelled is a call or a feature
 // that no directive excuses, which the model has to gain before the program runs.
 export enum GapKind
 	files
 	processes
 	residue
 	memory
-	growth
+	instructions
 	unmodelled
 
 	export function isDirective() returns bool
@@ -21,7 +20,7 @@ export enum GapKind
 			processes or
 			residue or
 			memory or
-			growth gives true
+			instructions gives true
 			unmodelled gives false
 		end 'kind'
 	end 'isDirective'
@@ -29,7 +28,7 @@ end 'GapKind'
 
 typealias GapKinds = Array with GapKind
 
-let gapKinds = [GapKind.files, GapKind.processes, GapKind.residue, GapKind.memory, GapKind.growth, GapKind.unmodelled] as GapKinds
+let gapKinds = [GapKind.files, GapKind.processes, GapKind.residue, GapKind.memory, GapKind.instructions, GapKind.unmodelled] as GapKinds
 
 // directiveKindNamed is the kind of gap that a `// model-gap:` directive names, none for a word that names no such kind.
 export function directiveKindNamed(name String) returns Option with GapKind
@@ -168,7 +167,8 @@ end 'ScheduleFold'
 // ModelOutcome is how a run of the model ended and what the process had written to its standard output and its standard error
 // by then, how many switch points the run met (Search.calibrated reads it), how many steps it took, the digest of its schedule
 // (ScheduleFold; that of no switch in one made with no run), what the probes of the
-// runtime's state came to and what the oracle stopOwed held to a stop (none of either in one made with no run), and the races it met,
+// runtime's state came to and what the oracle stopOwed held to a stop (none of either in one made with no run), how many times a green
+// thread's stack moved, and the races it met,
 // each of which a run that lists them goes on past (RaceMode). Where an oracle ended the run, all of it is as of the finding.
 export type ModelOutcome
 	export var ending as ModelEnd
@@ -179,17 +179,23 @@ export type ModelOutcome
 	export var scheduleDigest as table.Digest
 	export var probes as ProbeTally
 	export var stops as StopTally
+	export var moves as Count
 	export var races as RaceReports
 
 	export static function make(consumes ending ModelEnd, consumes out ByteArray, consumes err ByteArray, switchPoints Count, steps Count) returns ModelOutcome
-		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, steps: steps, scheduleDigest: ScheduleFold.new().digest(), probes: ProbeTally.none(), stops: StopTally.none(), races: RaceReports.create(0)}
+		return ModelOutcome{ending: ending, out: out, err: err, switchPoints: switchPoints, steps: steps, scheduleDigest: ScheduleFold.new().digest(), probes: ProbeTally.none(), stops: StopTally.none(), moves: 0, races: RaceReports.create(0)}
 	end 'make'
 
 	export function text() returns String
 		let how = ending.text()
-		return "{how}{"\n" if how.contains("\n") else ", "}{out.count()} bytes out and {err.count()} bytes of errors, {probes.text()}; {stops.text()}"
+		return "{how}{"\n" if how.contains("\n") else ", "}{out.count()} bytes out and {err.count()} bytes of errors, {probes.text()}; {stops.text()}; {movesText(moves)}"
 	end 'text'
 end 'ModelOutcome'
+
+// movesText is what a line of figures says of the moves of stacks of a run or of many.
+export function movesText(moves Count) returns String
+	return "moves: {moves}"
+end 'movesText'
 
 // argumentAt is the argument of a call at a place, 0 where the call was given fewer, as a register that no argument fills.
 function argumentAt(args Words, at Count) returns Count

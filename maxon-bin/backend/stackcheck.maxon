@@ -25,7 +25,7 @@
 // place that a big frame asks for.
 let checkScratch = target.X64Register.r11
 
-let checkWanted = target.X64Register.r10
+export let checkWanted = target.X64Register.r10
 
 // The same on arm64: the limit, and the place. The call of rt.moreStack writes the link register, so arm64CheckReturn takes the return of
 // the function there, and rt.moreStack gives it back in the link register.
@@ -40,8 +40,9 @@ let x64ShortJump = 0xEB as Byte
 
 let x64ShortBranch = 0x70 as Byte
 
-// x64ShortJumpBytes is the length of either, and x64ShortReach the furthest either goes on.
-let x64ShortJumpBytes = 2 as Count
+// x64ShortJumpBytes is the length of either, and x64ShortReach the furthest either goes on. The jump over a check ends where the function is
+// entered, so the call before it returns that much below the entry.
+export let x64ShortJumpBytes = 2 as Count
 
 let x64ShortReach = 127 as Count
 
@@ -95,7 +96,7 @@ end 'emitCheck'
 
 // moreStackOf is what a check calls: rt.moreStackBig where it has a place in checkWanted to ask for, and rt.moreStack where it asks by the
 // stack pointer.
-function moreStackOf(placed bool) returns String
+export function moreStackOf(placed bool) returns String
 	return ir.rtSymbol(ir.Rt.rtMoreStackBig if placed else ir.Rt.rtMoreStack)
 end 'moreStackOf'
 
@@ -233,13 +234,21 @@ end 'arm64BranchBack'
 // handlers, neither of which has a limit. The green thread stays on the thread, since a stop that finds it here or on the thread's own stack
 // is refused or changes a return that it has yet to take. So the thread whose block is asked for on the way back is the same.
 
-// moreStackRecordBytes is a frame record, and moreStackFrameBytes the two.
-let moreStackRecordBytes = 16 as Count
+// The words of its frame, from the stack pointer up: its own record, the return into the check over it, the record of the function that
+// called the checking one, and the return of the checking function over that. moreStackFrameBytes is all of it, right above which lie the
+// return into the check and the return of the function as the two calls pushed them.
+export let moreStackOwnRecord = 0 as Count
 
-let moreStackFrameBytes = 32 as Count
+export let moreStackCheckReturn = moreStackOwnRecord + wordBytes
+
+export let moreStackCallerRecord = 16 as Count
+
+export let moreStackFunctionReturn = moreStackCallerRecord + wordBytes
+
+export let moreStackFrameBytes = 32 as Count
 
 // moreStackGenerals are the general registers that it keeps, by their numbers.
-function moreStackGenerals(arch ast.TargetArch) returns project.CountList
+export function moreStackGenerals(arch ast.TargetArch) returns project.CountList
 	var kept = project.CountList.create(0)
 	for n in keptGenerals(arch) 'generals'
 		let r = regNumOfCount(n)
@@ -251,7 +260,7 @@ function moreStackGenerals(arch ast.TargetArch) returns project.CountList
 end 'moreStackGenerals'
 
 // moreStackKeptVectors is how many vector registers' room it uses of the block for all that it keeps, which rt.stackWipe zeroes.
-function moreStackKeptVectors(arch ast.TargetArch) returns Count
+export function moreStackKeptVectors(arch ast.TargetArch) returns Count
 	return target.alignUp(keptBytes(arch, generals: moreStackGenerals(arch).count()), alignment: vectorBytes) / vectorBytes
 end 'moreStackKeptVectors'
 
@@ -269,12 +278,12 @@ function emitX64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	let generals = moreStackGenerals(x64Arch)
 	u.asm.subImm(rsp, imm: imm32Of(moreStackFrameBytes))
 	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes))
-	u.asm.store(rsp, disp: imm32Of(wordBytes), src: checkScratch)
+	u.asm.store(rsp, disp: imm32Of(moreStackCheckReturn), src: checkScratch)
 	u.asm.load(checkScratch, base: rsp, disp: imm32Of(moreStackFrameBytes + wordBytes))
-	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes + wordBytes), src: checkScratch)
-	u.asm.store(rsp, disp: imm32Of(moreStackRecordBytes), src: rbp)
-	u.asm.lea(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
-	u.asm.store(rsp, disp: 0, src: rbp)
+	u.asm.store(rsp, disp: imm32Of(moreStackFunctionReturn), src: checkScratch)
+	u.asm.store(rsp, disp: imm32Of(moreStackCallerRecord), src: rbp)
+	u.asm.lea(rbp, base: rsp, disp: imm32Of(moreStackCallerRecord))
+	u.asm.store(rsp, disp: imm32Of(moreStackOwnRecord), src: rbp)
 	u.asm.mov(rbp, src: rsp)
 	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
 	emitX64LoadBlock(u, system: system, dst: checkScratch)
@@ -284,7 +293,7 @@ function emitX64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtMoveStack))
 	emitX64LoadBlock(u, system: system, dst: checkScratch)
 	emitX64KeptRegisters(u, generals: generals, base: checkScratch, at: threadBlockArgumentsOffset, saves: false)
-	u.asm.load(rbp, base: rsp, disp: imm32Of(moreStackRecordBytes))
+	u.asm.load(rbp, base: rsp, disp: imm32Of(moreStackCallerRecord))
 	u.asm.addImm(rsp, imm: imm32Of(moreStackFrameBytes))
 	u.asm.ret()
 	u.setSectionStack(target.sum(moreStackFrameBytes, b: wordBytes))
@@ -309,11 +318,11 @@ function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	let start = u.asm.pos()
 	let generals = moreStackGenerals(arm64Arch)
 	u.asm.arm64ReserveStack(moreStackFrameBytes)
-	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes), src: arm64FramePointer)
-	u.asm.arm64Store(sp, disp: arm64Disp(moreStackRecordBytes + wordBytes), src: arm64CheckReturn)
-	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(moreStackRecordBytes))
-	u.asm.arm64Store(sp, disp: 0, src: arm64FramePointer)
-	u.asm.arm64Store(sp, disp: arm64Disp(wordBytes), src: arm64LinkRegister)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackCallerRecord), src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackFunctionReturn), src: arm64CheckReturn)
+	u.asm.arm64AddImm(arm64FramePointer, src: sp, value: arm64Disp(moreStackCallerRecord))
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackOwnRecord), src: arm64FramePointer)
+	u.asm.arm64Store(sp, disp: arm64Disp(moreStackCheckReturn), src: arm64LinkRegister)
 	u.asm.arm64Mov(arm64FramePointer, src: sp)
 	_ = describeWrittenFrame(u, start: start, size: moreStackFrameBytes)
 	// The return into the check is in the frame, so that its register is free for the block's address.
@@ -325,9 +334,9 @@ function emitArm64MoreStack(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64LoadBlock(u, system: system, dst: arm64CheckReturn)
 	emitArm64KeptRegisters(u, generals: generals, base: arm64CheckReturn, at: threadBlockArgumentsOffset, saves: false)
 	// The return of the function goes back into the link register, where its body expects it, and the one into the check into a scratch.
-	u.asm.arm64Load(arm64FramePointer, base: sp, disp: arm64Disp(moreStackRecordBytes))
-	u.asm.arm64Load(arm64LinkRegister, base: sp, disp: arm64Disp(moreStackRecordBytes + wordBytes))
-	u.asm.arm64Load(arm64CheckReturn, base: sp, disp: arm64Disp(wordBytes))
+	u.asm.arm64Load(arm64FramePointer, base: sp, disp: arm64Disp(moreStackCallerRecord))
+	u.asm.arm64Load(arm64LinkRegister, base: sp, disp: arm64Disp(moreStackFunctionReturn))
+	u.asm.arm64Load(arm64CheckReturn, base: sp, disp: arm64Disp(moreStackCheckReturn))
 	u.asm.arm64ReleaseStack(moreStackFrameBytes)
 	u.arm64JumpRegister(arm64CheckReturn)
 	u.setSectionStack(moreStackFrameBytes)

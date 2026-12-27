@@ -7865,6 +7865,204 @@ function placeTerm(mutates t Term, mutates at BodyPlaces)
 	panic("ir: a block has no terminator")
 end 'placeTerm'
 
+// instrAddress is what the result of an instruction is to an address into the stack that it reads or makes.
+export function instrAddress(x Instr) returns AddressFlow
+	if x.op.ordinal < 95 'below95'
+		if x.op == Opcode.opSlotAddr then return AddressFlow.makes
+		if x.op == Opcode.opFieldAddr then return AddressFlow.offsets(fieldAddrObj(x), other: noReg)
+		if x.op == Opcode.opFramePointer then return AddressFlow.makes
+		if x.op == Opcode.opBin 'opBin'
+			if binOp(x) == BinOp.binAdd then return AddressFlow.offsets(binLeft(x), other: binRight(x))
+			if binOp(x) == BinOp.binSub then return AddressFlow.differs(binLeft(x), other: binRight(x))
+			return AddressFlow.drops
+		end 'opBin'
+		if x.op == Opcode.opElemAddrAt then return AddressFlow.offsets(elemAddrAtData(x), other: noReg)
+		if x.op == Opcode.opStrPtr then return AddressFlow.keeps(strPtrSrc(x))
+		if x.op == Opcode.opStrBytes then return AddressFlow.makesOrKeeps(strBytesSrc(x))
+	end 'below95' else 'from95'
+		if x.op == Opcode.opStrMake then return AddressFlow.keeps(strMakeBytes(x))
+		if x.op == Opcode.opTagWord then return AddressFlow.offsets(tagWordPayload(x), other: noReg)
+		if x.op == Opcode.opUntagWord then return AddressFlow.offsets(untagWordWord(x), other: noReg)
+		if x.op == Opcode.opFrameBox then return AddressFlow.makes
+		if x.op == Opcode.opFrameCopy then return AddressFlow.makes
+		if x.op == Opcode.opFrameArea then return AddressFlow.makes
+		if x.op == Opcode.opTakeAt then return AddressFlow.keeps(takeAtSrc(x))
+	end 'from95'
+	return AddressFlow.drops
+end 'instrAddress'
+
+// makesFrameAddress is whether an instruction may give the address of a place in its function's frame.
+export function makesFrameAddress(x Instr) returns bool
+	if x.op == Opcode.opSlotAddr then return true
+	if x.op == Opcode.opFramePointer then return true
+	if x.op == Opcode.opStrBytes then return true
+	if x.op == Opcode.opFrameBox then return true
+	if x.op == Opcode.opFrameCopy then return true
+	if x.op == Opcode.opFrameArea then return true
+	return false
+end 'makesFrameAddress'
+
+// instrLeaving appends to out the registers whose words an instruction takes out of its function's registers for good: to memory, to a
+// callee or to a vector register.
+export function instrLeaving(f IrFunction, x Instr, mutates out RegList)
+	if x.op.ordinal < 66 'below66'
+		if x.op.ordinal < 25 'below25'
+			if x.op == Opcode.opStoreSlot 'opStoreSlot'
+				out.push(storeSlotSrc(x))
+				return
+			end 'opStoreSlot'
+			if x.op == Opcode.opStoreField 'opStoreField'
+				out.push(storeFieldSrc(x))
+				return
+			end 'opStoreField'
+			if x.op == Opcode.opStoreAt 'opStoreAt'
+				out.push(storeAtSrc(x))
+				return
+			end 'opStoreAt'
+			if x.op == Opcode.opStoreByteAt 'opStoreByteAt'
+				out.push(storeByteAtSrc(x))
+				return
+			end 'opStoreByteAt'
+			if x.op == Opcode.opStoreRaw 'opStoreRaw'
+				out.push(storeRawSrc(x))
+				return
+			end 'opStoreRaw'
+			if x.op == Opcode.opStoreRelease 'opStoreRelease'
+				out.push(storeReleaseSrc(x))
+				return
+			end 'opStoreRelease'
+			if x.op == Opcode.opCallImport 'opCallImport'
+				f.regsInto(callImportArgsStart(x), count: callImportArgsCount(x), out: out)
+				return
+			end 'opCallImport'
+		end 'below25' else 'from25'
+			if x.op == Opcode.opSyscall 'opSyscall'
+				f.regsInto(syscallArgsStart(x), count: syscallArgsCount(x), out: out)
+				return
+			end 'opSyscall'
+			if x.op == Opcode.opExitProcess 'opExitProcess'
+				f.regsInto(exitProcessCodeStart(x), count: exitProcessCodeCount(x), out: out)
+				return
+			end 'opExitProcess'
+			if x.op == Opcode.opAtomicAdd 'opAtomicAdd'
+				out.push(atomicAddSrc(x))
+				return
+			end 'opAtomicAdd'
+			if x.op == Opcode.opAtomicExchange 'opAtomicExchange'
+				out.push(atomicExchangeSrc(x))
+				return
+			end 'opAtomicExchange'
+			if x.op == Opcode.opCompareExchange 'opCompareExchange'
+				f.restInto(compareExchangeArgsStart(x), count: compareExchangeArgsCount(x), out: out)
+				return
+			end 'opCompareExchange'
+			if x.op == Opcode.opCallCode 'opCallCode'
+				f.regsInto(callCodeArgsStart(x), count: callCodeArgsCount(x), out: out)
+				return
+			end 'opCallCode'
+			if x.op == Opcode.opCallHost 'opCallHost'
+				f.regsInto(callHostArgsStart(x), count: callHostArgsCount(x), out: out)
+				return
+			end 'opCallHost'
+			if x.op == Opcode.opVecFromWords 'opVecFromWords'
+				out.push(vecFromWordsLow(x))
+				out.push(vecFromWordsHigh(x))
+				return
+			end 'opVecFromWords'
+		end 'from25'
+	end 'below66' else 'from66'
+		if x.op.ordinal < 110 'below110'
+			if x.op == Opcode.opVecConst 'opVecConst'
+				out.push(vecConstLow(x))
+				out.push(vecConstHigh(x))
+				return
+			end 'opVecConst'
+			if x.op == Opcode.opCall 'opCall'
+				f.regsInto(callArgsStart(x), count: callArgsCount(x), out: out)
+				return
+			end 'opCall'
+			if x.op == Opcode.opCallRuntime 'opCallRuntime'
+				f.restInto(callRuntimeArgsStart(x), count: callRuntimeArgsCount(x), out: out)
+				return
+			end 'opCallRuntime'
+			if x.op == Opcode.opWhen 'opWhen'
+				f.regsInto(whenServiceStart(x), count: whenServiceCount(x), out: out)
+				f.regsInto(whenCapturesStart(x), count: whenCapturesCount(x), out: out)
+				return
+			end 'opWhen'
+			if x.op == Opcode.opAsync 'opAsync'
+				f.regsInto(asyncArgsStart(x), count: asyncArgsCount(x), out: out)
+				return
+			end 'opAsync'
+			if x.op == Opcode.opStart 'opStart'
+				f.regsInto(startArgsStart(x), count: startArgsCount(x), out: out)
+				return
+			end 'opStart'
+			if x.op == Opcode.opClosure 'opClosure'
+				f.regsInto(closureCapturesStart(x), count: closureCapturesCount(x), out: out)
+				return
+			end 'opClosure'
+			if x.op == Opcode.opCallValue 'opCallValue'
+				f.regsInto(callValueArgsStart(x), count: callValueArgsCount(x), out: out)
+				return
+			end 'opCallValue'
+		end 'below110' else 'from110'
+			if x.op == Opcode.opBox 'opBox'
+				out.push(boxValue(x))
+				return
+			end 'opBox'
+			if x.op == Opcode.opFrameBox 'opFrameBox'
+				out.push(frameBoxValue(x))
+				return
+			end 'opFrameBox'
+			if x.op == Opcode.opCallWitness 'opCallWitness'
+				f.restInto(callWitnessArgsStart(x), count: callWitnessArgsCount(x), out: out)
+				return
+			end 'opCallWitness'
+			if x.op == Opcode.opDrop 'opDrop'
+				out.push(dropSrc(x))
+				return
+			end 'opDrop'
+			if x.op == Opcode.opOwn 'opOwn'
+				out.push(ownSrc(x))
+				return
+			end 'opOwn'
+			if x.op == Opcode.opOwnSlot 'opOwnSlot'
+				out.push(ownSlotSrc(x))
+				return
+			end 'opOwnSlot'
+			if x.op == Opcode.opOwnAt 'opOwnAt'
+				out.push(ownAtSrc(x))
+				return
+			end 'opOwnAt'
+			if x.op == Opcode.opCopy 'opCopy'
+				out.push(copySrc(x))
+				return
+			end 'opCopy'
+		end 'from110'
+	end 'from66'
+end 'instrLeaving'
+
+// instrPassing appends to out the registers that an instruction takes there only where it makes a call.
+export function instrPassing(f IrFunction, x Instr, mutates out RegList)
+	if x.op == Opcode.opCallRuntime 'opCallRuntime'
+		f.regsInto(callRuntimeArgsStart(x), count: callRuntimeArgsCount(x), out: out)
+		return
+	end 'opCallRuntime'
+end 'instrPassing'
+
+// termLeaving appends to out the registers whose words a terminator takes out of the function.
+export function termLeaving(f IrFunction, t Term, mutates out RegList)
+	if t.kind == TermKind.termRet 'termRet'
+		out.push(retValue(t))
+		return
+	end 'termRet'
+	if t.kind == TermKind.termThrow 'termThrow'
+		out.push(throwErr(t))
+		return
+	end 'termThrow'
+end 'termLeaving'
+
 // InstrVisitor has a method for every kind of instr, so one added to the table fails the build where it is not handled yet.
 export interface InstrVisitor
 	function visitConst(mutates self, f IrFunction, x Instr)

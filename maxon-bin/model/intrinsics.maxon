@@ -11,12 +11,16 @@ let stubMainReturned = 1 as Count
 
 let stubLeaksChecked = 2 as Count
 
-function runIntrinsic(mutates m Machine, symbol String, start Count)
+function runIntrinsic(mutates m Machine, lowered opt.LoweredLists, symbol String, start Count)
 	m.thread.running = Running.intrinsicRunning(symbol.clone())
 	let step = ir.wrapSub(m.thread.pc, b: start)
 	m.memory.races.steps(step)
 	let point = switchPointOf(symbol, step: step)
 	if point.isSome() and m.switchesAt(point.unwrap()) then return
+	if step == stubStart and growsStack(symbol) and m.signalDue() 'signal'
+		if not m.switchesAt(SwitchPoint.signalEntry) then m.signalAtStart()
+		return
+	end 'signal'
 	m.stepped()
 	if symbol == ir.rtSymbol(ir.Rt.rtEntry) 'entry'
 		entryStub(m, step: step, start: start)
@@ -34,6 +38,14 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		onWorkerStack(m, step: step, start: start)
 		return
 	end 'door'
+	if symbol == ir.rtSymbol(ir.Rt.rtMoveStack) 'move'
+		moveStack(m, lowered: lowered, step: step, start: start)
+		return
+	end 'move'
+	if symbol == ir.rtSymbol(ir.Rt.rtMoreStackBig) 'grow'
+		moreStackBig(m, step: step, start: start)
+		return
+	end 'grow'
 	if symbol == ir.rtSymbol(ir.Rt.rtHostCall) 'host'
 		hostCall(m, step: step, start: start)
 		return
@@ -80,15 +92,14 @@ function runIntrinsic(mutates m Machine, symbol String, start Count)
 		stackSwitch(m)
 		return
 	end 'switch'
-	// What it runs would have the frames move with the stack, as a growth has.
-	if symbol == ir.rtSymbol(ir.Rt.rtMoveStack) 'move'
-		m.gap(GapKind.growth, what: stackLeft)
+	if symbol == ir.rtSymbol(ir.Rt.rtMoreStack) 'asks'
+		// The stack pointer that the function was entered with lies over the return into its check.
+		m.thread.regs.set(backend.checkWanted, value: wordsPast(m.thread.regs.sp(), words: 1))
+		m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtMoreStackBig))
 		return
-	end 'move'
+	end 'asks'
 	m.gap(GapKind.unmodelled, what: "{symbol}, code the model has no meaning for")
 end 'runIntrinsic'
-
-let stackLeft = "a green thread that goes over to another stack"
 
 // stackWord is the running thread's word for the running stack, and limitWord the one of its limit. setStackWord writes both, the second
 // from the record, and giveWordsBack as a handler found them (backend's stackrecord.maxon).
@@ -130,32 +141,91 @@ function setStackLimit(mutates m Machine)
 	m.returnFrom()
 end 'setStackLimit'
 
-// passesCheck is the entry check of a function that asks its stack for bytes, and for the depth in the word at askedDepth where that is
-// not 0 (backend's stackcheck.maxon), and says whether the function goes on. Where the stack is too short and as large as one may be, the
-// thread goes to what ends the program for rt.moreStack, on its own stack. Where the green thread would go over to another stack, the run
-// ends in a gap.
-function passesCheck(mutates m Machine, bytes Count, askedDepth Count) returns bool
+// passesCheck is the entry check at entry of code that asks its stack for bytes, and for the depth in the word at askedDepth where that is
+// not 0 (backend's stackcheck.maxon), and says whether the code goes on. Where the stack is too short it calls rt.moreStack or
+// rt.moreStackBig, which returns to checkReturn, from where the code goes on in its body.
+function passesCheck(mutates m Machine, entry Count, bytes Count, askedDepth Count) returns bool
 	let limit = limitWord(m)
 	var under = (bytes - backend.uncheckedChainBytes if bytes > backend.uncheckedChainBytes else 0) as Count
 	if askedDepth > 0 'whole'
 		let calls = m.loadWord(askedDepth) and ir.wrapSub(1 shl backend.stackDepthBits, b: 1)
 		under = ir.wrapAdd(bytes, b: calls)
 	end 'whole'
+	// A place below address 0 wraps to one above every limit.
 	let wanted = ir.wrapSub(m.thread.regs.sp(), b: under)
-	if wanted > limit then return true
-	let record = m.stackWord()
-	let span = m.loadWord(ir.wrapAdd(record, b: stackRecordSpanOffset))
-	let lowest = ir.wrapAdd(spanLow(span), b: stackUnderLimitBytes)
-	if span != 0 and (spanBytes(span) < stackReserveBytes or wanted > lowest) 'grows'
-		m.gap(GapKind.growth, what: stackLeft)
-		return false
-	end 'grows'
-	let ends = m.resolve(ir.rtSymbol(ir.Rt.rtStackGrown))
-	m.thread.regs.setWord(argNumber(0), value: ends)
-	m.thread.regs.setWord(argNumber(1), value: wanted)
-	callSymbol(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), finish: m.thread.pc)
+	if wanted > limit and under <= m.thread.regs.sp() then return true
+	let placed = askedDepth > 0 or bytes > backend.uncheckedChainBytes
+	if placed then m.thread.regs.set(backend.checkWanted, value: wanted)
+	callSymbol(m, symbol: backend.moreStackOf(placed), finish: checkReturn(entry))
 	return false
 end 'passesCheck'
+
+// checkReturn is where the call that a check at entry makes for a longer stack returns to: the jump over the check to the body.
+function checkReturn(entry Count) returns Count
+	return ir.wrapSub(entry, b: backend.x64ShortJumpBytes)
+end 'checkReturn'
+
+// growsStack is whether intrinsic code is what an entry check calls, which takes a sent signal at its start: the function that asks for the
+// longer stack is entered already and has no frame yet, and its caller waits.
+function growsStack(symbol String) returns bool
+	return symbol == ir.rtSymbol(ir.Rt.rtMoreStack) or symbol == ir.rtSymbol(ir.Rt.rtMoreStackBig)
+end 'growsStack'
+
+// The step of rt.moreStackBig that rt.moveStack returns to.
+let moreStackMoved = 1 as Count
+
+// moreStackBig is rt.moreStackBig: it makes the two frame records of its frame, keeps the registers that a call may change in the thread's
+// block and has the stack grown for the place in checkWanted (rt.stackGrown). Its frame goes with the stack, and it returns there.
+function moreStackBig(mutates m Machine, step Count, start Count)
+	if step == stubStart 'start'
+		moreStackFrame(m)
+		if m.halted() then return
+		moreStackRegisters(m, saves: true)
+		stubCallsByDoor(m, door: ir.Rt.rtMoveStack, code: ir.Rt.rtStackGrown, word: m.thread.regs.of(backend.checkWanted), start: start, step: moreStackMoved)
+		return
+	end 'start'
+	if step == moreStackMoved 'moved'
+		moreStackReturns(m)
+		return
+	end 'moved'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.moreStackBig past its steps")
+end 'moreStackBig'
+
+// moreStackReturns gives the function its registers and its caller's frame back, on the stack that it has then, and returns into its check.
+function moreStackReturns(mutates m Machine)
+	moreStackRegisters(m, saves: false)
+	let frame = m.thread.regs.sp()
+	let caller = m.loadWord(ir.wrapAdd(frame, b: backend.moreStackCallerRecord))
+	m.thread.regs.setFp(caller)
+	m.thread.regs.setSp(ir.wrapAdd(frame, b: backend.moreStackFrameBytes))
+	m.returnFrom()
+end 'moreStackReturns'
+
+// moreStackFrame makes the frame of rt.moreStackBig, whose own record is the chain's newest.
+function moreStackFrame(mutates m Machine)
+	let called = m.thread.regs.sp()
+	m.lowerSp(ir.wrapSub(called, b: backend.moreStackFrameBytes))
+	if m.halted() then return
+	let frame = m.thread.regs.sp()
+	let caller = ir.wrapAdd(frame, b: backend.moreStackCallerRecord)
+	let intoCheck = m.loadWord(called)
+	let toCaller = m.loadWord(wordsPast(called, words: 1))
+	for (at, value) in [(backend.moreStackCheckReturn, intoCheck), (backend.moreStackFunctionReturn, toCaller), (backend.moreStackCallerRecord, m.thread.regs.fp()), (backend.moreStackOwnRecord, caller)] 'words'
+		m.storeWord(ir.wrapAdd(frame, b: at), value: value)
+	end 'words'
+	m.thread.regs.setFp(frame)
+end 'moreStackFrame'
+
+function moreStackRegisters(mutates m Machine, saves bool)
+	let base = ir.wrapAdd(threadBlock(m), b: threadBlockArgumentsOffset)
+	keepRegisters(m, generals: backend.moreStackGenerals(x64), base: base, saves: saves)
+end 'moreStackRegisters'
+
+// threadBlock is the address of the running thread's block, 0 where its context has none.
+function threadBlock(mutates m Machine) returns Count
+	let context = m.threadContext()
+	return m.loadWord(ir.wrapAdd(context, b: contextBlockOffset))
+end 'threadBlock'
 
 // ownStack makes the record of the running thread's own stack the one in use.
 function ownStack(mutates m Machine, context Count)
@@ -237,11 +307,8 @@ function onWorkerStack(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
 		doorOut(m)
 		if m.halted() then return
-		let code = m.thread.regs.word(argNumber(0))
-		m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
 		let callerFp = m.loadWord(m.thread.regs.of(backend.doorFrame))
-		m.thread.regs.setWord(argNumber(1), value: callerFp)
-		doorCalls(m, code: code, start: start)
+		doorCallsWithWord(m, second: callerFp, start: start)
 		return
 	end 'start'
 	if step == doorFunctionReturned 'returned'
@@ -250,6 +317,54 @@ function onWorkerStack(mutates m Machine, step Count, start Count)
 	end 'returned'
 	m.gap(GapKind.unmodelled, what: "a jump into rt.onWorkerStack past its steps")
 end 'onWorkerStack'
+
+// moveStack is rt.moveStack: onWorkerStack for a function that may move the green thread's stack, which it gives the lowest address of that
+// stack that holds anything. The function gives how far the stack moved, and the door's frame has moved with it.
+function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, start Count)
+	if step == stubStart 'start'
+		doorOut(m)
+		if m.halted() then return
+		doorCallsWithWord(m, second: lowestInUse(m.thread.regs.of(backend.doorFrame)), start: start)
+		return
+	end 'start'
+	if step == doorFunctionReturned 'returned'
+		stackWent(m, lowered: lowered, distance: m.thread.regs.word(resultNumber(false)))
+		if not m.halted() then doorBack(m)
+		return
+	end 'returned'
+	m.gap(GapKind.unmodelled, what: "a jump into rt.moveStack past its steps")
+end 'moveStack'
+
+// lowestInUse is the lowest address that holds anything of the stack that a door with no vectors to keep was called on, its frame at frame.
+function lowestInUse(frame Count) returns Count
+	return ir.wrapSub(frame, b: backend.x64DoorBelow(0))
+end 'lowestInUse'
+
+// stackWent has what the model keeps outside the memory of the program of the stack that the running green thread left through a door go
+// distance further, where it moved so far: the frames of the IR, the returns held to a stop and the door's own frame. What the green threads
+// that ran on the new stack before left parked there is dropped, as a start on it drops it.
+function stackWent(mutates m Machine, lowered opt.LoweredLists, distance Count)
+	if distance == 0 then return
+	let frame = m.thread.regs.of(backend.doorFrame)
+	let context = m.peekWord(m.thread.threadPointer)
+	let green = m.peekWord(ir.wrapAdd(context, b: contextGreenOffset))
+	let span = m.peekWord(ir.wrapAdd(green, b: ir.wrapAdd(greenSwitchOffset, b: stackRecordSpanOffset)))
+	if m.halted() then return
+	let high = ir.wrapSub(spanEnd(span), b: distance)
+	let stack = StackSpan.make(spanLow(span), high: spanEnd(span))
+	let live = stack.heldFor(m.liveStackPointers())
+	if live.isSome() 'twice'
+		m.found(interp.Oracle.runTwice, what: "a move to {stack.text()}, which a thread runs on at {live.unwrap():x}")
+		return
+	end 'twice'
+	let dropped = m.parked.discardWithin(stack.low, high: stack.high)
+	m.framesDropped(dropped)
+	let move = StackMove.make(lowestInUse(frame), high: high, distance: distance)
+	m.framesGoWith(lowered, move: move)
+	m.stops.moveWith(green, move: move)
+	m.moves = table.successor(m.moves)
+	m.thread.regs.set(backend.doorFrame, value: move.moved(frame))
+end 'stackWent'
 
 // hostCall is rt.hostCall: onWorkerStack for code that the host convention calls, whose words stand in that convention's registers. The
 // code here is always a function of the program's, which gives its result in the internal convention's register, so the caller, which reads
@@ -268,6 +383,14 @@ function hostCall(mutates m Machine, step Count, start Count)
 	end 'returned'
 	m.gap(GapKind.unmodelled, what: "a jump into rt.hostCall past its steps")
 end 'hostCall'
+
+// doorCallsWithWord calls the function that a door was given, with the word that it was given and second.
+function doorCallsWithWord(mutates m Machine, second Count, start Count)
+	let code = m.thread.regs.word(argNumber(0))
+	m.thread.regs.setWord(argNumber(0), value: m.thread.regs.word(argNumber(1)))
+	m.thread.regs.setWord(argNumber(1), value: second)
+	doorCalls(m, code: code, start: start)
+end 'doorCallsWithWord'
 
 // doorCalls calls the code of a door on the stack that doorOut went to.
 function doorCalls(mutates m Machine, code Count, start Count)
@@ -300,13 +423,18 @@ function doorOut(mutates m Machine)
 	if context != 0 then doorLeaves(m, context: context, frame: frame)
 end 'doorOut'
 
-// spanBytes and spanLow are the size and the lowest address of the stack of a span, as the runtime's functions of these names have them.
+// spanBytes, spanEnd and spanLow are the size, the end and the lowest address of the stack of a span, as the runtime's functions of these
+// names have them.
 function spanBytes(span Count) returns Count
 	return try stackClassUnit shl (span mod stackClassUnit) otherwise panic("model: a stack of a class past memory")
 end 'spanBytes'
 
+function spanEnd(span Count) returns Count
+	return ir.wrapSub(span, b: span mod stackClassUnit)
+end 'spanEnd'
+
 function spanLow(span Count) returns Count
-	return ir.wrapSub(span, b: ir.wrapAdd(span mod stackClassUnit, b: spanBytes(span)))
+	return ir.wrapSub(spanEnd(span), b: spanBytes(span))
 end 'spanLow'
 
 // callAlignment is the alignment of the stack pointer at a call.
@@ -456,10 +584,6 @@ let deepestFrame = 0 as Count
 // stubExitStep is past the stub's steps: rt.stubExit ends the process, and a return from it is the stub's trap.
 let stubExitStep = 3 as Count
 
-// greenStackDoublings makes the stack that a green thread starts with 4 MiB: the model follows no growth. Each more would cost the steps of
-// a run more pages to mark. A test that goes deeper raises the word itself (__Raw.stackDoublingsAddress).
-let greenStackDoublings = 11 as Count
-
 // stubSetUp is the stub up to its call of rt.runMain: the process's start, the standard handles, fs at the main thread's
 // slot, the main thread's stack, its guard and its areas, the signal stack, the fault handler's actions, the handlers' addresses in
 // the main context, and the deepest frame's pointer.
@@ -469,8 +593,6 @@ function stubSetUp(mutates m Machine, start Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdin), value: backend.linuxStdinFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStdout), value: backend.linuxStdoutFd as Count)
 	m.storeAtSymbol(ir.rtSymbol(ir.Rt.rtStderr), value: backend.linuxStderrFd as Count)
-	let doublings = m.linked.resolve(ir.rtSymbol(ir.Rt.rtStackDoublings))
-	if doublings.isSome() then m.storeWord(doublings.unwrap(), value: greenStackDoublings)
 	let context = m.resolve(ir.rtSymbol(ir.Rt.rtMainContext))
 	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtTlsSlot))
 	let pointer = ir.wrapAdd(slot, b: threadPointerOffset)
@@ -502,6 +624,12 @@ function stubCall(mutates m Machine, symbol String, first Count, consumes second
 	m.push(ir.wrapAdd(start, b: step))
 	m.jumpToSymbol(symbol)
 end 'stubCall'
+
+// stubCallsByDoor is stubCall of a door to the thread's own stack, which calls code there with word.
+function stubCallsByDoor(mutates m Machine, door ir.Rt, code ir.Rt, word Count, start Count, step Count)
+	let called = m.resolve(ir.rtSymbol(code))
+	stubCall(m, symbol: ir.rtSymbol(door), first: called, second: Option.some(word), start: start, step: step)
+end 'stubCallsByDoor'
 
 // setSecondArg sets the second argument of a call of the stub, which one that passes one word leaves as it is.
 function setSecondArg(mutates m Machine, consumes second Option with Count)
@@ -584,8 +712,8 @@ function faultActions(mutates m Machine)
 end 'faultActions'
 
 // stackWipe is rt.stackWipe: given the depths of its caller's calls (backend.stackDepthBits), it zeroes the vector registers a call may
-// change, then the words below its return address down to its caller's stack pointer less the stack's depth, but not past the stack's low
-// end, the first word, then a block of wipeBlockBytes at a time and then a word at a time; then as much of the area above its top as the
+// change and what rt.moreStack kept in the thread's block, then the words below its return address down to its caller's stack pointer less
+// the stack's depth, but not past the stack's low end, the first word, then a block of wipeBlockBytes at a time and then a word at a time; then as much of the area above its top as the
 // area's depth; then, for as long as the thread's context says that a signal came, whose word it clears first, the area of the thread's
 // handlers and the whole signal stack; and returns with the general registers a call may change zeroed.
 function stackWipe(mutates m Machine)
@@ -595,6 +723,8 @@ function stackWipe(mutates m Machine)
 	let record = m.stackWord()
 	let floor = m.loadWord(ir.wrapAdd(record, b: switchStackLowOffset))
 	zeroChangedVectors(m)
+	let block = threadBlock(m)
+	if block != 0 then wipeWords(m, from: ir.wrapAdd(block, b: threadBlockArgumentsOffset), bytes: ir.wrapMul(backend.moreStackKeptVectors(x64), b: backend.vectorBytes))
 	var top = m.thread.regs.sp()
 	var low = ir.wrapSub(ir.wrapAdd(top, b: ir.wordBytes), b: bytes)
 	let areaTop = m.loadWord(ir.wrapAdd(record, b: stackRecordAreaTopOffset))

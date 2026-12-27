@@ -1,0 +1,97 @@
+// Whether a function reads a value of its frame again from where the frame stands. A value that it does not is no part of the frame any more:
+// its native code has given the value's register or its place in the stack to another one.
+
+// FrameValue is what a word of a frame is of: a register of the function or one of its parameters, as the convention passed it.
+union FrameValue
+	register(index Count)
+	parameter(index Count)
+
+	function name() returns String
+		return match self 'value'
+			register(index) gives "the register {index}"
+			parameter(index) gives "the parameter {index}"
+		end 'value'
+	end 'name'
+end 'FrameValue'
+
+// LaterReads walks what may run from a place of a function up to the first read of a value on each way.
+type LaterReads
+	var value as FrameValue
+	var reached as Flags
+	var work as ir.BlockIDList
+	var regs as ir.RegList
+	var edges as ir.SuccessorVisitor
+
+	// find is whether f reads value from the instruction at of block on. pending is whether the call before that instruction, which has not
+	// returned, reads its operands again once it does.
+	static function find(f ir.IrFunction, consumes value FrameValue, block Count, at Count, pending bool) returns bool
+		var walk = LaterReads{value: value, reached: Flags.filled(f.blocks.count(), value: false), work: ir.BlockIDList.create(0), regs: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
+		if at > f.blockAt(block).first 'called'
+			let call = f.instrAt(table.predecessor(at))
+			if pending and walk.readBy(f, x: call) then return true
+			walk.goesTo(f, target: ir.failTarget(call))
+		end 'called'
+		if walk.readFrom(f, block: block, at: at) then return true
+		while not walk.work.isEmpty() 'blocks'
+			let next = ir.blockIndex(walk.work.pop())
+			if walk.readFrom(f, block: next, at: f.blockAt(next).first) then return true
+		end 'blocks'
+		return false
+	end 'find'
+
+	// readFrom is whether the instructions of block from at on read the value before one of them sets it anew. Where they do neither, the ways
+	// out of the block are walked next.
+	function readFrom(mutates self, f ir.IrFunction, block Count, at Count) returns bool
+		for k in at upto f.blockAt(block).endAt 'instrs'
+			let x = f.instrAt(k)
+			if self.readBy(f, x: x) then return true
+			self.goesTo(f, target: ir.failTarget(x))
+			if self.setBy(x) then return false
+		end 'instrs'
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(block).term, out: regs)
+		if self.isListed() then return true
+		ir.visitBlock(edges, f: f, b: block)
+		for e in 0 upto edges.out.count() 'edges'
+			let target = edges.outAt(e)
+			self.goesTo(f, target: target)
+		end 'edges'
+		return false
+	end 'readFrom'
+
+	// goesTo has the walk go on in a block, once, unless the block is given the value anew.
+	function goesTo(mutates self, f ir.IrFunction, target ir.BlockID)
+		if target == ir.noBlock then return
+		let block = ir.blockIndex(target)
+		if table.itemAt(reached, at: block) then return
+		table.setItemAt(reached, at: block, value: true)
+		regs.clear()
+		for i in 0 upto f.blockAt(block).paramCount 'params'
+			regs.push(f.blockParam(block, i: i))
+		end 'params'
+		if not self.isListed() then work.push(target)
+	end 'goesTo'
+
+	function readBy(mutates self, f ir.IrFunction, x ir.Instr) returns bool
+		match value 'value'
+			parameter(index) then return x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == index
+			register(_) then regs.clear()
+		end 'value'
+		ir.instrReads(f, x: x, out: regs)
+		return self.isListed()
+	end 'readBy'
+
+	function setBy(mutates self, x ir.Instr) returns bool
+		regs.clear()
+		ir.instrWrites(x, out: regs)
+		return self.isListed()
+	end 'setBy'
+
+	// isListed is whether the value is a register that regs holds.
+	function isListed() returns bool
+		return match value 'value'
+			register(index) gives regs.contains(ir.regOf(index))
+			parameter(_) gives false
+		end 'value'
+	end 'isListed'
+end 'LaterReads'

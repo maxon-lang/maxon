@@ -14,7 +14,6 @@
 // with: runtime/threads
 // with: runtime/watches
 // unsupported-targets: x64-windows, wasm32-wasi
-// model-gap: growth
 // deadline-ms: 60000
 //> every sample ends with the callers or is of the place alone: yes
 //> samples with the callers: yes
@@ -52,6 +51,7 @@ let testReturnsBytes = 256 as Count
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
 		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldNoPreempt or testWatch)
+		testHoldsChange(schedulerOfThread(), clear: 0, add: testHoldAnyProfileSource)
 		_ = onMovingStack(__Raw.codeAddress("testMoves"))
 	#endif
 	return 0
@@ -72,16 +72,31 @@ end 'main'
 		__Raw.storeWord(words, offset: testGrowthPastOffset, value: past)
 		let wanted = __Raw.frameBuffer(testReturnsBytes)
 		let callers = runningFrames(callersFrame(), into: wanted, most: testMost)
-		let senders = sendersAt(__Raw.threadContext(), count: 1)
+		// The senders' signals find a thread of the machine model only where it gave the processor up, and their handlers would take most of its
+		// steps. The timer's come at any step.
+		let sending = 0 if threadClockCounts() else 1
+		var senders = sendersAt(__Raw.threadContext(), count: sending)
+		#if os(Linux)
+			let timer = threadTimerMade()
+			var nanos = 0 as Count
+		#endif
 		var rounds = 0 as Count
 		while rounds < testRounds or __Raw.loadWord(words, offset: testCalledOffset) == 0 or __Raw.loadWord(words, offset: testGrowingOffset) == 0 'rounds'
+			#if os(Linux)
+				// It comes a step of the model's later in each descent.
+				nanos = __Raw.wrappingAdd(nanos, right: modelStepNanos)
+				_ = threadTimerSet(timer, nanos: nanos)
+			#endif
 			_ = __Raw.setStackLimit(everyCheck)
 			if testDescend(testDepth) != testDepth then panic("a level of the descent is lost")
 			rounds = __Raw.wrappingAdd(rounds, right: 1)
 			if ringWritten(profile) < profileRingBytes / 2 and rounds mod testRounds != 0 then continue 'rounds'
+			// The sender looks at how full the ring is, which a new profile empties.
+			sendersStopped(senders)
 			testRead(profile, words: words, wanted: wanted, callers: callers)
 			ringProfileEnded(profile)
 			profile = ringProfileBegun()
+			senders = sendersAt(__Raw.threadContext(), count: sending)
 		end 'rounds'
 		sendersStopped(senders)
 		ringProfileEnded(profile)

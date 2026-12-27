@@ -216,12 +216,11 @@ function areaSlowPath(mutates m Machine, step Count, start Count, code ir.Rt, gi
 		m.lowerSp(ir.wrapSub(m.thread.regs.sp(), b: backend.areaFrameBelow(x64)))
 		if m.halted() then return
 		let frame = m.thread.regs.sp()
-		slowPathRegisters(m, frame: frame, saves: true)
+		keepRegisters(m, generals: backend.keptGenerals(x64), base: ir.wrapAdd(frame, b: areaCallBytes), saves: true)
 		m.storeWord(ir.wrapAdd(frame, b: areaCallWordOffset), value: m.thread.regs.of(given))
 		let record = m.stackWord()
 		m.storeWord(ir.wrapAdd(frame, b: areaCallRecordOffset), value: record)
-		let part = m.resolve(ir.rtSymbol(code))
-		stubCall(m, symbol: ir.rtSymbol(ir.Rt.rtOnWorkerStack), first: part, second: Option.some(frame), start: start, step: slowPathReturned)
+		stubCallsByDoor(m, door: ir.Rt.rtOnWorkerStack, code: code, word: frame, start: start, step: slowPathReturned)
 		return
 	end 'start'
 	if step != slowPathReturned 'inside'
@@ -229,7 +228,7 @@ function areaSlowPath(mutates m Machine, step Count, start Count, code ir.Rt, gi
 		return
 	end 'inside'
 	let answer = m.thread.regs.word(resultNumber(false))
-	slowPathRegisters(m, frame: m.thread.regs.sp(), saves: false)
+	keepRegisters(m, generals: backend.keptGenerals(x64), base: ir.wrapAdd(m.thread.regs.sp(), b: areaCallBytes), saves: false)
 	if answers then m.thread.regs.set(given, value: answer)
 	m.thread.regs.setSp(m.thread.regs.fp())
 	let caller = m.pop()
@@ -237,18 +236,16 @@ function areaSlowPath(mutates m Machine, step Count, start Count, code ir.Rt, gi
 	m.returnFrom()
 end 'areaSlowPath'
 
-// slowPathRegisters stores the registers that a slow path keeps above the words of its call at frame, the vector ones first, or loads them.
-function slowPathRegisters(mutates m Machine, frame Count, saves bool)
-	var at = ir.wrapAdd(frame, b: areaCallBytes)
-	for n in backend.changedVectors(x64) 'vectors'
-		keepVector(m, n: n as Count, at: at, saves: saves)
-		at = ir.wrapAdd(at, b: backend.vectorBytes)
+// keepRegisters stores the vector registers that a call may change and the general registers generals from base up, as the hand-written code
+// that a function calls with every register live keeps them (backend.keptVectorAt, keptGeneralAt), or loads them.
+function keepRegisters(mutates m Machine, generals project.CountList, base Count, saves bool)
+	for (i, n) in backend.changedVectors(x64).enumerated() 'vectors'
+		keepVector(m, n: n as Count, at: ir.wrapAdd(base, b: backend.keptVectorAt(i as Count)), saves: saves)
 	end 'vectors'
-	for n in backend.keptGenerals(x64) 'generals'
-		keepGeneral(m, n: n, at: at, saves: saves)
-		at = ir.wrapAdd(at, b: bytesPerWord)
+	for (i, n) in generals.enumerated() 'generals'
+		keepGeneral(m, n: n, at: ir.wrapAdd(base, b: backend.keptGeneralAt(x64, nth: i as Count)), saves: saves)
 	end 'generals'
-end 'slowPathRegisters'
+end 'keepRegisters'
 
 // keepGeneral stores a general register at an address, or loads it from there, and keepVector an xmm register.
 function keepGeneral(mutates m Machine, n Count, at Count, saves bool)

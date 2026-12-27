@@ -56,6 +56,7 @@ end 'kindFields'
 function check(t Table) throws Problem
 	try checkCells(t)
 	try checkEval(t)
+	try checkAddresses(t)
 	var names = StringArray.create(0)
 	for o in t.ops 'ops'
 		if names.contains(o.name) then throw Problem.twice(o.line, op: o.name.clone())
@@ -94,6 +95,58 @@ function check(t Table) throws Problem
 		end 'effects'
 	end 'ops'
 end 'check'
+
+// checkAddresses refuses an address cell that says something of an operand that the operation has not, or not in that way, or of a result
+// that it does not give.
+function checkAddresses(t Table) throws Problem
+	for o in t.ops 'ops'
+		let passesArgs = o.operands.containsWhere(function(x Operand) gives isEdgeArgs(x) or x.kind == Kind.cases)
+		var isEdges = false
+		match o.address.flow 'flow'
+			drops then isEdges = false
+			edges then isEdges = true
+			makes(orKeeps) then try checkAddressResult(o, operand: orKeeps)
+			keeps(operand) then try checkAddressResult(o, operand: Option.some(operand.clone()))
+			offsets(operand) then try checkAddressResult(o, operand: Option.some(operand.clone()))
+			byCase(of, cases) then try checkAddressCases(t, o: o, of: of, cases: cases)
+		end 'flow'
+		if isEdges != passesArgs then throw Problem.addressEdges(o.line, op: o.name.clone())
+		try checkLeavings(o, listed: o.address.leaves)
+		try checkLeavings(o, listed: o.address.passes)
+	end 'ops'
+end 'checkAddresses'
+
+function checkAddressResult(o Op, operand Option with String) throws Problem
+	if not o.result.isSome() then throw Problem.addressNoValue(o.line, op: o.name.clone())
+	if not operand.isSome() then return
+	let name = operand.clone().unwrap()
+	if regClass(try operandOf(o, name: name)) != RegClass.one then throw Problem.addressOperand(o.line, op: o.name.clone(), x: name)
+end 'checkAddressResult'
+
+function checkAddressCases(t Table, o Op, of String, cases CaseFlows) throws Problem
+	try checkAddressResult(o, operand: Option.none)
+	let by = try operandOf(o, name: of)
+	if by.kind != Kind.enum then throw Problem.addressOperand(o.line, op: o.name.clone(), x: of.clone())
+	for c in cases 'cases'
+		if not enumOf(t, of: by).cases.containsWhere(function(x EnumCase) gives x.name == c.name) or loneRegisters(o).count() != 2 then throw Problem.addressNoCase(o.line, op: o.name.clone(), name: c.name.clone())
+	end 'cases'
+end 'checkAddressCases'
+
+function checkLeavings(o Op, listed Leavings) throws Problem
+	for x in listed 'listed'
+		let class = regClass(try operandOf(o, name: x.operand))
+		if class != RegClass.run and (class != RegClass.one or x.rest) then throw Problem.addressOperand(o.line, op: o.name.clone(), x: x.operand.clone())
+	end 'listed'
+end 'checkLeavings'
+
+// loneRegisters are the places among the operands of o of those that are one register each.
+function loneRegisters(o Op) returns Ids
+	var out = Ids.create(0)
+	for (i, x) in o.operands.enumerated() 'operands'
+		if regClass(x) == RegClass.one then out.push(i as Count)
+	end 'operands'
+	return out
+end 'loneRegisters'
 
 // checkCells refuses an operand that names no field, or an enum where it is of none or none where it is of one, before
 // anything reads those cells through Operand.required.

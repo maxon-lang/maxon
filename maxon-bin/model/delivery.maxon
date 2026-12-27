@@ -1,8 +1,8 @@
 // The delivery of signals to the model's threads, as Linux delivers them: one that a thread's own step raised once the step gives
 // up, by force_sig_fault's rules, and one sent to it at its next point of delivery, the boundary of an instruction of the IR,
 // which is its return from a system call too, through its action: a handler runs on a frame of the kernel's (sigframe.maxon), and
-// rt_sigreturn goes back to the code the signal stopped. Routines and intrinsic code take no sent signal: one waits for the next
-// instruction of the IR.
+// rt_sigreturn goes back to the code the signal stopped. Routines and intrinsic code take no sent signal, but for the code that an entry
+// check calls at its start (growsStack): one waits for the next instruction of the IR.
 
 // Interruption is what becomes of a call whose wait a signal broke off: it is made again, it fails with EINTR, or its wait goes on
 // to its deadline.
@@ -172,18 +172,32 @@ extension Machine
 	end 'signalBoundary'
 
 	function deliverTaken(mutates self, f ir.IrFunction, signal Count, consumes cause SignalCause)
-		match consumes dispositionOf(signal, action: kernel.action(signal)) 'disposition'
-			handled(action) then self.handledAt(f, signal: signal, action: action, cause: cause)
+		match dispositionOf(signal, action: kernel.action(signal)) 'disposition'
+			handled(action) then self.settleBroken(f, handled: true, restarts: action.has(linuxSaRestart))
 			dropped then self.settleBroken(f, handled: false, restarts: false)
+			ends or
+			stops then break
+		end 'disposition'
+		self.actsOn(signal, cause: cause)
+	end 'deliverTaken'
+
+	// actsOn does what the action of a signal that the running thread took asks for.
+	function actsOn(mutates self, signal Count, consumes cause SignalCause)
+		match consumes dispositionOf(signal, action: kernel.action(signal)) 'disposition'
+			handled(action) then self.enterHandler(signal, action: action, cause: cause)
+			dropped then return
 			ends then self.signalled(signal)
 			stops then self.stopped(signal)
 		end 'disposition'
-	end 'deliverTaken'
+	end 'actsOn'
 
-	function handledAt(mutates self, f ir.IrFunction, signal Count, consumes action SignalAction, consumes cause SignalCause)
-		self.settleBroken(f, handled: true, restarts: action.has(linuxSaRestart))
-		self.enterHandler(signal, action: action, cause: cause)
-	end 'handledAt'
+	// signalAtStart is signalBoundary at the start of intrinsic code, where no call that a signal broke off is.
+	function signalAtStart(mutates self)
+		match consumes self.taken() 'taken'
+			some(next) then self.actsOn(next.signal, cause: next.cause)
+			none then return
+		end 'taken'
+	end 'signalAtStart'
 
 	function stopped(mutates self, signal Count)
 		self.gap(GapKind.unmodelled, what: "the stop of the process by the signal {signal}")
@@ -315,15 +329,16 @@ extension Machine
 
 	// sigreturnCall is rt_sigreturn(): the running thread goes on with the registers, the mask and the alternate stack of the frame
 	// whose ucontext is at its stack pointer (the alternate stack only where the thread is not on its own), from the address the
-	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or rt.asyncPreempt's start; any
-	// other is a gap. A frame it cannot read is the kernel's SIGSEGV.
+	// frame holds: a function of the IR, which goes on at one of its two points (resumeFrame), or the start of rt.asyncPreempt or of the code
+	// that an entry check calls; any other is a gap. A frame it cannot read is the kernel's SIGSEGV.
 	function sigreturnCall(mutates self) returns SyscallOutcome
 		let ucontext = ir.wrapAdd(thread.regs.sp(), b: linuxX64SigframeUcontextOffset)
 		let restored = try restoredFrom(memory, regs: thread.regs) otherwise 'unread'
 			self.raise(Raised.make(target.linuxSignalNumber("SIGSEGV"), code: linuxSiKernel, address: 0))
 			return SyscallOutcome.restored
 		end 'unread'
-		if not self.resumable(restored.pc) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to {restored.pc:x}, where no function of the IR stopped and rt.asyncPreempt does not start")
+		if (restored.flags and x64TrapFlag) != 0 then return gapOf(GapKind.instructions, what: "a return from a signal's handler that has the processor trap after the next instruction")
+		if not self.resumable(restored.pc) then return gapOf(GapKind.unmodelled, what: "a return from a signal's handler to {restored.pc:x}, where no function of the IR stopped and no code that a handler goes back to starts")
 		thread.sigmask = blockable(restored.mask)
 		if not thread.altstack.holds(restored.regs.sp()) then thread.altstack = restored.alt.clone()
 		thread.regs = restored.regs.clone()
@@ -343,7 +358,7 @@ end 'Machine'
 function resumableIn(part CodePart, pc Count) returns bool
 	return match part.kind 'kind'
 		irCode gives true
-		intrinsicCode(symbol) gives symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt) and pc == part.start
+		intrinsicCode(symbol) gives pc == part.start and (symbol == ir.rtSymbol(ir.Rt.rtAsyncPreempt) or growsStack(symbol))
 		routineCode or
 		unloweredCode or
 		dataBytes gives false

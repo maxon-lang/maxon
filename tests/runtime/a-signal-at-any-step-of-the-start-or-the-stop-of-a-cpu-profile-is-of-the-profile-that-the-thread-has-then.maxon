@@ -14,7 +14,6 @@
 // with: runtime/cpuprofiles
 // with: runtime/frames
 // with: runtime/looks
-// with: runtime/modelled
 // with: runtime/signals
 // with: runtime/threads
 // with: runtime/watches
@@ -42,8 +41,8 @@ let testStartsLate = 1 as Count
 
 let testStops = 2 as Count
 
-// The words of the test: the callers of what it does, how many, the first sample that had others, whether one came where no profile runs, and
-// the timer.
+// The words of the test: the callers of what it does, how many, the first sample that had others, whether one came where no profile runs,
+// the timer, and whether it counts the thread's steps (testCountsSteps).
 let testCallersOffset = 0 as Count
 
 let testCountOffset = 8 as Count
@@ -54,10 +53,9 @@ let testAfterOffset = 24 as Count
 
 let testTimerOffset = 32 as Count
 
-let testWordsBytes = 40 as Count
+let testStepsOffset = 40 as Count
 
-// testStepNanos is the time that a step of the model takes.
-let testStepNanos = 100 as Count
+let testWordsBytes = 48 as Count
 
 function main() returns ExitCode
 	#if os(Linux) or os(macOS)
@@ -79,27 +77,33 @@ end 'main'
 		let callers = keep(testReturnsBytes)
 		__Raw.storeWord(words, offset: testCallersOffset, value: callers)
 		__Raw.storeWord(words, offset: testCountOffset, value: runningFrames(callersFrame(), into: callers, most: testMost))
+		__Raw.storeWord(words, offset: testStepsOffset, value: set if threadClockCounts() else unset)
 		// The first start gives SIGPROF its handler, without which the first one sent would end the process, and makes the ring of all the others.
 		let profile = ringProfileBegun()
 		testFilled(profile)
 		setProfileRate(schedulerOfThread(), profile: profile, rate: noProfileRate)
 		#if os(Linux)
-			if onModel() then __Raw.storeWord(words, offset: testTimerOffset, value: testTimerMade())
+			if testCountsSteps(words) then __Raw.storeWord(words, offset: testTimerOffset, value: threadTimerMade())
 		#endif
 		// The handler of an ask of the monitor's would take steps of the thread's.
-		if onModel() then holdMonitor(schedulerOfThread())
+		if testCountsSteps(words) then holdMonitor(schedulerOfThread())
 		print("a start: {testSwept(words, kind: testStarts)}\n")
 		print("a start with the mark of a profile that is over: {testSwept(words, kind: testStartsLate)}\n")
 		print("a stop: {testSwept(words, kind: testStops)}\n")
-		if onModel() then releaseMonitor(schedulerOfThread())
+		if testCountsSteps(words) then releaseMonitor(schedulerOfThread())
 		print("a signal past a stop, or queued in one, is a sample of no profile: {"yes" if __Raw.loadWord(words, offset: testAfterOffset) == 0 else "no"}\n")
 		print("every sample ends with the callers: {noneKept(words, offset: testStrangeOffset)}\n")
 	end 'testChanges'
 
+	// testCountsSteps is what threadClockCounts found as the test began.
+	function testCountsSteps(words Count) returns bool
+		return __Raw.loadWord(words, offset: testStepsOffset) == set
+	end 'testCountsSteps'
+
 	// testSwept has the signal come at one step after the other, and is what was wrong. A start has no sample up to the store of the thread's own mark
 	// and one from there on, and a stop one up to the block of the signals and none from there on.
 	function testSwept(words Count, kind Count) returns String
-		if not onModel() then return testSent(words, kind: kind)
+		if not testCountsSteps(words) then return testSent(words, kind: kind)
 		let first = 1 if kind == testStops else 0
 		let last = 0 if kind == testStops else 1
 		var changed = false
@@ -107,7 +111,7 @@ end 'main'
 		var takenBack = false
 		var nanos = 0 as Count
 		for steps in 1 upto testMostSteps 'steps'
-			nanos = __Raw.wrappingAdd(nanos, right: testStepNanos)
+			nanos = __Raw.wrappingAdd(nanos, right: modelStepNanos)
 			var came as bool
 			let samples = testRound(words, kind: kind, nanos: nanos, came: came)
 			if not came 'past'
@@ -219,7 +223,7 @@ end 'main'
 		let lost = __Raw.loadWord(profile, offset: cpuProfileLostOffset)
 		signalOwnThread(profileSignal)
 		if ringWritten(profile) != written or __Raw.loadWord(profile, offset: cpuProfileLostOffset) != lost then __Raw.storeWord(words, offset: testAfterOffset, value: set)
-		if not onModel() then return
+		if not testCountsSteps(words) then return
 		testEmptied(profile)
 		setProfileRate(schedulerOfThread(), profile: profile, rate: profileRate)
 		if testSamples(profile) != 0 then __Raw.storeWord(words, offset: testAfterOffset, value: set)
@@ -239,46 +243,22 @@ end 'main'
 		while at < past 'samples'
 			let frames = sampleFrames(at)
 			let called = sampleFlags(at) == 0 and frames > count and samplesCallers(at, index: __Raw.wrappingSub(frames, right: count), wanted: __Raw.loadWord(words, offset: testCallersOffset), count: count)
-			let alone = not onModel() and frames == 1 and sampleFlags(at) == mxcpuSampleSystem
+			let alone = not testCountsSteps(words) and frames == 1 and sampleFlags(at) == mxcpuSampleSystem
 			if not called and not alone then sampleKept(words, offset: testStrangeOffset, sample: at)
 			at = recordAfter(at)
 		end 'samples'
 	end 'testLooked'
 
-	#if os(Linux)
-		// testTimerMade is a timer of the thread's processor time that sends it SIGPROF.
-		function testTimerMade() returns Count
-			let event = __Raw.frameBuffer(linuxSigeventBytes)
-			fillWords(event, bytes: linuxSigeventBytes, word: 0)
-			__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: profileSignal)
-			__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
-			__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
-			let timer = __Raw.frameBuffer(wordBytes)
-			if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: timer)) then panic("the timer was refused")
-			return __Raw.loadWord32(timer, offset: 0)
-		end 'testTimerMade'
-
-		// testTimerSet arms the timer for once, or disarms it for 0, and is whether it had not expired.
-		function testTimerSet(words Count, nanos Count) returns bool
-			let time = __Raw.frameBuffer(linuxItimerspecBytes)
-			let was = __Raw.frameBuffer(linuxItimerspecBytes)
-			fillWords(time, bytes: linuxItimerspecBytes, word: 0)
-			storeTimespec(__Raw.wrappingAdd(time, right: linuxItimerspecValueOffset), nanos: nanos)
-			if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: __Raw.loadWord(words, offset: testTimerOffset), arg2: 0, arg3: time, arg4: was)) then panic("the timer was not set")
-			return __Raw.loadWord(was, offset: linuxItimerspecValueOffset) != 0 or __Raw.loadWord(was, offset: linuxItimerspecValueOffset + wordBytes) != 0
-		end 'testTimerSet'
-	#endif
-
 	function testArmed(words Count, nanos Count)
 		#if os(Linux)
-			if onModel() then _ = testTimerSet(words, nanos: nanos)
+			if testCountsSteps(words) then _ = threadTimerSet(__Raw.loadWord(words, offset: testTimerOffset), nanos: nanos)
 		#endif
 	end 'testArmed'
 
 	// testDisarmed is whether the signal of the timer had come.
 	function testDisarmed(words Count) returns bool
 		#if os(Linux)
-			if onModel() then return not testTimerSet(words, nanos: 0)
+			if testCountsSteps(words) then return not threadTimerSet(__Raw.loadWord(words, offset: testTimerOffset), nanos: 0)
 		#endif
 		return true
 	end 'testDisarmed'

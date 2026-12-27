@@ -221,6 +221,7 @@ function emitMaxon(t Table, helpers output.Helpers) returns String throws Proble
 	emitMaxonGetters(w, t: t)
 	emitMaxonQueries(w, t: t)
 	emitMaxonRegisters(w, t: t)
+	emitMaxonAddresses(w, t: t)
 	emitMaxonVisitors(w, t: t)
 	try emitMaxonPrinter(w, t: t)
 	try emitMaxonOpNames(w, t: t)
@@ -515,6 +516,51 @@ function emitMaxonQueries(mutates w String, t Table)
 	emitDispatch(w, t: t, sel: "x.op", list: checked, arm: Arm.canFail)
 	w = "{w}\treturn false\nend 'instrCanFail'\n\n"
 end 'emitMaxonQueries'
+
+// emitMaxonAddresses writes what a model of the machine that moves a stack asks of each operation: what its result is to an address into
+// the stack, whether it makes one of its own frame, and the registers whose words it takes out of the function.
+function emitMaxonAddresses(mutates w String, t Table)
+	var flowing = Ids.create(0)
+	var making = Ids.create(0)
+	for i in opsOf(t, term: false) 'instrs'
+		match opAt(t, i: i).address.flow 'flow'
+			drops or
+			edges then continue 'instrs'
+			makes then making.push(i)
+			keeps or
+			offsets or
+			byCase then flowing.push(i)
+		end 'flow'
+	end 'instrs'
+	var both = making.clone()
+	both.append(flowing)
+	both.sort()
+	w = "{w}// instrAddress is what the result of an instruction is to an address into the stack that it reads or makes.\nfunction instrAddress(x Instr) returns AddressFlow\n"
+	emitDispatch(w, t: t, sel: "x.op", list: both, arm: Arm.address(t.clone()))
+	w = "{w}\treturn AddressFlow.drops\nend 'instrAddress'\n\n"
+	w = "{w}// makesFrameAddress is whether an instruction may give the address of a place in its function's frame.\nfunction makesFrameAddress(x Instr) returns bool\n"
+	for i in making 'making'
+		emitArm(w, t: t, o: opAt(t, i: i), arm: Arm.makesAddress)
+	end 'making'
+	w = "{w}\treturn false\nend 'makesFrameAddress'\n\n"
+	emitMaxonLeaving(w, t: t, name: "instrLeaving", term: false, passes: false, doc: "instrLeaving appends to out the registers whose words an instruction takes out of its function's registers for good: to memory, to a\n// callee or to a vector register.")
+	emitMaxonLeaving(w, t: t, name: "instrPassing", term: false, passes: true, doc: "instrPassing appends to out the registers that an instruction takes there only where it makes a call.")
+	emitMaxonLeaving(w, t: t, name: "termLeaving", term: true, passes: false, doc: "termLeaving appends to out the registers whose words a terminator takes out of the function.")
+end 'emitMaxonAddresses'
+
+function emitMaxonLeaving(mutates w String, t Table, name String, term bool, passes bool, doc String)
+	let v = "t" if term else "x"
+	let rec = "Term" if term else "Instr"
+	var listed = Ids.create(0)
+	for i in opsOf(t, term: term) 'ops'
+		let use = opAt(t, i: i).address.clone()
+		let leaving = use.passes.count() if passes else use.leaves.count()
+		if leaving > 0 then listed.push(i)
+	end 'ops'
+	w = "{w}// {doc}\nfunction {name}(f IrFunction, {v} {rec}, mutates out RegList)\n"
+	emitDispatch(w, t: t, sel: "{v}.{selectorOf(term)}", list: listed, arm: Arm.leaving(v.clone(), passes: passes))
+	w = "{w}end '{name}'\n\n"
+end 'emitMaxonLeaving'
 
 function emitMaxonVisitors(mutates w String, t Table)
 	for term in [false, true] 'records'

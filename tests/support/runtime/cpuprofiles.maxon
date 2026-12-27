@@ -11,6 +11,12 @@
 	// profileRate is the rate of the profiles of the tests.
 	export let profileRate = 100 as Count
 
+	// modelStepNanos is what a step of a thread of the machine model takes of its processor time.
+	export let modelStepNanos = 100 as Count
+
+	// threadClockReads is how many reads of a thread's clock in a row tell one that counts steps from one that runs.
+	let threadClockReads = 16 as Count
+
 	// functionBytes is more than the code of a function of a test's takes from its address to where a test holds it.
 	let functionBytes = 512 as Count
 
@@ -460,4 +466,40 @@
 		__Raw.storeRelease(spin, offset: spinGoOffset, value: set)
 		endTestThread(context)
 	end 'sendsProfileSignal'
+
+	// threadClockCounts is whether the clock of the thread's processor time counts its steps, as the machine model's does: every read is a whole
+	// number of steps, and more than the last.
+	export function threadClockCounts() returns bool
+		var last = 0 as Count
+		for _ in 0 upto threadClockReads 'reads'
+			let nanos = threadCpuTime()
+			if nanos <= last or nanos mod modelStepNanos != 0 then return false
+			last = nanos
+		end 'reads'
+		return true
+	end 'threadClockCounts'
+
+	#if os(Linux)
+		// threadTimerMade is a timer of the thread's processor time that sends it SIGPROF.
+		export function threadTimerMade() returns Count
+			let event = __Raw.frameBuffer(linuxSigeventBytes)
+			fillWords(event, bytes: linuxSigeventBytes, word: 0)
+			__Raw.storeWord32(event, offset: linuxSigeventSignoOffset, value: profileSignal)
+			__Raw.storeWord32(event, offset: linuxSigeventNotifyOffset, value: linuxSigevThreadId)
+			__Raw.storeWord32(event, offset: linuxSigeventThreadIdOffset, value: __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset))
+			let timer = __Raw.frameBuffer(wordBytes)
+			if failed(__Raw.syscall3(linuxSysTimerCreate, arg1: linuxClockThreadCpu, arg2: event, arg3: timer)) then panic("the timer was refused")
+			return __Raw.loadWord32(timer, offset: 0)
+		end 'threadTimerMade'
+
+		// threadTimerSet arms the timer for once, or disarms it for 0, and is whether it had not expired.
+		export function threadTimerSet(timer Count, nanos Count) returns bool
+			let time = __Raw.frameBuffer(linuxItimerspecBytes)
+			let was = __Raw.frameBuffer(linuxItimerspecBytes)
+			fillWords(time, bytes: linuxItimerspecBytes, word: 0)
+			storeTimespec(__Raw.wrappingAdd(time, right: linuxItimerspecValueOffset), nanos: nanos)
+			if failed(__Raw.syscall4(linuxSysTimerSettime, arg1: timer, arg2: 0, arg3: time, arg4: was)) then panic("the timer was not set")
+			return __Raw.loadWord(was, offset: linuxItimerspecValueOffset) != 0 or __Raw.loadWord(was, offset: linuxItimerspecValueOffset + wordBytes) != 0
+		end 'threadTimerSet'
+	#endif
 #endif

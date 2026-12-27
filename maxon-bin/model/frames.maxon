@@ -1,11 +1,14 @@
 // The frames of the functions of the IR on a stack, as a stack of words held in chunks. A frame is a header, a word for each
-// register of its function, the further lanes of its Strings and vectors, and the words of its parameters as the convention
-// passed them. What belongs to the function and not to its frame is the function's layout, made once (FrameLayouts).
+// register of its function, the further lanes of its Strings and vectors, the words of its parameters as the convention
+// passed them, and, in a function that makes an address of its frame, which of its registers hold an address into the stack, which go with
+// the stack where it moves (moveWith, addresses.maxon). What belongs to the function and not to its frame is the function's layout, made
+// once (FrameLayouts).
 
 // The words of a frame's header, by their places: where the frame below starts in its chunk; its function's layout, over the
 // register its call's error goes into; the block and the instruction it is at, while another frame runs above it; its frame pointer; the stack pointer a call
 // it made left before the return address, or, in a function that keeps no frame record, which calls nothing, the stack
-// pointer past its pushes; what it does when that call returns; and its area. headerWords is how many there are.
+// pointer past its pushes; what it does when that call returns; its area; and where in the frame the marks of its registers are (tagsNone
+// where it has none). headerWords is how many there are.
 let belowWord = 0 as Count
 
 let calleeWord = 1 as Count
@@ -20,7 +23,15 @@ let afterWord = 5 as Count
 
 let areaWord = 6 as Count
 
-let headerWords = 7 as Count
+let tagsWord = 7 as Count
+
+let headerWords = 8 as Count
+
+// tagsNone is no place of a frame past its header, so it says that a frame marks no register.
+let tagsNone = 0 as Count
+
+// tagsPerWord is how many registers a word of marks is for, a bit each.
+let tagsPerWord = 64 as Count
 
 // What the word of a frame's area holds: the address of the area, which is even, once it is taken; the instruction before which it is to be
 // taken, shifted by areaDueShift, with areaDueBit; or areaNone, where the frame has none now and none is due.
@@ -128,7 +139,8 @@ typealias AfterCalls = Array with AfterCall
 // code the link kept for it and where that code starts; whether it keeps no frame record, as a leaf of the map of the code
 // does, and then the registers it pushes; how far past its start the address of a thread stopped in it is; where in a frame each register's further lanes are (extraAt, which
 // has one entry past the registers, where the parameters' words start); each parameter's first word among those words
-// (wordAt, backend.layParams); the place the convention passes each of those words in; the words of a frame; the bytes of the program's
+// (wordAt, backend.layParams); the place the convention passes each of those words in; where in a frame the parameters' words start; where
+// its marks start, or tagsNone where no instruction makes an address of the frame; the words of a frame; the bytes of the program's
 // stack that lie between its frame pointer and its stack pointer as an instruction finds it, as its native code has them; and the bytes that
 // it takes of the stack's area, 0 where it takes none, with where it takes them and the objects that lie there, and whether it asks for its
 // callees' room too.
@@ -142,6 +154,8 @@ type FrameLayout
 	var extraAt as project.CountList
 	var wordAt as project.CountList
 	var places as project.CountList
+	var paramsAt as Count
+	var tagsAt as Count
 	var words as Count
 	var stackBytes as Count
 	var areaBytes as Count
@@ -169,7 +183,9 @@ type FrameLayout
 		for position in positions 'params'
 			places.push(table.itemAt(placed, at: position))
 		end 'params'
-		let words = try at + places.count() otherwise panic("model: a frame past memory")
+		let unmarked = heldSum(at, b: places.count())
+		let tagsAt = unmarked if marksAddresses(f) else tagsNone
+		let words = heldSum(unmarked, b: tagWords(f.regs.count())) if tagsAt != tagsNone else unmarked
 		if f.blocks.count() > halfMask or f.instrs.count() > halfMask then panic("model: a function past what a frame's header names")
 		let pushed = leafPushes(walk)
 		let leaf = pushed.isSome()
@@ -183,7 +199,7 @@ type FrameLayout
 			none gives backend.AreaTake.make(backend.AreaTakePlace.prologue, objects: backend.AreaObjects.create(0))
 		end 'take'
 		requireInFrame(f, symbol: symbol, objects: take.objects, stackBytes: stackBytes)
-		return FrameLayout{code: code, unit: unit, entry: entry, leaf: leaf, pushes: pushes, stoppedOffset: stoppedOffset, extraAt: extraAt, wordAt: wordAt, places: places, words: words, stackBytes: stackBytes, areaBytes: native.areaBytes, take: take, asksForCallees: native.asksForCallees}
+		return FrameLayout{code: code, unit: unit, entry: entry, leaf: leaf, pushes: pushes, stoppedOffset: stoppedOffset, extraAt: extraAt, wordAt: wordAt, places: places, paramsAt: at, tagsAt: tagsAt, words: words, stackBytes: stackBytes, areaBytes: native.areaBytes, take: take, asksForCallees: native.asksForCallees}
 	end 'of'
 
 	// laneAt is where in a frame the lane past the first of the register of an index is.
@@ -193,11 +209,118 @@ type FrameLayout
 		return at
 	end 'laneAt'
 
-	// paramsAt is where in a frame the parameters' words start.
-	function paramsAt() returns Count
-		return try words - places.count() otherwise panic("model: a frame shorter than its parameters")
-	end 'paramsAt'
+	// registers is how many registers a frame has, whose first lanes lie right past its header.
+	function registers() returns Count
+		return table.predecessor(extraAt.count())
+	end 'registers'
+
+	// unmarkedWords is how many words a frame has before its marks.
+	function unmarkedWords() returns Count
+		return heldSum(paramsAt, b: places.count())
+	end 'unmarkedWords'
+
+	// valueAt is what the word of a frame at a place past its header, and before its marks, is of.
+	function valueAt(at Count) returns FrameValue
+		let index = try at - headerWords otherwise panic("model: a word of a frame's header taken for one of its values")
+		if index < self.registers() then return FrameValue.register(index)
+		if at < paramsAt 'lanes'
+			var of = 0 as Count
+			while at >= table.itemAt(extraAt, at: table.successor(of)) 'registers'
+				of = table.successor(of)
+			end 'registers'
+			return FrameValue.register(of)
+		end 'lanes'
+		let word = ir.wrapSub(at, b: paramsAt)
+		var param = 0 as Count
+		while table.successor(param) < wordAt.count() and table.itemAt(wordAt, at: table.successor(param)) <= word 'params'
+			param = table.successor(param)
+		end 'params'
+		return FrameValue.parameter(param)
+	end 'valueAt'
 end 'FrameLayout'
+
+// marksAddresses is whether a function makes an address of its frame, without which none of its registers ever holds an address into the
+// stack that it knows of.
+function marksAddresses(f ir.IrFunction) returns bool
+	for x in f.instrs 'instrs'
+		if ir.makesFrameAddress(x) then return true
+	end 'instrs'
+	return false
+end 'marksAddresses'
+
+// tagWords is how many words the marks of a number of registers take.
+function tagWords(registers Count) returns Count
+	return target.alignUp(registers, alignment: tagsPerWord) / tagsPerWord
+end 'tagWords'
+
+// tagBit is the bit of a register's mark in its word.
+function tagBit(index Count) returns Count
+	return (1 as Count) shl (index mod tagsPerWord)
+end 'tagBit'
+
+// StackMove is a move of a green thread's stack: what lay from lowest up to high lies distance further now, modulo the word.
+type StackMove
+	var lowest as Count
+	var high as Count
+	var distance as Count
+
+	static function make(lowest Count, high Count, distance Count) returns StackMove
+		return StackMove{lowest: lowest, high: high, distance: distance}
+	end 'make'
+
+	// moves is whether an address is one of a byte that moved.
+	function moves(address Count) returns bool
+		return address >= lowest and address < high
+	end 'moves'
+
+	function moved(address Count) returns Count
+		return ir.wrapAdd(address, b: distance)
+	end 'moved'
+end 'StackMove'
+
+// MoveDoubt is a word of a frame whose mark and whose value do not agree at a move: the place of the frame's layout, the block and the
+// instruction that the frame goes on at, whether its call reads its operands again once it returns, where in the frame the word is, what it
+// holds, and whether it is marked as an address into the stack.
+type MoveDoubt
+	var layout as Count
+	var block as Count
+	var instr as Count
+	var pending as bool
+	var at as Count
+	var held as Count
+	var marked as bool
+
+	// of is the doubt of the word at at of the frame that starts at start of words.
+	static function of(words Words, start Count, at Count, marked bool) returns MoveDoubt
+		let place = table.itemAt(words, at: heldSum(start, b: placeWord))
+		let after = table.itemAt(words, at: heldSum(start, b: afterWord)) and afterKindMask
+		return MoveDoubt{layout: table.itemAt(words, at: heldSum(start, b: calleeWord)) shr halfShift, block: place shr halfShift, instr: place and halfMask, pending: after == afterAside, at: at, held: table.itemAt(words, at: heldSum(start, b: at)), marked: marked}
+	end 'of'
+end 'MoveDoubt'
+
+typealias MoveDoubts = Array with MoveDoubt
+
+// moveFrame has the frame that starts at start of words go with move, where its frame pointer lies in what moved: its frame pointer, the
+// stack pointer of its call, and each register that is marked as an address into the stack. No other word goes for what it holds: one that
+// holds an address of what moved is a doubt, and so is a mark on one that holds none.
+function moveFrame(mutates words Words, start Count, layouts FrameLayouts, move StackMove, mutates doubts MoveDoubts)
+	let baseAt = heldSum(start, b: baseWord)
+	if not move.moves(table.itemAt(words, at: baseAt)) then return
+	let place = table.itemAt(words, at: heldSum(start, b: calleeWord)) shr halfShift
+	let tagsAt = layouts.at(place).tagsAt
+	let registers = layouts.at(place).registers()
+	for at in headerWords upto layouts.at(place).unmarkedWords() 'words'
+		let held = table.itemAt(words, at: heldSum(start, b: at))
+		let index = at - headerWords
+		let marked = tagsAt != tagsNone and index < registers and (table.itemAt(words, at: heldSum(start, b: heldSum(tagsAt, b: index / tagsPerWord))) and tagBit(index)) != 0
+		// An address right past the last byte of the stack is one of the stack's too.
+		if marked != move.moves(held) and not (marked and held == move.high) then doubts.push(MoveDoubt.of(words, start: start, at: at, marked: marked))
+		if marked then table.setItemAt(words, at: heldSum(start, b: at), value: move.moved(held))
+	end 'words'
+	table.setItemAt(words, at: baseAt, value: move.moved(table.itemAt(words, at: baseAt)))
+	let callSpAt = heldSum(start, b: callSpWord)
+	table.setItemAt(words, at: callSpAt, value: move.moved(table.itemAt(words, at: callSpAt)))
+end 'moveFrame'
 
 // frameRecordBytes are the return address and the frame pointer of the caller, which lie above the frame pointer of a function that keeps a
 // frame record.
@@ -263,8 +386,8 @@ typealias FrameChunks = Array with Words
 // FrameChain is the frames of the functions of the IR that run and wait on a stack, as a stack of words: the chunk of the
 // running frame, the full chunks below it, at most one chunk left spare where the frames last went below a chunk, where the
 // running frame starts in its chunk, the block and the instruction it is at, which every step reads and its header has only once
-// a frame is pushed above it, the instruction before which its area is to be taken, or neverDue, what the frames whose header cannot say it do after their calls, the one of the
-// running frame last, and what all of that holds of the host. A frame never lies in two chunks, and no word moves as the
+// a frame is pushed above it, the instruction before which its area is to be taken, or neverDue, where its marks are, or tagsNone, what the
+// frames whose header cannot say it do after their calls, the one of the running frame last, and what all of that holds of the host. A frame never lies in two chunks, and no word moves as the
 // chain grows. A chain with no frame holds nothing.
 type FrameChain
 	var chunk as Words
@@ -274,11 +397,12 @@ type FrameChain
 	var inBlock as Count
 	var atInstr as Count
 	var areaDue as Count
+	var tagsAt as Count
 	var aside as AfterCalls
 	var held as Count
 
 	static function none() returns FrameChain
-		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, aside: AfterCalls.create(0), held: 0}
+		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, areaDue: neverDue, tagsAt: tagsNone, aside: AfterCalls.create(0), held: 0}
 	end 'none'
 
 	function hasFrame() returns bool
@@ -329,6 +453,8 @@ type FrameChain
 		self.setWord(calleeWord, value: halves(place, low: 0))
 		self.setPlace(0, at: 0)
 		areaDue = neverDue
+		tagsAt = layouts.at(place).tagsAt
+		self.setWord(tagsWord, value: tagsAt)
 	end 'push'
 
 	// pop drops the running frame, and the one below it runs, where there is one.
@@ -341,6 +467,7 @@ type FrameChain
 			return
 		end 'within'
 		if full.isEmpty() 'last'
+			tagsAt = tagsNone
 			self.release(exchange(chunk, value: Words.create(0)))
 			self.releaseSpare()
 			return
@@ -417,7 +544,48 @@ type FrameChain
 		self.setPlace(place shr halfShift, at: place and halfMask)
 		let area = self.word(areaWord)
 		areaDue = area shr areaDueShift if (area and areaDueBit) != 0 else neverDue
+		tagsAt = self.word(tagsWord)
 	end 'takePlace'
+
+	// isMarked is whether the running frame's register of an index is marked as an address into the stack, and mark marks it or takes its
+	// mark away, in a frame that has marks.
+	function isMarked(index Count) returns bool
+		if tagsAt == tagsNone then return false
+		return (self.word(heldSum(tagsAt, b: index / tagsPerWord)) and tagBit(index)) != 0
+	end 'isMarked'
+
+	function mark(mutates self, index Count, isAddress bool)
+		if tagsAt == tagsNone then panic("model: a mark in a frame that has none")
+		let at = heldSum(tagsAt, b: index / tagsPerWord)
+		let marks = self.word(at)
+		self.setWord(at, value: marks or tagBit(index) if isAddress else marks and not tagBit(index))
+	end 'mark'
+
+	// moveWith has every frame of the chain that lies in what moved go with it (moveFrame), and gives the doubts of all of them.
+	function moveWith(mutates self, layouts FrameLayouts, move StackMove) returns MoveDoubts
+		var doubts = MoveDoubts.create(0)
+		if not self.hasFrame() then return doubts
+		self.setWord(placeWord, value: halves(inBlock, low: atInstr))
+		moveFrame(chunk, start: start, layouts: layouts, move: move, doubts: doubts)
+		var below = table.itemAt(chunk, at: heldSum(start, b: belowWord))
+		var at = start
+		var within = full.count()
+		while true 'frames'
+			if at == 0 'further'
+				if within == 0 then break 'frames'
+				within = table.predecessor(within)
+			end 'further'
+			at = below
+			if within == full.count() 'here'
+				moveFrame(chunk, start: at, layouts: layouts, move: move, doubts: doubts)
+				below = table.itemAt(chunk, at: heldSum(at, b: belowWord))
+			end 'here' else 'under'
+				moveFrame(try full.get(within) otherwise panic("model: a chunk past the full ones"), start: at, layouts: layouts, move: move, doubts: doubts)
+				below = table.itemAt(self.chunkAt(within), at: heldSum(at, b: belowWord))
+			end 'under'
+		end 'frames'
+		return doubts
+	end 'moveWith'
 
 	// awaitArea has the running frame's area due before the instruction at.
 	function awaitArea(mutates self, at Count)

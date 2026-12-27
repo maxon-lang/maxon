@@ -6,7 +6,6 @@
 // with: runtime/returns
 // with: runtime/threads
 // with: runtime/watches
-// model-gap: growth
 // unsupported-targets: wasm32-wasi
 //> the return is changed: yes
 //> moved: yes, the changed return with it: yes
@@ -36,17 +35,19 @@ end 'testYesNo'
 	end 'testMoved'
 
 	// testChanged has its own return changed, as an ask would that found the thread in a function of the runtime's that it called, and then
-	// calls functions whose checks move the stack.
+	// calls functions whose checks move the stack. It keeps how far below the stack's end the return lies, and no address into the stack,
+	// which a move would leave behind.
 	function testChanged(n Count) returns Count
 		let g = greenCurrent()
 		let changed = changeReturn(callersFrame())
 		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
 		print("the return is changed: {testYesNo(changed and slot != noReturnSlot)}\n")
 		let span = switchedStackSpan(g)
+		let below = __Raw.wrappingSub(spanEnd(span), right: slot)
 		_ = __Raw.setStackLimit(everyCheck)
 		let given = testDescend(2)
 		let moved = __Raw.loadWord(g, offset: greenReturnSlotOffset)
-		print("moved: {testYesNo(switchedStackSpan(g) != span)}, the changed return with it: {testYesNo(moved != slot and onStackOf(g, address: moved) and __Raw.loadWord(moved, offset: 0) == __Raw.returnPreemptAddress())}\n")
+		print("moved: {testYesNo(switchedStackSpan(g) != span)}, the changed return with it: {testYesNo(__Raw.wrappingSub(spanEnd(switchedStackSpan(g)), right: moved) == below and onStackOf(g, address: moved) and __Raw.loadWord(moved, offset: 0) == __Raw.returnPreemptAddress())}\n")
 		return __Raw.wrappingAdd(n, right: __Raw.wrappingSub(given, right: 1))
 	end 'testChanged'
 

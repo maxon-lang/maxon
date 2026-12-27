@@ -1,0 +1,90 @@
+// The registers of the IR that hold an address into the stack of the thread. Where the stack moves, exactly those move with it, and no word
+// moves for lying in a range (FrameChain.moveWith). A register is marked as such by the instruction that made the address, and the mark goes on
+// by what ir/ops.tsv says of each operation (ir.instrAddress). It is set here alone, for every operation: no visitor of one does.
+//
+// Native code gives the address of an object of a frame to nobody (backend's checkStackAddresses): an object whose address leaves its function
+// lies in the stack's area, which never moves, and an address into it is not marked. So a marked word that leaves the registers of its
+// function ends the run.
+
+extension Machine
+	// addressLeaves is whether the instruction x of the running function f takes an address into the stack out of the function's registers,
+	// which ends the run.
+	function addressLeaves(mutates self, f ir.IrFunction, x ir.Instr) returns bool
+		leaving.clear()
+		ir.instrLeaving(f, x: x, out: leaving)
+		return self.leavesMarked(x.op.name)
+	end 'addressLeaves'
+
+	// addressReturned is addressLeaves of a terminator.
+	function addressReturned(mutates self, f ir.IrFunction, t ir.Term) returns bool
+		leaving.clear()
+		ir.termLeaving(f, t: t, out: leaving)
+		return self.leavesMarked(t.kind.name)
+	end 'addressReturned'
+
+	function leavesMarked(mutates self, by String) returns bool
+		let found = self.markedLeaving()
+		if not found.isSome() then return false
+		let r = found.unwrap()
+		self.gap(GapKind.unmodelled, what: "{by} of the register {ir.regIndex(r)}, whose word {self.word(r):x} is an address into the stack: a move of the stack cannot follow it out of the function")
+		return true
+	end 'leavesMarked'
+
+	// markedLeaving is the first register of leaving that holds an address into the stack.
+	function markedLeaving() returns Option with ir.Reg
+		for r in leaving 'registers'
+			if r != ir.noReg and thread.frames.isMarked(ir.regIndex(r)) then return Option.some(r)
+		end 'registers'
+		return Option.none
+	end 'markedLeaving'
+
+	// marksResult marks the result of the instruction x, which ran in block, or takes its mark away, where the function goes on at next with
+	// it. One that made a call has no result yet, and one that a call gives is no address into the stack.
+	function marksResult(mutates self, f ir.IrFunction, x ir.Instr, block Count, next Count)
+		if self.halted() then return
+		if not thread.inFrame 'called'
+			leaving.clear()
+			ir.instrPassing(f, x: x, out: leaving)
+			_ = self.leavesMarked(x.op.name)
+			return
+		end 'called'
+		if thread.frames.inBlock != block or thread.frames.atInstr != next then return
+		var isAddress as bool
+		match ir.instrAddress(x) 'flow'
+			drops then return
+			makes then isAddress = self.liesInFrame(self.word(x.dst))
+			makesOrKeeps(from) then isAddress = self.isAddress(from) or self.liesInFrame(self.word(x.dst))
+			keeps(from) then isAddress = self.isAddress(from)
+			offsets(from, other) then isAddress = self.isAddress(from) != self.isAddress(other)
+			differs(from, other) then isAddress = self.isAddress(from) and not self.isAddress(other)
+		end 'flow'
+		thread.frames.mark(ir.regIndex(x.dst), isAddress: isAddress)
+	end 'marksResult'
+
+	function isAddress(r ir.Reg) returns bool
+		return r != ir.noReg and thread.frames.isMarked(ir.regIndex(r))
+	end 'isAddress'
+
+	// liesInFrame is whether an address that the running function made is one of its frame, and not of its area.
+	function liesInFrame(address Count) returns bool
+		return address >= self.frameTop() and address <= thread.frames.base()
+	end 'liesInFrame'
+
+	// framesGoWith has the frames of the IR on the running green thread's stack go with a move of it. A marked word that lies outside of what
+	// moved ends the run in its frame's function, and so does an unmarked one that lies in it, where the function reads its value later
+	// (LaterReads): what it reads no more, its native code need not have in the frame at all.
+	function framesGoWith(mutates self, lowered opt.LoweredLists, move StackMove)
+		let doubts = thread.frames.moveWith(layouts, move: move)
+		for doubt in doubts 'doubts'
+			let code = layouts.at(doubt.layout).code
+			let value = layouts.at(doubt.layout).valueAt(doubt.at)
+			let named = value.name()
+			let path = program.pathOf(code).clone()
+			if not doubt.marked and not LaterReads.find(functionAlong(lowered, path: path), value: value, block: doubt.block, at: doubt.instr, pending: doubt.pending) then continue 'doubts'
+			let why = "is marked as an address into the stack and lies outside of it" if doubt.marked else "lies in it and is not marked as an address into the stack"
+			let symbol = program.symbolOf(code).clone()
+			self.gapIn(symbol, kind: GapKind.unmodelled, what: "a move of the stack [{move.lowest:x}, {move.high:x}), where {named} holds {doubt.held:x}, which {why}")
+			return
+		end 'doubts'
+	end 'framesGoWith'
+end 'Machine'

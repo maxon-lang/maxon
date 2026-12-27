@@ -361,9 +361,18 @@ function keptVectorsBytes(arch ast.TargetArch) returns Count
 	return target.product(changedVectors(arch).count(), b: vectorBytes)
 end 'keptVectorsBytes'
 
+// keptVectorAt is where the nth vector register lies that is kept so, from the first on, and keptGeneralAt the nth general one, over them.
+export function keptVectorAt(nth Count) returns Count
+	return target.product(nth, b: vectorBytes)
+end 'keptVectorAt'
+
+export function keptGeneralAt(arch ast.TargetArch, nth Count) returns Count
+	return target.sum(keptVectorsBytes(arch), b: target.product(nth, b: wordBytes))
+end 'keptGeneralAt'
+
 // keptBytes is what those take with a number of general ones.
 function keptBytes(arch ast.TargetArch, generals Count) returns Count
-	return target.sum(keptVectorsBytes(arch), b: target.product(generals, b: wordBytes))
+	return keptGeneralAt(arch, nth: generals)
 end 'keptBytes'
 
 // areaFrameBelow is the frame of the slow path below its frame record.
@@ -405,7 +414,7 @@ end 'emitX64AreaSlowPath'
 // loads them.
 function emitX64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.X64Register, at Count, saves bool)
 	for (i, n) in changedVectors(x64Arch).enumerated() 'vectors'
-		let disp = imm32Of(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
+		let disp = imm32Of(target.sum(at, b: keptVectorAt(i as Count)))
 		if saves 'save'
 			u.asm.storeVector(base, disp: disp, n: n as Count)
 		end 'save' else 'load'
@@ -413,7 +422,7 @@ function emitX64KeptRegisters(mutates u CodeUnit, generals project.CountList, ba
 		end 'load'
 	end 'vectors'
 	for (i, n) in generals.enumerated() 'generals'
-		let disp = imm32Of(target.sum(target.sum(at, b: keptVectorsBytes(x64Arch)), b: target.product(i as Count, b: wordBytes)))
+		let disp = imm32Of(target.sum(at, b: keptGeneralAt(x64Arch, nth: i as Count)))
 		let r = target.x64RegisterOf(regNumOfCount(n))
 		if saves 'save'
 			u.asm.store(base, disp: disp, src: r)
@@ -454,7 +463,7 @@ end 'emitArm64AreaSlowPath'
 // emitArm64KeptRegisters is emitX64KeptRegisters on arm64.
 function emitArm64KeptRegisters(mutates u CodeUnit, generals project.CountList, base target.Arm64Register, at Count, saves bool)
 	for (i, n) in changedVectors(arm64Arch).enumerated() 'vectors'
-		let disp = arm64Disp(target.sum(at, b: target.product(i as Count, b: vectorBytes)))
+		let disp = arm64Disp(target.sum(at, b: keptVectorAt(i as Count)))
 		if saves 'save'
 			u.asm.arm64StoreVectorWhole(base, disp: disp, n: n as Count)
 		end 'save' else 'load'
@@ -462,7 +471,7 @@ function emitArm64KeptRegisters(mutates u CodeUnit, generals project.CountList, 
 		end 'load'
 	end 'vectors'
 	for (i, n) in generals.enumerated() 'generals'
-		let disp = arm64Disp(target.sum(target.sum(at, b: keptVectorsBytes(arm64Arch)), b: target.product(i as Count, b: wordBytes)))
+		let disp = arm64Disp(target.sum(at, b: keptGeneralAt(arm64Arch, nth: i as Count)))
 		let r = target.arm64RegisterOf(regNumOfCount(n))
 		if saves 'save'
 			u.asm.arm64Store(base, disp: disp, src: r)
