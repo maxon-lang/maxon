@@ -1465,3 +1465,24 @@ test 'the record of a program of several files is read back file by file, its ma
 	end 'forms'
 	removeKept(record)
 end 'the record of a program of several files is read back file by file, its main file first'
+
+// partedSeed is a seed with a program that ends in a panic beside its main one.
+let partedSeed = 9 as Count
+
+test 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	let programs = seedPrograms(options, seed: partedSeed, library: checkoutLibrary(options))
+	if programs.program.onlyText().contains("parting") then panic("fuzz: the main program of seed {partedSeed} has the code that ends in a panic")
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: 1, given: options.base)
+	var found = 0 as Count
+	for held in programs.others 'beside'
+		if held.suffix != SeedForm.parted.rawValue then continue 'beside'
+		let judged = judgedProgram(options, program: held.program.clone(), libraries: libraries, runs: true, form: SeedForm.parted)
+		let fault = cleanRunFault(judged.outcome, judged: judged.outcome.oracleFailures, claims: false, program: CleanProgram.parted)
+		if fault.isSome() then panic("fuzz: seed {partedSeed}: {fault.unwrap()}")
+		found = table.successor(found)
+	end 'beside'
+	if found != 1 then panic("fuzz: seed {partedSeed} has {found} programs that end in a panic beside it")
+	process.ended()
+end 'the program that ends in a panic stands beside the main program, which has none of it, and ends with no other fault'

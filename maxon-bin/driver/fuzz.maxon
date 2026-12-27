@@ -231,7 +231,8 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 	end 'lane'
 end 'seedPrograms'
 
-// standardPrograms is the main generator's program, and the program of empty arrays on the seeds that take one.
+// standardPrograms is the main generator's program, and beside it the program of empty arrays and the one that ends in a panic
+// on the seeds that take them.
 function standardPrograms(seed Count, library String) returns SeedPrograms
 	let main = fuzz.generate(seed, library: library)
 	var others = FormPrograms.create(0)
@@ -239,6 +240,10 @@ function standardPrograms(seed Count, library String) returns SeedPrograms
 		some(emptied) then others.push(FormProgram.make(SeedForm.emptied, program: emptied))
 		none then break
 	end 'empties'
+	match consumes fuzz.generateParting(seed) 'parting'
+		some(parted) then others.push(FormProgram.make(SeedForm.parted, program: parted))
+		none then break
+	end 'parting'
 	return SeedPrograms.ofForms(main, others: others)
 end 'standardPrograms'
 
@@ -399,7 +404,7 @@ enum FuzzLane
 	// keptAs is what a failed seed of the lane is kept as.
 	function keptAs() returns String
 		return match self 'lane'
-			standard gives "seed<N>.maxon, and the program of empty arrays beside it, where the seed has one, as seed<N>-emptied.maxon"
+			standard gives "seed<N>.maxon, and beside it, where the seed has them, the program of empty arrays as seed<N>-emptied.maxon and the one that ends in a panic as seed<N>-parted.maxon"
 			proofs or
 			concurrent or
 			stacks gives "seed<N>.maxon"
@@ -1384,7 +1389,10 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 			scheduler then panic("fuzz: the services and scheduler lanes run no worker")
 		end 'lane'
 		for held in written.others 'beside'
-			if held.suffix == SeedForm.emptied.rawValue and one.failures == 0 then try judgeEmptied(options, seed: seed, program: held.program.clone(), libraries: libraries, shared: shared, tally: one)
+			for clean in [CleanProgram.emptied, CleanProgram.parted] as CleanPrograms 'kinds'
+				// What a path into a panic holds shows only in an executable, so a run that builds none leaves that program be.
+				if held.suffix == clean.form().rawValue and one.failures == 0 and (options.native or not clean.endsInPanic()) then try judgeBeside(options, seed: seed, program: held.program.clone(), clean: clean, libraries: libraries, shared: shared, tally: one)
+			end 'kinds'
 		end 'beside'
 		print(settledSeed(options, seed: seed, one: one, tally: tally))
 		seed = seed + 1
@@ -1443,18 +1451,20 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program
 	end 'accepted'
 end 'judgeGeneratedProgram'
 
-// judgeEmptied judges the program of empty arrays that stands beside a seed's (fuzz.generateEmpties). It is written to be
-// accepted and to run to its end, so whatever else comes of it is a fault, and it is no program of the run's counts.
-function judgeEmptied(options FuzzOptions, seed Count, consumes program fuzz.GeneratedProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let judged = judgedProgram(options, program: program, libraries: libraries, runs: true, form: SeedForm.emptied)
+// judgeBeside judges a program that stands beside a seed's (fuzz.generateEmpties, fuzz.generateParting). It is written to be
+// accepted and to end as clean says, so whatever else comes of it is a fault, and it is no program of the run's counts.
+function judgeBeside(options FuzzOptions, seed Count, consumes program fuzz.GeneratedProgram, clean CleanProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let judged = judgedProgram(options, program: program, libraries: libraries, runs: true, form: clean.form())
 	let outcome = judged.outcome
-	var fault = cleanRunFault(outcome, judged: outcome.oracleFailures, claims: false, program: CleanProgram.emptied)
+	var fault = cleanRunFault(outcome, judged: outcome.oracleFailures, claims: false, program: clean)
 	if not fault.isSome() and options.native 'native'
 		let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins, tally: tally, moves: options.movesOf(seed))
 		if check.mismatch != "" then fault = Option.some("the executable and the interpreter differ: {check.mismatch}")
 	end 'native'
-	if fault.isSome() then fail(tally, options: options, seed: seed, message: "the program of empty arrays: {fault.unwrap()}")
-end 'judgeEmptied'
+	if fault.isSome() then fail(tally, options: options, seed: seed, message: "{clean.written()}: {fault.unwrap()}")
+end 'judgeBeside'
+
+typealias CleanPrograms = Array with CleanProgram
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
 // error, which ends the process it happens in, is only one failed program: the worker's record says which, and the rest of
