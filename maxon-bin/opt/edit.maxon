@@ -1,7 +1,7 @@
-// The edits that loop rotation, loop-invariant code motion and common subexpression elimination make to a function,
-// collected while the analyses they decide on still describe it, then applied in one copy: instructions removed or
-// replaced by others, instructions appended to the end of a block, blocks added before another one, and the edges of a
-// terminator changed.
+// The edits that a pass makes to a function (loop rotation, loop-invariant code motion, common subexpression elimination
+// and the sinking of comparisons among them), collected while the analyses it decides on still describe it, then applied
+// in one copy: instructions removed or replaced by others, instructions appended to the end of a block, blocks added
+// before another one, and the edges of a terminator changed.
 // The copy lays the blocks out again, each added block right before the block it was added for, so a loop's preheader
 // falls into its header, and leaves out the blocks that nothing reaches any more, such as the failure block of a check
 // that was removed.
@@ -371,6 +371,33 @@ export type Editor
 		try edges.argsStart.set(i, value: at) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
 		try edges.argsCount.set(i, value: f.args.count() - at) otherwise panic("SuccessorVisitor.argsCount: an index past the end")
 	end 'extendEdge'
+
+	// passes is whether edge i of edges passes the register r.
+	export function passes(f ir.IrFunction, i Count, r ir.Reg) returns bool
+		for j in 0 upto edges.argsCountAt(i) 'args'
+			if f.argAt(sum(edges.argsStartAt(i), b: j)) == r then return true
+		end 'args'
+		return false
+	end 'passes'
+
+	// renameEdge makes edge i of edges pass, for each register r that it passed, names[r], in arguments of its own, and gives
+	// whether that changed any; storeEdges writes it.
+	export function renameEdge(mutates self, mutates f ir.IrFunction, i Count, names ir.RegList) returns bool
+		var renames = false
+		for j in 0 upto edges.argsCountAt(i) 'args'
+			let r = f.argAt(sum(edges.argsStartAt(i), b: j))
+			if ir.renamedReg(names, r: r) != r then renames = true
+		end 'args'
+		if not renames then return false
+		let at = f.args.count()
+		self.copyArgs(f, i: i)
+		for k in at upto f.args.count() 'named'
+			let r = f.argAt(k)
+			f.args.set(k, value: ir.renamedReg(names, r: r))
+		end 'named'
+		try edges.argsStart.set(i, value: at) otherwise panic("SuccessorVisitor.argsStart: an index past the end")
+		return true
+	end 'renameEdge'
 
 	// storeEdges writes edges back into the terminator of block b, whose edges ir.visitBlock read: the same kind of
 	// terminator with the targets and arguments edges now holds.

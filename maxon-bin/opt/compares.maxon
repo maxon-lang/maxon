@@ -1,0 +1,156 @@
+// Comparisons sunk to the branches that read them, as LLVM's CodeGenPrepare sinkCmpExpression: a comparison of words that
+// only branches read is written again right before each of them, one copy a block, and the original goes, so that each
+// branch takes the flags of a compare of its own (Selector.fuses) and no register holds the truth from the one to the
+// other. A comparison with a constant operand is sunk anywhere, since it then holds no more registers than the truth did:
+// the other operand takes the register the truth had. One of two registers is sunk only to the branch of its own block,
+// its one reader, past instructions that would have left it unfused and call nothing: over those it may hold one register
+// more. A comparison reads registers alone, so nothing can change what it reads on the way, but a managed value may be
+// dropped or moved by then, so a comparison of one stays.
+
+// noComparison is a register that no comparison and no constant defines.
+let noComparison = 0 as Count
+
+type CompareSinking
+	// sunk is how many copies the pass wrote, over every function it was given.
+	var sunk as Count
+	var editor as Editor
+	// By register: how many times it is read, how many branches read it as their condition, and the instruction plus 1 that
+	// defines it where that is a comparison or a constant.
+	var reads as Array with Count
+	var branches as Array with Count
+	var defAt as Array with Count
+	// By instruction: the block plus 1 of a comparison or a constant.
+	var blockOf as Array with Count
+	var regs as ir.RegList
+
+	static function new() returns CompareSinking
+		return CompareSinking{sunk: 0, editor: Editor.new(), reads: Array.create(0), branches: Array.create(0), defAt: Array.create(0), blockOf: Array.create(0), regs: ir.RegList.create(0)}
+	end 'new'
+
+	// sink writes each comparison of f that may move right before the branches that read it, and gives whether it moved any.
+	// f is in SSA form.
+	function sink(mutates self, mutates f ir.IrFunction) returns bool
+		if not holdsOp(f, op: ir.Opcode.opCmp) then return false
+		self.index(f)
+		editor.begin(f)
+		let before = sunk
+		var ended = Array.create(0) as Array with bool
+		ir.resetFlags(ended, n: f.regs.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			if f.blockAt(b).term.kind != ir.TermKind.termBranch then continue 'blocks'
+			let cond = ir.branchCond(f.blockAt(b).term)
+			let at = table.itemAt(defAt, at: ir.regIndex(cond))
+			if at == noComparison then continue 'blocks'
+			let k = table.predecessor(at)
+			if not self.sinks(f, k: k, b: b) then continue 'blocks'
+			self.copy(f, k: k, b: b)
+			if editor.isRemoved(k) then continue 'blocks'
+			editor.remove(k)
+			try ended.set(ir.regIndex(cond), value: true) otherwise panic("opt: a register past the function's")
+			self.dropConstant(f.instrAt(k).a)
+			self.dropConstant(f.instrAt(k).b)
+		end 'blocks'
+		if sunk == before then return false
+		if f.keepsSpans then self.endDefinitions(f, ended: ended)
+		editor.finish(f)
+		return true
+	end 'sink'
+
+	// index counts the reads and the branches of each register and finds the comparisons and the constants.
+	function index(mutates self, f ir.IrFunction)
+		ir.countReads(f, counts: reads, scratch: regs)
+		table.resetCounts(branches, n: f.regs.count())
+		table.resetCounts(defAt, n: f.regs.count())
+		table.resetCounts(blockOf, n: f.instrs.count())
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let op = f.instrAt(k).op
+				if op == ir.Opcode.opCmp or op == ir.Opcode.opConst 'kept'
+					table.setItemAt(defAt, at: ir.regIndex(f.instrAt(k).dst), value: table.successor(k))
+					table.setItemAt(blockOf, at: k, value: table.successor(b))
+				end 'kept'
+			end 'instrs'
+			if f.blockAt(b).term.kind == ir.TermKind.termBranch then table.countUp(branches, at: ir.regIndex(ir.branchCond(f.blockAt(b).term)))
+		end 'blocks'
+	end 'index'
+
+	// sinks is whether the comparison k is written again before the branch of block b, which reads it: where the branches
+	// alone read it, k does not fuse into that branch where it is, and either an operand is a constant, so that the copy holds
+	// no more registers than the truth, or b is k's own block and the one reader and nothing from k on calls, since a call
+	// would keep both operands of the copy, one register more than the truth.
+	function sinks(f ir.IrFunction, k Count, b Count) returns bool
+		let x = f.instrAt(k)
+		if x.op != ir.Opcode.opCmp then return false
+		let r = ir.regIndex(x.dst)
+		let read = table.itemAt(reads, at: r)
+		if read != table.itemAt(branches, at: r) then return false
+		if not self.isWord(f, r: ir.cmpLeft(x)) or not self.isWord(f, r: ir.cmpRight(x)) then return false
+		let own = table.itemAt(blockOf, at: k) == table.successor(b)
+		let after = table.successor(k)
+		if read == 1 and own and ir.allPassedOver(f, first: after, endAt: f.blockAt(b).endAt) then return false
+		if self.isConstant(f, r: ir.cmpLeft(x)) or self.isConstant(f, r: ir.cmpRight(x)) then return true
+		return read == 1 and own and not callsBetween(f, first: after, endAt: f.blockAt(b).endAt)
+	end 'sinks'
+
+	// isWord is whether r is a word that nothing owns, which stays what it was however late it is read.
+	function isWord(f ir.IrFunction, r ir.Reg) returns bool
+		return f.regAt(ir.regIndex(r)) == ir.IrKind.kindScalar
+	end 'isWord'
+
+	// isConstant is whether a constant gives r.
+	function isConstant(f ir.IrFunction, r ir.Reg) returns bool
+		let at = table.itemAt(defAt, at: ir.regIndex(r))
+		return at != noComparison and f.instrAt(table.predecessor(at)).op == ir.Opcode.opConst
+	end 'isConstant'
+
+	// copy ends block b in a branch on a copy of the comparison k, made at its end with constants of its own, so that no
+	// constant is held from where it was.
+	function copy(mutates self, mutates f ir.IrFunction, k Count, b Count)
+		var x = f.instrAt(k).clone()
+		x.a = self.operand(f, r: x.a, b: b)
+		x.b = self.operand(f, r: x.b, b: b)
+		x.dst = f.newReg(ir.IrKind.kindScalar)
+		var t = f.blockAt(b).term.clone()
+		t.value = x.dst
+		editor.append(b, x: x, span: ir.spanAt(f, k: k))
+		ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.sameSlots, keepSpan: true)
+		sunk = table.successor(sunk)
+	end 'copy'
+
+	// operand is what the copy at the end of block b reads for the operand r: a constant of its own, or r, which it holds
+	// longer than the program did.
+	function operand(mutates self, mutates f ir.IrFunction, r ir.Reg, b Count) returns ir.Reg
+		if self.isConstant(f, r: r) 'constant'
+			let value = ir.constValue(f.instrAt(table.predecessor(table.itemAt(defAt, at: ir.regIndex(r)))))
+			return editor.appendConst(f, b: b, v: value)
+		end 'constant'
+		f.lengthen(r)
+		return r
+	end 'operand'
+
+	// dropConstant removes the constant that gives r where the comparison that goes was its last reader.
+	function dropConstant(mutates self, r ir.Reg)
+		let i = ir.regIndex(r)
+		table.setItemAt(reads, at: i, value: table.predecessor(table.itemAt(reads, at: i)))
+		let at = table.itemAt(defAt, at: i)
+		if table.itemAt(reads, at: i) == 0 and at != noComparison then editor.remove(table.predecessor(at))
+	end 'dropConstant'
+
+	// endDefinitions ends what is known of each binding that a comparison which went held: only the branches' copies compute
+	// it, and they give no register a value.
+	function endDefinitions(mutates self, mutates f ir.IrFunction, ended Array with bool)
+		for i in 0 upto f.debug.count() 'entries'
+			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
+			let went = try ended.get(ir.regIndex(f.debugAt(i).reg)) otherwise panic("opt: a register past the function's")
+			if went then ir.endValue(f, i: i)
+		end 'entries'
+	end 'endDefinitions'
+end 'CompareSinking'
+
+// callsBetween is whether an instruction of f from first up to endAt runs other code, a drop among them.
+function callsBetween(f ir.IrFunction, first Count, endAt Count) returns bool
+	for k in first upto endAt 'between'
+		if (ir.opEffects(f.instrAt(k).op) and ir.effectCalls) != 0 then return true
+	end 'between'
+	return false
+end 'callsBetween'

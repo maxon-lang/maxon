@@ -711,20 +711,31 @@ function constantStorer(decl ast.FuncID, value ir.Word, offsets Array with Count
 	return b.f
 end 'constantStorer'
 
-// constantByteStorer stores the low byte of value at the address it is given plus 40, and at the address plus its second
-// parameter, each from a register of its own, and returns the address.
-function constantByteStorer(decl ast.FuncID, value ir.Word) returns ir.IrFunction
+// constantRawStorer stores the low bytes of value, as many as width has, at the address it is given plus 40, and at the
+// address plus its second parameter, each from a register of its own, and returns the address.
+function constantRawStorer(decl ast.FuncID, value ir.Word, width ir.RawWidth) returns ir.IrFunction
 	var b = ir.FnBuilder.new(decl, name: "storer", paramCount: 2)
 	let base = loadedParam(b, param: 0)
 	let index = loadedParam(b, param: 1)
 	let displaced = b.constant(value)
 	for (distance, stored) in [(b.constant(40), displaced), (index, b.constant(value))] 'stores'
 		let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
-		b.emit(ir.newStoreRaw(address, src: stored, width: ir.RawWidth.width8))
+		b.emit(ir.newStoreRaw(address, src: stored, width: width))
 	end 'stores'
 	b.finish(ir.newRet(base))
 	return b.f
-end 'constantByteStorer'
+end 'constantRawStorer'
+
+// constantReleaser stores value by a release store at the address it is given plus 40, and returns the address.
+function constantReleaser(decl ast.FuncID, value ir.Word) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "storer", paramCount: 1)
+	let base = loadedParam(b, param: 0)
+	let stored = b.constant(value)
+	let address = sharedAddress(b, base: base, offset: 40)
+	b.emit(ir.newStoreRelease(address, src: stored))
+	b.finish(ir.newRet(base))
+	return b.f
+end 'constantReleaser'
 
 // constantElementStorer stores value as the word element of the buffer it is given at the index it is given.
 function constantElementStorer(decl ast.FuncID, value ir.Word) returns ir.IrFunction
@@ -786,9 +797,14 @@ test 'a constant is stored as an immediate on x64 where one store alone reads it
 	let elementId = addFunction(p, name: "element", errTy: ast.noType)
 	let sharedId = addFunction(p, name: "shared", errTy: ast.noType)
 	let wideId = addFunction(p, name: "wide", errTy: ast.noType)
+	let halfId = addFunction(p, name: "half", errTy: ast.noType)
 	expectImmediateStore(storingCode(p, f: constantStorer(wordId, value: 0, offsets: [40])), form: X64Form.storeBaseDispImm32, aux: 40, imm: 0, value: 0)
+	// The low 4 bytes of 0xFFFFFFFF are the signed -1.
+	let ones = 4294967295 as FullRangeInt
+	let halves = storingCode(p, f: constantRawStorer(halfId, value: ones as ir.Word, width: ir.RawWidth.width32))
+	expectImmediateStore(halves, form: X64Form.storeBaseDisp32Imm32, aux: 40, imm: -1, value: ones)
 	// The byte of 200 is the signed -56.
-	let bytes = storingCode(p, f: constantByteStorer(bytesId, value: 200))
+	let bytes = storingCode(p, f: constantRawStorer(bytesId, value: 200, width: ir.RawWidth.width8))
 	expectImmediateStore(bytes, form: X64Form.storeBaseDispImm8, aux: 40, imm: -56, value: 200)
 	expectImmediateStore(bytes, form: X64Form.storeBaseIndex1DispImm8, aux: 0, imm: -56, value: 200)
 	expectImmediateStore(storingCode(p, f: constantElementStorer(elementId, value: 7)), form: X64Form.storeBaseIndex8DispImm32, aux: 0, imm: 7, value: 7)
@@ -813,11 +829,30 @@ test 'every store of a 0 takes the zero register on arm64'
 		end 'bases'
 		if not found then panic("no str of xzr at {offset}")
 	end 'stores'
-	for r in 0 upto target.arm64FirstVector 'registers'
-		var move = ByteArray.create(0)
-		encodeArm64MovzRegImm(move, dest: target.arm64RegisterOf(regNumOfCount(r)), imm: 0, shift: 0)
-		if holdsBytes(code, piece: move) then panic("a 0 that only stores read is moved to a register")
-	end 'registers'
+	let bytesId = addFunction(p, name: "bytes", errTy: ast.noType)
+	let releaseId = addFunction(p, name: "release", errTy: ast.noType)
+	let bytes = storingCode(p, f: constantRawStorer(bytesId, value: 0, width: ir.RawWidth.width8))
+	let released = storingCode(p, f: constantReleaser(releaseId, value: 0))
+	var byteStored = false
+	var releaseStored = false
+	for base in 0 upto target.arm64FirstVector 'addresses'
+		let address = target.arm64RegisterOf(regNumOfCount(base))
+		var byteStore = ByteArray.create(0)
+		encodeArm64StrbOff(byteStore, src: arm64ZeroRegister, base: address, disp: 40)
+		if holdsBytes(bytes, piece: byteStore) then byteStored = true
+		var release = ByteArray.create(0)
+		encodeArm64Stlr(release, src: arm64ZeroRegister, base: address)
+		if holdsBytes(released, piece: release) then releaseStored = true
+	end 'addresses'
+	if not byteStored then panic("no strb of wzr at 40")
+	if not releaseStored then panic("no stlr of xzr")
+	for stored in [code, bytes, released] 'bodies'
+		for r in 0 upto target.arm64FirstVector 'registers'
+			var move = ByteArray.create(0)
+			encodeArm64MovzRegImm(move, dest: target.arm64RegisterOf(regNumOfCount(r)), imm: 0, shift: 0)
+			if holdsBytes(stored, piece: move) then panic("a 0 that only stores read is moved to a register")
+		end 'registers'
+	end 'bodies'
 end 'every store of a 0 takes the zero register on arm64'
 
 // Shared is the accesses that the runtime's source shares a word between threads by, each kind made twice at one address:
@@ -882,9 +917,14 @@ end 'sharedTwice'
 function sharedUnit(target ast.Target, kind Shared, offset ir.Word) returns CodeUnit
 	var p = ir.irProject(target: target.clone())
 	let id = addFunction(p, name: "shared", errTy: ast.noType)
-	var fns = ir.oneFunction(sharedTwice(id, kind: kind, offset: offset))
+	return refinedUnit(p, f: sharedTwice(id, kind: kind, offset: offset), arch: target.arch)
+end 'sharedUnit'
+
+// refinedUnit is the code of f for arch after the passes that follow the source form.
+function refinedUnit(mutates p ast.Project, consumes f ir.IrFunction, arch ast.TargetArch) returns CodeUnit
+	var fns = ir.oneFunction(f)
 	var ms = ast.lendProject(p)
-	var optimizer = opt.Optimizer.new(true, arch: target.arch)
+	var optimizer = opt.Optimizer.new(true, arch: arch)
 	var own = opt.Leaves.of(0)
 	var verdicts = opt.InlineVerdicts.of(false)
 	let named = opt.NamedModules.make(opt.LoweredLists.create(0), leaves: opt.LeavesList.create(0), places: ast.ModulePlaces.new())
@@ -892,7 +932,7 @@ function sharedUnit(target ast.Target, kind Shared, offset ir.Word) returns Code
 	ast.giveBack(p, ms: ms)
 	let refined = try fns.get(0) otherwise panic("no function left")
 	return unitOf(p, f: refined.clone())
-end 'sharedUnit'
+end 'refinedUnit'
 
 // expectSharedGrowth requires the two accesses of each kind at an offset to be grown bytes of code longer than at none on
 // target, where `more` is what that growth is said to be.
@@ -1174,7 +1214,7 @@ let x64JccLast = 0x8F as Count
 function conditionalBranches(code ByteArray, arch ast.TargetArch) returns Count
 	var found = 0 as Count
 	match arch 'arch'
-		x64 then found = x64ConditionalBranches(code)
+		x64 then found = x64Escaped(code, first: x64JccFirst, last: x64JccLast)
 		arm64 then found = arm64ConditionalBranches(code)
 		wasm32 then panic("backend: wasm32 has no conditionalBranches")
 	end 'arch'
@@ -1195,14 +1235,16 @@ function arm64InstructionsOf(code ByteArray, mask Count, bits Count) returns Cou
 	return found
 end 'arm64InstructionsOf'
 
-function x64ConditionalBranches(code ByteArray) returns Count
+// x64Escaped is how many places of the code hold the escape byte and then a byte from first to last: an instruction of the
+// two-byte opcodes.
+function x64Escaped(code ByteArray, first Count, last Count) returns Count
 	var found = 0 as Count
 	for at in 1 upto code.count() 'bytes'
 		let second = codeByte(code, at: at)
-		if codeByte(code, at: at - 1) == x64JccEscape and second >= x64JccFirst and second <= x64JccLast then found = target.sum(found, b: 1)
+		if codeByte(code, at: at - 1) == x64JccEscape and second >= first and second <= last then found = target.sum(found, b: 1)
 	end 'bytes'
 	return found
-end 'x64ConditionalBranches'
+end 'x64Escaped'
 
 // bodyCode is the code of a unit past the entry check of its first function, whose branch is none of the body's.
 function bodyCode(u CodeUnit) returns ByteArray

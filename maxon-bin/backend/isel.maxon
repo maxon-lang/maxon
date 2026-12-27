@@ -235,13 +235,8 @@ export type Selector
 	function fusesBefore(f ir.IrFunction, r ir.Reg, at Count) returns bool
 		let d = try defs.get(ir.regIndex(r)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (try readCount.get(ir.regIndex(r)) otherwise panic("readCount: index out of range")) != 1 then return false
-		var k = at
-		while k > f.blockAt(irBlock).first 'back'
-			k = k - 1
-			if k == (d as Count) then return true
-			if not ir.passedOver(f.instrAt(k)) then return false
-		end 'back'
-		return false
+		let made = d as Count
+		return made >= f.blockAt(irBlock).first and made < at and ir.allPassedOver(f, first: table.successor(made), endAt: at)
 	end 'fusesBefore'
 
 	// knownLength is whether the IR register index holds the length of the array in the IR register box at the instruction
@@ -1908,9 +1903,7 @@ function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) re
 	if ir.callRuntimeArgsCount(x) == 0 or ir.callFailure(fn, x: x) != ir.noFailure then return Option.none
 	let d = try defs.get(ir.regIndex(fn.argAt(start))) otherwise panic("defs: index out of range")
 	if d == noDefAt or (d as Count) < first or (d as Count) >= at or not ir.makesOwned(fn.instrAt(d as Count)) then return Option.none
-	for k in table.successor(d as Count) upto at 'between'
-		if not ir.passedOver(fn.instrAt(k)) then return Option.none
-	end 'between'
+	if not ir.allPassedOver(fn, first: table.successor(d as Count), endAt: at) then return Option.none
 	let constants = runtimeConstantsOf(fn, defs: defs, start: start, count: ir.callRuntimeArgsCount(x))
 	let grows = match consumes runtimeShape(fn, ins: x, constants: constants) 'shape'
 		inPlace(entry, _, _) gives growsInPlace(entry)

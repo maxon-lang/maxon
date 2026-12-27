@@ -19,10 +19,12 @@
 // guard that rotation leaves, common subexpression elimination
 // (cse.maxon), which merges what moved out of a loop with what was computed before it, the elements of arrays kept in slots
 // across loops (elements.maxon), which needs the one buffer and the addresses that the two before leave, switch lowering
-// (switches.maxon), which needs the loads that the tests of a chain make merged into one register, and copy elision
-// (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move. Code motion and elimination record each
-// value they make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads
-// in a loop that has no room for it.
+// (switches.maxon), which needs the loads that the tests of a chain make merged into one register, copy elision
+// (copies.maxon), which needs the reads of one place merged to see that a copy of it is a move, and last the sinking of
+// comparisons to the branches that read them (compares.maxon), which undoes for them what motion and elimination did, and
+// runs after every pass that would merge the copies again. Code motion, elimination and the sinking record each value they
+// make live where the program did not hold it (ir.IrFunction.lengthened), which register allocation reloads in a loop
+// that has no room for it.
 
 // OptPhase is a part of the lower stage that --timings times on its own.
 export enum OptPhase
@@ -62,6 +64,8 @@ export enum OptPhase
 	// it calls for.
 	elements
 	copies
+	// compares is the comparisons sunk to their branches (compares.maxon).
+	compares
 	// sanitize is the checks of --sanitize (sanitize.maxon).
 	sanitize
 	// carries is the pass that puts carry pairs and their chains in the backend's order (carries.maxon).
@@ -104,6 +108,7 @@ export type Optimizer
 	export var cse as Cse
 	export var elements as ElementSlots
 	export var copies as Copies
+	var compares as CompareSinking
 	export var carries as CarryPairs
 	export var sanitizer as Sanitizer
 	var layout as FrameLayout
@@ -134,7 +139,7 @@ export type Optimizer
 
 	// new is the passes of a build for arch, which verifies what they leave where it says so.
 	export static function new(verifies bool, arch ast.TargetArch) returns Optimizer
-		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
+		return Optimizer{ssa: Ssa.new(), fold: Fold.new(), expander: Expander.new(), inliner: Inliner.new(), plan: InlinePlan.new(), areas: FrameAreas.new(), addrs: SlotAddrs.new(), receivers: ReceiverPlaces.new(), boxes: BoxSlots.new(), splitDebug: SplitDebug.new(), joins: BoxJoins.new(), frames: ArrayFrames.new(), params: ParamFrames.new(), rotator: Rotator.new(), unroller: Unroller.new(), licm: Licm.new(arch), cse: Cse.new(arch), elements: ElementSlots.new(), copies: Copies.new(), compares: CompareSinking.new(), carries: CarryPairs.new(), sanitizer: Sanitizer.new(), layout: FrameLayout.new(), trim: ir.BodyTrim.new(), threader: Threader.new(), buffers: BufferSplit.new(), converter: Converter.new(), switches: Switches.new(), lone: ir.LoneJumps.new(), analysis: Analysis.new(), facts: LoopFacts.new(), verifies: verifies, ownership: OwnershipCheck.new(), debugFlow: ir.Flow.new(), readGuards: ReadGuards.new(), keptFailures: KeptFailures.new(), clock: table.PhaseClock.off(), shares: table.Shares.make(Option.none)}
 	end 'new'
 
 	// looks are what the inline of the module asked of the functions it calls.
@@ -282,9 +287,11 @@ function splitAccesses(mutates o Optimizer, mutates f ir.IrFunction)
 end 'splitAccesses'
 
 // mergeCommon merges what f computes twice (cse.maxon), whose dominators and loop facts o.analysis and o.facts hold.
-function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction)
+// writes says to write the numbers that known conditions are, which the measure of a copy leaves out: a constant counts
+// as an operation of the copy's size, and one written here lets a comparison fuse, which makes the code smaller.
+function mergeCommon(mutates o Optimizer, mutates f ir.IrFunction, writes bool)
 	let decidedBefore = o.cse.decided
-	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts)
+	o.cse.eliminate(f, analysis: o.analysis, facts: o.facts, writes: writes)
 	o.checked(f, phase: OptPhase.cse)
 	// A test that a proven index decided leaves a join of constants and a branch on it, which the fold removes.
 	if o.cse.decided != decidedBefore then threadAndFold(o, f: f, raises: true)
@@ -364,7 +371,7 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 			reanalyze(o, f: f)
 		end 'hoisted'
 	end 'loops'
-	mergeCommon(o, f: f)
+	mergeCommon(o, f: f, writes: true)
 	if o.analysis.flow.graph.retreatFrom.count() > 0 'elements'
 		reanalyze(o, f: f)
 		if o.elements.promote(f, analysis: o.analysis, facts: o.facts) 'kept'
@@ -390,6 +397,8 @@ function refine(mutates o Optimizer, mutates f ir.IrFunction, tt ast.TypeSlot, t
 	if o.lone.any(f) then threadAndFold(o, f: f, raises: true)
 	if o.copies.elide(f, tt: tt, types: types, b: b, ft: ft, funcReads: funcReads) then o.checked(f, phase: OptPhase.copies)
 	o.lap(OptPhase.copies)
+	if o.compares.sink(f) then o.checked(f, phase: OptPhase.compares)
+	o.lap(OptPhase.compares)
 	backendOrder(o, f: f)
 end 'refine'
 

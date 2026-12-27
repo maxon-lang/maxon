@@ -34,7 +34,7 @@ function eliminated(mutates f ir.IrFunction) returns Cse
 	var facts = LoopFacts.new()
 	facts.find(f, flow: analysis.flow)
 	var cse = Cse.new(ast.TargetArch.x64)
-	cse.eliminate(f, analysis: analysis, facts: facts)
+	cse.eliminate(f, analysis: analysis, facts: facts, writes: true)
 	return cse
 end 'eliminated'
 
@@ -212,3 +212,94 @@ test 'a keyed instruction hashes under the process seed, as the fold of what it 
 	end 'instrs'
 	if checked != 2 then panic("{checked} of the two instructions were hashed")
 end 'a keyed instruction hashes under the process seed, as the fold of what it computes and the version of memory it reads'
+
+// expectConstant holds the register r of f to being given by a constant of the value.
+function expectConstant(f ir.IrFunction, r ir.Reg, value ir.Word, label String)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).dst != r then continue 'instrs'
+		if f.instrs.get(k).op != ir.Opcode.opConst or ir.constValue(f.instrs.get(k)) != value then panic("{label}: %{r} is not the constant {value}")
+		return
+	end 'instrs'
+	panic("{label}: nothing defines %{r}")
+end 'expectConstant'
+
+// passed is the argument that the edge of block b's branch on the side that holds says passes first.
+function passed(f ir.IrFunction, b Count, holds bool) returns ir.Reg
+	let t = f.blockAt(b).term.clone()
+	return f.argAt(ir.branchTrueArgsStart(t) if holds else ir.branchFalseArgsStart(t))
+end 'passed'
+
+// instrOf is the instruction of f that defines r.
+function instrOf(f ir.IrFunction, r ir.Reg) returns ir.Instr
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).dst == r then return f.instrs.get(k).clone()
+	end 'instrs'
+	panic("nothing defines %{r}")
+end 'instrOf'
+
+test 'each edge of a branch passes a comparison that is its condition as the number of its side'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let passedTo = s.b.block()
+	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
+	s.b.branchWith(s.entry, cond: above, ifTrue: passedTo, trueArgs: ir.regs1(above), ifFalse: passedTo, falseArgs: ir.regs1(above))
+	_ = s.b.returnsParam(passedTo)
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	expectConstant(f, r: passed(f, b: 0, holds: true), value: 1, label: "the true edge")
+	expectConstant(f, r: passed(f, b: 0, holds: false), value: 0, label: "the false edge")
+end 'each edge of a branch passes a comparison that is its condition as the number of its side'
+
+test 'a read of a comparison on a side of a branch on it reads the number of the side'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let yes = s.b.block()
+	let no = s.b.block()
+	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
+	s.b.branchWith(s.entry, cond: above, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	let sum = s.b.bin(yes, op: ir.BinOp.binAdd, left: above, right: s.x, fail: ir.noBlock)
+	s.b.b.terminate(yes, t: ir.newRet(sum))
+	s.b.b.terminate(no, t: ir.newRet(above))
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	expectConstant(f, r: ir.binLeft(instrOf(f, r: sum)), value: 1, label: "the sum on the true side")
+	expectConstant(f, r: ir.retValue(f.blockAt(2).term), value: 0, label: "the return on the false side")
+end 'a read of a comparison on a side of a branch on it reads the number of the side'
+
+test 'a branch on a word that is no truth says what the word is only where it fails'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let yes = s.b.block()
+	let no = s.b.block()
+	let got = s.b.param(yes)
+	let missed = s.b.param(no)
+	s.b.branchWith(s.entry, cond: s.x, ifTrue: yes, trueArgs: ir.regs1(s.x), ifFalse: no, falseArgs: ir.regs1(s.x))
+	let kept = s.b.bin(yes, op: ir.BinOp.binAdd, left: got, right: s.x, fail: ir.noBlock)
+	s.b.b.terminate(yes, t: ir.newRet(kept))
+	let other = s.b.bin(no, op: ir.BinOp.binSub, left: missed, right: s.x, fail: ir.noBlock)
+	s.b.b.terminate(no, t: ir.newRet(other))
+	var f = s.b.b.finish()
+	_ = eliminated(f)
+	if passed(f, b: 0, holds: true) != s.x then panic("the true edge passes a number for a word that is no truth")
+	if ir.binRight(instrOf(f, r: kept)) != s.x then panic("the true side reads a number for a word that is no truth")
+	expectConstant(f, r: passed(f, b: 0, holds: false), value: 0, label: "the false edge")
+	expectConstant(f, r: ir.binRight(instrOf(f, r: other)), value: 0, label: "the difference on the false side")
+end 'a branch on a word that is no truth says what the word is only where it fails'
+
+test 'a check that reads a comparison its path decides still says that it passed'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let yes = s.b.block()
+	let no = s.b.block()
+	let failed = s.b.block()
+	let above = s.b.cmp(s.entry, op: ir.CmpOp.cmpGt, left: s.x, right: s.y)
+	s.b.branchWith(s.entry, cond: above, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	_ = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
+	let again = s.b.bin(yes, op: ir.BinOp.binAdd, left: s.x, right: above, fail: failed)
+	s.b.b.terminate(yes, t: ir.newRet(again))
+	s.b.returnsConstant(no, value: 9)
+	s.b.returnsConstant(failed, value: 7)
+	var f = s.b.b.finish()
+	let cse = eliminated(f)
+	if cse.merged != 1 then panic("{cse.merged} instructions merged: the second of two equal checked sums cannot fail")
+end 'a check that reads a comparison its path decides still says that it passed'

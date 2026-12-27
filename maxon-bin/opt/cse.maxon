@@ -28,7 +28,11 @@
 //
 // A segment that starts a block which only one side of a branch enters knows the branch's condition, true or false,
 // everywhere it dominates, as the table knows what was computed: a branch below it on the same condition becomes a jump to
-// the side it takes, and the editor leaves out the blocks that only the other side reached.
+// the side it takes, and the editor leaves out the blocks that only the other side reached. A read of a condition known there,
+// other than by a check, reads the number it is, from a constant made right before the read: 0 where it fails, and 1 where
+// it holds and its definition gives a truth (ir.givesTruth), since a branch on any other word says only that it is not 0.
+// An argument that a branch's own edge passes is known in the same way, by the side it is on, so a comparison passed on
+// along its branch is read by the branch alone and fuses into it.
 //
 // What the walk knows also proves indexes below lengths, as unsigned words, everywhere a segment dominates: a branch's
 // condition that is such a comparison, on the side where it says so, and a parameter of a block that each edge into it
@@ -103,6 +107,14 @@ export type Cse
 	var known as Array with Decided
 	var learned as ir.RegList
 	var learnedMarks as Array with Count
+	// writesKnown is whether a read of a condition known where it is reads the number it is.
+	var writesKnown as bool
+	// The terminators that read a condition known where they are, which are written once the walk is done, since it reads
+	// the terminators of the blocks behind it: each one's block, where its pairs start, and each pair's register and number.
+	var knownTerms as Array with Count
+	var knownStarts as Array with Count
+	var knownRegs as ir.RegList
+	var knownWords as ir.WordList
 	// The comparison decidedOnPath is asked of, the one it found in the table, and the instruction it looks that one up by.
 	var asked as Condition
 	var pathFact as Condition
@@ -128,12 +140,13 @@ export type Cse
 	let arch as ast.TargetArch
 
 	export static function new(arch ast.TargetArch) returns Cse
-		return Cse{arch: arch, passed: PassedSums.new(), passedMarks: Array.create(0), leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
+		return Cse{arch: arch, passed: PassedSums.new(), passedMarks: Array.create(0), leastReg: ir.RegList.create(0), leastBy: Array.create(0), leastMarks: Array.create(0), provenSlack: Array.create(0), decided: 0, merged: 0, editor: Editor.new(), entry: Array.create(0), exit: Array.create(0), outsideEntry: Array.create(0), outsideExit: Array.create(0), versions: 0, repl: ir.RegList.create(0), replaced: false, slotInstr: Array.create(0), slotVersion: Array.create(0), slotStamp: Array.create(0), stamp: 0, mask: 0, filled: Array.create(0), stack: Array.create(0), cursor: Array.create(0), marks: Array.create(0), regs: ir.RegList.create(0), constant: Array.create(0), constantValue: Array.create(0), foldedAt: Array.create(0), reads: Array.create(0), known: Array.create(0), learned: ir.RegList.create(0), learnedMarks: Array.create(0), writesKnown: false, knownTerms: Array.create(0), knownStarts: Array.create(0), knownRegs: ir.RegList.create(0), knownWords: ir.WordList.create(0), asked: Condition.new(), pathFact: Condition.new(), probe: ir.Instr.make(ir.Opcode.opCmp), provenIndex: ir.RegList.create(0), provenLength: ir.RegList.create(0), provenMarks: Array.create(0)}
 	end 'new'
 
 	// eliminate removes the redundant instructions of f, which is in SSA form and keeps the verifier's rules, and which
-	// analysis and facts describe.
-	export function eliminate(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts)
+	// analysis and facts describe. writes says to write the number that a known condition is where it is read.
+	export function eliminate(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts, writes bool)
+		writesKnown = writes
 		self.version(analysis, facts: facts)
 		self.startTable(f)
 		repl.clear()
@@ -155,8 +168,13 @@ export type Cse
 		leastMarks.clear()
 		passed.truncate(0)
 		passedMarks.clear()
+		knownTerms.clear()
+		knownStarts.clear()
+		knownRegs.clear()
+		knownWords.clear()
 		editor.begin(f)
 		self.walk(f, analysis: analysis, facts: facts)
+		self.writeTerms(f, analysis: analysis)
 		if not editor.changed then return
 		if replaced and f.keepsSpans then ir.renameBound(f, repl: repl)
 		editor.finish(f)
@@ -441,8 +459,133 @@ export type Cse
 			let b = analysis.flow.segBlockAt(s)
 			f.renameTermReadsAt(b, names: repl)
 		end 'term'
-		if not analysis.flow.endsInFailure(s) then self.takeKnownSide(f, b: analysis.flow.segBlockAt(s))
+		if writesKnown and learned.count() > 0 then self.readKnown(f, s: s, analysis: analysis)
+		if analysis.flow.endsInFailure(s) then return
+		self.takeKnownSide(f, b: analysis.flow.segBlockAt(s))
+		if writesKnown then self.noteKnownTerm(f, b: analysis.flow.segBlockAt(s), analysis: analysis)
 	end 'enter'
+
+	// knownWord is the number that the path says the register r is, where it says.
+	function knownWord(f ir.IrFunction, r ir.Reg, analysis Analysis) returns Option with ir.Word
+		let said = table.itemAt(known, at: ir.regIndex(r))
+		if said == Decided.unknown or f.regAt(ir.regIndex(r)) != ir.IrKind.kindScalar then return Option.none
+		if said == Decided.fails then return Option.some(0 as ir.Word)
+		if not self.isTruth(f, r: r, analysis: analysis) then return Option.none
+		return Option.some(1 as ir.Word)
+	end 'knownWord'
+
+	// isTruth is whether the operation that defines r gives 0 or 1.
+	function isTruth(f ir.IrFunction, r ir.Reg, analysis Analysis) returns bool
+		let at = analysis.flow.defs.instrAt(ir.regIndex(r))
+		return at != ir.noDef and ir.givesTruth(f.instrAt(at as Count))
+	end 'isTruth'
+
+	// readKnown makes each instruction of segment s that stays read the number that a register it reads is known to be. It
+	// runs once the segment is walked, since an instruction that the walk removes must get no copy.
+	function readKnown(mutates self, mutates f ir.IrFunction, s Count, analysis Analysis)
+		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			if editor.isRemoved(k) then continue 'instrs'
+			// A replaced check reads as removed, and the segment after it would not learn that it passed.
+			if ir.instrCanFail(f.instrAt(k)) then continue 'instrs'
+			regs.clear()
+			ir.instrReads(f, x: f.instrAt(k), out: regs)
+			var found = false
+			for i in 0 upto regs.count() 'reads'
+				let r = try regs.get(i) otherwise panic("opt: a read past the list")
+				// A register read twice is named at the first of its reads.
+				if self.canon(r) != r then continue 'reads'
+				let word = self.knownWord(f, r: r, analysis: analysis)
+				if not word.isSome() then continue 'reads'
+				let c = f.newReg(ir.IrKind.kindScalar)
+				editor.replace(k, x: ir.newConst(c, value: word.unwrap()))
+				self.name(r, to: c)
+				found = true
+			end 'reads'
+			if not found then continue 'instrs'
+			editor.replace(k, x: ir.renamedCopy(f, x: f.instrAt(k).clone(), names: repl))
+			self.unname()
+		end 'instrs'
+	end 'readKnown'
+
+	// name makes a read of r read to, until unname.
+	function name(mutates self, r ir.Reg, to ir.Reg)
+		try repl.set(ir.regIndex(r), value: to) otherwise panic("repl: index out of range")
+	end 'name'
+
+	// unname makes repl, which the walk has named the registers of regs in for one instruction or terminator, give each of
+	// them itself again.
+	function unname(mutates self)
+		for i in 0 upto regs.count() 'named'
+			let r = try regs.get(i) otherwise panic("opt: a named register past the list")
+			self.name(r, to: r)
+		end 'named'
+	end 'unname'
+
+	// noteKnownTerm keeps the terminator of block b for writeTerms where it reads a register the path knows, or is a branch
+	// one of whose edges passes its condition.
+	function noteKnownTerm(mutates self, f ir.IrFunction, b Count, analysis Analysis)
+		regs.clear()
+		ir.termReads(f, t: f.blockAt(b).term, out: regs)
+		let start = knownRegs.count()
+		var passesCond = false
+		let branches = f.blockAt(b).term.kind == ir.TermKind.termBranch
+		for i in 0 upto regs.count() 'reads'
+			let r = regs.get(i)
+			// A branch's condition is its first read.
+			if branches and i > 0 and r == ir.branchCond(f.blockAt(b).term) then passesCond = true
+			let word = self.knownWord(f, r: r, analysis: analysis)
+			if not word.isSome() then continue 'reads'
+			knownRegs.push(r)
+			knownWords.push(word.unwrap())
+		end 'reads'
+		if knownRegs.count() == start and not passesCond then return
+		knownTerms.push(b)
+		knownStarts.push(start)
+	end 'noteKnownTerm'
+
+	// writeTerms makes each terminator noted read the numbers its registers are, from constants at the end of its block:
+	// its value, and the arguments of each edge, on which the branch's own condition is the number of the edge's side.
+	function writeTerms(mutates self, mutates f ir.IrFunction, analysis Analysis)
+		for i in 0 upto knownTerms.count() 'terms'
+			let b = table.itemAt(knownTerms, at: i)
+			let stop = table.itemAt(knownStarts, at: i + 1) if i + 1 < knownTerms.count() else knownRegs.count()
+			regs.clear()
+			for j in table.itemAt(knownStarts, at: i) upto stop 'pairs'
+				let r = try knownRegs.get(j) otherwise panic("opt: a known register past the list")
+				if self.canon(r) != r then continue 'pairs'
+				let word = try knownWords.get(j) otherwise panic("opt: a known word past the list")
+				self.name(r, to: editor.appendConst(f, b: b, v: word))
+				regs.push(r)
+			end 'pairs'
+			self.writeEdges(f, b: b, analysis: analysis)
+			let kind = f.blockAt(b).term.kind
+			// A return or a throw reads its value alone, which no edge passes.
+			if kind == ir.TermKind.termRet or kind == ir.TermKind.termThrow then f.renameTermReadsAt(b, names: repl)
+			self.unname()
+		end 'terms'
+	end 'writeTerms'
+
+	// writeEdges makes the arguments of block b's edges read the registers as repl names them, and a branch's condition that
+	// an edge of it passes, where the path does not know it, as the number of the edge's side.
+	function writeEdges(mutates self, mutates f ir.IrFunction, b Count, analysis Analysis)
+		var cond = ir.noReg
+		if f.blockAt(b).term.kind == ir.TermKind.termBranch 'branch'
+			let c = ir.branchCond(f.blockAt(b).term)
+			if self.canon(c) == c and f.regAt(ir.regIndex(c)) == ir.IrKind.kindScalar then cond = c
+		end 'branch'
+		ir.visitBlock(editor.edges, f: f, b: b)
+		var renamed = false
+		for e in 0 upto editor.edges.out.count() 'edges'
+			// A branch's edges are the true one and then the false one.
+			if cond != ir.noReg and editor.passes(f, i: e, r: cond) and (e > 0 or self.isTruth(f, r: cond, analysis: analysis)) 'own'
+				let side = 1 as ir.Word if e == 0 else 0 as ir.Word
+				self.name(cond, to: editor.appendConst(f, b: b, v: side))
+			end 'own'
+			if editor.renameEdge(f, i: e, names: repl) then renamed = true
+			if cond != ir.noReg then self.name(cond, to: cond)
+		end 'edges'
+		if renamed then editor.storeEdges(f, b: b)
+	end 'writeEdges'
 
 	// learnBranch records what the branch into the segment s says of its condition, where s starts a block that the branch
 	// alone enters: the condition holds on its true side and not on its false one, everywhere that s dominates.

@@ -83,29 +83,27 @@ function signedLow(value FullRangeInt, most FullRangeInt) returns FullRangeInt
 	return try low - span - 1 otherwise panic("backend: a field as wide as a word")
 end 'signedLow'
 
+// arm64StoreSource is the register operand whose bytes a store writes.
+let arm64StoreSource = 0 as Count
+
 // arm64StoreZero is storeConstant on arm64: the zero register takes the place of a register that holds 0.
 function arm64StoreZero(mutates fn MirFunction, k Count, defAt project.CountList) returns Option with MReg
-	let found = arm64StoredOperand(fn.instrAt(k))
-	if not found.isSome() then return Option.none
-	let at = found.unwrap()
-	let src = operandAt(fn.instrAt(k), index: at)
+	if not arm64StoresRegister(fn.instrAt(k)) then return Option.none
+	let src = operandAt(fn.instrAt(k), index: arm64StoreSource)
 	if not isVirtual(src) then return Option.none
 	let definition = table.itemAt(defAt, at: vregIndex(src))
 	// A movz is the one move that makes a 0 (arm64ConstantInto).
 	if definition == noDefinition or not isArm64Form(fn.instrAt(definition), form: Arm64Form.movzRegImm) or fn.instrAt(definition).imm != 0 then return Option.none
 	var stored = fn.instrAt(k).clone()
-	setOperand(stored, index: at, r: arm64PhysReg(arm64ZeroRegister))
+	setOperand(stored, index: arm64StoreSource, r: arm64PhysReg(arm64ZeroRegister))
 	try fn.instrs.set(k, value: stored) otherwise panic("backend: an instruction past the function's")
 	return Option.some(src)
 end 'arm64StoreZero'
 
-// arm64StoredOperand is which operand of x is the general register whose bytes it stores, or none where it stores none.
-function arm64StoredOperand(x MInstr) returns Option with Count
-	if isArm64Form(x, form: Arm64Form.str64Off) or isArm64Form(x, form: Arm64Form.str64Unscaled) or isArm64Form(x, form: Arm64Form.str64Idx) or isArm64Form(x, form: Arm64Form.str64Idx1) or isArm64Form(x, form: Arm64Form.str64PageOff) then return Option.some(0)
-	if isArm64Form(x, form: Arm64Form.str32Off) or isArm64Form(x, form: Arm64Form.str32Unscaled) or isArm64Form(x, form: Arm64Form.str32Idx) then return Option.some(0)
-	if isArm64Form(x, form: Arm64Form.strhOff) or isArm64Form(x, form: Arm64Form.strhUnscaled) or isArm64Form(x, form: Arm64Form.strhIdx) then return Option.some(0)
-	if isArm64Form(x, form: Arm64Form.strbOff) or isArm64Form(x, form: Arm64Form.strbUnscaled) or isArm64Form(x, form: Arm64Form.strbIdx) or isArm64Form(x, form: Arm64Form.stlr) then return Option.some(0)
-	// A store-exclusive defines its status first.
-	if isArm64Form(x, form: Arm64Form.stlxr) then return Option.some(1)
-	return Option.none
-end 'arm64StoredOperand'
+// arm64StoresRegister is whether x is a store of a general register.
+function arm64StoresRegister(x MInstr) returns bool
+	if isArm64Form(x, form: Arm64Form.str64Off) or isArm64Form(x, form: Arm64Form.str64Unscaled) or isArm64Form(x, form: Arm64Form.str64Idx) or isArm64Form(x, form: Arm64Form.str64Idx1) then return true
+	if isArm64Form(x, form: Arm64Form.str32Off) or isArm64Form(x, form: Arm64Form.str32Unscaled) or isArm64Form(x, form: Arm64Form.str32Idx) then return true
+	if isArm64Form(x, form: Arm64Form.strhOff) or isArm64Form(x, form: Arm64Form.strhUnscaled) or isArm64Form(x, form: Arm64Form.strhIdx) then return true
+	return isArm64Form(x, form: Arm64Form.strbOff) or isArm64Form(x, form: Arm64Form.strbUnscaled) or isArm64Form(x, form: Arm64Form.strbIdx) or isArm64Form(x, form: Arm64Form.stlr)
+end 'arm64StoresRegister'

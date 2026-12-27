@@ -1,0 +1,120 @@
+// A branch on a comparison is the compare and the conditional branch, with no truth made in a register (setcc on x64, cset on
+// arm64), where the comparison is read only by branches, passed on along its own branch, or made apart from the branch that
+// reads it (opt/cse.maxon, opt/compares.maxon).
+
+// x64's setcc is 0F and 90 to 9F.
+let x64SetccFirst = 0x90 as Count
+
+let x64SetccLast = 0x9F as Count
+
+// arm64's cset is csinc of the zero register twice.
+let arm64CsetMask = 0xFFFF0FE0 as Count
+
+let arm64Cset = 0x9A9F07E0 as Count
+
+// truths is how many instructions of the code of a function of an architecture make a condition a number.
+function truths(code ByteArray, arch ast.TargetArch) returns Count
+	var found = 0 as Count
+	match arch 'arch'
+		x64 then found = x64Escaped(code, first: x64SetccFirst, last: x64SetccLast)
+		arm64 then found = arm64InstructionsOf(code, mask: arm64CsetMask, bits: arm64Cset)
+		wasm32 then panic("backend: wasm32 has no truths")
+	end 'arch'
+	return found
+end 'truths'
+
+// Shape is a function of two words whose comparison a branch reads in a way that needs the optimizer to fuse the two, or
+// beside another read that keeps the truth.
+enum Shape
+	// passedOn is `x >= 48 and x <= 57`: the first comparison's truth is what its branch passes on where it fails.
+	passedOn
+	// readTwice is one comparison with a constant that the branches of two blocks read.
+	readTwice
+	// apart is a comparison of the two words with a sum, which sets the flags, between it and its branch.
+	apart
+	// returned is a comparison that a branch reads and the function returns.
+	returned
+end 'Shape'
+
+// shapeFunction is main of p, of the shape.
+function shapeFunction(mutates p ast.Project, shape Shape) returns ir.IrFunction
+	let decl = ir.interpFunction(p, name: "main", convs: ir.ConvList from [ast.Convention.convLet, ast.Convention.convLet])
+	var builder = ir.Builder.new()
+	builder.start(decl, name: "", paramCount: 2)
+	var built = ir.BpFn.of(builder, decl: decl)
+	let entry = built.block()
+	let x = built.loadedParam(entry, param: 0)
+	let y = built.loadedParam(entry, param: 1)
+	match shape 'shape'
+		passedOn then shapePassedOn(built, entry: entry, x: x)
+		readTwice then shapeReadAgain(built, entry: entry, x: x, y: y, returned: false)
+		apart then shapeApart(built, entry: entry, x: x, y: y)
+		returned then shapeReadAgain(built, entry: entry, x: x, y: y, returned: true)
+	end 'shape'
+	return built.b.finish()
+end 'shapeFunction'
+
+function shapePassedOn(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg)
+	let upper = built.block()
+	let done = built.block()
+	let zero = built.konst(entry, value: 48)
+	let atLeast = built.cmp(entry, op: ir.CmpOp.cmpGe, left: x, right: zero)
+	built.branchWith(entry, cond: atLeast, ifTrue: upper, trueArgs: ir.RegList.create(0), ifFalse: done, falseArgs: ir.regs1(atLeast))
+	let nine = built.konst(upper, value: 57)
+	let atMost = built.cmp(upper, op: ir.CmpOp.cmpLe, left: x, right: nine)
+	built.jumpTo(upper, target: done, args: ir.regs1(atMost))
+	_ = built.returnsParam(done)
+end 'shapePassedOn'
+
+// shapeReadAgain reads `x == 3` twice: the entry's branch on it goes to a side that writes x at the address y and one that
+// does not, and where they meet the comparison is returned, or branched on once more.
+function shapeReadAgain(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg, returned bool)
+	let writes = built.block()
+	let skips = built.block()
+	let met = built.block()
+	let three = built.konst(entry, value: 3)
+	let isThree = built.cmp(entry, op: ir.CmpOp.cmpEq, left: x, right: three)
+	built.branchWith(entry, cond: isThree, ifTrue: writes, trueArgs: ir.RegList.create(0), ifFalse: skips, falseArgs: ir.RegList.create(0))
+	built.b.emit(writes, i: ir.newStoreRaw(y, src: x, width: ir.RawWidth.width64))
+	built.jumpTo(writes, target: met, args: ir.RegList.create(0))
+	built.jumpTo(skips, target: met, args: ir.RegList.create(0))
+	if returned 'kept'
+		built.b.terminate(met, t: ir.newRet(isThree))
+		return
+	end 'kept'
+	let yes = built.block()
+	let no = built.block()
+	built.branchWith(met, cond: isThree, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	built.returnsConstant(yes, value: 7)
+	built.returnsConstant(no, value: 9)
+end 'shapeReadAgain'
+
+function shapeApart(mutates built ir.BpFn, entry ir.BlockID, x ir.Reg, y ir.Reg)
+	let yes = built.block()
+	let no = built.block()
+	let below = built.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: y)
+	let both = built.bin(entry, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
+	built.branchWith(entry, cond: below, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	built.b.terminate(yes, t: ir.newRet(both))
+	built.returnsConstant(no, value: 9)
+end 'shapeApart'
+
+// expectFused requires the code of the shape to hold made truths and conditional branches on both targets.
+function expectFused(shape Shape, made Count, branches Count)
+	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		var p = ir.irProject(target: machine.clone())
+		let shaped = shapeFunction(p, shape: shape)
+		let code = bodyCode(refinedUnit(p, f: shaped, arch: machine.arch))
+		let found = truths(code, arch: machine.arch)
+		let jumps = conditionalBranches(code, arch: machine.arch)
+		if found != made or jumps != branches then panic("{shape.name} on {machine.name()}: {found} truths and {jumps} conditional branches, not {made} and {branches}")
+	end 'targets'
+end 'expectFused'
+
+test 'a branch on a comparison that the optimizer can fuse with it makes no truth'
+	// The returned `x <= 57` is the one truth made: `x >= 48` is 0 where its branch passes it on.
+	expectFused(Shape.passedOn, made: 1, branches: 1)
+	expectFused(Shape.readTwice, made: 0, branches: 2)
+	expectFused(Shape.apart, made: 0, branches: 1)
+	expectFused(Shape.returned, made: 1, branches: 1)
+end 'a branch on a comparison that the optimizer can fuse with it makes no truth'

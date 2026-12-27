@@ -1,0 +1,164 @@
+// The sinking of comparisons to the branches that read them (compares.maxon): each branch of a comparison with a constant
+// takes a copy of it, a comparison of two words is copied only past what stands before the branch of its own block and
+// calls nothing, and one that anything but a branch reads stays.
+
+// TwoWords is a function of two words being built, x and y, which its entry reads.
+type TwoWords
+	var b as ir.BpFn
+	var entry as ir.BlockID
+	var x as ir.Reg
+	var y as ir.Reg
+
+	static function start(mutates p ast.Project) returns TwoWords
+		var b = ir.BpFn.new(p)
+		let entry = b.block()
+		let words = twoParams(b, block: entry)
+		return TwoWords{b: b, entry: entry, x: table.itemAt(words, at: 0), y: table.itemAt(words, at: 1)}
+	end 'start'
+end 'TwoWords'
+
+// ownCompare is whether block b of f ends in a branch on a comparison made in it that fuses into that branch.
+function ownCompare(f ir.IrFunction, b Count) returns bool
+	let t = f.blockAt(b).term.clone()
+	if t.kind != ir.TermKind.termBranch then panic("block {b} ends in no branch")
+	let endAt = f.blockAt(b).endAt
+	for k in f.blockAt(b).first upto endAt 'instrs'
+		if f.instrAt(k).dst == ir.branchCond(t) then return f.instrAt(k).op == ir.Opcode.opCmp and ir.allPassedOver(f, first: table.successor(k), endAt: endAt)
+	end 'instrs'
+	return false
+end 'ownCompare'
+
+// gives is whether an instruction of f gives r.
+function gives(f ir.IrFunction, r ir.Reg) returns bool
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).dst == r then return true
+	end 'instrs'
+	return false
+end 'gives'
+
+function comparesOf(f ir.IrFunction) returns Count
+	var found = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == ir.Opcode.opCmp then found = table.successor(found)
+	end 'instrs'
+	return found
+end 'comparesOf'
+
+test 'a comparison with a constant that the branches of two blocks read is made again in each'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let first = s.b.block()
+	let second = s.b.block()
+	let yes = s.b.block()
+	let no = s.b.block()
+	let three = s.b.konst(s.entry, value: 3)
+	let isThree = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.x, right: three)
+	s.b.branchWith(s.entry, cond: isThree, ifTrue: first, trueArgs: ir.RegList.create(0), ifFalse: second, falseArgs: ir.RegList.create(0))
+	s.b.b.terminate(first, t: ir.newBranch(isThree, ifTrue: yes, ifFalse: no))
+	s.b.b.terminate(second, t: ir.newBranch(isThree, ifTrue: no, ifFalse: yes))
+	s.b.returnsConstant(yes, value: 7)
+	s.b.returnsConstant(no, value: 9)
+	var f = s.b.b.finish()
+	var sinking = CompareSinking.new()
+	if not sinking.sink(f) then panic("the pass sank nothing")
+	if comparesOf(f) != 3 then panic("{comparesOf(f)} comparisons, not one for each branch")
+	for b in [0 as Count, 1, 2] 'branches'
+		if not ownCompare(f, b: b) then panic("the branch of block {b} reads a comparison made elsewhere")
+	end 'branches'
+end 'a comparison with a constant that the branches of two blocks read is made again in each'
+
+// Between is what stands between a comparison and the branch on it: a sum, which calls nothing, a call or a drop.
+enum Between
+	sum
+	call
+	drop
+end 'Between'
+
+// comparisonAt is where branchedPast's comparison stands, past the loads of the two words.
+let comparisonAt = 2 as Count
+
+// branchedPast is a function whose entry compares its two words, does between and branches on the comparison.
+function branchedPast(mutates p ast.Project, between Between) returns ir.IrFunction
+	var s = TwoWords.start(p)
+	let yes = s.b.block()
+	let no = s.b.block()
+	let below = s.b.cmp(s.entry, op: ir.CmpOp.cmpLt, left: s.x, right: s.y)
+	match between 'between'
+		sum then _ = s.b.bin(s.entry, op: ir.BinOp.binAdd, left: s.x, right: s.y, fail: ir.noBlock)
+		call then s.b.b.emit(s.entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtStrByteAt, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false))
+		drop then s.b.b.emit(s.entry, i: ir.newDrop(s.x, ty: ir.indexOf(0), shell: false))
+	end 'between'
+	s.b.branchWith(s.entry, cond: below, ifTrue: yes, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+	s.b.returnsConstant(yes, value: 7)
+	s.b.returnsConstant(no, value: 9)
+	return s.b.b.finish()
+end 'branchedPast'
+
+test 'a comparison of two words is made again past what stands before the branch of its block'
+	var p = ir.irProject()
+	var f = branchedPast(p, between: Between.sum)
+	var sinking = CompareSinking.new()
+	if not sinking.sink(f) then panic("the pass sank nothing")
+	if comparesOf(f) != 1 or not ownCompare(f, b: 0) then panic("the comparison is not right before its branch alone")
+end 'a comparison of two words is made again past what stands before the branch of its block'
+
+test 'a comparison of two words that a branch of another block reads, or that is returned, stays'
+	var p = ir.irProject()
+	var s = TwoWords.start(p)
+	let tested = s.b.block()
+	let returned = s.b.block()
+	let no = s.b.block()
+	let below = s.b.cmp(s.entry, op: ir.CmpOp.cmpLt, left: s.x, right: s.y)
+	let same = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.x, right: s.y)
+	s.b.branchWith(s.entry, cond: same, ifTrue: tested, trueArgs: ir.RegList.create(0), ifFalse: returned, falseArgs: ir.RegList.create(0))
+	s.b.b.terminate(tested, t: ir.newBranch(below, ifTrue: no, ifFalse: returned))
+	s.b.b.terminate(returned, t: ir.newRet(same))
+	s.b.returnsConstant(no, value: 9)
+	var f = s.b.b.finish()
+	var sinking = CompareSinking.new()
+	if sinking.sink(f) then panic("the pass sank {sinking.sunk} comparisons")
+end 'a comparison of two words that a branch of another block reads, or that is returned, stays'
+
+test 'a comparison of two words stays where a call or a drop stands before the branch of its block'
+	for between in [Between.call, Between.drop] 'cases'
+		var p = ir.irProject()
+		var f = branchedPast(p, between: between)
+		var sinking = CompareSinking.new()
+		if sinking.sink(f) then panic("the pass sank a comparison of two words past a {between.name}")
+	end 'cases'
+end 'a comparison of two words stays where a call or a drop stands before the branch of its block'
+
+test 'a binding of a comparison that is sunk is ended'
+	var p = ir.irProject()
+	var f = branchedPast(p, between: Between.sum)
+	keepSpans(f)
+	let bound = ir.declaredLocal(f, name: "below", slot: ir.noBinding)
+	ir.holdIn(f, binding: bound, r: f.instrAt(comparisonAt).dst, block: 0, offset: table.successor(comparisonAt))
+	var sinking = CompareSinking.new()
+	if not sinking.sink(f) then panic("the pass sank nothing")
+	// The end stands where the comparison did.
+	expectEntries(f, binding: bound, block: 0, want: "end@{comparisonAt};", label: "the comparison's binding")
+end 'a binding of a comparison that is sunk is ended'
+
+test 'a constant that two comparisons share goes with the last of them'
+	for bothSink in [false, true] 'cases'
+		var p = ir.irProject()
+		var s = TwoWords.start(p)
+		let second = s.b.block()
+		let yes = s.b.block()
+		let no = s.b.block()
+		let three = s.b.konst(s.entry, value: 3)
+		let isThree = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.x, right: three)
+		let other = s.b.cmp(s.entry, op: ir.CmpOp.cmpEq, left: s.y, right: three)
+		s.b.branchWith(s.entry, cond: isThree, ifTrue: second, trueArgs: ir.RegList.create(0), ifFalse: no, falseArgs: ir.RegList.create(0))
+		s.b.b.terminate(second, t: ir.newBranch(other, ifTrue: yes, ifFalse: no) if bothSink else ir.newRet(other))
+		s.b.returnsConstant(yes, value: 7)
+		s.b.returnsConstant(no, value: 9)
+		var f = s.b.b.finish()
+		var sinking = CompareSinking.new()
+		if not sinking.sink(f) then panic("the pass sank nothing")
+		let want = 2 if bothSink else 1
+		if sinking.sunk != want then panic("{sinking.sunk} comparisons sunk, not {want}")
+		if gives(f, r: three) == bothSink then panic("the shared constant does not go with its last reader (both sink: {bothSink})")
+	end 'cases'
+end 'a constant that two comparisons share goes with the last of them'
