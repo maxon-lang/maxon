@@ -8,7 +8,7 @@ let plantsExtension = ".plants"
 let largestPlantSeeds = 2000 as Count
 
 // PlantRow is one fault: the text of file that is put in the place of oldText, which occurs in it once as whole lines, the
-// text that the first line of the report of the first red seed holds, and how many seeds from the first may find it.
+// text that the first line of the report of a red seed holds, and how many seeds from the first may find it.
 type PlantRow
 	var name as String
 	var file as String
@@ -138,6 +138,61 @@ function isStaged(file String) returns bool
 	return false
 end 'isStaged'
 
+// BatchRed is what one red batch of the lane says of a row: the first line of the first seed that is red with the row's text,
+// that of a seed before it whose run met a gap of the model, reds of other texts alone, or no seed at all.
+union BatchRed
+	found(line String)
+	gapped(line String)
+	unfound
+	unnamed
+end 'BatchRed'
+
+// LaneReds is what the lane has printed of the red seeds of a row's harness, batch by batch from seed 1: how many were red with
+// another text than the row's, and the first line of the first seed of each of those texts. The row's text is not looked for in
+// the first red seed alone, since which face of a fault a seed shows moves with every change of the runtime's steps.
+type LaneReds
+	var red as String
+	var passedOver as Count
+	var texts as ast.StringList
+	var lines as ast.StringList
+
+	static function make(consumes red String) returns LaneReds
+		return LaneReds{red: red, passedOver: 0, texts: ast.StringList.create(0), lines: ast.StringList.create(0)}
+	end 'make'
+
+	// take reads the output of the next red batch, up to the seed that says what the batch is.
+	function take(mutates self, output String) returns BatchRed
+		var named = false
+		for line in output.split("\n") 'lines'
+			if not line.startsWith("seed ") then continue 'lines'
+			named = true
+			let parts = line.split(": ")
+			let word = try parts.get(2) otherwise panic("modelplants: `{line}` is no line of a failed seed")
+			if word == gapLineWord then return BatchRed.gapped(line.clone())
+			if line.contains(red) then return BatchRed.found(line.clone())
+			passedOver = try passedOver + 1 otherwise panic("modelplants: more reds than a word counts")
+			let text = redReason(line)
+			if texts.contains(text) then continue 'lines'
+			texts.push(text)
+			lines.push(line.clone())
+		end 'lines'
+		return BatchRed.unfound if named else BatchRed.unnamed
+	end 'take'
+end 'LaneReds'
+
+// redReason is the first line of a failed seed's report without its seed and, where the line goes on to it, the search that the
+// seed drew: what two seeds with one text share.
+function redReason(line String) returns String
+	var parts = line.split(": ")
+	_ = try parts.remove(0) otherwise panic("modelplants: a split of a text has a first part")
+	let reported = parts.joined(separator: ": ")
+	var searched = reported.split(", processors ")
+	if searched.count() == 1 then return reported
+	var clauses = (try searched.get(0) otherwise panic("modelplants: a split of a text has a first part")).split("; ")
+	_ = try clauses.pop() otherwise panic("modelplants: a split of a text has a last part")
+	return clauses.joined(separator: "; ")
+end 'redReason'
+
 // checkoutRootOfTests is the root of the checkout whose tests the compiler finds.
 function checkoutRootOfTests() returns String
 	return project.parentDir(homeTests())
@@ -216,3 +271,43 @@ test 'a row of a plants file keeps its lines as they are, and a text that stands
 	// An old text that overlaps itself stands twice.
 	if plantPlaces("x\nx\nx\n", oldText: "x\nx\n").count() != 2 then panic("modelplants: an old text that overlaps itself is counted once")
 end 'a row of a plants file keeps its lines as they are, and a text that stands twice or nowhere is refused'
+
+test 'a row is found by the first seed with its text, past the reds of other texts, whose first lines are kept, and by no gap'
+	let failed = function(seed Count, ended String, schedule String) gives schedulerFailureLine(seed, harness: "model/a", kind: ModelVerdictKind.failed, ended: ended, schedule: schedule, replay: "maxon {seed}", runtimeNote: "")
+	var met = LaneReds.make("a walk is torn")
+	let nothing = "exited with 2 (stderr: nil pointer)"
+	let hung = "the livelock oracle failed: more than 5 steps\n  thread 0 runs\n  thread 1 waits"
+	let first = "{failed(1, nothing, "pct d=2, processors 1, knobs on: none")}\n{failed(7, nothing, "random p=1/4, processors 2, knobs on: preemption")}\nmodel/a: 32 runs, 2 failures"
+	match consumes met.take(first) 'first'
+		unfound then break
+		found(line) then panic("modelplants: `{line}` is found in a batch with no seed of the row's text")
+		gapped(line) then panic("modelplants: `{line}` is taken for a gap")
+		unnamed then panic("modelplants: a batch with two seeds names none")
+	end 'first'
+	let second = "{failed(40, nothing, "random p=0, processors 3, knobs on: none")}\n{failed(41, hung, "pct d=1, processors 2, knobs on: none")}\n{failed(44, "panic: a walk is torn", "pct d=3, processors 1, knobs on: none")}\n{failed(45, nothing, "pct d=3, processors 1, knobs on: none")}"
+	let taken = match consumes met.take(second) 'second'
+		found(line) gives line
+		gapped or
+		unfound or
+		unnamed panic("modelplants: the batch with the row's text does not find it")
+	end 'second'
+	if not taken.startsWith("seed 44: ") then panic("modelplants: the row is found by `{taken}`")
+	// Seeds 1, 7, 40 and 41 come before the one that finds the row, and hold two texts.
+	if met.passedOver != 4 or met.lines.count() != 2 then panic("modelplants: {met.passedOver} reds passed over with {met.lines.count()} texts")
+	if not met.lines.get(0).startsWith("seed 1: ") or not met.lines.get(1).startsWith("seed 41: ") then panic("modelplants: the texts met are `{met.lines.joined(separator: "`, `")}`")
+	let gap = schedulerFailureLine(3, harness: "model/a", kind: ModelVerdictKind.gapped, ended: "a walk is torn", schedule: "pct d=1, processors 1, knobs on: none", replay: "maxon 3", runtimeNote: "")
+	var other = LaneReds.make("a walk is torn")
+	let stopped = match consumes other.take("{gap}\n{failed(4, "panic: a walk is torn", "pct d=1, processors 1, knobs on: none")}") 'gap'
+		gapped(line) gives line
+		found or
+		unfound or
+		unnamed panic("modelplants: a gap of the model is passed over, or taken for the row's text")
+	end 'gap'
+	if stopped != gap then panic("modelplants: the gap is told as `{stopped}`")
+	match consumes other.take("model/a: 32 runs, 1 failures") 'unnamed'
+		unnamed then break
+		found or
+		gapped or
+		unfound then panic("modelplants: a failed batch with no seed is taken for one with")
+	end 'unnamed'
+end 'a row is found by the first seed with its text, past the reds of other texts, whose first lines are kept, and by no gap'

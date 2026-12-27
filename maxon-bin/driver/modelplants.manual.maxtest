@@ -6,8 +6,8 @@
 //
 //     maxon test maxon-bin/driver --filter=modelplants.manual --manual --timeout=3600000 --json
 //
-// Every row that is found says the seed that found it and the time, on the error stream, which the report of a passed test
-// shows with `--json` alone.
+// Every row that is found says the seed that found it, how many reds of other texts came before it and the time, on the error
+// stream, which the report of a passed test shows with `--json` alone.
 
 // plantPins are the hash pins of every run of a planted harness, so that its seeds are the same runs in every batch and on
 // every host, and the replay command of a red seed is the run.
@@ -94,9 +94,10 @@ function copyCompiler(path String)
 	try File.writeBinary(FilePath.init(path), content: image, mode: FilePermission.executable) otherwise panic("modelplants: {path} cannot be written")
 end 'copyCompiler'
 
-// firstRedLine is the line of the report of the first seed from 1 to seeds that the lane of the stage's one harness finds red,
-// none where each of them passes. A run of the lane runs a whole batch, so the seeds come in batches that double.
-function firstRedLine(compiler String, stage String, seeds Count) returns Option with String
+// searchedRed runs the lane of the stage's one harness from seed 1 until a batch holds a seed that is red with the row's text
+// or meets a gap of the model, or seeds are run. It is that batch's answer, and unfound where none has one. A run of the lane
+// runs a whole batch, so the seeds come in batches that double.
+function searchedRed(compiler String, stage String, seeds Count, mutates met LaneReds) returns BatchRed
 	var done = 0 as Count
 	while done < seeds 'batches'
 		var size = done if done > firstBatchSeeds else firstBatchSeeds
@@ -106,26 +107,32 @@ function firstRedLine(compiler String, stage String, seeds Count) returns Option
 		let out = stageRun(compiler, stage: stage, arguments: [commandline.fuzzCommandName.clone(), commandline.fuzzSchedulerFlag.clone(), "{commandline.fuzzSeedFlag}{first}", "{commandline.fuzzCountFlag}{size}"])
 		if not out.status.isSuccess() 'red'
 			if not out.status.exitCode().holds(diagnosticsExitCode as ExitInt) then panic("modelplants: the lane cannot run the harness:\n{out.stdout}{out.stderr}")
-			for line in out.stdout.split("\n") 'lines'
-				if line.startsWith("seed ") then return Option.some(line.clone())
-			end 'lines'
-			panic("modelplants: the lane failed and names no seed:\n{out.stdout}{out.stderr}")
+			match consumes met.take(out.stdout) 'batch'
+				found(line) then return BatchRed.found(line)
+				gapped(line) then return BatchRed.gapped(line)
+				unfound then break
+				unnamed then panic("modelplants: the lane failed and names no seed:\n{out.stdout}{out.stderr}")
+			end 'batch'
 		end 'red'
 		done = try done + size otherwise panic("modelplants: a seed past a word")
 	end 'batches'
-	return Option.none
-end 'firstRedLine'
+	return BatchRed.unfound
+end 'searchedRed'
 
 // unfoundFault is why the row, planted in stage, did not turn its harness red as it says, or none. It says the seed that found
-// it and the time.
+// it, how many reds of other texts came before it, and the time.
 function unfoundFault(row PlantRow, stage String, plants String) returns Option with String
 	let started = Clock.nowMs()
-	let found = firstRedLine(stageCompiler(stage, row: row), stage: stage, seeds: row.seeds)
+	var met = LaneReds.make(row.red.clone())
+	let answer = searchedRed(stageCompiler(stage, row: row), stage: stage, seeds: row.seeds, met: met)
+	let elapsed = Clock.elapsedMs(started)
 	let named = "{plants}: row `{row.name}` ({row.file})"
-	if not found.isSome() then return Option.some("{named}: the harness stays green for seeds 1 to {row.seeds}, for {Clock.elapsedMs(started)} ms: nothing finds the fault")
-	let line = found.clone().unwrap()
-	printError("{named}: red after {Clock.elapsedMs(started)} ms by {line}\n")
-	if not line.contains(row.red) then return Option.some("{named}: the harness turns red by another oracle or text than `{row.red}`: {line}")
+	match consumes answer 'answer'
+		found(line) then printError("{named}: red after {elapsed} ms, past {met.passedOver} reds of other texts, by {line}\n")
+		gapped(line) then return Option.some("{named}: a run meets a gap of the model, which is no red of the fault's: {line}")
+		unfound then return Option.some("{named}: the harness stays green for seeds 1 to {row.seeds}, for {elapsed} ms: nothing finds the fault" if met.lines.isEmpty() else "{named}: the harness turns red, and by no seed from 1 to {row.seeds} with `{row.red}`, for {elapsed} ms. The other texts, each at its first seed:\n{met.lines.joined(separator: newlineText)}")
+		unnamed then panic("modelplants: {named}: a search ends with a batch that names no seed")
+	end 'answer'
 	return Option.none
 end 'unfoundFault'
 
