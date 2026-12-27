@@ -392,10 +392,20 @@ end 'AloneKeeps'
 function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, hint ast.TypeID, keeps AloneKeeps, mutates parts JoinedParts, slot Count, mutates told diag.ErrorList) returns ast.TypeID throws NoneKept
 	let trial = keeps == AloneKeeps.typedOnly
 	let from = leftNow(c)
+	if waitedBefore(c, e: e) 'known'
+		var part = waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: false)
+		part.want = c.partsKnown.expect(e as Count, what: "part known").want
+		_ = c.partsKnown.remove(e as Count)
+		parts.push(part)
+		throw NoneKept.waits
+	end 'known'
 	if failedAs(c, p: p, ms: ms, e: e, want: hint, brand: ast.noBrand) 'failed'
 		let refused = c.refusedAlone.has(e as Count)
 		if trial or not refused 'waits'
-			parts.push(waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refused))
+			var part = waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refused)
+			part.yields = trial and c.yieldsAlone.has(e as Count)
+			if keeps == AloneKeeps.joinedFirst and c.heldBackAlone.has(e as Count) then part.heldBack = c.heldBackAlone.expect(e as Count, what: "held back").clone()
+			parts.push(part)
 			throw NoneKept.waits
 		end 'waits'
 	end 'failed'
@@ -407,6 +417,7 @@ function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let values = exchange(c.typing.unsoundValues, value: ast.NodeBoolMap.new() if trial else c.typing.unsoundValues.clone())
 	var found = diag.ErrorList.create(0)
 	let untold = c.failuresUntold
+	let widenings = c.widenings
 	if trial then c.trials = table.successor(c.trials)
 	let t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: found, isHint: true)
 	if trial then c.trials = table.predecessor(c.trials)
@@ -423,23 +434,30 @@ function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let reachesRefused = c.typing.unsoundBodies.count() > 0 or c.typing.unsoundValues.count() > 0
 	c.typing.unsoundBodies = bodies
 	c.typing.unsoundValues = values
-	if trial and t != ast.noType and found.count() == 0 and not silent 'typed'
+	let isTyped = trial and t != ast.noType and found.count() == 0 and not silent
+	let yields = isTyped and c.widenings != widenings and (isWrittenForItsPlace(c, p: p, ms: ms, e: e) or isUnfixedCall(c, p: p, ms: ms, e: e, t: t))
+	if isTyped and not yields 'typed'
 		if reachesRefused then noteReachesRefused(c)
 		return t
 	end 'typed'
-	let refusedAlone = t != ast.noType and not mends and not silent
+	let refusedAlone = t != ast.noType and not mends and not silent and not yields
 	forgetReading(c, p: p, ms: ms, reading: Reading.since(e, from: from.clone(), c: c))
 	c.halted = halted
 	c.constNamesParams = named
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = unknown
 	noteFailedAs(c, p: p, ms: ms, e: e, stores: c.brandsTaken.count(), want: hint, brand: ast.noBrand)
 	if refusedAlone then c.refusedAlone.insert(e as Count, value: true)
+	if yields then c.yieldsAlone.insert(e as Count, value: true)
 	var part = waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refusedAlone)
+	part.yields = yields
 	var forClosure = false
 	for error in found 'causes'
 		forClosure = forClosure or error.cause == diag.ErrorCause.needsExpectedType
 	end 'causes'
-	if keeps == AloneKeeps.joinedFirst and not forClosure then part.heldBack = found
+	if keeps == AloneKeeps.joinedFirst 'held'
+		if not forClosure then part.heldBack = found
+		c.heldBackAlone.insert(e as Count, value: part.heldBack.clone())
+	end 'held'
 	parts.push(part)
 	throw NoneKept.waits
 end 'readsAlone'
@@ -452,6 +470,13 @@ function waitingAlone(e ast.NodeID, consumes stood LeftMarks, slot Count, keeps 
 	part.literal = keeps != AloneKeeps.typedOnly
 	return part
 end 'waitingAlone'
+
+// waitedBefore is whether e is a value that waited for what the others of its place joined at in an earlier reading of the place
+// among the same surroundings, which joins them at that now (recallJoin).
+function waitedBefore(c Checker, e ast.NodeID) returns bool
+	var slot as Count
+	return c.partsKnown.find(e as Count, slot: slot) and c.partsKnown.valueAt(slot).first == ast.noType
+end 'waitedBefore'
 
 // typesAlone is readsAlone for e as one of the values that parts joins, at slot, which keeps a type found with nothing wrong:
 // e is added to parts, where it has one as one that is judged no further unless it holds messages, and otherwise as one that
@@ -468,6 +493,15 @@ end 'typesAlone'
 function needsPlaceType(error diag.CompileError) returns bool
 	return error.cause == diag.ErrorCause.needsExpectedType or error.code == diag.errCannotInfer or error.code == diag.errBareGenericSubjectUnbound
 end 'needsPlaceType'
+
+// failsForPlaceAlone is whether what was told since mark, an error at least, is all of values that the type of their place
+// could mend.
+function failsForPlaceAlone(errs diag.ErrorList, mark Count) returns bool
+	for i in mark upto errs.count() 'errors'
+		if not needsPlaceType(errs.get(i)) then return false
+	end 'errors'
+	return failedSince(errs, mark: mark)
+end 'failsForPlaceAlone'
 
 // namesAny is whether the type t names one of params.
 function namesAny(p ast.Project, ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList) returns bool
@@ -1029,8 +1063,8 @@ end 'openArgs'
 // infer chooses the type arguments of a call, in an order that the order of its arguments never changes: from the arguments of
 // declared types (fixDeclared); from what the declarations the module sees bind the associated types of the bounds to; for a
 // parameter that only literals name, from where the call's result goes, result being the type it gives before its type
-// arguments are known (fixPlaced), and then from the literals (fixWritten); from the bounds, where the result goes and the
-// bounds again; and last from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument
+// arguments are known (fixPlaced), and then from the literals (joinArguments, fixWritten); from the bounds, where the result goes
+// and the bounds again; and last from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument
 // or where the result goes chooses. A literal that is no value of what it goes to then is read again for it (closeArguments).
 // Arguments that give a parameter types of which no one type holds all refuse the call before any of that (refusesUnjoined).
 // code is the refusal of a call that fixes some of them by none. erasable are the parameters that may stay open (inferRest).
@@ -1039,6 +1073,8 @@ end 'openArgs'
 function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates parts JoinedParts, result ast.TypeID, erasable ast.TypeIDList, code String, sets args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	args = openArgs(params.count())
 	let mark = errs.count()
+	let alone = aloneInTheirParams(p, ms: ms, params: params, specs: specs, ordered: ordered, parts: parts)
+	if not alone.isEmpty() then readYielding(c, p: p, ms: ms, parts: parts, chosen: alone, call: node)
 	var given = argumentsGiven(c, p: p, ms: ms, ordered: ordered, parts: parts)
 	var refused = RefusedParams.create(0)
 	fixDeclared(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args, refused: refused)
@@ -1049,20 +1085,20 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	if written 'written'
 		_ = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 		fixPlaced(c, p: p, ms: ms, params: params, specs: specs, given: given, result: result, args: args)
-		formWaiting(c, p: p, ms: ms, call: node, params: params, specs: specs, given: given, parts: parts, args: args)
 		takeForms(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, args: args)
-		fixWritten(c, p: p, ms: ms, params: params, specs: specs, given: given, parts: parts, args: args, refused: refused)
 	end 'written'
+	let columns = joinArguments(c, p: p, ms: ms, call: node, params: params, specs: specs, ordered: ordered, given: given, parts: parts, args: args)
+	if written then fixWritten(c, p: p, ms: ms, params: params, specs: specs, given: given, columns: columns, parts: parts, args: args, refused: refused)
 	if refusesUnjoined(c, p: p, ms: ms, call: node, callee: callee, refused: refused, specs: specs, ordered: ordered, given: given, parts: parts, errs: errs) then return false
-	narrowSpanned(p, ms: ms, params: params, specs: specs, given: given, args: args, targetReads: c.reads)
+	narrowSpanned(p, ms: ms, params: params, specs: specs, ordered: ordered, given: given, args: args, targetReads: c.reads)
 	var undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	if undecided.count() > 0 then undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
-	let spans = bareSpans(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
+	let spans = bareSpans(p, ms: ms, params: params, specs: specs, given: given, columns: columns, args: args)
 	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs)
 	args = chosen
 	var first = diag.ErrorList.create(0)
-	if refusesBeforeWaiting(c, p: p, ms: ms, call: node, callee: callee, params: params, specs: specs, ordered: ordered, given: given, parts: parts, args: args, errs: first) 'waiting'
+	if refusesWaitingArguments(c, p: p, ms: ms, call: node, callee: callee, params: params, specs: specs, ordered: ordered, given: given, parts: parts, args: args, errs: first) 'waiting'
 		errs.truncate(mark)
 		errs.append(first)
 		return false
@@ -1079,6 +1115,30 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	end 'args'
 	return true
 end 'infer'
+
+// aloneInTheirParams are the places among parts, arguments of a call for its parameters specs, of those that yield to others
+// (JoinedPart.yields) and whose parameter names one of params that no argument which has a type is given for.
+function aloneInTheirParams(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, parts JoinedParts) returns table.Places
+	var alone = table.Places.create(0)
+	var typed = ordered.clone()
+	for part in parts 'waiting'
+		if part.waits.isSome() then table.setItemAt(typed, at: part.slot, value: 0 as ast.NodeID)
+	end 'waiting'
+	for (i, part) in parts.enumerated() 'parts'
+		if not part.yields then continue 'parts'
+		for param in params 'params'
+			if not ast.mentionsType(ms.types, reads: p.types, t: table.itemAt(specs, at: part.slot).ty, target: param) then continue 'params'
+			var isGiven = false
+			for (slot, node) in typed.enumerated() 'typed'
+				isGiven = isGiven or node != 0 and ast.mentionsType(ms.types, reads: p.types, t: table.itemAt(specs, at: slot as Count).ty, target: param)
+			end 'typed'
+			if isGiven then continue 'params'
+			alone.push(i as Count)
+			continue 'parts'
+		end 'params'
+	end 'parts'
+	return alone
+end 'aloneInTheirParams'
 
 // isNamedNumber is whether t is a typealias of an integer or a float range, which joins another at an alias they both
 // implement.

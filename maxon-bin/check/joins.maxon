@@ -277,6 +277,10 @@ end 'JoinStand'
 // whether one that waits has a type all the same, and errors of its own (readsAlone).
 // refused is what refused it as what it joined others at, where it could not be read again as that, and joined whether what
 // the place wants of it is only what it joined the others at, which admits no let above i64.max that it holds (withdrawHeld).
+// misfits is whether one that waits is no value of what the others join at, with integers of its own (joinHeld), and heldBack
+// what was told of one that waits for the join to be judged and no longer (AloneKeeps.joinedFirst). want is known at once for one
+// that waited in an earlier reading of its place (waitedBefore). yields is whether one that waits has a type alone, but one that
+// the integers of a value which waits in it widened: the others give it theirs where they have one (readYielding).
 type JoinedPart
 	var node as ast.NodeID
 	var ty as ast.TypeID
@@ -291,11 +295,12 @@ type JoinedPart
 	var refusedAlone as bool
 	var refused as Option with diag.ErrorList
 	var joined as bool
-	var asWords as diag.ErrorList
+	var misfits as bool
+	var yields as bool
 	var heldBack as diag.ErrorList
 
 	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false, asWords: diag.ErrorList.create(0), heldBack: diag.ErrorList.create(0)}
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false, misfits: false, yields: false, heldBack: diag.ErrorList.create(0)}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
@@ -303,6 +308,14 @@ type JoinedPart
 		part.waits = Option.some(stood)
 		return part
 	end 'waiting'
+
+	// wanting is the part as one that is to be read for wanted, as an argument of call where that is one and 0 is none.
+	function wanting(wanted ast.TypeID, call ast.NodeID) returns Self
+		var part = self.clone()
+		part.want = wanted
+		if call != 0 then part.stands = JoinStand.argument(call)
+		return part
+	end 'wanting'
 
 	// standIn says that the part stands in arm, and in what it stands in already in it. A value of a match stands in no try
 	// and is no argument.
@@ -334,6 +347,8 @@ function armsWithin(arm StandingArm, inner StandingArms) returns StandingArms
 end 'armsWithin'
 
 typealias JoinedParts = Array with JoinedPart
+
+typealias HeldBackAlone = table.IntMap with diag.ErrorList
 
 typealias MarksBefore = Option with LeftMarks
 
@@ -378,20 +393,14 @@ function noteLiteral(mutates parts JoinedParts)
 	end 'typed'
 end 'noteLiteral'
 
-// refuseWaitingLiteral tells what refuses the first literal argument of call that has no type alone (parts), if one waits,
-// in place of the errors since mark of an inference that had nothing of it.
+// refuseWaitingLiteral tells what refuses a literal argument of call that has no type alone (parts), if one waits
+// (refusesWaiting), in place of the errors since mark of an inference that had nothing of it.
 function refuseWaitingLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, parts JoinedParts, mark Count, mutates errs diag.ErrorList)
-	for part in parts 'waiting'
-		if not part.literal or not part.waits.isSome() then continue 'waiting'
-		var told = diag.ErrorList.create(0)
-		readUnwanted(c, p: p, ms: ms, part: part, call: call, told: told)
-		if told.isEmpty() then continue 'waiting'
-		errs.truncate(mark)
-		for one in told 'told'
-			errs.push(one.clone())
-		end 'told'
-		return
-	end 'waiting'
+	var told = diag.ErrorList.create(0)
+	let literals = parts.clone().filter(function(part JoinedPart) gives part.literal)
+	if not refusesWaiting(c, p: p, ms: ms, parts: literals, call: call, tells: WaitingTells.any, errs: told) then return
+	errs.truncate(mark)
+	errs.append(told)
 end 'refuseWaitingLiteral'
 
 // notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
@@ -749,11 +758,13 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
 	end 'each'
-	let mark = errs.count()
-	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) 'refused'
-		tellAsWords(parts, mark: mark, errs: errs)
-		return false
-	end 'refused'
+	for part in parts 'misfits'
+		if refusesInWords(c, p: p, ms: ms, part: part, call: call, errs: errs) then return false
+	end 'misfits'
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return false
+	for part in parts 'waited'
+		if part.literal and part.waits.isSome() then noteWaited(c, part: part)
+	end 'waited'
 	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
 	let unmade = unmadeOf(parts)
 	if unmade.isEmpty() then return true
@@ -761,16 +772,22 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	return false
 end 'closeArguments'
 
-// tellAsWords puts, in place of what was told since mark of a value of parts that waited, what its reading as the whole
-// word of each range told (formWaiting), where that told something: it names no range that nothing wrote.
-function tellAsWords(parts JoinedParts, mark Count, mutates errs diag.ErrorList)
-	for part in parts 'waiting'
-		if not part.waits.isSome() or part.asWords.isEmpty() then continue 'waiting'
-		errs.truncate(mark)
-		errs.append(part.asWords.clone())
-		return
-	end 'waiting'
-end 'tellAsWords'
+// noteWaited remembers that part, which waited for the join of its place and was read for that now, is one of what it wants
+// (waitedBefore).
+function noteWaited(mutates c Checker, part JoinedPart)
+	c.partsStated.push(StatedPart.make(part.node, first: ast.noType, want: part.want))
+end 'noteWaited'
+
+// refusesInWords refuses the value of part, an argument of call where that is one, that is no value of what the others joined
+// at, as one of the whole word of each range there, and is whether it did: the range is one that nothing wrote.
+function refusesInWords(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	if not part.misfits or not holdsNarrowRange(p, ms: ms, types: ast.TypeIDList from [part.want]) then return false
+	if judgedAs(c, p: p, ms: ms, part: part, call: call, want: part.want, beside: ast.noType).isSome() then return false
+	let words = nestedNumbers(p, ms: ms, held: part.want, depth: 2)
+	let told = toldReadAs(c, p: p, ms: ms, part: part, call: call, want: words)
+	errs.append(told.clone())
+	return not told.isEmpty()
+end 'refusesInWords'
 
 // keepsOwnType is whether a value of type t, read with a hint of its place, keeps its own: where the hint holds messages
 // and the two join, or t is no value of the hint and no place makes it one (becomes).

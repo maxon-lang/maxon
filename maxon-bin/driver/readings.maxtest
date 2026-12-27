@@ -171,9 +171,25 @@ function messageNests() returns ReadingNests
 	return nests
 end 'messageNests'
 
+let waitingTypes = "function other() returns Option with bool\n\treturn Option.some(true)\nend 'other'\n\nfunction picked(consumes x T, consumes y T) uses T returns Array with T where T implements Droppable\n\treturn [x, y]\nend 'picked'\n\n"
+
+// waitingNests are nests in which the value of each level waits for the type that the one beside it gives, and holds the level
+// under it, a number that the one beside it has no place for.
+function waitingNests() returns ReadingNests
+	let declared = "{countedAny}{waitingTypes}"
+	var nests = ReadingNests.create(0)
+	nests.push(ReadingNest.inner("waitsfirst", declared: declared, open: "[(Option.none, ", leaf: "3", close: "), (other(), 900)].count()"))
+	nests.push(ReadingNest.inner("waitslast", declared: declared, open: "[(other(), 900), (Option.none, ", leaf: "3", close: ")].count()"))
+	nests.push(ReadingNest.inner("waitsafter", declared: declared, open: "[(", leaf: "3", close: ", Option.none), (900, other())].count()"))
+	nests.push(ReadingNest.inner("waitscall", declared: declared, open: "picked((Option.none, ", leaf: "3", close: "), y: (other(), 900)).count()"))
+	nests.push(ReadingNest.inner("waitsclosure", declared: declared, open: "picked((function(a) gives a, ", leaf: "3", close: "), y: (function(a Count) gives a, 900)).count()"))
+	return nests
+end 'waitingNests'
+
 function readingNests() returns ReadingNests
 	var nests = messageNests()
 	nests.append(innerJoinNests())
+	nests.append(waitingNests())
 	nests.push(ReadingNest.make("kept", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [", leaf: "\"x\"", close: "]", growth: ReadingGrowth.linear))
 	// The numbers of a collection that can grow take the whole word, which the literal's own do not span.
 	nests.push(ReadingNest.make("grown", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [small((", leaf: "Kept from [1]", close: ").size()) + 1]", growth: ReadingGrowth.linear))
@@ -183,19 +199,26 @@ function readingNests() returns ReadingNests
 	return nests
 end 'readingNests'
 
+typealias TypingCount = function(ast.Typing) returns Count
+
 // readingsOf is how many times the check read an expression of each nest's module, each nest levels deep.
 function readingsOf(nests ReadingNests, levels Count) returns ShapeSteps
+	return nestCounts(nests, levels: levels, counted: function(typing ast.Typing) gives typing.readings)
+end 'readingsOf'
+
+// nestCounts is what counted says of the check of each nest's module, each nest levels deep.
+function nestCounts(nests ReadingNests, levels Count, counted TypingCount) returns ShapeSteps
 	var files = nestHost()
 	for nest in nests 'write'
 		addNest(files, name: nest.name, source: nest.source(levels))
 	end 'write'
 	let p = compiledSound(files)
-	var readings = ShapeSteps.create(0)
+	var counts = ShapeSteps.create(0)
 	for nest in nests 'read'
-		readings.push(p.typingAt(modulePlace(p, path: nest.name)).readings)
+		counts.push(counted(p.typingAt(modulePlace(p, path: nest.name))))
 	end 'read'
-	return readings
-end 'readingsOf'
+	return counts
+end 'nestCounts'
 
 function compiledSound(files project.SourceFiles) returns ast.Project
 	var errs = diag.ErrorList.create(0)
@@ -221,6 +244,30 @@ test 'the check reads a nest of expressions that it reads again by the level'
 	end 'nests'
 	if grown != "" then panic("readings: the check reads a nest more often than its depth asks:{grown}")
 end 'the check reads a nest of expressions that it reads again by the level'
+
+// judgedLevels is how many more levels each of the nests of values that wait has than the one before, the first as many.
+let judgedLevels = 4 as Count
+
+// mostJudgements is how often a value that waits is judged at most: once for the integers that it holds, and once for whether it
+// goes there all the same (check.numbersHeld).
+let mostJudgements = 2 as Count
+
+test 'a value that waits for its type is judged as often whatever stands around it'
+	let nests = waitingNests()
+	let judgements = function(typing ast.Typing) gives typing.judgements
+	let small = nestCounts(nests, levels: judgedLevels, counted: judgements)
+	let middle = nestCounts(nests, levels: judgedLevels * 2, counted: judgements)
+	let large = nestCounts(nests, levels: judgedLevels * 3, counted: judgements)
+	var grown = ""
+	for (i, nest) in nests.enumerated() 'nests'
+		let one = try small.get(i as Count) otherwise panic("readings: no count {i}")
+		let two = try middle.get(i as Count) otherwise panic("readings: no count {i}")
+		let three = try large.get(i as Count) otherwise panic("readings: no count {i}")
+		let added = try two - one otherwise 0
+		if added == 0 or three != two + added or added > judgedLevels * mostJudgements then grown = "{grown}\n{nest.name}: {one}, {two} and {three} judgements for {judgedLevels} levels, twice and three times as many"
+	end 'nests'
+	if grown != "" then panic("readings: a value that waits is judged again for what stands around it:{grown}")
+end 'a value that waits for its type is judged as often whatever stands around it'
 
 // closureProgram holds, after messageTypes, closures, one in another, in what a message holds, which the check reads twice to
 // find its type, one after them, and one in each of two messages that an instance's types, which are read again together.

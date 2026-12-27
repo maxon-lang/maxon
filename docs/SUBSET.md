@@ -1766,7 +1766,8 @@ end 'wrap'
      cast in the literal, joins the others as arguments do, and a part that none gives is open, and takes the type that another
      argument gives there: `later(("bare", 1), b: ("lead", n))` over an `n` of `Amount` gives `(String, Amount)`, in either
      order. So is a type argument that only open parts fixed, of a case of a generic union or a message, or of a call of a
-     generic function or static, that is written after no instance, as the argument or in a literal: `Option.some(5)` beside an
+     generic function or static, that is written after no instance, as the argument, in a literal or as a value of a conditional or a
+     match of such calls and cases: `Option.some(5)` beside an
      `Option with Amount` is one, and `(Box.Message.put(5), 1)` beside `(WordBox.Message.put(1), 2)` is a message of
      `WordBox`. A `try` with an `otherwise` value and an `await` have the type of what they give. A literal's number that the alias of another literal's part does not
      hold gives the range that both span, as in an array, and one beside the alias of an argument is refused where it is written.
@@ -1807,10 +1808,16 @@ end 'wrap'
   itself, in parentheses, in a conditional or a match, and in a case's payload: `apply(double, b: function(a) gives a)`
   gives the closure the type of `double`. So does a tuple, an array or a map literal that holds one, or any other value
   with no type by itself, whatever the literals beside it are made of. It chooses no type, but the integers that it
-  holds, written, declared or computed, span with those of the other literals:
-  `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`. The others are joined before such a
-  value is refused: where they do not join the call is refused for that (`E3180`), and where they join and give its
-  parameter no function type the closure is refused (`E2015`).
+  holds, written, declared or computed, span with those of the other literals, each as the range that it is of, in a call and
+  in an array alike, wherever they stand in the value:
+  `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`, and so do two such values that hold an
+  `int(3 to 100)` and an `int(50 to 500)` of two aliases beside `(score, 7)`. Beside an alias of another literal's part only a
+  number that the value writes spans, as two aliases do not, and arithmetic is of the alias, or of the whole word, that stands
+  there, as where that type is stated. The payload of a case is of the alias that a declared integer in it has, so that type is
+  what the others take there. A literal that has a type by itself only as such a value in it widened one takes the type that the
+  others give, where they have one. What such a value has wrong whatever type its place gives, an undefined name say, is told
+  first. The others are joined before such a value is refused for want of its type: where they do not join the call is refused
+  for that (`E3180`), and where they join and give its parameter no function type the closure is refused (`E2015`).
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
@@ -2858,7 +2865,8 @@ assignment, a typealias'd `let`). Otherwise the elements give it all at once, as
 (see "Calls infer"): `[a, b, c]` is an `Array with T` for the `T` that `f([a], b: [b], c: [c])` fixes for `f(a Array with T, b Array with T,
 c Array with T)`, and a map's keys and its values each have one type found so. No order of the elements chooses it. Each element is read by
 itself, in the order written, with the type of none of the others; one that has no type alone (`Option.none`, `Array.create(0)`, a closure
-that names no type) waits for the others to give it, and where every one waits the first is refused as it is alone. Numbers that no alias
+that names no type) waits for the others to give it, and where every one waits one that is wrong by itself is refused, or else
+the first as it is alone. Numbers that no alias
 names are fitted to what the others join at: a written integer or a `let` of one beside a float is read as a float, a computed integer
 is refused there (`E3005`, as `push` refuses it), and a character literal beside integers, in the literal or nested in its
 tuples, arrays and maps, is its code point. Arithmetic among the elements joins as the range it computes: `[amt(), b + 1]`
@@ -2869,8 +2877,9 @@ integer). Elements that no one type holds are refused at the later written of tw
 this literal are 'A' and 'B', and no one type holds both" (`E3005`; "or cast one" for numbers of two aliases; "no common integer type" for
 a negative number and one above `i64.max`; two instances of a generic service's messages name both), unless an element is wrong by itself,
 which is reported instead. The others are joined before an element that waits is refused: where they do not join by their own types, that is
-what is told. An integer that an element that waits holds, and that the signed word of the others does not, joins theirs:
-`[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds `big()`'s type beside `wide`'s. A generic service's message that no
+what is told. An integer that an element that waits holds, and that what the others join at does not, spans with theirs, as
+in a call (see "Calls infer"): `[(wide, 3), (function(a) gives a, big())]` over a `big()` of `int(0 to u64.max)` holds that range
+beside `wide`'s type. A generic service's message that no
 instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot
