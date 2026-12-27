@@ -150,8 +150,12 @@
 	// monitor may begin a trim as soon as this one ends.
 	export function requireNoneClaimed(pages Count)
 		trimCentral(pages)
+		_ = callOnWorkerStack(__Raw.codeAddress("noneClaimedOnWorker"), word: pages)
+	end 'requireNoneClaimed'
+
+	function noneClaimedOnWorker(pages Count) returns Count
 		lock(pages, offset: pagesTrimLockOffset)
-		lock(pages, offset: pagesCentralLockOffset)
+		lockHeap(pages, offset: pagesCentralLockOffset)
 		let claimed = __Raw.loadWord(pages, offset: pagesClaimedOffset)
 		var stuck = noPage
 		var arena = pages
@@ -162,16 +166,23 @@
 			end 'pages'
 			arena = arenaAfter(arena)
 		end 'arenas'
-		unlock(pages, offset: pagesCentralLockOffset)
+		unlockHeap(pages, offset: pagesCentralLockOffset)
 		unlock(pages, offset: pagesTrimLockOffset)
 		if claimed != 0 then panic("a trim ended with pages claimed")
 		if stuck != noPage then panic("page {stuck} is claimed and no trim gives it back")
-	end 'requireNoneClaimed'
+		return 0
+	end 'noneClaimedOnWorker'
 
 	// requireFreeSlotsApart panics where a slot on a class stack, of a thread's heap or of the central record, is a place's box or
 	// is on the stacks twice, either being a slot that two allocs will be given, or lies in a page that is free. The central record is read
 	// under its locks, and the pages of its slots are judged under them, since the monitor may trim it as soon as they are let go.
 	function requireFreeSlotsApart(table Count, places Count)
+		_ = callWithWords(__Raw.codeAddress("slotsApartOnWorker"), first: table, second: places, third: 0, fourth: 0)
+	end 'requireFreeSlotsApart'
+
+	function slotsApartOnWorker(call Count) returns Count
+		let table = __Raw.loadWord(call, offset: callFirstOffset)
+		let places = __Raw.loadWord(call, offset: callSecondOffset)
 		let seen = keep(mostFreeSlots * wordBytes)
 		var found = 0 as Count
 		let context = __Raw.threadContext()
@@ -183,14 +194,14 @@
 		end 'owners'
 		let pages = runningPages()
 		lock(pages, offset: pagesTrimLockOffset)
-		lock(pages, offset: pagesCentralLockOffset)
+		lockHeap(pages, offset: pagesCentralLockOffset)
 		found = gatherCentralSlots(__Raw.loadWord(pages, offset: pagesCentralOffset), seen: seen, found: found, most: mostFreeSlots)
 		var loose = noBox
 		for at in 0 upto (found if found < mostFreeSlots else mostFreeSlots) 'pages'
 			let slot = __Raw.loadWord(seen, offset: shiftedUp(at, bits: wordBytesShift))
 			if not liesInUse(slot, bytes: boxCapacity(slot)) then loose = slot
 		end 'pages'
-		unlock(pages, offset: pagesCentralLockOffset)
+		unlockHeap(pages, offset: pagesCentralLockOffset)
 		unlock(pages, offset: pagesTrimLockOffset)
 		if found > mostFreeSlots then panic("{found} free slots, more than the test holds")
 		if loose != noBox then panic("the free slot at {loose} lies in a page that the page heap has free")
@@ -204,7 +215,19 @@
 			end 'seen'
 		end 'found'
 		unkeep(seen, bytes: mostFreeSlots * wordBytes)
-	end 'requireFreeSlotsApart'
+		return 0
+	end 'slotsApartOnWorker'
+
+	// pagesLockIsFree is whether the page heap's lock can be taken at once.
+	export function pagesLockIsFree(pages Count) returns bool
+		return callOnWorkerStack(__Raw.codeAddress("pagesLockTried"), word: pages) == set
+	end 'pagesLockIsFree'
+
+	function pagesLockTried(pages Count) returns Count
+		if not tryLockHeap(pages, offset: pagesLockOffset) then return unset
+		unlockHeap(pages, offset: pagesLockOffset)
+		return set
+	end 'pagesLockTried'
 
 	// gatherFreeSlots adds the slots on the stacks of a thread's heap to those at seen, which holds mostFreeSlots, and gives how many
 	// there are.

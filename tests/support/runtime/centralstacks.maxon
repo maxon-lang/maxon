@@ -39,12 +39,19 @@ export function fillSpares(pages Count)
 	var loose = noSegment
 	while loose == noSegment 'spares'
 		let made = pageAlloc(pages, count: 1, zeroFrom: 0, zeroTo: 0)
-		lock(pages, offset: pagesCentralLockOffset)
-		loose = spareSegment(pages, segment: made)
-		unlock(pages, offset: pagesCentralLockOffset)
+		loose = callWithWords(__Raw.codeAddress("spareOnWorker"), first: pages, second: made, third: 0, fourth: 0)
 	end 'spares'
 	freeSegment(pages, segment: loose)
 end 'fillSpares'
+
+// spareOnWorker is spareSegment under the central lock.
+function spareOnWorker(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	lockHeap(pages, offset: pagesCentralLockOffset)
+	let loose = spareSegment(pages, segment: __Raw.loadWord(call, offset: callSecondOffset))
+	unlockHeap(pages, offset: pagesCentralLockOffset)
+	return loose
+end 'spareOnWorker'
 
 // segmentsOf is how many segments a stack of the central record lies in.
 export function segmentsOf(stack Count) returns Count
@@ -85,9 +92,12 @@ end 'gatherCentralSlots'
 // requireStacks panics where the words of a stack of the central record do not agree, or a segment of one is a page that the page heap
 // has free. It takes the central lock and not the trim's, so it looks while a trim runs, and it reads no slot.
 export function requireStacks()
-	let pages = runningPages()
+	_ = callOnWorkerStack(__Raw.codeAddress("requireStacksOnWorker"), word: runningPages())
+end 'requireStacks'
+
+function requireStacksOnWorker(pages Count) returns Count
 	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
-	lock(pages, offset: pagesCentralLockOffset)
+	lockHeap(pages, offset: pagesCentralLockOffset)
 	var fault = ""
 	var key = 0 as Count
 	while key <= lastKey and fault.isEmpty() 'classes'
@@ -95,20 +105,25 @@ export function requireStacks()
 		if fault.isEmpty() then fault = walkFault(pages, central: central, key: key)
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
-	let spareFault = sparesFault(pages)
-	unlock(pages, offset: pagesCentralLockOffset)
+	let spares = spareSegments(pages)
+	let spareFault = sparesFault(pages, spares: spares)
+	unlockHeap(pages, offset: pagesCentralLockOffset)
 	if not fault.isEmpty() then panic("the central record's stack before key {key}: {fault}")
-	if not spareFault.isEmpty() then panic("the central record's spare segments: {spareFault}")
-end 'requireStacks'
+	if not spareFault.isEmpty() then panic("the central record's {spares} spare segments: {spareFault}")
+	return 0
+end 'requireStacksOnWorker'
 
 // requireMarks is requireStacks, and panics too where a page's count and the bytes of the uncounted slots in it are more than the page
 // holds, which a slot counted twice, or one below the mark that is not counted, makes them.
 export function requireMarks()
 	requireStacks()
-	let pages = runningPages()
+	_ = callOnWorkerStack(__Raw.codeAddress("requireMarksOnWorker"), word: runningPages())
+end 'requireMarks'
+
+function requireMarksOnWorker(pages Count) returns Count
 	let uncounted = keep(arenaPages * wordBytes)
 	let central = __Raw.loadWord(pages, offset: pagesCentralOffset)
-	lock(pages, offset: pagesCentralLockOffset)
+	lockHeap(pages, offset: pagesCentralLockOffset)
 	var over = false
 	var key = 0 as Count
 	while key <= lastKey 'classes'
@@ -123,10 +138,11 @@ export function requireMarks()
 		end 'slots'
 		key = __Raw.wrappingAdd(key, right: classStepBytes)
 	end 'classes'
-	unlock(pages, offset: pagesCentralLockOffset)
+	unlockHeap(pages, offset: pagesCentralLockOffset)
 	unkeep(uncounted, bytes: arenaPages * wordBytes)
 	if over then panic("a page's count and the uncounted slots in it are more bytes than the page")
-end 'requireMarks'
+	return 0
+end 'requireMarksOnWorker'
 
 // fitsBeside adds an uncounted slot's bytes to the words of its pages at uncounted, those of the first arena, and is whether each page
 // still holds them beside what is counted of it. A claimed page holds none.
@@ -167,17 +183,17 @@ function stackFault(stack Count) returns String
 	return ""
 end 'stackFault'
 
-// sparesFault is what is wrong with the spare segments, or nothing: they are as many as the first says, few, and in use.
-function sparesFault(pages Count) returns String
-	let spares = spareSegments(pages)
-	if spares > mostSpareSegments then return "{spares} are more than are kept"
+// sparesFault is what is wrong with the spare segments, or nothing: they are as many as the first says, few, and in use. As each fault here, it
+// is a text of the program's own, since a text that is put together is a box, and none is made under the central lock.
+function sparesFault(pages Count, spares Count) returns String
+	if spares > mostSpareSegments then return "they are more than are kept"
 	var segment = __Raw.loadWord(pages, offset: pagesSegmentOffset)
-	for left in 0 upto spares 'spares'
-		if segment == noSegment then return "their list ends {spares - left} short"
+	for _ in 0 upto spares 'spares'
+		if segment == noSegment then return "their list ends short of them"
 		if not liesInUse(__Raw.wrappingAdd(segment, right: boxHeaderBytes), bytes: 0) then return "the page heap has one free"
 		segment = __Raw.loadWord(segment, offset: segmentBelowOffset)
 	end 'spares'
-	return "" if segment == noSegment else "their list goes on past {spares}"
+	return "" if segment == noSegment else "their list goes on past them"
 end 'sparesFault'
 
 // walkFault is what is wrong with the walk of a trim that drops slots of the class of key, or nothing: it ends no higher than the mark, and

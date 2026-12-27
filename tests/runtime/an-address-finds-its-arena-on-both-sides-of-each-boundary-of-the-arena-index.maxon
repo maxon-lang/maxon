@@ -29,18 +29,25 @@ function testArena(pages Count, arena Count, ranges Count)
 	end 'boundaries'
 end 'testArena'
 
-function main() returns ExitCode
-	let pages = runningPages()
+// testArenasEntered enters the three arenas under the page heap's lock and gives the lowest.
+function testArenasEntered(pages Count) returns Count
 	// A release group holds whole system pages, and the system maps an arena only from the start of one.
 	let group = runBytes(releaseGroupPages(physPageSize()))
-	lock(pages, offset: pagesLockOffset)
+	lockHeap(pages, offset: pagesLockOffset)
 	let first = __Raw.wrappingAdd(alignedUp(reservedBlock(pages, bytes: testRanges * testRangeBytes), unit: testRangeBytes), right: group)
 	let second = __Raw.wrappingAdd(first, right: testRangeBytes)
-	let third = __Raw.wrappingAdd(second, right: testRangeBytes)
-	arenaAt(pages, arena: third, total: arenaPages * 2)
+	arenaAt(pages, arena: __Raw.wrappingAdd(second, right: testRangeBytes), total: arenaPages * 2)
 	arenaAt(pages, arena: second, total: arenaPages)
 	arenaAt(pages, arena: first, total: arenaPages)
-	unlock(pages, offset: pagesLockOffset)
+	unlockHeap(pages, offset: pagesLockOffset)
+	return first
+end 'testArenasEntered'
+
+function main() returns ExitCode
+	let pages = runningPages()
+	let first = callOnWorkerStack(__Raw.codeAddress("testArenasEntered"), word: pages)
+	let second = __Raw.wrappingAdd(first, right: testRangeBytes)
+	let third = __Raw.wrappingAdd(second, right: testRangeBytes)
 	testArena(pages, arena: first, ranges: 1)
 	testArena(pages, arena: second, ranges: 1)
 	testArena(pages, arena: third, ranges: 2)
