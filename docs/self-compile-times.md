@@ -1878,6 +1878,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 02:01:54 | b773edad | What a reading of C headers rested on is known: the paths it read, and those where it looked and found nothing | 499091 | 9205 | 8407 | 8530 | 24938788 | 1886.3 | 1976.8 | eric-pc x64-windows | Lint +16.8% since 96e129da | 5040 | 118917 | 4.1 | 1.2 | 0.2 | 25153 | — | 244885145469 (index 96.226106, d99304d1) |
 | 2026-12-27 02:12:32 | f42758c5 | A program whose two threads fail at once ends: the thread that has the exit claim needs no processor and waits for no lost lock | 499093 | 8972 | 8348 | 8347 | 24938724 | 1887.0 | 1976.3 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5057 | 119039 | 2.8 | 1.6 | 1.0 | 25248 | — | 245331389237 (index 96.203551, b773edad) |
 | 2026-12-27 02:25:09 | 15d15cce | Accelerate CRC-32 with PCLMULQDQ on x64 and CRC32 instructions on arm64 | 499423 | 9002 | 8509 | 8379 | 24948836 | 1881.7 | 1976.2 | eric-pc x64-windows | Lint +16.5% since 96e129da | 5059 | 119145 | 2.5 | 1.5 | 0.2 | 25119 | — | 245459456926 (index 96.185926, per 1000 lines) |
+| 2026-12-27 02:33:11 | 9f86c5d8 | A test that finds a process alive past its end says what the system tells of it | 499423 | 9235 | 8401 | 8691 | 24948836 | 1882.3 | 1976.3 | eric-pc x64-windows | Lint +16.0% since 96e129da | 5065 | 119145 | 4.2 | 1.2 | 0.8 | 25011 | — | 245137321835 (index 95.977695, 15d15cce) |
 
 ## Accepted rises
 
@@ -2915,6 +2916,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 02:01:54 | b773edad | eric-pc x64-windows | 6 | 49651521 | 10937.1 | 14843 | 1133.7 | 1.998 | 2.28 | 1.83 | — | 32105142 | 2.000 |
 | 2026-12-27 02:12:32 | f42758c5 | eric-pc x64-windows | 6 | 49667160 | 10940.6 | 15265 | 1132.3 | 1.998 | 1.98 | 1.80 | — | 32105142 | 2.000 |
 | 2026-12-27 02:25:09 | 15d15cce | eric-pc x64-windows | 6 | 49678697 | 10942.5 | 14765 | 1129.5 | 1.998 | 1.66 | 1.69 | — | 32105273 | 2.000 |
+| 2026-12-27 02:33:11 | 9f86c5d8 | eric-pc x64-windows | 6 | 49678697 | 10942.5 | 14750 | 1136.5 | 1.998 | 2.20 | 1.83 | — | 32105273 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
