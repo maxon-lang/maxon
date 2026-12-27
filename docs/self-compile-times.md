@@ -1888,6 +1888,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 03:14:44 | cc8f2e75 | A routine passes a word of its frame to the runtime with no stop in the work register | 500665 | 9015 | 8836 | 8343 | 24970788 | 1892.1 | 1982.0 | eric-pc x64-windows | Lint +17.0% since 96e129da | 5061 | 119481 | 1.3 | 1.3 | 0.3 | 25291 | — | 245249912479 (index 95.640398, 0636c37b) |
 | 2026-12-27 03:16:54 | 3d188c78 | The machine model lays out frames as native code has them | 501427 | 9279 | 8389 | 8608 | 25001444 | 1891.2 | 1980.5 | eric-pc x64-windows | Lint +16.5% since 96e129da | 5021 | 119481 | 3.8 | 2.4 | 0.8 | 25196 | — | 245829888317 (index 95.692311, cc8f2e75) |
 | 2026-12-27 03:32:12 | 1385833d | Two cases that held the exit claim through exitClaimLock take it as the runtime does now | 501427 | 8944 | 8678 | 8612 | 25001444 | 1893.5 | 1982.7 | eric-pc x64-windows | Lint +17.0% since 96e129da | 5075 | 119481 | 3.6 | 6.2 | 0.2 | 25317 | — | 246086190708 (index 95.612815, 3d188c78) |
+| 2026-12-27 03:38:44 | d0e4f4cf | The cache keeps an agreement of a file of foreign declarations with its C header and library | 502143 | 9050 | 8536 | 8329 | 25002852 | 1893.2 | 1987.3 | eric-pc x64-windows | Lint +18.9% since 96e129da | 5052 | 119481 | 0.5 | 2.3 | 1.5 | 25762 | — | 245749840117 (index 95.430800, 1385833d) |
 
 ## Accepted rises
 
@@ -2935,6 +2936,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 03:14:44 | cc8f2e75 | eric-pc x64-windows | 6 | 49680408 | 10942.5 | 14609 | 1132.2 | 1.998 | 2.14 | 1.80 | — | 32105395 | 2.000 |
 | 2026-12-27 03:16:54 | 3d188c78 | eric-pc x64-windows | 6 | 49682488 | 10943.5 | 14796 | 1132.4 | 1.998 | 2.14 | 1.79 | — | 32105395 | 2.000 |
 | 2026-12-27 03:32:12 | 1385833d | eric-pc x64-windows | 6 | 49682488 | 10943.5 | 14828 | 1131.0 | 1.998 | 2.18 | 1.83 | — | 32105395 | 2.000 |
+| 2026-12-27 03:38:44 | d0e4f4cf | eric-pc x64-windows | 6 | 49682488 | 10943.5 | 14828 | 1132.0 | 1.998 | 2.08 | 1.81 | — | 32105395 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
