@@ -1,0 +1,380 @@
+// Over HTTP a client that closes the response of a call, or only its own sending, cancels it: the call's process tree and
+// its debug session end, and its POST is answered no more. A call whose answer is still due all the same, one past its
+// deadline, is answered to no one.
+
+let DroppedDirName = "mcp-http-a-dropped-client"
+
+let DroppedStreamDirName = "mcp-http-a-dropped-streaming-client"
+
+let TwinsDirName = "mcp-http-one-of-two-clients-drops"
+
+let DroppedDebugDirName = "mcp-http-a-dropped-debug-client"
+
+let PastDeadlineDirName = "mcp-http-a-client-that-drops-past-the-deadline"
+
+let PastDeadlineSpecDirName = "mcp-http-a-client-that-drops-a-spec-call-past-the-deadline"
+
+let AnsweredFirstDirName = "mcp-http-a-client-gone-once-its-call-is-answered"
+
+let DroppedCallId = 2
+
+let TwinCallId = 3
+
+let DroppedContinueId = 4
+
+let AfterDropId = 5
+
+let LaterLookupId = 6
+
+let PastDeadlineSeconds = 1 as Count
+
+let DropTimeoutGate = "call.timeout"
+
+let GoneGate = "call.gone"
+
+// The files whose ports hear that the server has taken the news of a client that went, and that it has thrown an answer
+// with no one to take it away.
+let GonePort = "call.gone.port"
+
+let DroppedAnswerPort = "answer.gone.port"
+
+let TimeoutPort = "call.timeout.port"
+
+let ToldCall = "call"
+
+let ToldAnswer = "answer"
+
+// heldTellerSource tells its identity at the port its first argument names, and is then held there until it is let go.
+function heldTellerSource() returns String
+	return tellerSource(["_ = cameTo(port, said: \"held\", held: true)", "return 0"])
+end 'heldTellerSource'
+
+function sendCall(address HttpMcpAddress, id RequestId, tool String, argumentsJson String) returns TcpClient throws McpClientError
+	return try address.sendPost(modernToolCall(id, tool: tool, argumentsJson: argumentsJson))
+end 'sendCall'
+
+function drop(consumes socket TcpClient)
+	var client = socket
+	try client.close() otherwise ignore
+end 'drop'
+
+// startedTeller posts a call that runs program, which tells its identity and is held, and waits until it is held.
+function startedTeller(address HttpMcpAddress, id RequestId, program FilePath, mutates meeting harness.Rendezvous) returns (TcpClient, ProcessIdentity) throws McpClientError
+	let socket = try sendCall(address, id: id, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting))
+	let identity = try heldTeller(meeting) otherwise (e) 'untold'
+		drop(socket)
+		throw e
+	end 'untold'
+	return (socket, identity)
+end 'startedTeller'
+
+function heldTeller(mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	let identity = try tryToldIdentity(meeting)
+	try awaitTold(meeting, name: "held")
+	return identity
+end 'heldTeller'
+
+function awaitTold(mutates meeting harness.Rendezvous, name String) throws McpClientError
+	let said = try meeting.heard(HttpReadDeadlineMs) otherwise (e) 'untold'
+		throw McpClientError.failed("nothing told '{name}': {e.explained()}")
+	end 'untold'
+	if said != name then throw McpClientError.failed("expected '{name}', heard '{said}'")
+end 'awaitTold'
+
+// expectServing checks that the server still answers a call, and then ends with the exit status of a clean end.
+function expectServing(mutates server HttpMcpServer, dirs FilePaths) throws TestFailure
+	let answer = try modernHttpCall(server.address, id: LaterLookupId, tool: LookupTool, argumentsJson: "\{\"code\":\"E3014\"\}") otherwise (e) 'failed'
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(responseId(answer), expected: LaterLookupId)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'expectServing'
+
+function abortCase(mutates server HttpMcpServer, reason String, dirs FilePaths) returns TestFailure
+	return abortManagedTest(server.managed, reason: reason, cleanupDirs: dirs)
+end 'abortCase'
+
+function droppedTeller(address HttpMcpAddress, program FilePath, mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	let (socket, identity) = try startedTeller(address, id: DroppedCallId, program: program, meeting: meeting)
+	drop(socket)
+	return identity
+end 'droppedTeller'
+
+test 'closing the response of a call ends its process tree'
+	let program = harness.stagedProgram(DroppedDirName, source: heldTellerSource())
+	let dirs = [harness.testScratchDir().join(DroppedDirName)]
+	var server = try startHttpServer()
+	var meeting = harness.Rendezvous.open()
+	let identity = try droppedTeller(server.address, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.letAllGo()
+		meeting.close()
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	let gone = harness.endOf(identity)
+	meeting.letAllGo()
+	meeting.close()
+	try Expect.isTrue(gone.isEnded(), message: "the program {identity} of a call whose client went is still alive: {gone}")
+	try expectServing(server, dirs: dirs)
+end 'closing the response of a call ends its process tree'
+
+// droppedStream posts a call that runs program and names a token, reads the stream's first event and closes it.
+function droppedStream(address HttpMcpAddress, program FilePath, mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	let body = modernProgressToolCall(DroppedCallId, tool: ExecuteTool, argumentsJson: sleeperArguments(program, meeting: meeting), tokenJson: "\"dropped\"")
+	var reader = try HttpStreamReader.open(try address.sendPost(body))
+	let identity = try heldAndNotified(reader, meeting: meeting) otherwise (e) 'unnotified'
+		reader.close()
+		throw e
+	end 'unnotified'
+	reader.close()
+	return identity
+end 'droppedStream'
+
+function heldAndNotified(mutates reader HttpStreamReader, mutates meeting harness.Rendezvous) returns ProcessIdentity throws McpClientError
+	let identity = try heldTeller(meeting)
+	match try reader.nextEvent() 'event'
+		message then return identity
+		comment or
+		ended or
+		cut then throw McpClientError.failed("a call that names a token is sent a notification first")
+	end 'event'
+end 'heldAndNotified'
+
+test 'closing the stream of a call ends its process tree'
+	let program = harness.stagedProgram(DroppedStreamDirName, source: heldTellerSource())
+	let gates = fastProgressDir("{DroppedStreamDirName}-gates")
+	let dirs = [harness.testScratchDir().join(DroppedStreamDirName), gates.clone()]
+	var server = try startHttpServer(environment: progressEnvironment(gates))
+	var meeting = harness.Rendezvous.open()
+	let identity = try droppedStream(server.address, program: program, meeting: meeting) otherwise (e) 'failed'
+		meeting.letAllGo()
+		meeting.close()
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	let gone = harness.endOf(identity)
+	meeting.letAllGo()
+	meeting.close()
+	try Expect.isTrue(gone.isEnded(), message: "the program {identity} of a call whose stream was closed is still alive: {gone}")
+	try expectServing(server, dirs: dirs)
+end 'closing the stream of a call ends its process tree'
+
+// droppedTwin posts two calls of one id, drops the first and, once its program has ended, lets the second's program go and
+// reads its answer. It is the first program's identity, its end, whether the second still ran after it, and the answer.
+function droppedTwin(address HttpMcpAddress, first FilePath, second FilePath, mutates meeting harness.Rendezvous, mutates other harness.Rendezvous) returns (ProcessIdentity, harness.AwaitedEnd, bool, HttpRawOutcome) throws McpClientError
+	let (dropped, droppedIdentity) = try startedTeller(address, id: TwinCallId, program: first, meeting: meeting)
+	let (kept, keptIdentity) = try startedTeller(address, id: TwinCallId, program: second, meeting: other) otherwise (e) 'unstarted'
+		drop(dropped)
+		throw e
+	end 'unstarted'
+	let running = try tryOpenedSleeper(keptIdentity) otherwise (e) 'unopened'
+		drop(dropped)
+		drop(kept)
+		throw e
+	end 'unopened'
+	drop(dropped)
+	let ended = harness.endOf(droppedIdentity)
+	let survived = isRunning(running, identity: keptIdentity)
+	running.close()
+	other.letAllGo()
+	let outcome = try HttpMcpAddress.readRaw(kept)
+	return (droppedIdentity, ended, survived, outcome)
+end 'droppedTwin'
+
+test 'closing one of two calls of one id ends that call alone'
+	let first = harness.stagedProgram(TwinsDirName, source: heldTellerSource())
+	let second = harness.stagedProgram("{TwinsDirName}-kept", source: heldTellerSource())
+	let dirs = [harness.testScratchDir().join(TwinsDirName), harness.testScratchDir().join("{TwinsDirName}-kept")]
+	var server = try startHttpServer()
+	var meeting = harness.Rendezvous.open()
+	var other = harness.Rendezvous.open()
+	let (identity, ended, survived, outcome) = try droppedTwin(server.address, first: first, second: second, meeting: meeting, other: other) otherwise (e) 'failed'
+		meeting.letAllGo()
+		other.letAllGo()
+		meeting.close()
+		other.close()
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	meeting.letAllGo()
+	meeting.close()
+	other.close()
+	try expectServing(server, dirs: dirs)
+	try Expect.isTrue(ended.isEnded(), message: "the program {identity} of the call whose client went is still alive: {ended}")
+	try Expect.isTrue(survived, message: "the other call's program must run on")
+	let answer = match consumes outcome 'post'
+		answered(given) gives given
+		closedWithoutResponse throws failTest("the call whose client stayed was not answered")
+	end 'post'
+	let doc = try answer.bodyDoc() otherwise (e) 'badBody'
+		throw failTest(e.message())
+	end 'badBody'
+	try Expect.equal(responseId(doc), expected: TwinCallId)
+	try Expect.isFalse(toolCallIsError(doc), message: toolCallText(doc))
+end 'closing one of two calls of one id ends that call alone'
+
+// droppedContinue posts a `continue` of the session handle, whose program never stops, and closes it once the program runs.
+function droppedContinue(address HttpMcpAddress, handle String, mutates meeting harness.Rendezvous) returns (ProcessIdentity, JsonDoc) throws McpClientError
+	let socket = try sendCall(address, id: DroppedContinueId, tool: DebugContinueTool, argumentsJson: sessionArguments(handle))
+	let identity = try tryToldIdentity(meeting) otherwise (e) 'untold'
+		drop(socket)
+		throw e
+	end 'untold'
+	drop(socket)
+	let ended = harness.endOf(identity)
+	if not ended.isEnded() then throw McpClientError.failed("the program {identity} of a debug session whose client went is still alive: {ended}")
+	let next = try modernHttpCall(address, id: AfterDropId, tool: DebugLocalsTool, argumentsJson: sessionArguments(handle))
+	return (identity, next)
+end 'droppedContinue'
+
+function expectSessionEnded(mutates server HttpMcpServer, handle String, consumes meeting harness.Rendezvous, dirs FilePaths) throws TestFailure
+	var met = meeting
+	let (identity, next) = try droppedContinue(server.address, handle: handle, meeting: met) otherwise (e) 'failed'
+		met.close()
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	met.close()
+	try expectServing(server, dirs: dirs)
+	try Expect.contains(toolRefusal(next), needle: DebugStartTool, message: "the session of {identity} ends with its call, so the next has none: {toolCallText(next)}")
+end 'expectSessionEnded'
+
+test 'closing the response of a debug call ends its session'
+	let executable = harness.debuggeeIn(DroppedDebugDirName, source: sleeperSource())
+	let dirs = [harness.testScratchDir().join(DroppedDebugDirName)]
+	var server = try startHttpServer()
+	match consumes try httpSleeperStart(server, executable: executable, cleanupDirs: dirs) 'start'
+		started(answer, meeting) then try expectSessionEnded(server, handle: sessionHandle(answer), meeting: meeting, dirs: dirs)
+		endedAtStart then return
+	end 'start'
+end 'closing the response of a debug call ends its session'
+
+// gatedDir is a gates directory whose ports are told at timeout, where a call past its deadline is held, and at gone, where
+// the server has taken the news of a client that went or thrown an answer away. held is the gates that hold.
+function gatedDir(caseDirName String, held StringArray, timeout harness.Rendezvous, gone harness.Rendezvous) returns FilePath
+	let dir = harness.freshOutsideCheckoutDir(caseDirName)
+	for gate in held 'held'
+		harness.writeCorpusFile(dir, fileName: gate, content: "held")
+	end 'held'
+	harness.writeCorpusFile(dir, fileName: TimeoutPort, content: portText(timeout))
+	harness.writeCorpusFile(dir, fileName: GonePort, content: portText(gone))
+	harness.writeCorpusFile(dir, fileName: DroppedAnswerPort, content: portText(gone))
+	return dir
+end 'gatedDir'
+
+function heldGatesEnvironment(dir FilePath, extra EnvMap = EnvMap.create()) returns Environment
+	var variables = extra.clone()
+	variables.upsert(McpGatesVariable, value: "{dir.path}")
+	return Environment.inheritUpdating(variables)
+end 'heldGatesEnvironment'
+
+function heldPastDeadlineArguments(hold harness.Rendezvous) returns String
+	return heldArguments(hold, extra: [secondsMember(PastDeadlineSeconds)])
+end 'heldPastDeadlineArguments'
+
+// dropPastDeadline drops the POST socket holds once its call is held past its deadline, lets the answer go once the server
+// has taken the news, and waits until the answer is thrown away.
+function dropPastDeadline(consumes socket TcpClient, dir FilePath, mutates timeout harness.Rendezvous, mutates gone harness.Rendezvous) throws McpClientError
+	try awaitTold(timeout, name: ToldCall) otherwise (e) 'unheld'
+		drop(socket)
+		throw e
+	end 'unheld'
+	drop(socket)
+	try awaitTold(gone, name: ToldCall)
+	harness.removeFile(dir.join(DropTimeoutGate))
+	try awaitTold(gone, name: ToldAnswer)
+end 'dropPastDeadline'
+
+test 'the answer of a call past its deadline whose client has gone is thrown away'
+	var timeout = harness.Rendezvous.open()
+	var gone = harness.Rendezvous.open()
+	let hold = harness.Rendezvous.open()
+	let dir = gatedDir(PastDeadlineDirName, held: [DropTimeoutGate], timeout: timeout, gone: gone)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: heldGatesEnvironment(dir))
+	let socket = try sendCall(server.address, id: DroppedCallId, tool: ExecuteTool, argumentsJson: heldPastDeadlineArguments(hold)) otherwise (e) 'unsent'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'unsent'
+	try dropPastDeadline(socket, dir: dir, timeout: timeout, gone: gone) otherwise (e) 'failed'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	hold.close()
+	timeout.close()
+	gone.close()
+	try expectServing(server, dirs: dirs)
+end 'the answer of a call past its deadline whose client has gone is thrown away'
+
+test 'the answer of a spec call past its deadline whose client has gone is thrown away'
+	let staged = savedSpecProject(PastDeadlineSpecDirName)
+	var proxy = harness.proxyListener()
+	var timeout = harness.Rendezvous.open()
+	var gone = harness.Rendezvous.open()
+	let dir = gatedDir("{PastDeadlineSpecDirName}-gates", held: [DropTimeoutGate], timeout: timeout, gone: gone)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: heldGatesEnvironment(dir, extra: harness.proxiedEnvironment(proxy.port())))
+	let arguments = argumentsOf([pathMember(staged.tree), secondsMember(PastDeadlineSeconds)])
+	let socket = try sendCall(server.address, id: DroppedCallId, tool: SpecUpdateTool, argumentsJson: arguments) otherwise (e) 'unsent'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'unsent'
+	let (held, asked) = harness.heldRequest(proxy)
+	try dropPastDeadline(socket, dir: dir, timeout: timeout, gone: gone) otherwise (e) 'failed'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	var request = held
+	try request.close() otherwise ignore
+	try proxy.close() otherwise ignore
+	timeout.close()
+	gone.close()
+	try expectServing(server, dirs: dirs)
+	harness.expectTree(staged.tree, tree: staged.files, what: "a spec call that canra.dev never answered")
+	staged.discard()
+	try Expect.equal(asked, expected: harness.CanraTunnelRequest)
+end 'the answer of a spec call past its deadline whose client has gone is thrown away'
+
+// halfClosedThenAnswered shuts the sending of the POST socket holds once its call is past its deadline, while the server
+// keeps the news for later, and reads the answer that is still due, which the client gone takes. The news is then let through.
+function halfClosedThenAnswered(consumes socket TcpClient, dir FilePath, mutates timeout harness.Rendezvous, mutates gone harness.Rendezvous) returns HttpRawOutcome throws McpClientError
+	var client = socket
+	try awaitTold(timeout, name: ToldCall) otherwise (e) 'unheld'
+		drop(client)
+		throw e
+	end 'unheld'
+	try client.shutdownWrite() otherwise (e) 'unshut'
+		drop(client)
+		throw McpClientError.failed("the sending could not be shut: {e.name}")
+	end 'unshut'
+	try awaitTold(gone, name: ToldCall) otherwise (e) 'unheard'
+		drop(client)
+		throw e
+	end 'unheard'
+	harness.removeFile(dir.join(DropTimeoutGate))
+	let outcome = try HttpMcpAddress.readRaw(client)
+	harness.removeFile(dir.join(GoneGate))
+	try awaitTold(gone, name: ToldCall)
+	return outcome
+end 'halfClosedThenAnswered'
+
+test 'the news of a client that went is ignored once its call is answered'
+	var timeout = harness.Rendezvous.open()
+	var gone = harness.Rendezvous.open()
+	let hold = harness.Rendezvous.open()
+	let dir = gatedDir(AnsweredFirstDirName, held: [DropTimeoutGate, GoneGate], timeout: timeout, gone: gone)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: heldGatesEnvironment(dir))
+	let socket = try sendCall(server.address, id: DroppedCallId, tool: ExecuteTool, argumentsJson: heldPastDeadlineArguments(hold)) otherwise (e) 'unsent'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'unsent'
+	let outcome = try halfClosedThenAnswered(socket, dir: dir, timeout: timeout, gone: gone) otherwise (e) 'failed'
+		throw abortCase(server, reason: e.message(), dirs: dirs)
+	end 'failed'
+	hold.close()
+	timeout.close()
+	gone.close()
+	try expectServing(server, dirs: dirs)
+	let answer = match consumes outcome 'post'
+		answered(given) gives given
+		closedWithoutResponse throws failTest("the answer due was not written to a client that still reads")
+	end 'post'
+	let doc = try answer.bodyDoc() otherwise (e) 'badBody'
+		throw failTest(e.message())
+	end 'badBody'
+	try Expect.equal(responseId(doc), expected: DroppedCallId)
+	try Expect.contains(structuredText(doc, key: ErrorKey), needle: DeadlineMarker, message: answer.body)
+end 'the news of a client that went is ignored once its call is answered'

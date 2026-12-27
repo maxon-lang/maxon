@@ -1,0 +1,194 @@
+// A connection whose client takes nothing is in the middle of a write, with more parts of its stream waiting behind it than
+// a service takes before it slows its senders. A stop's messages to that connection are never slowed, so its server still
+// closes another connection, one whose answer is deferred, at the stop's deadline, long before the stalled write's own.
+//> the waiting one, at the deadline: [closed]
+//> the stalled one was read to its end
+//> stopped
+let PlainText = HttpFieldValue from "text/plain"
+
+// More than the socket's buffers take, so the write of it waits for the client to read.
+let StalledBytes = 16777216
+
+// More than the places a service takes before it slows its senders.
+let WaitingParts = 200
+
+union Held
+	streaming(stream HttpStream)
+	waiting(responder HttpResponder)
+	nothing
+end 'Held'
+
+union Waiter
+	waiting(reply Reply with bool)
+	nobody
+end 'Waiter'
+
+// Holder holds the stream of /stream and the responder of /wait.
+service Holder implements Ends has stopPolicy Drain
+	var parts as Held
+	var asked as Held
+	var waiter as Waiter
+
+	static function create() returns Self
+		return Self{parts: Held.nothing, asked: Held.nothing, waiter: Waiter.nobody}
+	end 'create'
+
+	export function open(mutates self, consumes responder HttpResponder) has backlogPolicy Keep
+		release(exchange(self.parts, value: Held.streaming(responder.openStream(StatusCode.ok, fields: HttpFields.create()))))
+	end 'open'
+
+	export function take(mutates self, consumes responder HttpResponder) has backlogPolicy Keep
+		release(exchange(self.asked, value: Held.waiting(responder)))
+		let taken = exchange(self.waiter, value: Waiter.nobody)
+		match consumes taken 'waiter'
+			waiting(pending) then pending.answer(true)
+			nobody then return
+		end 'waiter'
+	end 'take'
+
+	// holding answers once the responder of /wait is held.
+	export function holding(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		let held = match self.asked 'held'
+			waiting(_) gives true
+			streaming(_) gives panic("Holder.holding: a stream is where the responder is held")
+			nothing gives false
+		end 'held'
+		if held 'there'
+			pending.answer(true)
+			return
+		end 'there'
+		let old = exchange(self.waiter, value: Waiter.waiting(pending))
+		match consumes old 'old'
+			waiting(_) then panic("Holder.holding: two wait for the responder")
+			nobody then return
+		end 'old'
+		return
+	end 'holding'
+
+	// flood sends a part that stalls the connection's write, and then the parts that wait behind it.
+	export function flood(mutates self) returns bool
+		let taken = exchange(self.parts, value: Held.nothing)
+		match consumes taken 'held'
+			streaming(stream) then self.sendAll(stream)
+			waiting(other) then release(Held.waiting(other))
+			nothing then panic("Holder.flood: no stream is open")
+		end 'held'
+		return true
+	end 'flood'
+
+	function sendAll(mutates self, consumes stream HttpStream)
+		var sending = stream
+		sending.send(String.from(ByteArray.filled(StalledBytes, value: 120 as Byte)))
+		for i in 0 upto WaitingParts 'part'
+			sending.send("y")
+		end 'part'
+		release(exchange(self.parts, value: Held.streaming(sending)))
+	end 'sendAll'
+
+	function finish(consumes self)
+		release(self.parts)
+		release(self.asked)
+	end 'finish'
+end 'Holder'
+
+function release(consumes held Held)
+	match consumes held 'held'
+		streaming(stream) then stream.abandon()
+		waiting(responder) then responder.abandon()
+		nothing then return
+	end 'held'
+end 'release'
+
+type Holding implements HttpHandler
+	let holder as Holder.handle
+
+	static function create(holder Holder.handle) returns Self
+		return Self{holder: holder.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let target = exchange.request.target()
+		if target == "/now" then return exchange.respondWith(StatusCode.ok, body: "now", contentType: PlainText)
+		let (responder, answered) = exchange.respondLater()
+		if target == "/stream" 'streamed'
+			try self.holder.open(responder) otherwise (e) 'refused'
+				match consumes e 'why'
+					serviceStopped(unsent) then unsent.abandon()
+					cancelled(unsent) then unsent.abandon()
+				end 'why'
+			end 'refused'
+			return answered
+		end 'streamed'
+		try self.holder.take(responder) otherwise (e) 'unsent'
+			match consumes e 'why'
+				serviceStopped(unsent) then unsent.abandon()
+				cancelled(unsent) then unsent.abandon()
+			end 'why'
+		end 'unsent'
+		return answered
+	end 'handle'
+end 'Holding'
+
+// readText reads what comes until what has come since the call ends with `marker`.
+function readText(mutates client TcpClient, marker String) returns String
+	var all = ByteArray.create(0)
+	while not String.from(all).endsWith(marker) 'reading'
+		let chunk = try client.readSome(4096) otherwise return "the read failed"
+		if chunk.isEmpty() then return "closed"
+		all.append(chunk)
+	end 'reading'
+	return String.from(all)
+end 'readText'
+
+// readEnd reads until the server closes the connection, and says whether it did.
+function readEnd(mutates client TcpClient) returns String
+	while true 'reading'
+		let chunk = try client.readSome(65536) otherwise return "[the read failed]"
+		if chunk.isEmpty() then return "[closed]"
+	end 'reading'
+	return ""
+end 'readEnd'
+
+function connected(port NetworkPort, request String) returns TcpClient
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(request) otherwise 0
+	return client
+end 'connected'
+
+// duringTheStop reads what comes beside the stop, which main makes: the waiting connection first, and only then the one
+// whose client has taken nothing.
+function duringTheStop(mutates waiting TcpClient, mutates stalled TcpClient) returns bool
+	print("the waiting one, at the deadline: {readEnd(waiting)}\n")
+	if readEnd(stalled) == "[closed]" then print("the stalled one was read to its end\n")
+	return true
+end 'duringTheStop'
+
+function main() returns ExitCode
+	let holder = spawn Holder.create()
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	var config = ServerConfig.create()
+	config.writeDeadlineMs = 30000
+	let serving = server.serve(freeze(Holding.create(holder.handle)), config: config)
+	var stalled = connected(port, request: "GET /stream HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = readText(stalled, marker: "\r\n\r\n")
+	var waiting = connected(port, request: "GET /wait HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = try await holder.holding() otherwise panic("the holder stopped")
+	_ = try await holder.flood() otherwise panic("the holder stopped")
+	let reading = async duringTheStop(waiting, stalled: stalled)
+	serving.stop(100)
+	_ = await reading
+	print("stopped\n")
+	try waiting.close() otherwise ignore
+	try stalled.close() otherwise ignore
+	holder.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

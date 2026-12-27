@@ -33,8 +33,17 @@ union ConnTimer
 	none
 end 'ConnTimer'
 
-// Where a connection is: reading a request's head or its body, waiting for an answer deferred, idle between requests,
-// lingering before its close, or closed.
+// Whether the client of a connection that waits is watched (HttpExchange.respondLaterWatching): `watching` holds the message
+// to post once its input ends or a write of its stream fails, and `told` the timer that posted it, which the answer's end
+// cancels, dropping the message where it has not been handled.
+union ClientWatch
+	unwatched
+	watching(message services.PostedMessage)
+	told(timer services.Timer)
+end 'ClientWatch'
+
+// Where a connection is: reading a request's head or its body, waiting for an answer deferred, its stream's end included,
+// idle between requests, lingering before its close, or closed.
 enum ConnPhase
 	readingHead
 	readingBody
@@ -44,9 +53,11 @@ enum ConnPhase
 	closed
 end 'ConnPhase'
 
-// How the answer deferred is to be written, and where its request's bytes end in those that have come.
+// How the answer deferred is to be written, or its stream that is open, and where its request's bytes end in those that have
+// come.
 union Waiting
 	answer(answering Answering, requestEnd Count)
+	stream(answering Answering, requestEnd Count, framing StreamFraming)
 	none
 end 'Waiting'
 
@@ -82,6 +93,7 @@ service Conn implements services.Ends has stopPolicy services.Drain
 	var continueDue as bool
 	// What each request's head is read into, so that their room is made once a connection.
 	var headFields as HeadFields
+	var watch as ClientWatch
 
 	// create is the connection of an accepted client, armed for its first request and its head deadline: the factory runs as
 	// the service's first behaviour, so what the arms post runs once its state is stored.
@@ -92,7 +104,7 @@ service Conn implements services.Ends has stopPolicy services.Drain
 			plain then refused = false
 			secure(settings) then link = tlsLinkOf(settings, refused: refused)
 		end 'security'
-		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false, continueDue: false, headFields: HeadFields.create()}
+		var state = Self{socket: WireSlot.held(Wire.over(client, link: link)), handler: handler.clone(), config: config.clone(), arrived: ByteArray.create(0), consumed: 0, phase: ConnPhase.readingHead, pending: PendingHead.none, timer: ConnTimer.none, stopping: false, lingered: 0, waiting: Waiting.none, idleRestMs: 0, headDue: false, continueDue: false, headFields: HeadFields.create(), watch: ClientWatch.unwatched}
 		var me = OwnHandle.held(self.handle)
 		// A connection whose TLS could not begin closes at once: its first behaviour is the timer's, as soon as can be.
 		if refused 'refused'
@@ -106,8 +118,10 @@ service Conn implements services.Ends has stopPolicy services.Drain
 	end 'create'
 
 	export function readable(mutates self)
-		if self.phase != ConnPhase.closed 'reading'
-			var me = OwnHandle.held(self.handle)
+		var me = OwnHandle.held(self.handle)
+		if self.phase == ConnPhase.deferred 'waiting'
+			self.readWatched(me)
+		end 'waiting' else if self.phase != ConnPhase.closed 'reading'
 			self.readRequest(true, me: me)
 		end 'reading'
 		if self.phase == ConnPhase.closed then self.handle.requestStop()
@@ -152,8 +166,9 @@ service Conn implements services.Ends has stopPolicy services.Drain
 		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'timedOut'
 
-	/// The server stops: close at once while no request has begun to arrive, and otherwise after its answer.
-	export function stopGracefully(mutates self)
+	/// The server stops: close at once while no request has begun to arrive, and otherwise after its answer. Its kind coalesces,
+	/// as closeNow's does, so that a connection its stream's parts keep behind never slows the server's stop.
+	export function stopGracefully(mutates self) has backlogPolicy services.Latest
 		self.stopping = true
 		// What came before the stop is read first, so a request sent before it is answered.
 		var me = OwnHandle.held(self.handle)
@@ -193,20 +208,32 @@ service Conn implements services.Ends has stopPolicy services.Drain
 	/// A connection that is not waiting for one has closed, and the answer goes nowhere. Its kind coalesces, so that its send is
 	/// never slowed and no cancel of the sender refuses it; a connection that waits has one responder, which sends once.
 	export function deliver(mutates self, answer Deferred) has backlogPolicy services.Latest
-		if self.phase != ConnPhase.deferred then return
-		let taken = exchange(self.waiting, value: Waiting.none)
+		let taken = self.takeWaiting()
 		var me = OwnHandle.held(self.handle)
 		match consumes taken 'waiting'
 			answer(answering, requestEnd) then self.writeDeferred(answer, answering: answering, requestEnd: requestEnd, me: me)
-			none then panic("Conn.deliver: a deferred connection waits for an answer")
+			stream(_, _, _) then panic("Conn.deliver: a responder that opened a stream is spent")
+			none then return
 		end 'waiting'
 		if self.phase != ConnPhase.closed then self.readRequest(true, me: me)
 		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'deliver'
 
+	// takeWaiting takes what a deferred connection waits for, which the handler of a message must put back or write, and is
+	// none where the connection waits for nothing: it has closed.
+	function takeWaiting(mutates self) returns Waiting
+		if self.phase != ConnPhase.deferred then return Waiting.none
+		let taken = exchange(self.waiting, value: Waiting.none)
+		match taken 'held'
+			answer(_, _) then return taken
+			stream(_, _, _) then return taken
+			none then panic("Conn.takeWaiting: a deferred connection waits for an answer or its stream")
+		end 'held'
+	end 'takeWaiting'
+
 	// writeDeferred writes an answer deferred, which is kept only where its request said so and the server is not stopping.
 	function writeDeferred(mutates self, answer Deferred, answering Answering, requestEnd Count, mutates me OwnHandle)
-		let writing = Answering.of(answering.keeps and not self.stopping, minorVersion: answering.minorVersion, headOnly: answering.headOnly, writeDeadlineMs: answering.writeDeadlineMs)
+		let writing = self.stillKept(answering)
 		var wire = self.takeWire()
 		match answer 'answer'
 			answer(given) then writing.answer(wire, answer: given)
@@ -217,8 +244,142 @@ service Conn implements services.Ends has stopPolicy services.Drain
 		self.after(wire, answering: writing, requestEnd: requestEnd, me: me)
 	end 'writeDeferred'
 
+	// stillKept is how a deferred request is answered now: a server that is stopping keeps no connection.
+	function stillKept(answering Answering) returns Answering
+		return Answering.of(answering.keeps and not self.stopping, minorVersion: answering.minorVersion, headOnly: answering.headOnly, writeDeadlineMs: answering.writeDeadlineMs)
+	end 'stillKept'
+
+	/// The answer deferred is one whose body comes in parts (HttpResponder.openStream): write its head and go on waiting. A
+	/// connection that has closed writes nothing. Its kind coalesces, as deliver's does: a responder opens one stream.
+	export function startStream(mutates self, code StatusCode, fields HttpFields) has backlogPolicy services.Latest
+		match consumes self.takeWaiting() 'waiting'
+			answer(answering, requestEnd) then self.writeStreamStart(code, fields: fields, answering: answering, requestEnd: requestEnd)
+			stream(_, _, _) then panic("Conn.startStream: a responder that opened a stream is spent")
+			none then return
+		end 'waiting'
+	end 'startStream'
+
+	function writeStreamStart(mutates self, code StatusCode, fields HttpFields, answering Answering, requestEnd Count)
+		let writing = self.stillKept(answering)
+		let framing = writing.streamFraming(code)
+		let streaming = writing.streamed(framing)
+		var wire = self.takeWire()
+		streaming.streamHead(wire, code: code, fields: fields)
+		self.goOnStreaming(wire, answering: streaming, requestEnd: requestEnd, framing: framing)
+	end 'writeStreamStart'
+
+	/// The next part of the stream that is open: a connection that has closed drops it. Each is kept, in the order sent.
+	export function streamPart(mutates self, text String) has backlogPolicy services.Keep
+		match consumes self.takeWaiting() 'waiting'
+			stream(answering, requestEnd, framing) then self.writePart(text, answering: answering, requestEnd: requestEnd, framing: framing)
+			answer(_, _) then panic("Conn.streamPart: a part of a stream that was not opened")
+			none then return
+		end 'waiting'
+	end 'streamPart'
+
+	function writePart(mutates self, text String, answering Answering, requestEnd Count, framing StreamFraming)
+		var wire = self.takeWire()
+		answering.part(wire, text: text, framing: framing)
+		self.goOnStreaming(wire, answering: answering, requestEnd: requestEnd, framing: framing)
+	end 'writePart'
+
+	// goOnStreaming waits for the stream's next part with the Wire put back. A write that failed tells of the client, and
+	// the parts that follow are dropped by the broken Wire.
+	function goOnStreaming(mutates self, consumes wire Wire, answering Answering, requestEnd Count, framing StreamFraming)
+		let failed = wire.outcome == Outcome.broken
+		self.putWire(wire)
+		self.waiting = Waiting.stream(answering.clone(), requestEnd: requestEnd, framing: framing)
+		if failed then self.tellOfClient()
+	end 'goOnStreaming'
+
+	/// The stream that is open has ended, its body whole or not: go on as after any answer. Its kind coalesces, as deliver's
+	/// does: a stream has one end, sent after its parts.
+	export function endStream(mutates self, whole bool) has backlogPolicy services.Latest
+		let taken = self.takeWaiting()
+		var me = OwnHandle.held(self.handle)
+		match consumes taken 'waiting'
+			stream(answering, requestEnd, framing) then self.writeStreamEnd(whole, answering: answering, requestEnd: requestEnd, framing: framing, me: me)
+			answer(_, _) then panic("Conn.endStream: the end of a stream that was not opened")
+			none then return
+		end 'waiting'
+		if self.phase != ConnPhase.closed then self.readRequest(true, me: me)
+		if self.phase == ConnPhase.closed then self.handle.requestStop()
+	end 'endStream'
+
+	// writeStreamEnd ends a stream's body whole, or closes the connection with it unfinished.
+	function writeStreamEnd(mutates self, whole bool, answering Answering, requestEnd Count, framing StreamFraming, mutates me OwnHandle)
+		var wire = self.takeWire()
+		if whole 'complete'
+			answering.endBody(wire, framing: framing)
+			// The head of a stream that a stop came after says the connection is kept.
+			if wire.outcome == Outcome.kept and self.stopping then wire.outcome = Outcome.closing
+		end 'complete' else 'cut'
+			wire.outcome = Outcome.broken
+		end 'cut'
+		self.after(wire, answering: answering, requestEnd: requestEnd, me: me)
+	end 'writeStreamEnd'
+
+	/// The handler that is deferring its answer watches its client (HttpExchange.respondLaterWatching): read on from now.
+	export function watchClient(mutates self, consumes clientGone services.PostedMessage)
+		has backlogPolicy services.Keep
+
+		if self.phase != ConnPhase.deferred 'over'
+			clientGone.cancel()
+			return
+		end 'over'
+		self.setWatch(ClientWatch.watching(clientGone))
+		var me = OwnHandle.held(self.handle)
+		self.readWatched(me)
+	end 'watchClient'
+
+	// readWatched reads what the client of a watched connection sends while it waits, into the bytes kept for after the answer,
+	// until a read would wait, which arms the socket, or its input ends or fails, which tells of it. A request's worth is kept
+	// at most: past it nothing is read and the socket is left unarmed until the answer ends.
+	function readWatched(mutates self, mutates me OwnHandle)
+		match self.watch 'watch'
+			watching(_) then break
+			unwatched then return
+			told(_) then return
+		end 'watch'
+		let requestEnd = match self.waiting 'waiting'
+			answer(_, through) gives through
+			stream(_, through, _) gives through
+			none gives panic("Conn.readWatched: a connection that waits holds where its request ends")
+		end 'waiting'
+		let most = (self.config.maxHeadBytes as Count) + (self.config.maxBodyBytes as Count)
+		while (try self.arrived.count() - requestEnd otherwise panic("Conn.readWatched: the request ends in what has come")) < most 'reading'
+			var wire = self.takeWire()
+			let got = wire.readInto(self.arrived, most: ReadChunkBytes, opens: true, writeDeadlineMs: self.config.writeDeadlineMs)
+			// A secure link that failed has sent its alert, after which nothing is written.
+			if wire.alerted then wire.outcome = Outcome.broken
+			self.putWire(wire)
+			match got 'read'
+				read(_) then continue 'reading'
+				wouldBlock then self.armReadable(me)
+				ended then self.tellOfClient()
+			end 'read'
+			return
+		end 'reading'
+	end 'readWatched'
+
+	// tellOfClient posts the message of a watched connection, at most once: at once, by a timer of no time, which the answer's
+	// end cancels.
+	function tellOfClient(mutates self)
+		let taken = exchange(self.watch, value: ClientWatch.unwatched)
+		match consumes taken 'watch'
+			watching(message) then self.setWatch(ClientWatch.told(services.Timer.notifyAfter(0, message: message)))
+			told(posted) then self.setWatch(ClientWatch.told(posted))
+			unwatched then return
+		end 'watch'
+	end 'tellOfClient'
+
+	// setWatch puts `next` in place of the watch there is, which it ends.
+	function setWatch(mutates self, consumes next ClientWatch)
+		endWatch(exchange(self.watch, value: next))
+	end 'setWatch'
+
 	/// The server's stop deadline has passed: close now.
-	export function closeNow(mutates self) has backlogPolicy services.Keep
+	export function closeNow(mutates self) has backlogPolicy services.Latest
 		self.close()
 		self.handle.requestStop()
 	end 'closeNow'
@@ -426,10 +587,12 @@ service Conn implements services.Ends has stopPolicy services.Drain
 	end 'answer'
 
 	// after goes on as an answer's outcome says: it keeps the connection for the next request, lingers and closes it, closes it
-	// at once, or waits for the answer deferred, reading nothing and running no timer until it comes.
+	// at once, or waits for the answer deferred, running no timer until it comes, and reading nothing unless its client is
+	// watched. A watch ends with its answer.
 	function after(mutates self, consumes wire Wire, answering Answering, requestEnd Count, mutates me OwnHandle)
 		let outcome = wire.outcome
 		self.putWire(wire)
+		if outcome != Outcome.deferred then self.setWatch(ClientWatch.unwatched)
 		match outcome 'outcome'
 			kept then self.keep(requestEnd, me: me)
 			closing then self.linger(me)
@@ -573,6 +736,7 @@ service Conn implements services.Ends has stopPolicy services.Drain
 	// close ends the connection: the message that closes it stops the service, and finish closes the socket.
 	function close(mutates self)
 		self.disarm()
+		self.setWatch(ClientWatch.unwatched)
 		self.phase = ConnPhase.closed
 	end 'close'
 
@@ -582,6 +746,7 @@ service Conn implements services.Ends has stopPolicy services.Drain
 			armed(armed) then armed.cancel()
 			none then break
 		end 'timer'
+		endWatch(self.watch)
 		var slot = self.socket
 		match consumes slot 'wire'
 			held(wire) then closeWire(wire, writeDeadlineMs: self.config.writeDeadlineMs)
@@ -589,6 +754,15 @@ service Conn implements services.Ends has stopPolicy services.Drain
 		end 'wire'
 	end 'finish'
 end 'Conn'
+
+// endWatch drops the message of a watch that has posted none, and the one posted that has not been handled.
+function endWatch(consumes watch ClientWatch)
+	match consumes watch 'watch'
+		unwatched then return
+		watching(message) then message.cancel()
+		told(posted) then posted.cancel()
+	end 'watch'
+end 'endWatch'
 
 // moved is the timer reset to `ms` from now, or armed anew with the connection's timedOut where it is spent.
 function moved(consumes timer services.Timer, ms clock.DurationMs, mutates me OwnHandle) returns services.Timer

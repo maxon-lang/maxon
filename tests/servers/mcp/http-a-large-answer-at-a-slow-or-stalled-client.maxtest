@@ -1,0 +1,176 @@
+// A large answer waits at a client that stops reading: the client that reads on has it whole, and a server told to end
+// meanwhile does so without waiting for the client.
+
+let SlowStreamDirName = "mcp-http-a-client-that-reads-a-stream-late"
+
+let SlowWholeDirName = "mcp-http-a-client-that-reads-an-answer-late"
+
+let StalledStreamDirName = "mcp-http-a-client-that-reads-nothing"
+
+let LargeAnswerCallId = 2
+
+let MeanwhileCallId = 3
+
+// Together more than the buffers between the server and a client that reads nothing hold, so the server's write of the
+// answer waits at the client.
+let PrintedLines = 256
+
+let PrintedLineBytes = 65536
+
+let PrintedBytes = 16777216
+
+// The answer's first bytes that come only from its result.
+let ResultMarker = "\"result\":"
+
+// printingArguments is `execute`'s arguments for a program that is held at meeting, and then prints the long output.
+function printingArguments(meeting harness.Rendezvous) returns String
+	let statements = ["_ = cameTo(\"{meeting.port()}\", said: \"running\", held: true)", "var line = \"x\"", "while line.byteLength() < {PrintedLineBytes} 'grow'", "\tline = \"\{line\}\{line\}\"", "end 'grow'", "for _ in 0 upto {PrintedLines} 'lines'", "\tprint(\"\{line\}\\n\")", "end 'lines'", "return 0"]
+	return "\{{sourceMember("{harness.functionSource("main", statements: statements)}\n\n{harness.cameToSource()}")}\}"
+end 'printingArguments'
+
+function printingCall(meeting harness.Rendezvous) returns String
+	return modernToolCall(LargeAnswerCallId, tool: ExecuteTool, argumentsJson: printingArguments(meeting))
+end 'printingCall'
+
+function releasePrinter(mutates meeting harness.Rendezvous) throws McpClientError
+	_ = try meeting.heard(HttpReadDeadlineMs) otherwise (e) 'absent'
+		throw McpClientError.failed(e.explained())
+	end 'absent'
+	meeting.letGo()
+end 'releasePrinter'
+
+// answerMeanwhile has the server answer another client, while the large answer waits at the one that does not read.
+function answerMeanwhile(address HttpMcpAddress) throws McpClientError
+	let answer = try modernHttpCall(address, id: MeanwhileCallId, tool: LookupTool, argumentsJson: "\{\"code\":\"E3014\"\}")
+	if responseId(answer) != MeanwhileCallId then throw McpClientError.failed("the other call was not answered")
+end 'answerMeanwhile'
+
+// lateStream reads the stream as far as the start of the result, leaves it there while another call is answered, and then
+// reads the rest: the result, which ends the stream.
+function lateStream(address HttpMcpAddress, mutates reader HttpStreamReader, mutates meeting harness.Rendezvous) returns String throws McpClientError
+	try releasePrinter(meeting)
+	try reader.readThrough(ResultMarker)
+	try answerMeanwhile(address)
+	try reader.readToLastChunk()
+	var result = ""
+	while true 'events'
+		match try reader.nextEvent() 'event'
+			message(text) then result = text.clone()
+			comment then continue 'events'
+			ended then return result
+			cut then throw McpClientError.failed("the stream was cut")
+		end 'event'
+	end 'events'
+	return result
+end 'lateStream'
+
+function readLateStream(address HttpMcpAddress, mutates meeting harness.Rendezvous) returns String throws McpClientError
+	var reader = try HttpStreamReader.open(try address.sendPost(printingCall(meeting)))
+	let result = try lateStream(address, reader: reader, meeting: meeting) otherwise (e) 'failed'
+		reader.close()
+		throw e
+	end 'failed'
+	reader.close()
+	return result
+end 'readLateStream'
+
+function lateBody(address HttpMcpAddress, mutates reader HttpStreamReader) returns String throws McpClientError
+	try reader.readThrough(ResultMarker)
+	try answerMeanwhile(address)
+	return try reader.readStatedBody()
+end 'lateBody'
+
+function readLateWhole(address HttpMcpAddress, mutates meeting harness.Rendezvous) returns String throws McpClientError
+	let socket = try address.sendPost(printingCall(meeting))
+	try releasePrinter(meeting) otherwise (e) 'unreleased'
+		var unread = socket
+		try unread.close() otherwise ignore
+		throw e
+	end 'unreleased'
+	var reader = try HttpStreamReader.open(socket)
+	let body = try lateBody(address, reader: reader) otherwise (e) 'failed'
+		reader.close()
+		throw e
+	end 'failed'
+	reader.close()
+	return body
+end 'readLateWhole'
+
+// expectWholeOutput checks that answer is the result of the printing call, with all that its program printed.
+function expectWholeOutput(answer String) throws TestFailure
+	try Expect.isTrue(answer.byteLength() > PrintedBytes, message: "the answer has {answer.byteLength()} bytes, less than its program printed")
+	let doc = try Json.parse(answer) otherwise throw failTest("the answer is not JSON")
+	try Expect.equal(responseId(doc), expected: LargeAnswerCallId)
+	try Expect.isFalse(toolCallIsError(doc), message: "the call must succeed")
+end 'expectWholeOutput'
+
+test 'a client that stops reading a streamed answer and reads on later has it whole'
+	let dir = oneNoticeProgressDir(SlowStreamDirName)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: progressEnvironment(dir))
+	var meeting = harness.Rendezvous.open()
+	let answer = try readLateStream(server.address, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	meeting.close()
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try expectWholeOutput(answer)
+end 'a client that stops reading a streamed answer and reads on later has it whole'
+
+test 'a client that stops reading a whole answer and reads on later has it whole'
+	let dir = noNoticeProgressDir(SlowWholeDirName)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: progressEnvironment(dir))
+	var meeting = harness.Rendezvous.open()
+	let answer = try readLateWhole(server.address, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	meeting.close()
+	let code = try stopHttpServer(server, cleanupDirs: dirs)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try expectWholeOutput(answer)
+end 'a client that stops reading a whole answer and reads on later has it whole'
+
+// endedServer tells server to end, by the signal where the host has one, and is its exit code.
+function endedServer(mutates server HttpMcpServer) returns ExitInt throws McpClientError
+	#if os(Windows)
+		return try server.managed.closeAndWait()
+	#else
+		return try server.managed.tryTerminateAndWait()
+	#endif
+end 'endedServer'
+
+// stalledThenEnded reads the answer's stream as far as the start of the result, and no further, and ends the server.
+function stalledThenEnded(mutates server HttpMcpServer, mutates reader HttpStreamReader, mutates meeting harness.Rendezvous) returns ExitInt throws McpClientError
+	try releasePrinter(meeting)
+	try reader.readThrough(ResultMarker)
+	return try endedServer(server)
+end 'stalledThenEnded'
+
+function endStalledStream(mutates server HttpMcpServer, mutates meeting harness.Rendezvous) returns ExitInt throws McpClientError
+	var reader = try HttpStreamReader.open(try server.address.sendPost(printingCall(meeting)))
+	let code = try stalledThenEnded(server, reader: reader, meeting: meeting) otherwise (e) 'failed'
+		reader.close()
+		throw e
+	end 'failed'
+	reader.close()
+	return code
+end 'endStalledStream'
+
+test 'a server told to end exits while a stream waits at a client that reads nothing'
+	let dir = fastProgressDir(StalledStreamDirName)
+	let dirs = [dir.clone()]
+	var server = try startHttpServer(environment: progressEnvironment(dir))
+	var meeting = harness.Rendezvous.open()
+	let code = try endStalledStream(server, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: dirs)
+	end 'failed'
+	meeting.close()
+	server.managed.finish(code != 0)
+	discardStagedDirs(dirs)
+	try Expect.equal(code, expected: 0, message: "the HTTP server must exit 0 when it is told to end; got {code}")
+end 'a server told to end exits while a stream waits at a client that reads nothing'

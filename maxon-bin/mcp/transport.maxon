@@ -1,6 +1,7 @@
 union Arrival
 	message(client ClientId, text String)
 	http(request HttpArrival)
+	clientGone(post String)
 	ended
 	broken(detail String)
 
@@ -8,6 +9,7 @@ union Arrival
 		match consumes self 'arrival'
 			http(request) then request.discard()
 			message or
+			clientGone or
 			ended or
 			broken then return
 		end 'arrival'
@@ -63,6 +65,14 @@ type StdioTransport
 		jsonrpc.writeMessage(text, framing: SessionFraming)
 	end 'deliver'
 
+	// notify writes the notification of a call whose progress is due, where its request asked for one.
+	function notify(notice ProgressNotice)
+		match notice.line 'line'
+			some(text) then self.deliver(notice.client, text: text)
+			none then return
+		end 'line'
+	end 'notify'
+
 	// closeForShutdown asks the inbox to stop, so that a read still waiting fails with serviceStopped at once.
 	function closeForShutdown()
 		self.inbox.requestStop()
@@ -75,10 +85,25 @@ type StdioTransport
 	end 'finish'
 end 'StdioTransport'
 
-function takeHeld(mutates held HeldRequests, owner CallOwner) returns Option with HeldRequest
+// HeldBy is what a held POST is looked up by.
+union HeldBy
+	owner(owner CallOwner)
+	client(client ClientId)
+	post(post String)
+
+	function names(entry HeldRequest) returns bool
+		return match self 'by'
+			owner(owner) gives entry.owner.sameAs(owner)
+			client(client) gives entry.owner.client == client
+			post(post) gives entry.post == post
+		end 'by'
+	end 'names'
+end 'HeldBy'
+
+function takeHeld(mutates held HeldRequests, by HeldBy) returns Option with HeldRequest
 	var matchAt = Option.none as Option with Count
 	for at in 0 upto held.count() 'held'
-		if held.get(at).owner.sameAs(owner) 'found'
+		if by.names(held.get(at)) 'found'
 			matchAt = Option.some(at)
 			break 'held'
 		end 'found'
@@ -95,11 +120,21 @@ function deliverHeld(mutates held HeldRequests, client ClientId, id Option with 
 		none panic("Transport.deliver: HTTP replies always carry a request id")
 	end 'id'
 	let owner = CallOwner.of(client, id: requestId)
-	match consumes takeHeld(held, owner: owner) 'found'
+	match consumes takeHeld(held, by: HeldBy.owner(owner)) 'found'
 		some(entry) then entry.answer(text)
 		none then panic("Transport.deliver: no held POST for client {client}")
 	end 'found'
 end 'deliverHeld'
+
+// showProgress sends the notice of a call to its POST, where its client is still there to be told.
+function showProgress(mutates held HeldRequests, notice ProgressNotice)
+	match consumes takeHeld(held, by: HeldBy.client(notice.client)) 'found'
+		some(entry) then held.push(entry.progressed(notice.line.clone()))
+		none then return
+	end 'found'
+end 'showProgress'
+
+typealias CallOwners = Array with CallOwner
 
 type ClosingTransport
 	var mode as TransportMode
@@ -108,10 +143,11 @@ type ClosingTransport
 		return Self{mode: mode}
 	end 'from'
 
-	function finish(consumes self, streamEnded bool) returns jsonrpc.InputEnd
+	// finish ends the transport. bound ends the process where the stop of an HTTP server outlasts its bound.
+	function finish(consumes self, streamEnded bool, bound ServerEndBound.handle) returns jsonrpc.InputEnd
 		return match consumes self.mode 'mode'
 			stdio(transport) gives transport.finish(streamEnded)
-			http(endpoint) gives endpoint.finish(streamEnded)
+			http(endpoint) gives endpoint.finish(streamEnded, bound: bound)
 		end 'mode'
 	end 'finish'
 end 'ClosingTransport'
@@ -124,14 +160,16 @@ end 'TransportMode'
 type Transport
 	var mode as TransportMode
 	var held as HeldRequests
+	// unwanted are the calls whose client went while an answer was still due.
+	var unwanted as CallOwners
 	var nextClientId as ClientId
 
 	static function stdio(consumes transport StdioTransport) returns Transport
-		return Self{mode: TransportMode.stdio(transport), held: HeldRequests.create(0), nextClientId: StdioClientId}
+		return Self{mode: TransportMode.stdio(transport), held: HeldRequests.create(0), unwanted: CallOwners.create(0), nextClientId: StdioClientId}
 	end 'stdio'
 
 	static function http(consumes endpoint HttpEndpoint) returns Transport
-		return Self{mode: TransportMode.http(endpoint), held: HeldRequests.create(0), nextClientId: StdioClientId}
+		return Self{mode: TransportMode.http(endpoint), held: HeldRequests.create(0), unwanted: CallOwners.create(0), nextClientId: StdioClientId}
 	end 'http'
 
 	// announce says where the server listens, for a transport that a client is told of.
@@ -169,9 +207,34 @@ type Transport
 		return allocated
 	end 'allocateClientId'
 
-	function holdResponder(mutates self, consumes owner CallOwner, consumes responder HttpResponder)
-		self.held.push(HeldRequest.make(owner, responder: responder))
-	end 'holdResponder'
+	function holdPost(mutates self, consumes owner CallOwner, consumes post String, consumes responder HttpResponder)
+		self.held.push(HeldRequest.make(owner, post: post, held: PostAnswer.over(responder)))
+	end 'holdPost'
+
+	// abandonPost closes the held POST named post, whose client went, and is the call it was for: none where that POST has
+	// its answer.
+	function abandonPost(mutates self, post String) returns Option with CallOwner
+		return match consumes takeHeld(self.held, by: HeldBy.post(post.clone())) 'found'
+			some(entry) gives Option.some(entry.abandoned())
+			none gives Option.none
+		end 'found'
+	end 'abandonPost'
+
+	// expectUnwanted has the answer still due to owner thrown away.
+	function expectUnwanted(mutates self, consumes owner CallOwner)
+		self.unwanted.push(owner)
+	end 'expectUnwanted'
+
+	// throwsAway is whether the answer of owner's call is for a client that has gone, which it then is thrown away for.
+	function throwsAway(mutates self, owner CallOwner) returns bool
+		for at in 0 upto self.unwanted.count() 'unwanted'
+			if (try self.unwanted.get(at) otherwise panic("Transport.throwsAway: index past the unwanted answers")).sameAs(owner) 'found'
+				_ = try self.unwanted.remove(at) otherwise panic("Transport.throwsAway: index past the unwanted answers")
+				return true
+			end 'found'
+		end 'unwanted'
+		return false
+	end 'throwsAway'
 
 	function deliver(mutates self, client ClientId, id Option with jsonrpc.RequestId, text String)
 		match self.mode 'mode'
@@ -179,6 +242,13 @@ type Transport
 			http(_) then deliverHeld(self.held, client: client, id: id, text: text)
 		end 'mode'
 	end 'deliver'
+
+	function notify(mutates self, notice ProgressNotice)
+		match self.mode 'mode'
+			stdio(transport) then transport.notify(notice)
+			http(_) then showProgress(self.held, notice: notice)
+		end 'mode'
+	end 'notify'
 
 	function closeForShutdown(consumes self) returns ClosingTransport
 		match self.mode 'mode'

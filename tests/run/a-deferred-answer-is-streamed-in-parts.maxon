@@ -1,0 +1,290 @@
+// HttpResponder.openStream writes the head at once, with Transfer-Encoding: chunked and no Content-Length, and each part of
+// the HttpStream as a chunk of its own as soon as it is sent, the client reading each while the answer is open; an empty
+// part writes nothing, and finish writes the last chunk, after which the connection is kept (RFC 9112 §7.1). An HTTP/1.0
+// client takes no transfer coding: its parts go bare and the connection closes. A HEAD and a status with no content get the
+// head alone. abandon closes with no last chunk. A server's stop lets a stream finish until its deadline, then closes it, and
+// what is sent after that goes nowhere.
+//> head: HTTP/1.1 200 OK\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n
+//> part: 5\r\nfirst\r\n
+//> part: 9\r\nsecond é\r\n
+//> large: size line 4e20, 20000 bytes, ended by a line break: true
+//> end: 0\r\n\r\n
+//> the connection, kept: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nnow
+//> HTTP/1.0 head: HTTP/1.1 200 OK\r\nDate: <date>\r\nConnection: close\r\nContent-Type: text/event-stream\r\n\r\n
+//> HTTP/1.0 part: first
+//> HTTP/1.0 part: second
+//> HTTP/1.0 then: [closed]
+//> HEAD: HTTP/1.1 200 OK\r\nDate: <date>\r\nTransfer-Encoding: chunked\r\nContent-Type: text/event-stream\r\n\r\n
+//> after HEAD: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nnow
+//> 204: HTTP/1.1 204 No Content\r\nDate: <date>\r\nContent-Type: text/event-stream\r\n\r\n
+//> after 204: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nnow
+//> abandoned after: 5\r\nfirst\r\n
+//> then: [closed]
+//> idle at the stop: [closed]
+//> finishing: 4\r\nlate\r\n0\r\n\r\n
+//> then: [closed]
+//> unfinished at the deadline: [closed]
+//> stopped
+function shown(text String) returns String
+	return undated(text).replace("\r\n", with: "\\r\\n")
+end 'shown'
+
+// undated is text with the value of each Date field that is an IMF-fixdate, the second its answer was made in, as <date>.
+function undated(text String) returns String
+	let count = text.byteLength()
+	var kept = ""
+	var done = 0 as Count
+	var at = 0 as Count
+	while (try at + 35 otherwise count) <= count 'scan'
+		if text.sliceBytes(at, endPos: try at + 6 otherwise count) == "Date: " and isFixdate(text.sliceBytes(try at + 6 otherwise count, endPos: try at + 35 otherwise count)) 'date'
+			kept = "{kept}{text.sliceBytes(done, endPos: try at + 6 otherwise count)}<date>"
+			at = try at + 35 otherwise count
+			done = at
+		end 'date' else 'other'
+			at = try at + 1 otherwise count
+		end 'other'
+	end 'scan'
+	return "{kept}{text.sliceBytes(done, endPos: count)}"
+end 'undated'
+
+// isFixdate is whether a value has an IMF-fixdate's shape, `Sun, 06 Nov 1994 08:49:37 GMT`.
+function isFixdate(value String) returns bool
+	return value.byteLength() == 29 and value.byteAt(3) == 44 and value.byteAt(19) == 58 and value.byteAt(22) == 58 and value.sliceBytes(25, endPos: 29) == " GMT"
+end 'isFixdate'
+
+// readText reads what comes until what has come since the call ends with `marker`: nothing past it has been sent.
+function readText(mutates client TcpClient, marker String) returns String
+	var all = ByteArray.create(0)
+	while not String.from(all).endsWith(marker) 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{String.from(all)} [the read failed]"
+		if chunk.isEmpty() then return "{String.from(all)} [closed]"
+		all.append(chunk)
+	end 'reading'
+	return String.from(all)
+end 'readText'
+
+function readShown(mutates client TcpClient, marker String) returns String
+	return shown(readText(client, marker: marker))
+end 'readShown'
+
+// readEnd is what comes before the server closes the connection.
+function readEnd(mutates client TcpClient) returns String
+	var all = ByteArray.create(0)
+	while true 'reading'
+		let chunk = try client.readSome(4096) otherwise return "{shown(String.from(all))} [the read failed]"
+		if chunk.isEmpty() then return "{shown(String.from(all))}[closed]"
+		all.append(chunk)
+	end 'reading'
+	return ""
+end 'readEnd'
+
+function connected(port NetworkPort, request String) returns TcpClient
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	try client.setReadDeadline(5000) otherwise ignore
+	_ = try client.send(request) otherwise 0
+	return client
+end 'connected'
+
+let PlainText = HttpFieldValue from "text/plain"
+
+let EventStream = HttpFieldValue from "text/event-stream"
+
+union Held
+	open(stream HttpStream)
+	nothing
+end 'Held'
+
+// Feed holds the one stream that is open, and writes what main sends it.
+service Feed implements Ends has stopPolicy Drain
+	var held as Held
+
+	static function create() returns Self
+		return Self{held: Held.nothing}
+	end 'create'
+
+	export function open(mutates self, consumes responder HttpResponder, status StatusCode) has backlogPolicy Keep
+		var fields = HttpFields.create()
+		try fields.add(HttpFieldName.contentType, value: EventStream) otherwise panic("a content type is a handler's to state")
+		self.hold(Held.open(responder.openStream(status, fields: fields)))
+	end 'open'
+
+	export function send(mutates self, text String)
+		let taken = exchange(self.held, value: Held.nothing)
+		match consumes taken 'held'
+			open(stream) then self.sendOn(stream, text: text)
+			nothing then panic("Feed.send: no stream is open")
+		end 'held'
+	end 'send'
+
+	export function complete(mutates self)
+		let taken = exchange(self.held, value: Held.nothing)
+		match consumes taken 'held'
+			open(stream) then stream.finish()
+			nothing then panic("Feed.complete: no stream is open")
+		end 'held'
+	end 'complete'
+
+	export function cut(mutates self)
+		let taken = exchange(self.held, value: Held.nothing)
+		match consumes taken 'held'
+			open(stream) then stream.abandon()
+			nothing then panic("Feed.cut: no stream is open")
+		end 'held'
+	end 'cut'
+
+	function sendOn(mutates self, consumes stream HttpStream, text String)
+		var sending = stream
+		sending.send(text)
+		self.hold(Held.open(sending))
+	end 'sendOn'
+
+	function hold(mutates self, consumes next Held)
+		let old = exchange(self.held, value: next)
+		match consumes old 'old'
+			open(stream) then stream.abandon()
+			nothing then return
+		end 'old'
+	end 'hold'
+
+	function finish(consumes self)
+		let last = self.held
+		match consumes last 'last'
+			open(stream) then stream.abandon()
+			nothing then return
+		end 'last'
+	end 'finish'
+end 'Feed'
+
+type Streaming implements HttpHandler
+	let feed as Feed.handle
+	let never as Feed.handle
+
+	static function create(feed Feed.handle, never Feed.handle) returns Self
+		return Self{feed: feed.clone(), never: never.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		let target = exchange.request.target()
+		if target == "/now" then return exchange.respondWith(StatusCode.ok, body: "now", contentType: PlainText)
+		let chosen = self.never.clone() if target == "/never" else self.feed.clone()
+		let status = StatusCode.noContent if target == "/none" else StatusCode.ok
+		let (responder, answered) = exchange.respondLater()
+		try chosen.open(responder, status: status) otherwise (e) 'refused'
+			match consumes e 'why'
+				serviceStopped(unsent, _) then unsent.abandon()
+				cancelled(unsent, _) then unsent.abandon()
+			end 'why'
+		end 'refused'
+		return answered
+	end 'handle'
+end 'Streaming'
+
+function send(feed Feed.handle, text String)
+	try feed.send(text.clone()) otherwise panic("the feed takes a part")
+end 'send'
+
+function complete(feed Feed.handle)
+	try feed.complete() otherwise panic("the feed takes the end")
+end 'complete'
+
+function chunked(feed Feed.handle, port NetworkPort)
+	var client = connected(port, request: "GET /stream HTTP/1.1\r\nHost: a\r\n\r\n")
+	print("head: {readShown(client, marker: "\r\n\r\n")}\n")
+	send(feed, text: "first")
+	print("part: {readShown(client, marker: "first\r\n")}\n")
+	send(feed, text: "")
+	send(feed, text: "second é")
+	print("part: {readShown(client, marker: "é\r\n")}\n")
+	send(feed, text: String.from(ByteArray.filled(20000, value: 120 as Byte)))
+	let large = readText(client, marker: "x\r\n")
+	// The size line is 6 bytes and the line break after the data 2.
+	print("large: size line 4e20, {try large.byteLength() - 8 otherwise 0} bytes, ended by a line break: {large.startsWith("4e20\r\n")}\n")
+	complete(feed)
+	print("end: {readShown(client, marker: "0\r\n\r\n")}\n")
+	_ = try client.send("GET /now HTTP/1.1\r\nHost: a\r\n\r\n") otherwise 0
+	print("the connection, kept: {readShown(client, marker: "now")}\n")
+	try client.close() otherwise ignore
+end 'chunked'
+
+function bare(feed Feed.handle, port NetworkPort)
+	var client = connected(port, request: "GET /stream HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+	print("HTTP/1.0 head: {readShown(client, marker: "\r\n\r\n")}\n")
+	send(feed, text: "first")
+	print("HTTP/1.0 part: {readShown(client, marker: "first")}\n")
+	send(feed, text: "second")
+	print("HTTP/1.0 part: {readShown(client, marker: "second")}\n")
+	complete(feed)
+	print("HTTP/1.0 then: {readEnd(client)}\n")
+	try client.close() otherwise ignore
+end 'bare'
+
+// bodiless asks for an answer that has no body, sends a part that is dropped, and asks for /now on the same connection.
+function bodiless(feed Feed.handle, port NetworkPort, request String, label String)
+	var client = connected(port, request: request)
+	print("{label}: {readShown(client, marker: "\r\n\r\n")}\n")
+	send(feed, text: "dropped")
+	complete(feed)
+	_ = try client.send("GET /now HTTP/1.1\r\nHost: a\r\n\r\n") otherwise 0
+	print("after {label}: {readShown(client, marker: "now")}\n")
+	try client.close() otherwise ignore
+end 'bodiless'
+
+function abandoned(feed Feed.handle, port NetworkPort)
+	var client = connected(port, request: "GET /stream HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = readText(client, marker: "\r\n\r\n")
+	send(feed, text: "first")
+	print("abandoned after: {readShown(client, marker: "first\r\n")}\n")
+	try feed.cut() otherwise panic("the feed takes the cut")
+	print("then: {readEnd(client)}\n")
+	try client.close() otherwise ignore
+end 'abandoned'
+
+// duringTheStop reads what each connection is sent once the stop has begun, beside the stop, which main makes: the idle
+// connection's close says it has.
+function duringTheStop(feed Feed.handle, mutates idle TcpClient, mutates finishing TcpClient, mutates unfinished TcpClient) returns bool
+	print("idle at the stop: {readEnd(idle)}\n")
+	send(feed, text: "late")
+	complete(feed)
+	print("finishing: {readShown(finishing, marker: "0\r\n\r\n")}\n")
+	print("then: {readEnd(finishing)}\n")
+	print("unfinished at the deadline: {readEnd(unfinished)}\n")
+	return true
+end 'duringTheStop'
+
+function main() returns ExitCode
+	let feed = spawn Feed.create()
+	let never = spawn Feed.create()
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Streaming.create(feed.handle, never: never.handle)))
+	chunked(feed.handle, port: port)
+	bare(feed.handle, port: port)
+	bodiless(feed.handle, port: port, request: "HEAD /stream HTTP/1.1\r\nHost: a\r\n\r\n", label: "HEAD")
+	bodiless(feed.handle, port: port, request: "GET /none HTTP/1.1\r\nHost: a\r\n\r\n", label: "204")
+	abandoned(feed.handle, port: port)
+	var finishing = connected(port, request: "GET /stream HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = readText(finishing, marker: "\r\n\r\n")
+	var unfinished = connected(port, request: "GET /never HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = readText(unfinished, marker: "\r\n\r\n")
+	// An idle connection, accepted last: the stop closes it at once.
+	var idle = connected(port, request: "GET /now HTTP/1.1\r\nHost: a\r\n\r\n")
+	_ = readText(idle, marker: "now")
+	let reading = async duringTheStop(feed.handle, idle: idle, finishing: finishing, unfinished: unfinished)
+	serving.stop(1000)
+	_ = await reading
+	send(never.handle, text: "gone")
+	complete(never.handle)
+	print("stopped\n")
+	try finishing.close() otherwise ignore
+	try unfinished.close() otherwise ignore
+	try idle.close() otherwise ignore
+	feed.stop()
+	never.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

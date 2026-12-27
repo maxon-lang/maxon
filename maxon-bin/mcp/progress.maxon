@@ -1,0 +1,133 @@
+// The progress of a tools/call in flight: when its next notice is due, and what a `notifications/progress` says.
+
+let progressAfterMs = 5000 as DurationMs
+
+let progressEveryMs = 10000 as DurationMs
+
+// ProgressSettingName names the gates directory's file that sets the two times, `<after> <every>` in milliseconds, so that
+// a test waits for a notice and not for the seconds a client would.
+let progressSettingName = "progress"
+
+let progressNotificationMethod = "notifications/progress"
+
+let msPerSecond = 1000 as DurationMs
+
+let progressTokenKey = "progressToken"
+
+// ProgressToken is what the `_meta` of a tools/call says of its progress: the token it names or none, or that what it
+// holds as one is neither a string nor an integer.
+union ProgressToken
+	named(token Option with jsonrpc.RequestId)
+	refused
+end 'ProgressToken'
+
+function progressTokenOf(doc JsonDoc, params JsonNodeId) returns ProgressToken
+	let meta = try doc.getChild(params, key: MetaKey) otherwise return ProgressToken.named(Option.none)
+	if not doc.hasChild(meta, key: progressTokenKey) then return ProgressToken.named(Option.none)
+	let node = try doc.getChild(meta, key: progressTokenKey) otherwise panic("progressTokenOf: the token was just found")
+	let readable = match doc.get(node).kind 'kind'
+		jsonString gives true
+		jsonNumber gives jsonrpc.wholeMember(doc, object: meta, key: progressTokenKey).isSome()
+		jsonNull or
+		jsonBool or
+		jsonArray or
+		jsonObject gives false
+	end 'kind'
+	if not readable then return ProgressToken.refused
+	return ProgressToken.named(jsonrpc.requestIdAt(doc, node: node))
+end 'progressTokenOf'
+
+function refusedProgressTokenText() returns String
+	return "Invalid params: `params._meta.{progressTokenKey}` must be a string or an integer"
+end 'refusedProgressTokenText'
+
+type ProgressSchedule
+	var afterMs as DurationMs
+	var everyMs as DurationMs
+
+	static function usual() returns ProgressSchedule
+		return Self{afterMs: progressAfterMs, everyMs: progressEveryMs}
+	end 'usual'
+
+	static function ofGates(gates project.WorkGates) returns ProgressSchedule
+		match gates.settingNamed(progressSettingName) 'setting'
+			some(written) then return ProgressSchedule.written(written)
+			none then return ProgressSchedule.usual()
+		end 'setting'
+	end 'ofGates'
+
+	static function written(text String) returns ProgressSchedule
+		let words = text.trim().split(" ")
+		if words.count() != 2 then panic("ProgressSchedule: the progress gate holds '{text}', not two times")
+		let after = settingMs(words.get(0))
+		let every = settingMs(words.get(1))
+		return Self{afterMs: after, everyMs: every}
+	end 'written'
+end 'ProgressSchedule'
+
+function settingMs(word String) returns DurationMs
+	let number = try int.fromString(word) otherwise panic("ProgressSchedule: the progress gate holds the word '{word}'")
+	return try number as DurationMs otherwise panic("ProgressSchedule: the progress gate holds the time {number}")
+end 'settingMs'
+
+// CallProgress is when a call in flight is next due a notice, and the token its request named, none where it named none.
+// A call with no token is due all the same: a transport may owe it a sign of life.
+type CallProgress
+	var token as Option with jsonrpc.RequestId
+	var dueMs as DurationMs
+	var everyMs as DurationMs
+	// reported is the last `progress` sent, which the next one exceeds.
+	var reported as JsonInt
+
+	static function of(consumes token Option with jsonrpc.RequestId, schedule ProgressSchedule) returns CallProgress
+		return Self{token: token, dueMs: schedule.afterMs, everyMs: schedule.everyMs, reported: 0}
+	end 'of'
+
+	// isAsked is whether the request named a token, and so is sent the notices.
+	function isAsked() returns bool
+		return self.token.isSome()
+	end 'isAsked'
+
+	// takeDue is the `progress` of the notice that is due elapsedMs after the call began, none where none is: the whole
+	// seconds it has run, and always more than the one before.
+	function takeDue(mutates self, elapsedMs DurationMs) returns Option with JsonInt
+		if elapsedMs < self.dueMs then return Option.none
+		var next = try self.dueMs + self.everyMs otherwise panic("CallProgress: the time of a notice fits a word")
+		if next <= elapsedMs then next = try elapsedMs + self.everyMs otherwise panic("CallProgress: the time of a notice fits a word")
+		self.dueMs = next
+		let seconds = (elapsedMs / msPerSecond) as JsonInt
+		let after = try self.reported + 1 otherwise panic("CallProgress: the progress of a call fits JsonInt")
+		self.reported = seconds if seconds > after else after
+		return Option.some(self.reported)
+	end 'takeDue'
+
+	// notificationText is the notice of that `progress`, none where the request named no token. The token is spelled as it
+	// came.
+	function notificationText(progress JsonInt, message String) returns Option with String
+		return match self.token 'token'
+			some(given) gives Option.some(jsonrpc.splicedNotificationText(progressNotificationMethod, params: "\{\"{progressTokenKey}\":{given.written()},\"progress\":{progress},\"message\":{jsonrpc.quotedText(message)}\}"))
+			none gives Option.none
+		end 'token'
+	end 'notificationText'
+end 'CallProgress'
+
+function progressMessage(tool String, progress JsonInt, deadlineMs DurationMs, detail Option with String) returns String
+	let ran = "{tool} has run for {progress} s of its {deadlineMs / msPerSecond} s deadline"
+	return match detail 'detail'
+		some(said) gives "{ran}, {said}"
+		none gives ran
+	end 'detail'
+end 'progressMessage'
+
+// ProgressNotice is what a transport is told of a call that is due one: the notification, none where its request named no
+// token.
+type ProgressNotice
+	var client as ClientId
+	var line as Option with String
+
+	static function of(client ClientId, consumes line Option with String) returns ProgressNotice
+		return Self{client: client, line: line}
+	end 'of'
+end 'ProgressNotice'
+
+typealias ProgressNotices = Array with ProgressNotice

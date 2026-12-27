@@ -2,6 +2,8 @@ let lspGatesVariable = "MAXON_LSP_GATES"
 
 let callGateName = "call"
 
+let answerGateName = "answer"
+
 let sessionGateName = "session"
 
 // gateStatsPerStep is how many times a held step finds its gate file before it answers held: a held step lasts a while, and
@@ -23,7 +25,8 @@ export let quietGatePollMs = 10 as Milliseconds
 // WorkGate is a kind of work that a server test holds, by the suffix that ends its gate file's name after a
 // place's last name: a project's check (its root's), a build (the built path's), the listings and file reads that a view of
 // the disk record makes at or below a directory (the directory's), and the relay's start of a checkout's slot compiler (the
-// slot's), which a held gate refuses rather than delays. The MCP server's timeout gate holds a call's answer. A stat is never held.
+// slot's), which a held gate refuses rather than delays. The MCP server's timeout gate holds a call's answer, and its gone
+// gate the news that the client of an HTTP call went. A stat is never held.
 // A quiet gate stands for the time that something is kept after its last use, a project after the last question of its whole program
 // and an MCP debug session after its last call: the time has passed once the gate, closed as the use ends, opens. The MCP server's end gate holds the cleanup of its end.
 export union WorkGate
@@ -34,6 +37,7 @@ export union WorkGate
 	timeout
 	quiet
 	ending
+	gone
 
 	function suffix() returns String
 		return match self 'gate'
@@ -44,6 +48,7 @@ export union WorkGate
 			timeout gives ".timeout"
 			quiet gives ".quiet"
 			ending gives ".end"
+			gone gives ".gone"
 		end 'gate'
 	end 'suffix'
 end 'WorkGate'
@@ -77,6 +82,18 @@ export type WorkGates
 		return true
 	end 'holds'
 
+	// settingNamed is the text of the gates directory's file of that name, none where there is none: how a server test sets a
+	// time that the server otherwise fixes.
+	export function settingNamed(name String) returns Option with String
+		var file as FilePath
+		match self.fileNamed(name) 'settingFile'
+			some(path) then file = path.clone()
+			none then return Option.none
+		end 'settingFile'
+		let text = try File.readText(file) otherwise return Option.none
+		return Option.some(text)
+	end 'settingNamed'
+
 	// refusesSpawnOf is whether a relay's start of the compiler in the slot named name is refused: its spawn gate holds it. Every
 	// start is first told (told).
 	export function refusesSpawnOf(name String) returns bool
@@ -95,9 +112,20 @@ export type WorkGates
 		return self.holds(WorkGate.quiet, name: name) and self.told(WorkGate.quiet, name: name, stands: true)
 	end 'holdsQuietOf'
 
-	export function holdsTimeout(first bool) returns bool
-		return self.holds(WorkGate.timeout, name: callGateName) and (not first or self.told(WorkGate.timeout, name: callGateName))
-	end 'holdsTimeout'
+	// holdsCall is whether the MCP server's gate of the kind gate holds, and tells of a hold where it is the first.
+	export function holdsCall(gate WorkGate, first bool) returns bool
+		return self.holds(gate, name: callGateName) and (not first or self.told(gate, name: callGateName))
+	end 'holdsCall'
+
+	// tellGoneTaken tells of the MCP server having acted on the news that the client of a call went.
+	export function tellGoneTaken()
+		_ = self.told(WorkGate.gone, name: callGateName)
+	end 'tellGoneTaken'
+
+	// tellAnswerDropped tells of an answer that the MCP server threw away, its client gone.
+	export function tellAnswerDropped()
+		_ = self.told(WorkGate.gone, name: answerGateName)
+	end 'tellAnswerDropped'
 
 	// awaitSessionEnd blocks while the end gate holds the cleanup of a server's session, and tells of the hold (told).
 	export function awaitSessionEnd()

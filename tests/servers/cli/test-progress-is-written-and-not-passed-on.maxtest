@@ -1,0 +1,115 @@
+// `maxon test` and `maxon spec-test` write how far a run is to the file MAXON_TEST_PROGRESS names, a line
+// `<done> <selected>`, and pass the variable to nothing they start.
+
+let ProgressVariable = "MAXON_TEST_PROGRESS"
+
+let TestCaseDirName = "cli-test-progress-is-written-and-not-passed-on"
+
+let FilteredCaseDirName = "cli-test-progress-of-a-filtered-run"
+
+let FilteredProgressDirName = "cli-test-progress-of-a-filtered-run-file"
+
+let BailedCaseDirName = "cli-test-progress-of-a-run-that-bails"
+
+let BailedProgressDirName = "cli-test-progress-of-a-run-that-bails-file"
+
+let FailingTest = "test 'fails'\n\tExpect.isTrue(false)\nend 'fails'\n"
+
+let SpecCaseDirName = "cli-spec-test-progress-is-written-and-not-passed-on"
+
+let ProgressDirName = "cli-test-progress-file"
+
+let SpecProgressDirName = "cli-spec-test-progress-file"
+
+let UnwritableCaseDirName = "cli-test-progress-cannot-be-written"
+
+let UnwritableProgressDirName = "cli-test-progress-cannot-be-written-file"
+
+let ProgressFileName = "progress.txt"
+
+// Each program is one that fails where it is given the variable.
+let UnseenTest = "test 'is not given the progress file'\n\tExpect.equal(try Process.environmentVariable(\"MAXON_TEST_PROGRESS\") otherwise \"unset\", expected: \"unset\")\nend 'is not given the progress file'\n"
+
+let QuickTest = "test 'passes'\n\tExpect.isTrue(true)\nend 'passes'\n"
+
+function progressOverrides(file FilePath) returns EnvMap
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(ProgressVariable, value: "{file.path}")
+	return overrides
+end 'progressOverrides'
+
+// expectProgress holds the lines of file to a run of `selected` tests that ran `done` of them: each is `<done> {selected}`, the
+// first has none done, the last `done`, and none has fewer than the line before it.
+function expectProgress(file FilePath, selected Count, done Count) throws TestFailure
+	let text = try File.readText(file) otherwise ""
+	try Expect.isTrue(text.endsWith("\n"), message: "the progress file does not end with a whole line: '{text}'")
+	let lines = text.trim().split("\n")
+	try Expect.equal(try lines.get(0) otherwise "", expected: "0 {selected}", message: "the first line of '{text}'")
+	try Expect.equal(try lines.get(lines.count() - 1) otherwise "", expected: "{done} {selected}", message: "the last line of '{text}'")
+	var before = 0 as Count
+	for line in lines 'lines'
+		let words = line.split(" ")
+		try Expect.equal(words.count(), expected: 2, message: "a line of '{text}'")
+		let number = try int.fromString(try words.get(0) otherwise "") otherwise -1
+		let counted = try number as Count otherwise panic("no count in '{text}'")
+		try Expect.isTrue(counted >= before, message: "the count of done tests fell in '{text}'")
+		try Expect.equal(try words.get(1) otherwise "", expected: "{selected}", message: "a line of '{text}'")
+		before = counted
+	end 'lines'
+end 'expectProgress'
+
+test 'test writes its progress to the file the variable names, and its tests are not given the variable'
+	let staged = harness.CommandCase.stagedIn(TestCaseDirName, files: [harness.TreeFile.make("unseen.maxtest", content: UnseenTest), harness.TreeFile.make("quick.maxtest", content: QuickTest)])
+	let dir = harness.freshOutsideCheckoutDir(ProgressDirName)
+	let file = dir.join(ProgressFileName)
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: progressOverrides(file))
+	try Expect.isTrue(ran.succeeded(), message: "the run failed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try expectProgress(file, selected: 2, done: 2)
+	harness.discardStagedDir(dir)
+	staged.discard()
+end 'test writes its progress to the file the variable names, and its tests are not given the variable'
+
+test 'test --filter counts the tests it selects'
+	let staged = harness.CommandCase.stagedIn(FilteredCaseDirName, files: [harness.TreeFile.make("unseen.maxtest", content: UnseenTest), harness.TreeFile.make("quick.maxtest", content: QuickTest)])
+	let dir = harness.freshOutsideCheckoutDir(FilteredProgressDirName)
+	let file = dir.join(ProgressFileName)
+	let ran = staged.runWithEnvironment(testRunArguments(["--filter=passes"]), overrides: progressOverrides(file))
+	try Expect.isTrue(ran.succeeded(), message: "the run failed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try expectProgress(file, selected: 1, done: 1)
+	harness.discardStagedDir(dir)
+	staged.discard()
+end 'test --filter counts the tests it selects'
+
+// The file that runs alone runs after the other, so --bail leaves its test unrun.
+test 'test --bail ends its count at the tests that ran'
+	let staged = harness.CommandCase.stagedIn(BailedCaseDirName, files: [harness.TreeFile.make("fails.maxtest", content: FailingTest), harness.TreeFile.make("later.maxtest", content: "// runs: alone\n{QuickTest}")])
+	let dir = harness.freshOutsideCheckoutDir(BailedProgressDirName)
+	let file = dir.join(ProgressFileName)
+	let ran = staged.runWithEnvironment(testRunArguments(["--bail"]), overrides: progressOverrides(file))
+	try Expect.isFalse(ran.succeeded(), message: "a run with a failing test succeeded. It wrote to stdout: {ran.stdout}")
+	try expectProgress(file, selected: 2, done: 1)
+	harness.discardStagedDir(dir)
+	staged.discard()
+end 'test --bail ends its count at the tests that ran'
+
+test 'a progress file that cannot be written fails no run'
+	let staged = harness.CommandCase.stagedIn(UnwritableCaseDirName, files: [harness.TreeFile.make("quick.maxtest", content: QuickTest)])
+	let dir = harness.freshOutsideCheckoutDir(UnwritableProgressDirName)
+	let file = dir.join("absent").join(ProgressFileName)
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: progressOverrides(file))
+	try Expect.isTrue(ran.succeeded(), message: "the run failed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	harness.discardStagedDir(dir)
+	staged.discard()
+end 'a progress file that cannot be written fails no run'
+
+test 'spec-test writes its progress to the file the variable names, and its programs are not given the variable'
+	let unseen = harness.programCase("progress.unseen", statements: ["let seen = try Process.environmentVariable(\"MAXON_TEST_PROGRESS\") otherwise \"unset\"", "print(\"\{seen\}\\n\")", "return 0"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("unset")])
+	let staged = harness.StagedSpecs.stage(SpecCaseDirName, files: [harness.specFile("progress", cases: [unseen, harness.printingCase("progress.quick", text: "quick", code: 0)])])
+	let dir = harness.freshOutsideCheckoutDir(SpecProgressDirName)
+	let file = dir.join(ProgressFileName)
+	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0), environment: Environment.inheritUpdating(progressOverrides(file)))
+	try Expect.isTrue(ran.succeeded(), message: "the run failed. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	try expectProgress(file, selected: 2, done: 2)
+	harness.discardStagedDir(dir)
+	staged.discard()
+end 'spec-test writes its progress to the file the variable names, and its programs are not given the variable'

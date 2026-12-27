@@ -64,8 +64,10 @@ HTTP serves revision 2026-07-28 alone. Every request must carry a loopback `Host
 when present, a matching `Origin` (`403` otherwise). `POST /mcp` requires `Content-Type: application/json` (`415` otherwise), an
 `MCP-Protocol-Version` and an `Mcp-Method` that repeat what the body says, and for `tools/call` and `resources/read` an `Mcp-Name`
 that repeats `params.name` or `params.uri` (`400` otherwise). There are no sessions: each `POST` is held open until its answer is
-ready, and calls run concurrently. A notification returns `202`. A call over HTTP cannot be cancelled: it runs to its end or its
-deadline.
+ready, and calls run concurrently. A call answered within 5 seconds of its start is `application/json`; one still running then
+is a `text/event-stream` that carries its progress (a comment line for a call with no `progressToken`) and ends with its answer.
+A client cancels a call by closing its response. A notification returns `202`, and a `notifications/cancelled` that is POSTed
+ends no call.
 
 ## The tools
 
@@ -153,8 +155,8 @@ Every answer of a debug tool, a refusal included, holds the `tool`, the `state` 
 - One command of a session is in flight at a time. A second is refused at once, except `debug_stop`, which ends the session's
   process tree and answers the call in flight as an error that names it.
 - `timeoutSeconds` bounds one call: for `debug_start`, the build and the launch up to the debugger's first answer. A call past it
-  ends the session's process tree and is answered as an error with `state` `ended`; so, over standard input, does
-  `notifications/cancelled`, which answers nothing.
+  ends the session's process tree and is answered as an error with `state` `ended`; so does a cancel, `notifications/cancelled`
+  over standard input or the client closing the response over HTTP, which answers nothing.
 - A session ends at `debug_stop`, when the server ends, or after 30 minutes with no call of it in flight, with its program and its
   build. `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
 - At a stop inside a function the build inlined, `debug_locals` and `debug_eval` read the inlined function's own parameters and
@@ -168,11 +170,19 @@ on the compiler always runs the compiler it just built. Any other path is answer
 a checkout has no compiler yet, or its compiler is still being written, the call is an error that says so, and the agent asks
 again once the build is done.
 
+## Progress
+
+A call whose `_meta` holds a `progressToken` is sent `notifications/progress` while it runs: the first after 5 seconds and one
+every 10 seconds after that, on either transport. `progress` is the whole seconds the call has run, and `message` names the tool,
+that time and the call's deadline, with how many tests or cases of a `test` or `spec_test` are done, or whether a `debug_start`
+is building or starting the program. A call without a token is sent nothing.
+
 ## Calls, deadlines and cancelling
 
 Calls run at once, and each is answered when it ends. A call that runs past its `timeoutSeconds` has its whole process tree ended
-and is answered as an error with what it had printed; over standard input the same ends a call that the client cancels with
-`notifications/cancelled`, which is not answered. A compiler that panics or crashes answers an error and the server keeps
+and is answered as an error with what it had printed; the same ends a call that the client cancels, with
+`notifications/cancelled` over standard input or by closing its response over HTTP, which is not answered. A compiler that
+panics or crashes answers an error and the server keeps
 serving. A spec tool has no process: past its `timeoutSeconds`, or cancelled, its requests to canra.dev are stopped. A
 `spec_add` stopped so has written nothing or the whole copy. A call that needs the server's working directory after it is
 gone answers an error that says so.

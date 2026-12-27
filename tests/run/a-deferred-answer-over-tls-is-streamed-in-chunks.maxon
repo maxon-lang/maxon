@@ -1,0 +1,198 @@
+// A stream over TLS (HttpServer.bindTls) is sent as over a plain connection: its head and each chunk are sealed and sent as
+// they come, a part longer than one record among them, and the connection is kept after it. A TLS client that closes while
+// its stream is open is told of, its close_notify the end of its input. One connection carries both, so that an
+// interpreted run makes one handshake. The certificate is the one of the https run tests.
+// runs: manual
+//> whole: 16423 bytes of chunks, framed: true
+//> part: 5\r\nfirst\r\n
+//> told 1
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+// Inside the certificates' windows: 2027-01-01T00:00:00Z.
+let verificationTime = 1798761600
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+// Past what one TLS record carries.
+let LargeBytes = 16400
+
+union Held
+	streaming(stream HttpStream)
+	nothing
+end 'Held'
+
+union Waiter
+	waiting(reply Reply with bool)
+	nobody
+end 'Waiter'
+
+// Source streams the answer of /whole at once, and holds that of /open until the client goes.
+service Source implements Ends has stopPolicy Drain
+	var held as Held
+	var told as bool
+	var waiter as Waiter
+
+	static function create() returns Self
+		return Self{held: Held.nothing, told: false, waiter: Waiter.nobody}
+	end 'create'
+
+	export function whole(consumes responder HttpResponder) has backlogPolicy Keep
+		var stream = responder.openStream(StatusCode.ok, fields: HttpFields.create())
+		stream.send("first")
+		stream.send(String.from(ByteArray.filled(LargeBytes, value: 120 as Byte)))
+		stream.finish()
+	end 'whole'
+
+	export function open(mutates self, consumes responder HttpResponder) has backlogPolicy Keep
+		var stream = responder.openStream(StatusCode.ok, fields: HttpFields.create())
+		stream.send("first")
+		self.hold(Held.streaming(stream))
+	end 'open'
+
+	export function clientGone(mutates self)
+		self.told = true
+		let taken = exchange(self.waiter, value: Waiter.nobody)
+		match consumes taken 'waiter'
+			waiting(pending) then pending.answer(true)
+			nobody then return
+		end 'waiter'
+	end 'clientGone'
+
+	// gone answers once the client has gone, and ends the stream.
+	export function gone(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		if self.told 'told'
+			pending.answer(true)
+			return
+		end 'told'
+		let old = exchange(self.waiter, value: Waiter.waiting(pending))
+		match consumes old 'old'
+			waiting(_) then panic("Source: two wait for the news")
+			nobody then return
+		end 'old'
+		return
+	end 'gone'
+
+	function hold(mutates self, consumes next Held)
+		release(exchange(self.held, value: next))
+	end 'hold'
+
+	function finish(consumes self)
+		release(self.held)
+	end 'finish'
+end 'Source'
+
+function release(consumes held Held)
+	match consumes held 'held'
+		streaming(stream) then stream.finish()
+		nothing then return
+	end 'held'
+end 'release'
+
+type Streaming implements HttpHandler
+	let source as Source.handle
+
+	static function create(source Source.handle) returns Self
+		return Self{source: source.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		if exchange.request.target() == "/whole" 'whole'
+			let (responder, answered) = exchange.respondLater()
+			try self.source.whole(responder) otherwise (e) 'refused'
+				match consumes e 'why'
+					serviceStopped(unsent) then unsent.abandon()
+					cancelled(unsent) then unsent.abandon()
+				end 'why'
+			end 'refused'
+			return answered
+		end 'whole'
+		let (responder, answered) = exchange.respondLaterWatching(self.source.post(Source.Message.clientGone))
+		try self.source.open(responder) otherwise (e) 'unsent'
+			match consumes e 'why'
+				serviceStopped(unsent) then unsent.abandon()
+				cancelled(unsent) then unsent.abandon()
+			end 'why'
+		end 'unsent'
+		return answered
+	end 'handle'
+end 'Streaming'
+
+function clientOptions() returns TlsClientOptions
+	var options = TlsClientOptions.create()
+	options.setVerificationTime(verificationTime)
+	try options.setTrustedRoots(RootCertificates from [fromHex(certificateHex)]) otherwise panic("the case's root was refused")
+	try options.setServerName("localhost") otherwise panic("the case's server name was refused")
+	return options
+end 'clientOptions'
+
+// afterHead reads until what follows the answer's head ends with `marker`, and gives what follows the head.
+function afterHead(mutates client TlsStream, marker String) returns String
+	var all = ByteArray.create(0)
+	while not String.from(all).endsWith(marker) 'reading'
+		let chunk = try client.readSome(4096) otherwise return "the read failed"
+		if chunk.isEmpty() then return "closed"
+		all.append(chunk)
+	end 'reading'
+	let text = String.from(all)
+	let pieces = text.split("\r\n\r\n")
+	let head = (try pieces.get(0) otherwise "no head").clone()
+	return text.sliceBytes(head.byteLength() + 4, endPos: text.byteLength()).clone()
+end 'afterHead'
+
+function ask(mutates client TlsStream, target String)
+	_ = try client.send("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n") otherwise 0
+end 'ask'
+
+function fetchBoth(source Source.handle, port NetworkPort)
+	var client = try TlsClient.connect("127.0.0.1", port: port, options: clientOptions()) otherwise panic("a TLS connection")
+	ask(client, target: "/whole")
+	let chunks = afterHead(client, marker: "\r\n0\r\n\r\n")
+	let framed = chunks.startsWith("5\r\nfirst\r\n4010\r\nx") and chunks.endsWith("x\r\n0\r\n\r\n")
+	print("whole: {chunks.byteLength()} bytes of chunks, framed: {framed}\n")
+	ask(client, target: "/open")
+	print("part: {afterHead(client, marker: "first\r\n").replace("\r\n", with: "\\r\\n")}\n")
+	client.close()
+	_ = try await source.gone() otherwise panic("the source stopped")
+	print("told 1\n")
+end 'fetchBoth'
+
+function main() returns ExitCode
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise return 1
+	let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise return 2
+	let port = server.port()
+	let source = spawn Source.create()
+	let serving = server.serve(freeze(Streaming.create(source.handle)))
+	fetchBoth(source.handle, port: port)
+	serving.stop(1000)
+	source.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -56,17 +56,19 @@ type TestRun implements SupervisedRun
 	var pins as HashPins
 	var paths as ast.StringList
 	var mintable as project.SourceFileList
+	// progress is what the run's writer of its progress is told of the cases and of each result, none for a run of the corpus.
+	var progress as TestProgressHandle
 
 	static function corpus(options CorpusOptions, consumes settings WorkerSettings) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag, commandline.shardFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
 		tally.moveCountFile = options.moveCountFile.clone()
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0)}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: Option.none}
 	end 'corpus'
 
-	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins) returns TestRun
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0)}
+	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins, consumes progress TestProgressHandle) returns TestRun
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: progress}
 	end 'specs'
 
 	function command() returns String
@@ -118,6 +120,7 @@ type TestRun implements SupervisedRun
 	function listed(mutates self, cases Count)
 		if cases != jobs.count() then panic("{commandWord}: a worker lists {jobs.count()} cases and says they are {cases}")
 		ledger = listedLedger(exchange(unlisted, value: Tally.none), cases: cases, mintable: mintable)
+		testsBegan(progress, selected: cases as toolchild.TestCount)
 	end 'listed'
 
 	function startCase(serial Count)
@@ -129,6 +132,7 @@ type TestRun implements SupervisedRun
 		if result.ranProgram then result.detail = "{result.detail}\n{self.specRerunLineOf(serial)}"
 		ledger.store(serial, result: result)
 		ledger.takeReady(jobs)
+		testsSettled(progress, tests: 1)
 		return true
 	end 'tookResult'
 
@@ -161,6 +165,7 @@ type TestRun implements SupervisedRun
 			spec(value) gives pins.rerunNote(self.specWords(value))
 		end 'job'
 		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described(note)))
+		testsSettled(progress, tests: 1)
 	end 'takeDeath'
 
 	function noteDeath(mutates self, consumes note String)

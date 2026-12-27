@@ -13,8 +13,8 @@ end 'spawnQuickChild'
 function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate, consumes role CallRole = CallRole.answers(ChildCommand.version, product: Product.nothing)) returns RunningCall
 	let child = spawnQuickChild()
 	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
-	let request = CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: "version", since: Clock.nowMs(), deadlineMs: TestCallDeadlineMs, revision: Revision.handshake)
-	var call = RunningCall.make(key, request: request, role: role, tool: "version", compiler: compiler, child: child, callDir: Option.none)
+	let request = CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number("{id}")), tool: "version", since: Clock.nowMs(), deadlineMs: TestCallDeadlineMs, revision: Revision.handshake, progress: CallProgress.of(Option.none, schedule: ProgressSchedule.usual()))
+	var call = RunningCall.make(key, request: request, role: role, tool: "version", compiler: compiler, child: child, callDir: Option.none, progressFile: Option.none)
 	call.fate = fate
 	return call
 end 'makeCall'
@@ -208,6 +208,11 @@ test 'http bounds its open connections'
 	if cap != MostConnections then panic("expected {MostConnections} connections, got {cap}")
 end 'http bounds its open connections'
 
+test 'a client has as long to take an answer as the library gives it'
+	let config = HttpConfig.make(0, exitOnStdinEof: false).serverConfig()
+	if config.writeDeadlineMs != ServerConfig.create().writeDeadlineMs then panic("a shorter deadline cuts off a client that reads a large answer slowly")
+end 'a client has as long to take an answer as the library gives it'
+
 test 'http host, origin and media type helpers, and a session handle'
 	for okAuthority in ["127.0.0.1:8080", "localhost:8080"] 'okAuthorities'
 		if not isAllowedHost(okAuthority, port: TestHttpPort) then panic("{okAuthority} host must be allowed")
@@ -220,9 +225,9 @@ test 'http host, origin and media type helpers, and a session handle'
 	if not isJsonMediaType("application/json") then panic("plain application/json must be accepted")
 	if not isJsonMediaType("Application/JSON; charset=utf-8") then panic("parameterized application/json must be accepted")
 	if isJsonMediaType("text/plain") then panic("text/plain must be refused")
-	let hex = mintSessionHandle()
+	let hex = mintHandle()
 	if hex.byteLength() != 32 then panic("a session handle must be 32 hex chars, got {hex}")
-	if hex == mintSessionHandle() then panic("two session handles are the same: {hex}")
+	if hex == mintHandle() then panic("two session handles are the same: {hex}")
 end 'http host, origin and media type helpers, and a session handle'
 
 test 'http head admission checks apply in ruled order and first failure decides'

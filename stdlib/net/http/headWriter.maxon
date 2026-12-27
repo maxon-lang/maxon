@@ -34,6 +34,11 @@ let KeptAliveField = "Connection: keep-alive\r\n"
 
 let ClosingField = "Connection: close\r\n"
 
+// The field of a body sent in chunks, and the chunk that ends one, with no trailer (RFC 9112 §7.1).
+let ChunkedCodingField = "Transfer-Encoding: chunked\r\n"
+
+let LastChunk = "0\r\n\r\n"
+
 // The method of a request for a tunnel, which is no HttpMethod: a program makes no such request.
 let ConnectMethod = "CONNECT"
 
@@ -192,18 +197,26 @@ function writeStatusLine(mutates out ByteArray, code StatusCode) returns Count
 	return dateAt
 end 'writeStatusLine'
 
-// writeFieldsHead writes over `out` the head of an answer of `code` that carries a handler's `fields`, its body of `length`
-// bytes, and gives where its Date field's value begins: a status that has no body (1xx, 204, 304) states no length (RFC 9110
-// §8.6).
-function writeFieldsHead(mutates out ByteArray, code StatusCode, fields HttpFields, length Count, carries bool, connection ConnectionStatement) returns Count
+// writeFieldsHead writes over `out` the head of an answer of `code` that carries a handler's `fields`, and gives where its
+// Date field's value begins: its body's length where `carries`, the chunked coding where `chunked`, and neither for a status
+// that has no body (1xx, 204, 304; RFC 9110 §8.6) or a body that ends at the close. Its arguments are scalars, so that an
+// answer allocates no box for them.
+function writeFieldsHead(mutates out ByteArray, code StatusCode, fields HttpFields, length Count, carries bool, chunked bool, connection ConnectionStatement) returns Count
 	out.truncate(0)
 	let dateAt = writeStatusLine(out, code: code)
 	if carries then writeLengthField(out, length: length)
+	if chunked then writeText(out, text: ChunkedCodingField)
 	writeConnection(out, statement: connection)
 	fields.writeLines(out)
 	writeText(out, text: HttpLineBreak)
 	return dateAt
 end 'writeFieldsHead'
+
+// writeChunkStart writes the size line of a chunk of `size` bytes.
+function writeChunkStart(mutates out ByteArray, size Count)
+	writeText(out, text: "{size:x}")
+	writeText(out, text: HttpLineBreak)
+end 'writeChunkStart'
 
 // writeAnswerHead writes over `out` the head of an answer of `code` whose body has `length` bytes of `contentType`, as
 // writeFieldsHead does.

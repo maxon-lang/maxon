@@ -175,9 +175,11 @@ type TestFlags
 	var unplaced as bool
 	// command is the command the run serves, test or selftest, whose word and refused exit code its refusals take.
 	var command as String
+	// progressFile is where the run writes how many of its tests are done (takenTestProgressFile), none where none asked.
+	var progressFile as Option with String
 
 	static function new(consumes command String) returns TestFlags
-		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: Option.none, unplaced: false, command: command}
+		return TestFlags{progressFile: Option.none, filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, vector: Option.none, unplaced: false, command: command}
 	end 'new'
 
 	// runsWholeProject is whether nothing narrows the run to a part of the project's tests or of their vectors.
@@ -188,8 +190,9 @@ end 'TestFlags'
 
 // projectTestCommand is `test [target] [dir|file.maxtest] [options]`: its options are read here, and a bad value of one is
 // refused as maxon refuses it.
-function projectTestCommand(rest StringArray, given Options) returns ExitCode
+function projectTestCommand(rest StringArray, given Options, consumes progressFile Option with String) returns ExitCode
 	var flags = TestFlags.new(commandline.testCommandName)
+	flags.progressFile = progressFile
 	var words = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		let arg = rest.get(i)
@@ -2273,13 +2276,15 @@ service TestBoard has stopPolicy Drain
 	var showTiming as bool
 	var files as UnitResultFiles
 	var launches as Count
+	// progress is what the run's writer of its progress is told of each shard's results.
+	var progress as TestProgressHandle
 
-	static function create(consumes order ReportEntries, consumes shardGroup Indices, flags TestFlags, color bool) returns Self
+	static function create(consumes order ReportEntries, consumes shardGroup Indices, flags TestFlags, color bool, consumes progress TestProgressHandle) returns Self
 		var shards = ShardSlots.create(0)
 		for group in shardGroup 'slots'
 			shards.push(ShardSlot.waiting(group))
 		end 'slots'
-		return Self{shards: shards, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
+		return Self{progress: progress, shards: shards, order: order, emitted: 0, failures: 0, bails: flags.bails, bailAfter: flags.bailAfter, bailed: false, json: flags.json, color: color, showTiming: flags.showTiming, files: UnitResultFiles.create(0), launches: 0}
 	end 'create'
 
 	// claim is whether the shard may run: not once --bail's count of failures is reached, which settles it with no result.
@@ -2300,6 +2305,7 @@ service TestBoard has stopPolicy Drain
 
 	// settle takes in the results of the shard.
 	export function settle(mutates self, shard Count, consumes results UnitResults)
+		testsSettled(self.progress, tests: results.count() as toolchild.TestCount)
 		for result in results 'each'
 			if result.isFailure() then failures = table.successor(failures)
 		end 'each'
@@ -2392,7 +2398,9 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		scratch.end()
 		return refuseTestRun(uncopied.unwrap(), command: flags.command)
 	end 'uncopied'
-	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color)
+	let progress = startedTestProgress(flags.progressFile)
+	testsBegan(progressHandleOf(progress), selected: chosenCount(selected) as toolchild.TestCount)
+	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color, progress: progressHandleOf(progress))
 	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), compiler: compiler, timeoutMs: flags.timeoutMs, pins: pins.clone(), vector: flags.vector.clone().unwrap() if flags.vector.isSome() else "", board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'
 		runShard(run, shard: together.get(k))
@@ -2403,6 +2411,7 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 	let report = await (try board.report() otherwise panic("test: the board ended before the run"))
 	scratch.end()
 	board.stop()
+	endTestProgress(progress)
 	let runMs = Clock.elapsedMs(runStarted) as Count
 	let notes = RunNotes.of(report.files, flags: flags, bailed: report.bailed)
 	if flags.json 'json'

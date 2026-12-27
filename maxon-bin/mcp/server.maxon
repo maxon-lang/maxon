@@ -58,6 +58,8 @@ let StagedSourceName = "snippet.maxon"
 
 let SpecResultsFileName = "spec-results.tsv"
 
+let TestProgressFileName = "test-progress.txt"
+
 let IrExtension = ".ir"
 
 let IrKey = "ir"
@@ -188,14 +190,26 @@ type CallRequest
 	var since as InstantMs
 	var deadlineMs as DurationMs
 	var revision as Revision
+	var progress as CallProgress
 
-	static function make(consumes owner CallOwner, consumes tool String, since InstantMs, deadlineMs DurationMs, revision Revision) returns CallRequest
-		return Self{owner: owner, tool: tool, since: since, deadlineMs: deadlineMs, revision: revision}
+	static function make(consumes owner CallOwner, consumes tool String, since InstantMs, deadlineMs DurationMs, revision Revision, consumes progress CallProgress) returns CallRequest
+		return Self{owner: owner, tool: tool, since: since, deadlineMs: deadlineMs, revision: revision, progress: progress}
 	end 'make'
 
 	function isLate() returns bool
 		return Clock.elapsedMs(self.since) > self.deadlineMs
 	end 'isLate'
+
+	// takeDueProgress is the `progress` of the notice this call is due, none where it is due none.
+	function takeDueProgress(mutates self) returns Option with JsonInt
+		return self.progress.takeDue(Clock.elapsedMs(self.since))
+	end 'takeDueProgress'
+
+	// noticeOf is the notice of the `progress` it reached, saying detail of what the call runs.
+	function noticeOf(reached JsonInt, detail Option with String) returns ProgressNotice
+		let message = progressMessage(self.tool, progress: reached, deadlineMs: self.deadlineMs, detail: detail)
+		return ProgressNotice.of(self.owner.client, line: self.progress.notificationText(reached, message: message))
+	end 'noticeOf'
 end 'CallRequest'
 
 // CallRole is what a call's child is: a `maxon <command>` answered when it ends, the build of a program to debug, or the
@@ -220,11 +234,47 @@ type RunningCall
 	var outputsEnded as OutputsEnded
 	var fate as CallFate
 	var callDir as Option with FilePath
+	// progressFile is where a child that runs tests was asked to write how many are done (toolchild.testProgressVariable).
+	var progressFile as Option with FilePath
 	var debug as DebugState
 
-	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes child toolchild.ToolChild, consumes callDir Option with FilePath) returns RunningCall
-		return Self{key: key, request: Option.some(request), role: role, tool: tool, compiler: compiler, child: child, settled: Option.none, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, debug: DebugState.fresh()}
+	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes child toolchild.ToolChild, consumes callDir Option with FilePath, consumes progressFile Option with FilePath) returns RunningCall
+		return Self{key: key, request: Option.some(request), role: role, tool: tool, compiler: compiler, child: child, settled: Option.none, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, progressFile: progressFile, debug: DebugState.fresh()}
 	end 'make'
+
+	// takeDueNotice is the progress notice of the request in flight whose time has come, none where none has.
+	function takeDueNotice(mutates self) returns Option with ProgressNotice
+		let taken = exchange(self.request, value: Option.none as Option with CallRequest)
+		if not taken.isSome() then return Option.none
+		var asked = taken.unwrap()
+		var notice = Option.none as Option with ProgressNotice
+		let due = asked.takeDueProgress()
+		if due.isSome() then notice = Option.some(asked.noticeOf(due.unwrap(), detail: self.progressDetail(asked.tool)))
+		self.request = Option.some(asked)
+		return notice
+	end 'takeDueNotice'
+
+	// progressDetail is what a notice of the call of the tool named says of its child, beside how long it has run.
+	function progressDetail(named String) returns Option with String
+		return match self.role 'role'
+			buildsDebuggee gives Option.some("building the program")
+			debugs gives Option.some("starting the program") if named == DebugStartToolName else Option.none
+			answers gives self.testsDone()
+		end 'role'
+	end 'progressDetail'
+
+	function testsDone() returns Option with String
+		var file as FilePath
+		match self.progressFile 'file'
+			some(path) then file = path.clone()
+			none then return Option.none
+		end 'file'
+		let written = try File.readText(file) otherwise return Option.none
+		return match toolchild.lastTestProgress(written) 'count'
+			some(count) gives Option.some("{count.done} of {count.selected} tests done")
+			none gives Option.none
+		end 'count'
+	end 'testsDone'
 
 	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
 	function took(mutates self, stream OutputStream, consumes text String) returns bool
@@ -447,10 +497,18 @@ type Session
 	var activeClient as Option with ClientId
 	// activeRevision is that of the request being dispatched.
 	var activeRevision as Revision
+	// activeProgressToken is that of the tools/call being dispatched.
+	var activeProgressToken as Option with jsonrpc.RequestId
 	var calls as RunningCalls
 	var specCalls as SpecCalls
 	// replies are the answers of deferred calls, delivered once the event that answered them has been handled.
 	var replies as OutgoingReplies
+	// notices are the progress notices that an event found due, delivered before its answers.
+	var notices as ProgressNotices
+	// goneClients are the POSTs whose clients went, by name, and goneHeld whether the gone gate is keeping them.
+	var goneClients as StringArray
+	var goneHeld as bool
+	var schedule as ProgressSchedule
 	var events as AwaitedEvents
 	var nextKey as CallKey
 	var ticking as bool
@@ -459,7 +517,7 @@ type Session
 	var scratch as ServerScratch
 
 	static function make(consumes scratch ServerScratch) returns Session
-		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, calls: RunningCalls.create(0), specCalls: SpecCalls.create(0), replies: OutgoingReplies.create(0), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch}
+		return Self{tools: toolRoster(), activeClient: Option.none, activeRevision: Revision.handshake, activeProgressToken: Option.none, calls: RunningCalls.create(0), specCalls: SpecCalls.create(0), replies: OutgoingReplies.create(0), notices: ProgressNotices.create(0), goneClients: StringArray.create(0), goneHeld: false, schedule: ProgressSchedule.usual(), events: AwaitedEvents.none(), nextKey: 0, ticking: false, idleWaiting: false, gates: project.WorkGates.none(), scratch: scratch}
 	end 'make'
 
 	function currentClient() returns ClientId
@@ -471,7 +529,7 @@ type Session
 
 	// requestOf is the request of the call of tool being dispatched.
 	function requestOf(id jsonrpc.RequestId, tool String, deadlineMs DurationMs) returns CallRequest
-		return CallRequest.make(CallOwner.of(self.currentClient(), id: id.clone()), tool: tool.clone(), since: Clock.nowMs(), deadlineMs: deadlineMs, revision: self.activeRevision)
+		return CallRequest.make(CallOwner.of(self.currentClient(), id: id.clone()), tool: tool.clone(), since: Clock.nowMs(), deadlineMs: deadlineMs, revision: self.activeRevision, progress: CallProgress.of(self.activeProgressToken.clone(), schedule: self.schedule))
 	end 'requestOf'
 
 	function placeOf(key CallKey) returns Count
@@ -491,6 +549,10 @@ type Session
 		return exchange(self.replies, value: OutgoingReplies.create(0))
 	end 'takeReplies'
 
+	function takeNotices(mutates self) returns ProgressNotices
+		return exchange(self.notices, value: ProgressNotices.create(0))
+	end 'takeNotices'
+
 	// start runs a call's child beside the session, which answers the call when its output has ended. A call that stages a
 	// source or writes a build the answer reads back has a scratch directory of its own in the server's, removed when it ends.
 	function start(mutates self, id jsonrpc.RequestId, tool String, consumes plan ChildPlan) returns jsonrpc.Reply
@@ -506,7 +568,8 @@ type Session
 	// scratch directory then removed.
 	function startCall(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole) returns Option with Unstarted
 		let key = self.takeKey()
-		match consumes self.prepareScratch(key, needed: needsScratch(plan), subject: plan.subject) 'prepared'
+		let counted = countsTests(request, role: role)
+		match consumes self.prepareScratch(key, needed: needsScratch(plan), wanted: counted, subject: plan.subject) 'prepared'
 			ready(callDir) then return self.startIn(request, plan: plan, role: role, key: key, callDir: callDir)
 			refused(problem) then return Option.some(Unstarted.make(problem, compiler: Option.none))
 		end 'prepared'
@@ -527,12 +590,20 @@ type Session
 		end 'chosen'
 	end 'spawnFor'
 
-	function prepareScratch(key CallKey, needed bool, subject Subject) returns Prepared
-		if not needed then return Prepared.ready(Option.none)
-		return match self.scratch 'server'
-			ready(dir) gives callDirIn(dir.join("{key}"), subject: subject)
-			missing(problem) gives Prepared.refused("the call needs a scratch directory, and the server has none: {problem}")
+	// prepareScratch makes the call's scratch directory where the call needs one, or wants one for what it can do without:
+	// only a call that needs it is refused where there is none to be had.
+	function prepareScratch(key CallKey, needed bool, wanted bool, subject Subject) returns Prepared
+		if not needed and not wanted then return Prepared.ready(Option.none)
+		var prepared = Prepared.ready(Option.none)
+		match self.scratch 'server'
+			ready(dir) then prepared = callDirIn(dir.join("{key}"), subject: subject)
+			missing(problem) then prepared = Prepared.refused("the call needs a scratch directory, and the server has none: {problem}")
 		end 'server'
+		if needed then return prepared
+		return match consumes prepared 'wanted'
+			ready(callDir) gives Prepared.ready(callDir)
+			refused gives Prepared.ready(Option.none)
+		end 'wanted'
 	end 'prepareScratch'
 
 	// spawnChild runs a call's child and reads its output beside the session, or is why it did not start, once the call's
@@ -544,7 +615,8 @@ type Session
 			let problem = "the arguments are too long: the compiler this call runs would be started on a command line of {lineBytes} bytes, and a command line holds at most {toolchild.mostCommandLineBytes} bytes, counted as Windows quotes it, on every host"
 			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
 		end 'tooLong'
-		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments) otherwise (failure) 'unspawned'
+		let progressFile = testProgressFileOf(request, role: role, callDir: callDir)
+		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments, environment: childEnvironment(progressFile)) otherwise (failure) 'unspawned'
 			discardCallDir(callDir)
 			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler.path} did not start: {failure.displayReason()}"
 			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler.path}")))
@@ -563,7 +635,7 @@ type Session
 		end 'whole'
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors), source: EventSource.session)
 		let tool = request.tool.clone()
-		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir))
+		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir, progressFile: progressFile))
 		self.armTick()
 		return Option.none
 	end 'spawnChild'
@@ -593,13 +665,27 @@ type Session
 		for at in 0 upto self.specCalls.count() 'specCalls'
 			if self.specCalls.get(at).key == key then place = Option.some(at)
 		end 'specCalls'
-		let call = try self.specCalls.remove(place.unwrap()) otherwise panic("Session.specAnswered: a spec call the session does not hold")
+		let at = place.unwrap()
+		if at >= self.specCalls.count() then panic("Session.specAnswered: a spec call past the session's")
+		specCalls.get(at).outcome = Option.some(outcome)
+		self.finishSpec(at)
+	end 'specAnswered'
+
+	// finishSpec answers a spec call whose flow has ended.
+	function finishSpec(mutates self, at Count, retry bool = false)
+		if at >= self.specCalls.count() then panic("Session.finishSpec: a spec call past the session's")
+		if self.specCalls.get(at).fate == CallFate.timedOut and self.gates.holdsCall(project.WorkGate.timeout, first: not retry) 'held'
+			self.armTick()
+			return
+		end 'held'
+		var call = self.specCalls.remove(at)
+		let outcome = exchange(call.outcome, value: Option.none as Option with SpecOutcome).unwrap()
 		match call.fate 'fate'
 			running then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.none)))
 			timedOut then self.replies.push(specOutgoing(call.request, answer: specReply(call.request.tool, outcome: outcome, stoppedAt: Option.some(call.request.deadlineMs))))
 			ended then return
 		end 'fate'
-	end 'specAnswered'
+	end 'finishSpec'
 
 	// debugCall runs a call of a debug tool, on the session that handle names but for a start; every answer but a refusal of
 	// the call itself comes through replies.
@@ -650,7 +736,7 @@ type Session
 
 	function startDebug(mutates self, consumes request CallRequest, consumes launch DebugLaunch) returns jsonrpc.Reply
 		if self.openDebugSessions() >= MostDebugSessions then return self.refuseDebug(request.tool, problem: tooManySessionsProblem(), handle: Option.none)
-		let handle = mintSessionHandle()
+		let handle = mintHandle()
 		let subject = launch.subject.clone()
 		let run = launch.run.clone()
 		let unstarted = match consumes subject 'subject'
@@ -796,15 +882,25 @@ type Session
 				continue 'calls'
 			end 'late'
 			if self.calls.get(at).isTimed() then runs = true
+			match consumes calls.get(at).takeDueNotice() 'due'
+				some(notice) then self.notices.push(notice)
+				none then continue 'calls'
+			end 'due'
 		end 'calls'
 		var lateSpecs = CallPlaces.create(0)
+		var heldSpecs = CallPlaces.create(0)
 		for at in 0 upto self.specCalls.count() 'specCalls'
+			if self.specCalls.get(at).outcome.isSome() then heldSpecs.push(at)
 			if self.specCalls.get(at).fate != CallFate.running then continue 'specCalls'
 			if self.specCalls.get(at).request.isLate() 'late'
 				lateSpecs.push(at)
 				continue 'specCalls'
 			end 'late'
 			runs = true
+			match consumes specCalls.get(at).request.takeDueProgress() 'due'
+				some(progress) then self.notices.push(self.specCalls.get(at).request.noticeOf(progress, detail: Option.none))
+				none then continue 'specCalls'
+			end 'due'
 		end 'specCalls'
 		self.stopSpecCalls(lateSpecs, becomes: CallFate.timedOut)
 		self.settleClosed(closed)
@@ -812,6 +908,9 @@ type Session
 		while held.count() > 0 'retry'
 			self.finishCall(held.pop(), retry: true)
 		end 'retry'
+		while heldSpecs.count() > 0 'retrySpec'
+			self.finishSpec(heldSpecs.pop(), retry: true)
+		end 'retrySpec'
 		if runs then self.armTick()
 	end 'ticked'
 
@@ -863,7 +962,7 @@ type Session
 	function finishCall(mutates self, at Count, retry bool = false)
 		if at >= self.calls.count() then panic("Session.finishCall: a call past the session's")
 		// Leave the request in the path of a late cancel. Shutdown and DELETE take it, so neither waits on the gate.
-		if self.calls.get(at).fate == CallFate.timedOut and self.calls.get(at).request.isSome() and self.gates.holdsTimeout(not retry) 'held'
+		if self.calls.get(at).fate == CallFate.timedOut and self.calls.get(at).request.isSome() and self.gates.holdsCall(project.WorkGate.timeout, first: not retry) 'held'
 			self.armTick()
 			return
 		end 'held'
@@ -941,6 +1040,43 @@ type Session
 		self.settleClosed(closed)
 	end 'cancel'
 
+	// answersStill is whether an answer to owner's call is due after a cancel, which ends only what runs.
+	function answersStill(owner CallOwner) returns bool
+		for at in 0 upto self.calls.count() 'calls'
+			if self.calls.get(at).isAskedBy(owner) then return true
+		end 'calls'
+		for at in 0 upto self.specCalls.count() 'specCalls'
+			if self.specCalls.get(at).fate != CallFate.ended and self.specCalls.get(at).request.owner.sameAs(owner) then return true
+		end 'specCalls'
+		return false
+	end 'answersStill'
+
+	// endGoneClients cancels the call of each POST whose client went, unless the gone gate keeps the news for later. It
+	// follows the delivery of an event's answers, so that none of them is for a POST that this abandons.
+	function endGoneClients(mutates self, mutates transport Transport)
+		if self.goneClients.isEmpty() then return
+		if self.gates.holdsCall(project.WorkGate.gone, first: not self.goneHeld) 'held'
+			self.goneHeld = true
+			self.armTick()
+			return
+		end 'held'
+		self.goneHeld = false
+		var gone = exchange(self.goneClients, value: StringArray.create(0))
+		for post in gone.drain() 'posts'
+			self.endGoneClient(transport, post: post)
+		end 'posts'
+	end 'endGoneClients'
+
+	function endGoneClient(mutates self, mutates transport Transport, post String)
+		let abandoned = transport.abandonPost(post)
+		if abandoned.isSome() 'waiting'
+			let owner = abandoned.unwrap()
+			self.cancel(owner)
+			if self.answersStill(owner) then transport.expectUnwanted(owner)
+		end 'waiting'
+		self.gates.tellGoneTaken()
+	end 'endGoneClient'
+
 	// abandonAll ends every running call's tree, stops every spec call's requests, without which the drain would wait them out,
 	// takes every request and drains remaining events without answering.
 	function abandonAll(mutates self)
@@ -950,6 +1086,11 @@ type Session
 		end 'calls'
 		var stopped = CallPlaces.create(0)
 		for at in 0 upto self.specCalls.count() 'specCalls'
+			// An answer that the timeout gate holds has no flow to stop, and ends here.
+			if self.specCalls.get(at).outcome.isSome() 'held'
+				specCalls.get(at).fate = CallFate.ended
+				continue 'specCalls'
+			end 'held'
 			stopped.push(at)
 		end 'specCalls'
 		self.stopSpecCalls(stopped, becomes: CallFate.ended)
@@ -969,8 +1110,35 @@ type Session
 			end 'event'
 		end 'drain'
 		self.replies = OutgoingReplies.create(0)
+		self.notices = ProgressNotices.create(0)
 	end 'abandonAll'
 end 'Session'
+
+// countsTests is whether the notices of a call say how many of its tests are done: it runs tests, and its client named a
+// token to be told by.
+function countsTests(request CallRequest, role CallRole) returns bool
+	return match role 'role'
+		answers(command, _) gives traitsOf(command).runsTests and request.progress.isAsked()
+		buildsDebuggee or
+		debugs gives false
+	end 'role'
+end 'countsTests'
+
+function testProgressFileOf(request CallRequest, role CallRole, callDir Option with FilePath) returns Option with FilePath
+	if not countsTests(request, role: role) then return Option.none
+	return match callDir 'call'
+		some(dir) gives Option.some(dir.join(TestProgressFileName))
+		none gives Option.none
+	end 'call'
+end 'testProgressFileOf'
+
+// childEnvironment is the server's own, with the file a child that runs tests is to write its progress to.
+function childEnvironment(progressFile Option with FilePath) returns Environment
+	if not progressFile.isSome() then return Environment.inherit
+	var variables = EnvMap.create()
+	variables.upsert(toolchild.testProgressVariable, value: "{progressFile.clone().unwrap().path}")
+	return Environment.inheritUpdating(variables)
+end 'childEnvironment'
 
 function deadlineProblem(deadlineMs DurationMs) returns String
 	return "the call ran past its deadline of {deadlineMs} ms, and its process tree was ended"
@@ -1057,6 +1225,7 @@ function dispatchAs(mutates session Session, methods SessionMethods, client Clie
 	let handled = methods.dispatch(session, doc: doc, message: message)
 	session.activeClient = Option.none
 	session.activeRevision = Revision.handshake
+	session.activeProgressToken = Option.none
 	return handled
 end 'dispatchAs'
 
@@ -1175,6 +1344,7 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	_ = await (try signals.holdToExit(endingSignals()) otherwise panic("mcp: the watch of the process's signals ended before the session"))
 	var session = Session.make(serverScratch(scratches))
 	session.gates = project.WorkGates.ofEnvironment(McpGatesVariable)
+	session.schedule = ProgressSchedule.ofGates(session.gates)
 	active.announce()
 	session.events.push(async signalEvent(alarm.handle), source: EventSource.session)
 	active.startBackgroundWatches(session.events)
@@ -1192,19 +1362,28 @@ function serveOver(consumes transport Transport, scratches scratch.Registry.hand
 	session.gates.awaitSessionEnd()
 	session.discardScratch(scratches)
 	session.events.dropEmpty()
-	match consumes closing.finish(streamEnded) 'input'
+	let bound = spawn ServerEndBound.create(code)
+	let inputEnd = closing.finish(streamEnded, bound: bound.handle)
+	bound.stop()
+	match consumes inputEnd 'input'
 		ended then toolchild.exitAsCommand(scratches, ordered: ordered, code: code)
 		reading(input) then toolchild.exitReading(input, scratches: scratches, ordered: ordered, code: code)
 	end 'input'
 end 'serveOver'
 
-// stepSessionEvent handles one event, then delivers the answers it made, so an HTTP call it answered is held by then.
+// stepSessionEvent handles one event, then delivers the progress notices it found due and the answers it made, so an HTTP
+// call it answered is held by then, and no notice follows the answer of its call.
 function stepSessionEvent(mutates session Session, mutates active Transport, methods McpMethods, mutates streamEnded bool, consumes event SessionEvent) returns Option with ExitCode
 	let ending = handleEvent(session, active: active, methods: methods, streamEnded: streamEnded, event: event)
+	var notices = session.takeNotices()
+	for notice in notices.drain() 'notices'
+		active.notify(notice)
+	end 'notices'
 	var replies = session.takeReplies()
 	for reply in replies.drain() 'replies'
 		finishDeliveredOutput(session, transport: active, reply: reply)
 	end 'replies'
+	session.endGoneClients(active)
 	return ending
 end 'stepSessionEvent'
 
@@ -1232,6 +1411,10 @@ function endStdinWatch(mutates streamEnded bool, broken Option with String) retu
 end 'endStdinWatch'
 
 function finishDeliveredOutput(mutates session Session, mutates transport Transport, consumes reply OutgoingReply)
+	if transport.throwsAway(reply.owner) 'gone'
+		session.gates.tellAnswerDropped()
+		return
+	end 'gone'
 	transport.deliver(reply.owner.client, id: Option.some(reply.owner.id), text: reply.text)
 end 'finishDeliveredOutput'
 
@@ -1239,6 +1422,7 @@ function handleArrival(mutates session Session, mutates transport Transport, met
 	match consumes arrival 'arrival'
 		message(client, text) then dispatchArrival(session, transport: transport, methods: methods, client: client, text: text)
 		http(request) then dispatchHttpArrival(session, transport: transport, methods: methods, arrival: request)
+		clientGone(post) then dispatchClientGone(session, transport: transport, post: post)
 		ended then return endStdio(streamEnded, code: CleanExitCode)
 		broken(detail) then return endStdio(streamEnded, code: jsonrpc.brokenSession(commandLead(), detail: detail))
 	end 'arrival'
@@ -1249,6 +1433,11 @@ function dispatchHttpArrival(mutates session Session, mutates transport Transpor
 	handleHttpArrival(session, transport: transport, methods: methods, arrival: arrival)
 	session.events.push(transport.listen(), source: EventSource.session)
 end 'dispatchHttpArrival'
+
+function dispatchClientGone(mutates session Session, mutates transport Transport, consumes post String)
+	session.goneClients.push(post)
+	session.events.push(transport.listen(), source: EventSource.session)
+end 'dispatchClientGone'
 
 function dispatchArrival(mutates session Session, mutates transport Transport, methods McpMethods, client ClientId, text String)
 	match consumes receive(session, methods: methods, client: client, text: text) 'handled'
@@ -1360,6 +1549,10 @@ function answerToolsCall(mutates session Session, call jsonrpc.Call) returns jso
 		if session.tools.get(at).name == name then found = Option.some(at)
 	end 'tools'
 	if not found.isSome() then return jsonrpc.Reply.refused(jsonrpc.ErrorCode.invalidParams, text: "Unknown tool: {name}")
+	match consumes progressTokenOf(call.doc, params: call.params) 'progress'
+		named(token) then session.activeProgressToken = token
+		refused then return jsonrpc.Reply.refused(jsonrpc.ErrorCode.invalidParams, text: refusedProgressTokenText())
+	end 'progress'
 	var doc = call.doc.clone()
 	var empty = jsonrpc.ObjectBuilder.create()
 	var arguments = empty.finish(doc)
@@ -1450,7 +1643,7 @@ function childAnswer(call RunningCall, request CallRequest, command ChildCommand
 	let answered = asksQuestion and putQuestionAnswer(structured, doc: doc, stdout: call.stdout)
 	if not answered then structured.putText(doc, key: StdoutKey, text: call.stdout)
 	structured.putText(doc, key: StderrKey, text: call.stderr)
-	if printsReport(command) and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
+	if traitsOf(command).printsReport and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
 	let badAnswer = asksQuestion and not answered
 	if badAnswer then structured.putText(doc, key: ErrorKey, text: "The compiler did not return a {request.tool} report.")
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
@@ -1710,7 +1903,8 @@ function fileRead(file FilePath, key String) returns ProductRead
 	return ProductRead.text(key.clone(), value: text)
 end 'fileRead'
 
-// putReport puts the report a child of printsReport wrote as the answer's `report`; output that is no report stays text alone.
+// putReport puts the report a child that prints one (CommandTraits.printsReport) wrote as the answer's `report`; output
+// that is no report stays text alone.
 function putReport(mutates structured jsonrpc.ObjectBuilder, mutates doc JsonDoc, stdout String)
 	let report = try Json.parse(stdout) otherwise return
 	structured.putNode("report", node: jsonrpc.copyNode(report, node: report.root, into: doc))

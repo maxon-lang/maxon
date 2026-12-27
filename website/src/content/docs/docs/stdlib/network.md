@@ -1439,6 +1439,31 @@ throws nothing.
 | `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. Exactly that many bytes are sent, whatever becomes of the file meanwhile: of one that grows no more goes, and one that has become shorter ends the connection after what it had. A file whose size the system gives as 0, as those of Linux's `/proc`, is answered with an empty body. The file is closed within the call. |
 | `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
 | `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
+| `respondLaterWatching(consumes self, consumes clientGone services.PostedMessage)` | `(HttpResponder, HttpAnswered)` | Defer the answer as `respondLater` does, and post `clientGone` once if the client goes first ([A client that goes](#a-client-that-goes)). |
+
+#### A client that goes
+
+`respondLaterWatching` takes a message of a service, made by the handle's `post`, and the connection posts it at most
+once: when the client's input ends or fails, or when a write of the answer's stream fails. A client that only shuts its
+sending, and still reads, counts as gone, so the message says that no more will come from the client, not that an answer
+cannot reach it: end the responder or the stream all the same. The message is dropped unposted where the answer, or the
+stream's end, reaches the connection first, and where the server's stop closes the connection. One already posted as the
+answer is sent may still come, so a service ignores the news of a request it has answered.
+
+```maxon fragment
+let (responder, answered) = exchange.respondLaterWatching(self.jobs.post(Jobs.Message.clientGone(key)))
+try self.jobs.run(key, responder: responder) otherwise (failure) 'unsent'
+	match consumes failure 'why'
+		serviceStopped(_, unsent) then unsent.fail(StatusCode.serviceUnavailable)
+		cancelled(_, unsent) then unsent.fail(StatusCode.serviceUnavailable)
+	end 'why'
+end 'unsent'
+return answered
+```
+
+While it waits, the connection reads what the client sends and keeps it for after the answer, so a pipelined request is
+answered next. It keeps up to `maxHeadBytes` and `maxBodyBytes` together; past that it reads no more until the answer
+ends, and the end of that client's input is not noticed, though a failed write of a stream still is.
 
 ### HttpConnectionSecurity
 
@@ -1577,18 +1602,42 @@ The common cases are the values `text/plain; charset=utf-8`, `text/html; charset
 
 ### HttpResponder
 
-`exchange.respondLater()` returns an `HttpResponder`, the right to answer one request later and the duty to. It is linear:
-each of `respond(answer)`, `respondWith(code, body:, contentType:)`, `fail(code)` and `abandon()` ends it, once, so dropping
-it unanswered is refused at compile time. An answer is a message to the connection that keeps no reply, so it never waits
-and any message may send it; a coroutine that was asked to stop or cancelled sends it too. An answer to a connection that has
-ended goes nowhere.
+`exchange.respondLater()` and `exchange.respondLaterWatching(clientGone)` return an `HttpResponder`, the right to answer one
+request later and the duty to. It is linear: each of `respond(answer)`, `respondWith(code, body:, contentType:)`,
+`fail(code)`, `openStream(code, fields:)` and `abandon()` ends it, once, so dropping it unanswered is refused at compile
+time. An answer is a message to the connection that keeps no reply, so it never waits and any message may send it; a
+coroutine that was asked to stop or cancelled sends it too. An answer to a connection that has ended goes nowhere.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
 | `respond(destructs self, answer HttpAnswer)` | — | Answer with `answer`, as `HttpExchange.respond` does. |
 | `respondWith(destructs self, code StatusCode, body String, contentType HttpFieldValue)` | — | Answer with `code`, its reason phrase, and `body` of the type `contentType`, as `HttpExchange.respondWith` does. |
 | `fail(destructs self, code StatusCode)` | — | Answer with `code` and its reason phrase, and no body. |
+| `openStream(destructs self, code StatusCode, fields HttpFields)` | `HttpStream` | Answer with `code`, `fields` and a body sent in parts ([HttpStream](#httpstream)). |
 | `abandon(destructs self)` | — | Close the connection with no answer. |
+
+### HttpStream
+
+`responder.openStream(code, fields:)` starts an answer whose body comes in parts. The connection writes the head at once,
+with `Transfer-Encoding: chunked` and no `Content-Length`, and then each part as a chunk of its own as it is sent. A
+client of HTTP/1.0 takes no transfer coding: its parts go as they are and the connection closes where the body ends. The
+answer to a `HEAD`, and one of a status that has no content (204, 304), is the head alone, and its parts are dropped.
+
+An `HttpStream` is linear: `finish()` or `abandon()` ends it, once, so dropping it unfinished is refused at compile time.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `send(mutates self, text String)` | — | Send `text` as the next part of the body. Empty text sends nothing. |
+| `finish(destructs self)` | — | End the body whole. The connection is kept as after any answer. |
+| `abandon(destructs self)` | — | Close the connection with the body unfinished, which a client of HTTP/1.1 can tell by the missing last chunk. A client of HTTP/1.0 reads the close as the end of the body. |
+
+Every call is a message to the connection that keeps no reply, and the connection writes the parts in the order they were
+sent, joining none. A client that reads slowly slows the sending service once some tens of messages wait at the
+connection; one that takes nothing for `ServerConfig.writeDeadlineMs` fails the write, and no more is written. A `send`
+from a coroutine that was cancelled is refused where the connection is behind: nothing more is sent then, and the stream
+ends as `abandon` ends it. What is sent to a connection that has ended goes nowhere. A server's `stop` lets a stream go on
+until its deadline, and then closes it as it stands; the parts already waiting at the connection are written first, each
+under `writeDeadlineMs`, so a client that reads slowly or not at all can hold the close past the stop's deadline.
 
 ### HttpHandler
 

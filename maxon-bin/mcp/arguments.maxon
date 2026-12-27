@@ -87,7 +87,7 @@ function planOf(tool Tool, command ChildCommand, doc JsonDoc, arguments JsonNode
 	let hasPath = doc.hasChild(arguments, key: PathArgument)
 	let hasSource = doc.hasChild(arguments, key: SourceArgument)
 	if hasPath and hasSource then return CallPlan.refused("'{PathArgument}' and '{SourceArgument}' each name what {tool.name} works on: give one")
-	if needsSubject(command) and not hasPath and not hasSource then return CallPlan.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
+	if traitsOf(command).needsSubject and not hasPath and not hasSource then return CallPlan.refused("{tool.name} needs the argument '{PathArgument}' or '{SourceArgument}'")
 	var subject = Subject.unnamed
 	if hasPath then subject = Subject.path(try FilePath.from(textOf(doc, given: arguments, name: PathArgument)) otherwise return CallPlan.refused("'{PathArgument}' is not a path"))
 	if hasSource then subject = Subject.source(textOf(doc, given: arguments, name: SourceArgument))
@@ -142,39 +142,35 @@ function outputOf(command ChildCommand, subject Subject, namesOutput bool) retur
 	return BuildOutput.chosen
 end 'outputOf'
 
-// needsSubject is whether a call of the command must name a path or a source: a tool whose path alone is required says so in
-// the roster.
-function needsSubject(command ChildCommand) returns bool
+// CommandTraits is what the handling of a call turns on by its command, beside the words of its child.
+type CommandTraits
+	// needsSubject is whether the call must name a path or a source: a tool whose path alone is required says so in the roster.
+	var needsSubject as bool
+	// printsReport is whether the child prints one JSON document, its report, which it is asked for with commandline.jsonFlag
+	// and which the answer carries as `report` (putReport).
+	var printsReport as bool
+	// runsTests is whether the child runs tests, and so can be asked how many are done (toolchild.testProgressVariable).
+	var runsTests as bool
+
+	static function make(needsSubject bool, printsReport bool, runsTests bool) returns CommandTraits
+		return Self{needsSubject: needsSubject, printsReport: printsReport, runsTests: runsTests}
+	end 'make'
+end 'CommandTraits'
+
+function traitsOf(command ChildCommand) returns CommandTraits
 	return match command 'command'
 		execute or
-		fmt gives true
+		fmt gives CommandTraits.make(true, printsReport: false, runsTests: false)
+		test gives CommandTraits.make(false, printsReport: true, runsTests: true)
+		specTest gives CommandTraits.make(false, printsReport: false, runsTests: true)
+		breakingChanges gives CommandTraits.make(false, printsReport: true, runsTests: false)
 		build or
-		test or
-		specTest or
 		check or
 		dumpIr or
 		version or
-		question or
-		breakingChanges gives false
+		question gives CommandTraits.make(false, printsReport: false, runsTests: false)
 	end 'command'
-end 'needsSubject'
-
-// printsReport is whether the child prints one JSON document, its report, which it is asked for with commandline.jsonFlag and
-// which the answer carries as `report` (putReport).
-function printsReport(command ChildCommand) returns bool
-	return match command 'command'
-		test or
-		breakingChanges gives true
-		build or
-		execute or
-		specTest or
-		fmt or
-		check or
-		dumpIr or
-		question or
-		version gives false
-	end 'command'
-end 'printsReport'
+end 'traitsOf'
 
 function declaredArgument(tool Tool, name String) returns Option with Count
 	for at in 0 upto tool.arguments.count() 'arguments'
@@ -328,7 +324,7 @@ function childArguments(plan ChildPlan, subjectWord Option with String, scratchD
 	end 'debuggee'
 	var words = StringArray.create(0)
 	words.push(commandOf(plan.command))
-	if printsReport(plan.command) then words.push(commandline.jsonFlag)
+	if traitsOf(plan.command).printsReport then words.push(commandline.jsonFlag)
 	match subjectWord 'subject'
 		some(word) then words.push(word.clone())
 		none then break

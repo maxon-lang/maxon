@@ -1,0 +1,152 @@
+// The progress notifications of a tools/call, and a server whose gates directory makes them come every tenth of a second.
+
+public let ProgressMethod = "notifications/progress"
+
+// The gate file whose content names when a call's notices are due: `<after> <every>`, in milliseconds.
+let ProgressSettingName = "progress"
+
+let FastProgressSetting = "100 100"
+
+// The most notices read for one condition before a case gives up on it, a minute of them at the fast setting.
+let MostAwaitedNotices = 600
+
+// One notice after a tenth of a second and none for ten minutes, so that a stream opens and carries that one alone.
+let OneNoticeProgressSetting = "100 600000"
+
+// No notice for ten minutes, so that no call is answered as a stream.
+let NoNoticeProgressSetting = "600000 600000"
+
+// fastProgressDir is the gates directory, made for the case, of a server whose notices come every tenth of a second.
+public function fastProgressDir(caseDirName String) returns FilePath
+	return progressSettingDir(caseDirName, setting: FastProgressSetting)
+end 'fastProgressDir'
+
+public function oneNoticeProgressDir(caseDirName String) returns FilePath
+	return progressSettingDir(caseDirName, setting: OneNoticeProgressSetting)
+end 'oneNoticeProgressDir'
+
+public function noNoticeProgressDir(caseDirName String) returns FilePath
+	return progressSettingDir(caseDirName, setting: NoNoticeProgressSetting)
+end 'noNoticeProgressDir'
+
+function progressSettingDir(caseDirName String, setting String) returns FilePath
+	let dir = harness.freshOutsideCheckoutDir(caseDirName)
+	harness.writeCorpusFile(dir, fileName: ProgressSettingName, content: setting)
+	return dir
+end 'progressSettingDir'
+
+public function progressVariables(dir FilePath) returns EnvMap
+	var variables = EnvMap.create()
+	variables.upsert(McpGatesVariable, value: "{dir.path}")
+	return variables
+end 'progressVariables'
+
+public function progressEnvironment(dir FilePath) returns Environment
+	return Environment.inheritUpdating(progressVariables(dir))
+end 'progressEnvironment'
+
+// heldArguments is `execute`'s arguments for a program that comes to meeting and is held there.
+public function heldArguments(meeting harness.Rendezvous, extra StringArray = StringArray.create(0)) returns String
+	let main = harness.functionSource("main", statements: ["_ = cameTo(\"{meeting.port()}\", said: \"running\", held: true)", "return 0"])
+	var members = [sourceMember("{main}\n\n{harness.cameToSource()}")]
+	for member in extra 'extra'
+		members.push(member.clone())
+	end 'extra'
+	return argumentsOf(members)
+end 'heldArguments'
+
+// tokenMeta is `_meta` naming the progress token written as tokenJson.
+function tokenMeta(tokenJson String) returns String
+	return "\"_meta\":\{\"progressToken\":{tokenJson}\}"
+end 'tokenMeta'
+
+public function progressToolCall(id RequestId, tool String, argumentsJson String, tokenJson String) returns String
+	return requestWithParams(id, method: ToolsCallMethod, params: [textMember("name", value: tool), "\"arguments\":{argumentsJson}", tokenMeta(tokenJson)])
+end 'progressToolCall'
+
+// modernProgressToolCall is progressToolCall of revision 2026-07-28.
+public function modernProgressToolCall(id RequestId, tool String, argumentsJson String, tokenJson String) returns String
+	let meta = "\"_meta\":\{\"progressToken\":{tokenJson},\"{ProtocolVersionMetaKey}\":{harness.quotedText(ModernProtocolVersion)},\"{ClientCapabilitiesMetaKey}\":\{\}\}"
+	return requestWithParams(id, method: ToolsCallMethod, params: [textMember("name", value: tool), "\"arguments\":{argumentsJson}", meta])
+end 'modernProgressToolCall'
+
+public function isProgress(doc JsonDoc) returns bool
+	let method = try doc.getString(doc.root, key: "method") otherwise return false
+	return method == ProgressMethod
+end 'isProgress'
+
+function progressParams(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: "params") otherwise panic("a progress notification has no `params`: {harness.jsonText(doc)}")
+end 'progressParams'
+
+// progressTokenText is the token of a notification as JSON writes it.
+public function progressTokenText(doc JsonDoc) returns String
+	let node = try doc.getChild(progressParams(doc), key: "progressToken") otherwise panic("a progress notification has no token: {harness.jsonText(doc)}")
+	let value = doc.get(node)
+	if value.kind == JsonKind.jsonString then return harness.quotedText(value.stringValue)
+	return "{try doc.getInt(progressParams(doc), key: "progressToken") otherwise panic("a progress token is neither text nor a number: {harness.jsonText(doc)}")}"
+end 'progressTokenText'
+
+public function progressValue(doc JsonDoc) returns JsonInt
+	return try doc.getInt(progressParams(doc), key: "progress") otherwise panic("a progress notification has no `progress`: {harness.jsonText(doc)}")
+end 'progressValue'
+
+public function progressMessage(doc JsonDoc) returns String
+	return try doc.getString(progressParams(doc), key: "message") otherwise panic("a progress notification has no `message`: {harness.jsonText(doc)}")
+end 'progressMessage'
+
+// Told is what the notices of one token have said: how many, the last value and message, and whether each value rose.
+public type Told
+	public let token as String
+	public var count as Count
+	public var last as JsonInt
+	public var message as String
+	public var rising as bool
+
+	public static function of(token String) returns Told
+		return Self{token: token.clone(), count: 0, last: -1, message: "", rising: true}
+	end 'of'
+
+	// hear takes doc where it is a notice of this token, and is whether it is.
+	public function hear(mutates self, doc JsonDoc) returns bool
+		if not isProgress(doc) then return false
+		if progressTokenText(doc) != self.token then return false
+		let value = progressValue(doc)
+		if value <= self.last then self.rising = false
+		self.last = value
+		self.message = progressMessage(doc)
+		self.count = try self.count + 1 otherwise panic("more notices than a count holds")
+		return true
+	end 'hear'
+end 'Told'
+
+// nextNotice is the next line of the session, which must be a notice of the token that told watches.
+public function nextNotice(mutates session McpSession, mutates told Told) throws McpClientError
+	let doc = try session.tryResponse()
+	if not told.hear(doc) then throw McpClientError.failed("not a notice of the token {told.token}: {harness.jsonText(doc)}")
+end 'nextNotice'
+
+public function awaitNotices(mutates session McpSession, mutates told Told, count Count) throws McpClientError
+	while told.count < count 'awaited'
+		try nextNotice(session, told: told)
+	end 'awaited'
+end 'awaitNotices'
+
+// awaitMessage reads notices of the token until one's message contains needle.
+public function awaitMessage(mutates session McpSession, mutates told Told, needle String) throws McpClientError
+	for _ in 0 upto MostAwaitedNotices 'awaited'
+		try nextNotice(session, told: told)
+		if told.message.contains(needle) then return
+	end 'awaited'
+	throw McpClientError.failed("no notice of {told.token} said '{needle}': the last said '{told.message}'")
+end 'awaitMessage'
+
+// answerAfterNotices is the answer of the call id, once the notices of the token that come before it are read.
+public function answerAfterNotices(mutates session McpSession, mutates told Told, id RequestId) returns JsonDoc throws McpClientError
+	while true 'reading'
+		let doc = try session.tryResponse()
+		if told.hear(doc) then continue 'reading'
+		if isProgress(doc) or responseId(doc) != id as JsonInt then throw McpClientError.failed("expected the answer of {id}: {harness.jsonText(doc)}")
+		return doc
+	end 'reading'
+end 'answerAfterNotices'

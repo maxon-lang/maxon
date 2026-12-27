@@ -12,6 +12,9 @@ let UnsupportedMediaTypeStatus = 415 as HttpStatusNumber
 
 let HttpStopDeadlineMs = 1000 as SocketDeadlineMs
 
+// How long the server's end waits for its stop before it ends the process instead (ServerEndBound).
+let HttpStopBoundMs = 2000 as DurationMs
+
 // MostConnections bounds the connections that are open at once.
 let MostConnections = 32 as Count
 
@@ -63,7 +66,8 @@ type HttpConfig
 	function serverConfig() returns ServerConfig
 		var config = ServerConfig.create()
 		config.maxBodyBytes = StreamMessageCap as HttpByteCap
-		// A connection waits for its deferred answer before reading again, so its one arrival also bounds the inbox.
+		// A connection takes its next request once its deferred answer ends, so its one arrival and the news of its client
+		// also bound the inbox.
 		config.maxConnections = ConnectionCap.atMost(MostConnections)
 		return config
 	end 'serverConfig'
@@ -215,9 +219,11 @@ type HttpArrival
 	var headers as McpHeaders
 	var body as String
 	var responder as HttpResponder
+	// post names the POST in the news that its client went.
+	var post as String
 
-	static function make(consumes headers McpHeaders, consumes body String, consumes responder HttpResponder) returns HttpArrival
-		return Self{headers: headers, body: body, responder: responder}
+	static function make(consumes headers McpHeaders, consumes body String, consumes responder HttpResponder, consumes post String) returns HttpArrival
+		return Self{headers: headers, body: body, responder: responder, post: post}
 	end 'make'
 
 	function discard(consumes self)
@@ -225,8 +231,10 @@ type HttpArrival
 	end 'discard'
 end 'HttpArrival'
 
-typealias HttpArrivalQueue = jsonrpc.InboxQueue with HttpArrival
+typealias HttpArrivalQueue = jsonrpc.InboxQueue with Arrival
 
+// HttpInbox gives the session what the connections tell it, in the order told: a POST comes before the news that its
+// client went.
 service HttpInbox implements Ends has stopPolicy Drain
 	var queue as HttpArrivalQueue
 
@@ -234,15 +242,19 @@ service HttpInbox implements Ends has stopPolicy Drain
 		return Self{queue: HttpArrivalQueue.create()}
 	end 'create'
 
-	export function next(mutates self) returns HttpArrival throws ReplyStopped
+	export function next(mutates self) returns Arrival throws ReplyStopped
 		let asked = reply.later()
 		self.queue.takeOrWait(asked)
 		return
 	end 'next'
 
 	export function deliver(mutates self, consumes arrival HttpArrival) has backlogPolicy Keep
-		self.queue.put(arrival)
+		self.queue.put(Arrival.http(arrival))
 	end 'deliver'
+
+	export function clientGone(mutates self, consumes post String)
+		self.queue.put(Arrival.clientGone(post))
+	end 'clientGone'
 
 	function finish(consumes self)
 		let pending = self.queue
@@ -268,8 +280,9 @@ type McpHttpHandler implements HttpHandler
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
 		let headers = McpHeaders.from(exchange.request)
 		let body = String.from(exchange.requestBody) if headers.method == HttpMethod.post else ""
-		let (responder, answered) = exchange.respondLater()
-		let arrival = HttpArrival.make(headers, body: body, responder: responder)
+		let post = mintHandle()
+		let (responder, answered) = deferPost(exchange, inbox: self.inbox, post: post.clone())
+		let arrival = HttpArrival.make(headers, body: body, responder: responder, post: post)
 		try self.inbox.deliver(arrival) otherwise (e) 'stopped'
 			match consumes e 'why'
 				serviceStopped(returned) then returned.discard()
@@ -280,21 +293,34 @@ type McpHttpHandler implements HttpHandler
 	end 'handle'
 end 'McpHttpHandler'
 
+// HeldRequest is a POST whose call has not been answered.
 type HeldRequest
 	var owner as CallOwner
-	var responder as HttpResponder
+	var post as String
+	var held as PostAnswer
 
-	static function make(consumes owner CallOwner, consumes responder HttpResponder) returns HeldRequest
-		return Self{owner: owner, responder: responder}
+	static function make(consumes owner CallOwner, consumes post String, consumes held PostAnswer) returns HeldRequest
+		return Self{owner: owner, post: post, held: held}
 	end 'make'
 
+	function progressed(consumes self, line Option with String) returns HeldRequest
+		return Self{owner: self.owner, post: self.post, held: self.held.progressed(line)}
+	end 'progressed'
+
 	function answer(consumes self, text String)
-		self.responder.respond(jsonAnswer(StatusCode.ok, body: text))
+		self.held.answer(text)
 	end 'answer'
 
 	function abandon(consumes self)
-		self.responder.abandon()
+		self.held.abandon()
 	end 'abandon'
+
+	// abandoned closes the POST and is the call it was for.
+	function abandoned(consumes self) returns CallOwner
+		let call = self.owner.clone()
+		self.held.abandon()
+		return call
+	end 'abandoned'
 end 'HeldRequest'
 
 typealias HeldRequests = Array with HeldRequest
@@ -304,13 +330,29 @@ typealias OptionalStdinWatch = Option with StdioTransport
 function httpEventWait(consumes inbox HttpInbox.handle) returns SessionEvent
 	let asked = try inbox.next() otherwise return SessionEvent.arrival(Arrival.ended)
 	let arrival = try await asked otherwise return SessionEvent.arrival(Arrival.ended)
-	return SessionEvent.arrival(Arrival.http(arrival))
+	return SessionEvent.arrival(arrival)
 end 'httpEventWait'
 
 union HttpStart
 	started(endpoint HttpEndpoint)
 	failed(problem String)
 end 'HttpStart'
+
+// ServerEndBound ends the process with code where the stop of the HTTP server outlasts HttpStopBoundMs: the stop waits for the
+// write under way, which a client that takes nothing holds until its write deadline. The process's end closes the sockets.
+// It ends at once (Process.exit): its message is posted by a timer, which cannot be slowed, and the session's children are
+// ended and its scratch directory removed before the transport is finished.
+service ServerEndBound has stopPolicy Drain
+	var code as ExitCode
+
+	static function create(code ExitCode) returns Self
+		return Self{code: code}
+	end 'create'
+
+	export function passed()
+		Process.exit(self.code)
+	end 'passed'
+end 'ServerEndBound'
 
 type HttpEndpoint
 	var config as HttpConfig
@@ -355,9 +397,11 @@ type HttpEndpoint
 
 	// finish ends the inbox first, so that any arrival that raced into its queue has its responder abandoned before HttpServing.stop waits
 	// for connections to close.
-	function finish(consumes self, streamEnded bool) returns jsonrpc.InputEnd
+	function finish(consumes self, streamEnded bool, bound ServerEndBound.handle) returns jsonrpc.InputEnd
 		self.inbox.stop()
+		var timer = Timer.notifyAfter(HttpStopBoundMs, message: bound.post(ServerEndBound.Message.passed))
 		self.serving.stop(HttpStopDeadlineMs)
+		timer.cancel()
 		return match consumes self.stdinWatch 'watch'
 			some(watch) gives watch.finish(streamEnded)
 			none gives jsonrpc.InputEnd.ended
@@ -516,14 +560,14 @@ function handleHttpArrival(mutates session Session, mutates transport Transport,
 	match consumes admitPost(arrival.headers, methods: methods, body: arrival.body) 'admitted'
 		refused(answer) then arrival.responder.respond(answer)
 		accepted(doc, message) then acceptHttpMessage(session, transport: transport, methods: methods, responder: arrival.responder, doc: doc, message: message)
-		request(id, doc, message) then dispatchHttpRequest(session, transport: transport, methods: methods, id: id, responder: arrival.responder, doc: doc, message: message)
+		request(id, doc, message) then dispatchHttpRequest(session, transport: transport, methods: methods, id: id, post: arrival.post, responder: arrival.responder, doc: doc, message: message)
 	end 'admitted'
 end 'handleHttpArrival'
 
 // Each POST owns its call, under a client of its own.
-function dispatchHttpRequest(mutates session Session, mutates transport Transport, methods McpMethods, consumes id jsonrpc.RequestId, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
+function dispatchHttpRequest(mutates session Session, mutates transport Transport, methods McpMethods, consumes id jsonrpc.RequestId, consumes post String, consumes responder HttpResponder, consumes doc JsonDoc, consumes message jsonrpc.Message)
 	let client = transport.allocateClientId()
-	transport.holdResponder(CallOwner.of(client, id: id.clone()), responder: responder)
+	transport.holdPost(CallOwner.of(client, id: id.clone()), post: post, responder: responder)
 	match consumes receiveParsed(session, methods: methods, client: client, doc: doc, message: message) 'handled'
 		reply(answer) then transport.deliver(client, id: Option.some(id), text: answer)
 		deferred then break

@@ -1,0 +1,269 @@
+// A call whose `_meta` names a progress token is sent `notifications/progress` while it runs, and nothing once it has ended.
+
+let FollowsDirName = "mcp-progress-follows-its-token"
+
+let CancelledDirName = "mcp-progress-of-a-cancelled-call"
+
+let TimedOutDirName = "mcp-progress-of-a-timed-out-call"
+
+let DebugDirName = "mcp-progress-of-a-debug-start"
+
+let SpecDirName = "mcp-progress-of-a-spec-call"
+
+let SpecGatesDirName = "mcp-progress-of-a-spec-call-gates"
+
+let TokenlessCallId = 2
+
+let TextTokenCallId = 3
+
+let NumberTokenCallId = 4
+
+let ModernTokenCallId = 5
+
+let LaterCallId = 6
+
+let PingCallId = 9
+
+let NoticesOfEach = 3 as Count
+
+let ProgressTimeoutSeconds = 1 as Count
+
+let RefusedTokens = ["1.5", "true", "null", "\{\}", "[1]"]
+
+typealias ToldTokens = Array with Told
+
+function programsCame(mutates meeting harness.Rendezvous, count Count) throws McpClientError
+	for _ in 0 upto count 'programs'
+		_ = try meeting.heard(HttpReadDeadlineMs) otherwise (e) 'absent'
+			throw McpClientError.failed(e.explained())
+		end 'absent'
+	end 'programs'
+end 'programsCame'
+
+// heardByOne gives doc to the token whose notice it is.
+function heardByOne(mutates told ToldTokens, doc JsonDoc) returns bool
+	for at in 0 upto told.count() 'tokens'
+		if told.get(at).hear(doc) then return true
+	end 'tokens'
+	return false
+end 'heardByOne'
+
+function allHaveHeard(told ToldTokens, count Count) returns bool
+	for one in told 'tokens'
+		if one.count < count then return false
+	end 'tokens'
+	return true
+end 'allHaveHeard'
+
+// answeredInTurn reads until calls answers have come, each token's notices coming only before the answer of its call.
+function answeredInTurn(mutates session McpSession, mutates told ToldTokens, ids StringArray, calls Count) throws McpClientError
+	var answered = StringArray.create(0)
+	while answered.count() < calls 'reading'
+		let doc = try session.tryResponse()
+		if isProgress(doc) 'notice'
+			let token = progressTokenText(doc)
+			for at in 0 upto told.count() 'tokens'
+				if told.get(at).token == token and answered.contains(try ids.get(at) otherwise panic("a token with no call")) then throw McpClientError.failed("a notice came after the answer of its call: {harness.jsonText(doc)}")
+			end 'tokens'
+			if not heardByOne(told, doc: doc) then throw McpClientError.failed("a notice of no call's token: {harness.jsonText(doc)}")
+			continue 'reading'
+		end 'notice'
+		if toolCallIsError(doc) then throw McpClientError.failed("a call failed: {toolCallText(doc)}")
+		answered.push("{responseId(doc)}")
+	end 'reading'
+end 'answeredInTurn'
+
+function followed(mutates session McpSession, mutates meeting harness.Rendezvous, mutates told ToldTokens) throws McpClientError
+	let arguments = heldArguments(meeting)
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(TokenlessCallId, tool: ExecuteTool, argumentsJson: arguments))
+	try session.trySend(progressToolCall(TextTokenCallId, tool: ExecuteTool, argumentsJson: arguments, tokenJson: "\"text-token\""))
+	try session.trySend(progressToolCall(NumberTokenCallId, tool: ExecuteTool, argumentsJson: arguments, tokenJson: "7"))
+	try session.trySend(modernProgressToolCall(ModernTokenCallId, tool: ExecuteTool, argumentsJson: arguments, tokenJson: "\"modern-token\""))
+	while not allHaveHeard(told, count: NoticesOfEach) 'early'
+		let doc = try session.tryResponse()
+		if not heardByOne(told, doc: doc) then throw McpClientError.failed("not a notice of a call's token: {harness.jsonText(doc)}")
+	end 'early'
+	try programsCame(meeting, count: 4)
+	meeting.letAllGo()
+	try answeredInTurn(session, told: told, ids: ["{TextTokenCallId}", "{NumberTokenCallId}", "{ModernTokenCallId}"], calls: 4)
+end 'followed'
+
+test 'a call with a progress token is told how long it has run, and a call with none is told nothing'
+	let dir = fastProgressDir(FollowsDirName)
+	var meeting = harness.Rendezvous.open()
+	var session = McpSession.start(environment: progressEnvironment(dir))
+	var told = [Told.of("\"text-token\""), Told.of("7"), Told.of("\"modern-token\"")]
+	try followed(session, meeting: meeting, told: told) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	meeting.close()
+	let (code, rest) = session.closeAndReadRest()
+	discardStagedDirs([dir.clone()])
+	try Expect.equal(rest, expected: "", message: "the server wrote after it had answered every call")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	for one in told 'tokens'
+		try Expect.isTrue(one.rising, message: "the progress of {one.token} did not rise with every notice")
+		try Expect.contains(one.message, needle: "execute has run for ", message: "the message of {one.token}")
+		try Expect.contains(one.message, needle: "of its 600 s deadline", message: "the message of {one.token}")
+		try Expect.isFalse(one.message.contains("tests done"), message: "a call that runs no tests counts none: {one.message}")
+	end 'tokens'
+end 'a call with a progress token is told how long it has run, and a call with none is told nothing'
+
+test 'a progress token that is no string and no integer is refused'
+	var session = McpSession.start()
+	session.handshake()
+	var codes = StringArray.create(0)
+	for token in RefusedTokens 'tokens'
+		session.send(progressToolCall(TextTokenCallId, tool: VersionTool, argumentsJson: "\{\}", tokenJson: token))
+		let answer = session.response()
+		codes.push("{rpcErrorCode(answer)}")
+	end 'tokens'
+	let code = session.close()
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	for refused in codes 'refusals'
+		try Expect.equal(refused, expected: "{RpcInvalidParamsCode}")
+	end 'refusals'
+end 'a progress token that is no string and no integer is refused'
+
+test 'a call that ends before its first notice is due is told nothing'
+	var session = McpSession.start()
+	session.handshake()
+	session.send(progressToolCall(TextTokenCallId, tool: VersionTool, argumentsJson: "\{\}", tokenJson: "\"quick\""))
+	let answer = session.response()
+	let code = session.close()
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(responseId(answer), expected: TextTokenCallId, message: "the first line is not the answer: {harness.jsonText(answer)}")
+end 'a call that ends before its first notice is due is told nothing'
+
+// laterCallNotices runs a second held call and reads its notices, which are its alone, while an ended call would still be told.
+function laterCallNotices(mutates session McpSession) throws McpClientError
+	var later = harness.Rendezvous.open()
+	var still = Told.of("\"still\"")
+	try session.trySend(progressToolCall(LaterCallId, tool: ExecuteTool, argumentsJson: heldArguments(later), tokenJson: "\"still\"")) otherwise (e) 'unsent'
+		later.close()
+		throw e
+	end 'unsent'
+	try heldToItsAnswer(session, meeting: later, told: still) otherwise (e) 'failed'
+		later.close()
+		throw e
+	end 'failed'
+	later.close()
+end 'laterCallNotices'
+
+function heldToItsAnswer(mutates session McpSession, mutates meeting harness.Rendezvous, mutates told Told) throws McpClientError
+	try awaitNotices(session, told: told, count: NoticesOfEach)
+	try programsCame(meeting, count: 1)
+	meeting.letAllGo()
+	_ = try answerAfterNotices(session, told: told, id: LaterCallId)
+end 'heldToItsAnswer'
+
+function cancelledThenWatched(mutates session McpSession, meeting harness.Rendezvous) throws McpClientError
+	var gone = Told.of("\"gone\"")
+	try session.tryHandshake()
+	try session.trySend(progressToolCall(TextTokenCallId, tool: ExecuteTool, argumentsJson: heldArguments(meeting), tokenJson: "\"gone\""))
+	try awaitNotices(session, told: gone, count: 2)
+	try session.trySend(cancelledNotification(TextTokenCallId))
+	try session.trySend(methodRequest(PingCallId, method: PingMethod))
+	_ = try answerAfterNotices(session, told: gone, id: PingCallId)
+	try laterCallNotices(session)
+end 'cancelledThenWatched'
+
+test 'a cancelled call is told nothing more'
+	let dir = fastProgressDir(CancelledDirName)
+	var meeting = harness.Rendezvous.open()
+	var session = McpSession.start(environment: progressEnvironment(dir))
+	try cancelledThenWatched(session, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	meeting.close()
+	let code = session.close()
+	discardStagedDirs([dir.clone()])
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'a cancelled call is told nothing more'
+
+function timedOutThenWatched(mutates session McpSession, meeting harness.Rendezvous) returns JsonDoc throws McpClientError
+	var late = Told.of("\"late\"")
+	try session.tryHandshake()
+	let arguments = heldArguments(meeting, extra: [secondsMember(ProgressTimeoutSeconds)])
+	try session.trySend(progressToolCall(TextTokenCallId, tool: ExecuteTool, argumentsJson: arguments, tokenJson: "\"late\""))
+	var answer = try session.tryResponse()
+	while late.hear(answer) 'notices'
+		answer = try session.tryResponse()
+	end 'notices'
+	try laterCallNotices(session)
+	return answer
+end 'timedOutThenWatched'
+
+test 'a timed-out call is told nothing after its answer'
+	let dir = fastProgressDir(TimedOutDirName)
+	var meeting = harness.Rendezvous.open()
+	var session = McpSession.start(environment: progressEnvironment(dir))
+	let answer = try timedOutThenWatched(session, meeting: meeting) otherwise (e) 'failed'
+		meeting.close()
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	meeting.close()
+	let code = session.close()
+	discardStagedDirs([dir.clone()])
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(responseId(answer), expected: TextTokenCallId, message: harness.jsonText(answer))
+	try Expect.contains(toolCallText(answer), needle: DeadlineMarker)
+end 'a timed-out call is told nothing after its answer'
+
+function startedDebug(mutates session McpSession, mutates told Told) returns Count throws McpClientError
+	try session.tryHandshake()
+	let arguments = argumentsOf([sourceMember(sleepingProgramSource(0))])
+	try session.trySend(progressToolCall(TextTokenCallId, tool: DebugStartTool, argumentsJson: arguments, tokenJson: told.token))
+	var building = 0 as Count
+	var doc = try session.tryResponse()
+	while told.hear(doc) 'notices'
+		if told.message.contains("building the program") then building = try building + 1 otherwise panic("more notices than a count holds")
+		doc = try session.tryResponse()
+	end 'notices'
+	if isProgress(doc) or responseId(doc) != TextTokenCallId then throw McpClientError.failed("expected the answer of debug_start: {harness.jsonText(doc)}")
+	return building
+end 'startedDebug'
+
+test 'a debug_start is told that it is building the program'
+	let dir = fastProgressDir(DebugDirName)
+	var session = McpSession.start(environment: progressEnvironment(dir))
+	var told = Told.of("\"debug\"")
+	let building = try startedDebug(session, told: told) otherwise (e) 'failed'
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	let code = session.close()
+	discardStagedDirs([dir.clone()])
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.isTrue(building > 0, message: "no notice of the debug_start said that it builds: the last said '{told.message}'")
+end 'a debug_start is told that it is building the program'
+
+test 'a spec call waiting on canra.dev is told how long it has run'
+	let staged = savedSpecProject(SpecDirName)
+	let dir = fastProgressDir(SpecGatesDirName)
+	var proxy = harness.proxyListener()
+	var variables = progressVariables(dir)
+	for (variable, value) in harness.proxiedEnvironment(proxy.port()) 'proxied'
+		variables.upsert(variable.clone(), value: value.clone())
+	end 'proxied'
+	var session = McpSession.start(environment: staged.environmentWith(variables))
+	session.handshake()
+	session.send(progressToolCall(TextTokenCallId, tool: SpecSearchTool, argumentsJson: argumentsOf([textMember("query", value: "base64")]), tokenJson: "\"spec\""))
+	let (held, asked) = harness.heldRequest(proxy)
+	var told = Told.of("\"spec\"")
+	try awaitNotices(session, told: told, count: NoticesOfEach) otherwise (e) 'failed'
+		try held.close() otherwise ignore
+		try proxy.close() otherwise ignore
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [dir.clone()])
+	end 'failed'
+	let (code, _) = session.closeAndReadRest()
+	try held.close() otherwise ignore
+	try proxy.close() otherwise ignore
+	staged.discard()
+	discardStagedDirs([dir.clone()])
+	try Expect.equal(asked, expected: harness.CanraTunnelRequest)
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.contains(told.message, needle: "spec_search has run for ")
+end 'a spec call waiting on canra.dev is told how long it has run'

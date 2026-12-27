@@ -3239,7 +3239,8 @@
   `respondWith(code, body:, contentType:)`, `fail(code)`, `respondFile(opened, contentType:)` (the rest of an open file, by
   the system's file send, its length stated from the open file's size and position, so the connection is kept, and the file
   closed within the call; at most the stated length is sent, on a plain connection and under TLS, and a file that ends short of
-  it breaks the connection, since another program may change the file while it goes) `abandon()` (a close with no answer) and `respondLater()`, consumes it and gives the
+  it breaks the connection, since another program may change the file while it goes) `abandon()` (a close with no answer),
+  `respondLater()` and `respondLaterWatching(clientGone)`, consumes it and gives the
   one `HttpAnswered`, linear, which only the library makes, and from which the connection takes the `Wire` back. So
   answering twice is a use after a move (`E3102`), and a handler that does not answer has no value to return: maxon's
   run-time stage checks (`alreadyResponded`), its 500 in the handler's place and its report of an unanswered request are not
@@ -3333,14 +3334,24 @@
   connection calls it in its own message, which `HttpHandler`'s `requires service` allows, so a handler waits on no service
   and names a policy for each kind it sends (`E3210`, `E3957`). A handler that must consult a service defers its answer:
   `let (responder, answered) = exchange.respondLater()` gives a linear `HttpResponder` beside the `HttpAnswered` it returns,
-  and whoever holds the responder answers by one of `respond`, `respondWith`, `fail` and `abandon`, each of which ends it, so a
-  responder dropped unanswered is refused at compile time (`E3919`); maxon's responder is linear too, but its answer may fail
-  (`HttpResponderError.notSent`, which hands the responder back) and here it does not: an answer is a message to the
-  connection (`Conn.deliver`, `has backlogPolicy Keep`) that keeps no reply, the connection writes it and a failed send is the
-  connection's, and an answer to a connection that has ended goes nowhere. While it waits, the connection reads nothing and
-  runs no timer (a deadline on the deferred work is the answering service's), so a request pipelined behind the deferred one
-  is answered after it, in order; a stop lets it wait for the answer, and its deadline closes it. The connection's own handle
-  is taken once per message, and an exchange lends it to `respondLater`, so only a deferred answer costs a count of it.
+  and whoever holds the responder answers by one of `respond`, `respondWith`, `fail`, `openStream` and `abandon`, each of
+  which ends it, so a responder dropped unanswered is refused at compile time (`E3919`); maxon's responder is linear too, but
+  its answer may fail (`HttpResponderError.notSent`, which hands the responder back) and here it does not: an answer is a
+  message to the connection (`Conn.deliver`, `has backlogPolicy Latest`) that keeps no reply, the connection writes it and a
+  failed send is the connection's, and an answer to a connection that has ended goes nowhere. While it waits, the connection
+  runs no timer (a deadline on the deferred work is the answering service's) and reads nothing unless its client is watched,
+  so a request pipelined behind the deferred one is answered after it, in order; a stop lets it wait for the answer, and its
+  deadline closes it. The connection's own handle is taken once per message, and an exchange lends it to `respondLater`, so
+  only a deferred answer costs a count of it.
+  **An answer sent in parts** is `responder.openStream(code, fields:)`, which gives a linear `HttpStream` that `finish()` or
+  `abandon()` ends: the head goes at once with `Transfer-Encoding: chunked`, each `send(text)` is one chunk of its own, and
+  `finish` writes the last chunk and keeps the connection, while `abandon` closes without it, so that a client can tell the
+  body is unfinished (an HTTP/1.0 client, which takes no transfer coding, gets bare parts and a close either way). Each part
+  is a message the connection keeps (`has backlogPolicy Keep`), so a client that reads slowly slows the service that sends.
+  **A handler that defers may watch its client**: `respondLaterWatching(clientGone)` takes a `services.PostedMessage` that
+  the connection posts once when the client's input ends or fails, a half-close among them, or a write of the stream fails.
+  The connection then reads while it waits, keeping what comes for after the answer, up to `maxHeadBytes` and
+  `maxBodyBytes` together; a connection that is not watched reads nothing, and costs what it costs without the option.
   A responder may be sent to a service in a message, under the rules of a kind that carries a value that cannot be dropped:
   the kind takes it `consumes` (`E3966`), names no policy or `has backlogPolicy Keep` (`E3967`), is not posted (`E3968`), and is
   sent through the service's own handle or the handle of an interface whose requirement takes the responder as declared
