@@ -102,7 +102,7 @@ type Compile
 	// keeping holds.
 	var tasked as Placed
 	// libraryLater is, by module, whether the module has tasks and is the standard library's in a program's compile, whose
-	// resolve waits for the program's (resolvesModule).
+	// resolve waits for the program's (resolvedLibrarySet).
 	var libraryLater as Placed
 	// heads are the library's modules, by the first name of their qualifiers, which the scan of each reads the modules a text
 	// names by (project.scanModule); none in a compile that has no library.
@@ -229,7 +229,8 @@ type ModuleWork
 	var restored as Restored
 	var basis as table.Digest
 	// named are, for a module of the standard library that the compile parsed, the modules of the library its source may name
-	// (the library's names index, which the scan of its text made), and namesRead whether they were read.
+	// (the library's names index, which the scan of its text made), and namesRead whether they were read. For any other module they
+	// are those of the library that it needs though it writes no name of them (unwrittenModules).
 	var named as project.CountList
 	var namesRead as bool
 	// words are what the module gives the reach of the library (reachedLibrary): for a module of the program the words of the
@@ -1001,8 +1002,9 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
 	// The runtime's own source finds no name in the library (resolve.findsLibrary), so what it writes reaches none of it.
-	if not ofLibrary and not view.moduleAt(m).tier.isRuntimeSource() and c.hasLibrary() 'program'
-		work.words = programWords(ms.parsed.tree, decls: ms.parsed.decls, library: libraryWords(c, known: known), everyTarget: c.options.everyTarget)
+	if not ofLibrary and c.hasLibrary() 'program'
+		if not view.moduleAt(m).tier.isRuntimeSource() then work.words = programWords(ms.parsed.tree, library: libraryWords(c, known: known), everyTarget: c.options.everyTarget)
+		work.named = unwrittenModules(c, p: view, module: work.home.module, parsed: ms.parsed)
 	end 'program'
 	if makesSurface(c, tree: ms.parsed.tree) and not view.moduleAt(m).tier.isRuntime then work.draft = ast.SurfaceDraft.of(ms.parsed, resolves: true)
 	let keepsNames = makesSurface(c, tree: ms.parsed.tree)
@@ -1146,7 +1148,7 @@ end 'commitColdScans'
 // newlyReachedLibraryOrder computes once the library modules newly reached after program parses (excluding reachedAlways,
 // which already parsed alongside the program), including kept library modules whose parse errors replay.
 function newlyReachedLibraryOrder(c Compile, known Known) returns check.ModuleOrder
-	let reached = reachedByProgramSet(c, known: known)
+	let reached = reachedLibrary(c, known: known)
 	let library = modulesMarked(independentOrder(c), marks: c.libraryLater, marked: true)
 	var newlyReached = check.ModuleOrder.create(0)
 	for module in library 'library'
@@ -1208,19 +1210,14 @@ function resolvedLibraryOrder(c Compile, known Known, stationed Placed) returns 
 	return toResolve
 end 'resolvedLibraryOrder'
 
-// reachedByProgramSet computes once, by slot, which library modules the program reaches from the program's parsed words and
-// the library's scan.
-function reachedByProgramSet(c Compile, known Known) returns Placed
-	var written = scannedWords(c, known: known, ofLibrary: false)
-	postedWritten(written)
-	return reachedLibrary(c, known: known, written: written)
-end 'reachedByProgramSet'
-
-// reachedLibrary are, by slot, the library modules that a program whose text writes the words written reaches: the one reached
-// whatever it writes (project.LibraryHeads.reachedAlways), as is a module that was not scanned, each module that the kept check
-// read, each module one of whose words the program writes, and what those may name, to the end. This is the one rule of what
-// a program reaches of the library, whether the scans read the files or the cache's index.
-function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
+// reachedLibrary are, by slot, the library modules that the program reaches: the one reached whatever it writes
+// (project.LibraryHeads.reachedAlways), as is a module that was not scanned, each module that the kept check read, each module
+// one of whose words the program writes, each that a module of the program needs though it writes no word of it
+// (ast.UnwrittenNeed), and what those may name, to the end. This is the one rule of what a program reaches of the library,
+// whether the scans read the files or the cache's index: only what it holds has tasks, so it holds every module that a resolve
+// may name.
+function reachedLibrary(c Compile, known Known) returns Placed
+	let written = scannedWords(c, known: known, ofLibrary: false)
 	var reached = Placed.create(0)
 	for _ in 0 upto known.count() 'none'
 		reached.push(false)
@@ -1241,6 +1238,7 @@ function reachedLibrary(c Compile, known Known, written WordSet) returns Placed
 		if c.laterAt(slot) and (not product.namesRead or writesAny(product.words, written: written, libraryTier: c.stagedInLibrary)) 'reached'
 			try reached.set(slot, value: true) otherwise panic("driver: a slot past the compile's modules")
 		end 'reached'
+		if not c.laterAt(slot) then _ = reachNew(c, reached: reached, modules: product.named)
 		slot = table.successor(slot)
 	end 'written'
 	// The qualifiers' edges are looked up only where a scan found qualifiers: a compile that read the index has them among the
@@ -1350,7 +1348,7 @@ end 'qualifiedModules'
 
 // addQualifiedModules adds to the modules that a module of the library names those that it reaches by a static member of
 // theirs that it writes after a type's name (qualifiedModules), once the scans of every module of the library are known, so that the resolve of the
-// library (resolvesModule) and the names index follow them as the reach does.
+// library (resolvedLibrarySet) and the names index follow them as the reach does.
 function addQualifiedModules(c Compile, known Known, mutates work ModuleWork)
 	if work.qualifiers.isEmpty() then return
 	let byWord = libraryWordSlots(c, known: known)

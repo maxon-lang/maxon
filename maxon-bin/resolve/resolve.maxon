@@ -1189,17 +1189,18 @@ function resolveMatchCore(mutates r Resolver, p ast.Project, ms ast.ModuleState,
 	closeBlock(r, labelRef: ast.matchCoreLabelRef(r.tree, id: mc))
 end 'resolveMatchCore'
 
-// resolveLibraryType binds an expression that makes a type of the standard library, the type named name that its module
-// module declares, to it: a map literal makes Map (ast.libraryMapName) and a range value Range or OpenRange. It names the
+// resolveLibraryType binds an expression that makes a type of the standard library, the type named name that the
+// module of need declares, to it: a map literal makes Map (ast.libraryMapName) and a range value Range or OpenRange. It names the
 // type as a written name would, so the module depends on the library module from here on, and a declaration of the program
 // with the same name does not shadow it, since the program wrote no name. what is the expression, for the messages.
-function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, module String, name String, what String, mutates errs diag.ErrorList)
+function resolveLibraryType(mutates r Resolver, p ast.Project, id ast.NodeID, need ast.UnwrittenNeed, name String, what String, mutates errs diag.ErrorList)
 	let off = r.tree.startOf(id)
 	if not p.library.isSome() or not findsLibrary(r, p: p) 'none'
 		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', and this compile has no library: build the value with code"), reaches: Option.none, errs: errs)
 		return
 	end 'none'
-	let holder = ast.libraryModuleNamed(p, name: module)
+	let module = ast.neededLibraryName(need)
+	let holder = ast.neededModule(p, from: r.modID, need: need)
 	if not holder.isSome() 'absent'
 		refuseName(r, node: id, error: refusal(r, off: off, code: diag.errExpressionError, msg: "{what} makes the standard library's '{name}', which its module '{module}' declares, and this library has no such module"), reaches: Option.none, errs: errs)
 		return
@@ -1418,8 +1419,8 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'slit' else if k == ast.NodeKind.collectionLitExpr 'coll'
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprElemsRef(r.tree, id: id), errs: errs)
 		resolveExprList(r, p: p, ms: ms, list: ast.collectionLitExprValuesRef(r.tree, id: id), errs: errs)
-		if r.tree.listLen(ast.collectionLitExprValuesRef(r.tree, id: id)) > 0 'map'
-			resolveLibraryType(r, p: p, id: id, module: ast.libraryMapModule, name: ast.libraryMapName, what: "a map literal", errs: errs)
+		if ast.nodeNeed(r.tree, id: id).isSome() 'map'
+			resolveLibraryType(r, p: p, id: id, need: ast.UnwrittenNeed.map, name: ast.libraryMapName, what: "a map literal", errs: errs)
 		end 'map'
 	end 'coll' else if k == ast.NodeKind.tupleExpr 'tup'
 		resolveExprList(r, p: p, ms: ms, list: ast.tupleExprElemsRef(r.tree, id: id), errs: errs)
@@ -1432,7 +1433,7 @@ function resolveExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, id a
 	end 'from' else if k == ast.NodeKind.rangeExpr 'range'
 		resolveExpr(r, p: p, ms: ms, id: ast.rangeExprLow(r.tree, id: id), errs: errs)
 		resolveExpr(r, p: p, ms: ms, id: ast.rangeExprHigh(r.tree, id: id), errs: errs)
-		resolveLibraryType(r, p: p, id: id, module: ast.libraryRangeModule, name: ast.rangeTypeName(ast.rangeExprInclusive(r.tree, id: id)), what: "a range value", errs: errs)
+		resolveLibraryType(r, p: p, id: id, need: ast.UnwrittenNeed.range, name: ast.rangeTypeName(ast.rangeExprInclusive(r.tree, id: id)), what: "a range value", errs: errs)
 	end 'range' else if k == ast.NodeKind.matchExpr 'me'
 		resolveMatchCore(r, p: p, ms: ms, mc: ast.matchExprMatch(r.tree, id: id), errs: errs)
 	end 'me' else if k == ast.NodeKind.panicExpr 'pe'
@@ -1512,22 +1513,15 @@ function resolveCallExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState, 
 	let argsRef = ast.callExprArgsRef(r.tree, id: id)
 	let n = r.tree.listLen(argsRef)
 	if n == 1 then recordDebugStreamName(r, callee: callee, arg: ast.argValue(r.tree, id: r.tree.listAt(argsRef, index: 0) as ast.NodeID))
-	notePostDependency(r, p: p, callee: callee)
+	match ast.nodeNeed(r.tree, id: id) 'need'
+		some(need) then noteNeed(r, p: p, need: need, offset: r.tree.startOf(callee), built: not r.inTests)
+		none then break
+	end 'need'
 	for i in 0 upto n 'each'
 		let aNode = r.tree.listAt(argsRef, index: i) as ast.NodeID
 		resolveExpr(r, p: p, ms: ms, id: ast.argValue(r.tree, id: aNode), errs: errs)
 	end 'each'
 end 'resolveCallExpr'
-
-// notePostDependency makes a module that calls a method named post depend on the library's services module where the compile
-// has it: a handle's post gives the module's PostedMessage, whose name the caller need not write, so without the dependency
-// the services module is neither reached nor waited on (the driver's postedWritten loads it for such a program).
-function notePostDependency(mutates r Resolver, p ast.Project, callee ast.NodeID)
-	if r.tree.kindOf(callee) != ast.NodeKind.memberExpr or ast.memberExprName(r.tree, id: callee) != ast.postMethodName then return
-	let found = ast.libraryModuleNamed(p, name: ast.libraryServiceModule)
-	if not found.isSome() then return
-	r.res.addDep(found.unwrap(), offset: r.tree.startOf(callee), built: not r.inTests)
-end 'notePostDependency'
 
 // recordDebugStreamName records the name that a call of __DebugStream.nameId writes, which the order numbers with the other
 // modules' (ast.NameIds): a string literal with no interpolation, as the check requires of it.
@@ -1857,9 +1851,9 @@ end 'resolveFieldlessBody'
 // resolveEnumKeys records the declarations of the library's core module that a payload-free enum is a key by (ast.KeyNames),
 // which the declare stage gives it, as maxon makes every such enum Hashable and Equatable. Naming them makes the module
 // depend on the core, as a written name would. An enum writes none of those names, so it is a key only where its module has
-// the core unasked (unaskedCore), and where that core declares them all.
+// the core unasked (ast.UnwrittenNeed.core), and where that core declares them all.
 function resolveEnumKeys(mutates r Resolver, p ast.Project, ed ast.EnumDecl)
-	let core = unaskedCore(r, p: p)
+	let core = ast.neededModule(p, from: r.modID, need: ast.UnwrittenNeed.core)
 	if not core.isSome() then return
 	let coreModule = core.unwrap()
 	let hashable = libraryModuleLookup(r, p: p, module: coreModule, name: hashableName)
@@ -2419,66 +2413,23 @@ function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleInde
 	end 'modules'
 end 'addModuleDeps'
 
-// noteCoreDependency makes a module of a compile that has the library depend on the library's core, whose conformances and
-// members its code uses without writing a name of it: a module sees the members and the conformances that extensions add only
-// of the modules it names, the bounds of the library's types are the core's interfaces, and the core is the library's base.
-// It cannot make a cycle: the one module the core names, the helpers, is left out (unaskedCore), and a name of another
-// module in the core is E2012 where it is written.
-function noteCoreDependency(mutates r Resolver, p ast.Project)
-	let core = unaskedCore(r, p: p)
-	if not core.isSome() then return
-	r.res.addDep(core.unwrap(), offset: 0 as diag.U32, built: true)
-end 'noteCoreDependency'
+// noteDeclaredNeeds makes the module depend on each module that its tier and its declarations need though it writes no name of
+// it (ast.declaredNeeds). The core makes no cycle: the one module it names, the helpers, does not have it (ast.neededModule), and
+// a name of another module in the core is E2012 where it is written.
+function noteDeclaredNeeds(mutates r Resolver, p ast.Project)
+	let own = ast.modIndex(r.modID)
+	for need in ast.declaredNeeds(p.moduleAt(own).tier, decls: p.moduleAt(own).decls) 'needs'
+		noteNeed(r, p: p, need: need, offset: 0, built: need == ast.UnwrittenNeed.core or need == ast.UnwrittenNeed.holder)
+	end 'needs'
+end 'noteDeclaredNeeds'
 
-// unaskedCore is the library's core where the resolver's module has it without writing a name of it: every module of the
-// library and of a program, but the helpers, which the core depends on, and the runtime's tier, whose tests reach the
-// library only through the names that they write.
-function unaskedCore(r Resolver, p ast.Project) returns Option with diag.ModuleID
-	if ast.isRuntimeModule(p, modID: r.modID) then return Option.none
-	let helpers = ast.libraryModuleNamed(p, name: ast.libraryHelpersModule)
-	if helpers.holds(r.modID) then return Option.none
-	return ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
-end 'unaskedCore'
-
-// noteTestingDependency makes a module that declares a test depend on the library's testing module, whose TestFailure every
-// test implicitly throws, as maxon's tests do, whether or not its body names the module.
-function noteTestingDependency(mutates r Resolver, p ast.Project)
-	let found = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
-	if not found.isSome() then return
-	let testing = found.unwrap()
-	if testing == r.modID then return
-	for d in p.moduleAt(ast.modIndex(r.modID)).decls 'decls'
-		if d.testName() != "" 'test'
-			r.res.addDep(testing, offset: 0 as diag.U32, built: false)
-			return
-		end 'test'
-	end 'decls'
-end 'noteTestingDependency'
-
-// noteForeignDependency makes a module that declares a foreign type or a foreign pointer depend on the library's foreign module,
-// whose errors the calls of the one throw and whose ForeignPointer the other gives, whether or not it names the module.
-function noteForeignDependency(mutates r Resolver, p ast.Project)
-	let found = ast.libraryModuleNamed(p, name: ast.libraryForeignModule)
-	if not found.isSome() then return
-	let foreign = found.unwrap()
-	if foreign == r.modID then return
-	let declares = ast.needsForeignModule(p.moduleAt(ast.modIndex(r.modID)).decls)
-	if declares then r.res.addDep(foreign, offset: 0 as diag.U32, built: false)
-end 'noteForeignDependency'
-
-// noteStagedDependency makes a module staged in a module of the library (ast.ModuleTier.stagedModule) depend on that module, as
-// a file of it does: a module sees the members and the conformances that extensions add only of the modules it names, and the
-// library's table of members, which names the others, leaves out the unexported ones the staged module may call. A test of the
-// runtime depends on the runtime's module so: it names the runtime's functions bare, and by __Raw.codeAddress's literals.
-function noteStagedDependency(mutates r Resolver, p ast.Project)
-	if p.moduleAt(ast.modIndex(r.modID)).tier.testsRuntime then r.res.addDep(ast.runtimeSourceModule(p), offset: 0 as diag.U32, built: true)
-	let staged = p.moduleAt(ast.modIndex(r.modID)).tier.stagedModule.clone()
-	if staged == "" then return
-	match p.names().libraryModuleAt(staged) 'holder'
-		some(holder) then r.res.addDep(holder, offset: 0 as diag.U32, built: true)
-		none then panic("resolve: no module of the library is {staged}, which the module is staged in")
-	end 'holder'
-end 'noteStagedDependency'
+// noteNeed makes the module depend on the module that need is of, at offset. built is ast.Resolution.addDep's.
+function noteNeed(mutates r Resolver, p ast.Project, need ast.UnwrittenNeed, offset diag.U32, built bool)
+	match ast.neededModule(p, from: r.modID, need: need) 'needed'
+		some(module) then r.res.addDep(module, offset: offset, built: built)
+		none then return
+	end 'needed'
+end 'noteNeed'
 
 // noteReadByOthers records what a module that names this one by its typealiases of instances alone reads of it through the
 // declaration d at ordinal (ast.stageReads): what the target of such a typealias names, and whether an extension extends a
@@ -2577,10 +2528,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	r.res.surfaceMembers = r.surfaces.takeMembers()
 	if p.moduleAt(modIdx).tier.isLibrary then refuseLayerCollisions(r, p: p, layer: libraryLayerWord, errs: errs)
 	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
-	noteCoreDependency(r, p: p)
-	noteTestingDependency(r, p: p)
-	noteForeignDependency(r, p: p)
-	noteStagedDependency(r, p: p)
+	noteDeclaredNeeds(r, p: p)
 	ms.testsMet = r.met
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: "", lineTable: ast.LineTable.empty()))
 	ms.resolution = exchange(r.res, value: ast.Resolution.new(modID))

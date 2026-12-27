@@ -1,0 +1,136 @@
+// An UnwrittenNeed is a module that a module depends on though its text writes no name of it. This is the one list of them: the
+// resolve makes a dependency of each (resolve.noteNeed), and the reach of a program, decided from its parses before any resolve,
+// holds the module of each (driver.reachedLibrary), so the order names no module of the library that has no tasks.
+export enum UnwrittenNeed
+	// core is the library's core, whose conformances and members the module's code uses without writing a name of it: a module sees the
+	// members and the conformances that extensions add only of the modules it names, the bounds of the library's types are the
+	// core's interfaces, and the core is the library's base.
+	core
+	// holder is the module that a module is compiled as a file of: the module of the library that it is staged in
+	// (ModuleTier.stagedModule), or the runtime's of a test of the runtime. The library's table of members leaves out the unexported
+	// ones the staged module may call, and a test of the runtime names the runtime's functions bare, and by __Raw.codeAddress's
+	// literals.
+	holder
+	// testing is the library's module of TestFailure, which every test implicitly throws, as maxon's tests do.
+	testing
+	// foreign is the library's module of the errors that the calls of a foreign type throw and of the ForeignPointer that a
+	// foreign pointer gives.
+	foreign
+	// map and range are the library's modules of the types that a map literal and a range value make.
+	map
+	range
+	// services is the library's module of the PostedMessage that a handle's post gives. A call of any method of the name needs it,
+	// since only the check tells a handle from another value.
+	services
+end 'UnwrittenNeed'
+
+export typealias UnwrittenNeeds = Array with UnwrittenNeed
+
+// neededLibraryName is the name of the library's module that need is of, which every module that has the need depends on. The holder is
+// each module's own.
+export function neededLibraryName(need UnwrittenNeed) returns String
+	return match need 'need'
+		core gives libraryCoreModule
+		holder gives panic("ast: the module that a module is compiled in has no one name")
+		testing gives libraryTestingModule
+		foreign gives libraryForeignModule
+		map gives libraryMapModule
+		range gives libraryRangeModule
+		services gives libraryServiceModule
+	end 'need'
+end 'neededLibraryName'
+
+// neededModule is the module that the module from depends on by need, or none where the project's library has no such module or
+// it has no library, and for the core where from has it only by the names it writes: the helpers, which the core depends on, and
+// the runtime's tier.
+export function neededModule(p Project, from diag.ModuleID, need UnwrittenNeed) returns Option with diag.ModuleID
+	return match need 'need'
+		core gives Option.none if isRuntimeModule(p, modID: from) or libraryModuleNamed(p, name: libraryHelpersModule).holds(from) else libraryModuleNamed(p, name: libraryCoreModule)
+		holder gives holderOf(p, tier: p.moduleAt(modIndex(from)).tier)
+		testing or
+		foreign or
+		map or
+		range or
+		services gives libraryModuleNamed(p, name: neededLibraryName(need))
+	end 'need'
+end 'neededModule'
+
+function holderOf(p Project, tier ModuleTier) returns Option with diag.ModuleID
+	if tier.testsRuntime then return Option.some(runtimeSourceModule(p))
+	return Option.some(libraryModuleAt(p, path: tier.stagedModule))
+end 'holderOf'
+
+// libraryModuleAt is the module of the library at the path, which a program is staged in: its discovery refused a path of none.
+export function libraryModuleAt(p Project, path String) returns diag.ModuleID
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isLibrary and p.moduleAt(m).path == path then return p.moduleAt(m).id
+	end 'modules'
+	panic("ast: no module of the library is {path}, which a program is staged in")
+end 'libraryModuleAt'
+
+// declaredNeeds are the needs of a module of the tier that its declarations decls give.
+export function declaredNeeds(tier ModuleTier, decls DeclList) returns UnwrittenNeeds
+	var needs = [UnwrittenNeed.core]
+	if tier.testsRuntime or tier.stagedModule != "" then needs.push(UnwrittenNeed.holder)
+	if declaresTest(decls) then needs.push(UnwrittenNeed.testing)
+	if declaresForeign(decls, kind: ForeignKind.library) or declaresForeign(decls, kind: ForeignKind.pointer) then needs.push(UnwrittenNeed.foreign)
+	return needs
+end 'declaredNeeds'
+
+function declaresTest(decls DeclList) returns bool
+	for d in decls 'decls'
+		if d.testName() != "" then return true
+	end 'decls'
+	return false
+end 'declaresTest'
+
+// nodeNeed is the need of the node id's own, none of what it holds, if it has one.
+export function nodeNeed(t Tree, id NodeID) returns Option with UnwrittenNeed
+	let kind = t.kindOf(id)
+	if kind == NodeKind.collectionLitExpr and t.listLen(collectionLitExprValuesRef(t, id: id)) > 0 then return Option.some(UnwrittenNeed.map)
+	if kind == NodeKind.rangeExpr then return Option.some(UnwrittenNeed.range)
+	if kind != NodeKind.callExpr then return Option.none
+	let callee = callExprCallee(t, id: id)
+	if t.kindOf(callee) != NodeKind.memberExpr or memberExprName(t, id: callee) != postMethodName then return Option.none
+	return Option.some(UnwrittenNeed.services)
+end 'nodeNeed'
+
+// unwrittenNeeds are the needs, each once, of a module of the tier whose parse made tree and decls. leftOut adds those that the
+// branches left out for the target may give, which nothing parsed.
+export function unwrittenNeeds(tier ModuleTier, tree Tree, decls DeclList, leftOut bool) returns UnwrittenNeeds
+	var needs = declaredNeeds(tier, decls: decls)
+	for n in 1 upto tree.records.count() 'nodes'
+		match nodeNeed(tree, id: nodeOf(n)) 'need'
+			some(need) then addNeed(needs, need: need)
+			none then continue 'nodes'
+		end 'need'
+	end 'nodes'
+	if leftOut then addLeftOutNeeds(needs, tree: tree)
+	return needs
+end 'unwrittenNeeds'
+
+function addNeed(mutates needs UnwrittenNeeds, need UnwrittenNeed)
+	if not needs.contains(need) then needs.push(need)
+end 'addNeed'
+
+function addLeftOutNeeds(mutates needs UnwrittenNeeds, tree Tree)
+	for need in UnwrittenNeed.allCases 'needs'
+		match need 'need'
+			core or
+			holder then continue 'needs'
+			testing or
+			foreign or
+			map or
+			range then addNeed(needs, need: need)
+			services then addLeftOutPost(needs, tree: tree)
+		end 'need'
+	end 'needs'
+end 'addLeftOutNeeds'
+
+function addLeftOutPost(mutates needs UnwrittenNeeds, tree Tree)
+	for named in tree.inactiveNames 'names'
+		if tree.text.sliceBytes(named.start as Count, endPos: named.endOffset()) != postMethodName then continue 'names'
+		addNeed(needs, need: UnwrittenNeed.services)
+		return
+	end 'names'
+end 'addLeftOutPost'

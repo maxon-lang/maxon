@@ -7,9 +7,9 @@
 // extensions add to a type and that it writes after the type's name (qualifiedModules), which the scans found as its
 // qualifiers, so that a compile that reads the index pays nothing for them. A program's compile parses a module of the library only when the program reaches it: each word that
 // the program's code writes (its parse's names, which leave out its comments and the text of its strings but not their
-// interpolations) reaches the modules it is a word of, closed over what those name, and the core is reached always
-// (reachedLibrary). That is a superset of what the program's resolves name, so a module
-// the scan leaves out is one no resolve would have named, which is never resolved (resolvesModule) and is never parsed
+// interpolations) reaches the modules it is a word of, and what it needs with no word of it (ast.UnwrittenNeed) those modules,
+// closed over what those name, and the core is reached always (reachedLibrary). That is a superset of what the program's resolves name, so a module
+// the scan leaves out is one no resolve would have named, which is never resolved (resolvedLibrarySet) and is never parsed
 // either: a file of it with an error is no error of a program that does not reach it. Go's compiler reads a package's export
 // data instead of its source in the same way.
 //
@@ -364,96 +364,49 @@ function writeIndexWhenMissing(c Compile, known Known)
 	writeIndex(c.indexSetup, index: c.cache.index, store: c.cache.store, modules: modules)
 end 'writeIndexWhenMissing'
 
-// programWords are the words of the library that a module of the program writes, each once, whose parse made tree and decls: the
-// names its code writes (ast.Tree.nameUses), the name of the type that a map literal or a range value makes
-// (addLiteralWords), and the marks of a call of a handle's post and of a spawn (postsMark, spawnsMark), which together reach
-// PostedMessage, the type a post gives (postedWritten). For a check of every target (everyTarget), a module whose directives
-// choose otherwise on another one gives the words of the branches left out too, and those that a literal, a spawn or a test in
-// them would give, which nothing parsed: so the check parses the same modules of the library for every target (laterCheck).
-function programWords(tree ast.Tree, decls ast.DeclList, library WordSet, everyTarget bool) returns ast.StringList
+// programWords are the words of the library that a module of the program writes, each once: those among the names its code writes
+// (ast.Tree.nameUses). For a check of every target (everyTarget), a module whose directives choose otherwise on another one gives
+// the words of the branches left out too, as unwrittenModules gives the modules that those may need: so the check parses the same
+// modules of the library for every target (laterCheck).
+function programWords(tree ast.Tree, library WordSet, everyTarget bool) returns ast.StringList
 	var words = ast.StringList.create(0)
 	var seen = WordSet.new()
-	let leavesOut = everyTarget and not tree.conditionalOtherwise.isEmpty()
-	var posts = addNamedWords(words, seen: seen, text: tree.text, uses: tree.nameUses, library: library)
-	if leavesOut 'leftOut'
-		let postsLeftOut = addNamedWords(words, seen: seen, text: tree.text, uses: tree.inactiveNames, library: library)
-		posts = posts or postsLeftOut
-	end 'leftOut'
-	if posts then words.push(postsMark.clone())
-	addLiteralWords(words, tree: tree, every: leavesOut)
-	if (leavesOut or declaresTest(decls)) and not seen.has(ast.testFailureTypeName) then words.push(ast.testFailureTypeName.clone())
-	if ast.needsForeignModule(decls) and not seen.has(ast.foreignErrorName) then words.push(ast.foreignErrorName.clone())
+	addNamedWords(words, seen: seen, text: tree.text, uses: tree.nameUses, library: library)
+	if readsLeftOut(tree, everyTarget: everyTarget) then addNamedWords(words, seen: seen, text: tree.text, uses: tree.inactiveNames, library: library)
 	return words
 end 'programWords'
 
-// addNamedWords adds to words each word of the library that uses, names that text writes, hold and seen does not, and is whether
-// one of the names is post's.
-function addNamedWords(mutates words ast.StringList, mutates seen WordSet, text String, uses ast.NameUses, library WordSet) returns bool
-	var posts = false
+// readsLeftOut is whether the reach of a module whose parse made tree takes in the branches left out for the target (programWords).
+function readsLeftOut(tree ast.Tree, everyTarget bool) returns bool
+	return everyTarget and not tree.conditionalOtherwise.isEmpty()
+end 'readsLeftOut'
+
+// unwrittenModules are the modules of the library, each once, that the module of p whose parse made parsed depends on though it writes
+// no name of them (ast.UnwrittenNeed), of those whose tasks wait for the program's reach.
+function unwrittenModules(c Compile, p ast.Project, module diag.ModuleID, parsed ast.ParsedModule) returns project.CountList
+	var modules = project.CountList.create(0)
+	for need in ast.unwrittenNeeds(p.moduleAt(ast.modIndex(module)).tier, tree: parsed.tree, decls: parsed.decls, leftOut: readsLeftOut(parsed.tree, everyTarget: c.options.everyTarget)) 'needs'
+		match ast.neededModule(p, from: module, need: need) 'needed'
+			some(id) then addLaterModule(c, modules: modules, m: ast.modIndex(id))
+			none then continue 'needs'
+		end 'needed'
+	end 'needs'
+	return modules
+end 'unwrittenModules'
+
+function addLaterModule(c Compile, mutates modules project.CountList, m Count)
+	if c.compiled.compiles(m) and c.laterOf(m) and not modules.contains(m) then modules.push(m)
+end 'addLaterModule'
+
+// addNamedWords adds to words each word of the library that uses, names that text writes, hold and seen does not.
+function addNamedWords(mutates words ast.StringList, mutates seen WordSet, text String, uses ast.NameUses, library WordSet)
 	for named in uses 'names'
 		let word = text.sliceBytes(named.start as Count, endPos: named.endOffset())
-		if library.has(word) and not seen.has(word) 'new'
-			seen.insert(word.clone(), value: 1)
-			words.push(word.clone())
-		end 'new'
-		if word == ast.postMethodName then posts = true
+		if not library.has(word) or seen.has(word) then continue 'names'
+		seen.insert(word.clone(), value: 1)
+		words.push(word.clone())
 	end 'names'
-	return posts
 end 'addNamedWords'
-
-// declaresTest is whether a module declares a test, which throws the library's TestFailure though its text need not write
-// the name (check.testFailureType), so that the module reaches the testing module as a word of it would (programWords; a
-// module of the library: project.LibraryScan).
-function declaresTest(decls ast.DeclList) returns bool
-	for d in decls 'decls'
-		if d.testName() != "" then return true
-	end 'decls'
-	return false
-end 'declaresTest'
-
-// postsMark and spawnsMark are the words a module of the program gives where it writes a call of post and where it spawns a
-// service, neither of which a module of the library declares. A handle's post needs a handle, which only a spawn of the
-// program makes, as the library spawns no service, so a program reaches PostedMessage only where it writes both, in the same
-// module or in two, and a program with no service never does, though it write post (postedWritten).
-let postsMark = ".post"
-
-let spawnsMark = "spawn"
-
-// postedWritten adds PostedMessage to the words written of a program that writes both marks (postsMark, spawnsMark).
-function postedWritten(mutates written WordSet)
-	if written.has(postsMark) and written.has(spawnsMark) and not written.has(ast.libraryPostedName) 'posts'
-		written.insert(ast.libraryPostedName.clone(), value: 1)
-	end 'posts'
-end 'postedWritten'
-
-// addLiteralWords adds to the words of a program the names of the library types that its literals make, which it never writes
-// and so would never reach the module of: a map literal makes the Map and a range value the Range or the OpenRange
-// (ast.libraryMapName, ast.rangeTypeName), and the mark of a spawn (spawnsMark); every gives them all, whatever the tree holds.
-function addLiteralWords(mutates words ast.StringList, tree ast.Tree, every bool)
-	var makesMap = every
-	var makesRange = every
-	var makesOpenRange = every
-	var spawns = every
-	for n in 1 upto tree.records.count() 'nodes'
-		let id = ast.nodeOf(n)
-		let kind = tree.kindOf(id)
-		if kind == ast.NodeKind.collectionLitExpr and tree.listLen(ast.collectionLitExprValuesRef(tree, id: id)) > 0 'map'
-			makesMap = true
-		end 'map' else if kind == ast.NodeKind.rangeExpr 'range'
-			if ast.rangeExprInclusive(tree, id: id) 'inclusive'
-				makesRange = true
-			end 'inclusive' else 'open'
-				makesOpenRange = true
-			end 'open'
-		end 'range' else if kind == ast.NodeKind.spawnExpr 'spawn'
-			spawns = true
-		end 'spawn'
-	end 'nodes'
-	if makesMap then words.push(ast.libraryMapName.clone())
-	if makesRange then words.push(ast.rangeTypeName(true))
-	if makesOpenRange then words.push(ast.rangeTypeName(false))
-	if spawns then words.push(spawnsMark.clone())
-end 'addLiteralWords'
 
 typealias WordSet = table.StringMap with Count
 

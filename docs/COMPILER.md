@@ -1391,7 +1391,7 @@ tier). It is compiled with the standard library (`project.getsLibrary`), as a su
 name it writes is its own, else the runtime's declaration, else a built-in, else the library's: a test of the runtime reaches
 the library, the core included, only through the names it writes, and the runtime's own source finds nothing there
 (`resolve.findsLibrary`), so that it means in that compile what it means alone. What a module of a program has from the core
-unasked (`resolve.unaskedCore`), neither has: a payload-free enum of a test of the runtime, as one of the runtime, is given no
+unasked (`ast.UnwrittenNeed.core`), neither has: a payload-free enum of a test of the runtime, as one of the runtime, is given no
 `hash()`, `equals` or conformance to `Hashable` and `Equatable`, so a case of it may be named `hash` or `equals`, whatever
 else the test writes. The corpus, `maxon check <file>`, `maxon build <file>` and the language
 server's check of the open document all ask that one predicate and load it the same way (`project.discoverSingleFile`), so no
@@ -1789,7 +1789,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   interfaces, and what a type has beside them is in its own module (the core also holds the two iterators that those
   conformances return, `ArrayIterator` and `StringIterator`, and `FilePath`'s `comparisonSpelling`, which
   its `equals` and `hash` read). The `core` is the one module that every program but a test of the runtime reaches, and every other module of the
-  library depends on it (`resolve.noteCoreDependency`), but for `_helpers`, which is the library's own: the helpers that the
+  library depends on it (`ast.UnwrittenNeed.core`), but for `_helpers`, which is the library's own: the helpers that the
   core names (`slotScan`, `ByteOrder`), whose every declaration is `export`, so no program names one. The names of the modules
   that the compiler itself looks for are constants in one place (`ast.libraryCoreModule`, `libraryMapModule`,
   `libraryRangeModule`, `libraryHelpersModule`), and `ast.libraryModuleNamed` finds each by its last name: the core holds the interfaces that a
@@ -1977,11 +1977,11 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   names, directly or through others, are compiled past their resolve (`reachedModules`), so a program pays for no other, and
   resolves only those it reaches: in a program's compile the library's resolves wait for the program's, and a library module
   resolves only when a module of the program names it or names a library module whose source may name it, directly or
-  through others (`resolvesModule`). A library module that the program does not reach is not parsed either, with the build
+  through others (`resolvedLibrarySet`). A library module that the program does not reach is not parsed either, with the build
   cache or without it: what reaches a module is read from the text of its files by a scan of their lines that lexes and parses
   nothing (`project.scanModule`, `libscan.maxon`; the layout says what a line declares, since a declaration starts a line, its
   members are the lines one tab deeper and a branch of a `#if` is one tab deeper than its directives). The scan is a stage of
-  each library module (`scan`), which waits for nothing and so runs beside the program's parses, and it gives the module the
+  the project (`scan`), which waits for nothing, reads the library's modules in shares on the idle processors, and gives each the
   words that reach it: its top-level names that it marks `public` or `export`, which is how a program names a type, a
   function or a constant of it (a name with no mark is the module's own, so a program's local or a built-in that shares it,
   `exchange`, `Waiting`, reaches nothing; a module staged in the library tier that names one is told it is hidden, E3008,
@@ -2000,19 +2000,26 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   program names after an alias of the primitive (`Integer.fromString`). The members of a type that the module declares are no words: a
   program that has a value of the type got it from a module that names this one, or wrote the type's name. The lines of every
   branch of a `#if` count, whatever the target. The scan also gives the modules its source may name (each module whose
-  qualifier's first name it writes before a dot and a name, comments included, and the core, a superset of what its resolve
-  records), and keeps the text it read for the module's parse. The
+  qualifier's first name it writes before a dot and a name, comments included, and those it needs though it writes no name of
+  them, a superset of what its resolve records), and keeps the text it read for the module's parse. The
   library's names index (`libindex.maxon`) is a cache of these scans, kept under the digest of the compiler and the path, size and time of last write of every file of
   the library (a stat, not a read; the index holds the file system's time when its compile began and is taken only when every file was last written two seconds before it, since a file system's time has a coarse resolution): a compile that finds it takes each module's words and names from it in place of reading the files, and one that
   scanned them all writes it. It is read and written through the build cache's one door (see "Build cache"), its stamp the one
   count of its head that no digest covers, so an index whose words changed on disk is a miss: the compile scans the library and
   writes the index whole. A program's parse gives the names its code writes, its interpolations' included and its comments
   and the text of its strings not (`ast.Tree.nameUses`, from the tokens it parsed, which `Tree.writes` asks), and the module's words of the
-  library are read from those (`programWords`, with the name of the type that a map literal or a range value makes), for which
-  its parse waits on the scans. A library module's parse
-  waits for the program's parses and for the scans of every library module, and runs only when a word the program's code
-  writes reaches it, closed over what those name (`reachedLibrary`, the one rule of reach, the same whether the scans read the
-  files or the index), the core being reached always by every program but a test of the runtime, which reaches it as it does
+  library are read from those (`programWords`), for which its parse waits on the scan. The parse gives as well the modules that
+  the module needs though it writes no name of them (`ast.UnwrittenNeed`, a closed set): the core; the module that it is compiled
+  as a file of, which is the library module a program is staged in; the testing module where it declares a test, the foreign
+  module where it declares a foreign type or a foreign pointer, the modules of the types that a map literal and a range value
+  make, and the services module where it calls a method named `post`. The resolve records a dependency of each by the same
+  functions (`ast.unwrittenNeeds`, `ast.neededModule`), so the reach, decided before any resolve, holds every module of the
+  library that the order names. A new need is a new case of the enum. The scan sees the needs of a library module but for those
+  of a map literal and a range value, which no line shows: a library module that writes one names the module as well, which a test
+  of `libindex.maxtest` holds the library to. Once the program's parses end, the stage `reach` decides which modules of the
+  library the program reaches and gives those alone tasks and a service: each that a word the program's code
+  writes reaches and each that a module of the program needs, closed over what those name (`reachedLibrary`, the one rule of
+  reach, the same whether the scan read the files or the index), the core being reached always by every program but a test of the runtime, which reaches it as it does
   any module (`LibraryHeads.reachedAlways`; a core reached always is parsed as soon as it is scanned), a superset of what the resolves
   name (a known over-reach: a word is of a module whatever type the program writes it for, so `FilePath`'s member words `join`,
   `parent`, `isEmpty`, `empty`, `resolve`, `startsWith` and `separator`
@@ -2708,9 +2715,9 @@ gives the IR to the interpreter instead of the backend.
 
 The driver runs each module's stages, from parse to emit, as tasks of one graph (`maxon-bin/driver/graph.maxon`), as Go's build
 does. A task is a stage of one module (`Task`: the stage, the module and a range of the graph's flat list of inputs), or a
-stage of the project as a whole: in a program's compile each library module's `scan` (words that reach it, modules it may name; no segment) runs beside the parses, which the library's parses wait on, `parsed` joins the parses, since resolve may read the declaration table of any module that a
+stage of the project as a whole: in a program's compile `scan` finds the words that reach each library module and the modules it may name, which the program's parses wait on; `reach`, once those ended, adds the tasks of the library modules that the program reaches (`reachedLibrary`); `parsed` joins the parses, since resolve may read the declaration table of any module that a
 qualified name passes through, and in a program's compile the resolve of each module of the standard library waits for the
-program's resolves too, and runs only for a library module the program reaches (`resolvesModule`); `order` makes the module graph and refuses a cycle, and only then adds the tasks of the check
+program's resolves too, and runs only for a library module that a module of the program names, directly or through others (`resolvedLibrarySet`, which `resolveSet` computes once); `order` makes the module graph and refuses a cycle, and only then adds the tasks of the check
 and after it, since a module's dependencies are known once it is resolved; `settle`, a stage of each module between the order and `aliases`, has tasks only in the check of a later target (see "Later targets"), where it waits for the lower of every module the module names; `entry` reports a program with no `main`;
 `endCheck` waits on every module's verify and on `entry`, and the program waits on it, so that no code is made of a program
 whose check failed, while no module's lower waits for the check of a module it does not reach;
@@ -3053,7 +3060,7 @@ The check of the first target compiles every module the program reaches. The che
 
 A module that is checked again is resolved once more where it names a module that the target parsed otherwise and that did not move, since
 the places of that module's declarations are then those of the first target's parse (`resolvedAgain`). The words by which the program
-reaches the library take in the names of the branches that a target leaves out (`programWords`), so every target parses the same modules of it.
+reaches the library take in the names of the branches that a target leaves out (`programWords`), and its needs those that they may have (`ast.unwrittenNeeds`), so every target parses the same modules of it.
 
 What a module holds of another (a type, a function, the ordinal of a declaration) is a place in the version of it that the module was
 checked against. A module's record says which target's compile parsed it, which made it and which versions its resolve named
@@ -4097,7 +4104,7 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   order, giving those modules and nothing else (`CompileEnd.stale`), and the store checks once more with those modules, and every module that reaches them, compiled too. At its end the check holds the
   kept modules to the facts that the bodies of the modules they reach gave (`movedFacts`: `ast.exportedFacts`, what a build has in a surface digest):
   where an edit of a body changes one, or leaves its module an error, which gives it no facts, it checks once more in the same way. So an
-  edit of a private body, of the program or of the library that it reaches (`resolvesModule`), checks its module alone, in one compile, and a re-check is one compile, or two, or three where an edit changes both
+  edit of a private body, of the program or of the library that it reaches (`reachedLibrary`), checks its module alone, in one compile, and a re-check is one compile, or two, or three where an edit changes both
   a name and a fact. A kept module holds the structural types it names, as a checked state does (`ast.ModuleHome.adoptShapes`), and a task sees of it
   only what the stages it waits on would have made (`CompileBase.cutAt`), so that a check that keeps modules finds what a whole one
   finds. A module of the library that the check read no text of, as no word of the program reaches it, gives no names to

@@ -76,33 +76,71 @@ function wordSetOf(words ast.StringList) returns WordSet
 	return set
 end 'wordSetOf'
 
-test 'the scan of the library finds every word that its parse declares'
+// ScannedModule is what the scan of a module of the library, at place among the project's modules, found: its words and the
+// modules it names.
+type ScannedModule
+	var place as Count
+	var words as ast.StringList
+	var named as project.CountList
+
+	static function make(place Count, scan project.LibraryScan, heads project.LibraryHeads) returns ScannedModule
+		return ScannedModule{place: place, words: scan.words(), named: scan.namedModules(heads)}
+	end 'make'
+end 'ScannedModule'
+
+typealias ScannedModules = Array with ScannedModule
+
+// parsedLibrary is a project that holds the checkout's library, every module of it parsed.
+function parsedLibrary() returns ast.Project
 	var errs = diag.ErrorList.create(0)
 	let p = loadProjectAt("../../tests/run/generics.maxon", errs: errs)
-	for e in errs 'failed'
-		panic("the library is not parsed: {e.format()}")
-	end 'failed'
+	requireClean(errs, what: "the parse of the library")
+	return p
+end 'parsedLibrary'
+
+// scansOf are the scans of every module of p's library, in the project's order.
+function scansOf(p ast.Project) returns ScannedModules
 	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
+	var scans = ScannedModules.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isLibrary then continue 'modules'
+		scans.push(ScannedModule.make(m, scan: project.scanModule(p.moduleAt(m).filePaths, heads: heads, memory: project.SourceFiles.disk()), heads: heads))
+	end 'modules'
+	if scans.isEmpty() then panic("the project has no library to scan")
+	return scans
+end 'scansOf'
+
+test 'the scan of the library finds every word that its parse declares'
+	let p = parsedLibrary()
 	var report = ""
-	var scanned = 0 as Count
-	for modulePlace in 0 upto p.moduleCount() 'modules'
-		let module = p.moduleAt(modulePlace)
-		if not module.tier.isLibrary then continue 'modules'
-		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
-		let found = wordSetOf(scan.words())
+	for scan in scansOf(p) 'modules'
+		let module = p.moduleAt(scan.place)
+		let found = wordSetOf(scan.words)
 		let wanted = parsedWords(module)
 		let wantedSet = wordSetOf(wanted)
 		let isBranched = holdsBranch(module)
 		for word in wanted 'missing'
 			if not found.has(word) then report = "{report}{module.path} misses {word}\n"
 		end 'missing'
-		for word in scan.words() 'extra'
+		for word in scan.words 'extra'
 			if not wantedSet.has(word) and not isBranched then report = "{report}{module.path} adds {word}\n"
 		end 'extra'
-		scanned = scanned + 1
 	end 'modules'
-	if scanned == 0 or report != "" then panic("the scan of {scanned} modules differs from the parse:\n{report}")
+	if report != "" then panic("the scan of the library differs from the parse:\n{report}")
 end 'the scan of the library finds every word that its parse declares'
+
+test 'the scan of the library names every module that a module of it needs though it writes no name of it'
+	let p = parsedLibrary()
+	var report = ""
+	for scan in scansOf(p) 'modules'
+		let module = p.moduleAt(scan.place)
+		for need in ast.unwrittenNeeds(module.tier, tree: module.tree, decls: module.decls, leftOut: false) 'needs'
+			let needed = ast.neededModule(p, from: module.id, need: need)
+			if needed.isSome() and not needed.holds(module.id) and not scan.named.contains(ast.modIndex(needed.unwrap())) then report = "{report}{module.path} needs the module {ast.neededLibraryName(need)}: write a name of it\n"
+		end 'needs'
+	end 'modules'
+	if report != "" then panic("the scan of the library leaves out modules that its resolve depends on, which a program that reaches the library by its scan gives no tasks:\n{report}")
+end 'the scan of the library names every module that a module of it needs though it writes no name of it'
 
 // isPlainName is whether a key of a module's names is a name that a program may write, which a nested typealias's or static
 // let's key, `Owner.name`, is not.
@@ -344,14 +382,31 @@ function placeOf(bytes ByteArray, needle ByteArray) returns Count
 	panic("the bytes hold no {needle.count()}-byte run of the word")
 end 'placeOf'
 
+// DiskBuild is a program on disk, in a directory of a test's, with the options of its builds on a cache of its own.
+type DiskBuild
+	var program as String
+	var output as String
+	var options as Options
+
+	static function make(made TestDirectory, main String) returns DiskBuild
+		let program = made.madeBelow("program")
+		try File.writeText(FilePath.init(FilePath.joinedSpelling(program, name: "main.maxon")), content: main) otherwise panic("the program cannot be written")
+		var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(made.madeBelow("cache")))
+		options.answersErrors = true
+		return DiskBuild{program: program, output: stagedExecutable(made.path, name: "built", target: hostTarget()), options: options}
+	end 'make'
+
+	// errors are what a build of the program finds.
+	function errors() returns diag.ErrorList
+		return settledBuild(program, output: output, options: options).errors.clone()
+	end 'errors'
+end 'DiskBuild'
+
 test 'a names index whose word changed on disk is scanned again, gives the words of the library and is written whole'
 	var made = TestDirectory.make("libindex-changed", of: "test")
-	let program = made.madeBelow("program")
-	try File.writeText(FilePath.init(FilePath.joinedSpelling(program, name: "main.maxon")), content: sleepingProgram) otherwise panic("the program cannot be written")
-	let exe = stagedExecutable(made.path, name: "sleeping", target: hostTarget())
-	var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(made.madeBelow("cache")))
-	options.answersErrors = true
-	let errs = settledBuild(program, output: exe, options: options).errors.clone()
+	let build = DiskBuild.make(made, main: sleepingProgram)
+	let options = build.options.clone()
+	let errs = build.errors()
 	let cold = namesIndexOf(options.cacheDir)
 	let key = (try cold.held.get(0) otherwise panic("the names index is not held")).key.clone()
 	let locators = StoreIndex.load(options.cacheDir).locatorsOf(SealedKind.index, key: key)
@@ -363,7 +418,7 @@ test 'a names index whose word changed on disk is scanned again, gives the words
 	let record = wordRecord(indexedWord)
 	let wordEnd = try at.offset + placeOf(bytes, needle: record) + record.count() otherwise panic("the word lies past memory")
 	changeByte(at.segment, place: table.predecessor(wordEnd))
-	let again = settledBuild(program, output: exe, options: options).errors.clone()
+	let again = build.errors()
 	let what = "the compile over a names index whose word {indexedWord} changed"
 	_ = namesIndexOf(options.cacheDir)
 	let faults = cold.unlike(options.cacheDir, what: what)
@@ -372,6 +427,25 @@ test 'a names index whose word changed on disk is scanned again, gives the words
 	requireClean(again, what: what)
 	if not faults.isEmpty() then panic("{faults.joined(separator: "\n")}: it left an index other than the one the cold compile wrote")
 end 'a names index whose word changed on disk is scanned again, gives the words of the library and is written whole'
+
+// stagedReachingNothing is a program staged in stagingModule that writes no word of the library that leads to the module.
+let stagedReachingNothing = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let stagingModule = "stdlib.crypto.sha2"
+
+test 'a program staged in a module of the library that no word of it reaches compiles, with a cold cache and with a warm one'
+	var made = TestDirectory.make("libindex-staged", of: "test")
+	var build = DiskBuild.make(made, main: stagedReachingNothing)
+	build.options.stagesInLibrary = true
+	build.options.stagedModule = stagingModule
+	let cold = build.errors()
+	let indexed = readOnlyCheckCompile(build.program, options: build.options, label: "the discovery of the staged program").index.present
+	let warm = build.errors()
+	made.ended()
+	requireClean(cold, what: "the compile of a staged program that scans the library")
+	if not indexed then panic("the compile that scanned the library left no names index for the next")
+	requireClean(warm, what: "the compile of a staged program that reads the library's names index")
+end 'a program staged in a module of the library that no word of it reaches compiles, with a cold cache and with a warm one'
 
 // recordedFixtureFile writes text to the file called name in the directory called group below dir, and is its path.
 function recordedFixtureFile(made TestDirectory, group String, name String, text String) returns String

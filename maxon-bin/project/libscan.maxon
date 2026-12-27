@@ -23,7 +23,9 @@
 // words reach it (driver, reachedLibrary), and to a program of its own tier it is an unknown name. A program's type of the
 // name of an export of the library, `Conn`, so reaches nothing.
 // The module also names the library modules that its text writes before a dot and a name, by the last name of the module's path
-// or by the whole path, comments and strings read as code, and the core, which every module depends on (resolve.noteCoreDependency). The scan counts the
+// or by the whole path, comments and strings read as code, and those it needs though it writes no name of them (ast.UnwrittenNeed), but
+// for the module of a map literal or a range value, which no line shows: a module of the library that writes one names the
+// module too (driver, 'the scan of the library names every module that a module of it needs'). The scan counts the
 // lines of every branch of a `#if`, whatever the target: a name that a branch left out for the target declares is a word
 // that reaches the module still, which a program never writes.
 
@@ -63,6 +65,31 @@ end 'LibraryHead'
 
 typealias LibraryHeadList = Array with LibraryHead
 
+// NeededPlaces are places among a library's heads by need (ast.UnwrittenNeed.ordinal), none for one that no module of it is of.
+typealias NeededPlaces = Array with Option with Count
+
+// neededAmong are the places among modules, places of p's modules, of the library's modules that a module needs though it writes
+// no name of them. The module that a program is staged in is no need of a module of the library.
+function neededAmong(modules CountList, p ast.Project) returns NeededPlaces
+	var needed = NeededPlaces.create(0)
+	for need in ast.UnwrittenNeed.allCases 'needs'
+		var module = Option.none as Option with diag.ModuleID
+		if need != ast.UnwrittenNeed.holder then module = ast.libraryModuleNamed(p, name: ast.neededLibraryName(need))
+		match module 'module'
+			some(id) then needed.push(placeAmong(modules, module: ast.modIndex(id)))
+			none then needed.push(Option.none)
+		end 'module'
+	end 'needs'
+	return needed
+end 'neededAmong'
+
+function placeAmong(modules CountList, module Count) returns Option with Count
+	for (place, held) in modules.enumerated() 'modules'
+		if held == module then return Option.some(place as Count)
+	end 'modules'
+	return Option.none
+end 'placeAmong'
+
 typealias HeadIndex = table.StringMap with CountList
 
 function addHeadIndex(mutates index HeadIndex, name String, ordinal Count)
@@ -84,56 +111,49 @@ export type LibraryHeads
 	// byFirst indexes each head's ordinal by its leaf name and (when distinct) its group name, so noteQualifier checks only
 	// heads that can match the identifier before a dot instead of scanning every library module.
 	var byFirst as HeadIndex
-	// core is the place of the core among the heads, if the library has one, which every module of the library names, and testing
-	// that of the testing module, whose TestFailure a module that declares a test throws (declaresTest). coreAlways is whether a
-	// program of the compile reaches the core whatever it writes (reachedAlways): no scan reads it, since the cache's index holds
-	// what the scans found for every compile.
-	var core as Option with Count
+	// needed are the places among the heads of the modules that a module needs though it writes no name of them
+	// (ast.UnwrittenNeed), by need, none where the library has no such module. coreAlways is whether a program of the compile
+	// reaches the core whatever it writes (reachedAlways): no scan reads it, since the cache's index holds what the scans found
+	// for every compile.
+	var needed as NeededPlaces
 	var coreAlways as bool
-	var testing as Option with Count
 
-	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes core Option with Count, coreAlways bool, consumes testing Option with Count) returns LibraryHeads
+	static function make(consumes modules CountList, consumes heads LibraryHeadList, consumes needed NeededPlaces, coreAlways bool) returns LibraryHeads
 		var byFirst = HeadIndex.new()
 		for (ordinal, head) in heads.enumerated() 'heads'
 			addHeadIndex(byFirst, name: head.leaf, ordinal: ordinal as Count)
 			if head.group != head.leaf then addHeadIndex(byFirst, name: head.group, ordinal: ordinal as Count)
 		end 'heads'
-		return LibraryHeads{modules: modules, heads: heads, byFirst: byFirst, core: core, coreAlways: coreAlways, testing: testing}
+		return LibraryHeads{modules: modules, heads: heads, byFirst: byFirst, needed: needed, coreAlways: coreAlways}
 	end 'make'
 
 	// none is the heads of a compile that has no library.
 	export static function none() returns LibraryHeads
-		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), core: Option.none, coreAlways: false, testing: Option.none)
+		return LibraryHeads.make(CountList.create(0), heads: LibraryHeadList.create(0), needed: NeededPlaces.create(0), coreAlways: false)
 	end 'none'
 
 	// of is the heads of the library modules of p that compiled compiles.
 	export static function of(p ast.Project, compiled ast.CompiledSet) returns LibraryHeads
 		var modules = CountList.create(0)
 		var heads = LibraryHeadList.create(0)
-		var core as Option with Count
-		core = Option.none
-		var testing as Option with Count
-		testing = Option.none
-		let coreModule = ast.libraryModuleNamed(p, name: ast.libraryCoreModule)
-		let testingModule = ast.libraryModuleNamed(p, name: ast.libraryTestingModule)
 		var m = 0 as Count
 		for modulePlace in 0 upto p.moduleCount() 'modules'
 			let candidate = p.moduleAt(modulePlace)
 			if compiled.compiles(m) and candidate.tier.isLibrary 'library'
-				if coreModule.isSome() and candidate.id == coreModule.clone().unwrap() 'core'
-					core = Option.some(heads.count())
-				end 'core'
-				if testingModule.isSome() and candidate.id == testingModule.clone().unwrap() 'testing'
-					testing = Option.some(heads.count())
-				end 'testing'
 				modules.push(m)
 				heads.push(LibraryHead.make(ast.libraryPathOf(candidate)))
 			end 'library'
 			m = table.successor(m)
 		end 'modules'
 		let coreAlways = not p.moduleAt(ast.modIndex(p.rootModule)).tier.testsRuntime
-		return LibraryHeads.make(modules, heads: heads, core: core, coreAlways: coreAlways, testing: testing)
+		let needed = neededAmong(modules, p: p)
+		return LibraryHeads.make(modules, heads: heads, needed: needed, coreAlways: coreAlways)
 	end 'of'
+
+	// neededAt is the place among the heads of the library's module that need is of, or none where the library has no such module.
+	function neededAt(need ast.UnwrittenNeed) returns Option with Count
+		return (try needed.get(need.ordinal) otherwise return Option.none).clone()
+	end 'neededAt'
 
 	// modulesAt are the places among the project's modules of the library modules whose paths below the library's root are
 	// among paths, in the heads' order.
@@ -151,7 +171,7 @@ export type LibraryHeads
 	// the core, but none for a test of the runtime, which reaches the library, the core included, only through the names it writes.
 	export function reachedAlways() returns Option with Count
 		if not coreAlways then return Option.none
-		return match core.clone() 'core'
+		return match neededAt(ast.UnwrittenNeed.core) 'core'
 			some(k) gives Option.some(try modules.get(k) otherwise panic("project: the core is no module of the library"))
 			none gives Option.none
 		end 'core'
@@ -199,10 +219,7 @@ export type LibraryScan
 			named.push(false)
 		end 'modules'
 		var scan = LibraryScan{names: ast.StringList.create(0), reachingNames: ast.StringList.create(0), extensionMembers: ast.StringList.create(0), owners: ast.StringList.create(0), staticMembers: BoolList.create(0), exportedMembers: BoolList.create(0), aliasMembers: BoolList.create(0), namedType: Option.none, conformedInterfaces: ast.StringList.create(0), owner: "", named: named, qualifiers: ast.StringList.create(0), qualifierSet: NameSet.new(), readable: true, texts: SourceFileList.create(0)}
-		match heads.core.clone() 'core'
-			some(k) then scan.markNamed(k)
-			none then break
-		end 'core'
+		scan.markNeeded(ast.UnwrittenNeed.core, heads: heads)
 		return scan
 	end 'of'
 
@@ -293,13 +310,13 @@ export type LibraryScan
 		try named.set(ordinal, value: true) otherwise panic("project: a library module past the library's modules")
 	end 'markNamed'
 
-	// markTesting marks the testing module named, as a module that declares a test names it (declaresTest).
-	function markTesting(mutates self, heads LibraryHeads)
-		match heads.testing.clone() 'testing'
+	// markNeeded marks the module that need is of named, as a module that has the need depends on it.
+	function markNeeded(mutates self, need ast.UnwrittenNeed, heads LibraryHeads)
+		match heads.neededAt(need) 'needed'
 			some(k) then self.markNamed(k)
 			none then return
-		end 'testing'
-	end 'markTesting'
+		end 'needed'
+	end 'markNeeded'
 
 	// addText adds what the file at path, whose text is given, declares and names, and keeps its text.
 	function addText(mutates self, path String, consumes text String, heads LibraryHeads)
@@ -337,8 +354,8 @@ export type LibraryScan
 			end 'directive'
 			let level = try tabs - branches otherwise continue 'lines'
 			if level == 0 'top'
-				if declaresTest(text, from: from, stop: stop) then self.markTesting(heads)
-				inExtension = self.declarationAt(text, from: from, stop: stop)
+				if declaresTest(text, from: from, stop: stop) then self.markNeeded(ast.UnwrittenNeed.testing, heads: heads)
+				inExtension = self.declarationAt(text, from: from, stop: stop, heads: heads)
 			end 'top' else if level == 1 and inExtension 'member'
 				self.memberAt(text, from: from, stop: stop)
 			end 'member'
@@ -347,10 +364,11 @@ export type LibraryScan
 
 	// declarationAt reads the top-level declaration whose line is from to stop, adding its name, and says whether it is an
 	// extension, whose members the lines one tab deeper are.
-	function declarationAt(mutates self, text String, from Count, stop Count) returns bool
+	function declarationAt(mutates self, text String, from Count, stop Count, heads LibraryHeads) returns bool
 		let line = DeclarationLine.read(text, from: from, stop: stop)
 		let nameAt = wordAfter(text, endAt: line.keywordEnd, stop: stop)
 		let nameEnd = ast.identEnd(text, at: nameAt, stop: stop)
+		if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "foreign") then self.markNeeded(ast.UnwrittenNeed.foreign, heads: heads)
 		if wordIs(text, at: line.keywordAt, endAt: line.keywordEnd, word: "extension") 'extension'
 			owner = extendedName(text, from: nameAt, stop: stop)
 			extensionConforms(text, from: nameAt, stop: stop, conformed: conformedInterfaces)
@@ -395,6 +413,7 @@ export type LibraryScan
 	function noteQualifier(mutates self, text String, dot Count, heads LibraryHeads)
 		let next = table.successor(dot)
 		if next >= text.byteLength() or not ast.isIdentByte(text.byteAt(next)) then return
+		if text.byteAt(next) == ast.postMethodName.byteAt(0) and startsWithWord(text, at: next, stop: text.byteLength(), word: ast.postMethodName) then self.markNeeded(ast.UnwrittenNeed.services, heads: heads)
 		var start = dot
 		while start > 0 and ast.isIdentByte(text.byteAt(start - 1)) 'name'
 			start = start - 1

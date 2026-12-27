@@ -5614,8 +5614,8 @@ parser asks for the end of the line after its name), and compiles to a function 
 character that is no letter, digit or underscore made an underscore: two tests of a module that compile to one name are
 `E3107`. A test is parsed, resolved and checked, and its body is held to Maxon's rule that it handles every error it raises:
 every test implicitly `throws TestFailure`, the library's (`stdlib/testing/testing/Testing.maxon`), as maxon's tests do, so a module that
-declares a test depends on the testing module (`resolve.noteTestingDependency`) and reaches it (a module of the program gets the word
-`TestFailure`, `driver.programWords`; a module of the library names it by its scan, `project.LibraryScan`). A call that throws needs no
+declares a test depends on the testing module and reaches it (`ast.UnwrittenNeed.testing`; a module of the library names it by its
+scan, `project.LibraryScan`). A call that throws needs no
 `try` in a test body (a closure written in it is an ordinary function), and a bare `try` takes an error of any type: a `TestFailure`
 leaves the test as it is, and any other error that a call, a `throw` or a built-in operation raises (`pop()` of an empty array, a conversion out of
 range, a send to a service that has stopped) writes maxon's report of it to standard error (the error's type, its case, the

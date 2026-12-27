@@ -1,3 +1,16 @@
+// placesOf are the places of a library whose first modules are those that needs are of, in their order.
+function placesOf(needs ast.UnwrittenNeeds) returns NeededPlaces
+	var places = NeededPlaces.create(0)
+	for need in ast.UnwrittenNeed.allCases 'needs'
+		var place = Option.none as Option with Count
+		for (at, placed) in needs.enumerated() 'placed'
+			if placed == need then place = Option.some(at as Count)
+		end 'placed'
+		places.push(place)
+	end 'needs'
+	return places
+end 'placesOf'
+
 // libraryHeads is a library of two modules, the core and `chained`.
 function libraryHeads() returns LibraryHeads
 	var heads = LibraryHeadList.create(0)
@@ -6,7 +19,7 @@ function libraryHeads() returns LibraryHeads
 	var modules = CountList.create(0)
 	modules.push(10)
 	modules.push(11)
-	return LibraryHeads.make(modules, heads: heads, core: Option.some(0 as Count), coreAlways: true, testing: Option.none)
+	return LibraryHeads.make(modules, heads: heads, needed: placesOf([ast.UnwrittenNeed.core]), coreAlways: true)
 end 'libraryHeads'
 
 // scannedText is a file of a library module that declares a function, a type with two methods, only one of which is exported,
@@ -99,7 +112,7 @@ function groupedHeads() returns LibraryHeads
 	for place in 10 upto 15 'places'
 		modules.push(place)
 	end 'places'
-	return LibraryHeads.make(modules, heads: heads, core: Option.some(0 as Count), coreAlways: true, testing: Option.none)
+	return LibraryHeads.make(modules, heads: heads, needed: placesOf([ast.UnwrittenNeed.core]), coreAlways: true)
 end 'groupedHeads'
 
 // namedBy is the places of the modules of the grouped library that a text names, each followed by a space.
@@ -126,22 +139,33 @@ test 'a group directory alone names none of its modules, and a module named like
 	table.assertEqStr(namedBy("let a = net.http.Client()\n"), expected: "10 13 14 ", label: "a module of the group named by its whole path")
 end 'a group directory alone names none of its modules, and a module named like its group is named first'
 
-test 'a library module that declares a test names the testing module, whose TestFailure the test throws'
+test 'a library module names the modules that it needs though it writes no name of them'
+	let needs = [ast.UnwrittenNeed.core, ast.UnwrittenNeed.testing, ast.UnwrittenNeed.foreign, ast.UnwrittenNeed.services]
 	var heads = LibraryHeadList.create(0)
-	heads.push(LibraryHead.make("core"))
-	heads.push(LibraryHead.make("testing"))
 	var modules = CountList.create(0)
-	modules.push(10)
-	modules.push(11)
-	let library = LibraryHeads.make(modules, heads: heads, core: Option.some(0 as Count), coreAlways: true, testing: Option.some(1 as Count))
+	for (place, need) in needs.enumerated() 'needs'
+		heads.push(LibraryHead.make(ast.neededLibraryName(need)))
+		modules.push(place as Count)
+	end 'needs'
+	let library = LibraryHeads.make(modules, heads: heads, needed: placesOf(needs), coreAlways: true)
+	expectNeeded(library, text: "function helper()\nend 'helper'\n\ntest 'a name'\n\thelper()\nend 'a name'\n", expected: "0 1", label: "a file that declares a test")
+	expectNeeded(library, text: "function tested()\nend 'tested'\n\nlet testing = 1\n", expected: "0", label: "a file that declares no test")
+	expectNeeded(library, text: "export foreign type Crt has library \"c\"\n\texport foreign function getpid() returns CInt\nend 'Crt'\n", expected: "0 2", label: "a file that declares a foreign type")
+	expectNeeded(library, text: "foreign pointer Handle\n", expected: "0 2", label: "a file that declares a foreign pointer")
+	expectNeeded(library, text: "function told(at Handles)\n\tat.first.post(Message.told)\nend 'told'\n", expected: "0 3", label: "a file that posts")
+	expectNeeded(library, text: "function told(at Handles)\n\tat.posted()\nend 'told'\n", expected: "0", label: "a file that calls a method whose name starts as post's does")
+end 'a library module names the modules that it needs though it writes no name of them'
+
+// expectNeeded fails unless the scan of a file of text names the modules of the library at the places expected.
+function expectNeeded(library LibraryHeads, text String, expected String, label String)
 	var scan = LibraryScan.of(library)
-	scan.addText("<test>", text: "function helper()\nend 'helper'\n\ntest 'a name'\n\thelper()\nend 'a name'\n", heads: library)
-	let named = scan.namedModules(library)
-	if named.count() != 2 or not named.contains(11 as Count) then panic("a file that declares a test names {named.count()} modules, not the core and testing")
-	var plain = LibraryScan.of(library)
-	plain.addText("<test>", text: "function tested()\nend 'tested'\n\nlet testing = 1\n", heads: library)
-	if plain.namedModules(library).count() != 1 then panic("a file that declares no test names the testing module")
-end 'a library module that declares a test names the testing module, whose TestFailure the test throws'
+	scan.addText("<test>", text: text.clone(), heads: library)
+	var places = ast.StringList.create(0)
+	for place in scan.namedModules(library) 'named'
+		places.push("{place}")
+	end 'named'
+	table.assertEqStr(places.joined(separator: " "), expected: expected, label: label)
+end 'expectNeeded'
 
 test 'a scan counts an #if whose word a condition or a comment is written against'
 	expectWords(scanOfText("#if(os(Windows))\n\texport function here() returns int\n\t\treturn 1\n\tend 'here'\n#endif// no more\n\nexport function after() returns int\n\treturn 2\nend 'after'\n"), expected: "^here ^after", label: "the words of the declarations in and after the branch")
