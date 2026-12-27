@@ -8258,10 +8258,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     run that ends at its first race may end before the one listed.
   - **A fix of a lost wakeup** is proven by a harness of the lane and the seed that finds the loss without the fix, and adds no bit
     to the test holds of the runtime: the search reaches the window that a hold would hold open.
-  - **The plants** of a harness are the faults that it must find, in `<harness>.plants` beside it, one row each: the file the fault
-    changes (below `runtime/`, `stdlib/`, `maxon-bin/` or `tests/support/`), the old text, the new text, a text that the report
-    of the first red seed must hold, and the seeds from 1, at most 2000, by which it is found. The head of each file says how to
-    read it. `maxon-bin/driver/modelplants.maxtest`, one of the
+  - **The plants** of a harness are the faults that it must find, in `<harness>.plants` beside it, one row each. A row starts with
+    `row <name>`, no two of a file alike. It then has, each once, `file <path from the root of the checkout>` (a file below
+    `runtime/`, `stdlib/`, `maxon-bin/` or `tests/support/`), `red <text>` and `seeds <n>`, then the old lines, one after each
+    `-`, and the new lines, one after each `+` (none where the fault deletes). The text after the mark is the line exactly, tabs
+    and all, and a mark alone is an empty line. The old lines must stand in the file once, as whole lines. `red` is a text that
+    the first line of the report of the first red seed holds. `seeds` is how many seeds, from 1, may find the fault, at most
+    2000. A line that starts with `#` and an empty line say nothing. `maxon-bin/driver/modelplants.maxtest`, one of the
     compiler's tests, fails where a row's old text does not stand exactly once in its file, so a change of the code that leaves a
     fault behind is seen at once; where a plants file has no harness beside it; and where no test of
     `modelplants.manual.maxtest` plants a file's rows. That manual test plants each row in a copy of the tree (building a

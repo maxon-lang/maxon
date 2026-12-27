@@ -1,0 +1,47 @@
+# The faults that a-thread-that-spilled-gives-its-free-slots-up-as-it-stops-and-none-is-handed-out-twice.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# A thread that stops gives its stacks to the central record after it is on the idle list, not before, so the leak check and
+# whoever finds it stopped read slots that it still holds.
+row slots-given-up-after-the-push-on-the-idle-list
+file runtime/sched.maxon
+red nothing orders two accesses of heapOutOffset
+seeds 2000
+-	flushSpilled(__Raw.loadWord(context, offset: contextHeapOffset))
+-	lock(scheduler, offset: schedLockOffset)
+-	if drainEnded(context, scheduler: scheduler) 'ended'
+-		unlock(scheduler, offset: schedLockOffset)
+-		return false
+-	end 'ended'
+-	putIdleThread(scheduler, context: context)
+-	if checkDead(scheduler) 'answered'
+-		// The quiesce waiter's answer is on the global queue and no thread runs: this thread is the one to run it.
+-		_ = takeIdleThread(scheduler, context: context)
+-		__Raw.storeRelease(context, offset: contextStoppedOffset, value: unset)
+-		let proc = idleProcGet(scheduler)
+-		unlock(scheduler, offset: schedLockOffset)
+-		acquireProc(context, proc: proc)
+-		return true
+-	end 'answered'
+-	unlock(scheduler, offset: schedLockOffset)
+-	testStateChanged(scheduler)
+-	parkHold(scheduler)
++	lock(scheduler, offset: schedLockOffset)
++	if drainEnded(context, scheduler: scheduler) 'ended'
++		unlock(scheduler, offset: schedLockOffset)
++		return false
++	end 'ended'
++	putIdleThread(scheduler, context: context)
++	if checkDead(scheduler) 'answered'
++		// The quiesce waiter's answer is on the global queue and no thread runs: this thread is the one to run it.
++		_ = takeIdleThread(scheduler, context: context)
++		__Raw.storeRelease(context, offset: contextStoppedOffset, value: unset)
++		let proc = idleProcGet(scheduler)
++		unlock(scheduler, offset: schedLockOffset)
++		acquireProc(context, proc: proc)
++		return true
++	end 'answered'
++	unlock(scheduler, offset: schedLockOffset)
++	testStateChanged(scheduler)
++	parkHold(scheduler)
++	flushSpilled(__Raw.loadWord(context, offset: contextHeapOffset))
