@@ -1927,6 +1927,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 07:48:08 | c986fac6 | The case of the page heap's lock holds it where no stack grows | 509318 | 9096 | 8631 | 8707 | 25342592 | 1927.3 | 2026.4 | eric-pc x64-windows | Lint +21.4% since 96e129da | 5069 | 119544 | 2.5 | 0.8 | 1.0 | 26604 | — | 249510467051 (index 94.867190, e53b8a11) |
 | 2026-12-27 07:55:33 | 240e0fbe | The language server reports what the declarations of a project's C libraries lack or have otherwise than C | 510270 | 9327 | 8752 | 8957 | 25391488 | 1925.0 | 2026.5 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5061 | 119544 | 4.8 | 0.6 | 0.5 | 26949 | — | 250151497028 (index 94.826077, c986fac6) |
 | 2026-12-27 08:10:33 | 5a28d3b1 | A breakpoint past folded statements stops past the prologue's moves of the parameters | 510395 | 9092 | 8734 | 8589 | 25398400 | 1930.6 | 2026.7 | eric-pc x64-windows | Lint +23.4% since 96e129da | 5080 | 119544 | 1.8 | 0.6 | 0.6 | 27095 | — | 250202569080 (index 94.734361, 240e0fbe) |
+| 2026-12-27 08:22:31 | b8dee631 | The model searches a dump and a freeze against stacks that move | 510397 | 9152 | 8552 | 8682 | 25398400 | 1926.5 | 2024.5 | eric-pc x64-windows | Lint +22.8% since 96e129da | 5074 | 119544 | 1.6 | 3.3 | 0.5 | 26959 | — | 250232370231 (index 94.737600, 5a28d3b1) |
 
 ## Accepted rises
 
@@ -3013,6 +3014,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 07:48:08 | c986fac6 | eric-pc x64-windows | 6 | 50140645 | 11039.8 | 14781 | 1123.8 | 1.998 | 2.04 | 1.81 | — | 32205053 | 2.000 |
 | 2026-12-27 07:55:33 | 240e0fbe | eric-pc x64-windows | 6 | 50140645 | 11039.8 | 15078 | 1122.6 | 1.998 | 2.29 | 1.86 | — | 32205053 | 2.000 |
 | 2026-12-27 08:10:33 | 5a28d3b1 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 14781 | 1135.0 | 1.998 | 2.21 | 1.83 | — | 32205053 | 2.000 |
+| 2026-12-27 08:22:31 | b8dee631 | eric-pc x64-windows | 6 | 50208385 | 11062.8 | 15812 | 1133.7 | 1.998 | 2.23 | 1.87 | — | 32205053 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
