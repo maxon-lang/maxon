@@ -2026,6 +2026,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 19:27:49 | edfa472f | Server tests wait for a run that must come by one bound, and the untrusted case waits for the server to settle | 522398 | 9351 | 9479 | 9196 | 25904960 | 1977.5 | 2079.2 | eric-pc x64-windows | Lint +37.3% since 04ea43cf | 5223 | 120381 | 5.0 | 0.9 | 0.1 | 30752 | — | 265068002965 (index 99.329988, 18be9237) |
 | 2026-12-27 19:29:04 | 1a75e510 | match-mutates.md's case of self passed by address is recorded for arm64 macOS | 522427 | 9439 | 9509 | 9265 | 25905792 | 1975.7 | 2081.3 | eric-pc x64-windows | Lint +39.6% since 04ea43cf | 5267 | 120381 | 3.0 | 1.6 | 0.2 | 31262 | — | 265004406436 (index 99.223749, edfa472f) |
 | 2026-12-27 19:38:06 | 4aad7b14 | The compiler's modules name only what the table of its layers allows | 522427 | 9388 | 9383 | 9261 | 25905792 | 1974.9 | 2077.9 | eric-pc x64-windows | Lint +38.3% since 04ea43cf | 5186 | 120381 | 2.3 | 2.7 | 0.3 | 30973 | — | 264957655282 (index 99.170118, 1a75e510) |
+| 2026-12-27 19:44:51 | efe212ee | Debug Test judges the processes left at a test's exit and an end by a signal | 522576 | 9427 | 9387 | 9205 | 25910528 | 1975.5 | 2080.1 | eric-pc x64-windows | Lint +39.0% since 04ea43cf | 5185 | 120381 | 1.0 | 2.8 | 0.4 | 31139 | — | 264802769433 (index 99.071678, 4aad7b14) |
 
 ## Accepted rises
 
@@ -3211,6 +3212,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 19:27:49 | edfa472f | eric-pc x64-windows | 6 | 49762189 | 11162.4 | 16218 | 1155.2 | 1.998 | 2.03 | 1.84 | — | 31651350 | 2.000 |
 | 2026-12-27 19:29:04 | 1a75e510 | eric-pc x64-windows | 6 | 49762189 | 11162.4 | 17437 | 1156.0 | 1.998 | 2.79 | 1.91 | — | 31651350 | 2.000 |
 | 2026-12-27 19:38:06 | 4aad7b14 | eric-pc x64-windows | 6 | 49762189 | 11162.4 | 16171 | 1156.3 | 1.998 | 1.95 | 1.79 | — | 31651350 | 2.000 |
+| 2026-12-27 19:44:51 | efe212ee | eric-pc x64-windows | 6 | 49762189 | 11162.4 | 15578 | 1156.1 | 1.998 | 2.26 | 1.84 | — | 31651350 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
