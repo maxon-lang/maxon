@@ -7323,7 +7323,7 @@ one name in the order they were added.
 The connection writes some fields itself. Where a handler adds one of them, it is sent as given, in place of the
 connection's:
 
-| Field | What the handler's does |
+| HTTP field | What the handler's does |
 |-------|-------------------------|
 | `Date` | Replaces the time the answer is sent. |
 | `Content-Length` | Replaces the length of the body. The parts of a stream then go as they are, not as chunks, and the connection is kept after them. |
