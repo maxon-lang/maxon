@@ -1,5 +1,4 @@
-// No process has this id, past every system's largest.
-let endedRingMaker = 2147483647 as Pid
+// The names these tests plant are their own: of this process, or of a child that the test started and saw end.
 
 // A start that no process's identity holds: a system counts from its boot, or from a moment before this process.
 let otherStart = 1
@@ -16,53 +15,104 @@ let takenSerial = 90040 as SegmentSerial
 
 let startingSerial = 90050 as SegmentSerial
 
+let anotherMakerSerial = 90060 as SegmentSerial
+
+let unsignedRunningSerial = 90070 as SegmentSerial
+
+let unsignedEndedSerial = 90080 as SegmentSerial
+
+let doorAloneSerial = 90090 as SegmentSerial
+
+let lastSerial = 99999 as SegmentSerial
+
 let foreignRingSpace = "000000000000"
 
-// PlantedRing is a ring as a command leaves it: its segment, the file of its doorbell and its mark.
+// What the header of a planted ring's segment says of its publisher: nothing, this process, which publishes it, or the maker of
+// otherStart that its mark names.
+enum PlantedPublisher
+	untold
+	thisProcess
+	otherStarted
+end 'PlantedPublisher'
+
+// PlantedRing is a ring as a command leaves it: its mark, the file of its doorbell and, but for a doorbell alone, its segment.
 type PlantedRing
-	var segment as SharedSegment
+	var segment as Option with SharedSegment
 	var name as String
 	var mark as FilePath
 
-	// planted is the ring of name with a mark of content, its segment published and a file where its doorbell's FIFO goes.
-	static function planted(name String, content String) returns PlantedRing
-		let mark = markOf(name)
-		try File.writeText(mark, content: content) otherwise panic("ring test: cannot write {mark.path}")
-		let segment = publishedAs(name)
-		match consumes ringDoorFile(name) 'door'
-			some(fifo) then try File.writeText(fifo, content: "") otherwise panic("ring test: cannot write {fifo.path}")
-			none then break
-		end 'door'
-		return PlantedRing{segment: segment, name: name.clone(), mark: mark}
+	// planted is the ring of name with a mark of content, its segment published by this process.
+	static function planted(name String, content String, publisher PlantedPublisher) returns PlantedRing
+		let mark = clearedMark(name, content: content)
+		var segment = publishedAs(name)
+		match publisher 'publisher'
+			untold then break
+			thisProcess then try writeRingPublisher(segment) otherwise panic("ring test: {name} takes no publisher")
+			otherStarted then try segment.writeWord(ringPublisherOffset, value: otherStart) otherwise panic("ring test: {name} takes no publisher")
+		end 'publisher'
+		plantDoor(name)
+		return PlantedRing{segment: Option.some(segment), name: name.clone(), mark: mark}
 	end 'planted'
 
-	// expectStands holds the ring to all that was planted still there.
-	function expectStands(what String)
-		if not File.exists(mark) then panic("{what}: its mark {mark.path} is gone")
-		if host.system() != host.System.windows and not isPublished(name) then panic("{what}: its segment {name} is gone")
-		if not doorFileIs(name, standing: true) then panic("{what}: its doorbell's file is gone")
-	end 'expectStands'
+	// doorAlone is the mark of content and the file of the doorbell of name, with no segment.
+	static function doorAlone(name String, content String) returns PlantedRing
+		let mark = clearedMark(name, content: content)
+		plantDoor(name)
+		return PlantedRing{segment: Option.none, name: name.clone(), mark: mark}
+	end 'doorAlone'
 
-	// expectSwept holds the ring to nothing left.
-	function expectSwept(what String)
-		if File.exists(mark) then panic("{what}: its mark {mark.path} stays")
-		if host.system() != host.System.windows and isPublished(name) then panic("{what}: its segment {name} stays")
-		if not doorFileIs(name, standing: false) then panic("{what}: its doorbell's file stays")
-	end 'expectSwept'
+	// left is what there is of the ring.
+	function left() returns RingLeft
+		var door = false
+		match consumes ringDoorFile(name) 'door'
+			some(fifo) then door = File.exists(fifo)
+			none then break
+		end 'door'
+		return RingLeft.of(File.exists(mark), segment: isPublished(name), door: door)
+	end 'left'
 
+	// removed removes all there is of the ring, so that a failed case leaves nothing planted.
 	function removed()
 		withdrawMarked(mark)
 		_ = project.removeAfterRun(mark)
 	end 'removed'
 end 'PlantedRing'
 
-// doorFileIs is whether a file is at the doorbell of the ring of name as standing says, true where a system has no file there.
-function doorFileIs(name String, standing bool) returns bool
-	return match consumes ringDoorFile(name) 'door'
-		some(fifo) gives File.exists(fifo) == standing
-		none gives true
+// RingLeft is which parts of a planted ring are there.
+type RingLeft
+	var mark as bool
+	var segment as bool
+	var door as bool
+
+	static function of(mark bool, segment bool, door bool) returns RingLeft
+		return RingLeft{mark: mark, segment: segment, door: door}
+	end 'of'
+
+	// expect holds the mark, and the segment with its doorbell's file, to stand as told. A system whose segment and doorbell go
+	// with their last handle has only the mark to hold.
+	function expect(what String, markStands bool, ringStands bool)
+		if mark != markStands then panic("{what}: its mark stands: {mark}")
+		if host.system() == host.System.windows then return
+		if segment != ringStands then panic("{what}: its segment stands: {segment}")
+		if door != ringStands then panic("{what}: its doorbell's file stands: {door}")
+	end 'expect'
+end 'RingLeft'
+
+// clearedMark writes content to the mark of name, once nothing stands under the name: a run that was killed may have left it.
+function clearedMark(name String, content String) returns FilePath
+	let mark = markOf(name)
+	withdrawMarked(mark)
+	try File.writeText(mark, content: content) otherwise panic("ring test: cannot write {mark.path}")
+	return mark
+end 'clearedMark'
+
+// plantDoor puts a file where the FIFO of the doorbell of name goes, on a system that has one.
+function plantDoor(name String)
+	match consumes ringDoorFile(name) 'door'
+		some(fifo) then try File.writeText(fifo, content: "") otherwise panic("ring test: cannot write {fifo.path}")
+		none then return
 	end 'door'
-end 'doorFileIs'
+end 'plantDoor'
 
 function markOf(name String) returns FilePath
 	try ast.makeTemporaryFolder() otherwise panic("ring test: no folder of temporary files")
@@ -71,18 +121,23 @@ function markOf(name String) returns FilePath
 end 'markOf'
 
 function publishedAs(name String) returns SharedSegment
-	return try SharedSegment.publish(name, bytes: 8) otherwise panic("ring test: {name} could not be published")
+	return try SharedSegment.publish(name, bytes: ringPublisherEnd) otherwise panic("ring test: {name} could not be published")
 end 'publishedAs'
 
 // isPublished is whether a segment is published under name; what it publishes here goes at once.
 function isPublished(name String) returns bool
-	_ = try SharedSegment.publish(name, bytes: 8) otherwise return true
+	_ = try SharedSegment.publish(name, bytes: ringPublisherEnd) otherwise return true
 	return false
 end 'isPublished'
 
 function markContent(name String, maker String) returns String
 	return "{name}\n{maker}\n"
 end 'markContent'
+
+// endedMark is the content of the mark of name whose maker had the id pid and has ended.
+function endedMark(name String, pid Pid) returns String
+	return markContent(name, maker: "{pid}@{otherStart}")
+end 'endedMark'
 
 function ownMaker() returns String
 	match consumes ownIdentity() 'identity'
@@ -91,8 +146,18 @@ function ownMaker() returns String
 	end 'identity'
 end 'ownMaker'
 
-function endedName(serial SegmentSerial) returns String
-	return "{entryNameOf(segmentPrefix(), pid: endedRingMaker)}-{serial}"
+// endedChild is the id of a child that this process started and saw end, so that no other run plants its names.
+function endedChild() returns Pid
+	let compiler = try TestCompiler.path() otherwise panic("ring test: the test runs under no maxon test")
+	var child = try StreamingSubprocess.spawn(Executable.path(compiler), arguments: ["version"]) otherwise panic("ring test: the child did not start")
+	let id = try child.processId() otherwise panic("ring test: the child has no id")
+	_ = try child.wait(WaitDeadline.within(table.compilerRunDeadlineMs as WaitDeadlineMs)) otherwise panic("ring test: the child did not end")
+	child.release()
+	return id
+end 'endedChild'
+
+function endedName(pid Pid, serial SegmentSerial) returns String
+	return "{entryNameOf(segmentPrefix(), pid: pid)}-{serial}"
 end 'endedName'
 
 function claimedRingOf(registry Registry.handle, serial SegmentSerial) returns ClaimedRing
@@ -102,41 +167,82 @@ function claimedRingOf(registry Registry.handle, serial SegmentSerial) returns C
 	end 'claim'
 end 'claimedRingOf'
 
+// sweptOne sweeps, and is what the sweep left of ring, which it then removes.
+function sweptOne(ring PlantedRing) returns RingLeft
+	sweepEndedRings()
+	let left = ring.left()
+	ring.removed()
+	return left
+end 'sweptOne'
+
+// sweptBesideEndedMark is what a sweep leaves of the ring of name, published as publisher says, beside the mark of a maker of
+// the id pid that has ended.
+function sweptBesideEndedMark(name String, pid Pid, publisher PlantedPublisher) returns RingLeft
+	return sweptOne(PlantedRing.planted(name, content: endedMark(name, pid: pid), publisher: publisher))
+end 'sweptBesideEndedMark'
+
 test 'a ring whose maker runs is kept'
 	let name = segmentName(keptRingSerial)
-	var ring = PlantedRing.planted(name, content: markContent(name, maker: ownMaker()))
-	sweepEndedRings()
-	ring.expectStands("a ring of a running maker")
-	ring.removed()
+	let ring = PlantedRing.planted(name, content: markContent(name, maker: ownMaker()), publisher: PlantedPublisher.thisProcess)
+	sweptOne(ring).expect("a ring of a running maker", markStands: true, ringStands: true)
 end 'a ring whose maker runs is kept'
 
-test 'a ring whose mark names another start of a running id is swept'
-	let name = segmentName(otherStartSerial)
-	var ring = PlantedRing.planted(name, content: markContent(name, maker: "{Process.id()}@{otherStart}"))
-	sweepEndedRings()
-	ring.expectSwept("a ring whose maker's id now belongs to a process of another start")
-end 'a ring whose mark names another start of a running id is swept'
+test 'a ring whose mark names another start of a running id, and whose header holds that identity, is swept'
+	let left = sweptBesideEndedMark(segmentName(otherStartSerial), pid: Process.id(), publisher: PlantedPublisher.otherStarted)
+	left.expect("a ring whose maker's id now belongs to a process of another start", markStands: false, ringStands: false)
+end 'a ring whose mark names another start of a running id, and whose header holds that identity, is swept'
+
+test 'a ring that a live process published under the name of an ended maker is left, and the mark removed'
+	let left = sweptBesideEndedMark(segmentName(anotherMakerSerial), pid: Process.id(), publisher: PlantedPublisher.thisProcess)
+	left.expect("the ring of a live publisher under the name of an ended maker", markStands: false, ringStands: true)
+end 'a ring that a live process published under the name of an ended maker is left, and the mark removed'
+
+test 'a ring whose header holds no identity is kept, with its mark, while a process has the id in its name'
+	let left = sweptBesideEndedMark(segmentName(unsignedRunningSerial), pid: Process.id(), publisher: PlantedPublisher.untold)
+	left.expect("a ring that says nothing of its publisher, of a running id", markStands: true, ringStands: true)
+end 'a ring whose header holds no identity is kept, with its mark, while a process has the id in its name'
+
+test 'a ring whose header holds no identity is swept where no process has the id in its name'
+	let child = endedChild()
+	let left = sweptBesideEndedMark(endedName(child, serial: unsignedEndedSerial), pid: child, publisher: PlantedPublisher.untold)
+	left.expect("a ring that says nothing of its publisher, of an ended id", markStands: false, ringStands: false)
+end 'a ring whose header holds no identity is swept where no process has the id in its name'
+
+test 'a doorbell file with no segment beside the mark of an ended maker is removed with it'
+	let name = segmentName(doorAloneSerial)
+	let ring = PlantedRing.doorAlone(name, content: endedMark(name, pid: Process.id()))
+	sweptOne(ring).expect("a doorbell file alone", markStands: false, ringStands: false)
+end 'a doorbell file with no segment beside the mark of an ended maker is removed with it'
 
 test 'a mark that is empty or cut short is judged by the id in its name'
+	let child = endedChild()
 	let running = segmentName(unwrittenSerial)
-	var kept = PlantedRing.planted(running, content: "")
-	let ended = endedName(unwrittenSerial)
-	var emptied = PlantedRing.planted(ended, content: "")
-	let cutName = endedName(serialAfter(unwrittenSerial, attempt: 1))
-	var cut = PlantedRing.planted(cutName, content: "{cutName}\n{Process.id()}@")
+	let kept = PlantedRing.planted(running, content: "", publisher: PlantedPublisher.thisProcess)
+	let ended = endedName(child, serial: unwrittenSerial)
+	let emptied = PlantedRing.planted(ended, content: "", publisher: PlantedPublisher.untold)
+	let cutName = endedName(child, serial: serialAfter(unwrittenSerial, attempt: 1).unwrap())
+	let cut = PlantedRing.planted(cutName, content: "{cutName}\n{child}@", publisher: PlantedPublisher.untold)
+	let toldName = endedName(child, serial: serialAfter(unwrittenSerial, attempt: 2).unwrap())
+	let told = PlantedRing.planted(toldName, content: "", publisher: PlantedPublisher.otherStarted)
 	sweepEndedRings()
-	kept.expectStands("a ring of a running id whose mark is empty")
-	emptied.expectSwept("a ring of an ended id whose mark is empty")
-	cut.expectSwept("a ring of an ended id whose mark is cut short")
+	let keptLeft = kept.left()
+	let emptiedLeft = emptied.left()
+	let cutLeft = cut.left()
+	let toldLeft = told.left()
 	kept.removed()
+	emptied.removed()
+	cut.removed()
+	told.removed()
+	keptLeft.expect("a ring of a running id whose mark is empty", markStands: true, ringStands: true)
+	emptiedLeft.expect("a ring of an ended id whose mark is empty", markStands: false, ringStands: false)
+	cutLeft.expect("a ring of an ended id whose mark is cut short", markStands: false, ringStands: false)
+	toldLeft.expect("a ring of an ended id whose mark is empty and whose header holds an identity", markStands: false, ringStands: false)
 end 'a mark that is empty or cut short is judged by the id in its name'
 
 test 'a mark of another pid space is kept'
-	let name = "{segmentPrefix()}{foreignRingSpace}-{Process.idForName(endedRingMaker)}-{foreignSerial}"
-	var ring = PlantedRing.planted(name, content: markContent(name, maker: "{endedRingMaker}@{otherStart}"))
-	sweepEndedRings()
-	ring.expectStands("a ring of another pid space")
-	ring.removed()
+	let name = "{segmentPrefix()}{foreignRingSpace}-{Process.idForName(Process.id())}-{foreignSerial}"
+	let ring = PlantedRing.planted(name, content: endedMark(name, pid: Process.id()), publisher: PlantedPublisher.otherStarted)
+	sweptOne(ring).expect("a ring of another pid space", markStands: true, ringStands: true)
 end 'a mark of another pid space is kept'
 
 test 'a name that a mark holds is not taken again'
@@ -151,24 +257,47 @@ test 'a name that a mark holds is not taken again'
 	second.release()
 	registry.stop()
 	if firstName != segmentName(takenSerial) then panic("the first claim of serial {takenSerial} got {firstName}")
-	if secondName != segmentName(serialAfter(takenSerial, attempt: 1)) then panic("a claim of a held name got {secondName}")
+	if secondName != segmentName(serialAfter(takenSerial, attempt: 1).unwrap()) then panic("a claim of a held name got {secondName}")
 end 'a name that a mark holds is not taken again'
 
-test 'a sweep while a claim has its mark and not yet its ring leaves the ring that follows standing'
+test 'a claim whose names from its serial to the last one are all held is refused'
 	let registry = spawn Registry.create()
-	let starting = claimedRingOf(registry.handle, serial: startingSerial)
+	let held = claimedRingOf(registry.handle, serial: lastSerial)
+	var refusal = ""
+	match consumes claimRing(registry.handle, serial: lastSerial) 'claim'
+		claimed(ring) then refusal = "claimed {ring.name}"
+		refused(reason) then refusal = reason.clone()
+	end 'claim'
+	held.made()
+	held.release()
+	registry.stop()
+	if not refusal.contains("is held by a mark") then panic("a claim past the last serial answered: {refusal}")
+end 'a claim whose names from its serial to the last one are all held is refused'
+
+// sweptInItsClaim claims a ring, has another claim and a sweep go over its mark, then publishes its segment, and is whether
+// the mark stands, whether the segment does and the name it is published under: nothing is planted once it returns.
+function sweptInItsClaim(registry Registry.handle, name String) returns (bool, bool, String)
+	let starting = claimedRingOf(registry, serial: startingSerial)
 	// Another command starts here: its claim sweeps the marks, this one's among them.
-	let other = claimedRingOf(registry.handle, serial: startingSerial)
+	let other = claimedRingOf(registry, serial: startingSerial)
 	sweepEndedRings()
-	let name = starting.name.clone()
 	let segment = publishedAs(name)
 	starting.made()
 	other.made()
-	if not File.exists(markOf(name)) then panic("the sweep removed the mark of {name}, whose ring was not yet made")
-	if host.system() != host.System.windows and not isPublished(name) then panic("the sweep withdrew the ring of {name}")
-	if segment.segmentName() != name then panic("the ring of {name} is published as {segment.segmentName()}")
+	let markStands = File.exists(markOf(name))
+	let published = isPublished(name)
 	other.release()
 	starting.release()
-	if File.exists(markOf(name)) then panic("the release left the mark of {name}")
+	return (markStands, published, segment.segmentName().clone())
+end 'sweptInItsClaim'
+
+test 'a sweep while a claim has its mark and not yet its ring leaves the ring that follows standing'
+	let registry = spawn Registry.create()
+	let name = segmentName(startingSerial)
+	let (markStands, published, publishedName) = sweptInItsClaim(registry.handle, name: name)
 	registry.stop()
+	if File.exists(markOf(name)) then panic("the release left the mark of {name}")
+	if not markStands then panic("the sweep removed the mark of {name}, whose ring was not yet made")
+	if host.system() != host.System.windows and not published then panic("the sweep withdrew the ring of {name}")
+	if publishedName != name then panic("the ring of {name} is published as {publishedName}")
 end 'a sweep while a claim has its mark and not yet its ring leaves the ring that follows standing'

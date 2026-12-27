@@ -1,7 +1,9 @@
 // The one door to a ring of the debug stream that a command publishes: its segment, and its doorbell's FIFO, are things outside
 // the process that a POSIX system keeps after it is killed, and that no listing finds. So a mark stands for them in the
 // compiler's folder of temporary files, named after the segment and holding it and its maker's identity, from before the ring is
-// made until after it is gone, and every claim of a name removes the rings whose makers have ended (sweepEndedRings).
+// made until after it is gone, and every claim of a name removes the rings whose makers have ended (sweepEndedRings). A ring's
+// name is machine-wide and its mark is one temporary folder's, so the ring's header says whose it is (writeRingPublisher), and a
+// sweep leaves a ring that another maker has published under an ended maker's name.
 
 // The end of the name of a ring's mark, which is otherwise the name of its segment.
 let ringMarkSuffix = ".ring"
@@ -15,6 +17,22 @@ let ringMarkLines = 2 as Count
 typealias RingTry = int(0 to 16)
 
 let ringNames = 16 as RingTry
+
+// The word of a ring's header that holds the start of its publisher's identity, 0 until it is written; the id of that identity is
+// the one the segment's name carries (docs/internals/debug-stream.md).
+let ringPublisherOffset = 120 as SegmentOffset
+
+// The bytes of a ring's header up to the end of that word, all that a sweep maps of a ring.
+let ringPublisherEnd = 128 as SegmentByteCount
+
+// What sharedMemoryAdopt answers in place of a handle (maxon-bin/ast/builtins_library.tsv): nothing is published under the name,
+// or the section is smaller than asked or the system refuses to open it.
+let adoptNotPublished = -2
+
+let adoptRefused = 0
+
+// The handle of a section that the adopt opened.
+typealias AdoptedHandle = int(0 to u64.max)
 
 // RingClaim is what claimRing answers: the name of a ring that is this process's, or why it has none.
 export union RingClaim
@@ -60,7 +78,12 @@ export function claimRing(registry Registry.handle, serial SegmentSerial) return
 	let area = try ast.temporaryFolderPath() otherwise return RingClaim.refused("there is no directory of temporary files for the ring's mark")
 	try ast.makeTemporaryFolder() otherwise return RingClaim.refused("the directory {area.path}, which holds the ring's mark, could not be made")
 	for attempt in 0 upto ringNames 'serials'
-		let name = segmentName(serialAfter(serial, attempt: attempt))
+		var later = serial
+		match serialAfter(serial, attempt: attempt) 'after'
+			some(found) then later = found
+			none then break 'serials'
+		end 'after'
+		let name = segmentName(later)
 		let mark = area.join("{name}{ringMarkSuffix}")
 		writingBegun(registry)
 		try writeNewFile(mark, bytes: "{name}{ringMarkLineEnd}{maker}{ringMarkLineEnd}".toByteArray(), mode: FilePermission.normal) otherwise (e) 'unmade'
@@ -86,9 +109,10 @@ function unwrittenMark(e ReplaceError) returns FileWriteError
 	end 'why'
 end 'unwrittenMark'
 
-function serialAfter(serial SegmentSerial, attempt RingTry) returns SegmentSerial
+// serialAfter is the serial attempt names past serial, none past the last one that a segment's name spells.
+function serialAfter(serial SegmentSerial, attempt RingTry) returns Option with SegmentSerial
 	let later = (serial as Count) + (attempt as Count)
-	return try later as SegmentSerial otherwise panic("scratch.claimRing: the serial {later} is past SegmentSerial")
+	return Option.some(try later as SegmentSerial otherwise return Option.none)
 end 'serialAfter'
 
 // ownIdentity is this process's identity, none where the system does not open it.
@@ -99,8 +123,25 @@ export function ownIdentity() returns Option with ProcessIdentity
 	return Option.some(identity)
 end 'ownIdentity'
 
+// writeRingPublisher writes into the header of a ring that this process publishes the start of its identity. A process that
+// cannot read its own leaves the word 0, and a sweep judges its ring by the id in the name alone.
+export function writeRingPublisher(mutates segment SharedSegment) throws SharedMemoryError
+	match consumes ownIdentity() 'identity'
+		some(own) then try segment.writeWord(ringPublisherOffset, value: identityStart(own))
+		none then return
+	end 'identity'
+end 'writeRingPublisher'
+
+// identityStart is the start of identity, which its text alone gives: `<pid>@<start>`.
+function identityStart(identity ProcessIdentity) returns SegmentWord
+	let spelled = "{identity}"
+	let start = try spelled.cutPrefix("{identity.pid}@") otherwise panic("scratch: the identity {spelled} does not start with its id")
+	return try SegmentWord.fromString(start) otherwise panic("scratch: the start of the identity {spelled} is past a segment word")
+end 'identityStart'
+
 // sweepEndedRings removes, with its mark, every ring whose maker, a process of this pid space, has ended, naming on standard
-// error each mark that stays.
+// error each mark that it could not remove. It says nothing of a mark that it may not open, as another user's, which is not this
+// user's to remove, nor of one whose ring does not yet tell whose it is.
 function sweepEndedRings()
 	let area = try ast.temporaryFolderPath() otherwise return
 	let entries = try Directory.list(area) otherwise (e) 'unlistable'
@@ -155,10 +196,15 @@ function ringMaker(path FilePath) returns Option with ProcessIdentity
 	return Option.some(try ProcessIdentity.fromString(spelled) otherwise return Option.none)
 end 'ringMaker'
 
+// ringOwnerState is what is known of the process that has the id in the name of the mark at path.
+function ringOwnerState(path FilePath) returns OwnerState
+	return ownerState(path.filename(), prefix: segmentPrefix())
+end 'ringOwnerState'
+
 // ringMakerEnded is whether the maker of the ring of the mark at path has ended: by the identity the mark holds, and where it
 // holds none, by the id in its name. A mark of another pid space is never judged.
 function ringMakerEnded(path FilePath, maker Option with ProcessIdentity) returns bool
-	let state = ownerState(path.filename(), prefix: segmentPrefix())
+	let state = ringOwnerState(path)
 	if state == OwnerState.unjudged then return false
 	return match maker 'maker'
 		some(identity) gives try identity.hasEnded() otherwise false
@@ -166,9 +212,10 @@ function ringMakerEnded(path FilePath, maker Option with ProcessIdentity) return
 	end 'maker'
 end 'ringMakerEnded'
 
-// removedEndedRing removes, where its maker has ended, what the ring's mark at path leads to and then the mark, with removal, and
-// is the entries of it that stayed. It judges under the mark's lock, which keeps another sweep of the ring out, and once before:
-// the open of a lock makes the file it names, so the mark of a running maker, which removes it by itself, is never opened.
+// removedEndedRing removes, where its maker has ended, what is that maker's of what the ring's mark at path leads to and then the
+// mark, with removal, and is the entries of it that stayed. It judges under the mark's lock, which keeps another sweep of the
+// ring out, and once before: the open of a lock makes the file it names, so the mark of a running maker, which removes it by
+// itself, is never opened.
 function removedEndedRing(path FilePath, removal EndedRemoval) returns FilePathArray
 	let seen = ringMaker(path)
 	if not ringMakerEnded(path, maker: seen) then return FilePathArray.create(0)
@@ -182,15 +229,92 @@ end 'removedEndedRing'
 function removedLockedRing(path FilePath, seen Option with ProcessIdentity, consumes lock FileLock, removal EndedRemoval) returns FilePathArray
 	// Windows keeps every other handle from the bytes of a locked file. No ring outlives its maker there, so the mark leads to
 	// nothing, and the reading before the lock judges it.
-	let ended = ringMakerEnded(path, maker: seen) if host.system() == host.System.windows else ringMakerEnded(path, maker: ringMaker(path))
+	let maker = seen.clone() if host.system() == host.System.windows else ringMaker(path)
 	var stuck = FilePathArray.create(0)
-	if ended 'ended'
-		withdrawMarked(path)
-		stuck = removal(path.clone())
-	end 'ended'
+	if ringMakerEnded(path, maker: maker) then stuck = removedAfterEnd(path, maker: maker, removal: removal)
 	try lock.release() otherwise ignore
 	return stuck
 end 'removedLockedRing'
+
+// removedAfterEnd removes what the ring's mark at path, whose maker has ended, still leads to of that maker's (ringFate), and then
+// the mark, with removal, unless the mark is to stay.
+function removedAfterEnd(path FilePath, maker Option with ProcessIdentity, removal EndedRemoval) returns FilePathArray
+	var segment as String
+	match consumes ringSegmentOf(path) 'ring'
+		some(named) then segment = named
+		none then panic("scratch: {path.path} is no ring's mark")
+	end 'ring'
+	match ringFate(path, segment: segment, maker: maker) 'fate'
+		withdraw then withdrawRing(segment)
+		removeDoor then removeRingDoor(segment)
+		anothers then break
+		untold then return FilePathArray.create(0)
+	end 'fate'
+	return removal(path.clone())
+end 'removedAfterEnd'
+
+// RingFate is what a sweep does with what stands under the name of a mark whose maker has ended.
+enum RingFate
+	withdraw // the maker's, or nobody's: the segment and the doorbell's FIFO, then the mark
+	removeDoor // no segment, and a new maker of the id may be publishing one: the FIFO, then the mark
+	anothers // another maker's: the mark alone
+	untold // not told whose: all of it, the mark too, for a later sweep
+end 'RingFate'
+
+// ringFate judges the ring under segment by what its header says, against the identity the mark at path holds. Where the two do
+// not tell, what stands there is nobody's only if no process has the id in the name, which is asked after the header is read.
+function ringFate(path FilePath, segment String, maker Option with ProcessIdentity) returns RingFate
+	let publisher = ringPublisher(segment)
+	let nobodys = ringOwnerState(path) == OwnerState.ended
+	return match publisher 'publisher'
+		noSegment gives RingFate.withdraw if nobodys else RingFate.removeDoor
+		unsigned gives RingFate.withdraw if nobodys else RingFate.untold
+		started(start) gives publishedFate(start, maker: maker, nobodys: nobodys)
+	end 'publisher'
+end 'ringFate'
+
+function publishedFate(start SegmentWord, maker Option with ProcessIdentity, nobodys bool) returns RingFate
+	return match maker 'maker'
+		some(identity) gives RingFate.withdraw if identityStart(identity) == start else RingFate.anothers
+		none gives RingFate.withdraw if nobodys else RingFate.untold
+	end 'maker'
+end 'publishedFate'
+
+// RingPublisher is what stands under a ring's name, as its header tells it.
+union RingPublisher
+	noSegment
+	unsigned // a segment that says nothing of its publisher, or that cannot be read
+	started(start SegmentWord)
+end 'RingPublisher'
+
+// ringPublisher reads the header of the segment published under segment through the adopt, which makes none. SharedSegment.create
+// would publish a free name, and the drop of that segment would withdraw what a new maker published there meanwhile.
+function ringPublisher(segment String) returns RingPublisher
+	let answer = __Builtins.sharedMemoryAdopt(segment.cstr(), ringPublisherEnd)
+	if answer == adoptNotPublished then return RingPublisher.noSegment
+	if answer == adoptRefused then return RingPublisher.unsigned
+	let handle = try answer as AdoptedHandle otherwise panic("scratch: the adopt of {segment} answered {answer}, neither a handle nor a refusal")
+	let base = __Builtins.sharedMemoryMap(handle, ringPublisherEnd)
+	var start = 0 as SegmentWord
+	if base != 0 then start = __Builtins.sharedMemoryReadWord(base, ringPublisherOffset) as SegmentWord
+	__Builtins.sharedMemoryRelease(handle, base, ringPublisherEnd)
+	if start == 0 then return RingPublisher.unsigned
+	return RingPublisher.started(start)
+end 'ringPublisher'
+
+// withdrawRing removes what a POSIX system keeps of the ring of segment after its maker ends: the segment's name and the FIFO of
+// its doorbell. Call it only for a name that no running process publishes.
+export function withdrawRing(segment String)
+	try SharedSegment.withdraw(segment) otherwise ignore
+	removeRingDoor(segment)
+end 'withdrawRing'
+
+function removeRingDoor(segment String)
+	match consumes ringDoorFile(segment) 'door'
+		some(fifo) then try File.delete(fifo) otherwise ignore
+		none then return
+	end 'door'
+end 'removeRingDoor'
 
 // ringDoorFile is the FIFO of the doorbell of the ring of the segment published under segment, as the runtime names it
 // (docs/internals/debug-stream.md, "The doorbell"): none on a system whose doorbell is an event, which goes with its last handle.

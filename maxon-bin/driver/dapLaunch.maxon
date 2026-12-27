@@ -132,11 +132,13 @@ type LaunchedTest
 		return LaunchedTest{tested: tested, run: run, outside: outside, inside: inside, token: token}
 	end 'make'
 
-	// judged is the result of the test, whose process the debugger drove to an end with the exit code, by the judgement of
-	// `maxon test` (judgedLaunch): walk is what the process wrote, and what the debugger does not say of its end is given as not
-	// known. The process's tree has ended, so the launch's scratch directories are judged and removed.
-	function judged(mutates walk StreamWalk, code Count) returns UnitResult
-		var launch = Launch.make(LaunchEnd.signalNotKnown(code), stderr: "", token: token.clone(), exitLeft: ExitLeft.notKnown)
+	// judged is the result of the test, whose process the debugger drove to its end, by the judgement of `maxon test`
+	// (judgedLaunch): walk is what the process wrote and ending how it ended. The process's tree has ended, so the launch's scratch
+	// directories are judged and removed.
+	function judged(mutates walk StreamWalk, ending debugger.ProgramEnd) returns UnitResult
+		var exitLeft = ast.StringList.create(0)
+		if not pushTreeEnd(exitLeft, treeEnd: ending.treeEnd) then panic("dap: the launched test's process ended, and no end of its tree was made at its exit")
+		var launch = Launch.make(LaunchEnd.ran(ending.status.clone()), stderr: "", token: token.clone(), exitLeft: exitLeft)
 		discardPair(run.scratches, outside: outside, inside: inside, left: launch.leftovers)
 		walk.processEnded(launch.exitLeft)
 		var expected = Indices.create(0)
@@ -216,8 +218,9 @@ function startTestLaunch(spelled String, select String, launch DapLaunch, host d
 end 'startTestLaunch'
 
 // testLaunchReady gives the launch of a test what `maxon test` gives a process of tests: the scratch of a run in the build
-// directory, with the run's copy of the compiler and the directories of one launch, and the arguments and variables that name
-// them. A variable that the launch's `env` names keeps its value.
+// directory, with the run's copy of the compiler and the directories of one launch, the arguments and variables that name them,
+// and the end of the process's tree at its exit (endsTreeAtExit, childGateArmed). A variable that the launch's `env` names keeps
+// its value.
 function testLaunchReady(consumes program debugger.ProgramLaunch, select String, debuggee TestDebuggee, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns StartedLaunch
 	let run = RunScratch.prepare(scratches, buildDirectory: debuggee.buildDirectory)
 	if run.problem != "" then return StartedLaunch.refused(run.problem.clone())
@@ -235,11 +238,14 @@ function testLaunchReady(consumes program debugger.ProgramLaunch, select String,
 		return StartedLaunch.refused(unmade.unwrap())
 	end 'unmade'
 	var tested = program
-	for variable in testProcessVariables(outside, inside: inside, compiler: compiler, vector: "") 'variables'
+	tested.endsTreeAtExit = endsTreeAtExit(TargetRunner.native)
+	let token = trackingToken(dapTestSerial)
+	var variables = testProcessVariables(outside, inside: inside, compiler: compiler, vector: "")
+	if childGateArmed(TargetRunner.native) then variables.push("{ir.trackDescendantsVariable}={exitGateArm(token)}")
+	for variable in variables 'variables'
 		let refusal = tested.assignDefault(variable)
 		if refusal.isSome() then panic("dap: {refusal.unwrap()}")
 	end 'variables'
-	let token = trackingToken(dapTestSerial)
 	var arguments = testProcessArguments(select, token: token)
 	for a in tested.arguments 'rest'
 		arguments.push(a.clone())

@@ -194,6 +194,11 @@ function childGateArmed(runner TargetRunner) returns bool
 	end 'runner'
 end 'childGateArmed'
 
+// exitGateArm is the value of ir.trackDescendantsVariable that arms a program's own exit gate with token.
+function exitGateArm(token String) returns String
+	return "{ir.armedDescendantsMark}{token}"
+end 'exitGateArm'
+
 // programAssignments are the variables that a program a runner starts is given over the runner's environment, each as NAME=VALUE: the
 // run's hash pins as the program of runner has them (HashPins.runningOn), the arm of its exit gate with token where arms says the
 // run does (childGateArmed), then the assignments of the program alone, which come last and so replace a pin. It is the one list that
@@ -204,7 +209,7 @@ function programAssignments(pins HashPins, token String, assignments StringArray
 	let pinned = pins.runningOn(runner)
 	assigned(given, name: ir.hashSeedVariable, value: pinned.seed)
 	assigned(given, name: ir.hashTierVariable, value: pinned.tier)
-	if arms then assigned(given, name: ir.trackDescendantsVariable, value: "{ir.armedDescendantsMark}{token}")
+	if arms then assigned(given, name: ir.trackDescendantsVariable, value: exitGateArm(token))
 	for assignment in assignments 'assignments'
 		assigned(given, name: assignedName(assignment), value: assignedValue(assignment))
 	end 'assignments'
@@ -590,11 +595,7 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 		wsl then break
 		wasmtime then kept = withoutModulePath(kept, module: start.module)
 	end 'runner'
-	match treeEnd 'treeEnd'
-		notAsked then requireUnasked(start.runner)
-		ended(processes) then pushProcesses(left, processes: processes)
-		notEnded(processes, reason) then pushUnended(left, processes: processes, reason: reason)
-	end 'treeEnd'
+	if not pushTreeEnd(left, treeEnd: treeEnd) then requireUnasked(start.runner)
 	for entry in held 'held'
 		left.push(entry.clone())
 	end 'held'
@@ -662,6 +663,17 @@ end 'messageSuffix'
 
 // A Linux program's exit status is its low 8 bits.
 let linuxExitStatusMax = 255 as ExitInt
+
+// pushTreeEnd adds to left what the end of a tree at its program's exit ended, with why that end did not end every one, and says
+// whether such an end was made.
+function pushTreeEnd(mutates left ast.StringList, treeEnd ExitTreeEnd) returns bool
+	match treeEnd 'treeEnd'
+		notAsked then return false
+		ended(processes) then pushProcesses(left, processes: processes)
+		notEnded(processes, reason) then pushUnended(left, processes: processes, reason: reason)
+	end 'treeEnd'
+	return true
+end 'pushTreeEnd'
 
 // pushProcesses adds a `<pid> <name>` entry of each process an end ended to left, as the frames of a program's own end name them.
 function pushProcesses(mutates left ast.StringList, processes DescendantProcessArray)

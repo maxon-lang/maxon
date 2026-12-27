@@ -273,6 +273,8 @@ type DapServer implements debugger.SessionClient
 	var launchRequest as Option with DapRequest
 	// test is the launched test, none for a launched program, all of whose output the client is shown.
 	var test as HeldTest
+	// programEnd is how the program ended, which the session tells of a launched test's (debugger.ProgramLaunch.endsTreeAtExit).
+	var programEnd as Option with debugger.ProgramEnd
 	var reader as Option with mxdbg.MxdbgReader
 	var asks as Array with debugger.SessionAsk
 	var answering as Option with DapRequest
@@ -288,7 +290,7 @@ type DapServer implements debugger.SessionClient
 	var exit as ExitCode
 
 	static function make(input jsonrpc.ClientInput.handle) returns DapServer
-		return DapServer{input: input.clone(), seq: 0, numbering: DapNumbering.make(true, columnsFrom1: true), phase: DapPhase.unlaunched, launch: Option.none, launchRequest: Option.none, test: HeldTest.none, reader: Option.none, asks: Array.create(0), answering: Option.none, collected: debugger.DebugReplies.create(0), breakPlan: Option.none, frames: Array.create(0), references: Array.create(0), trees: Array.create(0), editor: Array.create(0), nextBreakpointId: 0, stoppedGreen: Option.none, isOver: false, exit: dapSuccessExit}
+		return DapServer{input: input.clone(), seq: 0, numbering: DapNumbering.make(true, columnsFrom1: true), phase: DapPhase.unlaunched, launch: Option.none, launchRequest: Option.none, test: HeldTest.none, programEnd: Option.none, reader: Option.none, asks: Array.create(0), answering: Option.none, collected: debugger.DebugReplies.create(0), breakPlan: Option.none, frames: Array.create(0), references: Array.create(0), trees: Array.create(0), editor: Array.create(0), nextBreakpointId: 0, stoppedGreen: Option.none, isOver: false, exit: dapSuccessExit}
 	end 'make'
 
 	// launchAsked is whether a launch is to be started: the driver builds and starts it, then the session drives the adapter.
@@ -338,6 +340,10 @@ type DapServer implements debugger.SessionClient
 			self.settlement(reply, sources: sources)
 		end 'replies'
 	end 'settled'
+
+	function programEnded(mutates self, consumes ending debugger.ProgramEnd)
+		programEnd = Option.some(ending)
+	end 'programEnded'
 
 	function relayed(mutates self, consumes output StringArray)
 		let written = output.joined(separator: "")
@@ -866,15 +872,16 @@ type DapServer implements debugger.SessionClient
 	function ended(mutates self, code Option with Count)
 		phase = DapPhase.ended
 		self.showHeldOutput()
-		if test.isSome() and code.isSome() then self.giveVerdict(code.clone().unwrap())
+		if test.isSome() and code.isSome() then self.giveVerdict()
 		if code.isSome() then self.event("exited", body: exitedBody(code.clone().unwrap()))
 		self.event("terminated", body: "\{\}")
 	end 'ended'
 
 	// giveVerdict says what `maxon test` says of a launched test that did not pass, and gives its verdict.
-	function giveVerdict(mutates self, code Count)
+	function giveVerdict(mutates self)
+		if not programEnd.isSome() then panic("dap: the launched test's process ended, and the session did not tell how")
 		var held = exchange(test, value: HeldTest.none).unwrap()
-		let result = held.launched.judged(held.output.walk, code: code)
+		let result = held.launched.judged(held.output.walk, ending: programEnd.clone().unwrap())
 		if result.isFailure() 'failed'
 			let said = failureText(held.launched.tested.display, result: result, shown: result.said, color: false)
 			self.event("output", body: consoleBody(said.trimEnd()))

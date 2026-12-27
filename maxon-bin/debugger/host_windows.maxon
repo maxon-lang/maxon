@@ -139,6 +139,10 @@ type WindowsHost implements DebugHost
 		return child.unended.clone()
 	end 'unended'
 
+	function programEnd() returns Option with ProgramEnd
+		return child.programEnd.clone()
+	end 'programEnd'
+
 	function takeOutput(mutates self) returns StringArray
 		return child.takeOutput()
 	end 'takeOutput'
@@ -264,13 +268,18 @@ type WindowsHost implements DebugHost
 	end 'reported'
 
 	// exited is the end of the program, which also answers a break-in whose thread the end came before. The end's handles are the
-	// system's to close once the event is released.
+	// system's to close once the event is released. The end of the tree at the exit is made by the wait that sees the exit, and an end
+	// of the host's own before it takes its place, so a launch that asks for it waits for the exit first.
 	function exited(mutates self, exitCode DebuggeeExitCode) returns HostEvent
 		self.release()
 		process = Option.none
 		breakInFrom = Option.none
 		breaker = Option.none
-		child.finish()
+		if child.endsTreeAtExit 'judged'
+			_ = child.exitTaken()
+		end 'judged' else 'unjudged'
+			child.finish()
+		end 'unjudged'
 		return HostEvent.exited(try exitCode as Count otherwise panic("debugger: the exit code {exitCode} is no DWORD"))
 	end 'exited'
 

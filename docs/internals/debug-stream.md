@@ -37,6 +37,7 @@ the same length (2,162,816 bytes total). An entry at absolute cursor position `c
 | 96 | peak ring use |
 | 104 | schema version the producer announces |
 | 112 | 0 until the reader makes the segment's one doorbell, then 1 |
+| 120 | the start of the publisher's `ProcessIdentity`, whose id the segment's name carries: 0 until written. The publisher writes it before the magic for the sweep of ended rings ([What a ring leaves behind](#what-a-ring-leaves-behind)), and the producer does not read it |
 
 **Entry header**, one 64-bit word: bits 0–7 the event type, 8–15 flags (bit 8 of the word is *committed*),
 16–31 the entry's total size in bytes, 8-aligned, and 32–63 milliseconds since the start timestamp. An entry
@@ -126,27 +127,42 @@ A POSIX system keeps a segment's name and a doorbell's FIFO after their reader i
 `maxon monitor`, `debug --trace` and a traced spec run mark each ring they make (`scratch.claimRing`, `maxon-bin/scratch`). The
 mark is the file `<segment name>.ring` in the compiler's folder of temporary files (`<TMPDIR>/maxon-tmp`); it holds the
 segment's name and its maker's identity, `<pid>@<start>` (`ProcessIdentity`), one to a line. It is made, exclusively, before
-the segment and removed after the segment and the FIFO, and a name that a mark holds is not taken: the next serial is. The maker
+the segment and removed after the segment and the FIFO, and a name that a mark holds is not taken: the next serial is, to the
+last one, past which the claim is refused. The maker
 removes all three at its end, a signal's included (`monitor`, `spec-test`, `debug` and `dap` take SIGINT, SIGTERM and SIGHUP, or
 a console's events, as the order to end), but for a traced session of `debug` or `dap`, whose segment and FIFO go with the
 session and whose mark goes with the process.
 
 What a killed one leaves is removed by the next command that opens a ring and has the same temporary folder. Each mark of its
-pid space whose maker has ended is locked (`FileLock`, so that one sweep takes it), judged again, and removed with what it leads
-to, the mark last. A maker has ended where its identity no longer opens or has ended, so an id that now belongs to another program
-keeps no ring; a mark that is empty or cut short is judged by the id in its name alone, and a mark of another pid space is never
-judged. A Windows section and event go with their last handle, and there the sweep removes the marks. A ring whose mark is gone,
-as after a cleaner of temporary files, stays until a command of the same id takes its name.
+pid space whose maker has ended is locked (`FileLock`, so that one sweep takes it) and judged again. A maker has ended where its
+identity no longer opens or has ended; a mark that is empty or cut short holds no identity and is judged by the id in its name
+alone; a mark of another pid space is never judged, and one that the sweep may not open, as another user's, stays.
+
+A segment's name is machine-wide while its mark is one temporary folder's, so a maker of the same id under another temporary
+folder may have taken the name of an ended one. The sweep therefore opens the segment under the name, without making one, and
+reads whose its header says it is:
+
+| Under the name | What the sweep removes |
+| --- | --- |
+| a segment of the identity that the mark holds | the segment and the FIFO, then the mark |
+| a segment of another identity than the mark's | the mark alone |
+| a segment that names no publisher (killed, or still at work, before it wrote the word; or an older compiler's), or any segment beside a mark that holds no identity | where no process has the id in the name, the segment and the FIFO, then the mark; otherwise nothing, and a later sweep judges again |
+| no segment | the FIFO, then the mark, and the name too where no process has the id, since a segment not yet sized reads as none |
+
+The reading and the removal are two steps, so a maker of a reused id that publishes the name between them loses it. A Windows
+section and event go with their last handle, so there a removal takes only the mark. A ring whose mark is gone, as after a
+cleaner of temporary files, stays until a command of the same id takes its name.
 
 ## The monitor
 
-`maxon monitor` creates and seeds the segment — version, ring size, start timestamp, unclaimed claim, and
-magic written last so a half-written header is never seen — before it spawns the program with
+`maxon monitor` creates and seeds the segment — version, ring size, start timestamp, unclaimed claim, the start of its own
+identity, and magic written last so a half-written header is never seen — before it spawns the program with
 `MAXON_DEBUGSTREAM` naming it (`md<space>-<pid>-<serial>` via `segmentName` in
 `stdlib/system/pidspace/PidSpace.maxon`, which makes every name of this process that another may meet, so the name carries the pid space and fits the 31 bytes every system takes). On Linux and macOS a segment's
-name outlives a publisher that is killed, and only an ended process of this id and pid space can have left one of these names,
-so `publishTraceSegment` meets a name already taken (`createFailed`) by withdrawing it (`SharedSegment.withdraw`) and publishing
-once more; a second refusal refuses the trace. Such a name is one that no mark in this monitor's temporary folder leads to. On Windows a section ends with its last handle, so no name is left behind. It
+name and a doorbell's FIFO outlive a publisher that is killed, and only an ended process of this id and pid space can have left
+one of these names, so `publishTraceSegment` removes both (`scratch.withdrawRing`) before it publishes; a publish that is refused
+all the same, as over another user's leftover, refuses the trace. Such a leftover is one that no mark in this monitor's temporary
+folder leads to. On Windows a section ends with its last handle, so no name is left behind. It
 refuses a producer announcing another schema version. Only the program
 the monitor spawns reports into the ring; the processes that program starts report none.
 

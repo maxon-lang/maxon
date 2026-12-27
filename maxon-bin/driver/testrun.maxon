@@ -1352,9 +1352,6 @@ typealias ObservedList = Array with Observed
 // ended it, or it could not start, with the reason.
 union LaunchEnd
 	ran(status TerminationStatus)
-	// signalNotKnown is the end of a process that a debugger drove: the code that a shell reports for its end, which does not say
-	// whether a signal ended it.
-	signalNotKnown(code Count)
 	outlived
 	unstarted(problem String)
 end 'LaunchEnd'
@@ -1368,21 +1365,20 @@ type Launch
 	// leftovers are the entries the process left in its scratch directories, a line each.
 	var leftovers as ast.StringList
 	// exitLeft are the processes that the end of the process's tree at its exit ended (startedRun).
-	var exitLeft as ExitLeft
+	var exitLeft as ast.StringList
 
-	static function make(consumes ending LaunchEnd, consumes stderr String, consumes token String, consumes exitLeft ExitLeft) returns Launch
+	static function make(consumes ending LaunchEnd, consumes stderr String, consumes token String, consumes exitLeft ast.StringList) returns Launch
 		return Launch{ending: ending, stderr: stderr, token: token, leftovers: ast.StringList.create(0), exitLeft: exitLeft}
 	end 'make'
 
 	static function unstarted(reason String) returns Launch
-		return Launch.make(LaunchEnd.unstarted("{couldNotLaunchPrefix}{reason}"), stderr: "", token: "", exitLeft: ExitLeft.ended(ast.StringList.create(0)))
+		return Launch.make(LaunchEnd.unstarted("{couldNotLaunchPrefix}{reason}"), stderr: "", token: "", exitLeft: ast.StringList.create(0))
 	end 'unstarted'
 
 	function hitDeadline() returns bool
 		return match ending 'ending'
 			outlived gives true
 			ran or
-			signalNotKnown or
 			unstarted gives false
 		end 'ending'
 	end 'hitDeadline'
@@ -1391,7 +1387,6 @@ type Launch
 	function outsideTests(walk StreamWalk) returns String
 		return match ending 'ending'
 			ran or
-			signalNotKnown or
 			outlived gives walk.stray.joined(separator: "\n")
 			unstarted(problem) gives problem.clone()
 		end 'ending'
@@ -1401,7 +1396,6 @@ type Launch
 	function leaked(walk StreamWalk) returns bool
 		return match ending 'ending'
 			ran(status) gives endedItself(status, walk: walk) and target.shellExitCodeOf(status) as Count == backend.leakExitCode
-			signalNotKnown(code) gives walk.completed and code == backend.leakExitCode
 			outlived or
 			unstarted gives false
 		end 'ending'
@@ -1418,7 +1412,6 @@ type Launch
 	function deathReport(walk StreamWalk) returns Option with String
 		return match ending 'ending'
 			ran(status) gives Option.some(deathText(target.endWords(status), walk: walk)) if not endedItself(status, walk: walk) else Option.none
-			signalNotKnown(code) gives Option.some(deathText("ended with exit code {target.exitCodeText(code)}", walk: walk)) if not walk.completed else Option.none
 			outlived or
 			unstarted gives Option.none
 		end 'ending'
@@ -1600,9 +1593,9 @@ function runLaunch(plan LaunchPlan, directory String, select String, token Strin
 	let assignments = testProcessVariables(outside, inside: inside, compiler: plan.compiler, vector: plan.vector)
 	let started = startedRun(plan.exe, runner: TargetRunner.native, directory: directory, assignments: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: plan.timeoutMs, pins: plan.pins, token: token, runEnd: Option.none)
 	return match consumes started 'started'
-		exited(status, _, stderr, left) gives Launch.make(LaunchEnd.ran(status), stderr: stderr, token: token.clone(), exitLeft: ExitLeft.ended(left))
+		exited(status, _, stderr, left) gives Launch.make(LaunchEnd.ran(status), stderr: stderr, token: token.clone(), exitLeft: left)
 		unstarted(reason) gives Launch.unstarted(reason)
-		outlived(_, _, stderr) gives Launch.make(LaunchEnd.outlived, stderr: stderr, token: token.clone(), exitLeft: ExitLeft.ended(ast.StringList.create(0)))
+		outlived(_, _, stderr) gives Launch.make(LaunchEnd.outlived, stderr: stderr, token: token.clone(), exitLeft: ast.StringList.create(0))
 	end 'started'
 end 'runLaunch'
 
@@ -1832,12 +1825,9 @@ type StreamWalk
 	end 'endText'
 
 	// processEnded closes the walk of a process that has ended, and takes in what the end of its tree at its exit ended.
-	function processEnded(mutates self, left ExitLeft)
+	function processEnded(mutates self, entries ast.StringList)
 		self.close()
-		match left 'left'
-			ended(entries) then self.exitEnded(entries)
-			notKnown then return
-		end 'left'
+		self.exitEnded(entries)
 	end 'processEnded'
 
 	// exitEnded gives what the end of the process's tree at its exit ended to the test that began and never ended, which took the

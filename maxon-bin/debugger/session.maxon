@@ -302,6 +302,8 @@ export interface SessionClient
 	function answered(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
 	function settled(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
 	function relayed(mutates self, consumes output StringArray)
+	// programEnded is how the program ended, told before the settlement or the answer that says that it did (DebugHost.programEnd).
+	function programEnded(mutates self, consumes ending ProgramEnd)
 	function over() returns bool
 	function exitCode() returns ExitCode
 end 'SessionClient'
@@ -410,7 +412,7 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 				line(text) gives s.run(text)
 				terminate gives terminated(s)
 			end 'ask'
-			relayOutput(s, client: c)
+			relayProgram(s, client: c)
 			c.answered(replies, state: s.engine.state, sources: s.engine.sources)
 		end 'asks'
 	end 'messages'
@@ -433,11 +435,16 @@ function awaitedRead(mutates session DebugSession with H, mutates client Session
 	panic("debugger: the wait for a client's message ended without one")
 end 'awaitedRead'
 
-// relayOutput sends the client all that the program has written, what was held among it: before a settlement and before an answer.
-function relayOutput(mutates session DebugSession with H, mutates client SessionClient) uses H where H implements DebugHost
+// relayProgram sends the client all that the program has written, what was held among it, and how it ended where it has: before a
+// settlement and before an answer.
+function relayProgram(mutates session DebugSession with H, mutates client SessionClient) uses H where H implements DebugHost
 	let lines = session.takeOutput()
 	relayLines(session, client: client, lines: lines)
-end 'relayOutput'
+	match consumes session.engine.host.programEnd() 'end'
+		some(ending) then client.programEnded(ending)
+		none then break
+	end 'end'
+end 'relayProgram'
 
 function relayLines(mutates session DebugSession with H, mutates client SessionClient, consumes lines StringArray) uses H where H implements DebugHost
 	if lines.count() == 0 then return
@@ -446,7 +453,7 @@ function relayLines(mutates session DebugSession with H, mutates client SessionC
 end 'relayLines'
 
 function relaySettlement(mutates session DebugSession with H, mutates client SessionClient, consumes replies DebugReplies) uses H where H implements DebugHost
-	relayOutput(session, client: client)
+	relayProgram(session, client: client)
 	client.settled(replies, state: session.engine.state, sources: session.engine.sources)
 end 'relaySettlement'
 

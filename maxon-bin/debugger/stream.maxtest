@@ -227,6 +227,50 @@ test 'a segment that an ended process of this id left is withdrawn and published
 	if stuck.count() > 0 then panic("stream test: the publisher's directory keeps {stuck.count()} entries")
 end 'a segment that an ended process of this id left is withdrawn and published again'
 
+// The word of the header that says whose the ring is (docs/internals/debug-stream.md).
+let publisherStartWord = 120 as SegmentOffset
+
+let publisherSerial = 12 as SegmentSerial
+
+let doorLeftSerial = 13 as SegmentSerial
+
+// ownStart is the start of this process's identity, which its text gives after the id.
+function ownStart() returns String
+	match consumes scratch.ownIdentity() 'identity'
+		some(own) then return (try "{own}".cutPrefix("{own.pid}@") otherwise panic("stream test: the identity {own} does not start with its id")).clone()
+		none then panic("stream test: this process has no identity")
+	end 'identity'
+end 'ownStart'
+
+// publishedStartWord is the word of a published ring that says whose it is. The segment goes with the return, before the
+// word is held to anything, so that a failed case leaves nothing published.
+function publishedStartWord() returns SegmentWord
+	let segment = ring(publisherSerial)
+	return try segment.readWord(publisherStartWord) otherwise panic("stream test: the header lies past its segment")
+end 'publishedStartWord'
+
+test 'the header of a published segment holds the start of its publisher s identity'
+	let word = publishedStartWord()
+	if "{word}" != ownStart() then panic("stream test: the header says its publisher started at {word}, not {ownStart()}")
+end 'the header of a published segment holds the start of its publisher s identity'
+
+// expectDoorFileRemoved publishes over the file fifo at the doorbell of doorLeftSerial. The file and the segment are gone
+// before it judges, so that a failed case leaves neither.
+function expectDoorFileRemoved(fifo FilePath)
+	try File.writeText(fifo, content: "") otherwise panic("stream test: {fifo.path} cannot be written")
+	_ = ring(doorLeftSerial)
+	let stays = File.exists(fifo)
+	try File.delete(fifo) otherwise ignore
+	if stays then panic("stream test: the doorbell file {fifo.path} stays beside the segment published over it")
+end 'expectDoorFileRemoved'
+
+test 'publishing a segment removes the doorbell file that an ended process of this id left'
+	match consumes scratch.ringDoorFile(segmentName(doorLeftSerial)) 'door'
+		some(fifo) then expectDoorFileRemoved(fifo)
+		none then return
+	end 'door'
+end 'publishing a segment removes the doorbell file that an ended process of this id left'
+
 function listedNames() returns ast.StringList
 	var listed = ast.StringList.create(0)
 	listed.push("alpha")

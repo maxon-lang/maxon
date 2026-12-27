@@ -1,9 +1,9 @@
 // The consumer's side of the debug stream (docs/SUBSET.md, "The debug stream"), maxon's DebugStreamDecoder, which
 // `maxon monitor`, the spec runner's traced runs and `debug --trace` share: it publishes the shared segment and seeds its header
-// (the magic, the schema, the ring's size, the start in the producer's milliseconds, the producer's claim unclaimed) before the
-// program starts with MAXON_DEBUGSTREAM naming it, so that the program finds a whole header or none; it drains the ring's
-// committed entries in order and gives the read cursor back, so the producer reuses the room; and it decodes the log family's
-// entries into maxon's lines, the names of the program's __DebugStream.nameId calls read from the table its executable carries
+// (the magic, the schema, the ring's size, the start in the producer's milliseconds, the producer's claim unclaimed, and whose
+// the ring is) before the program starts with MAXON_DEBUGSTREAM naming it, so that the program finds a whole header or none;
+// it drains the ring's committed entries in order and gives the read cursor back, so the producer reuses the room; and it
+// decodes the log family's entries into maxon's lines, the names of the program's __DebugStream.nameId calls read from the table its executable carries
 // (MXDS_STRS), and the scheduler's family, which an --async-trace build writes (runtime/schedtrace.maxon), into lines of Go's
 // runtime/trace names. The wire format is maxon's, its scheduler's codes this runtime's, and the runtime's debug stream is its
 // producer. The memory manager's family is not decoded: no build here writes it.
@@ -159,26 +159,20 @@ export function publishTraceSegment(name String) returns SharedSegment throws Sh
 	try segment.writeWord(traceOffFlags, value: 0)
 	try segment.writeWord(traceOffProducerClaim, value: 0)
 	try segment.writeWord(traceOffStartTimestamp, value: traceNowMs())
+	try scratch.writeRingPublisher(segment)
 	// The magic last: a producer that finds it finds the rest of the header.
 	try segment.writeWord(0, value: traceMagic)
 	return segment
 end 'publishTraceSegment'
 
-// freshTraceSegment publishes name. A POSIX system keeps the name of a publisher that was killed, and only an ended process of
-// this id and pid space can have left a name segmentName made, so a name already taken is withdrawn and published once
-// more; a second refusal is the caller's. The marks' sweep (scratch.claimRing) does not reach a name whose mark is not in this
-// process's folder of temporary files, as one left under another TMPDIR, or whose mark a cleaner of temporary files removed.
+// freshTraceSegment publishes name once nothing stands under it. segmentName made it of this process's id and pid space, so
+// whoever left a segment or a doorbell's FIFO there has ended, and a POSIX system keeps both of a publisher that was killed. The
+// marks' sweep (scratch.claimRing) does not reach a name whose mark is not in this process's folder of temporary files, as one
+// left under another TMPDIR, or whose mark a cleaner of temporary files removed, and it leaves what it finds under a name that
+// another maker has taken. A publish that is refused all the same, as over another user's leftover, is the caller's.
 function freshTraceSegment(name String) returns SharedSegment throws SharedMemoryError
-	return try SharedSegment.publish(name, bytes: traceSegmentBytes) otherwise (e) 'taken'
-		match e 'why'
-			createFailed then break
-			mapFailed or
-			invalidName or
-			outOfBounds then throw e
-		end 'why'
-		try SharedSegment.withdraw(name)
-		return try SharedSegment.publish(name, bytes: traceSegmentBytes)
-	end 'taken'
+	scratch.withdrawRing(name)
+	return try SharedSegment.publish(name, bytes: traceSegmentBytes)
 end 'freshTraceSegment'
 
 // RingOpening is a ring this process published under a name it claimed (scratch.claimRing), or why it has none.

@@ -104,6 +104,9 @@ type ProgramChild
 	var billed as Option with Count
 	// unended is why the last end of the program's tree left part of it running, none where it left nothing and before any end.
 	var unended as Option with String
+	var endsTreeAtExit as bool
+	// programEnd is kept for a launch that asked for the end of the tree at its exit (DebugHost.programEnd).
+	var programEnd as Option with ProgramEnd
 
 	// start starts the executable as the debugger's child, with the launch's arguments, in its environment and working
 	// directory, and the debug stream on where a ring is given. A traced child is the debugger's to drive: Windows's debuggee, on
@@ -124,7 +127,7 @@ type ProgramChild
 		segment = Option.none
 		if trace.isFull() then segment = Option.some(trace.held().name.clone())
 		let environment = environmentOf(program, traceSegment: segment)
-		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+		var child = try StreamingSubprocess.spawnTraceable(Executable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: traced, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError(), endsTreeAtExit: program.endsTreeAtExit) otherwise (e) 'spawn'
 			return ChildStart.refused(LaunchRefusal.unstarted("the program cannot be started: {e.displayReason()}"))
 		end 'spawn'
 		let pump = try __ReadyPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
@@ -140,7 +143,7 @@ type ProgramChild
 			events or
 			inherited gives false
 		end 'output'
-		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none})
+		return ChildStart.started(ProgramChild{child: child, pump: ChildPump.over(pump, asWritten: asWritten), output: OutputSink.new(), trace: trace, program: identity, waits: SessionWaits.new(), ended: false, billed: Option.none, unended: Option.none, endsTreeAtExit: program.endsTreeAtExit, programEnd: Option.none})
 	end 'start'
 
 	// startProgram starts the launch's own executable as `start` does, refused where its spelling names no file.
@@ -298,24 +301,30 @@ type ProgramChild
 	function exitPolled(mutates self) returns Option with Count
 		return match child.pollExit() 'poll'
 			#if bootstrap(true)
-				exited(code) gives Option.some(self.finishedWith(code))
+				exited(code) gives Option.some(self.finishedWith(TerminationStatus.exited(code)))
 			#else
-				ended(status) gives Option.some(self.finishedWith(target.shellExitCodeOf(status) as ExitInt))
+				ended(status) gives Option.some(self.finishedWith(status))
 			#endif
 			running gives Option.none
 			reapedElsewhere gives panic("debugger: the program's exit was taken by another wait")
 		end 'poll'
 	end 'exitPolled'
 
-	// finishedWith reads what the reap billed before the finish releases the child, whose usage the release forgets.
-	function finishedWith(mutates self, code ExitInt) returns Count
+	// finishedWith reads what the reap billed and what the end of the tree at the exit ended before the finish releases the child,
+	// which forgets both.
+	function finishedWith(mutates self, status TerminationStatus) returns Count
 		billed = match child.usage().cpu 'cpu'
 			value(time) gives Option.some(time.total() as Count)
 			unsupported or
 			denied or
 			ended gives Option.none
 		end 'cpu'
+		if endsTreeAtExit 'judged'
+			let treeEnd = try child.exitTreeEnd() otherwise panic("debugger: the program's child was released before its exit was read")
+			programEnd = Option.some(ProgramEnd.make(status.clone(), treeEnd: treeEnd))
+		end 'judged'
 		self.finish()
+		let code = target.shellExitCodeOf(status) as ExitInt
 		return code as Count
 	end 'finishedWith'
 

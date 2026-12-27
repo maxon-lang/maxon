@@ -10,7 +10,23 @@ let SelectEndsEarly = "|2|"
 
 let SelectSetsExitCode = "|3|"
 
+let SelectLeavesProcessAtExit = "|4|"
+
+let SelectKillsItself = "|5|"
+
 let SetExitCode = 7 as DapNumber
+
+#if os(Windows)
+	let KilledWords = "exited with 1"
+
+	let KilledExitCode = 1 as DapNumber
+#else
+	let KilledWords = "ended by signal 9 (SIGKILL)"
+
+	let KilledExitCode = 137 as DapNumber
+#endif
+
+let LeftRunningAdvice = "; wait for the end of every process it starts before it ends, on its handle (the one its start gave, or `ProcessIdentity.open()`, then `waitExit`)\n"
 
 type JudgedSession implements DapSession
 	let arguments as String
@@ -60,8 +76,24 @@ test 'a launched test that leaves a process running is failed, as maxon test fai
 	let session = try judgedTest("process", select: SelectLeavesProcess)
 	try Expect.equal(session.verdict, expected: "failed", message: "a process left running fails the test; the adapter said: {session.said}")
 	try expectFailureSaid(session, label: "FAIL", name: "leaves a process running", lines: "  the test left 1 process running: ")
-	try Expect.contains(session.said, needle: "; wait for the end of every process it starts before it ends, on its handle (the one its start gave, or `ProcessIdentity.open()`, then `waitExit`)\n", message: "what `maxon test` says to do")
+	try Expect.contains(session.said, needle: LeftRunningAdvice, message: "what `maxon test` says to do")
 end 'a launched test that leaves a process running is failed, as maxon test fails it'
+
+test 'a launched test whose process ends with a process still running is told of it, as maxon test tells it'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("at-exit", select: SelectLeavesProcessAtExit)
+	try Expect.equal(session.verdict, expected: "errored", message: "a test that never ended did not pass; the adapter said: {session.said}")
+	try expectFailureSaid(session, label: "CRASHED", name: "leaves a process running and ends its process", lines: "  the test left 1 process running: ")
+	try Expect.contains(session.said, needle: LeftRunningAdvice, message: "what `maxon test` says to do")
+end 'a launched test whose process ends with a process still running is told of it, as maxon test tells it'
+
+test 'a launched test whose process is killed is errored, and is told how it ended, as maxon test tells it'
+	if not (try harness.sessionsRun()) then return
+	let session = try judgedTest("killed", select: SelectKillsItself)
+	try Expect.equal(session.verdict, expected: "errored", message: "a test that never ended did not pass; the adapter said: {session.said}")
+	try Expect.equal(session.exitCode, expected: KilledExitCode, message: "`exited` gives the code that a shell reports for the end")
+	try expectFailureSaid(session, label: "CRASHED", name: "kills its own process", lines: "  the test took its process down (the process {KilledWords}); end what a test starts, and wait for its end, before the test ends\n")
+end 'a launched test whose process is killed is errored, and is told how it ended, as maxon test tells it'
 
 test 'a launched test that leaves a file in its scratch directory is failed, as maxon test fails it'
 	if not (try harness.sessionsRun()) then return
