@@ -70,8 +70,7 @@ end 'strideOf'
 // nightCount is the lane's count of seeds of a night, none for a lane with no night or one that takes no seed.
 function nightCount(lane Lane) returns Option with Count
 	if not lane.night.isSome() then return Option.none
-	let night = lane.night.clone().unwrap()
-	return night.count.clone()
+	return lane.night.clone().unwrap().count()
 end 'nightCount'
 
 // fewerThan is the lane's count of a night where it is less than the stride, none for every other lane.
@@ -91,10 +90,11 @@ enum GateForm
 end 'GateForm'
 
 // NightForm is the processes of a lane's run in a night: a shard for each processor, shards that are given one processor each,
-// or one process that takes no range.
+// one shard that is given all of them, or one process that takes no range.
 enum NightForm
 	shards
 	pinnedShards
+	oneShard
 	seedless
 end 'NightForm'
 
@@ -112,7 +112,7 @@ end 'Forms'
 function formsOf(lane Lane) returns Forms
 	if not lane.first.isSome() then return Forms.make(GateForm.seedless, night: NightForm.seedless)
 	// A lane that spreads a run over the processors itself would oversubscribe them in a shard for each.
-	if lane.ownProcessors then return Forms.make(GateForm.alone, night: NightForm.pinnedShards)
+	if lane.ownProcessors then return Forms.make(GateForm.alone, night: NightForm.oneShard if lane.hasOneShard() else NightForm.pinnedShards)
 	return Forms.make(GateForm.shards, night: NightForm.shards)
 end 'formsOf'
 
@@ -182,7 +182,7 @@ end 'workflow'
 
 // seedEnvOf are the lines of a job's env that give its shards the night's first seed and the lane's count.
 function seedEnvOf(lane Lane, night Night, stride Count) returns StringArray
-	let from = "count" if night.count.clone().unwrap() == stride else "{lane.name}-count"
+	let from = "count" if night.count().unwrap() == stride else "{lane.name}-count"
 	return ["{envIndent}START: $\{\{ needs.prepare.outputs.start \}\}", "{envIndent}COUNT: $\{\{ needs.prepare.outputs.{from} \}\}"]
 end 'seedEnvOf'
 
@@ -198,17 +198,20 @@ function job(template Template, lane Lane, night Night, stride Count) returns St
 	let form = formsOf(lane).night
 	match form 'seeds'
 		shards or
-		pinnedShards then seedEnv = seedEnvOf(lane, night: night, stride: stride)
+		pinnedShards or
+		oneShard then seedEnv = seedEnvOf(lane, night: night, stride: stride)
 		seedless then runFills.push(Fill.line("lane", text: lane.name))
 	end 'seeds'
 	let procsEnv = match form 'processors'
 		pinnedShards gives ["{envIndent}MAXON_MAX_PROCS: \"1\""]
+		oneShard gives ["{envIndent}FUZZ_SHARDS: \"1\""]
 		shards or
 		seedless gives StringArray.create(0)
 	end 'processors'
 	let runShape = match form 'run'
 		shards or
-		pinnedShards gives ShapeName.shardsRun
+		pinnedShards or
+		oneShard gives ShapeName.shardsRun
 		seedless gives ShapeName.aloneRun
 	end 'run'
 	let run = try filled(template.shape(runShape), fills: runFills, inside: "the shape {runShape.rawValue}")
@@ -278,7 +281,7 @@ function lanesTest(lanes Lanes) returns String
 		if lane.night.isSome() 'night'
 			let night = lane.night.clone().unwrap()
 			var words = lane.runFlags(night.flags)
-			if night.count.isSome() then words.append([nightSeed.clone(), "--count={night.count.clone().unwrap()}"])
+			if night.count().isSome() then words.append([nightSeed.clone(), "--count={night.count().unwrap()}"])
 			nightly = "Option.some({list(words)})"
 		end 'night'
 		rows = "{rows}\trows.push(FuzzLaneRow.make(FuzzLane.{lane.name}, counts: {lane.counts}, gate: {list(gate)}, nightly: {nightly}))\n"
@@ -346,10 +349,11 @@ end 'document'
 function nightRow(lane Lane, night Night) returns String
 	let words = lane.runFlags(night.flags)
 	var seeds = "none"
-	if night.count.isSome() then seeds = "{night.count.clone().unwrap()}"
+	if night.count().isSome() then seeds = "{night.count().unwrap()}"
 	let processes = match formsOf(lane).night 'processes'
 		shards gives eachProcessor
 		pinnedShards gives "{eachProcessor}, `MAXON_MAX_PROCS=1`"
+		oneShard or
 		seedless gives oneProcess
 	end 'processes'
 	let hosts = match night.hosts 'hosts'

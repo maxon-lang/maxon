@@ -414,7 +414,9 @@ place the others build theirs, and every other host builds its own from the seed
 `bin/fuzzshards <compiler> <start> <count> <the lane's flags>` over the night's seeds, in bash on every host (Git for Windows' on
 Windows), with the compiler's path as the host names it (`maxon-bin/.maxon/maxon.exe` on Windows), which the action takes from
 `tools/scripts/lib/host-binaries.sh`. A lane that runs its seeds on every processor it is given sets `MAXON_MAX_PROCS=1`, since
-`fuzzshards` already starts a shard for each, and a lane that takes no seed runs in one process without `fuzzshards`. A Windows
+`fuzzshards` already starts a shard for each, but where its row says one shard (`nightly-shards`), which sets `FUZZ_SHARDS=1` and
+leaves that shard every processor: the scheduler lane's processes keep every harness that they have built, so one has the whole
+night's seeds. A lane that takes no seed runs in one process without `fuzzshards`. A Windows
 job sets git to keep line endings and to take long paths before its checkout, as `ci.yml`'s do. The lanes are jobs of their own,
 since each has a bound of its own and a job's name and `timeout-minutes` are fixed text (`bin/ci workflows`), with
 a bound on its fuzz step 15 minutes under the job's, so that a night that runs long ends the step as a failure and its artifact

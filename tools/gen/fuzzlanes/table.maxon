@@ -3,7 +3,7 @@
 let tablePath = "tools/fuzzshards/lanes.tsv"
 
 // columnNames are the columns of the table in order, as its header names them.
-let columnNames = ["lane", "counts", "own-procs", "gate-flags", "gate-first", "gate-count", "gate-hosts", "nightly-hosts", "nightly-flags", "nightly-count", "nightly-minutes"]
+let columnNames = ["lane", "counts", "own-procs", "gate-flags", "gate-first", "gate-count", "gate-hosts", "nightly-hosts", "nightly-flags", "nightly-count", "nightly-shards", "nightly-minutes"]
 
 let laneColumn = 0 as Count
 
@@ -25,11 +25,18 @@ let nightlyFlagsColumn = 8 as Count
 
 let nightlyCountColumn = 9 as Count
 
-let nightlyMinutesColumn = 10 as Count
+let nightlyShardsColumn = 10 as Count
+
+let nightlyMinutesColumn = 11 as Count
 
 let yesWord = "yes"
 
 let noWord = "no"
+
+// oneShardWord and eachShardWord are what nightly-shards says: one shard on all of the processors, or one for each.
+let oneShardWord = "one"
+
+let eachShardWord = "each"
 
 // standardLane is the lane that a run with no lane's flag has.
 let standardLane = "standard"
@@ -53,17 +60,35 @@ enum NightlyHosts
 	services = "services"
 end 'NightlyHosts'
 
-// Night is a lane's nightly job: where it runs, the flags after the lane's own, the count of seeds of a night (none for a lane
-// that takes no seed) and the job's bound in minutes.
+// NightSeeds are the seeds of a night of a lane that takes one: how many, and whether one shard has them all.
+type NightSeeds
+	var count as Count
+	var inOneShard as bool
+
+	static function make(count Count, inOneShard bool) returns NightSeeds
+		return NightSeeds{count: count, inOneShard: inOneShard}
+	end 'make'
+end 'NightSeeds'
+
+// Night is a lane's nightly job: where it runs, the flags after the lane's own, the seeds of a night (none for a lane that takes
+// no seed) and the job's bound in minutes.
 type Night
 	var hosts as NightlyHosts
 	var flags as StringArray
-	var count as Option with Count
+	var seeds as Option with NightSeeds
 	var minutes as Count
 
-	static function make(hosts NightlyHosts, consumes flags StringArray, consumes count Option with Count, minutes Count) returns Night
-		return Night{hosts: hosts, flags: flags, count: count, minutes: minutes}
+	static function make(hosts NightlyHosts, consumes flags StringArray, consumes seeds Option with NightSeeds, minutes Count) returns Night
+		return Night{hosts: hosts, flags: flags, seeds: seeds, minutes: minutes}
 	end 'make'
+
+	// count is how many seeds a night has, none for a lane that takes no seed.
+	function count() returns Option with Count
+		return match seeds 'seeds'
+			some(held) gives Option.some(held.count)
+			none gives Option.none
+		end 'seeds'
+	end 'count'
 end 'Night'
 
 // Lane is a row of the table. first is the gate's first seed, none for a lane that takes no seed.
@@ -104,6 +129,15 @@ type Lane
 		return words
 	end 'gateWords'
 
+	// hasOneShard is whether the lane's night runs in one shard.
+	function hasOneShard() returns bool
+		if not night.isSome() then return false
+		return match night.clone().unwrap().seeds 'seeds'
+			some(held) gives held.inOneShard
+			none gives false
+		end 'seeds'
+	end 'hasOneShard'
+
 	function step() returns String
 		if name == standardLane then return "fuzz"
 		return "fuzz {name}"
@@ -129,6 +163,8 @@ export union FuzzLanesError implements Error
 	nightlyMissing(line Count, column String)
 	nightlyUnwanted(line Count, column String)
 	seedless(line Count, first String, count String)
+	shardless(line Count, column String)
+	oneShard(line Count)
 	shortBound(line Count, minutes Count)
 	noNightSeeds
 	targetTable(error targets.TableError)
@@ -156,6 +192,8 @@ export union FuzzLanesError implements Error
 			nightlyMissing(line, column) gives "{tablePath}:{line}: {column} is {tsv.noneCell} where nightly-hosts names a night's hosts: give it, or write {tsv.noneCell} in nightly-hosts"
 			nightlyUnwanted(line, column) gives "{tablePath}:{line}: {column} is given where nightly-hosts is {tsv.noneCell}: write {tsv.noneCell}, or name the night's hosts"
 			seedless(line, first, count) gives "{tablePath}:{line}: gate-first is {first} and nightly-count is {count}: a lane that takes a seed gives both, and a lane that takes none writes {tsv.noneCell} in both"
+			shardless(line, column) gives "{tablePath}:{line}: {column} is given where nightly-count is {tsv.noneCell}: write {tsv.noneCell}, since a night with no seeds has no shards"
+			oneShard(line) gives "{tablePath}:{line}: nightly-shards is {oneShardWord} where own-procs is {noWord}, so the night would run on one processor: write {eachShardWord}"
 			shortBound(line, minutes) gives "{tablePath}:{line}: nightly-minutes is {minutes}, and the fuzz step has {buildMinutes} less than its job: write more than {buildMinutes}"
 			noNightSeeds gives "{tablePath}: no lane gives a nightly-count, so a night has no range of seeds"
 			targetTable(error) gives error.text()
@@ -199,21 +237,22 @@ function readLane(row tsv.Row) returns Lane throws FuzzLanesError
 		throw FuzzLanesError.cell(error)
 	end 'shape'
 	let name = row.column(laneColumn)
-	let counts = try choiceOf(row, at: countsColumn)
+	let counts = try choiceOf(row, at: countsColumn, first: yesWord, second: noWord)
 	if name == standardLane and not counts then throw FuzzLanesError.uncountedStandard(row.line)
-	let ownProcessors = try choiceOf(row, at: ownProcessorsColumn)
+	let ownProcessors = try choiceOf(row, at: ownProcessorsColumn, first: yesWord, second: noWord)
 	let first = try optionalNumber(row, at: gateFirstColumn)
 	let gateCount = try numberAt(row, at: gateCountColumn)
 	let gateHosts = try gateHostsOf(row)
-	let night = try nightOf(row, seeded: first.isSome())
+	let night = try nightOf(row, seeded: first.isSome(), ownProcessors: ownProcessors)
 	return Lane.make(name, counts: counts, ownProcessors: ownProcessors, gateFlags: tsv.words(row.column(gateFlagsColumn)), first: first, gateCount: gateCount, gateHosts: gateHosts, night: night, line: row.line)
 end 'readLane'
 
-// nightOf is the nightly job of a row, none where nightly-hosts is none; seeded is whether the lane takes a seed.
-function nightOf(row tsv.Row, seeded bool) returns Option with Night throws FuzzLanesError
+// nightOf is the nightly job of a row, none where nightly-hosts is none; seeded is whether the lane takes a seed, and ownProcessors
+// whether it spreads a run over the processors itself.
+function nightOf(row tsv.Row, seeded bool, ownProcessors bool) returns Option with Night throws FuzzLanesError
 	let word = row.column(nightlyHostsColumn)
 	if word == tsv.noneCell 'never'
-		for column in [nightlyFlagsColumn, nightlyCountColumn, nightlyMinutesColumn] 'unwanted'
+		for column in [nightlyFlagsColumn, nightlyCountColumn, nightlyShardsColumn, nightlyMinutesColumn] 'unwanted'
 			if row.column(column) != tsv.noneCell then throw FuzzLanesError.nightlyUnwanted(row.line, column: columnName(column))
 		end 'unwanted'
 		return Option.none
@@ -224,15 +263,29 @@ function nightOf(row tsv.Row, seeded bool) returns Option with Night throws Fuzz
 	if minutes <= buildMinutes then throw FuzzLanesError.shortBound(row.line, minutes: minutes)
 	let count = try optionalNumber(row, at: nightlyCountColumn)
 	if count.isSome() != seeded then throw FuzzLanesError.seedless(row.line, first: row.column(gateFirstColumn), count: row.column(nightlyCountColumn))
-	return Option.some(Night.make(hosts, flags: tsv.words(row.column(nightlyFlagsColumn)), count: count, minutes: minutes))
+	let seeds = try nightSeedsOf(row, count: count, ownProcessors: ownProcessors)
+	return Option.some(Night.make(hosts, flags: tsv.words(row.column(nightlyFlagsColumn)), seeds: seeds, minutes: minutes))
 end 'nightOf'
+
+// nightSeedsOf are the seeds of a row's night, of which its nightly-count says how many.
+function nightSeedsOf(row tsv.Row, consumes count Option with Count, ownProcessors bool) returns Option with NightSeeds throws FuzzLanesError
+	let shardless = row.column(nightlyShardsColumn) == tsv.noneCell
+	if not count.isSome() 'seedless'
+		if not shardless then throw FuzzLanesError.shardless(row.line, column: columnName(nightlyShardsColumn))
+		return Option.none
+	end 'seedless'
+	if shardless then throw FuzzLanesError.nightlyMissing(row.line, column: columnName(nightlyShardsColumn))
+	let inOneShard = try choiceOf(row, at: nightlyShardsColumn, first: oneShardWord, second: eachShardWord)
+	if inOneShard and not ownProcessors then throw FuzzLanesError.oneShard(row.line)
+	return Option.some(NightSeeds.make(count.unwrap(), inOneShard: inOneShard))
+end 'nightSeedsOf'
 
 function columnName(column Count) returns String
 	return (try columnNames.get(column) otherwise panic("fuzzlanes: a column past the table's")).clone()
 end 'columnName'
 
-function choiceOf(row tsv.Row, at Count) returns bool throws FuzzLanesError
-	return try row.choice(at, first: yesWord, second: noWord) otherwise (error) 'refused'
+function choiceOf(row tsv.Row, at Count, first String, second String) returns bool throws FuzzLanesError
+	return try row.choice(at, first: first, second: second) otherwise (error) 'refused'
 		throw FuzzLanesError.cell(error)
 	end 'refused'
 end 'choiceOf'
