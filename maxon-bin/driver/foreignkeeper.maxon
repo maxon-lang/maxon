@@ -1,0 +1,284 @@
+// What a session of the language server keeps in memory of the C libraries that its projects list: of each entry what its header
+// and its library say, until one of the paths that this rests on, present or absent, has moved. It writes no file. A reading takes
+// up to seconds, so it goes beside the checks (lsp.HeaderReading), and a check compares with what is kept as it begins.
+
+// KeptFound is what is kept of an entry.
+union KeptFound
+	// agreed are the two facts of an agreement that a build kept, by which nothing is lacking and nothing differs.
+	agreed(declared table.Digest, crossing table.Digest)
+	read(reading ForeignReading)
+	// refused is a header or a library that is not to be read, with what a build of the entry says of it.
+	refused(errors diag.ErrorList)
+end 'KeptFound'
+
+type KeptLook
+	var found as KeptFound
+	var places as frozen with project.RestedPlaces
+
+	static function make(consumes found KeptFound, consumes places frozen with project.RestedPlaces) returns Self
+		return Self{found: found, places: places}
+	end 'make'
+end 'KeptLook'
+
+typealias HeldLook = Option with frozen with KeptLook
+
+typealias HeldLooks = Array with HeldLook
+
+type NamedLook
+	var key as String
+	var look as frozen with KeptLook
+
+	static function make(consumes key String, consumes look frozen with KeptLook) returns Self
+		return Self{key: key, look: look}
+	end 'make'
+end 'NamedLook'
+
+typealias NamedLooks = Array with NamedLook
+
+// LookAsker is a checker of the session, with the keys of the entries that its last check compared.
+type LookAsker
+	var ident as Count
+	var keys as StringArray
+
+	static function make(ident Count, consumes keys StringArray) returns Self
+		return Self{ident: ident, keys: keys}
+	end 'make'
+end 'LookAsker'
+
+typealias LookAskers = Array with LookAsker
+
+// ForeignKeeper keeps a look for as long as a checker asks for its entry, one for all that ask for it.
+service ForeignKeeper has stopPolicy Drain
+	var looks as NamedLooks
+	var askers as LookAskers
+	var joined as Count
+
+	static function create() returns Self
+		return Self{looks: NamedLooks.create(0), askers: LookAskers.create(0), joined: 0}
+	end 'create'
+
+	// joins is the name of a new checker.
+	export function joins(mutates self) returns Count
+		joined = table.successor(joined)
+		return joined
+	end 'joins'
+
+	// asks is the look kept of each of keys, the entries that the checker ident compares from now on. Only here is a look dropped:
+	// a project whose settings changed leaves before the one in its place asks.
+	export function asks(mutates self, ident Count, consumes keys StringArray) returns HeldLooks
+		var kept = HeldLooks.create(0)
+		for key in keys 'keys'
+			kept.push(self.lookAt(key))
+		end 'keys'
+		askers = askers.clone().filter(function(asker LookAsker) gives asker.ident != ident)
+		askers.push(LookAsker.make(ident, keys: keys))
+		self.dropUnasked()
+		return kept
+	end 'asks'
+
+	// keep keeps look, the newest of its entry, unless the last that asked for it went while it was read.
+	export function keep(mutates self, consumes key String, consumes look frozen with KeptLook)
+		if not self.isAsked(key) then return
+		var others = NamedLooks.create(0)
+		for held in looks 'others'
+			if held.key != key then others.push(held.clone())
+		end 'others'
+		others.push(NamedLook.make(key, look: look))
+		looks = others
+	end 'keep'
+
+	// leaves forgets the checker ident, which is gone.
+	export function leaves(mutates self, ident Count)
+		askers = askers.clone().filter(function(asker LookAsker) gives asker.ident != ident)
+	end 'leaves'
+
+	function lookAt(key String) returns HeldLook
+		for held in looks 'looks'
+			if held.key == key then return Option.some(share(held.look))
+		end 'looks'
+		return Option.none
+	end 'lookAt'
+
+	function isAsked(key String) returns bool
+		return askers.containsWhere(function(asker LookAsker) gives asker.keys.contains(key))
+	end 'isAsked'
+
+	function dropUnasked(mutates self)
+		var asked = NamedLooks.create(0)
+		for held in looks 'looks'
+			if self.isAsked(held.key) then asked.push(held.clone())
+		end 'looks'
+		looks = asked
+	end 'dropUnasked'
+end 'ForeignKeeper'
+
+// ServedEntry is an entry that a project of the session is compiled with for its target. key names all that a reading of it
+// follows from but the files.
+type ServedEntry
+	var entry as projectfile.ForeignEntry
+	var line as GenerationLine
+	var key as String
+
+	static function make(entry projectfile.ForeignEntry, consumes line GenerationLine, consumes key String) returns Self
+		return Self{entry: entry.clone(), line: line, key: key}
+	end 'make'
+end 'ServedEntry'
+
+typealias ServedEntries = Array with ServedEntry
+
+// servedEntries are the entries of options for its target, each with its declarations at the path by which a check of the program at
+// place reads them.
+function servedEntries(options Options, place ProgramPlace) returns ServedEntries
+	var served = ServedEntries.create(0)
+	for entry in options.foreignLibraries 'entries'
+		let asked = lineFor(entry, target: options.target)
+		if not entry.isFor(options.target) or not asked.isSome() then continue 'entries'
+		var line = asked.unwrap()
+		line.output = pathInProgram(place, path: entry.output)
+		served.push(ServedEntry.make(entry, line: line, key: lookKey(entry, target: options.target)))
+	end 'entries'
+	return served
+end 'servedEntries'
+
+let keySeparator = "\n"
+
+function lookKey(entry projectfile.ForeignEntry, target ast.Target) returns String
+	var parts = [target.name(), entry.projectFile.clone(), entry.name.clone(), entry.header.clone(), entry.library.clone(), entry.output.clone()]
+	for only in entry.only 'only'
+		parts.push("only {only}")
+	end 'only'
+	for directory in entry.includes 'includes'
+		parts.push("in {directory}")
+	end 'includes'
+	for macro in entry.macros 'macros'
+		parts.push("with {macro}")
+	end 'macros'
+	return parts.joined(separator: keySeparator)
+end 'lookKey'
+
+// OwedReading is an entry of which nothing is kept that a check can compare with. whole is where the declarations or the program are
+// not those of the agreement that is kept, so that the header itself is to be read.
+type OwedReading
+	var served as ServedEntry
+	var whole as bool
+
+	static function make(served ServedEntry, whole bool) returns Self
+		return Self{served: served.clone(), whole: whole}
+	end 'make'
+end 'OwedReading'
+
+typealias OwedReadings = Array with OwedReading
+
+// StoppableHeaders is the disk as the reader of headers asks it for a session, whose gates hold each read. Once stop is asked for,
+// every file is unreadable, which ends the reading at the next one that it asks for: what it then gives is dropped.
+type StoppableHeaders implements cheader.HeaderFiles
+	var gates as project.WorkGates
+	var stop as projectfile.StopRequest.handle
+
+	static function make(gates project.WorkGates, stop projectfile.StopRequest.handle) returns Self
+		return Self{gates: gates.clone(), stop: stop.clone()}
+	end 'make'
+
+	function read(path String, most Count) returns cheader.FileAnswer
+		let name = ast.lastComponent(path)
+		while not stop.isStopRequested() and gates.holdsHeaderOf(name) 'held'
+			continue 'held'
+		end 'held'
+		if stop.isStopRequested() then return cheader.FileAnswer.unreadable("the session no longer asks for it")
+		return DiskHeaders.make().read(path, most: most)
+	end 'read'
+end 'StoppableHeaders'
+
+// ReadingEnd is what one attempt to read an entry gave, none where a file moved under it, and what it learned of the disk.
+type ReadingEnd
+	var look as HeldLook
+	var learned as project.DiskRecord
+
+	static function make(consumes look HeldLook, consumes learned project.DiskRecord) returns Self
+		return Self{look: look, learned: learned}
+	end 'make'
+end 'ReadingEnd'
+
+// lookedUpAnew reads what owed asks for, with places read through walk.
+function lookedUpAnew(owed OwedReading, options Options, consumes headers StoppableHeaders, mutates walk project.Walk) returns HeldLook
+	let line = owed.served.line.clone()
+	var places = project.RestedPlaces.new()
+	// Before either is looked for: one that comes later has then moved.
+	places.keepFile(line.header, walk: walk)
+	places.keepFile(line.library, walk: walk)
+	if not owed.whole 'agreement'
+		match agreementBefore(line, options: options, use: AgreementUse.read).standing 'standing'
+			holds(agreement, _) then return settledLook(KeptFound.agreed(agreement.declared.clone(), crossing: agreement.crossing.clone()), asked: agreement.asked, places: places, walk: walk)
+			reads then break
+		end 'standing'
+	end 'agreement'
+	var errs = diag.ErrorList.create(0)
+	let found = try foreignReadingOf(line, headers: headers) otherwise (refusal) 'unwritable'
+		errs.push(refusal.diagnostic())
+		return Option.some(freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places))))
+	end 'unwritable'
+	return match consumes found 'found'
+		read(reading) gives settledLook(KeptFound.read(reading.clone()), asked: reading.askedPaths(), places: places, walk: walk)
+		refused(refusal) gives refusedLookOf(refusal, owed: owed, options: options, places: places)
+	end 'found'
+end 'lookedUpAnew'
+
+function refusedLookOf(consumes refusal PlanRefusal, owed OwedReading, options Options, consumes places project.RestedPlaces) returns HeldLook
+	var errs = diag.ErrorList.create(0)
+	addRefusal(errs, entry: owed.served.entry, target: options.target.name(), refusal: refusal)
+	return Option.some(freeze(KeptLook.make(KeptFound.refused(errs), places: freeze(places))))
+end 'refusedLookOf'
+
+// settledLook is the look of found, which rests on asked, or none where one of them changed as it was read.
+function settledLook(consumes found KeptFound, asked cheader.AskedPaths, consumes places project.RestedPlaces, mutates walk project.Walk) returns HeldLook
+	var kept = places
+	if not keepsAsked(kept, asked: asked, walk: walk) then return Option.none
+	return Option.some(freeze(KeptLook.make(found, places: freeze(kept))))
+end 'settledLook'
+
+// keepsAsked keeps in places the readings of asked, read before, and is whether each still holds what it held. The places are read
+// first and the files again after them, so a file that changes at any time has either changed here or moves later.
+function keepsAsked(mutates places project.RestedPlaces, asked cheader.AskedPaths, mutates walk project.Walk) returns bool
+	for each in asked 'places'
+		places.keepFile(each.path, walk: walk)
+	end 'places'
+	let headers = DiskHeaders.make()
+	let libraries = HostLibraryFileSystem.make()
+	for each in asked 'asked'
+		// Of what is not known to have been read, no look finds the same.
+		if each.held.isSame(each.held) and pathChange(each, headers: headers, libraries: libraries).isSome() then return false
+	end 'asked'
+	return true
+end 'keepsAsked'
+
+// ForeignHeaderReading reads what the last whole check of a project owes, for the keeper of the session.
+type ForeignHeaderReading implements lsp.HeaderReading
+	var owed as OwedReadings
+	var options as Options
+	var gates as project.WorkGates
+	var keeper as ForeignKeeper.handle
+
+	static function make(owed OwedReadings, options Options, gates project.WorkGates, keeper ForeignKeeper.handle) returns Self
+		return Self{owed: owed.clone(), options: options.clone(), gates: gates.clone(), keeper: keeper.clone()}
+	end 'make'
+
+	function read(stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle)
+		let work = spawn ForeignWork.create()
+		for each in owed 'owed'
+			self.readOne(each, work: work.handle, stop: stop, records: records)
+		end 'owed'
+		work.stop()
+	end 'read'
+
+	// readOne reads the entry of asked until no file moves under the reading, or stop is asked for, which drops it.
+	function readOne(asked OwedReading, work ForeignWork.handle, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle)
+		while not stop.isStopRequested() 'attempts'
+			let view = await (try records.view() otherwise panic("driver: the record of the disk ended before a reading of headers"))
+			var ended = await (try work.reads(asked.clone(), options: options.clone(), headers: StoppableHeaders.make(gates, stop: stop), view: view) otherwise panic("driver: the service of a reading of headers ended before it"))
+			try records.learn(exchange(ended.learned, value: project.DiskRecord.new())) otherwise panic("driver: the record of the disk ended before a reading of headers")
+			if stop.isStopRequested() or not ended.look.isSome() then continue 'attempts'
+			try keeper.keep(asked.served.key.clone(), look: ended.look.clone().unwrap()) otherwise panic("driver: the keeper of the headers ended before a reading of them")
+			return
+		end 'attempts'
+	end 'readOne'
+end 'ForeignHeaderReading'

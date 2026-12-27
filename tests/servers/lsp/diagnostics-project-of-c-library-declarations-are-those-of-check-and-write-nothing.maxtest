@@ -1,0 +1,223 @@
+// What the server publishes of the C libraries that the build of a project lists, and that it writes nothing to say it.
+
+let LacksAtTheType = "E3938@0"
+
+let DiffersAtTheFunction = "E3937@1"
+
+let NothingPublished = ""
+
+let EveryRow = "\tforeign function total_of_every_row(a CInt) returns CInt\n"
+
+let WideTotalHeader = "int total(int a, long long b);\n"
+
+// A header whose one function is of another that it includes, looked for in two directories.
+let IncludingHeader = "#include <part.h>\n"
+
+let FirstPartName = "c/first/part.h"
+
+let SecondPartName = "c/second/part.h"
+
+test 'declarations that lack a function are reported at the foreign type, until the buffer completes them'
+	let build = cli.ForeignBuild.stagedIn("lsp-lacks", header: cli.BothTotalsHeader, more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let before = build.found()
+	var session = try ForeignSession.over([build.clone()], what: "the declarations that lack a function")
+	try session.opens(declarations)
+	let said = try session.publishes(declarations, codes: LacksAtTheType)
+	try session.types(declarations, content: cli.declaredTotals("{cli.TotalRow}{EveryRow}"))
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	try session.types(declarations, content: cli.declaredTotals(cli.TotalRow))
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	try session.ends()
+	try expectSaid(said, wanted: ["`Total`", harness.StagedProjectFileName, "`total_of_every_row`", "`maxon build`"])
+	try build.expectAsFound(before, what: "the session")
+	try expectNoAgreementFolder(build)
+	build.discard()
+end 'declarations that lack a function are reported at the foreign type, until the buffer completes them'
+
+test 'declarations that lack a function are reported while another file is open, until the disk completes them'
+	let build = cli.ForeignBuild.stagedIn("lsp-lacks-on-disk", header: cli.BothTotalsHeader, more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	var session = try ForeignSession.over([build.clone()], what: "the declarations that the disk completes")
+	try session.opens(build.path(cli.ForeignMainName))
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	build.write(cli.ForeignDeclarationsName, content: cli.declaredTotals("{cli.TotalRow}{EveryRow}"))
+	try session.notices(declarations, change: WatchedFileChange.changed)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	try session.ends()
+	build.discard()
+end 'declarations that lack a function are reported while another file is open, until the disk completes them'
+
+test 'a file of declarations that is not there is reported at the project file, until a build beside the session writes it'
+	let build = cli.ForeignBuild.stagedIn("lsp-new", header: cli.BothTotalsHeader)
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let described = build.path(harness.StagedProjectFileName)
+	var session = try ForeignSession.over([build.clone()], what: "the declarations that a build writes")
+	try session.opens(build.path(cli.ForeignCallerName))
+	let said = try session.publishes(described, codes: LacksAtTheType)
+	let written = File.exists(declarations)
+	_ = try build.built("the build beside the session")
+	try session.notices(declarations, change: WatchedFileChange.created)
+	_ = try session.publishes(described, codes: NothingPublished)
+	try session.ends()
+	try Expect.isFalse(written, message: "the session wrote the declarations")
+	try expectSaid(said, wanted: ["`Total`", cli.ForeignDeclarationsName, "`total`", "`total_of_every_row`", "`maxon build`"])
+	build.discard()
+end 'a file of declarations that is not there is reported at the project file, until a build beside the session writes it'
+
+test 'a file of declarations that is not there is reported in the open project file and leaves its callers clean'
+	let build = cli.ForeignBuild.stagedIn("lsp-new-open", header: cli.BothTotalsHeader)
+	let described = build.path(harness.StagedProjectFileName)
+	let caller = build.path(cli.ForeignCallerName)
+	let before = build.found()
+	var session = try ForeignSession.over([build.clone()], what: "the open project file")
+	try session.opens(described)
+	_ = try session.publishes(described, codes: LacksAtTheType)
+	try session.opens(caller)
+	_ = try session.publishes(caller, codes: NothingPublished)
+	// The project file's own check publishes it whole again.
+	try session.types(described, content: "\n{build.text(harness.StagedProjectFileName)}")
+	_ = try session.publishes(described, codes: LacksAtTheType)
+	try session.ends()
+	try build.expectAsFound(before, what: "the session")
+	build.discard()
+end 'a file of declarations that is not there is reported in the open project file and leaves its callers clean'
+
+test 'a declaration that differs from its header is reported at the declaration once the header changes, with no notice of it'
+	let build = cli.ForeignBuild.stagedIn("lsp-differs", more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	_ = try build.built("the build before the header changed")
+	var session = try ForeignSession.over([build.clone()], what: "the declaration that differs")
+	try session.opens(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	build.write(cli.ForeignHeaderName, content: WideTotalHeader)
+	_ = try session.asks(declarations)
+	let said = try session.publishes(declarations, codes: DiffersAtTheFunction)
+	try session.types(declarations, content: "// The totals.\n{build.text(cli.ForeignDeclarationsName)}")
+	_ = try session.publishes(declarations, codes: "E3937@2")
+	build.write(cli.ForeignHeaderName, content: cli.OneTotalHeader)
+	_ = try session.asks(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	try session.ends()
+	try expectSaid(said, wanted: ["'total' differs from ", "total.h:1: parameter 2 'b' is CInt here and long long there", harness.StagedProjectFileName])
+	build.discard()
+end 'a declaration that differs from its header is reported at the declaration once the header changes, with no notice of it'
+
+test 'a header that appears earlier in the search is the one that the declarations are held to'
+	let project = cli.foreignProject(cli.totalEntry(", includes: [\"c/first\", \"c/second\"]"))
+	let more = [harness.TreeFile.make(SecondPartName, content: cli.BothTotalsHeader), harness.TreeFile.make("c/first/other.h", content: "\n"), harness.TreeFile.make(cli.ForeignDeclarationsName, content: cli.declaredTotals(cli.TotalRow))]
+	let build = cli.ForeignBuild.stagedIn("lsp-appears", header: IncludingHeader, project: project, more: more)
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	var session = try ForeignSession.over([build.clone()], what: "the header that appears earlier")
+	try session.opens(declarations)
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	build.write(FirstPartName, content: cli.OneTotalHeader)
+	_ = try session.asks(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	harness.removeFile(build.path(FirstPartName))
+	_ = try session.asks(declarations)
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	try session.ends()
+	build.discard()
+end 'a header that appears earlier in the search is the one that the declarations are held to'
+
+test 'an entry whose header is gone is reported at the project file, until the header is back'
+	let build = cli.ForeignBuild.stagedIn("lsp-no-header", more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let described = build.path(harness.StagedProjectFileName)
+	let text = build.text(cli.ForeignDeclarationsName)
+	var session = try ForeignSession.over([build.clone()], what: "the header that goes and comes")
+	try session.opens(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	harness.removeFile(build.path(cli.ForeignHeaderName))
+	_ = try session.asks(declarations)
+	let said = try session.publishes(described, codes: "E3939@0")
+	// The program's own errors are still the program's.
+	try session.types(declarations, content: "{text}\nexport function broken() returns Count\n\treturn missing()\nend 'broken'\n")
+	_ = try session.publishes(declarations, codes: "E3004@5")
+	try session.types(declarations, content: text)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	build.write(cli.ForeignHeaderName, content: cli.OneTotalHeader)
+	_ = try session.asks(declarations)
+	_ = try session.publishes(described, codes: NothingPublished)
+	try session.ends()
+	try expectSaid(said, wanted: ["`Total`", "total.h"])
+	build.discard()
+end 'an entry whose header is gone is reported at the project file, until the header is back'
+
+test 'a header that cannot be read is reported in the header, at its place'
+	let build = cli.ForeignBuild.stagedIn("lsp-bad-header", header: "int total(int a, int b);\n#error not for this compiler\n", more: cli.declaring(cli.TotalRow))
+	let before = build.found()
+	var session = try ForeignSession.over([build.clone()], what: "the header with an error")
+	try session.opens(build.path(cli.ForeignDeclarationsName))
+	let said = try session.publishes(build.path(cli.ForeignHeaderName), codes: "E3939@1")
+	try session.ends()
+	try expectSaid(said, wanted: ["not for this compiler", "`Total`", harness.StagedProjectFileName])
+	try build.expectAsFound(before, what: "the session")
+	build.discard()
+end 'a header that cannot be read is reported in the header, at its place'
+
+test 'a project file that asks whether the header is there runs again when the header goes and when it is back'
+	let project = "export function build() returns ExitCode\n\tif File.exists(FilePath from \"{cli.ForeignHeaderName}\") 'declared'\n\t\tBuild.build(\"src\", output: \"program\", foreignLibraries: [{cli.totalEntry()}])\n\t\treturn 0\n\tend 'declared'\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+	let build = cli.ForeignBuild.stagedIn("lsp-asks", header: cli.BothTotalsHeader, project: project, more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	var session = try ForeignSession.over([build.clone()], what: "the project file that asks for the header")
+	try session.opens(declarations)
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	harness.removeFile(build.path(cli.ForeignHeaderName))
+	_ = try session.asks(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	build.write(cli.ForeignHeaderName, content: cli.BothTotalsHeader)
+	_ = try session.asks(declarations)
+	_ = try session.publishes(declarations, codes: LacksAtTheType)
+	try session.ends()
+	build.discard()
+end 'a project file that asks whether the header is there runs again when the header goes and when it is back'
+
+test 'two roots of one workspace are each held to their own headers'
+	let lacking = cli.ForeignBuild.stagedIn("lsp-roots-lacking", header: cli.BothTotalsHeader, more: cli.declaring(cli.TotalRow))
+	let whole = cli.ForeignBuild.stagedIn("lsp-roots-whole", more: cli.declaring(cli.TotalRow))
+	let first = lacking.path(cli.ForeignDeclarationsName)
+	let second = whole.path(cli.ForeignDeclarationsName)
+	var session = try ForeignSession.over([lacking.clone(), whole.clone()], what: "two roots of one workspace")
+	try session.opens(first)
+	try session.opens(second)
+	_ = try session.publishes(second, codes: NothingPublished)
+	_ = try session.publishes(first, codes: LacksAtTheType)
+	whole.write(cli.ForeignHeaderName, content: WideTotalHeader)
+	lacking.write(cli.ForeignHeaderName, content: cli.OneTotalHeader)
+	_ = try session.asks(second)
+	_ = try session.asks(first)
+	_ = try session.publishes(second, codes: DiffersAtTheFunction)
+	_ = try session.publishes(first, codes: NothingPublished)
+	try session.ends()
+	lacking.discard()
+	whole.discard()
+end 'two roots of one workspace are each held to their own headers'
+
+test 'a project that lists no C library has nothing said of its declarations and no folder made for them'
+	let build = cli.ForeignBuild.stagedIn("lsp-none", header: cli.BothTotalsHeader, project: cli.NoForeignProject, more: cli.declaring(cli.TotalRow))
+	let declarations = build.path(cli.ForeignDeclarationsName)
+	let before = build.found()
+	var session = try ForeignSession.over([build.clone()], what: "the project with no C library")
+	try session.opens(declarations)
+	_ = try session.publishes(declarations, codes: NothingPublished)
+	_ = try session.asks(declarations)
+	_ = try session.asks(declarations)
+	let more = try session.published(declarations)
+	try session.ends()
+	try Expect.isFalse(more.isSome(), message: "the server published again where nothing changed")
+	try build.expectAsFound(before, what: "the session")
+	try expectNoAgreementFolder(build)
+	build.discard()
+end 'a project that lists no C library has nothing said of its declarations and no folder made for them'
+
+function expectSaid(said String, wanted StringArray) throws TestFailure
+	for needle in wanted 'wanted'
+		try Expect.isTrue(said.contains(needle), message: "the diagnostic does not say `{needle}`:\n{said}")
+	end 'wanted'
+end 'expectSaid'
+
+function expectNoAgreementFolder(build cli.ForeignBuild) throws TestFailure
+	try Expect.isFalse(Directory.isDirectory(build.agreementsDir()), message: "the session made the folder of the agreements")
+end 'expectNoAgreementFolder'

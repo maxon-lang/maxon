@@ -1,0 +1,113 @@
+// What a session of the language server keeps of C headers: what a reading may be kept of, and for how long it is.
+
+function unreadWalk() returns project.Walk
+	return project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+end 'unreadWalk'
+
+function anyLook() returns frozen with KeptLook
+	return freeze(KeptLook.make(KeptFound.refused(diag.ErrorList.create(0)), places: freeze(project.RestedPlaces.new())))
+end 'anyLook'
+
+// keptNow are, in the order of keys, whether keeper keeps a look of each for the checker ident, which asks for them from now on.
+function keptNow(keeper ForeignKeeper.handle, ident Count, keys StringArray) returns String
+	var said = ""
+	for look in await (try keeper.asks(ident, keys: keys.clone()) otherwise panic("the keeper ended")) 'looks'
+		said = "{said}{look.isSome()} "
+	end 'looks'
+	return said
+end 'keptNow'
+
+function keepAny(keeper ForeignKeeper.handle, key String)
+	try keeper.keep(key.clone(), look: anyLook()) otherwise panic("the keeper ended")
+end 'keepAny'
+
+test 'a reading of a header that changed before its places were kept is not kept, nor one of a header that came'
+	let dir = newFilesDirectory("keeper-moved")
+	writeIn(dir, name: "total.h", content: "int total(void);\n")
+	let present = dir.join("total.h").path.clone()
+	let missing = dir.join("part.h").path.clone()
+	var asked = cheader.AskedPaths.create(0)
+	for path in [present, missing] 'paths'
+		asked.push(cheader.AskedPath.make(path.clone(), held: cheader.heldAt(DiskHeaders.make(), path: path)))
+	end 'paths'
+	var walk = unreadWalk()
+	var places = project.RestedPlaces.new()
+	let still = keepsAsked(places, asked: asked, walk: walk)
+	writeIn(dir, name: "part.h", content: "")
+	var later = unreadWalk()
+	let movedAfter = places.moved(later)
+	var again = unreadWalk()
+	var fresh = project.RestedPlaces.new()
+	let afterCome = keepsAsked(fresh, asked: asked, walk: again)
+	try File.delete(dir.join("part.h")) otherwise panic("the header cannot be removed")
+	writeIn(dir, name: "total.h", content: "long total(void);\n")
+	var last = unreadWalk()
+	var changed = project.RestedPlaces.new()
+	let afterChange = keepsAsked(changed, asked: asked, walk: last)
+	_ = Directory.removeTree(dir)
+	if not still then panic("a reading whose files did not move is not kept")
+	if not movedAfter then panic("a header that came where one was looked for did not move the places kept")
+	if afterCome then panic("a reading was kept though a header had come where it found none")
+	if afterChange then panic("a reading was kept though its header had changed")
+end 'a reading of a header that changed before its places were kept is not kept, nor one of a header that came'
+
+test 'a look is kept for as long as a checker asks for its entry, and one that nobody asks for is not taken'
+	let keeper = spawn ForeignKeeper.create()
+	let first = await (try keeper.handle.joins() otherwise panic("the keeper ended"))
+	let second = await (try keeper.handle.joins() otherwise panic("the keeper ended"))
+	let both = ["a", "b"]
+	let one = ["a"]
+	let none = StringArray.create(0)
+	table.assertEqStr(keptNow(keeper.handle, ident: first, keys: both), expected: "false false ", label: "before a reading")
+	for key in ["a", "b", "c"] 'keys'
+		keepAny(keeper.handle, key: key)
+	end 'keys'
+	table.assertEqStr(keptNow(keeper.handle, ident: second, keys: one), expected: "true ", label: "of an entry that another project lists")
+	table.assertEqStr(keptNow(keeper.handle, ident: first, keys: none), expected: "", label: "once the first asks for none")
+	table.assertEqStr(keptNow(keeper.handle, ident: first, keys: ["a", "b", "c"]), expected: "true false false ", label: "after that")
+	try keeper.handle.leaves(second) otherwise panic("the keeper ended")
+	table.assertEqStr(keptNow(keeper.handle, ident: first, keys: both), expected: "true false ", label: "as the second has left")
+	keeper.stop()
+end 'a look is kept for as long as a checker asks for its entry, and one that nobody asks for is not taken'
+
+test 'a reading of a header and a library that do not move is kept at the first attempt'
+	let entry = AgreementCase.linux("keeper-kept")
+	let found = try foreignReadingOf(entry.line, headers: DiskHeaders.make()) otherwise panic("the engine could not read")
+	let reading = match consumes found 'found'
+		read(reading) gives reading
+		refused(refusal) panic("refused: {refusalSaid(refusal)}")
+	end 'found'
+	var said = ""
+	for each in reading.askedPaths() 'asked'
+		if not each.held.isSame(each.held) then said = "{said}{each.path} is unsettled\n"
+		let change = pathChange(each, headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
+		if change.isSome() then said = "{said}{each.path}: {saidOf(change.unwrap())}\n"
+	end 'asked'
+	var walk = unreadWalk()
+	var places = project.RestedPlaces.new()
+	let kept = keepsAsked(places, asked: reading.askedPaths(), walk: walk)
+	let count = reading.askedPaths().count()
+	entry.ended()
+	table.assertEqStr(said, expected: "", label: "what moved of {count} paths")
+	if not kept then panic("a reading whose files did not move is not kept")
+end 'a reading of a header and a library that do not move is kept at the first attempt'
+
+test 'the program that declares nothing rests on every file of the library that it was read from'
+	let process = TestProcess.start()
+	let options = engineOptions(process, cTarget: cheader.CTarget.x64Linux)
+	let path = "bare{sourceExtension}"
+	var walk = unreadWalk()
+	_ = bareProgramThrough(options, path: path, walk: walk)
+	let read = project.RestedPlaces.readBy(walk.view)
+	var missing = ""
+	var count = 0 as Count
+	for module in bareLibraryAt(options, path: path) 'modules'
+		for file in module.files 'files'
+			count = table.successor(count)
+			if not read.holdsFile(project.absolutePath(file)) then missing = "{missing}{file}\n"
+		end 'files'
+	end 'modules'
+	process.ended()
+	if count == 0 then panic("the program reads no file of the library")
+	table.assertEqStr(missing, expected: "", label: "the files that no reading is kept of")
+end 'the program that declares nothing rests on every file of the library that it was read from'

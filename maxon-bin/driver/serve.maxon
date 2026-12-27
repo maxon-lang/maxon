@@ -3,9 +3,11 @@
 type LspCompiler implements lsp.Compiler
 	var options as Options
 	var gates as project.WorkGates
+	// keeper keeps what the session reads of C headers, none for a session of one question, which publishes nothing.
+	var keeper as Option with ForeignKeeper.handle
 
-	static function make(consumes options Options) returns LspCompiler
-		return LspCompiler{options: options, gates: project.WorkGates.ofEnvironment()}
+	static function make(consumes options Options, consumes keeper Option with ForeignKeeper.handle = Option.none) returns LspCompiler
+		return LspCompiler{options: options, gates: project.WorkGates.ofEnvironment(), keeper: keeper}
 	end 'make'
 
 	function home() returns ast.Home
@@ -13,7 +15,8 @@ type LspCompiler implements lsp.Compiler
 	end 'home'
 
 	function checkerOf(root lsp.ProjectRoot) returns lsp.Checker
-		return CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone())
+		if root.settings().foreignLibraries.isEmpty() or not keeper.isSome() then return CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone())
+		return DeclarationsChecker.make(root, options: options, gates: gates, keeper: keeper.clone().unwrap())
 	end 'checkerOf'
 
 	function generator() returns lsp.Generator
@@ -123,12 +126,13 @@ type LspResolver implements lsp.Resolver
 	end 'make'
 
 	// resolve gives the described root as an absolute path with no `.` or `..` part, as the session holds a document's path: a
-	// check of the root reads a document's buffer only at the path the document has.
+	// check of the root reads a document's buffer only at the path the document has. The header and the library of each C library that
+	// the build lists are inputs of the run, so that a project file which asks whether one is there is asked again.
 	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle, start lsp.RunStart) returns lsp.ResolveEnd
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
 		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone(), start: Option.some(start.clone())))
 		return match consumes describedThroughSteps(step, options: options, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
-			resolved(described, settings) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), settings: settings, basis: projectfile.basisOf(described)))
+			resolved(described, settings) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), settings: settings.clone(), basis: withForeignFiles(projectfile.basisOf(described), entries: settings.foreignLibraries)))
 			rooted(directory, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(directory), settings: projectfile.Settings.undescribed(), basis: basis))
 			refused(refusal, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.refused(refusal, basis: basis))
 			stopped gives lsp.ResolveEnd.stopped
@@ -137,14 +141,32 @@ type LspResolver implements lsp.Resolver
 	end 'resolve'
 end 'LspResolver'
 
+// withForeignFiles is basis with the header and the library of each of entries among its inputs.
+function withForeignFiles(consumes basis projectfile.Basis, entries projectfile.ForeignEntries) returns projectfile.Basis
+	var rested = basis
+	for entry in entries 'entries'
+		rested.inputs.push(entry.header.clone())
+		rested.inputs.push(entry.library.clone())
+	end 'entries'
+	return rested
+end 'withForeignFiles'
+
 // lspCommand is `lsp`: a session of the language server on standard input and output, relayed to its checkout's compiler
 // unless the command line says it is that relay's child.
 function lspCommand(words StringArray, options Options) returns ExitCode
 	match questionAsked(words) 'asked'
 		some(request) then return lsp.questionChild(LspCompiler.make(options.clone()), request: request)
-		none then return lsp.serve(LspCompiler.make(options.clone()), relayed: words.contains(commandline.relayedFlag))
+		none then return servedSession(options, relayed: words.contains(commandline.relayedFlag))
 	end 'asked'
 end 'lspCommand'
+
+// servedSession serves a session, whose every reading of a C header has ended before the keeper of them does.
+function servedSession(options Options, relayed bool) returns ExitCode
+	let keeper = spawn ForeignKeeper.create()
+	let code = lsp.serve(LspCompiler.make(options.clone(), keeper: Option.some(keeper.handle.clone())), relayed: relayed)
+	keeper.stop()
+	return code
+end 'servedSession'
 
 // questionAsked is the question of the words of `lsp`, where they ask one (commandline.questionFlag) rather than start a
 // session.

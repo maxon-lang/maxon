@@ -347,22 +347,42 @@ function entryFilesOf(line GenerationLine) returns FoundFiles throws ast.OutputR
 	return FoundFiles.found(EntryFiles.make(header, probes: probes, library: NamedLibrary.make(line.library.clone(), content: content), libraryPaths: disk.asked.paths.clone()))
 end 'entryFilesOf'
 
-// plannedDeclarations reads the header and the library of line and says what its declarations lack. It writes nothing.
-function plannedDeclarations(line GenerationLine, options Options) returns PlannedDeclarations throws ast.OutputRefusal
+// FoundReading is what the header and the library of a line say, or why one of them cannot be read.
+union FoundReading
+	read(reading ForeignReading)
+	refused(refusal PlanRefusal)
+end 'FoundReading'
+
+// foreignReadingOf reads the header of line, from where headers takes it, and its library.
+function foreignReadingOf(line GenerationLine, consumes headers cheader.HeaderFiles) returns FoundReading throws ast.OutputRefusal
 	var files as EntryFiles
 	match consumes try entryFilesOf(line) 'files'
 		found(found) then files = found
-		refused(refusal) then return PlannedDeclarations.refused(refusal)
+		refused(refusal) then return FoundReading.refused(refusal)
 	end 'files'
-	var headers = ast.StringList.create(0)
-	headers.push(files.header.clone())
-	let listing = cheader.readWithMacros(headerSettings(line.headers, cTarget: line.cTarget), headers: headers, files: DiskHeaders.make())
-	let reading = ForeignReading.make(files.header.clone(), listing: listing, library: files.library.clone(), libraryPaths: files.libraryPaths.clone(), probes: files.probes.clone())
-	return try plannedFrom(line, reading: reading, options: options)
+	var named = ast.StringList.create(0)
+	named.push(files.header.clone())
+	let listing = cheader.readWithMacros(headerSettings(line.headers, cTarget: line.cTarget), headers: named, files: headers)
+	return FoundReading.read(ForeignReading.make(files.header.clone(), listing: listing, library: files.library.clone(), libraryPaths: files.libraryPaths.clone(), probes: files.probes.clone()))
+end 'foreignReadingOf'
+
+// plannedDeclarations reads the header and the library of line and says what its declarations lack. It writes nothing.
+function plannedDeclarations(line GenerationLine, options Options) returns PlannedDeclarations throws ast.OutputRefusal
+	return match consumes try foreignReadingOf(line, headers: DiskHeaders.make()) 'found'
+		read(reading) gives try plannedFrom(line, reading: reading, options: options)
+		refused(refusal) gives PlannedDeclarations.refused(refusal)
+	end 'found'
 end 'plannedDeclarations'
 
-// plannedFrom says what the declarations of line, as they are on disk now, lack of what reading has.
-function plannedFrom(line GenerationLine, consumes reading ForeignReading, options Options) returns PlannedDeclarations throws ast.OutputRefusal
+// textOver is the text of the file at path among files, which lie over the disk, or on disk.
+function textOver(files project.SourceFiles, path String) returns Option with String
+	let held = files.textOf(path)
+	return held if held.isSome() else project.readTextFile(path)
+end 'textOver'
+
+// plannedFrom says what the declarations of line, as they are in the files that lie over the disk now, lack of what reading has. kept
+// is the program that declares nothing, which is read anew where none is given.
+function plannedFrom(line GenerationLine, consumes reading ForeignReading, options Options, over project.SourceFiles = project.SourceFiles.disk(), kept KeptBare = Option.none) returns PlannedDeclarations throws ast.OutputRefusal
 	let outputPath = try ast.outputPathOf(line.output)
 	let library = match reading.library.content 'content'
 		read(file) gives file.clone()
@@ -372,8 +392,8 @@ function plannedFrom(line GenerationLine, consumes reading ForeignReading, optio
 	var request = safeffigen.GenerationRequest.make(fileNameOf(reading.header, system: system), libraryFile: fileNameOf(line.library, system: system), typeName: line.typeName.clone(), asker: line.headers.asker)
 	request.defines = line.headers.defines.clone()
 	request.only = line.only.clone()
-	let bare = bareProgramAt(options, path: line.output)
-	if File.exists(outputPath) then return plannedAdditions(line, reading: reading, library: library, request: request, bare: bare, options: options)
+	let bare = keptOrRead(kept, options: options, path: line.output)
+	if over.holds(line.output) or File.exists(outputPath) then return plannedAdditions(line, reading: reading, library: library, request: request, bare: bare, options: options, over: over)
 	return plannedFile(line, reading: reading, library: library, request: request, bare: bare, outputPath: outputPath)
 end 'plannedFrom'
 
@@ -404,8 +424,9 @@ union DirectoryRead
 	refused(why String)
 end 'DirectoryRead'
 
-// otherSources are the sources and files of tests beside the declarations at output, in the order of their names.
-function otherSources(output String) returns DirectoryRead
+// otherSources are the sources and files of tests beside the declarations at output, those of over among them, in the order of their
+// names.
+function otherSources(output String, over project.SourceFiles) returns DirectoryRead
 	let dir = project.parentDir(output)
 	let dirPath = try FilePath.from(dir) otherwise return DirectoryRead.refused("{dir} cannot be listed")
 	let listed = try Directory.list(dirPath) otherwise return DirectoryRead.refused("{dir} cannot be listed")
@@ -414,12 +435,16 @@ function otherSources(output String) returns DirectoryRead
 		let name = entry.filename()
 		if project.isSourceFile(name) and not Directory.isDirectory(entry) then names.push(name)
 	end 'entries'
+	for file in over.listed(dir).files 'held'
+		let name = ast.lastComponent(file)
+		if not names.containsWhere(function(there String) gives project.sameSpelling(there, b: name)) then names.push(name.clone())
+	end 'held'
 	names.sort()
 	var sources = safeffigen.DirectorySources.create(0)
 	for name in names 'names'
 		let path = FilePath.joinedSpelling(dir, name: name)
 		if project.samePlace(path, b: output) then continue 'names'
-		let text = project.readTextFile(path)
+		let text = textOver(over, path: path)
 		if not text.isSome() then return DirectoryRead.refused("{path} cannot be read")
 		sources.push(safeffigen.DirectorySource.make(path, text: text.unwrap()))
 	end 'names'
@@ -449,13 +474,13 @@ function seenSource(source safeffigen.DirectorySource) returns SourceRead
 	return SourceRead.make(source.path.clone(), digest: project.contentDigest(source.text))
 end 'seenSource'
 
-// presentOf reads the declarations of line and the files beside them for target.
-function presentOf(line GenerationLine, target ast.Target) returns PresentRead
-	let held = project.readTextFile(line.output)
+// presentOf reads the declarations of line and the files beside them for target, from over where it holds them.
+function presentOf(line GenerationLine, target ast.Target, over project.SourceFiles = project.SourceFiles.disk()) returns PresentRead
+	let held = textOver(over, path: line.output)
 	if not held.isSome() then return PresentRead.refused("{line.output} cannot be read")
 	let text = held.clone().unwrap()
 	var others as safeffigen.DirectorySources
-	match consumes otherSources(line.output) 'others'
+	match consumes otherSources(line.output, over: over) 'others'
 		read(sources) then others = sources
 		refused(why) then return PresentRead.refused(why)
 	end 'others'
@@ -473,9 +498,9 @@ function presentOf(line GenerationLine, target ast.Target) returns PresentRead
 end 'presentOf'
 
 // plannedAdditions is the plan for declarations that are there.
-function plannedAdditions(line GenerationLine, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, options Options) returns PlannedDeclarations
+function plannedAdditions(line GenerationLine, consumes reading ForeignReading, library objects.LibraryFile, request safeffigen.GenerationRequest, bare ast.Project, options Options, over project.SourceFiles) returns PlannedDeclarations
 	var held as PresentText
-	match consumes presentOf(line, target: options.target) 'present'
+	match consumes presentOf(line, target: options.target, over: over) 'present'
 		read(found) then held = found
 		unparsed(path, errors) then return PlannedDeclarations.refused(PlanRefusal.unparsed(path, errors: errors))
 		refused(why) then return PlannedDeclarations.refused(PlanRefusal.other(why))
@@ -544,8 +569,8 @@ function comparedAdditions(plans DeclarationsPlans, place ProgramPlace, options 
 end 'comparedAdditions'
 
 // comparedEntry compares the foreign type of a line, which program is of (ComparedProgram.ofEntry), with the line's library file
-// alone, no directory of the host searched, and with the header as reading has it.
-function comparedEntry(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options) returns CheckedDirectory
+// alone, no directory of the host searched, and with the header as reading has it. bare is as plannedFrom takes it.
+function comparedEntry(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options, bare KeptBare = Option.none) returns CheckedDirectory
 	if program.types.isEmpty() then return CheckedDirectory.noForeignType
 	// The entry's own directory, which a copy of the program that is compiled elsewhere does not move.
 	let directory = project.parentDir(line.output)
@@ -558,15 +583,15 @@ function comparedEntry(program ComparedProgram, line GenerationLine, reading For
 	let none = StringArray.create(0)
 	let search = LibrarySearch.make(options.target, host: hostTarget(), places: none, overrides: none, moving: none, cache: Option.none, named: named, asker: line.headers.asker)
 	let findings = lookedUp(types, search: search, disk: LibraryDisk.new())
-	return CheckedDirectory.compared(findings, headers: entryHeaders(program, line: line, reading: reading, options: options))
+	return CheckedDirectory.compared(findings, headers: entryHeaders(program, line: line, reading: reading, options: options, bare: bare))
 end 'comparedEntry'
 
 // entryHeaders is the comparison of program with the header of line.
-function entryHeaders(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options) returns HeaderReport
+function entryHeaders(program ComparedProgram, line GenerationLine, reading ForeignReading, options Options, bare KeptBare) returns HeaderReport
 	let files = [reading.header.clone()]
 	let compared = match reading.listing.declarations.refusal 'refusal'
 		some(refusal) gives HeaderReading.unread(refusal.clone())
-		none gives HeaderReading.compared(programAnswers(program, listing: reading.listing.clone(), headers: files, bare: bareProgramAt(options, path: line.output)))
+		none gives HeaderReading.compared(programAnswers(program, listing: reading.listing.clone(), headers: files, bare: keptOrRead(bare, options: options, path: line.output)))
 	end 'refusal'
 	var report = HeaderReport.make(program.target.clone(), defines: line.headers.defines.clone(), files: files, reading: compared)
 	report.library = reading.listing.declarations.library()

@@ -3,10 +3,11 @@
 // named as the path's last element followed by WorkGateBuildSuffix, and the listings and file reads of the server's record of
 // the disk at or below a directory by one named as the directory's last element followed by WorkGateReadSuffix. The time that the
 // server keeps a project with its tests after a question is a gate named as the project's root followed by WorkGateQuietSuffix, where
-// that gate is closed as the question is answered: it has passed once the gate opens. The relay's
+// that gate is closed as the question is answered: it has passed once the gate opens. Each read of a C header by the reading of a
+// library that a build lists is gated by a file named as the header's last element followed by WorkGateHeaderSuffix. The relay's
 // start of a checkout's slot compiler is refused, not held, while a file named as the slot's last element followed by
-// WorkGateSpawnSuffix exists; each start, refused or not, and each held step of a build connects to the loopback port that the file
-// of its gate's name followed by WorkGatePortSuffix holds, while there is one.
+// WorkGateSpawnSuffix exists; each start, refused or not, each held step of a build and each held read of a header connects to the
+// loopback port that the file of its gate's name followed by WorkGatePortSuffix holds, while there is one.
 let WorkGatesVariable = "MAXON_LSP_GATES"
 
 let WorkGateBuildSuffix = ".build"
@@ -16,6 +17,8 @@ let WorkGateReadSuffix = ".read"
 let WorkGateSpawnSuffix = ".spawn"
 
 let WorkGateQuietSuffix = ".quiet"
+
+let WorkGateHeaderSuffix = ".header"
 
 let WorkGatePortSuffix = ".port"
 
@@ -42,6 +45,11 @@ type WorkGate
 		return WorkGate.closedNamed("{built.filename()}{WorkGateBuildSuffix}", gatesDirName: gatesDirName)
 	end 'closedOnBuildOf'
 
+	// closedOnHeaderReadsOf is the gate of the reads of the C headers called fileName, closed.
+	static function closedOnHeaderReadsOf(fileName String, gatesDirName String) returns WorkGate
+		return WorkGate.closedNamed("{fileName}{WorkGateHeaderSuffix}", gatesDirName: gatesDirName)
+	end 'closedOnHeaderReadsOf'
+
 	// closedOnSpawnOf is the gate of the relay's starts of the compiler in the slot, closed: its file is written, and every start is
 	// refused until it opens.
 	static function closedOnSpawnOf(slot FilePath, gatesDirName String) returns WorkGate
@@ -55,7 +63,7 @@ type WorkGate
 	end 'openOnSpawnOf'
 
 	// awaitWork waits until work has come to this gate the times given from now on: a start of the slot's compiler that the relay makes,
-	// refused or not, or a step of a build that the gate holds. The bound is of them all together.
+	// refused or not, or a step of a build or a read of a header that the gate holds. The bound is of them all together.
 	function awaitWork(times Count, boundMs SocketDeadlineMs) throws LspClientError
 		var come = harness.Rendezvous.open()
 		let portFile = gates.join("{file.filename()}{WorkGatePortSuffix}")
@@ -107,13 +115,19 @@ type WorkGate
 		return Environment.inheritUpdating([WorkGatesVariable: "{gates.path}"])
 	end 'environment'
 
+	// overrides are what the environment of a server whose work this gate holds has beside what else its case gives it.
+	function overrides() returns EnvMap
+		var named = EnvMap.create()
+		named.upsert(WorkGatesVariable, value: "{gates.path}")
+		return named
+	end 'overrides'
+
 	// environmentWithTemporaryArea is the environment of a server whose work this gate holds and whose system temporary area is
 	// dir.
 	function environmentWithTemporaryArea(dir FilePath) returns Environment
-		var overrides = EnvMap.create()
-		overrides.upsert(WorkGatesVariable, value: "{gates.path}")
-		harness.nameTemporaryArea(overrides, dir: dir)
-		return Environment.inheritUpdating(overrides)
+		var named = self.overrides()
+		harness.nameTemporaryArea(named, dir: dir)
+		return Environment.inheritUpdating(named)
 	end 'environmentWithTemporaryArea'
 
 	// open lets the held work go on; a gate already open stays so.

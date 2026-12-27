@@ -207,10 +207,11 @@ declarations lack something is
 [E3938](/docs/cli/error-codes/#e3938--foreignlacks), at its foreign type, or at the project file where the file of declarations is not
 there. It names what is lacking, and `maxon build` writes it. What differs is E3937 and what cannot be read is E3939, as in a
 build, and what the header does not decide is a `warning:` line. The program is compiled with what a build would add held in
-memory, so no error stands that only follows from what is lacking. Where a build would write a mark to decide, or an entry
+memory, so no error stands that only follows from what is lacking, and `lint` judges what is added once it is written. Where a build would write a mark to decide, or an entry
 cannot be read, those errors and E3938 are all that is reported. `check` takes an agreement that a build kept, and reads no
-header where one holds; `lint` and `safeffi check` read the headers each time. A subdirectory or a single file is compiled
-with no settings, so it has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
+header where one holds; `lint` and `safeffi check` read the headers each time. The language server says the same of an open
+project ([The language server](/docs/cli/#the-language-server)). A subdirectory or a single file is compiled with no settings, so it
+has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
 
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it

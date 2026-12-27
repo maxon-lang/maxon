@@ -130,6 +130,7 @@ function served(mutates session Session, methods SessionMethods, input jsonrpc.C
 			generated(id, answer) then answerGenerated(id, answer: answer)
 			quiet(ident, gated) then session.questionsLapsed(ident, gated: gated)
 			judge(arrival) then judgeRead(session, arrival: arrival)
+			headersRead(ident) then session.headersRead(ident)
 		end 'event'
 		if ending.isSome() then return ending.unwrap()
 		if session.exited then break 'events'
@@ -294,6 +295,8 @@ type ProjectEntry
 	var root as ProjectRoot
 	var checker as HeldChecker
 	var stop as Option with projectfile.StopRequest.handle
+	// reading is the request that stops the reading of C headers that goes beside the project's checks (HeaderReading).
+	var reading as Option with projectfile.StopRequest.handle
 	var snapshot as Option with frozen with Snapshot
 	// Built on demand. Only a check whose snapshot we accept invalidates the indexes.
 	var useIndex as Option with frozen with UseIndex
@@ -306,7 +309,7 @@ type ProjectEntry
 	var outside as ast.StringList
 
 	static function make(ident ProjectIdent, root ProjectRoot, consumes checker Checker) returns ProjectEntry
-		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
+		return ProjectEntry{ident: ident, root: root.clone(), checker: Option.some(checker), stop: Option.none, reading: Option.none, snapshot: Option.none, useIndex: Option.none, callIndex: Option.none, due: false, version: 0, load: FirstLoad.notBegun, questions: QuestionHold.unasked, outside: ast.StringList.create(0)}
 	end 'make'
 
 	function checking() returns bool
@@ -331,6 +334,31 @@ type ProjectEntry
 			none then return
 		end 'stop'
 	end 'supersede'
+
+	// stopReading asks the reading of C headers that goes beside the project's checks to stop.
+	function stopReading()
+		match reading 'reading'
+			some(request) then request.requestStop()
+			none then return
+		end 'reading'
+	end 'stopReading'
+
+	// headersOwed is the reading of C headers that the last whole check wants, where none goes and no check holds the checker.
+	function headersOwed() returns Option with HeaderReading
+		if reading.isSome() then return Option.none
+		return match checker 'held'
+			some(held) gives held.headersOwed()
+			none gives Option.none
+		end 'held'
+	end 'headersOwed'
+
+	// left ends what the checker keeps in the session, where no check holds it.
+	function left()
+		match checker 'held'
+			some(held) then held.left()
+			none then return
+		end 'held'
+	end 'left'
 
 	// readFilesMoved is whether a place the last check read from disk has moved or gone since, as the event asks
 	// (Checker.readFilesMoved), which no notification need say: a request then finds the project due.
@@ -451,7 +479,8 @@ end 'ProjectRunEnd'
 
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
 // of the run ident of a project file, or the answer of the generate request id, or the end of the time that the last question
-// answered from the project ident keeps it (quietEvent), or what a read of a judge of a file of tasks gave (judgeEvent).
+// answered from the project ident keeps it (quietEvent), or what a read of a judge of a file of tasks gave (judgeEvent), or the end
+// of the reading of C headers of the project ident.
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
@@ -459,6 +488,7 @@ union SessionEvent
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 	quiet(ident ProjectIdent, gated bool)
 	judge(arrival RelayArrival)
+	headersRead(ident ProjectIdent)
 end 'SessionEvent'
 
 // EventSource is what an event awaited comes from, by the place of its promise among the session's events; each
@@ -471,6 +501,7 @@ union EventSource
 	generate(stop projectfile.StopRequest.owner)
 	quiet(ident ProjectIdent)
 	judge
+	headers(stop projectfile.StopRequest.owner)
 end 'EventSource'
 
 // endSource ends the request that stops the work of an event no longer awaited, where it has one.
@@ -479,6 +510,7 @@ function endSource(consumes source EventSource)
 		check(stop) then stop.stop()
 		run(stop) then stop.stop()
 		generate(stop) then stop.stop()
+		headers(stop) then stop.stop()
 		client or
 		quiet or
 		judge then return
@@ -600,6 +632,13 @@ function checkedEvent(consumes pending PendingCheck) returns SessionEvent
 		stopped gives SessionEvent.checkEnded(held.ident, ending: CheckEnd.stopped(held.checker))
 	end 'answer'
 end 'checkedEvent'
+
+// headersEvent reads the headers that reading is of, beside the session.
+function headersEvent(ident ProjectIdent, consumes reading HeaderReading, consumes stop projectfile.StopRequest.handle, consumes records DiskRecords.handle) returns SessionEvent
+	reading.read(stop, records: records)
+	stop.requestStop()
+	return SessionEvent.headersRead(ident)
+end 'headersEvent'
 
 type Session
 	var compiler as Compiler
@@ -1149,6 +1188,7 @@ type Session
 		let document = Document.opened(uriOfPath(path), text: text, version: 0)
 		var findings = Findings.create(0)
 		self.addRunFindings(findings, document: document)
+		self.addProjectFindings(findings, document: document)
 		publishFindings(document.uri, findings: findings, lines: document.lines())
 	end 'publishRunsAlone'
 
@@ -1179,12 +1219,71 @@ type Session
 	end 'refusalsOf'
 
 	// findingsFor are the findings published on the document: its snapshot's, and, on a project file, what the server's runs of
-	// it found (addRunFindings).
+	// it (addRunFindings) and the checks of the projects that it describes (addProjectFindings) found.
 	function findingsFor(mutates self, snapshot Snapshot, document Document) returns Findings
 		var findings = findingsOf(snapshot, document: document, places: places)
-		if document.isFile and project.isProjectFilePath(document.path) then self.addRunFindings(findings, document: document)
+		if not document.isFile or not project.isProjectFilePath(document.path) then return findings
+		self.addRunFindings(findings, document: document)
+		self.addProjectFindings(findings, document: document)
 		return findings
 	end 'findingsFor'
+
+	// addProjectFindings adds, on the project file document, what the last check of each project of a directory found in it, as that
+	// the header of a C library which its build lists is not there.
+	function addProjectFindings(mutates self, mutates findings Findings, document Document)
+		let lines = document.lines()
+		let lexed = lexedTokens(document.text)
+		for entry in projects 'projects'
+			if entry.root.isSingleFile() or not entry.snapshot.isSome() then continue 'projects'
+			for error in entry.snapshot.clone().unwrap().errors 'errors'
+				if not isPlacedIn(error, path: document.path, places: places) then continue 'errors'
+				match consumes shownFinding(error, document: document, lines: lines, lexed: lexed, textless: false, places: places) 'shown'
+					some(finding) then addFinding(findings, finding: finding)
+					none then continue 'errors'
+				end 'shown'
+			end 'errors'
+		end 'projects'
+	end 'addProjectFindings'
+
+	// openProjectFilesIn are the places of the open project files that the snapshot of a project of a directory has a diagnostic in.
+	function openProjectFilesIn(mutates self, held Option with frozen with Snapshot) returns project.CountList
+		var found = project.CountList.create(0)
+		if not held.isSome() or not editor then return found
+		let snapshot = held.clone().unwrap()
+		for (i, document) in documents.enumerated() 'documents'
+			if not document.isFile or not project.isProjectFilePath(document.path) then continue 'documents'
+			for error in snapshot.errors 'errors'
+				if not isPlacedIn(error, path: document.path, places: places) then continue 'errors'
+				found.push(i as Count)
+				break 'errors'
+			end 'errors'
+		end 'documents'
+		return found
+	end 'openProjectFilesIn'
+
+	// publishProjectFilesOf publishes again each of the project files that the documents at open are, but for one whose own check is
+	// due or runs, which publishes it as it ends.
+	function publishProjectFilesOf(mutates self, open project.CountList)
+		for i in open 'documents'
+			if i >= documents.count() then panic("Session.publishProjectFilesOf: no document is at the place")
+			if self.awaitsRun(i) then continue 'documents'
+			if i >= documents.count() then panic("Session.publishProjectFilesOf: a climb dropped a document")
+			let document = documents.get(i).clone()
+			let checked = self.currentSnapshotOf(ProjectRoot.program(document.path.clone()))
+			if not checked.isSome() then continue 'documents'
+			let findings = self.findingsFor(checked.unwrap(), document: document)
+			if i >= documents.count() then panic("Session.publishProjectFilesOf: a finding dropped a document")
+			publish(documents.get(i), findings: findings, unloadable: false, reports: false)
+		end 'documents'
+	end 'publishProjectFilesOf'
+
+	// currentSnapshotOf is the snapshot of the last check of the project of root, where no other is due or runs.
+	function currentSnapshotOf(mutates self, root ProjectRoot) returns Option with frozen with Snapshot
+		for entry in projects 'projects'
+			if entry.root.sameAs(root, places: places) and not entry.due and not entry.checking() then return entry.snapshot.clone()
+		end 'projects'
+		return Option.none
+	end 'currentSnapshotOf'
 
 	// addRunFindings adds, on the project file document, the refusals of the server's runs of it, or, where the workspace is
 	// untrusted, the note that its source list waits for trust, which the targets of the document's text decide: the note is
@@ -1442,6 +1541,7 @@ type Session
 				check or
 				run or
 				generate or
+				headers or
 				judge gives false
 			end 'source'
 			if not isQuiet then continue 'sources'
@@ -1617,6 +1717,42 @@ type Session
 		end 'projects'
 	end 'startDue'
 
+	// startOwedReading begins the reading of C headers that the check of the project at `at` wants, which ended just now and was of the
+	// texts as they are, where none goes: no change of a text stops one, since it is of files. It begins here alone, as what a check
+	// wants is stale once a reading has ended, and the check that follows each says it anew.
+	function startOwedReading(mutates self, at Count)
+		if at >= projects.count() then panic("Session.startOwedReading: no project is at the place")
+		match consumes projects.get(at).headersOwed() 'owed'
+			some(reading) then self.startReading(at, reading: reading)
+			none then return
+		end 'owed'
+	end 'startOwedReading'
+
+	function startReading(mutates self, at Count, consumes reading HeaderReading)
+		if at >= projects.count() then panic("Session.startReading: no project is at the place")
+		let root = projects.get(at).root.clone()
+		if not holdsRoot(self.placedRoots(), root: root, places: places) then return
+		let request = spawn projectfile.StopRequest.create()
+		if at >= projects.count() then panic("Session.startReading: a placement dropped the project")
+		projects.get(at).reading = Option.some(request.handle.clone())
+		events.push(async headersEvent(projects.get(at).ident, reading: reading, stop: request.handle.clone(), records: records.clone()))
+		sources.push(EventSource.headers(request))
+	end 'startReading'
+
+	// headersRead takes in the end of a reading of C headers of the project ident, which is then checked again.
+	function headersRead(mutates self, ident ProjectIdent)
+		match self.projectPlace(ProjectKey.ident(ident)) 'held'
+			some(at) then self.readingEnded(at)
+			none then return
+		end 'held'
+	end 'headersRead'
+
+	function readingEnded(mutates self, at Count)
+		if at >= projects.count() then panic("Session.readingEnded: no project is at the place")
+		projects.get(at).reading = Option.none
+		projects.get(at).supersede()
+	end 'readingEnded'
+
 	// startCheck is the one door of a project's checks: it begins a check of the project at `at`, of buffers over the disk,
 	// beside the session, as an event it awaits.
 	function startCheck(mutates self, at Count, consumes buffers project.SourceFileList)
@@ -1631,11 +1767,12 @@ type Session
 	// endCheck gives the project ident back the checker of its check that ended, and is the project's place where what that
 	// check found is of the texts as they are; a project the session no longer holds drops the checker.
 	function endCheck(mutates self, ident ProjectIdent, consumes checker Checker) returns Option with Count
-		var at = 0 as Count
-		match self.projectPlace(ProjectKey.ident(ident)) 'held'
-			some(found) then at = found
-			none then return Option.none
-		end 'held'
+		let place = self.projectPlace(ProjectKey.ident(ident))
+		if not place.isSome() 'gone'
+			checker.left()
+			return Option.none
+		end 'gone'
+		let at = place.unwrap()
 		if at >= projects.count() then panic("Session.endCheck: no project is at the place")
 		let current = projects.get(at).ended(checker)
 		self.announceLoadOf(at)
@@ -1695,7 +1832,12 @@ type Session
 			none then return
 		end 'current'
 		if at >= projects.count() then panic("Session.checkEnded: no project is at the place")
+		let isDirectory = not projects.get(at).root.isSingleFile()
+		var touched = self.openProjectFilesIn(projects.get(at).snapshot.clone()) if isDirectory else project.CountList.create(0)
+		if at >= projects.count() then panic("Session.checkEnded: a look at the documents dropped a project")
 		projects.get(at).snapshot = Option.some(share(snapshot))
+		if isDirectory then touched.append(self.openProjectFilesIn(Option.some(share(snapshot))))
+		if at >= projects.count() then panic("Session.checkEnded: a look at the documents dropped a project")
 		projects.get(at).useIndex = Option.none
 		projects.get(at).callIndex = Option.none
 		if not editor then return
@@ -1721,6 +1863,8 @@ type Session
 			n = table.successor(n)
 		end 'published'
 		self.publishOutside(at, snapshot: snapshot)
+		self.startOwedReading(at)
+		self.publishProjectFilesOf(touched)
 	end 'checkEnded'
 
 	// publishOutside publishes the snapshot's diagnostics on each file they lie in that no document holds, placed in the text
@@ -1732,7 +1876,7 @@ type Session
 		let publishes = holdsRoot(self.placedRoots(), root: root, places: places)
 		let outside = outsideFilesOf(snapshot, documents: documents, places: places) if publishes else ast.StringList.create(0)
 		for path in outside 'outside'
-			self.publishCheckedFile(snapshot, path: path)
+			self.publishUnopened(snapshot, path: path)
 		end 'outside'
 		if at >= projects.count() then panic("Session.publishOutside: a publish dropped the project")
 		var left = ast.StringList.create(0)
@@ -1752,11 +1896,31 @@ type Session
 		for path in paths 'paths'
 			if isOpenPath(documents, path: path, places: places) then continue 'paths'
 			match self.snapshotReaching(path) 'reached'
-				some(snapshot) then self.publishCheckedFile(snapshot, path: path)
-				none then publishCleared(uriOfPath(path))
+				some(snapshot) then self.publishUnopened(snapshot, path: path)
+				none then self.publishUnreached(path)
 			end 'reached'
 		end 'paths'
 	end 'clearUnreached'
+
+	// publishUnopened publishes what the snapshot found on the file at path, which no document holds. On a project file that the
+	// session runs that is not all there is to show: a publish on it says what everything found.
+	function publishUnopened(mutates self, snapshot Snapshot, path String)
+		if projectFileAt(projectFiles, path: path, places: places).isSome() 'described'
+			self.publishProjectFileAlone(path)
+		end 'described' else 'checked'
+			self.publishCheckedFile(snapshot, path: path)
+		end 'checked'
+	end 'publishUnopened'
+
+	// publishUnreached publishes the file at path, which no document holds and no project's last publish reached: a project file that
+	// the session runs shows what its runs found, and any other nothing.
+	function publishUnreached(mutates self, path String)
+		if projectFileAt(projectFiles, path: path, places: places).isSome() 'described'
+			self.publishProjectFileAlone(path)
+		end 'described' else 'other'
+			publishCleared(uriOfPath(path))
+		end 'other'
+	end 'publishUnreached'
 
 	// snapshotReaching is the snapshot of a project held at present whose last publish reached the file at path, where one did.
 	function snapshotReaching(mutates self, path String) returns Option with frozen with Snapshot
@@ -1848,9 +2012,10 @@ type Session
 			checkEnded(ident, ending) then self.checkFinished(ident, ending: ending)
 			resolved(ident, ending) then self.runEnded(ident, ending: ending)
 			generated(id, answer) then answerGenerated(id, answer: answer)
+			headersRead(ident) then self.headersRead(ident)
 			client or
 			quiet or
-			judge panic("Session.takeIn: only a check, a run or a generate is taken in")
+			judge panic("Session.takeIn: only a check, a run, a generate or a reading of headers is taken in")
 		end 'event'
 	end 'takeIn'
 
@@ -1903,6 +2068,7 @@ type Session
 		end 'files'
 		for mutates entry in projects 'projects'
 			if entry.checking() then entry.supersede()
+			entry.stopReading()
 		end 'projects'
 		for at in 0 upto projects.count() 'quiet'
 			if at >= projects.count() then panic("Session.stopWork: a quiet time's end dropped a project")
@@ -1923,6 +2089,7 @@ type Session
 				check or
 				run or
 				quiet or
+				headers or
 				judge then continue 'sources'
 			end 'source'
 		end 'sources'
@@ -2045,9 +2212,12 @@ type Session
 	function removeProject(mutates self, at Count)
 		if at >= projects.count() then panic("Session.removeProject: no project is at the place")
 		projects.get(at).supersede()
+		projects.get(at).stopReading()
+		projects.get(at).left()
 		let gone = projects.remove(at)
 		self.endQuiet(gone.ident)
 		self.clearUnreached(gone.outside)
+		self.publishProjectFilesOf(self.openProjectFilesIn(gone.snapshot))
 	end 'removeProject'
 
 	// dropUnheldProjects drops every project that nothing holds (keeps). A change of a project file's settings, a project file made or

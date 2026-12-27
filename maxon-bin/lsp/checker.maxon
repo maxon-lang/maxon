@@ -9,13 +9,26 @@ export type Snapshot
 	export var rechecked as ast.SlotList
 	var sources as SourcePlaces
 	var absent as AbsentPlaces
+	var beside as BesideTexts
 
 	// absent is absentPlacesOf the load's errors, taken where the load ran: a snapshot is made on the session's strand, which
 	// touches no file.
 	export static function make(version Count, consumes project frozen with ast.Project, consumes errors diag.ErrorList, consumes rechecked ast.SlotList, consumes absent AbsentPlaces) returns Snapshot
 		let sources = sourcePlacesOf(project)
-		return Snapshot{version: version, project: project, errors: errors, rechecked: rechecked, sources: sources, absent: absent}
+		return Snapshot{version: version, project: project, errors: errors, rechecked: rechecked, sources: sources, absent: absent, beside: BesideTexts.new()}
 	end 'make'
+
+	// showing is this snapshot with shown in place of its errors: nowhere and texts are of them.
+	export function showing(consumes shown diag.ErrorList, consumes nowhere AbsentPlaces, consumes texts BesideTexts) returns Snapshot
+		return Snapshot{version: version, project: share(project), errors: shown, rechecked: rechecked.clone(), sources: sources.clone(), absent: nowhere, beside: texts}
+	end 'showing'
+
+	// besideText is the text of the file at path where it is no source and an error stands in it.
+	export function besideText(path String) returns Option with String
+		var slot as Count
+		if not beside.find(path, slot: slot) then return Option.none
+		return Option.some(beside.valueAt(slot).clone())
+	end 'besideText'
 
 	// holdsSource is whether path is a source file the check read, or a directory around one, as the walk spells them.
 	export function holdsSource(path String) returns bool
@@ -34,6 +47,9 @@ export type Snapshot
 end 'Snapshot'
 
 typealias SourcePlaces = table.StringMap with bool
+
+// BesideTexts are the texts of the files, by path, that errors of a check stand in and that are no sources: a C header's.
+export typealias BesideTexts = table.StringMap with String
 
 // AbsentPlaces are the places of a load's findings where nothing is on disk, a link that leads nowhere or back into itself among
 // them, which no document can place.
@@ -83,7 +99,18 @@ export interface Checker
 	function readFilesMoved(records DiskRecords.handle, event Count) returns bool
 	// readPlaces are the readings of the places that the last whole check read from disk, none where there was none.
 	function readPlaces() returns frozen with project.RestedPlaces
+	// headersOwed is the reading of C headers that the last whole check wants before it can say all, or none. The next check
+	// after the reading finds what it read.
+	function headersOwed() returns Option with HeaderReading
+	// left is called as the project leaves the session, whose checks then end.
+	function left()
 end 'Checker'
+
+// HeaderReading is a reading of C headers, which may take seconds: it goes beside the checks and the requests of its project, and ends
+// soon after stop is asked for.
+export interface HeaderReading
+	function read(stop projectfile.StopRequest.handle, records DiskRecords.handle)
+end 'HeaderReading'
 
 // ProjectRoot is what a check reads: the production selection of a directory, as `maxon check <directory>` reads it, the
 // selection with its files of tests, as `maxon check --tests <directory>` reads it, or one file that is a program of its own,

@@ -1,0 +1,136 @@
+let CleanSessionExitCode = 0
+
+// ForeignSession is a session of the language server over projects whose builds list C libraries (cli.ForeignBuild). A step that the
+// server does not take ends the session and fails the case: maxon test removes what a failed case staged.
+type ForeignSession
+	var client as LspClient
+	let what as String
+	var version as DocumentVersion
+
+	// over begins a session, in the environment of the first build, whose workspace folders are the builds' trees.
+	static function over(builds ForeignBuilds, what String, overrides EnvMap = EnvMap.create()) returns ForeignSession throws TestFailure
+		let first = try builds.get(0) otherwise panic("a session is over one build at least")
+		var session = ForeignSession{client: LspClient.start(environment: first.staged.environmentWith(overrides)), what: what.clone(), version: InitialDocumentVersion}
+		var roots = WorkspaceFolderRootArray.create(0)
+		for build in builds 'builds'
+			roots.push(build.staged.tree.clone())
+		end 'builds'
+		try beganAt(session.client, roots: roots) otherwise (e) 'unbegun'
+			throw session.abandoned(e)
+		end 'unbegun'
+		return session
+	end 'over'
+
+	// opens opens the file at path with the text it has on disk.
+	function opens(mutates self, path FilePath) throws TestFailure
+		try client.openDocument(fileUriOf(path), content: harness.fileText(path)) otherwise (e) 'unopened'
+			throw self.abandoned(e)
+		end 'unopened'
+	end 'opens'
+
+	// types gives the open document at path the text content.
+	function types(mutates self, path FilePath, content String) throws TestFailure
+		version = try version + 1 otherwise panic("more texts than versions")
+		try client.changeDocument(fileUriOf(path), content: content, version: version) otherwise (e) 'unchanged'
+			throw self.abandoned(e)
+		end 'unchanged'
+	end 'types'
+
+	// asks gives whether a hover on the open document at path was answered with something: an editor asks without a notice that a
+	// file changed.
+	function asks(mutates self, path FilePath, character LspCoordinate = 0) returns bool throws TestFailure
+		let hover = try client.hover(fileUriOf(path), line: 0, character: character) otherwise (e) 'unanswered'
+			throw self.abandoned(e)
+		end 'unanswered'
+		return hover.isPresent
+	end 'asks'
+
+	// notices says that the file at path changed on disk, as an editor says it of the language's own files.
+	function notices(mutates self, path FilePath, change WatchedFileChange) throws TestFailure
+		try client.notifyWatchedFileChanged(fileUriOf(path), change: change) otherwise (e) 'unsent'
+			throw self.abandoned(e)
+		end 'unsent'
+	end 'notices'
+
+	// publishes waits for a publish on the file at path whose codes and lines are codes, and gives the messages of its diagnostics, one
+	// on a line.
+	function publishes(mutates self, path FilePath, codes String) returns String throws TestFailure
+		return try messagesOf(client, path: path, codes: codes) otherwise (e) 'unpublished'
+			throw self.abandoned(e)
+		end 'unpublished'
+	end 'publishes'
+
+	// published gives the codes and lines of the last publish on the file at path that no step has taken yet, or that none came.
+	function published(mutates self, path FilePath) returns Option with String throws TestFailure
+		let last = try client.takeLastStashedPublish(fileUriOf(path)) otherwise (e) 'unread'
+			throw self.abandoned(e)
+		end 'unread'
+		return match last 'last'
+			found(held) gives Option.some(projectDiagnosticCodesAndLines(held.items))
+			none gives Option.none
+		end 'last'
+	end 'published'
+
+	// heldAt waits until gate holds a piece of the session's work.
+	function heldAt(mutates self, gate WorkGate) throws TestFailure
+		try gate.awaitWork(1, boundMs: WorkArrivalBoundMs) otherwise (e) 'nothingHeld'
+			throw self.abandoned(e)
+		end 'nothingHeld'
+	end 'heldAt'
+
+	// ends ends the session as an editor does, and holds the server to a clean exit.
+	function ends(mutates self) throws TestFailure
+		let code = try exitCodeOf(client) otherwise (e) 'unended'
+			throw self.abandoned(e)
+		end 'unended'
+		client.release()
+		try Expect.equal(code, expected: CleanSessionExitCode, message: "{what}: the server did not exit cleanly")
+	end 'ends'
+
+	function abandoned(mutates self, failure LspClientError) returns TestFailure
+		client.release()
+		try Expect.fail("{what}: {failure.explained()}") otherwise (e) 'said'
+			return e
+		end 'said'
+		panic("a failed assertion throws")
+	end 'abandoned'
+end 'ForeignSession'
+
+typealias ForeignBuilds = Array with cli.ForeignBuild
+
+let WorkArrivalBoundMs = 100000
+
+function beganAt(mutates client LspClient, roots WorkspaceFolderRootArray) throws LspClientError
+	_ = try client.initializeAtWorkspaceFolders(roots)
+	try client.initialized()
+end 'beganAt'
+
+function exitCodeOf(mutates client LspClient) returns ProcessExitCode throws LspClientError
+	try client.shutdown()
+	try client.exit()
+	return try client.waitForExit()
+end 'exitCodeOf'
+
+function messagesOf(mutates client LspClient, path FilePath, codes String) returns String throws LspClientError
+	let started = Clock.nowMs()
+	var seen = "none came"
+	while true 'untilPublished'
+		let published = match try client.awaitPublishWithin(fileUriOf(path), started: started, boundMs: ProjectCheckPublishFailureBoundMs) 'publish'
+			found(arrived) gives arrived.clone()
+			none throws LspClientError.transportFailed("no publish on {path.path} held [{codes}] within {ProjectCheckPublishFailureBoundMs} ms, the last one: {seen}")
+		end 'publish'
+		let messages = messagesIn(published)
+		let held = projectDiagnosticCodesAndLines(published.items)
+		if held == codes then return messages
+		seen = "[{held}] {messages}"
+	end 'untilPublished'
+	panic("the wait ends at a publish or at its bound")
+end 'messagesOf'
+
+function messagesIn(published PublishedDiagnostics) returns String
+	var messages = ""
+	for item in published.items 'items'
+		messages = "{messages}{item.message}\n"
+	end 'items'
+	return messages
+end 'messagesIn'

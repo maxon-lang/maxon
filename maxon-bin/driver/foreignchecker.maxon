@@ -1,0 +1,426 @@
+// The checks of the language server of a project whose build lists C libraries: beside what a check of the program finds, what
+// `check` says of the declarations of those libraries (reportedDeclarations), by what the session keeps of their headers
+// (ForeignKeeper). An entry of which nothing is kept yet has nothing said of it until its reading, which no check waits for, has
+// ended; one whose files moved is held to what was read before until then. What is not decided is not said.
+
+// AgreedEntry is an entry whose declarations are those of an agreement, by which the program is to declare crossing.
+type AgreedEntry
+	var served as ServedEntry
+	var crossing as table.Digest
+
+	static function make(served ServedEntry, crossing table.Digest) returns Self
+		return Self{served: served.clone(), crossing: crossing.clone()}
+	end 'make'
+end 'AgreedEntry'
+
+typealias AgreedEntries = Array with AgreedEntry
+
+typealias RestedList = Array with frozen with project.RestedPlaces
+
+typealias OverlaidFiles = Option with project.SourceFiles
+
+// BareRead is the program that declares nothing, as the entries of a project see it, with the places that it was read from.
+type BareRead
+	var program as frozen with ast.Project
+	var places as frozen with project.RestedPlaces
+
+	static function make(consumes program frozen with ast.Project, consumes places frozen with project.RestedPlaces) returns Self
+		return Self{program: program, places: places}
+	end 'make'
+end 'BareRead'
+
+typealias HeldBare = Option with frozen with BareRead
+
+// EntriesLooked is what a check says of its entries before it compares them.
+type EntriesLooked
+	// looks are the entries whose header is read, each with what its declarations lack.
+	var looks as ForeignLooks
+	var agreed as AgreedEntries
+	var owed as OwedReadings
+	// rested are the places that a later check may find moved, but for those of an entry in owed, whose reading looks at them again.
+	var rested as RestedList
+	// plans are what a build would write, and files the texts of the check with those over them, none where nothing is written or a
+	// mark stands in what is.
+	var plans as DeclarationsPlans
+	var files as OverlaidFiles
+	// bare is what the comparison names the declarations of C by, none where no header is held to.
+	var bare as HeldBare
+	var errors as diag.ErrorList
+	var learned as project.DiskRecord
+
+	// begun is of no entry yet. bare is what the check before this one kept.
+	static function begun(bare HeldBare) returns Self
+		return Self{bare: bare.clone(), looks: ForeignLooks.create(0), agreed: AgreedEntries.create(0), owed: OwedReadings.create(0), rested: RestedList.create(0), plans: DeclarationsPlans.create(0), files: Option.none, errors: diag.ErrorList.create(0), learned: project.DiskRecord.new()}
+	end 'begun'
+
+	function keptBare() returns KeptBare
+		return match bare 'bare'
+			some(held) gives Option.some(share(held.program))
+			none gives Option.none
+		end 'bare'
+	end 'keptBare'
+end 'EntriesLooked'
+
+// EntriesCompared is what the comparison of a compiled program with its entries gives.
+type EntriesCompared
+	var errors as diag.ErrorList
+	var owed as OwedReadings
+	var rested as frozen with project.RestedPlaces
+	// isSettled is whether every file that the comparison read is still as it read it.
+	var isSettled as bool
+	var learned as project.DiskRecord
+
+	static function make(consumes errors diag.ErrorList, consumes owed OwedReadings, consumes rested frozen with project.RestedPlaces, isSettled bool, consumes learned project.DiskRecord) returns Self
+		return Self{errors: errors, owed: owed, rested: rested, isSettled: isSettled, learned: learned}
+	end 'make'
+end 'EntriesCompared'
+
+// ShownErrors are the errors of a check as its snapshot holds them.
+type ShownErrors
+	var errors as diag.ErrorList
+	var absent as lsp.AbsentPlaces
+	var beside as lsp.BesideTexts
+
+	static function make(consumes errors diag.ErrorList, consumes absent lsp.AbsentPlaces, consumes beside lsp.BesideTexts) returns Self
+		return Self{errors: errors, absent: absent, beside: beside}
+	end 'make'
+end 'ShownErrors'
+
+// ForeignWork does the file work and the comparisons of the C libraries for a session of the language server, whose strand does none.
+service ForeignWork has stopPolicy Drain
+	var unused as bool
+
+	static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+
+	// reads is one attempt to read what owed asks for.
+	export function reads(consumes owed OwedReading, consumes options Options, consumes headers StoppableHeaders, consumes view project.DiskView) returns ReadingEnd
+		var walk = project.Walk.over(view)
+		let look = lookedUpAnew(owed, options: options, headers: headers, walk: walk)
+		return ReadingEnd.make(look, learned: walk.view.learning())
+	end 'reads'
+
+	// looks says what of the entries served, of which kept is kept, is lacking in files over the disk. bare is taken again unless read,
+	// what the check of the program read just now, has a place of the library otherwise.
+	export function looks(consumes served ServedEntries, consumes kept HeldLooks, consumes bare HeldBare, read frozen with project.RestedPlaces, consumes files project.SourceFiles, consumes place ProgramPlace, consumes options Options, consumes view project.DiskView) returns EntriesLooked
+		var walk = project.Walk.over(view)
+		var looked = EntriesLooked.begun(bareOf(served, kept: kept, held: bare, read: read, options: options, walk: walk))
+		for (at, entry) in served.enumerated() 'entries'
+			match try kept.get(at) otherwise panic("driver: a look is kept of each entry asked for, or none") 'kept'
+				some(look) then addLooked(looked, served: entry, look: look, files: files, options: options, walk: walk)
+				none then looked.owed.push(OwedReading.make(entry, whole: false))
+			end 'kept'
+		end 'entries'
+		addWritten(looked, files: files, place: place, options: options, walk: walk)
+		looked.learned = walk.view.learning()
+		return looked
+	end 'looks'
+
+	// compares compares p, which compiled with no error, with the entries looked at. isHeld is whether it was compiled with what a
+	// build would write.
+	export function compares(p frozen with ast.Project, consumes looks ForeignLooks, consumes agreed AgreedEntries, consumes bare KeptBare, isHeld bool, consumes options Options, consumes view project.DiskView) returns EntriesCompared
+		var walk = project.Walk.over(view)
+		var errs = diag.ErrorList.create(0)
+		var owed = OwedReadings.create(0)
+		for each in agreed 'agreed'
+			let program = ComparedProgram.ofEntry(p, typeName: each.served.line.typeName, output: each.served.line.output)
+			if not program.digest().equals(each.crossing) then owed.push(OwedReading.make(each.served, whole: true))
+		end 'agreed'
+		var asked = cheader.AskedRecord.new()
+		for look in looks 'looks'
+			let plan = look.plan()
+			if plan.isNewFile() and not isHeld then continue 'looks'
+			let program = ComparedProgram.ofEntry(p, typeName: plan.line.typeName, output: plan.line.output)
+			let checked = comparedEntry(program, line: plan.line, reading: plan.reading, options: options, bare: bare)
+			addDifferences(errs, entry: look.entry, checked: checked, header: plan.reading.header)
+			asked.append(librariesAsked(checked))
+		end 'looks'
+		var places = project.RestedPlaces.new()
+		let isSettled = keepsAsked(places, asked: asked.paths, walk: walk)
+		return EntriesCompared.make(errs, owed: owed, rested: freeze(places), isSettled: isSettled, learned: walk.view.learning())
+	end 'compares'
+
+	// shows are the errors of a check that found own in its program and declared of its entries. held are those of the program with
+	// what plans write, where it was compiled so: they take the place of own, which follow from what is lacking.
+	export function shows(consumes own diag.ErrorList, consumes held Option with diag.ErrorList, consumes plans DeclarationsPlans, consumes declared diag.ErrorList) returns ShownErrors
+		var errors = own.clone()
+		var said = declared
+		if held.isSome() 'held'
+			errors = reconciled(held.unwrap(), plans: plans, own: own)
+			placeAllOnDisk(said, plans: plans)
+		end 'held'
+		for each in said 'declared'
+			var placed = each.clone()
+			if placed.located and placed.placed then placed.file = project.absolutePath(placed.file)
+			errors.push(placed)
+		end 'declared'
+		let absent = lsp.absentPlacesOf(errors)
+		let beside = besideTextsOf(errors)
+		return ShownErrors.make(errors, absent: absent, beside: beside)
+	end 'shows'
+end 'ForeignWork'
+
+// bareOf is held where nothing that it was read from is otherwise in read, or the bare program read anew, or none where none of kept
+// has a header that declarations are held to.
+function bareOf(served ServedEntries, kept HeldLooks, consumes held HeldBare, read project.RestedPlaces, options Options, mutates walk project.Walk) returns HeldBare
+	if not kept.containsWhere(function(look HeldLook) gives holdsReading(look)) then return Option.none
+	if held.isSome() and held.clone().unwrap().places.otherwiseIn(read).isEmpty() then return held
+	// Each entry's declarations are below the one root of the project, so each sees what the first sees.
+	let path = (try served.get(0) otherwise panic("driver: a look is kept of no entry")).line.output.clone()
+	let program = freeze(bareProgramThrough(options, path: path, walk: walk))
+	return Option.some(freeze(BareRead.make(program, places: freeze(project.RestedPlaces.readBy(walk.view)))))
+end 'bareOf'
+
+function holdsReading(look HeldLook) returns bool
+	return match look 'look'
+		some(held) gives match held.found 'found'
+			read gives true
+			agreed or
+			refused gives false
+		end 'found'
+		none gives false
+	end 'look'
+end 'holdsReading'
+
+// addLooked adds to looked what look says of the entry served.
+function addLooked(mutates looked EntriesLooked, served ServedEntry, look KeptLook, files project.SourceFiles, options Options, mutates walk project.Walk)
+	if look.places.moved(walk) 'moved'
+		looked.owed.push(OwedReading.make(served, whole: false))
+	end 'moved' else 'still'
+		looked.rested.push(share(look.places))
+	end 'still'
+	match look.found 'found'
+		refused(errors) then looked.errors.append(errors.clone())
+		read(reading) then addRead(looked, served: served, reading: reading, files: files, options: options)
+		agreed(declared, crossing) then addAgreed(looked, served: served, declared: declared, crossing: crossing, files: files, options: options)
+	end 'found'
+end 'addLooked'
+
+function addAgreed(mutates looked EntriesLooked, served ServedEntry, declared table.Digest, crossing table.Digest, files project.SourceFiles, options Options)
+	let isDeclared = match presentOf(served.line, target: options.target, over: files) 'present'
+		read(present) gives present.directory.declared.digest().equals(declared)
+		unparsed or
+		refused gives false
+	end 'present'
+	if isDeclared 'declared'
+		looked.agreed.push(AgreedEntry.make(served, crossing: crossing))
+	end 'declared' else 'otherwise'
+		looked.owed.push(OwedReading.make(served, whole: true))
+	end 'otherwise'
+end 'addAgreed'
+
+function addRead(mutates looked EntriesLooked, served ServedEntry, reading ForeignReading, files project.SourceFiles, options Options)
+	let planned = try AskedPlan.ofReading(served.line, reading: reading, options: options, over: files, kept: looked.keptBare()) otherwise (refusal) 'unwritable'
+		looked.errors.push(refusal.diagnostic())
+		return
+	end 'unwritable'
+	addPlanned(looked.looks, entry: served.entry, planned: planned, options: options, errs: looked.errors)
+end 'addRead'
+
+// addWritten adds to looked what a build of the program at place would write, and the errors that say what is lacking.
+function addWritten(mutates looked EntriesLooked, files project.SourceFiles, place ProgramPlace, options Options, mutates walk project.Walk)
+	if looked.looks.containsWhere(function(look ForeignLook) gives look.plan().isNewFile()) then looked.rested.push(freeze(sharedPlaces(options, walk: walk)))
+	var entries = projectfile.ForeignEntries.create(0)
+	var refused = diag.ErrorList.create(0)
+	let plans = writtenPlans(looked.looks, options: options, entries: entries, errs: refused)
+	let stops = plans.isEmpty() or not refused.isEmpty() or plans.containsWhere(function(plan DeclarationsPlan) gives plan.isMarked())
+	looked.errors.append(refused)
+	addLacking(looked.errors, looks: looked.looks, place: place, options: options, over: files)
+	if stops then return
+	var held = files.clone()
+	looked.files = Option.some(project.SourceFiles.overDisk(heldOver(held.take(), held: freeze(heldTexts(plans, place: place)))))
+	looked.plans = plans
+end 'addWritten'
+
+// sharedPlaces are those of the headers and the libraries of the entries for other targets, which a new file may be of too.
+function sharedPlaces(options Options, mutates walk project.Walk) returns project.RestedPlaces
+	var places = project.RestedPlaces.new()
+	for entry in options.foreignLibraries 'entries'
+		if entry.isFor(options.target) then continue 'entries'
+		places.keepFile(entry.header, walk: walk)
+		places.keepFile(entry.library, walk: walk)
+	end 'entries'
+	return places
+end 'sharedPlaces'
+
+// librariesAsked are the paths of the libraries that a comparison looked at beside the entry's own.
+function librariesAsked(checked CheckedDirectory) returns cheader.AskedPaths
+	return match checked 'checked'
+		compared(findings, _) gives findings.asked.clone()
+		uncompiled or
+		noForeignType gives cheader.AskedPaths.create(0)
+	end 'checked'
+end 'librariesAsked'
+
+// reconciled are held, the errors of the program compiled with what plans write, as they stand on disk. One that own, those of the
+// texts themselves, holds too is own's, whose fix edits those texts; the fix of any other would edit a text that is nowhere.
+function reconciled(consumes held diag.ErrorList, plans DeclarationsPlans, own diag.ErrorList) returns diag.ErrorList
+	var placed = held
+	placeAllOnDisk(placed, plans: plans)
+	var errors = diag.ErrorList.create(0)
+	for each in placed 'errors'
+		errors.push(ownOrUnfixed(each, own: own))
+	end 'errors'
+	return errors
+end 'reconciled'
+
+function ownOrUnfixed(error diag.CompileError, own diag.ErrorList) returns diag.CompileError
+	for each in own 'own'
+		if isSameError(each, b: error) then return each.clone()
+	end 'own'
+	var unfixed = error.clone()
+	unfixed.fix = diag.Fix.none()
+	return unfixed
+end 'ownOrUnfixed'
+
+function isSameError(a diag.CompileError, b diag.CompileError) returns bool
+	return a.code == b.code and a.file == b.file and a.line == b.line and a.col == b.col and a.message == b.message
+end 'isSameError'
+
+// besideTextsOf are the texts of the files that errors stand in and that no check of the language reads, a C header's.
+function besideTextsOf(errors diag.ErrorList) returns lsp.BesideTexts
+	var texts = lsp.BesideTexts.new()
+	for error in errors 'errors'
+		if not error.placed or not error.located or project.isMaxonText(error.file) or texts.has(error.file) then continue 'errors'
+		let text = project.readTextFile(error.file)
+		if text.isSome() then texts.insert(error.file.clone(), value: text.unwrap())
+	end 'errors'
+	return texts
+end 'besideTextsOf'
+
+function compilesClean(errors diag.ErrorList) returns bool
+	return not errors.containsWhere(function(error diag.CompileError) gives diag.codeTier(error.code) == diag.CodeTier.build)
+end 'compilesClean'
+
+typealias HeldStore = Option with CheckStore
+
+// DeclarationsChecker is the checker of a project whose build lists C libraries for its target. program holds the checked state of
+// the program as it is, and held, while a build would write something, that of the program with it.
+type DeclarationsChecker implements lsp.Checker
+	var root as lsp.ProjectRoot
+	var given as Options
+	var options as Options
+	var gates as project.WorkGates
+	var keeper as ForeignKeeper.handle
+	var ident as Count
+	var served as ServedEntries
+	var program as CheckStore
+	var held as HeldStore
+	var bare as HeldBare
+	var owed as OwedReadings
+	var rested as RestedList
+	var isSettled as bool
+
+	static function make(root lsp.ProjectRoot, options Options, gates project.WorkGates, keeper ForeignKeeper.handle) returns Self
+		var settled = options.settledBy(root.settings())
+		settled.foreignLibraries = spelledFrom(table.workingDirectory(), entries: settled.foreignLibraries)
+		let served = servedEntries(settled, place: rootPlace(root))
+		let ident = await (try keeper.joins() otherwise panic("driver: the keeper of the headers ended before a project of its session"))
+		return Self{root: root.clone(), given: options.clone(), options: settled, gates: gates.clone(), keeper: keeper.clone(), ident: ident, served: served, program: CheckStore.make(root.clone(), options: options.clone(), gates: gates.clone()), held: Option.none, bare: Option.none, owed: OwedReadings.create(0), rested: RestedList.create(0), isSettled: true}
+	end 'make'
+
+	function check(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns lsp.CheckAnswer
+		let texts = files.clone()
+		return match consumes program.check(files, version: version, stop: stop, records: records) 'answer'
+			checked(snapshot) gives self.declarationsChecked(snapshot, files: texts, version: version, stop: stop, records: records)
+			stopped gives lsp.CheckAnswer.stopped
+		end 'answer'
+	end 'check'
+
+	function declarationsChecked(mutates self, consumes snapshot frozen with lsp.Snapshot, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns lsp.CheckAnswer
+		let work = spawn ForeignWork.create()
+		let answer = self.checkedBy(work.handle, snapshot: snapshot, files: files, version: version, stop: stop, records: records)
+		work.stop()
+		return answer
+	end 'declarationsChecked'
+
+	// checkedBy tests stop before each step. One that stop ends leaves what the last whole check owed and rested on.
+	function checkedBy(mutates self, work ForeignWork.handle, consumes snapshot frozen with lsp.Snapshot, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns lsp.CheckAnswer
+		var keys = StringArray.create(0)
+		for each in served 'keys'
+			keys.push(each.key.clone())
+		end 'keys'
+		let kept = await (try keeper.asks(ident, keys: keys) otherwise panic("driver: the keeper of the headers ended before a check"))
+		var looked = await (try work.looks(served.clone(), kept: kept, bare: bare.clone(), read: program.readPlaces(), files: files, place: rootPlace(root), options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
+		learn(records, learned: exchange(looked.learned, value: project.DiskRecord.new()))
+		bare = looked.bare.clone()
+		var written = Option.none as Option with frozen with lsp.Snapshot
+		match consumes exchange(looked.files, value: OverlaidFiles.none) 'files'
+			some(over) then written = self.heldChecked(over, version: version, stop: stop, records: records)
+			none then held = Option.none
+		end 'files'
+		if stop.isStopRequested() then return lsp.CheckAnswer.stopped
+		let isHeld = written.isSome()
+		let compiled = written.clone().unwrap() if isHeld else share(snapshot)
+		var owes = exchange(looked.owed, value: OwedReadings.create(0))
+		var rests = exchange(looked.rested, value: RestedList.create(0))
+		var declared = exchange(looked.errors, value: diag.ErrorList.create(0))
+		var settles = true
+		if compiled.loaded() and compilesClean(compiled.errors) 'compared'
+			var compared = await (try work.compares(share(compiled.project), looks: looked.looks.clone(), agreed: looked.agreed.clone(), bare: looked.keptBare(), isHeld: isHeld, options: options.clone(), view: viewOf(records)) otherwise panic("driver: the service of the declarations ended before its check"))
+			learn(records, learned: exchange(compared.learned, value: project.DiskRecord.new()))
+			declared.append(compared.errors.clone())
+			owes.append(compared.owed.clone())
+			rests.push(share(compared.rested))
+			settles = compared.isSettled
+		end 'compared'
+		if stop.isStopRequested() then return lsp.CheckAnswer.stopped
+		var heldErrors as Option with diag.ErrorList
+		heldErrors = Option.none
+		if isHeld then heldErrors = Option.some(compiled.errors.clone())
+		let shown = await (try work.shows(snapshot.errors.clone(), held: heldErrors, plans: looked.plans.clone(), declared: declared) otherwise panic("driver: the service of the declarations ended before its check"))
+		owed = owes
+		rested = rests
+		isSettled = settles
+		return lsp.CheckAnswer.checked(freeze(snapshot.showing(shown.errors.clone(), nowhere: shown.absent.clone(), texts: shown.beside.clone())))
+	end 'checkedBy'
+
+	// heldChecked is the check of the program with what a build would write, or none where stop ended it.
+	function heldChecked(mutates self, consumes files project.SourceFiles, version Count, stop projectfile.StopRequest.handle, records lsp.DiskRecords.handle) returns Option with frozen with lsp.Snapshot
+		var store = match consumes exchange(held, value: HeldStore.none) 'held'
+			some(kept) gives kept
+			none gives CheckStore.make(root.clone(), options: given.clone(), gates: gates.clone())
+		end 'held'
+		let answer = store.check(files, version: version, stop: stop, records: records)
+		held = Option.some(store)
+		return match consumes answer 'answer'
+			checked(snapshot) gives Option.some(snapshot)
+			stopped gives Option.none
+		end 'answer'
+	end 'heldChecked'
+
+	function readFilesMoved(records lsp.DiskRecords.handle, event Count) returns bool
+		if not isSettled or program.readFilesMoved(records, event: event) then return true
+		for places in rested 'rested'
+			if await (try records.moved(share(places), event: event) otherwise panic("driver: the record of the disk ended before its question")) then return true
+		end 'rested'
+		return false
+	end 'readFilesMoved'
+
+	function readPlaces() returns frozen with project.RestedPlaces
+		return program.readPlaces()
+	end 'readPlaces'
+
+	function headersOwed() returns Option with lsp.HeaderReading
+		if owed.isEmpty() then return Option.none
+		let reading = ForeignHeaderReading.make(owed, options: options, gates: gates, keeper: keeper) as lsp.HeaderReading
+		return Option.some(reading)
+	end 'headersOwed'
+
+	function left()
+		try keeper.leaves(ident) otherwise panic("driver: the keeper of the headers ended before a project of its session")
+	end 'left'
+end 'DeclarationsChecker'
+
+function rootPlace(root lsp.ProjectRoot) returns ProgramPlace
+	return ProgramPlace.make(root.path(), testsRoot: Option.none, settings: root.settings())
+end 'rootPlace'
+
+function viewOf(records lsp.DiskRecords.handle) returns project.DiskView
+	return await (try records.view() otherwise panic("driver: the record of the disk ended before a check"))
+end 'viewOf'
+
+function learn(records lsp.DiskRecords.handle, consumes learned project.DiskRecord)
+	try records.learn(learned) otherwise panic("driver: the record of the disk ended before a check")
+end 'learn'

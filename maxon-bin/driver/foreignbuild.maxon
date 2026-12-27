@@ -51,6 +51,14 @@ type ForeignLook
 		end 'found'
 	end 'lacking'
 
+	// plan is what the entry's declarations lack, of a look that found no agreement.
+	function plan() returns DeclarationsPlan
+		return match found 'found'
+			holds gives panic("driver: an agreement of {entry.name} is asked what its declarations lack")
+			planned(plan) gives plan.plan.clone()
+		end 'found'
+	end 'plan'
+
 	function isMarked() returns bool
 		return match found 'found'
 			holds gives false
@@ -315,12 +323,31 @@ function requireComparedAdditions(plans DeclarationsPlans, entries projectfile.F
 	placeAllOnDisk(errs, plans: plans)
 end 'requireComparedAdditions'
 
-// placeAllOnDisk moves each error of errs that stands in a text of plans that is not written to its line on disk.
+// placeAllOnDisk moves each error of errs that stands in a text of plans that is not written to its line on disk. One of the lint
+// tier in what a plan adds is dropped: it asks for an edit of a line that is nowhere.
 function placeAllOnDisk(mutates errs diag.ErrorList, plans DeclarationsPlans)
-	for at in 0 upto errs.count() 'places'
-		placeOnDisk(errs, at: at, plans: plans)
+	var placed = diag.ErrorList.create(0)
+	for error in errs 'errors'
+		if diag.codeTier(error.code) == diag.CodeTier.lint and standsInAdded(error, plans: plans) then continue 'errors'
+		placed.push(error.clone())
+	end 'errors'
+	for at in 0 upto placed.count() 'places'
+		placeOnDisk(placed, at: at, plans: plans)
 	end 'places'
+	errs = placed
 end 'placeAllOnDisk'
+
+// standsInAdded is whether error stands in a line that a plan of plans adds, or in a file that one makes.
+function standsInAdded(error diag.CompileError, plans DeclarationsPlans) returns bool
+	for plan in plans 'plans'
+		if error.file == "" or not project.samePlace(error.file, b: plan.line.output) then continue 'plans'
+		return match plan.lack 'lack'
+			file gives true
+			additions(_, _, was, written, _) gives isAddedLine(error.line, text: was, written: written)
+		end 'lack'
+	end 'plans'
+	return false
+end 'standsInAdded'
 
 function addAllDifferences(mutates errs diag.ErrorList, found CheckedDirectories, plans DeclarationsPlans, entries projectfile.ForeignEntries)
 	for (at, checked) in found.enumerated() 'entries'
@@ -351,14 +378,25 @@ end 'lineOnDisk'
 // lineBefore is the line of text that stands at line of written, or the last one before it. written is text with whole lines
 // added.
 function lineBefore(line Count, text String, written String) returns Count
+	return max(linesMatched(line, text: text, written: written), 1)
+end 'lineBefore'
+
+// isAddedLine is whether line of written is one that text has not.
+function isAddedLine(line Count, text String, written String) returns bool
+	if line == 0 then return false
+	return linesMatched(line, text: text, written: written) == linesMatched(table.predecessor(line), text: text, written: written)
+end 'isAddedLine'
+
+// linesMatched is how many lines of text are among the first line lines of written.
+function linesMatched(line Count, text String, written String) returns Count
 	let old = text.split("\n")
 	var matched = 0 as Count
 	for (at, now) in written.split("\n").enumerated() 'lines'
 		if at as Count >= line or matched >= old.count() then break 'lines'
 		if now == old.get(matched) then matched = table.successor(matched)
 	end 'lines'
-	return max(matched, 1)
-end 'lineBefore'
+	return matched
+end 'linesMatched'
 
 // writePlans writes what plans add, with the directories on the way to each new file.
 function writePlans(plans DeclarationsPlans, mutates errs diag.ErrorList)
@@ -523,20 +561,20 @@ function addDeclarationErrors(mutates errs diag.ErrorList, path String, reported
 	errs.append(reported.errors.clone())
 end 'addDeclarationErrors'
 
-// addLacking adds to errs each look whose declarations lack something.
-function addLacking(mutates errs diag.ErrorList, looks ForeignLooks, place ProgramPlace, options Options)
+// addLacking adds to errs each look whose declarations lack something, by what they are in the files that lie over the disk.
+function addLacking(mutates errs diag.ErrorList, looks ForeignLooks, place ProgramPlace, options Options, over project.SourceFiles = project.SourceFiles.disk())
 	for look in looks 'looks'
 		let lacking = look.lacking()
-		if lacking.isSome() then errs.push(lackingError(look.entry, plan: lacking.unwrap(), place: place, options: options))
+		if lacking.isSome() then errs.push(lackingError(look.entry, plan: lacking.unwrap(), place: place, options: options, over: over))
 	end 'looks'
 end 'addLacking'
 
 // lackingError is that the declarations of entry lack what plan adds: at the foreign type, or at the project file where the file
 // of declarations is not there.
-function lackingError(entry projectfile.ForeignEntry, plan DeclarationsPlan, place ProgramPlace, options Options) returns diag.CompileError
+function lackingError(entry projectfile.ForeignEntry, plan DeclarationsPlan, place ProgramPlace, options Options, over project.SourceFiles) returns diag.CompileError
 	let message = diag.foreignLacks(entry.output, names: namesListed(lackingNames(plan)), entry: entry.name, projectFile: entry.projectFileName(), target: options.target.name())
 	if plan.isNewFile() then return atProjectFile(entry, code: diag.errForeignLacks, message: message)
-	let at = foreignTypePlace(options, output: pathInProgram(place, path: plan.line.output), typeName: entry.name)
+	let at = foreignTypePlace(options, output: pathInProgram(place, path: plan.line.output), typeName: entry.name, over: over)
 	return diag.CompileError.at(diag.errForeignLacks, message: message, file: at.file.clone(), line: at.line, col: at.col)
 end 'lackingError'
 
@@ -576,16 +614,15 @@ function namesListed(names StringArray) returns String
 	return "{listed} and {names.count() - mostNamesListed} more" if names.count() > mostNamesListed else listed
 end 'namesListed'
 
-// foreignTypePlace is where the file at output declares the foreign type typeName for the target of options.
-function foreignTypePlace(options Options, output String, typeName String) returns ast.ErrorLocation
-	let text = project.readTextFile(output)
+// foreignTypePlace is where the file at output, as over or the disk has it, declares the foreign type typeName for the target of
+// options.
+function foreignTypePlace(options Options, output String, typeName String, over project.SourceFiles) returns ast.ErrorLocation
+	let text = textOver(over, path: output)
 	if not text.isSome() then panic("driver: {output}, whose additions were planned, cannot be read")
-	var errs = diag.ErrorList.create(0)
-	var p = programOfText(bareOptions(options), path: output, text: text.unwrap(), errs: errs)
-	for each in libraryTypeDecls(p) 'types'
-		if ast.declName(p, ref: each.ref) == typeName then return each.at.clone()
-	end 'types'
-	panic("driver: {output}, whose additions to `{typeName}` were planned, declares no foreign type of that name")
+	return match safeffigen.foreignTypePlace(safeffigen.DirectorySource.make(output, text: text.unwrap()), typeName: typeName, target: options.target) 'place'
+		some(at) gives at.clone()
+		none panic("driver: {output}, whose additions to `{typeName}` were planned, declares no foreign type of that name")
+	end 'place'
 end 'foreignTypePlace'
 
 // addRefusal adds to errs why entry is not read for target: at the place in the header where the reader stopped, and otherwise at the
