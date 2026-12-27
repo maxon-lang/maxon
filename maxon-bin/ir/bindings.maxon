@@ -44,8 +44,9 @@ end 'DebugKind'
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens before the terminator; even a jump has a slot for what happens after it), and whether it only names the parameter of block that
-// takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value; for
-// debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, and whether it holds
+// takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value, and whether a pass left
+// the register undefined while code goes on reading the value, made again at each reader (lost), so that the binding has it and
+// nothing holds it; for debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, and whether it holds
 // none yet, being declared with no value or taken by sets (awaiting), or, for the end of scopes (noBinding), the anchor, depth and body: every local of
 // that body whose depth is at least that is out of scope past it, and no local of another body, whose code may hold this
 // end (the argument of a lazy parameter runs inside the callee's copy). A debugLocal's depth is how many locals the scopes
@@ -77,10 +78,11 @@ export type DebugEntry
 	export var joined as bool
 	export var awaiting as bool
 	export var released as bool
+	export var lost as bool
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false}
 	end 'unset'
 
 	export function anchored() returns bool
@@ -253,6 +255,12 @@ export function endValue(mutates f IrFunction, i Count)
 	ended.edge = f.debugAt(i).edge
 	try f.debug.set(i, value: ended) otherwise panic("ir: a definition past the debug list")
 end 'endValue'
+
+// loseDefinition says of the definition i of f's debug list that its register is gone while code still reads the value (lost).
+export function loseDefinition(mutates f IrFunction, i Count)
+	if not f.debugAt(i).definesRegisterValue() then panic("ir: only a definition of a register's value is lost")
+	(try f.debug.get(i) otherwise panic("ir: a definition past the debug list")).lost = true
+end 'loseDefinition'
 
 // JoinNames names the parameters of the blocks a pass puts on several edges into a block, each passed on for a parameter of
 // it: a binding that the parameter only joined at the block's start (DebugEntry.joined) holds the new one from the start of
@@ -1076,6 +1084,7 @@ export type PastAnchors
 		end 'scopes'
 		if f.debugAt(i).kind == DebugKind.debugValue and (exact or f.debugAt(i).reg == noReg) then carried = DebugEntry.value(binding, reg: reg, block: block, offset: offset)
 		carried.edge = edge
+		carried.lost = carried.holdsRegister() and reg == f.debugAt(i).reg and f.debugAt(i).lost
 		if joined then carried.join()
 		carried.awaiting = f.debugAt(i).awaiting
 		carried.released = exact and f.debugAt(i).released

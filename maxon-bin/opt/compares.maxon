@@ -34,8 +34,8 @@ type CompareSinking
 		self.index(f)
 		editor.begin(f)
 		let before = sunk
-		var ended = Array.create(0) as Array with bool
-		ir.resetFlags(ended, n: f.regs.count())
+		var gone = Array.create(0) as Array with bool
+		ir.resetFlags(gone, n: f.regs.count())
 		for b in 0 upto f.blocks.count() 'blocks'
 			if f.blockAt(b).term.kind != ir.TermKind.termBranch then continue 'blocks'
 			let cond = ir.branchCond(f.blockAt(b).term)
@@ -46,12 +46,12 @@ type CompareSinking
 			self.copy(f, k: k, b: b)
 			if editor.isRemoved(k) then continue 'blocks'
 			editor.remove(k)
-			try ended.set(ir.regIndex(cond), value: true) otherwise panic("opt: a register past the function's")
+			try gone.set(ir.regIndex(cond), value: true) otherwise panic("opt: a register past the function's")
 			self.dropOperand(f.instrAt(k).a)
 			self.dropOperand(f.instrAt(k).b)
 		end 'blocks'
 		if sunk == before then return false
-		if f.keepsSpans then self.endDefinitions(f, ended: ended)
+		if f.keepsSpans then loseDefinitions(f, gone: gone)
 		editor.finish(f)
 		return true
 	end 'sink'
@@ -137,17 +137,15 @@ type CompareSinking
 		let at = table.itemAt(defAt, at: i)
 		if table.itemAt(reads, at: i) == 0 and at != noComparison then editor.remove(table.predecessor(at))
 	end 'dropOperand'
-
-	// endDefinitions ends what is known of each binding that a comparison which went held: only the branches' copies compute
-	// it, and they give no register a value.
-	function endDefinitions(mutates self, mutates f ir.IrFunction, ended Array with bool)
-		for i in 0 upto f.debug.count() 'entries'
-			if not f.debugAt(i).definesRegisterValue() then continue 'entries'
-			let went = try ended.get(ir.regIndex(f.debugAt(i).reg)) otherwise panic("opt: a register past the function's")
-			if went then ir.endValue(f, i: i)
-		end 'entries'
-	end 'endDefinitions'
 end 'CompareSinking'
+
+// loseDefinitions says of each binding that a comparison which went held that nothing holds its value: only the branches' copies
+// compute it, and they give no register a value.
+function loseDefinitions(mutates f ir.IrFunction, gone Array with bool)
+	for i in 0 upto f.debug.count() 'entries'
+		if f.debugAt(i).definesRegisterValue() and table.itemAt(gone, at: ir.regIndex(f.debugAt(i).reg)) then ir.loseDefinition(f, i: i)
+	end 'entries'
+end 'loseDefinitions'
 
 // callsBetween is whether an instruction of f from first up to endAt runs other code, a drop among them.
 function callsBetween(f ir.IrFunction, first Count, endAt Count) returns bool

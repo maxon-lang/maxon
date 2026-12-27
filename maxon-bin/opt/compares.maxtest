@@ -128,17 +128,22 @@ test 'a comparison of two words stays where a call or a drop stands before the b
 	end 'cases'
 end 'a comparison of two words stays where a call or a drop stands before the branch of its block'
 
-test 'a binding of a comparison that is sunk is ended'
+test 'each binding of a comparison that is sunk is lost, up to the value it is given next'
 	var p = ir.irProject()
 	var f = branchedPast(p, between: Between.sum)
 	keepSpans(f)
-	let bound = ir.declaredLocal(f, name: "below", slot: ir.noBinding)
-	ir.holdIn(f, binding: bound, r: f.instrAt(comparisonAt).dst, block: 0, offset: table.successor(comparisonAt))
+	let below = f.instrAt(comparisonAt).dst
+	let word = f.instrAt(0).dst
+	let bound = declaredAt(f, name: "bound", r: below, block: 0, offset: table.successor(comparisonAt))
+	let again = declaredAt(f, name: "again", r: below, block: 1, offset: 0)
+	ir.holdIn(f, binding: bound, r: word, block: 1, offset: 0)
 	var sinking = CompareSinking.new()
 	if not sinking.sink(f) then panic("the pass sank nothing")
-	// The end stands where the comparison did.
-	expectEntries(f, binding: bound, block: 0, want: "end@{comparisonAt};", label: "the comparison's binding")
-end 'a binding of a comparison that is sunk is ended'
+	// The definition stands where the comparison did.
+	expectEntries(f, binding: bound, block: 0, want: "lost %{below}@{comparisonAt};", label: "the comparison's binding")
+	expectEntries(f, binding: bound, block: 1, want: "%{word}@0;", label: "its next value")
+	expectEntries(f, binding: again, block: 1, want: "lost %{below}@0;", label: "a second binding of the comparison")
+end 'each binding of a comparison that is sunk is lost, up to the value it is given next'
 
 test 'a constant that two comparisons share goes with the last of them'
 	for bothSink in [false, true] 'cases'

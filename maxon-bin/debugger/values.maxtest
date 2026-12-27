@@ -476,6 +476,19 @@ test 'a split struct reads register, constant, string, nested in-place and dead 
 	expectSplitRecord(splitStructSidecar(), host: splitMemory(), reading: readingOf(Option.some(splitRegisters(11))), regDisplay: "11", regUnavailable: "")
 end 'a split struct reads register, constant, string, nested in-place and dead fields'
 
+test 'a local is optimized out where a record says so, and is not live where none holds'
+	var w = mainSidecarWriter()
+	for (kind, start) in [(mxdbg.MxdbgLocKind.optimizedOut, 4), (mxdbg.MxdbgLocKind.constant, 8)] 'records'
+		w.addLocal("n", locKind: kind, locValue: 7, typeId: 0, scopeStart: start as mxdbg.MxdbgIndex, scopeEnd: start as mxdbg.MxdbgIndex + 4, flags: 0, site: mxdbg.MxdbgNoInlineSite)
+	end 'records'
+	let reader = readSidecar(w)
+	for (offset, wanted) in [(0, notLiveHereReason), (4, optimizedOutReason), (8, ""), (12, notLiveHereReason)] 'offsets'
+		var tree = ValueTree.new()
+		let at = renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: offset as Count, site: Option.none, place: Option.none), reading: Reading.make(Option.none, fp: 0), name: "n")
+		expectNode(tree, index: at, display: "7" if wanted == "" else "", unavailable: wanted)
+	end 'offsets'
+end 'a local is optimized out where a record says so, and is not live where none holds'
+
 // The frame of the second function keeps the address of its area, which is the words from its frame pointer on.
 test 'a local of the area is read by the address that its function\'s frame keeps, and an address is itself'
 	var w = mainSidecarWriter()

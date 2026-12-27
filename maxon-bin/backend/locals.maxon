@@ -89,7 +89,7 @@ export typealias DebugFrameList = Array with DebugFrame
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
 // place of the frame or the area for the whole function (placeAs). A parameter's word that selection takes into a register has
 // the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
-// noValue. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
+// noValue. A word whose value code reads and nothing holds is at nowherePlace. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
 	var binding as Count
 	var reg as MReg
@@ -262,20 +262,24 @@ function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeIn
 		areaSlot gives 1
 		frameAddress gives 2
 		areaAddress gives 3
+		optimizedOut gives 4
 		register or
-		optimizedOut or
 		constant or
 		constantAddress gives panic("backend: a place outside the frame and the area")
 	end 'kind'
 	return try kinds * placesApart + disp otherwise panic("backend: a place past the frame's")
 end 'placeAs'
 
+// nowherePlace is the place of a word that nothing holds, though the binding has a value that code reads (LocalHarvest.findNowhere).
+let nowherePlace = 4 * placesApart
+
 // placeKind and placeFigure are the kind and the displacement that placeAs was given.
 function placeKind(place FullRangeInt) returns mxdbg.MxdbgLocKind
 	if place < placesApart / 2 then return mxdbg.MxdbgLocKind.stackSlot
 	if place < placesApart / 2 + placesApart then return mxdbg.MxdbgLocKind.areaSlot
 	if place < placesApart / 2 + 2 * placesApart then return mxdbg.MxdbgLocKind.frameAddress
-	return mxdbg.MxdbgLocKind.areaAddress
+	if place < placesApart / 2 + 3 * placesApart then return mxdbg.MxdbgLocKind.areaAddress
+	return mxdbg.MxdbgLocKind.optimizedOut
 end 'placeKind'
 
 function placeFigure(place FullRangeInt) returns FullRangeInt
@@ -330,6 +334,11 @@ type LocalHarvest
 	// By IR register of the function, the parameter a loadParam gives it (noValue for none), so that a register that holds a
 	// parameter is that parameter's value (valueOfReg).
 	var paramOfReg as project.CountList
+	// By IR register of the function, where the first definition that gives a binding its value is in the layout, as the key of a
+	// described value is, for a value that code reads and that nothing holds (findNowhere), and else noValue.
+	var nowhereKey as project.CountList
+	var reads as project.CountList
+	var readRegs as ir.RegList
 	var scratch as project.CountList
 	var tally as project.CountList
 	var spareConstants as LocalConstants
@@ -389,7 +398,7 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
@@ -408,6 +417,7 @@ type LocalHarvest
 		places.findFamilies(fn, s: s, c: c, pool: pool)
 		places.describe(named, fn: fn, s: s, c: c)
 		reach.findPairs(f, fn: fn, paramOfReg: paramOfReg)
+		self.findNowhere(f, fn: fn, s: s, c: c)
 		pool.start(max(places.slots.holdings.count(), reach.pairs.count()))
 		places.nameValues(named, s: s, c: c, reach: reach)
 		places.findSlotPieces(fn, s: s, c: c, reach: reach, spots: spots, pool: pool)
@@ -437,6 +447,11 @@ type LocalHarvest
 		groupValue.push(head.value)
 		words.begin()
 		groupFirst.push(words.firstRecord)
+		if self.onlyNowhere(first, upTo: upTo) 'nowhere'
+			shareOf.push(noValue)
+			groupPast.push(words.firstRecord)
+			return
+		end 'nowhere'
 		let sole = noValue if upTo != table.successor(first) or head.reg == noMReg else places.describedAs(s, r: head.reg)
 		if sole != noValue 'sole'
 			let describedBy = table.itemAt(describer, at: sole)
@@ -490,7 +505,7 @@ type LocalHarvest
 	end 'addMember'
 
 	// addOver adds the pieces and the runs of the value described as root, or, where root is noValue, of the slot of the frame
-	// at disp, below any value of the name: a binding that stays in the frame holds the name wherever a value of another
+	// at disp (or nowherePlace), below any value of the name: a binding that stays in the frame holds the name wherever a value of another
 	// binding of it is not live.
 	function addOver(mutates self, root Count, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, everywhere bool, rank Count)
 		if everywhere 'all'
@@ -510,7 +525,7 @@ type LocalHarvest
 	// addSpots is addOver over the whole blocks from spot from up to past.
 	function addSpots(mutates self, root Count, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
 		if root == noValue 'framed'
-			if from < past then words.addRun(from, to: past, key: 0, binding: binding, disp: disp, value: value, rank: rank)
+			if from < past then words.addRun(from, to: past, key: self.framedKey(value, disp: disp), binding: binding, disp: disp, value: value, rank: rank)
 			return
 		end 'framed'
 		var x = places.firstPieceFrom(root, p: from)
@@ -543,7 +558,7 @@ type LocalHarvest
 		let lo = table.predecessor(firstColouredAtLeast(c, from: table.successor(from), to: to, at: table.successor(table.itemAt(reach.partLo, at: part))))
 		let hi = to if stop >= fn.blockAt(b).endAt else firstColouredAtLeast(c, from: from, to: to, at: stop)
 		if root == noValue 'framed'
-			words.addPiece(b, lo: lo, hi: hi, member: noValue, key: 0, binding: binding, disp: disp, fixed: noValue, value: value, rank: rank)
+			words.addPiece(b, lo: lo, hi: hi, member: noValue, key: self.framedKey(value, disp: disp), binding: binding, disp: disp, fixed: noValue, value: value, rank: rank)
 			return
 		end 'framed'
 		var x = places.firstPieceFrom(root, p: spot)
@@ -608,6 +623,46 @@ type LocalHarvest
 		end 'named'
 	end 'findParams'
 
+	// findNowhere gives nowherePlace to each named word of a local whose value code reads and nothing holds: one that a pass left no
+	// register (ir.DebugEntry.lost), and one that selection fused into its reader. Such a word is optimized out over the reach of
+	// the value, where one that nothing reads any more is not live.
+	function findNowhere(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
+		table.resetCounts(nowhereKey, n: f.regs.count())
+		for i in 0 upto nowhereKey.count() 'none'
+			table.setItemAt(nowhereKey, at: i, value: noValue)
+		end 'none'
+		var any = false
+		for word in named 'words'
+			any = any or self.hasNoPlace(f, word: word, s: s)
+		end 'words'
+		if not any then return
+		ir.countReads(f, counts: reads, scratch: readRegs)
+		for i in 0 upto f.debug.count() 'definitions'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if not f.debugAt(i).definesRegisterValue() or b == ir.noAnchor then continue 'definitions'
+			let r = ir.regIndex(f.debugAt(i).reg)
+			let fused = table.itemAt(reads, at: r) > 0 and table.itemAt(reach.constantDefs, at: r) == ir.notConstant
+			if not (f.debugAt(i).lost or fused) then continue 'definitions'
+			let at = try fn.blockAt(b).first + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			let place = firstColouredAtLeast(c, from: c.origBlockAt(b).first, to: c.origBlockAt(b).endAt, at: at)
+			table.setItemAt(nowhereKey, at: r, value: min(table.itemAt(nowhereKey, at: r), try place * 2 + 1 otherwise panic("backend: a key past memory")))
+		end 'definitions'
+		for i in 0 upto named.count() 'nowhere'
+			let word = named.get(i).clone()
+			if self.hasNoPlace(f, word: word, s: s) and table.itemAt(nowhereKey, at: word.value) != noValue then named.set(i, value: MNamed.inFrame(word.binding, disp: nowherePlace, word: word.word, value: word.value))
+		end 'nowhere'
+	end 'findNowhere'
+
+	// hasNoPlace is whether word is of a local, and of a register of f that nothing defines in the machine code.
+	function hasNoPlace(f ir.IrFunction, word MNamed, s Spiller) returns bool
+		return word.reg != noMReg and word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and places.describedAs(s, r: word.reg) == noValue
+	end 'hasNoPlace'
+
+	// framedKey is the key of a word at the place disp: that of a value that is nowhere, and, for a slot of the frame, one below any value's.
+	function framedKey(value Count, disp FullRangeInt) returns Count
+		return table.itemAt(nowhereKey, at: value) if disp == nowherePlace else 0
+	end 'framedKey'
+
 	// groupWords numbers the names of f's locals (nameOf) and lists the named words by name and word: the words of the bindings
 	// of one name are one group, described where its first word is, so that where two are live the one defined last is the
 	// name's.
@@ -626,10 +681,19 @@ type LocalHarvest
 	// name over the whole function.
 	function onlyFramed(first Count, upTo Count) returns bool
 		for m in first upto upTo 'members'
-			if (try named.get(table.itemAt(keyMembers, at: m)) otherwise panic("named: index out of range")).reg != noMReg then return false
+			if self.memberAt(m).reg != noMReg or self.memberAt(m).disp == nowherePlace then return false
 		end 'members'
 		return true
 	end 'onlyFramed'
+
+	// onlyNowhere is whether nothing holds any word of the group: it has no records, as its name is optimized out over the whole
+	// function unless something else holds it.
+	function onlyNowhere(first Count, upTo Count) returns bool
+		for m in first upto upTo 'members'
+			if self.memberAt(m).disp != nowherePlace then return false
+		end 'members'
+		return true
+	end 'onlyNowhere'
 
 	// addIncoming adds where the place its caller passed a parameter's word in holds it from the function's entry, as its reach
 	// starts there: an argument register from the start of the prologue block, and a place on the stack, which the frame

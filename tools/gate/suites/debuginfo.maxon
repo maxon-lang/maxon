@@ -1564,7 +1564,8 @@ typealias PlaceStops = Array with PlaceStop
 
 // placeStops are the stops, in the order the program reaches them and each as often, that read each parameter by reference of the functions
 // copied into changedInPlace before and after the stores through it: a scalar, one passed on to a copy in a copy, one that
-// two values meet in past a branch, two taken by sets, a box, an enum and a bool, a String, one whose value nothing
+// two values meet in past a branch, two taken by sets, a box, an enum and a bool, whose value before the store is a comparison
+// made at the branches that read it and in no register, a String, one whose value nothing
 // reads before its store, one that a loop carries, on two passes, a field of a box, on two calls, and the variable and the parameter of a call by sets that is no copy,
 // before the store and after it.
 function placeStops() returns PlaceStops
@@ -1579,7 +1580,7 @@ function placeStops() returns PlaceStops
 	stops.push(PlaceStop.make("print(\"parted", owner: "parted", reads: [countOf("tens", display: "4"), countOf("units", display: "5")]))
 	stops.push(PlaceStop.make("print(\"turning", owner: "turned", reads: [countOf("pair.first", display: "45"), countOf("pair.second", display: "5")]))
 	stops.push(PlaceStop.make("print(\"turned", owner: "turned", reads: [countOf("pair.first", display: "46"), countOf("pair.second", display: "5")]))
-	stops.push(PlaceStop.make("mood = Mood", owner: "calmed", reads: [moodOf("busy"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "true")]))
+	stops.push(PlaceStop.make("mood = Mood", owner: "calmed", reads: [moodOf("busy"), optimizedOut("loud", typeName: "bool")]))
 	stops.push(PlaceStop.make("print(\"calmed", owner: "calmed", reads: [moodOf("calm"), valueOf("loud", typeName: "bool", kind: "Primitive", display: "false")]))
 	stops.push(PlaceStop.make("print(\"wrapping", owner: "wrapped", reads: [textOf("label", display: quoted("n45", length: 3))]))
 	stops.push(PlaceStop.make("print(\"wrapped", owner: "wrapped", reads: [textOf("label", display: quoted("<n45>", length: 5))]))
@@ -1594,7 +1595,7 @@ function placeStops() returns PlaceStops
 	stops.push(PlaceStop.make("count = count", owner: "ticked", reads: [countOf("count", display: "8")]))
 	stops.push(PlaceStop.make("print(\"ticked", owner: "ticked", reads: [countOf("count", display: "9")]))
 	stops.push(PlaceStop.make("print(\"unfilled", owner: "changedInPlace", reads: [notYet("portion")]))
-	stops.push(PlaceStop.make("print(\"filling", owner: paramsGiven, reads: [optimizedOutCount("share")]))
+	stops.push(PlaceStop.make("print(\"filling", owner: paramsGiven, reads: [optimizedOut("share", typeName: "Count")]))
 	stops.push(PlaceStop.make("print(\"filled", owner: paramsGiven, reads: [countOf("share", display: "15")]))
 	stops.push(PlaceStop.make("print(\"portion", owner: "changedInPlace", reads: [countOf("portion", display: "16")]))
 	return stops
@@ -1604,10 +1605,11 @@ function moodOf(display String) returns SessionStep
 	return valueOf("mood", typeName: "Mood", kind: "Enum", display: display)
 end 'moodOf'
 
-// optimizedOutCount is what the session reads of a parameter of the stopped function's own that holds nothing yet.
-function optimizedOutCount(name String) returns SessionStep
-	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}\}"]))
-end 'optimizedOutCount'
+// optimizedOut is what the session reads of a parameter of the stopped function's own that holds nothing yet, or of a local
+// that holds a value which nothing keeps.
+function optimizedOut(name String, typeName String) returns SessionStep
+	return SessionStep.make("print {name}", event: wholeLine(["\{\"event\":\"value\",\"value\":\{\"name\":\"{name}\",\"type\":\"{typeName}\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"optimized-out\"\}\}"]))
+end 'optimizedOut'
 
 // notYet is what the session reads of a parameter that nothing gave a value the program goes on to read.
 function notYet(name String) returns SessionStep
@@ -2806,7 +2808,7 @@ let maxProcsVariable = "MAXON_MAX_PROCS"
 
 // workerFrame is the worker's own frame in its green thread's backtrace: past the runtime's frames of its sleep and the copy
 // of the library's sleep inlined into it.
-let workerFrame = 8 as Count
+let workerFrame = 9 as Count
 
 // threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
 // program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
@@ -2823,7 +2825,7 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	let mainPrint = lineOf(workersProgram, marker: "print(\"main")
 	let awaitA = lineOf(workersProgram, marker: "let x = await a")
 	let workerAt = "\"function\":\"export::work\",\"file\":\"{workersFile}\",\"line\":{lineOf(workersProgram, marker: "sleep(300)")}"
-	let walked2 = startsLine(["\{\"event\":\"backtrace\",\"green\":2,\"frames\":[\{\"frame\":0,\"function\":\"runtime::switchStacks\"", workerAt])
+	let walked2 = startsLine(["\{\"event\":\"backtrace\",\"green\":2,\"frames\":[\{\"frame\":0,\"function\":\"runtime::switchNamed\"", workerAt])
 	var listed = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
 	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
 	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))

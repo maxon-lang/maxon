@@ -781,6 +781,33 @@ test 'a value ended on one path into a join is not shown past it'
 	if shownAt(sel, name: "x", at: returnAt) then panic("x is shown past the join at {returnAt}, where one path ended its value")
 end 'a value ended on one path into a join is not shown past it'
 
+// comparedTwice is a function whose x is a comparison that its first branch alone reads, and then the function's parameter; the
+// comparison fuses into that branch, or, where lost, a pass wrote it again there and x names a register that nothing gives. An
+// outer x is the parameter all through where shadows.
+function comparedTwice(lost bool, shadows bool) returns Selector
+	var c = HeldCase.start("comparedTwice", first: "x" if shadows else "early")
+	let bound = ir.declaredLocal(c.b.f, name: "x", slot: ir.noBinding)
+	let limit = c.b.constant(3 as ir.Word)
+	let low = c.b.cmp(ir.CmpOp.cmpLe, left: c.v, right: limit, unsigned: false)
+	let named = c.b.reg() if lost else low
+	ir.holdIn(c.b.f, binding: bound, r: named, block: 0, offset: 3)
+	if lost then ir.loseDefinition(c.b.f, i: table.predecessor(c.b.f.debug.count()))
+	c.b.finish(ir.withSpan(ir.newBranch(low, ifTrue: ir.block(1), ifFalse: ir.block(2)), span: c.span))
+	c.b.finish(ir.withSpan(ir.newJump(ir.block(2)), span: c.span))
+	ir.holdIn(c.b.f, binding: bound, r: c.v, block: 2, offset: 0)
+	var returnStop as Count
+	return c.returned("comparedTwice", wholeStop: returnStop)
+end 'comparedTwice'
+
+test 'a local is optimized out up to its next value where a pass or a fused branch leaves the one it has nowhere'
+	for (lost, shadows) in [(false, false), (true, false), (false, true), (true, true)] 'cases'
+		let sel = comparedTwice(lost, shadows: shadows)
+		let gone = spanOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.optimizedOut, absent: "x is not said to be optimized out over the comparison (lost: {lost}, shadows: {shadows})")
+		if shownAt(sel, name: "x", at: gone.start) then panic("x is shown at {gone.start}, where its value is nowhere (lost: {lost}, shadows: {shadows})")
+		if not shownAt(sel, name: "x", at: gone.stop) then panic("x is not shown with its next value at {gone.stop} (lost: {lost}, shadows: {shadows})")
+	end 'cases'
+end 'a local is optimized out up to its next value where a pass or a fused branch leaves the one it has nowhere'
+
 // A value ended in a loop's body is not the one the header is entered with again: it is shown on no pass past the end.
 test 'a constant ended in a loop is not shown at the loop s header'
 	var c = HeldCase.start("endedInLoop", first: "x")

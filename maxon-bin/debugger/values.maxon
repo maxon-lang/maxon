@@ -420,8 +420,8 @@ function renderPlace(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 end 'renderPlace'
 
 // LocalRecords are the records of a local of a name at an offset: the one of its first word that holds there, the one of a
-// String's second word (a String, or a union held as its words), the live piece records of a split aggregate, whether one is
-// optimized out, and the local's type, the holding record's, which a local of the name in another scope may not share, and
+// String's second word (a String, or a union held as its words), the live piece records of a split aggregate, whether one
+// that holds there says it is optimized out, and the local's type, the holding record's, which a local of the name in another scope may not share, and
 // else the last record's.
 type LocalRecords
 	var held as Option with Count
@@ -440,13 +440,12 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	var records = LocalRecords.none()
 	for k in window.first upto window.stop 'locals'
 		if reader.nameOf(reader.locals, i: k) != name or not scope.declares(reader, k: k) then continue 'locals'
-		if not records.held.isSome() and records.pieces.count() == 0 then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
-		if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
-			records.optimizedOut = true
-			continue 'locals'
-		end 'gone'
+		if not records.held.isSome() and records.pieces.count() == 0 and not records.optimizedOut then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
 		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= scope.offset and scope.offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
-			if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) != mxdbg.MxdbgWholeLocal and not byReference(reader, record: k) 'piece'
+			if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
+				records.optimizedOut = true
+				if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
+			end 'gone' else if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset) != mxdbg.MxdbgWholeLocal and not byReference(reader, record: k) 'piece'
 				records.pieces.push(k)
 				if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
 			end 'piece' else if (reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagSecondWord) != 0 'second'

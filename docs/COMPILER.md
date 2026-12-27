@@ -4439,6 +4439,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   parameter on the stack holds it from the frame setup's end to the function's; arm64 loads a parameter on the
   stack in its prologue, and its place there holds it from the frame setup's end up to past that load, or, where the
   function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function.
+  A local that is somewhere is optimized out over the reach of a value that code reads and nothing holds
+  (`LocalHarvest.findNowhere`): one that selection fused into its reader, and one whose definition lost its register
+  (`ir.loseDefinition`), as that of a comparison made again at its branches does. Such a value hides that of an outer local of its name, as any value defined later does.
   The harvest runs once the function is encoded, since it describes stretches of the code as it was laid out. The pieces of a
   value in registers, or in its slot for a part of a block, are listed by block (`backend/valueplaces.maxon`); what the
   slots hold through whole blocks (`backend/slotflow.maxon`) and which value each local holds at a block's start and on each
@@ -4839,7 +4842,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     stack again until the word that keeps the address reads the same before and after the copy, since a Windows program's
     monitor may write it while the sampler holds the thread.
   - **Values** are read by the sidecar's locals and types (`maxon-bin/debugger/values.maxon`): a local in a register of the stopped thread (an xmm register for a
-    double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and an optimized-out one
+    double), a frame slot or a constant of the sidecar (what a constant address names from the constant data), one of a name with no record at the stop `not-live-here` and one that a record there says is optimized out
     `optimized-out`; a String from its two words, as `"text" (len=N)`, the text the whole characters of its first 256
     bytes, escaped as `{text:q}` writes it; a record's box, or its words held in place, with its fields as children, an enum's case, a union's case with its
     payload (the values of a case that holds several as the fields of one child, each under its name), an array's count
@@ -4878,7 +4881,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   deep), an array's element (a record held in place, a word, a String, a box, a packed enum), a union's payload, and a
   parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. There a session of the params program also
   reads the `mutates` and `sets` parameters of functions copied into their caller, before and after a store through each: a
-  number, an enum, a `bool`, a String, a record, one passed on to a copy in a copy, one that two values meet in, one that a loop
+  number, an enum, a `bool` (optimized out before the store, being a comparison sunk to its branches), a String, a record, one passed on to a copy in a copy, one that two values meet in, one that a loop
   carries, on two passes, and a field of a box; it reads that the `sets` parameter of a function that is no copy, and the variable
   passed for it, have no value before the store; and no parameter by reference of that program on any target, or of `maxon-bin`, is at a constant address. The values are asserted, so a change of how a
   holder keeps a value that the debug info does not follow fails the step. There it also reads back, in the constants program
@@ -4894,7 +4897,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   made a slot per field, or a frame area `FrameAreas` made a slot per word, is described by its per-word piece records
   (`SplitDebug`) and reconstructed by the debugger as a `SplitBox`. A `mutates` or `sets` parameter of a copy is described by value
   where the caller's variable is in registers or a slot of the frame, and by reference where its place is in a box. Over code of the copy
-  where nothing holds the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where nothing holds it anywhere.
+  past the last read of the value it reads `not-live-here`, as any other local of a copy, and `optimized-out` where code still reads the value and nothing holds it, or where nothing holds it anywhere.
 
 ## Coverage
 
@@ -5496,8 +5499,8 @@ what a later pass such as reference counting or an optimization changes.
     more than the truth, where past a call it would keep both across it. Such a comparison stays where a branch of another
     block reads it or a call stands before its branch, and so does one that anything but a branch reads, and one of an
     operand of any kind but scalar, which may be dropped or moved on the way. A local bound to a comparison that goes has
-    no register, and the debugger shows it optimized out, as it does one bound to a comparison that fuses into its only
-    branch.
+    no register, and the debugger shows it optimized out up to its next value, as it does one bound to a comparison that
+    fuses into its only branch.
   - **Switch lowering** (`maxon-bin/opt/switches.maxon`) runs after the elements of arrays, so that the loads of one parameter or
     one field that the tests of a chain each made are one register: a chain of blocks that hold nothing but constants and the
     equality of one register with one of them, and a branch on it, with the false edge the one edge into the next, however it
