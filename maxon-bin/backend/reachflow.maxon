@@ -68,13 +68,12 @@ type ReachFlow
 	var targets as project.CountList
 	var starts as project.CountList
 	var stops as project.CountList
-	var gained as project.CountList
 	var lost as project.CountList
 	var scratch as project.CountList
 	var tally as project.CountList
 
 	static function new() returns ReachFlow
-		return ReachFlow{tracked: BoolList.create(0), constantDefs: project.CountList.create(0), eventsOf: table.Csr.new(), eventsByBinding: table.Csr.new(), pairOf: project.CountList.create(0), pairs: project.CountList.create(0), values: project.CountList.create(0), pairFirst: project.CountList.create(0), scopedKeys: project.CountList.create(0), pairAt: project.CountList.create(0), scopedAt: project.CountList.create(0), depths: 0, endsFrom: project.CountList.create(0), endsPast: project.CountList.create(0), located: project.CountList.create(0), outPairs: project.CountList.create(0), outScoped: project.CountList.create(0), outKnown: BoolList.create(0), inPairs: project.CountList.create(0), inScoped: project.CountList.create(0), through: project.CountList.create(0), heldPairs: emptySet, heldScoped: emptySet, taken: Marks.new(), takenFrom: project.CountList.create(0), adding: false, steps: 0, partPair: project.CountList.create(0), partBlock: project.CountList.create(0), partLo: project.CountList.create(0), partHi: project.CountList.create(0), partsOf: table.Csr.new(), stretches: SpotStretches.new(), placedStart: project.CountList.create(0), placedDef: project.CountList.create(0), placedStops: table.Csr.new(), pending: PendingBlocks.new(), keys: project.CountList.create(0), order: project.CountList.create(0), targets: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), gained: project.CountList.create(0), lost: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
+		return ReachFlow{tracked: BoolList.create(0), constantDefs: project.CountList.create(0), eventsOf: table.Csr.new(), eventsByBinding: table.Csr.new(), pairOf: project.CountList.create(0), pairs: project.CountList.create(0), values: project.CountList.create(0), pairFirst: project.CountList.create(0), scopedKeys: project.CountList.create(0), pairAt: project.CountList.create(0), scopedAt: project.CountList.create(0), depths: 0, endsFrom: project.CountList.create(0), endsPast: project.CountList.create(0), located: project.CountList.create(0), outPairs: project.CountList.create(0), outScoped: project.CountList.create(0), outKnown: BoolList.create(0), inPairs: project.CountList.create(0), inScoped: project.CountList.create(0), through: project.CountList.create(0), heldPairs: emptySet, heldScoped: emptySet, taken: Marks.new(), takenFrom: project.CountList.create(0), adding: false, steps: 0, partPair: project.CountList.create(0), partBlock: project.CountList.create(0), partLo: project.CountList.create(0), partHi: project.CountList.create(0), partsOf: table.Csr.new(), stretches: SpotStretches.new(), placedStart: project.CountList.create(0), placedDef: project.CountList.create(0), placedStops: table.Csr.new(), pending: PendingBlocks.new(), keys: project.CountList.create(0), order: project.CountList.create(0), targets: project.CountList.create(0), starts: project.CountList.create(0), stops: project.CountList.create(0), lost: project.CountList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0)}
 	end 'new'
 
 	// findPairs lists the events of f, whose places are in fn, and the pairs its definitions give: paramOfReg is, by IR
@@ -295,29 +294,18 @@ type ReachFlow
 			heldScoped = pool.common(heldScoped, b: table.itemAt(outScoped, at: edge)) if known else table.itemAt(outScoped, at: edge)
 			known = true
 		end 'preds'
-		self.keep(pool.common(heldPairs, b: table.itemAt(located, at: b)), pool: pool)
+		// Both orders lose what has no place here by one set of each: taken out a pair at a time, a pair that dies on each of many
+		// ways out costs the product of the two.
+		let here = table.itemAt(located, at: b)
+		let kept = pool.common(heldPairs, b: here)
+		if kept != heldPairs 'fewer'
+			heldPairs = kept
+			let scoped = pool.mapped(here, mapping: scopedAt)
+			heldScoped = pool.common(heldScoped, b: scoped)
+		end 'fewer'
 		table.setItemAt(inPairs, at: b, value: heldPairs)
 		table.setItemAt(inScoped, at: b, value: heldScoped)
 	end 'enter'
-
-	// keep leaves only the pairs of kept, some of those held, by what it takes away or by what it leaves, whichever is less.
-	function keep(mutates self, kept Count, mutates pool SharedSets)
-		if kept == heldPairs then return
-		let left = pool.count(kept)
-		if left >= pool.count(heldPairs) / 2 'most'
-			pool.changes(heldPairs, next: kept, gained: gained, lost: lost)
-			for q in lost 'lost'
-				heldScoped = pool.minus(heldScoped, number: table.itemAt(scopedAt, at: q))
-			end 'lost'
-		end 'most' else 'few'
-			pool.changes(emptySet, next: kept, gained: gained, lost: lost)
-			heldScoped = emptySet
-			for q in gained 'kept'
-				heldScoped = pool.plus(heldScoped, number: table.itemAt(scopedAt, at: q))
-			end 'kept'
-		end 'few'
-		heldPairs = kept
-	end 'keep'
 
 	// walk takes what is held through the events of block b, and either adds its stretches or says what each edge out of it
 	// carries: what is held where the edge leaves, past the events up to there.

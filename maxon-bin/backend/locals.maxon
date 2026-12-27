@@ -397,6 +397,9 @@ type LocalHarvest
 	var lastRange as project.CountList
 	var bodyStarts as table.Csr
 	var bodyStops as table.Csr
+	// The body whose code is all that the pieces and the runs of the group being described are added over, ownBody for all of
+	// the function's: a name's bindings are of one body, and their records are clipped to it (pendClipped).
+	var within as Count
 	// The held elements, whose records of each binding go to them rather than to the locals.
 	var heldHarvest as HeldHarvest
 	// exits says where each block's edges leave it.
@@ -407,12 +410,12 @@ type LocalHarvest
 	var reportsReach as bool
 
 	static function new(reportsReach bool) returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
+		return LocalHarvest{named: MNamedList.create(0), pool: SharedSets.new(), spots: CodeSpots.new(), places: ValuePlaces.new(), reach: ReachFlow.new(), words: WordSweep.new(), paramOfReg: project.CountList.create(0), nowhereKey: project.CountList.create(0), reads: project.CountList.create(0), readRegs: ir.RegList.create(0), scratch: project.CountList.create(0), tally: project.CountList.create(0), spareConstants: LocalConstants.new(), groupFirst: project.CountList.create(0), groupPast: project.CountList.create(0), groupBinding: project.CountList.create(0), groupWord: project.CountList.create(0), groupValue: project.CountList.create(0), shareOf: project.CountList.create(0), describer: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, baseOf: project.CountList.create(0), baseCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingBinding: project.CountList.create(0), pendingDef: project.CountList.create(0), pendingKind: Array.create(0), pendingValue: Array.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: table.Csr.new(), bodyStops: table.Csr.new(), within: ir.ownBody, heldHarvest: HeldHarvest.new(), exits: BlockExits.new(), areaCode: AreaStretches.new(), reportsReach: reportsReach}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled, c coloured and rewrote and the encoder has just written
-	// as lay says, up to functionEnd.
-	function harvest(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
+	// into u as lay says, up to functionEnd.
+	function harvest(mutates self, u CodeUnit, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count)
 		groupFirst.clear()
 		groupPast.clear()
 		groupBinding.clear()
@@ -421,6 +424,7 @@ type LocalHarvest
 		shareOf.clear()
 		words.clearRecords()
 		spots.find(fn, lay: lay)
+		self.findBodies(u, functionEnd: functionEnd)
 		self.findParams(f)
 		self.groupWords(f)
 		places.findFamilies(fn, s: s, c: c, pool: pool)
@@ -443,12 +447,12 @@ type LocalHarvest
 		for i in 0 upto named.count() 'groups'
 			let key = table.itemAt(wordKey, at: i)
 			let first = table.itemAt(keyFirst, at: key)
-			if table.itemAt(keyMembers, at: first) == i then self.describeGroup(fn, s: s, c: c, lay: lay, functionEnd: functionEnd, first: first, upTo: table.itemAt(keyFirst, at: table.successor(key)))
+			if table.itemAt(keyMembers, at: first) == i then self.describeGroup(fn, f: f, s: s, c: c, lay: lay, functionEnd: functionEnd, first: first, upTo: table.itemAt(keyFirst, at: table.successor(key)))
 		end 'groups'
 	end 'harvest'
 
 	// describeGroup adds the group of the named words from first up to upTo of keyMembers, and finds its records.
-	function describeGroup(mutates self, fn MirFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, first Count, upTo Count)
+	function describeGroup(mutates self, fn MirFunction, f ir.IrFunction, s Spiller, c Colourer, lay BlockLayout, functionEnd Count, first Count, upTo Count)
 		let g = shareOf.count()
 		let head = self.memberAt(first).clone()
 		groupBinding.push(head.binding)
@@ -479,6 +483,8 @@ type LocalHarvest
 				if ready != notPlaced and ready < functionEnd then words.record(self.memberAt(m).binding, kind: placeKind(self.memberAt(m).disp), value: placeFigure(self.memberAt(m).disp), start: ready, stop: functionEnd, def: self.memberAt(m).value)
 			end 'members'
 		end 'framed' else 'placed'
+			// The records of a value described once are every sharer's, whichever body declares it.
+			within = f.debugAt(head.binding).body if sole == noValue else ir.ownBody
 			for m in first upto upTo 'words'
 				self.addMember(m, fn: fn, s: s, c: c, shared: sole != noValue, rank: try (m - first) * table.successor(places.rankRoom) otherwise panic("backend: a piece's rank past a count"))
 			end 'words'
@@ -518,7 +524,7 @@ type LocalHarvest
 	// binding of it is not live.
 	function addOver(mutates self, root Count, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, everywhere bool, rank Count)
 		if everywhere 'all'
-			self.addSpots(root, fn: fn, binding: binding, value: value, disp: disp, from: 0, past: spots.count(), rank: rank)
+			self.addWithin(root, fn: fn, binding: binding, value: value, disp: disp, from: 0, past: spots.count(), rank: rank)
 			return
 		end 'all'
 		let q = reach.pairFor(binding, v: value)
@@ -527,9 +533,39 @@ type LocalHarvest
 			self.addPart(root, fn: fn, c: c, binding: binding, value: value, disp: disp, part: reach.partsOf.entryAt(x), rank: rank)
 		end 'parts'
 		for x in reach.stretches.of.rowStart(q) upto reach.stretches.of.rowEnd(q) 'stretches'
-			self.addSpots(root, fn: fn, binding: binding, value: value, disp: disp, from: reach.stretches.startOf(x), past: reach.stretches.stopOf(x), rank: rank)
+			self.addWithin(root, fn: fn, binding: binding, value: value, disp: disp, from: reach.stretches.startOf(x), past: reach.stretches.stopOf(x), rank: rank)
 		end 'stretches'
 	end 'addOver'
+
+	// addWithin is addSpots over the spots from from up to past that have code of the body within. A binding of an inline site
+	// reaches on past the site wherever nothing ends it: read over all of its reach, many sites cost the product of their count
+	// and the function's size.
+	function addWithin(mutates self, root Count, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
+		if from >= past then return
+		if within == ir.ownBody 'own'
+			self.addSpots(root, fn: fn, binding: binding, value: value, disp: disp, from: from, past: past, rank: rank)
+			return
+		end 'own'
+		var done = from
+		let codeEnd = spots.stopBefore(past)
+		for e in bodyStops.firstAtLeast(within, value: table.successor(table.itemAt(spots.starts, at: from))) upto bodyStops.rowEnd(within) 'ranges'
+			let start = bodyStarts.entryAt(e)
+			if start >= codeEnd then return
+			// Two stretches of a body may lie in one spot, which is read once.
+			let lo = max(done, firstAtLeast(spots.stops, from: 0, to: spots.count(), value: table.successor(start)))
+			let hi = min(past, firstAtLeast(spots.starts, from: 0, to: spots.count(), value: bodyStops.entryAt(e)))
+			if lo >= hi then continue 'ranges'
+			self.addSpots(root, fn: fn, binding: binding, value: value, disp: disp, from: lo, past: hi, rank: rank)
+			done = hi
+		end 'ranges'
+	end 'addWithin'
+
+	// isWithin is whether the code of spot p has code of the body within.
+	function isWithin(p Count) returns bool
+		if within == ir.ownBody then return true
+		let e = bodyStops.firstAtLeast(within, value: table.successor(table.itemAt(spots.starts, at: p)))
+		return e < bodyStops.rowEnd(within) and bodyStarts.entryAt(e) < table.itemAt(spots.stops, at: p)
+	end 'isWithin'
 
 	// addSpots is addOver over the whole blocks from spot from up to past.
 	function addSpots(mutates self, root Count, fn MirFunction, binding Count, value Count, disp FullRangeInt, from Count, past Count, rank Count)
@@ -560,7 +596,7 @@ type LocalHarvest
 	function addPart(mutates self, root Count, fn MirFunction, c Colourer, binding Count, value Count, disp FullRangeInt, part Count, rank Count)
 		let b = table.itemAt(reach.partBlock, at: part)
 		let spot = table.itemAt(spots.spotOf, at: b)
-		if spot == noValue then return
+		if spot == noValue or not self.isWithin(spot) then return
 		let from = c.origBlockAt(b).first
 		let to = c.origBlockAt(b).endAt
 		let stop = table.itemAt(reach.partHi, at: part)
@@ -748,7 +784,6 @@ type LocalHarvest
 		constants.reset(f)
 		let registers = soleRegisters(f)
 		let firstRecord = u.debugLocals.count()
-		self.findBodies(u, functionEnd: functionEnd)
 		self.countLocals(f)
 		placedKey.clear()
 		placedStart.clear()
@@ -928,14 +963,29 @@ type LocalHarvest
 		end 'stretches'
 	end 'pendClipped'
 
-	// pendOver makes pending the records from first up to past over the code from start up to stop.
+	// pendOver makes pending the records from first up to past over the code from start up to stop that binding's body has:
+	// by the body's stretches, since the records of a value described once lie all over the function.
 	function pendOver(mutates self, f ir.IrFunction, binding Count, def Count, first Count, past Count, start Count, stop Count)
+		let body = f.debugAt(binding).body
+		if body == ir.ownBody 'own'
+			self.pendRecords(binding, def: def, first: first, past: past, start: start, stop: stop)
+			return
+		end 'own'
+		for e in bodyStops.firstAtLeast(body, value: table.successor(start)) upto bodyStops.rowEnd(body) 'ranges'
+			let from = bodyStarts.entryAt(e)
+			if from >= stop then return
+			self.pendRecords(binding, def: def, first: first, past: past, start: max(from, start), stop: min(bodyStops.entryAt(e), stop))
+		end 'ranges'
+	end 'pendOver'
+
+	// pendRecords makes pending the records from first up to past over the code from start up to stop.
+	function pendRecords(mutates self, binding Count, def Count, first Count, past Count, start Count, stop Count)
 		var i = firstAtLeast(words.outStop, from: first, to: past, value: table.successor(start))
 		while i < past and table.itemAt(words.outStart, at: i) < stop 'records'
-			self.pendWithinBody(binding, def: def, kind: table.itemAt(words.outKind, at: i), value: table.itemAt(words.outValue, at: i), body: f.debugAt(binding).body, start: max(start, table.itemAt(words.outStart, at: i)), stop: min(stop, table.itemAt(words.outStop, at: i)))
+			self.pend(binding, def: def, kind: table.itemAt(words.outKind, at: i), value: table.itemAt(words.outValue, at: i), start: max(start, table.itemAt(words.outStart, at: i)), stop: min(stop, table.itemAt(words.outStop, at: i)))
 			i = table.successor(i)
 		end 'records'
-	end 'pendOver'
+	end 'pendRecords'
 
 	// pendConstants makes pending that the word of binding, where it is the only local of its name, holds the constant a
 	// definition of it is over each stretch of the code that definition reaches. A constant's value has a record only where a

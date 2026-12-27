@@ -18,10 +18,11 @@ type SharedSets
 	// flat is whether the sets are of numbers below one word's, and so named by the word.
 	var flat as bool
 	// By entry, its level: 0 for a word, unionLevel for the union of two sets, commonLevel for what two sets have in common,
-	// rangeLevel for the numbers from one up to another, and for a branch how many low bits of a word's
-	// place its two halves part at. lows and highs are a word's place and its bits, a branch's halves, the two sets that
-	// a union or what is common comes from, or the ends of a range; places is the place of one word of the set, and made what the entry comes to: how many numbers it holds, or
-	// the set that the others stand for. Entry 0 is the empty set, and a set's name is its entry's number.
+	// rangeLevel for the numbers from one up to another, mappedLevel for a set mapped, and for a branch how many low bits
+	// of a word's place its two halves part at. lows and highs are a word's place and its bits, a branch's halves, the two
+	// sets that a union or what is common comes from, the ends of a range, or a set that was mapped; places is the place of
+	// one word of the set, and made what the entry comes to: how many numbers it holds, or the set that the others stand
+	// for. Entry 0 is the empty set, and a set's name is its entry's number.
 	var levels as project.CountList
 	var lows as project.CountList
 	var highs as project.CountList
@@ -185,6 +186,31 @@ type SharedSets
 		let high = self.outside(table.itemAt(highs, at: set), from: from, past: past)
 		return self.branchOf(low, b: high)
 	end 'outside'
+
+	// mapped is the set of mapping[n] for each number n of set. One mapping serves from one start to the next, so that the parts that a
+	// set shares with one mapped before cost nothing more.
+	function mapped(mutates self, set Count, mapping project.CountList) returns Count
+		if flat then return mappedBits(set, mapping: mapping)
+		if set == emptySet then return set
+		let known = self.entryIn(self.slotFor(mappedLevel, low: set, high: 0))
+		if known != 0 then return table.itemAt(made, at: known)
+		steps = table.successor(steps)
+		var image = emptySet
+		if self.levelAt(set) == 0 'word'
+			let base = try self.placeAt(set) * wordNumbers otherwise panic("backend: a number past a count")
+			var rest = table.itemAt(highs, at: set)
+			while rest != 0 'bits'
+				image = self.plus(image, number: table.itemAt(mapping, at: addCounts(base, b: leastBit(rest))))
+				rest = rest and (rest - 1)
+			end 'bits'
+		end 'word' else 'halves'
+			let low = self.mapped(table.itemAt(lows, at: set), mapping: mapping)
+			let high = self.mapped(table.itemAt(highs, at: set), mapping: mapping)
+			image = self.joined(low, b: high, both: false)
+		end 'halves'
+		_ = self.enter(self.slotFor(mappedLevel, low: set, high: 0), level: mappedLevel, low: set, high: 0, place: 0, value: image)
+		return image
+	end 'mapped'
 
 	// wordOf is the set of the numbers whose bits the word at place has.
 	function wordOf(mutates self, place Count, bits Count) returns Count
@@ -375,6 +401,8 @@ let commonLevel = 65 as Count
 
 let rangeLevel = 66 as Count
 
+let mappedLevel = 67 as Count
+
 // noNumber is past every number of a set.
 let noNumber = 18446744073709551615 as Count
 
@@ -395,6 +423,17 @@ function bitsBelow(place Count, past Count) returns RegMask
 end 'bitsBelow'
 
 let everyBit = 0xFFFFFFFFFFFFFFFF as RegMask
+
+// mappedBits is mapped for a set that is its word.
+function mappedBits(set Count, mapping project.CountList) returns Count
+	var image = 0 as Count
+	var rest = set
+	while rest != 0 'bits'
+		image = image or wordBit(table.itemAt(mapping, at: leastBit(rest)))
+		rest = rest and (rest - 1)
+	end 'bits'
+	return image
+end 'mappedBits'
 
 // leastBit is the place of the lowest bit of word that is set: the bits below it count it.
 function leastBit(word Count) returns Count

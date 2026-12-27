@@ -43,6 +43,13 @@ function blocksBuilder(mutates p ast.Project, name String, params Count, sets de
 	return b
 end 'blocksBuilder'
 
+// helpedBuilder is blocksBuilder for a caller that makes its blocks by the helpers of ir.BpFn.
+function helpedBuilder(mutates p ast.Project, name String, params Count, sets span ir.Word) returns ir.BpFn
+	var decl as ast.FuncID
+	var b = blocksBuilder(p, name: name, params: params, decl: decl, span: span)
+	return ir.BpFn.of(b, decl: decl)
+end 'helpedBuilder'
+
 // diamondBranch ends the block being built, the first of a diamond at index, with a branch on v <= bound to the block after
 // it when true and to the block after that one when false.
 function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
@@ -846,12 +853,10 @@ let jumpSpanOffset = 19 as diag.U32
 // its header the other way round, and each name follows its value to where the copies put it.
 function requireSwappedRegisters(machine ast.Target)
 	var p = ir.irProject(target: machine.clone())
-	var decl as ast.FuncID
 	var span as ir.Word
-	var b = blocksBuilder(p, name: "swapped", params: 2, decl: decl, span: span)
-	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
-	let jumpSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
-	var bp = ir.BpFn.of(b, decl: decl)
+	var bp = helpedBuilder(p, name: "swapped", params: 2, span: span)
+	let headSpan = ir.ownSpan(bp.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: branchSpanOffset)
+	let jumpSpan = ir.ownSpan(bp.b.f.origins, module: 0 as diag.ModuleID, anchor: 0, delta: jumpSpanOffset)
 	let entry = bp.block()
 	let head = bp.block()
 	let body = bp.block()
@@ -991,6 +996,85 @@ test 'values live across many blocks are described without reading each at every
 	expectLinear("describing the values across the blocks", small: crossingSteps(crossedDiamonds), large: crossingSteps(crossedDiamonds * 2))
 end 'values live across many blocks are described without reading each at every block'
 
+// waysOut is how many ways out the case of a chain of blocks has, each passed by two more bindings, of which only one has a
+// value that the way out reads. Twice as many take about twice the steps, and would take about four times as many if each way
+// out took what dies there from the held sets a binding at a time, or made them again from what lives.
+let waysOut = 200 as SharedNames
+
+// waysOutSteps is what the sets and the walk of events read to describe a chain of n blocks, each of which gives a value that
+// the chain's end reads to one more local, and the parameter, which the return out of the chain reads, to another, and leaves
+// the chain by a block of its own.
+function waysOutSteps(n SharedNames) returns Count
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "left", span: span, param: v)
+	let gone = b.cmp(ir.CmpOp.cmpLe, left: v, right: v, unsigned: false)
+	let out = ir.block(n as Count * 2 + 1)
+	let made = b.f.instrs.count()
+	for i in 0 upto n as Count 'blocks'
+		let at = made if i == 0 else 0
+		let dead = ir.declaredLocal(b.f, name: "g{i}", slot: ir.noBinding)
+		ir.holdIn(b.f, binding: dead, r: gone, block: i * 2, offset: at)
+		let live = ir.declaredLocal(b.f, name: "s{i}", slot: ir.noBinding)
+		ir.holdIn(b.f, binding: live, r: v, block: i * 2, offset: at)
+		diamondBranch(b, v: v, bound: i as ir.Word, index: i as SharedNames, span: span)
+		b.finish(ir.withSpan(ir.newJump(out), span: span))
+	end 'blocks'
+	let both = b.cmp(ir.CmpOp.cmpEq, left: gone, right: v, unsigned: false)
+	b.finish(ir.withSpan(ir.newRet(both), span: span))
+	spannedReturn(b, r: v, span: span)
+	let sel = harvested(p, f: b.f, symbol: "left")
+	return addCounts(sel.harvest.pool.steps, b: sel.harvest.reach.steps)
+end 'waysOutSteps'
+
+test 'what dies on each of many ways out is not taken from the held sets a binding at a time'
+	expectLinear("describing the ways out", small: waysOutSteps(waysOut), large: waysOutSteps(waysOut * 2))
+end 'what dies on each of many ways out is not taken from the held sets a binding at a time'
+
+// inlinedSitesSteps is what the sweeps and the walk of events read to describe a chain of blocks, each the code of an inline
+// site of its own whose two locals, of one name, hold the function's parameter, which the last block returns, and which no
+// scope's end takes: each reaches every block past its site, and has records in that site's alone.
+function inlinedSitesSteps(n SharedNames) returns Count
+	var p = ir.irProject()
+	var own as ir.Word
+	var bp = helpedBuilder(p, name: "sites", params: 1, span: own)
+	let callee = addFunction(p, name: "callee", errTy: ast.noType)
+	var blocks = ir.BlockIDList.create(0)
+	for _ in 0 upto n as Count + 2 'made'
+		blocks.push(bp.block())
+	end 'made'
+	let out = try blocks.get(n as Count + 1) otherwise panic("no block to leave by")
+	let v = bp.loadedParam(try blocks.get(0) otherwise panic("no first block"), param: 0)
+	for i in 0 upto n as Count 'sites'
+		let block = try blocks.get(i) otherwise panic("a site without a block")
+		var site = ir.DebugEntry.site(callee, call: own)
+		site.name = "callee"
+		bp.b.f.debug.push(site)
+		bp.b.f.origins.push(ir.SpanOrigin.make(0 as diag.ModuleID, anchor: 0, site: i + 1))
+		bp.b.pos = ir.spanAtOrigin(table.predecessor(bp.b.f.origins.count()), delta: 0)
+		let at = bp.b.sizeOf(block)
+		for _ in 0 upto recordWords 'locals'
+			let binding = bp.b.f.debug.count()
+			bp.b.f.debug.push(ir.DebugEntry.local("y", ty: ast.noType, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: i + 1))
+			ir.holdIn(bp.b.f, binding: binding, r: v, block: i, offset: at)
+		end 'locals'
+		bp.branchOn(block, op: ir.CmpOp.cmpEq, left: v, right: v, ifTrue: out, ifFalse: try blocks.get(i + 1) otherwise panic("no block to go on to"))
+	end 'sites'
+	bp.b.pos = own
+	for block in n as Count to n as Count + 1 'ends'
+		bp.b.terminate(try blocks.get(block) otherwise panic("no block to end"), t: ir.newRet(v))
+	end 'ends'
+	let sel = harvested(p, f: bp.b.finish(), symbol: "sites")
+	let shown = recordsOf(sel, name: "y", kind: mxdbg.MxdbgLocKind.register).count()
+	if shown < n as Count then panic("{n} sites have {shown} records of the parameter in a register")
+	return addCounts(sel.harvest.words.steps, b: sel.harvest.reach.steps)
+end 'inlinedSitesSteps'
+
+test 'what an inline site declares is not described over the code of the sites after it'
+	expectLinear("describing the sites", small: inlinedSitesSteps(waysOut), large: inlinedSitesSteps(waysOut * 2))
+end 'what an inline site declares is not described over the code of the sites after it'
+
 // checkedAdds is how many checks, each with an exit of its own from the middle of the block, a case has, and how many locals
 // that hold a constant from between two of them on.
 let checkedAdds = 100 as SharedNames
@@ -998,10 +1082,8 @@ let checkedAdds = 100 as SharedNames
 // constantSteps is describingSteps of a function of one block and the exits of its n checked adds.
 function constantSteps(n SharedNames) returns Count
 	var p = ir.irProject()
-	var decl as ast.FuncID
 	var span as ir.Word
-	var b = blocksBuilder(p, name: "checked", params: 1, decl: decl, span: span)
-	var bp = ir.BpFn.of(b, decl: decl)
+	var bp = helpedBuilder(p, name: "checked", params: 1, span: span)
 	let entry = bp.block()
 	let v = bp.loadedParam(entry, param: 0)
 	var sum = v
