@@ -1749,8 +1749,7 @@ end 'wrap'
 
      Where there is none the arguments do not join, and the call is refused (`E3180`) as a literal of them is: at the later
      written of two of them, the same two in every order, naming the type parameter and the argument that gives the other
-     type. An argument that is wrong by itself (an undefined name, a missing member) is reported instead, and a closure
-     that names no type for its parameters is refused for that only where the others join. A literal beside an argument of
+     type. An argument that is wrong by itself (an undefined name, a missing member) is reported instead. A literal beside an argument of
      a declared type is no part of this join: it is built as `T` (4) and refused where it is written. An argument whose
      parameter no other shares the type parameter of is told what was expected of it.
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
@@ -1797,12 +1796,19 @@ end 'wrap'
   `E2011` where they alone fix the type argument, as in one literal, and admitted by the alias of an argument with a declared
   type or of the place of the result. One whose type the place of the result gives is typed once, for that. One with no type by itself, a
   conditional between `("a", 1)` and `("b", 2)`, fixes nothing and takes the type the others give. So does any other argument
-  with no type by itself, a case with no payload, a value built of one or a closure that leaves out its parameters' types, where
+  with no type by itself, a case with no payload or a value built of one, where
   its parameter names no type parameter or where the result goes gives every one that it names: it is typed for its
   parameter once the type arguments are fixed, as `take(Option.some(Option.none))` over a
   `take(o Option with (Option with Stock))`, and one that has a type by itself chooses as any argument does. With nothing to
   go by the call is `E3179` (`E3162` for a user-declared static called through a generic type's bare name), and where two
   bindings are the reason it names both.
+
+  A closure that leaves out its parameters' types takes the type that the other arguments give its parameter too, by
+  itself, in parentheses, in a conditional or a match, and in a case's payload: `apply(double, b: function(a) gives a)`
+  gives the closure the type of `double`. So does a tuple, an array or a map literal that holds one, or any other value
+  with no type by itself, whatever the literals beside it are made of. It chooses no type, but the numbers written in it
+  span with those of the other literals: `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`.
+  Where the others give its parameter no function type the closure is refused (`E2015`).
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service

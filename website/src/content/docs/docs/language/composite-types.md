@@ -790,7 +790,9 @@ A call infers `T` from its arguments, whichever is written first:
 - An argument that has no type by itself, a case with no payload (`Option.none`), a value built of one, or a closure that
   leaves out its parameters' types, takes the type of its parameter: the type the parameter is declared with where that
   names no type parameter, and otherwise the one that where the result goes gives it. So where an
-  `Option with (Option with Score)` is taken, returned or assigned, `Option.some(Option.none)` is one. Such an argument
+  `Option with (Option with Score)` is taken, returned or assigned, `Option.some(Option.none)` is one. A closure takes
+  the type that the other arguments give its parameter too, as does any of these inside a tuple, array or map literal,
+  and a closure that they give no function type is **E2015**. Such an argument
   chooses no type argument: one that has a type by itself chooses as above, and the others are held to what it chose. This
   holds for every call that infers type arguments, a generic function, a static of a generic type and a case of a generic
   union.

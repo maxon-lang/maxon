@@ -289,12 +289,11 @@ type JoinedPart
 	var waits as Option with LeftMarks
 	var literal as bool
 	var refusedAlone as bool
-	var untyped as bool
 	var refused as Option with diag.ErrorList
 	var joined as bool
 
 	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, untyped: false, refused: Option.none, joined: false}
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
@@ -376,16 +375,6 @@ function noteLiteral(mutates parts JoinedParts)
 		(try parts.last() otherwise panic("noteLiteral: a literal with no part")).settled = false
 	end 'typed'
 end 'noteLiteral'
-
-// isOfBareLiteral is whether want is a type of bare numbers that a literal among parts has by itself: no place states it, so
-// a literal that has no type alone is not read for it, which would tell of a range that nothing written names.
-function isOfBareLiteral(c Checker, p ast.Project, ms ast.ModuleState, parts JoinedParts, want ast.TypeID) returns bool
-	if not holdsBareNumbers(p, ms: ms, t: want) then return false
-	for part in parts 'literals'
-		if part.ty == want and isWrittenForItsPlace(c, p: p, ms: ms, e: part.node) then return true
-	end 'literals'
-	return false
-end 'isOfBareLiteral'
 
 // refuseWaitingLiteral tells what refuses the first literal argument of call that has no type alone (parts), if one waits,
 // in place of the errors since mark of an inference that had nothing of it.
@@ -751,16 +740,14 @@ end 'hintOf'
 // and reads the literals that had no type alone, and is whether each has a type.
 function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates parts JoinedParts, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
 	var waiting = ast.NodeIDList.create(specs.count())
-	var stated = specs.clone()
 	for i in 0 upto parts.count() 'each'
 		let slot = parts.get(i).slot
 		parts.get(i).want = argumentWant(table.itemAt(specs, at: slot))
 		parts.get(i).stands = JoinStand.argument(call)
 		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
-		if isOfBareLiteral(c, p: p, ms: ms, parts: parts, want: parts.get(i).want) then (try stated.get(slot) otherwise panic("closeArguments: no parameter for a literal")).ty = ast.noType
 	end 'each'
-	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: stated, ordered: waiting, parts: parts, errs: errs) then return false
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return false
 	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
 	let unmade = unmadeOf(parts)
 	if unmade.isEmpty() then return true
