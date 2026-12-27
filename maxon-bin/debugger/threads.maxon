@@ -133,15 +133,17 @@ end 'GreenRecord'
 
 typealias GreenRecords = Array with GreenRecord
 
-// OsGreen is an OS thread of the program, the green thread its context names and the one it runs (runsNamed), 0 for none. A
-// context names a green thread from before its thread switches onto it until after the thread has switched back off.
+// OsGreen is an OS thread of the program, the green thread its context names and the one it runs (runsNamed), 0 for none, and the switch
+// record that its last switch names (switchedTo). A context names a green thread from before its thread switches onto it until after the
+// thread has switched back off.
 type OsGreen
 	var thread as Count
 	var named as Count
 	var runs as Count
+	var onto as Count
 
-	static function make(thread Count, named Count, runs Count) returns OsGreen
-		return OsGreen{thread: thread, named: named, runs: runs}
+	static function make(thread Count, named Count, runs Count, onto Count) returns OsGreen
+		return OsGreen{thread: thread, named: named, runs: runs, onto: onto}
 	end 'make'
 end 'OsGreen'
 
@@ -168,13 +170,14 @@ type ProgramThreads
 		return Option.none
 	end 'runner'
 
-	// taken is whether a thread has a green thread to run or runs it: one that goes to run it has passed execute's look at the
-	// hold. A thread that has parked one to wait names it for a moment yet, and will look again before it runs it. One that has
-	// just yielded one reads as one that goes to run it.
+	// taken is whether a thread has a green thread to run or runs it: one that goes to run it names the switch onto it before
+	// execute's look at the hold, and the green thread itself only once it has given it what it runs with. A thread that has parked one to
+	// wait names it for a moment yet, and will look again before it runs it. One that has just yielded one reads as one that goes to run it.
 	function taken(record GreenRecord) returns bool
 		if record.status == layout.waiting then return false
+		let switch = plus(record.address, by: layout.switchRecord)
 		for t in os 'threads'
-			if t.named == record.address then return true
+			if t.named == record.address or t.onto == switch then return true
 		end 'threads'
 		return false
 	end 'taken'
@@ -223,17 +226,21 @@ function schedulerRecord(engine DebugEngine with H, layout GreenLayout) uses H r
 	end 'context'
 end 'schedulerRecord'
 
-// osGreens are the program's OS threads, in the host's order, each with the green thread its context names and the one it
-// runs: a thread that has no context yet has none.
+// osGreens are the program's OS threads, in the host's order, each with the green thread its context names, the one it runs and its last
+// switch: a thread that has no context yet has none.
 function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
 		var named = 0 as Count
 		var runs = 0 as Count
+		var onto = 0 as Count
 		let context = engine.frameWalk.contextOf(engine.host, base: engine.host.threadBase(t))
-		if context != 0 then named = engine.host.knownWord(plus(context, by: layout.contextGreen))
+		if context != 0 'context'
+			named = engine.host.knownWord(plus(context, by: layout.contextGreen))
+			onto = engine.frameWalk.switchedTo(engine.host, context: context)
+		end 'context'
 		if named != 0 and runsNamed(engine, thread: t, context: context, named: named, layout: layout) then runs = named
-		os.push(OsGreen.make(t, named: named, runs: runs))
+		os.push(OsGreen.make(t, named: named, runs: runs, onto: onto))
 	end 'threads'
 	return os
 end 'osGreens'

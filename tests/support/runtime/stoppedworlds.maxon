@@ -1,0 +1,107 @@
+// A world that a thread of a test's stops as a debugger does: every other thread of the scheduler's stands where it is, between any two of
+// its instructions, in the handler of SIGQUIT, whose code a test sets (schedDumpCodeOffset). What the thread then reads of the program and
+// writes to it is ordered with all that the others do before and after, and it asks for a hold as a debugger does.
+// with: runtime/signals
+// with: runtime/watches
+
+// Windows has no signals, and wasm32-wasi neither.
+#if os(Linux) or os(macOS)
+	// The words of a world: whether it is stopped, how many threads stand, and the newest thread that was asked to.
+	let worldStoppedOffset = 0 as Count
+
+	let worldStandingOffset = 8 as Count
+
+	let worldNewestOffset = 16 as Count
+
+	let worldBytes = 24 as Count
+
+	// newWorld is a world that goes on. SIGQUIT asks for no dump from here on.
+	export function newWorld(scheduler Count) returns Count
+		let world = keep(worldBytes)
+		fillWords(world, bytes: worldBytes, word: 0)
+		__Raw.storeRelease(scheduler, offset: schedDumpCodeOffset, value: __Raw.codeAddress("standsStill"))
+		return world
+	end 'newWorld'
+
+	// standsStill is what the handler of SIGQUIT calls.
+	function standsStill(signalContext Count, scheduler Count)
+		let world = __Raw.loadWord(__Raw.threadContext(), offset: contextTestArgumentOffset)
+		_ = __Raw.atomicAdd(world, offset: worldStandingOffset, value: 1)
+		while __Raw.loadAcquire(world, offset: worldStoppedOffset) == set 'stands'
+			__Raw.spinPause()
+		end 'stands'
+		_ = __Raw.atomicAdd(world, offset: worldStandingOffset, value: stepDown)
+	end 'standsStill'
+
+	// worldStops is whether every thread of the scheduler's but the running one, a test's, now stands. One that has only been made yet takes
+	// no signal, and what makes it may stand before its start, so the world then goes on.
+	export function worldStops(world Count, scheduler Count) returns bool
+		let own = __Raw.threadContext()
+		var asked = 0 as Count
+		var before = noThread
+		__Raw.storeRelease(world, offset: worldStoppedOffset, value: set)
+		var newest = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while newest != before 'joined'
+			var thread = newest
+			while thread != before 'threads'
+				if thread != own 'other'
+					let identity = __Raw.loadAcquire(thread, offset: contextThreadOffset)
+					if identity == noThread 'starting'
+						awaitStanding(world, threads: asked)
+						worldGoesOn(world)
+						return false
+					end 'starting'
+					__Raw.storeWord(thread, offset: contextTestArgumentOffset, value: world)
+					signalThread(identity, signal: dumpSignal)
+					asked = __Raw.wrappingAdd(asked, right: 1)
+				end 'other'
+				thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+			end 'threads'
+			awaitStanding(world, threads: asked)
+			before = newest
+			newest = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		end 'joined'
+		__Raw.storeWord(world, offset: worldNewestOffset, value: newest)
+		return true
+	end 'worldStops'
+
+	// worldGoesOn lets go threads that have all come to stand (awaitStanding): one whose signal had not come yet would stand in the next stop.
+	export function worldGoesOn(world Count)
+		__Raw.storeRelease(world, offset: worldStoppedOffset, value: unset)
+		awaitStanding(world, threads: 0)
+	end 'worldGoesOn'
+
+	function awaitStanding(world Count, threads Count)
+		while __Raw.loadAcquire(world, offset: worldStandingOffset) != threads 'stand'
+			__Raw.spinPause()
+		end 'stand'
+	end 'awaitStanding'
+
+	// worldStood is whether no thread was made since the world stopped: the monitor, which holds no green thread, does not stand.
+	export function worldStood(world Count, scheduler Count) returns bool
+		return __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) == __Raw.loadWord(world, offset: worldNewestOffset)
+	end 'worldStood'
+
+	// holdRefused is whether a debugger refuses to hold a green thread of a stopped world, by the words that it reads for that
+	// (maxon-bin/debugger's ProgramThreads.taken).
+	export function holdRefused(scheduler Count, g Count) returns bool
+		if waitsInPark(g) then return false
+		let onto = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+		while thread != noThread 'threads'
+			if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g or __Raw.loadWord(thread, offset: contextSwitchToOffset) == onto then return true
+			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		end 'threads'
+		return false
+	end 'holdRefused'
+
+	// staysHeld is whether a green thread whose hold was accepted comes to the scheduler's list of held ones and has not run on: the count
+	// at an address, which it steps as it runs, is what it was in the stopped world.
+	export function staysHeld(scheduler Count, g Count, runs Count, was Count) returns bool
+		while not onHeldList(scheduler, g: g) 'comes'
+			if __Raw.loadAcquire(runs, offset: 0) != was then return false
+			__Raw.spinPause()
+		end 'comes'
+		return __Raw.loadAcquire(runs, offset: 0) == was
+	end 'staysHeld'
+#endif

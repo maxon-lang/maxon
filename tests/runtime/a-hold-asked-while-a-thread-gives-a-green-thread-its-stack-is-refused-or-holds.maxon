@@ -1,0 +1,135 @@
+// A thread that has taken a green thread to run gives it its stack before it is on it, and may wait there for the lock of the stacks'
+// lists. A debugger that stops the program then finds the green thread neither run nor named by a thread's context: it must be refused
+// the hold, since a hold that it is told of and that the thread has asked for already would hold nothing. A thread of the test's
+// holds that lock while more green threads start than the processors have stacks for, until a thread sleeps on it; it stops the
+// world, asks for a hold of each green thread that has not run, as a debugger does, and lets all go on. Each hold that was accepted
+// holds until it is lifted, and at least one was refused of a green thread that had not run.
+// with: runtime/looks
+// with: runtime/modelled
+// with: runtime/signals
+// with: runtime/stoppedworlds
+// with: runtime/threads
+// with: runtime/watches
+// Windows has no signals to stop the world by, and takes a first stack there with no lock.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a green thread that was being given its stack was refused a hold, and every hold that was accepted held
+
+// The record: how many green threads there are, the steps of the thread of the test's (countTold), and for each green thread
+// its record and how often it ran.
+let testGreensOffset = 0 as Count
+
+let testStepsOffset = 8 as Count
+
+let testListOffset = 16 as Count
+
+// The steps: the lock is held, and the verdict is told.
+let testLocked = 1 as Count
+
+let testJudged = 2 as Count
+
+// testSleepNanos bounds the look for the thread that sleeps on the lock, within the runner's 10 seconds.
+let testSleepNanos = 8000 * nanosPerMilli
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		// The machine model starts with a stack of whole pages, which no list holds.
+		modelStacksDoubled(1)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+		let greens = __Raw.wrappingAdd(try procCount(scheduler) * startStacksCached otherwise panic("too many processors"), right: 1)
+		let record = alloc(testGreenAt(greens))
+		__Raw.storeWord(record, offset: testGreensOffset, value: greens)
+		__Raw.storeWord(record, offset: testStepsOffset, value: 0)
+		for i in 0 upto greens 'made'
+			let g = greenSpawn(__Raw.codeAddress("testRuns"))
+			__Raw.storeWord(record, offset: testGreenAt(i), value: g)
+			__Raw.storeWord(record, offset: testRanAt(i), value: 0)
+			greenSetArgument(g, index: 0, value: __Raw.wrappingAdd(record, right: testRanAt(i)))
+		end 'made'
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testDebugger"), argument: record)
+		awaitCount(record, offset: testStepsOffset, count: testLocked)
+		for i in 0 upto greens 'start'
+			greenReady(__Raw.loadWord(record, offset: testGreenAt(i)))
+		end 'start'
+		awaitCount(record, offset: testStepsOffset, count: testJudged)
+		for i in 0 upto greens 'ends'
+			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			greenReady(g)
+			_ = greenAwait(g)
+		end 'ends'
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		free(record)
+		write(standardOutputStream, text: "a green thread that was being given its stack was refused a hold, and every hold that was accepted held\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testGreenAt(i Count) returns Count
+		return __Raw.wrappingAdd(testListOffset, right: __Raw.wrappingAdd(frameWordsBytes(i), right: frameWordsBytes(i)))
+	end 'testGreenAt'
+
+	function testRanAt(i Count) returns Count
+		return __Raw.wrappingAdd(testGreenAt(i), right: wordBytes)
+	end 'testRanAt'
+
+	// testRuns says that it runs, and keeps its stack until main readies it again.
+	function testRuns(g Count) returns Count
+		_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		return 0
+	end 'testRuns'
+
+	function testDebugger(context Count) returns Count
+		setThreadIdentity(context)
+		let record = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let greens = __Raw.loadWord(record, offset: testGreensOffset)
+		let world = newWorld(scheduler)
+		lock(scheduler, offset: schedStackLockOffset)
+		countTold(record, offset: testStepsOffset)
+		if not lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(scheduler, right: schedStackLockOffset), sleepers: 1), withinNanos: testSleepNanos) then panic("no thread came to sleep on the lock of the stacks' lists")
+		var refused as Count
+		while not testAsked(world, scheduler: scheduler, record: record, greens: greens, refused: refused) 'again'
+			__Raw.spinPause()
+		end 'again'
+		unlock(scheduler, offset: schedStackLockOffset)
+		for i in 0 upto greens 'held'
+			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			if __Raw.loadWord(g, offset: greenHoldOffset) != greenHeld then continue 'held'
+			if not staysHeld(scheduler, g: g, runs: __Raw.wrappingAdd(record, right: testRanAt(i)), was: 0) then panic("green thread {i} ran, and a debugger had been told that it is held")
+		end 'held'
+		if refused == 0 then panic("no green thread was being given its stack")
+		testLiftAll(scheduler, record: record, greens: greens)
+		countTold(record, offset: testStepsOffset)
+		endTestThread(context)
+		return 0
+	end 'testDebugger'
+
+	// testAsked stops the world and asks for a hold of each green thread that has not run, and counts those that are refused. It says false,
+	// and holds none, where the world did not stand meanwhile.
+	function testAsked(world Count, scheduler Count, record Count, greens Count, sets refused Count) returns bool
+		refused = 0
+		if not worldStops(world, scheduler: scheduler) then return false
+		for i in 0 upto greens 'greens'
+			if __Raw.loadAcquire(record, offset: testRanAt(i)) != 0 then continue 'greens'
+			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			if holdRefused(scheduler, g: g) 'refused'
+				refused = __Raw.wrappingAdd(refused, right: 1)
+			end 'refused' else 'accepted'
+				holdGreen(scheduler, g: g, held: true)
+			end 'accepted'
+		end 'greens'
+		let stood = worldStood(world, scheduler: scheduler)
+		if not stood then testLiftAll(scheduler, record: record, greens: greens)
+		worldGoesOn(world)
+		return stood
+	end 'testAsked'
+
+	function testLiftAll(scheduler Count, record Count, greens Count)
+		for i in 0 upto greens 'greens'
+			let g = __Raw.loadWord(record, offset: testGreenAt(i))
+			if __Raw.loadWord(g, offset: greenHoldOffset) == greenHeld then holdGreen(scheduler, g: g, held: false)
+		end 'greens'
+	end 'testLiftAll'
+#endif

@@ -122,7 +122,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let result = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callSend, target: method, hasGiven: given.count() > 0, given: given, errs: errs)
 	if result == ast.noType then return ast.noType
 	var info = c.typing.thawedCall(call)
-	if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs) then return ast.noType
+	let crosses = requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs)
 	crossToService(info)
 	info.receiverTy = handle
 	info.failure = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: method, args: info.typeArgs)
@@ -139,12 +139,14 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
 	let awaited = ast.substituteType(ms.types, reads: p.types, t: ast.awaitErrorOf(entry), params: ast.cloneTypeArgs(entry.generics), args: info.typeArgs)
 	let args = info.typeArgs.clone()
+	// The body of a refused send is still walked, by readers that ask its record what it fails with (callErrorType).
+	c.typing.calls.insert(call as Count, value: freeze(info))
+	if not crosses then return ast.noType
 	// What an await of this reply fails with is not known, so the body that sends goes no further on it.
 	if kept and ast.awaitUnsettled(ms.types, reads: p.types, f: entry, nt: state) 'unsettled'
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: "what the await of '{name}' fails with is unknown: a clause was refused where it is declared", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 		return ast.noType
 	end 'unsettled'
-	c.typing.calls.insert(call as Count, value: freeze(info))
 	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 	if ast.whereTurnsOnModule(p, ms: ms, kind: method) then requireSentLinears(c, p: p, ms: ms, call: call, state: state, kind: method, args: args, errs: errs)
 	if not replies then return p.builtins.voidTy

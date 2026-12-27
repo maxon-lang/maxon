@@ -85,8 +85,8 @@ test 'a green thread is found by its id and its record, and run by the OS thread
 	greens.push(GreenRecord.at(0x100, bytes: greenBytes(layout, id: 1, status: layout.running, sp: 0), layout: layout))
 	greens.push(GreenRecord.at(0x200, bytes: greenBytes(layout, id: 2, status: layout.waiting, sp: 0x6000), layout: layout))
 	var os = OsGreens.create(0)
-	os.push(OsGreen.make(7, named: 0x100, runs: 0x100))
-	os.push(OsGreen.make(8, named: 0, runs: 0))
+	os.push(OsGreen.make(7, named: 0x100, runs: 0x100, onto: 0))
+	os.push(OsGreen.make(8, named: 0, runs: 0, onto: 0))
 	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: os, greens: greens)
 	let runner = threads.runner(0x100)
 	if not runner.isSome() or runner.unwrap() != 7 then panic("the running green thread has no runner 7")
@@ -210,7 +210,7 @@ function systemStands() returns ThreadStands
 	let engine = systemEngine()
 	var os = OsGreens.create(0)
 	for t in [recordedThread, unrecordedThread, runtimeThread, programBelowThread, contextlessThread] 'os'
-		os.push(OsGreen.make(t, named: 0, runs: 0))
+		os.push(OsGreen.make(t, named: 0, runs: 0, onto: 0))
 	end 'os'
 	let view = threadsView(engine, threads: ProgramThreads.make(layout.clone(), scheduler: 0, os: os, greens: GreenRecords.create(0)))
 	var stands = ThreadStands.create(0)
@@ -550,6 +550,20 @@ test 'a green thread that a thread is about to run cannot be held, whether or no
 		if held != threadIsRunningReason then panic("a green thread of the status {status} that a thread goes to run is not refused a hold: {held}")
 	end 'statuses'
 end 'a green thread that a thread is about to run cannot be held, whether or not that thread has written its status'
+
+test 'a green thread that a thread has named its switch onto and not itself cannot be held, and one whose thread names its own stack again can'
+	let layout = contractLayout()
+	let switchTo = plus(bContext, by: figureNamed(mxdbg.ContextSwitchToOffsetFigureName))
+	for status in [layout.idle, layout.runnable, layout.notified] 'statuses'
+		var words = sceneWords(status, span: greenHigh)
+		placeWalkWord(words, address: switchTo, value: greenSwitchRecord())
+		let taken = parkHoldReason(words, shown: [onScheduler(aThread), onScheduler(bThread)])
+		if taken != threadIsRunningReason then panic("a green thread of the status {status} that a thread has taken to run is not refused a hold: {taken}")
+		placeWalkWord(words, address: switchTo, value: bOwnSwitch)
+		let left = parkHoldReason(words, shown: [onScheduler(aThread), onScheduler(bThread)])
+		if left != unwritableReason then panic("a green thread of the status {status} that no thread has taken is refused a hold: {left}")
+	end 'statuses'
+end 'a green thread that a thread has named its switch onto and not itself cannot be held, and one whose thread names its own stack again can'
 
 test 'a green thread that two threads name, one on its stack, runs on that one, in either order of the list'
 	var words = sceneWords(contractLayout().running, span: greenHigh)

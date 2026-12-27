@@ -589,15 +589,32 @@ end 'shiftGreenClock'
 
 // switchStacks saves the running stack's registers into from and goes on the stack of onto (rt.stackSwitch).
 function switchStacks(context Count, from Count, onto Count)
+	nameSwitch(context, from: from, onto: onto)
+	switchNamed(context)
+end 'switchStacks'
+
+function nameSwitch(context Count, from Count, onto Count)
 	__Raw.storeWord(context, offset: contextSwitchFromOffset, value: from)
 	__Raw.storeWord(context, offset: contextSwitchToOffset, value: onto)
+end 'nameSwitch'
+
+// nameSwitchOnto names the switch of a thread that runs its scheduler onto a green thread.
+function nameSwitchOnto(context Count, g Count)
+	nameSwitch(context, from: threadSwitch(context), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+end 'nameSwitchOnto'
+
+function switchNamed(context Count)
 	_ = __Raw.stackSwitch(__Raw.wrappingAdd(context, right: contextSwitchFromOffset))
-end 'switchStacks'
+end 'switchNamed'
 
 // execute is Go's execute: the thread runs a run queue's entry, a green thread or a behaviour that starts on one, on its
 // stack, giving it one when it first runs, until it switches back, then does what it asked. One that inherits the slice
 // (runqGet) starts no schedtick of its own, and starts asked where the monitor has asked the slice (sliceAsked), so a chain of green
 // threads that each live shorter than an ask still honours it.
+//
+// The switch onto the green thread is named before the ask for a debugger's hold, and all else follows both. A debugger stops every thread
+// where it is and refuses a hold of a green thread that a thread's switch names, so one that it accepts was written before the name, and
+// this ask meets it. What the run takes for the green thread comes after the ask, so one held back here has nothing to give up.
 //
 // The thread's word names the green thread for as long as its status says that it runs, as Go's execute sets mp.curg before the status: the
 // word is written last but for the status, and leaveGreen empties it. Nothing but the status stands between it and the switch: the code of
@@ -618,8 +635,9 @@ function execute(context Count, entry Count, inherit bool)
 	var inherits = inherit
 	while true 'runs'
 		let scheduler = __Raw.loadWord(thread, offset: contextSchedulerOffset)
-		if __Raw.loadAcquire(scheduler, offset: schedHoldsOffset) != 0 and heldBack(scheduler, entry: next) then return
 		let g = greenOf(thread, entry: next)
+		nameSwitchOnto(thread, g: g)
+		if __Raw.loadAcquire(scheduler, offset: schedHoldsOffset) != 0 and heldBack(thread, scheduler: scheduler, g: g) then return
 		let proc = __Raw.loadWord(thread, offset: contextProcOffset)
 		stepProgress(proc)
 		if not inherits then stepCount(proc, offset: procSchedTickOffset)
@@ -637,7 +655,7 @@ function execute(context Count, entry Count, inherit bool)
 		end 'marked'
 		var intent = intentAsked
 		while true 'onStack'
-			switchStacks(thread, from: threadSwitch(thread), onto: __Raw.wrappingAdd(g, right: greenSwitchOffset))
+			switchNamed(thread)
 			intent = __Raw.loadWord(thread, offset: contextIntentOffset)
 			// An ask that stops nothing leaves the green thread on the thread and its processor, as Go's asyncPreempt2 returns.
 			if intent != intentAsked or asyncPreempted(thread, g: g) then break 'onStack'
@@ -767,13 +785,14 @@ end 'resumeStopped'
 // goready empties, where a debugger's release is a write of memory that no thread sees, so the monitor, which Go's sysmon is,
 // looks at the list each round (releaseHeldGreens), and does not sleep on its note while one is listed (mayRestDeeply). Each green thread
 // listed counts as a party that runs in the count of locked threads
-// (incidleLocked), since the program is no deadlock while a debugger may release it. A behaviour that starts has no green thread
-// yet, and none to hold.
-function heldBack(scheduler Count, entry Count) returns bool
-	if isBehaviourEntry(entry) or __Raw.loadAcquire(entry, offset: greenHoldOffset) != greenHeld then return false
+// (incidleLocked), since the program is no deadlock while a debugger may release it. The thread's switch names its own stack again before
+// the green thread is listed, from where another thread may run it: a name left there would have the debugger refuse a hold of it.
+function heldBack(context Count, scheduler Count, g Count) returns bool
+	if __Raw.loadAcquire(g, offset: greenHoldOffset) != greenHeld then return false
+	__Raw.storeWord(context, offset: contextSwitchToOffset, value: threadSwitch(context))
 	lock(scheduler, offset: schedLockOffset)
-	setEntryLink(entry, next: __Raw.loadWord(scheduler, offset: schedHeldGreensOffset))
-	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: entry)
+	setEntryLink(g, next: __Raw.loadWord(scheduler, offset: schedHeldGreensOffset))
+	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: g)
 	_ = addShared(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
 	unlock(scheduler, offset: schedLockOffset)
 	return true
@@ -786,6 +805,7 @@ end 'heldBack'
 function releaseHeldGreens(scheduler Count)
 	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then return
 	var released = noGreen
+	// The last of those walked past that stay on the list.
 	var kept = noGreen
 	var count = 0 as Count
 	lock(scheduler, offset: schedLockOffset)
@@ -793,9 +813,13 @@ function releaseHeldGreens(scheduler Count)
 	while g != noGreen 'walk'
 		let next = entryLink(g)
 		if __Raw.loadAcquire(g, offset: greenHoldOffset) == greenHeld 'held'
-			setEntryLink(g, next: kept)
 			kept = g
 		end 'held' else 'lifted'
+			if kept == noGreen 'first'
+				__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: next)
+			end 'first' else 'later'
+				setEntryLink(kept, next: next)
+			end 'later'
 			setEntryLink(g, next: released)
 			released = g
 			count = __Raw.wrappingAdd(count, right: 1)
@@ -806,7 +830,6 @@ function releaseHeldGreens(scheduler Count)
 		unlock(scheduler, offset: schedLockOffset)
 		return
 	end 'none'
-	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: kept)
 	injectGreenList(scheduler, proc: noProc, list: released)
 	for _ in 0 upto count 'counted'
 		incidleLocked(scheduler)
@@ -1336,14 +1359,17 @@ end 'procTakenBack'
 
 // asyncPreempted is whether the ask stops the green thread g, which rt.asyncPreempt has switched off its stack once every register was
 // saved: Go's asyncPreempt2 and gopreempt_m. It runs on the worker's stack, in execute, which has the green thread go on at once where this
-// says no, and else puts it on the global run queue: it returns into rt.asyncPreempt when it runs again, perhaps on another thread. The
-// thread names the green thread still, so nothing here may fail, lock, trace or enter a call into the system (leaveGreen). A green thread
-// also comes here from a return that the ask changed (stopAtReturn), after a park or a call's end may have taken the ask, so the ask is
-// looked at again. The return may be enterBlocking's own, into the bracket of a blocking call, whose processor the monitor may take: there
-// the ask is left for the call's end (exitBlocking).
+// says no, by the switch onto it that this names again, since rt.asyncPreempt has named its own, and else puts it on the global run queue: it
+// returns into rt.asyncPreempt when it runs again, perhaps on another thread. The thread names the green thread still, so nothing here may
+// fail, lock, trace or enter a call into the system (leaveGreen). A green thread also comes here from a return that the ask changed
+// (stopAtReturn), after a park or a call's end may have taken the ask, so the ask is looked at again. The return may be enterBlocking's own,
+// into the bracket of a blocking call, whose processor the monitor may take: there the ask is left for the call's end (exitBlocking).
 function asyncPreempted(context Count, g Count) returns bool
-	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset or not askPending(g) or stopHeldOff(context) or inHandler(context) then return false
-	if holdsExitClaim(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) then return false
+	let heldOff = __Raw.loadWord(context, offset: contextSyscallOffset) != unset or not askPending(g) or stopHeldOff(context) or inHandler(context)
+	if heldOff or holdsExitClaim(__Raw.loadWord(context, offset: contextSchedulerOffset), context: context) 'goesOn'
+		nameSwitchOnto(context, g: g)
+		return false
+	end 'goesOn'
 	askTaken(context, g: g)
 	return true
 end 'asyncPreempted'

@@ -27,7 +27,7 @@
 	// holdGreen writes the words a debugger writes to hold a green thread or to release it.
 	export function holdGreen(scheduler Count, g Count, held bool)
 		__Raw.storeRelease(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
-		_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1 if held else 0)
+		_ = __Raw.atomicAdd(scheduler, offset: schedHoldsOffset, value: 1 if held else stepDown)
 	end 'holdGreen'
 
 	// awaitGreenHeld sleeps until a held green thread is the newest on the scheduler's list of held ones.
@@ -76,15 +76,20 @@
 	export function listedAfterMonitorRound(scheduler Count, g Count) returns bool
 		holdMonitor(scheduler)
 		monitorRound(scheduler)
+		let listed = onHeldList(scheduler, g: g)
+		releaseMonitor(scheduler)
+		return listed
+	end 'listedAfterMonitorRound'
+
+	export function onHeldList(scheduler Count, g Count) returns bool
 		lock(scheduler, offset: schedLockOffset)
 		var listed = __Raw.loadWord(scheduler, offset: schedHeldGreensOffset)
 		while listed != noGreen and listed != g 'walk'
 			listed = entryLink(listed)
 		end 'walk'
 		unlock(scheduler, offset: schedLockOffset)
-		releaseMonitor(scheduler)
 		return listed == g
-	end 'listedAfterMonitorRound'
+	end 'onHeldList'
 
 	// monitorSleptWithin fails, naming where the test held a green thread, if the monitor has asked a sleep between two rounds past
 	// monitorLongestMicros (schedMonitorLongestSleepOffset): a debugger's lift would then wait for the monitor longer than its bound,

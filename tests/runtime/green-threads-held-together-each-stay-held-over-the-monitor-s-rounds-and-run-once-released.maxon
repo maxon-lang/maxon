@@ -1,0 +1,57 @@
+// The monitor's round looks at every green thread that a debugger holds and takes off the scheduler's list those whose hold was lifted
+// (releaseHeldGreens): each of the others is on it still, where a round lifts none, the newest, one in the middle or the oldest. One that
+// left it still held would be on no list at all, and never run again.
+// with: runtime/watches
+// deadline-ms: 60000
+//> each held green thread stayed on the list until its release, and then ran
+
+let heldTogether = 4 as Count
+
+typealias Greens = Array with Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	var greens = Greens.create(0)
+	for _ in 0 upto heldTogether 'start'
+		let g = greenSpawn(__Raw.codeAddress("heldWorker"))
+		holdGreen(scheduler, g: g, held: true)
+		greenReady(g)
+		awaitGreenHeld(g)
+		greens.push(g)
+	end 'start'
+	stayListed(scheduler, greens: greens, where: "after a round that lifted none")
+	// The newest, one in the middle, the oldest and the last.
+	releases(scheduler, greens: greens, index: 3)
+	releases(scheduler, greens: greens, index: 1)
+	releases(scheduler, greens: greens, index: 0)
+	releases(scheduler, greens: greens, index: 0)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "each held green thread stayed on the list until its release, and then ran\n")
+	return 0
+end 'main'
+
+function heldWorker(g Count) returns Count
+	return g
+end 'heldWorker'
+
+// stayListed runs a whole round of the monitor and fails where a green thread is no longer on the list after it.
+function stayListed(scheduler Count, greens Greens, where String)
+	enterBlocking()
+	holdMonitor(scheduler)
+	monitorRound(scheduler)
+	releaseMonitor(scheduler)
+	exitBlocking()
+	for g in greens 'greens'
+		if not onHeldList(scheduler, g: g) then panic("a held green thread is on no list {where}")
+	end 'greens'
+end 'stayListed'
+
+function releases(scheduler Count, mutates greens Greens, index Count)
+	let g = try greens.remove(index) otherwise panic("no such green thread")
+	holdGreen(scheduler, g: g, held: false)
+	stayListed(scheduler, greens: greens, where: "after a round that lifted another")
+	if greenAwait(g) != g then panic("a released green thread did not run")
+end 'releases'
+
+// unsupported-targets: wasm32-wasi

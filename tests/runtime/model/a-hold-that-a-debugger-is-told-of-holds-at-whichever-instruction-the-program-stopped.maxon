@@ -1,0 +1,197 @@
+// A debugger holds a green thread with every thread of the program stopped, each at any instruction, and refuses one that a thread has taken
+// to run. So a thread that goes to run one asks for the hold only once the debugger can see that it has taken it (execute): a
+// hold that is accepted before that is met by the ask, and one after it is refused. A thread of the test's stops the world again and
+// again and asks for a hold of the green threads in turn: two that hand a unit back and forth, one that loses its processor in a call, new
+// ones that are given a stack, and the ones that run a service's messages, which the thread that runs them makes. One whose hold is
+// accepted does not run until the hold is lifted.
+// with: runtime/signals
+// with: runtime/stoppedworlds
+// with: runtime/threads
+// with: runtime/watches
+// Windows has no signals to stop the world by.
+// unsupported-targets: x64-windows, wasm32-wasi
+//> each hold that was accepted held
+// model-harness: processors 1 2 3 4, steps 67607819
+
+let testRounds = 8 as Count
+
+let testCallMicros = 30 as Count
+
+// The words the parties share: the semaphores that a pair hands a unit back and forth by, whether the holds are to end, the
+// semaphore that their thread ends by, the green threads to hold and how often each has run on, by who it is.
+let testPingOffset = 0 as Count
+
+let testPongOffset = 8 as Count
+
+let testEndsOffset = 16 as Count
+
+let testEndedOffset = 24 as Count
+
+let testGreensOffset = 32 as Count
+
+// Who is held, in turns. testAnswers is whichever green thread runs a message.
+let testPings = 0 as Count
+
+let testPongs = 1 as Count
+
+let testCalls = 2 as Count
+
+let testStarts = 3 as Count
+
+let testAnswers = 4 as Count
+
+let testParties = 5 as Count
+
+let testRunsOffset = testGreensOffset + testParties * wordBytes
+
+let testRecordBytes = testRunsOffset + testParties * wordBytes
+
+service Answerer has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function answers(shared Count) returns bool
+		testRan(shared, who: testAnswers)
+		return true
+	end 'answers'
+end 'Answerer'
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let shared = alloc(testRecordBytes)
+		fillWords(shared, bytes: testRecordBytes, word: 0)
+		let scheduler = schedulerOfThread()
+		let answerer = spawn Answerer.create()
+		let ping = testStart(__Raw.codeAddress("testPing"), who: testPings, shared: shared)
+		let pong = testStart(__Raw.codeAddress("testPong"), who: testPongs, shared: shared)
+		let caller = testStart(__Raw.codeAddress("testCaller"), who: testCalls, shared: shared)
+		_ = startTestThread(scheduler, code: __Raw.codeAddress("testDebugger"), argument: shared)
+		for _ in 0 upto testRounds 'rounds'
+			let brief = testStart(__Raw.codeAddress("testBrief"), who: testStarts, shared: shared)
+			if not (try await answerer.answers(shared) otherwise false) then panic("a live service answers")
+			_ = greenAwait(brief)
+		end 'rounds'
+		__Raw.storeRelease(shared, offset: testEndsOffset, value: set)
+		testAcquire(__Raw.wrappingAdd(shared, right: testEndedOffset))
+		_ = greenAwait(ping)
+		_ = greenAwait(pong)
+		_ = greenAwait(caller)
+		answerer.stop()
+		free(shared)
+		print("each hold that was accepted held\n")
+	#endif
+	return 0
+end 'main'
+
+function testWordOf(first Count, who Count) returns Count
+	return __Raw.wrappingAdd(first, right: frameWordsBytes(who))
+end 'testWordOf'
+
+function testRan(shared Count, who Count)
+	_ = __Raw.atomicAdd(shared, offset: testWordOf(testRunsOffset, who: who), value: 1)
+end 'testRan'
+
+#if os(Linux) or os(macOS)
+	// testStart makes a green thread, tells the thread that holds them of it, and readies it.
+	function testStart(code Count, who Count, shared Count) returns Count
+		let g = greenSpawn(code)
+		greenSetArgument(g, index: 0, value: shared)
+		__Raw.storeRelease(shared, offset: testWordOf(testGreensOffset, who: who), value: g)
+		greenReady(g)
+		return g
+	end 'testStart'
+
+	function testAcquire(address Count)
+		greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	end 'testAcquire'
+
+	function testEnds(shared Count) returns bool
+		return __Raw.loadAcquire(shared, offset: testEndsOffset) != unset
+	end 'testEnds'
+
+	function testPing(g Count) returns Count
+		testHands(greenArgument(g, index: 0), who: testPings, gives: testPingOffset, takes: testPongOffset)
+		return 0
+	end 'testPing'
+
+	function testPong(g Count) returns Count
+		testHands(greenArgument(g, index: 0), who: testPongs, gives: testPongOffset, takes: testPingOffset)
+		return 0
+	end 'testPong'
+
+	// testHands gives the other of the pair a unit once more as it ends, which the other may wait for.
+	function testHands(shared Count, who Count, gives Count, takes Count)
+		while not testEnds(shared) 'hands'
+			greenSemRelease(__Raw.wrappingAdd(shared, right: gives), handoff: true)
+			testAcquire(__Raw.wrappingAdd(shared, right: takes))
+			testRan(shared, who: who)
+		end 'hands'
+		greenSemRelease(__Raw.wrappingAdd(shared, right: gives), handoff: false)
+	end 'testHands'
+
+	function testCaller(g Count) returns Count
+		let shared = greenArgument(g, index: 0)
+		while not testEnds(shared) 'calls'
+			enterBlocking()
+			sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+			exitBlocking()
+			testRan(shared, who: testCalls)
+		end 'calls'
+		return 0
+	end 'testCaller'
+
+	function testBrief(g Count) returns Count
+		testRan(greenArgument(g, index: 0), who: testStarts)
+		return 0
+	end 'testBrief'
+
+	function testDebugger(context Count) returns Count
+		setThreadIdentity(context)
+		let shared = testThreadArgument(context)
+		let scheduler = schedulerOf(context)
+		let world = newWorld(scheduler)
+		while not testEnds(shared) 'turns'
+			for who in 0 upto testParties 'parties'
+				testHolds(world, scheduler: scheduler, shared: shared, who: who)
+			end 'parties'
+		end 'turns'
+		greenSemRelease(__Raw.wrappingAdd(shared, right: testEndedOffset), handoff: false)
+		endTestThread(context)
+		return 0
+	end 'testDebugger'
+
+	// testHolds asks once for a hold of a party in a stopped world, and lifts one that was accepted once the party has come to be held.
+	function testHolds(world Count, scheduler Count, shared Count, who Count)
+		if not worldStops(world, scheduler: scheduler) then return
+		let g = testGreenOf(scheduler, shared: shared, who: who)
+		let runs = __Raw.wrappingAdd(shared, right: testWordOf(testRunsOffset, who: who))
+		let was = __Raw.loadAcquire(runs, offset: 0)
+		let accepted = g != noGreen and worldStood(world, scheduler: scheduler) and not holdRefused(scheduler, g: g)
+		if accepted then holdGreen(scheduler, g: g, held: true)
+		let stood = worldStood(world, scheduler: scheduler)
+		if accepted and not stood then holdGreen(scheduler, g: g, held: false)
+		worldGoesOn(world)
+		if not accepted or not stood then return
+		if not staysHeld(scheduler, g: g, runs: runs, was: was) then panic("party {who} ran, and a debugger had been told that it is held")
+		holdGreen(scheduler, g: g, held: false)
+	end 'testHolds'
+
+	// testGreenOf is the green thread of a party that lives in a stopped world, or noGreen.
+	function testGreenOf(scheduler Count, shared Count, who Count) returns Count
+		if who != testAnswers 'told'
+			let told = __Raw.loadAcquire(shared, offset: testWordOf(testGreensOffset, who: who))
+			return told if told != noGreen and testLives(told) else noGreen
+		end 'told'
+		var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
+		while g != noGreen 'greens'
+			if testLives(g) and __Raw.loadWord(g, offset: greenKindOffset) == greenBehaviour then return g
+			g = __Raw.loadWord(g, offset: greenAllNextOffset)
+		end 'greens'
+		return noGreen
+	end 'testGreenOf'
+
+	function testLives(g Count) returns bool
+		return __Raw.loadAcquire(g, offset: greenStatusOffset) != greenDead
+	end 'testLives'
+#endif
