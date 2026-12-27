@@ -33,9 +33,12 @@
 		_ = __Raw.atomicAdd(world, offset: worldStandingOffset, value: stepDown)
 	end 'standsStill'
 
-	// worldStops is whether every thread of the scheduler's but the running one, a test's, now stands. One that has only been made yet takes
-	// no signal, and what makes it may stand before its start, so the world then goes on.
+	// worldStops is whether every thread of the scheduler's but the running one, a test's, now stands. The monitor, which is on no list and
+	// starts threads, is held at the start of a round first, so that none is made while the world stands, and what it starts once the world
+	// goes on is ordered after what was read of it. A thread that has only been made yet takes no signal, and what makes it may stand before
+	// its start, so the world then goes on.
 	export function worldStops(world Count, scheduler Count) returns bool
+		holdMonitor(scheduler)
 		let own = __Raw.threadContext()
 		var asked = 0 as Count
 		var before = noThread
@@ -48,7 +51,7 @@
 					let identity = __Raw.loadAcquire(thread, offset: contextThreadOffset)
 					if identity == noThread 'starting'
 						awaitStanding(world, threads: asked)
-						worldGoesOn(world)
+						letsGo(world, scheduler: scheduler)
 						return false
 					end 'starting'
 					__Raw.storeWord(thread, offset: contextTestArgumentOffset, value: world)
@@ -65,22 +68,26 @@
 		return true
 	end 'worldStops'
 
-	// worldGoesOn lets go threads that have all come to stand (awaitStanding): one whose signal had not come yet would stand in the next stop.
-	export function worldGoesOn(world Count)
+	// worldGoesOn lets a stopped world go on. It fails where a thread was made while the world stood, which ran as the test read what it may
+	// write.
+	export function worldGoesOn(world Count, scheduler Count)
+		if __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) != __Raw.loadWord(world, offset: worldNewestOffset) then panic("a thread was made while the world stood")
+		letsGo(world, scheduler: scheduler)
+	end 'worldGoesOn'
+
+	// letsGo lets go threads that have all come to stand (awaitStanding), since one whose signal had not come yet would stand in the next stop,
+	// and then the monitor.
+	function letsGo(world Count, scheduler Count)
 		__Raw.storeRelease(world, offset: worldStoppedOffset, value: unset)
 		awaitStanding(world, threads: 0)
-	end 'worldGoesOn'
+		releaseMonitor(scheduler)
+	end 'letsGo'
 
 	function awaitStanding(world Count, threads Count)
 		while __Raw.loadAcquire(world, offset: worldStandingOffset) != threads 'stand'
 			__Raw.spinPause()
 		end 'stand'
 	end 'awaitStanding'
-
-	// worldStood is whether no thread was made since the world stopped: the monitor, which holds no green thread, does not stand.
-	export function worldStood(world Count, scheduler Count) returns bool
-		return __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset) == __Raw.loadWord(world, offset: worldNewestOffset)
-	end 'worldStood'
 
 	// holdRefused is whether a debugger refuses to hold a green thread of a stopped world, by the words that it reads for that
 	// (maxon-bin/debugger's ProgramThreads.taken).
