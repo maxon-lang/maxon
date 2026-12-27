@@ -24,6 +24,8 @@ let mostWakeTicks = 20 as Count
 
 let testWorkNanos = 150000000 as Count
 
+let testTimeoutNanos = 5000000000 as Count
+
 let testNoteOffset = 0 as Count
 
 let testContextOffset = 8 as Count
@@ -43,7 +45,9 @@ end 'main'
 		sleepMs(1)
 		let profile = cpuProfileMade(schedulerOfThread())
 		sourcedCpuProfileBegun(testSleepPath, rate: testRate)
+		let dueBeforeSleep = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		sleepMs(testSleepMs)
+		let dueAfterSleep = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
 		var length as Count
 		let file = cpuProfileEnded(testSleepPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
@@ -51,12 +55,13 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
+		let dueDuringSleep = __Raw.wrappingSub(dueAfterSleep, right: dueBeforeSleep)
 		let external = externalSamples(first, past: past)
-		// Asleep threads are marked not due, so due stays below mostWakeTicks and zero samples land in OS sleep/wait calls.
-		let sleepOk = due <= mostWakeTicks and external == 0
+		// Asleep threads are marked not due, so dueDuringSleep stays below mostWakeTicks and zero samples land in OS sleep/wait calls.
+		let sleepOk = dueDuringSleep <= mostWakeTicks and external == 0
 		reportIs("all threads asleep took no samples from sleep", ok: sleepOk)
 		reportIs("sleeping phase taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due)
-		if not sleepOk or __Raw.wrappingAdd(taken, right: lost) != due then print("sleep-only: taken {taken}, lost {lost}, due {due}, external {external}\n")
+		if not sleepOk or __Raw.wrappingAdd(taken, right: lost) != due then print("sleep-only: taken {taken}, lost {lost}, due {due}, duringSleep {dueDuringSleep}, external {external}\n")
 		fileRemoved(testSleepPath)
 	end 'testAllAsleep'
 
@@ -70,7 +75,7 @@ end 'main'
 		let sleeperCtx = __Raw.loadAcquire(words, offset: testContextOffset)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(sleeperCtx, right: contextAsleepOffset), was: unset), withinNanos: 2000000000) then panic("sleeper never marked asleep")
 		sourcedCpuProfileBegun(testMixedPath, rate: testRate)
-		testWorker(testWorkNanos)
+		testWorker(profile, minNanos: testWorkNanos)
 		var length as Count
 		let file = cpuProfileEnded(testMixedPath, length: length)
 		notewakeup(words, offset: testNoteOffset)
@@ -104,10 +109,12 @@ end 'main'
 		return 0
 	end 'testSleeper'
 
-	function testWorker(nanos Count)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+	function testWorker(profile Count, minNanos Count)
+		let now = monotonicNanos()
+		let until = __Raw.wrappingAdd(now, right: minNanos)
+		let deadline = __Raw.wrappingAdd(now, right: testTimeoutNanos)
 		var acc = 1 as Count
-		while monotonicNanos() < until 'work'
+		while monotonicNanos() < until or (__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) <= mxcpuHeaderBytes and monotonicNanos() < deadline) 'work'
 			for _ in 0 upto 2000 'spin'
 				acc = __Raw.wrappingAdd(acc, right: 3)
 			end 'spin'

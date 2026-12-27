@@ -13,7 +13,9 @@ let testPath = "win-green-and-noyield.mxcpu"
 
 let testRate = 500 as Count
 
-let testWorkNanos = 200000000 as Count
+let testTargetSamples = 30 as Count
+
+let testTimeoutNanos = 5000000000 as Count
 
 let testStopOffset = 0 as Count
 
@@ -40,7 +42,13 @@ end 'main'
 		_ = startTestThread(scheduler, code: __Raw.codeAddress("testNeverYields"), argument: words)
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(words, right: testReadyOffset), was: unset), withinNanos: 2000000000) then panic("compute thread never started")
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		sleepMs(200)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)
+		for _ in 0 upto testTargetSamples 'samples'
+			let now = monotonicNanos()
+			if now >= deadline then break 'samples'
+			let written = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
+			if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileWrittenOffset), was: written), withinNanos: __Raw.wrappingSub(deadline, right: now)) then break 'samples'
+		end 'samples'
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
 		__Raw.storeRelease(words, offset: testStopOffset, value: set)

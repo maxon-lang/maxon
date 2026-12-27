@@ -24,7 +24,9 @@ let testChildRate = 1000 as Count
 
 let testClaimPath = "win-exit-claim.mxcpu"
 
-let testClaimHoldNanos = 60000000 as Count
+let testClaimTicks = 10 as Count
+
+let testClaimTimeoutNanos = 5000000000 as Count
 
 let testWaitMs = 15000 as Count
 
@@ -103,11 +105,29 @@ end 'main'
 		let profile = cpuProfileMade(scheduler)
 		sourcedCpuProfileBegun(testClaimPath, rate: 500)
 		lock(scheduler, offset: schedExitClaimOffset)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: testClaimHoldNanos)
-		while monotonicNanos() < until 'hold'
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testClaimTimeoutNanos)
+		// Wait for the first lost tick under the claim so any tick already past tryLock before we locked has finished.
+		while monotonicNanos() < deadline 'settle'
+			if __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset) > 0 then break 'settle'
+			if __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset) >= testClaimTicks then break 'settle'
+			procyield(100)
+		end 'settle'
+		let dueStart = __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset)
+		let lostStart = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
+		let writtenStart = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
+		while monotonicNanos() < deadline 'hold'
+			let dueDelta = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)
+			let lostNow = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
+			let lostDelta = __Raw.wrappingSub(lostNow, right: lostStart) if lostNow >= lostStart else 0
+			if dueDelta >= testClaimTicks and (lostDelta >= testClaimTicks or __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) != writtenStart) then break 'hold'
 			procyield(100)
 		end 'hold'
+		let lostEnd = __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset)
+		let lostWhileHeld = __Raw.wrappingSub(lostEnd, right: lostStart) if lostEnd >= lostStart else 0
+		let dueWhileHeld = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset), right: dueStart)
+		let writtenWhileHeld = __Raw.wrappingSub(__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset), right: writtenStart)
 		unlock(scheduler, offset: schedExitClaimOffset)
+		if dueWhileHeld < testClaimTicks then panic("ticker did not reach {testClaimTicks} due ticks while exit claim was held (due {dueWhileHeld}, lost {lostWhileHeld})")
 		var length as Count
 		let file = cpuProfileEnded(testClaimPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
@@ -115,10 +135,10 @@ end 'main'
 		let taken = recordsOf(first, past: past, tag: mxcpuRecSample)
 		let lost = lostTold(first, past: past)
 		let due = __Raw.loadWord(profile, offset: cpuProfileTickDueOffset)
-		// 60 ms at 500 Hz is ~30 due ticks; while exit claim is held nearly all due ticks must be lost, not taken.
-		reportIs("holding exit claim counts ticks as lost", ok: lost > taken and lost >= 10)
+		let claimOk = dueWhileHeld >= testClaimTicks and writtenWhileHeld == 0 and lostWhileHeld >= testClaimTicks and lost >= lostWhileHeld
+		reportIs("holding exit claim counts ticks as lost", ok: claimOk)
 		reportIs("taken plus lost equals due", ok: __Raw.wrappingAdd(taken, right: lost) == due and due > 0)
-		if lost <= taken or lost < 10 or __Raw.wrappingAdd(taken, right: lost) != due then print("claim: taken {taken}, lost {lost}, due {due}\n")
+		if not claimOk or __Raw.wrappingAdd(taken, right: lost) != due then print("claim: taken {taken}, lost {lost}, due {due}, heldDue {dueWhileHeld}, heldLost {lostWhileHeld}, heldWritten {writtenWhileHeld}\n")
 		fileRemoved(testClaimPath)
 	end 'testExitClaimBlocksTicker'
 #endif

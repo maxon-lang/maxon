@@ -17,6 +17,8 @@ let testWaves = 2 as Count
 
 let testWorkNanos = 50000000 as Count
 
+let testTimeoutNanos = 5000000000 as Count
+
 function main() returns ExitCode
 	#if os(Windows)
 		testBirthAndExit()
@@ -58,10 +60,14 @@ end 'main'
 	// testBornWorker pins itself and returns pinned so its OS thread exits through endThread (leaveProfiles + clearThreadIdentity).
 	function testBornWorker(g Count) returns Count
 		let nanos = greenArgument(g, index: 0)
+		let profile = cpuProfileMade(schedulerOfThread())
 		_ = schedPin()
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
+		let writtenBefore = __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset)
+		let now = monotonicNanos()
+		let until = __Raw.wrappingAdd(now, right: nanos)
+		let deadline = __Raw.wrappingAdd(now, right: testTimeoutNanos)
 		var acc = 1 as Count
-		while monotonicNanos() < until 'work'
+		while monotonicNanos() < until or (__Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) == writtenBefore and monotonicNanos() < deadline) 'work'
 			for _ in 0 upto 1000 'spin'
 				acc = __Raw.wrappingAdd(acc, right: 5)
 			end 'spin'

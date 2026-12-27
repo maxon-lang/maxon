@@ -10,9 +10,7 @@ let testPath = "win-spin.mxcpu"
 
 let testRate = 500 as Count
 
-let testHoldNanos = 80000000 as Count
-
-let testAfterNanos = 80000000 as Count
+let testTimeoutNanos = 5000000000 as Count
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -26,9 +24,22 @@ end 'main'
 		let profile = cpuProfileMade(schedulerOfThread())
 		sourcedCpuProfileBegun(testPath, rate: testRate)
 		lockSamples(profile)
-		computeFor(testHoldNanos)
+		let holdDeadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)
+		var sawLost = false
+		while monotonicNanos() < holdDeadline 'hold'
+			if __Raw.loadAcquire(profile, offset: cpuProfileTickLostOffset) > 0 'found'
+				sawLost = true
+				break 'hold'
+			end 'found'
+			procyield(100)
+		end 'hold'
 		unlockSamples(profile)
-		computeFor(testAfterNanos)
+		if not sawLost then panic("ticker did not record a lost tick while spin word was held")
+		let afterDeadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)
+		while monotonicNanos() < afterDeadline 'after'
+			if __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) > mxcpuHeaderBytes then break 'after'
+			procyield(100)
+		end 'after'
 		var osError as Count
 		let stopped = stopCpuProfile(osError)
 		let completed = stopped == CpuProfileStop.completed and osError == 0
@@ -45,11 +56,4 @@ end 'main'
 		if __Raw.wrappingAdd(taken, right: lost) != due or lost == 0 then print("taken {taken}, lost {lost}, due {due}\n")
 		fileRemoved(testPath)
 	end 'testSpinHeld'
-
-	function computeFor(nanos Count)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
-		while monotonicNanos() < until 'work'
-			procyield(100)
-		end 'work'
-	end 'computeFor'
 #endif

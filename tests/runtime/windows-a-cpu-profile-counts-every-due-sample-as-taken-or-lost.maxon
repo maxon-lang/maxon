@@ -10,9 +10,7 @@ let testPath = "win-due.mxcpu"
 
 let testRate = 500 as Count
 
-let testComputeNanos = 150000000 as Count
-
-let testSecondNanos = 80000000 as Count
+let testTimeoutNanos = 5000000000 as Count
 
 function main() returns ExitCode
 	#if os(Windows)
@@ -25,7 +23,7 @@ end 'main'
 	function testDueAccounting()
 		let profile = cpuProfileMade(schedulerOfThread())
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		computeFor(testComputeNanos)
+		computeUntilSampled(profile)
 		var length as Count
 		let file = cpuProfileEnded(testPath, length: length)
 		let first = __Raw.wrappingAdd(file, right: mxcpuHeaderBytes)
@@ -38,7 +36,7 @@ end 'main'
 		if __Raw.wrappingAdd(taken, right: lost) != due or taken == 0 then print("taken {taken}, lost {lost}, due {due}\n")
 		fileRemoved(testPath)
 		sourcedCpuProfileBegun(testPath, rate: testRate)
-		computeFor(testSecondNanos)
+		computeUntilSampled(profile)
 		var secondLength as Count
 		let secondFile = cpuProfileEnded(testPath, length: secondLength)
 		let secondFirst = __Raw.wrappingAdd(secondFile, right: mxcpuHeaderBytes)
@@ -52,10 +50,12 @@ end 'main'
 		fileRemoved(testPath)
 	end 'testDueAccounting'
 
-	function computeFor(nanos Count)
-		let until = __Raw.wrappingAdd(monotonicNanos(), right: nanos)
-		while monotonicNanos() < until 'work'
+	function computeUntilSampled(profile Count)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: testTimeoutNanos)
+		while monotonicNanos() < deadline 'work'
+			if __Raw.loadAcquire(profile, offset: cpuProfileWrittenOffset) > mxcpuHeaderBytes and __Raw.loadAcquire(profile, offset: cpuProfileTickDueOffset) > 0 then return
 			procyield(100)
 		end 'work'
-	end 'computeFor'
+		panic("profile did not take a sample within timeout")
+	end 'computeUntilSampled'
 #endif
