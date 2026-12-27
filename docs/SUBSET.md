@@ -1806,9 +1806,11 @@ end 'wrap'
   A closure that leaves out its parameters' types takes the type that the other arguments give its parameter too, by
   itself, in parentheses, in a conditional or a match, and in a case's payload: `apply(double, b: function(a) gives a)`
   gives the closure the type of `double`. So does a tuple, an array or a map literal that holds one, or any other value
-  with no type by itself, whatever the literals beside it are made of. It chooses no type, but the numbers written in it
-  span with those of the other literals: `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`.
-  Where the others give its parameter no function type the closure is refused (`E2015`).
+  with no type by itself, whatever the literals beside it are made of. It chooses no type, but the integers that it
+  holds, written, declared or computed, span with those of the other literals:
+  `both((score, 500), b: (function(a) gives a, 3))` gives `(.., int(3 to 500))`. The others are joined before such a
+  value is refused: where they do not join the call is refused for that (`E3180`), and where they join and give its
+  parameter no function type the closure is refused (`E2015`).
   A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service

@@ -291,9 +291,11 @@ type JoinedPart
 	var refusedAlone as bool
 	var refused as Option with diag.ErrorList
 	var joined as bool
+	var asWords as diag.ErrorList
+	var heldBack as diag.ErrorList
 
 	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
-		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false}
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none, literal: false, refusedAlone: false, refused: Option.none, joined: false, asWords: diag.ErrorList.create(0), heldBack: diag.ErrorList.create(0)}
 	end 'make'
 
 	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
@@ -747,13 +749,28 @@ function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		if not parts.get(i).literal or not parts.get(i).waits.isSome() then continue 'each'
 		table.setItemAt(waiting, at: slot, value: parts.get(i).node)
 	end 'each'
-	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return false
+	let mark = errs.count()
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) 'refused'
+		tellAsWords(parts, mark: mark, errs: errs)
+		return false
+	end 'refused'
 	rereadParts(c, p: p, ms: ms, parts: parts, errs: errs)
 	let unmade = unmadeOf(parts)
 	if unmade.isEmpty() then return true
 	errs.append(table.itemAt(unmade, at: firstUnmade(c, p: p, ms: ms, unmade: unmade)).told.clone())
 	return false
 end 'closeArguments'
+
+// tellAsWords puts, in place of what was told since mark of a value of parts that waited, what its reading as the whole
+// word of each range told (formWaiting), where that told something: it names no range that nothing wrote.
+function tellAsWords(parts JoinedParts, mark Count, mutates errs diag.ErrorList)
+	for part in parts 'waiting'
+		if not part.waits.isSome() or part.asWords.isEmpty() then continue 'waiting'
+		errs.truncate(mark)
+		errs.append(part.asWords.clone())
+		return
+	end 'waiting'
+end 'tellAsWords'
 
 // keepsOwnType is whether a value of type t, read with a hint of its place, keeps its own: where the hint holds messages
 // and the two join, or t is no value of the hint and no place makes it one (becomes).

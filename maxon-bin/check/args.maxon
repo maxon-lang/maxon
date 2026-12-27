@@ -317,7 +317,7 @@ function readArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if wanted == ast.noType and not awaitsJoin 'standing'
 			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
 		end 'standing' else 'placeable'
-			let keeps = AloneKeeps.closureTyped if awaitsJoin else AloneKeeps.placeIndependent
+			let keeps = AloneKeeps.joinedFirst if awaitsJoin else AloneKeeps.placeIndependent
 			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: keeps, parts: parts, slot: i, told: errs) otherwise continue 'each'
 		end 'placeable'
 		let erred = failedSince(errs, mark: mark)
@@ -365,19 +365,20 @@ enum NoneKept implements Error
 end 'NoneKept'
 
 // AloneKeeps says which readings of a value with nothing expected of it are kept (readsAlone): those that find a type and
-// nothing wrong, every one with no error that the type of its place could mend, or every one but those of a closure that
-// the type of its place would give its parameters' types.
+// nothing wrong, or every one with no error that the type of its place could mend. joinedFirst is placeIndependent for a
+// value that waits for the join to be judged and no longer: unless it is a closure that its place gives its parameters'
+// types, what was told of it stands where the arguments join (JoinedPart.heldBack).
 enum AloneKeeps
 	typedOnly
 	placeIndependent
-	closureTyped
+	joinedFirst
 
 	// waitsFor is whether a reading that tells error is not kept, so that the value waits for its place.
 	function waitsFor(error diag.CompileError) returns bool
 		return match self 'k'
 			typedOnly or
-			placeIndependent gives needsPlaceType(error)
-			closureTyped gives error.cause == diag.ErrorCause.needsExpectedType
+			placeIndependent or
+			joinedFirst gives needsPlaceType(error)
 		end 'k'
 	end 'waitsFor'
 end 'AloneKeeps'
@@ -433,7 +434,13 @@ function readsAlone(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if c.tries.count() > 0 then c.tries.get(c.tries.count() - 1).unknown = unknown
 	noteFailedAs(c, p: p, ms: ms, e: e, stores: c.brandsTaken.count(), want: hint, brand: ast.noBrand)
 	if refusedAlone then c.refusedAlone.insert(e as Count, value: true)
-	parts.push(waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refusedAlone))
+	var part = waitingAlone(e, stood: from.clone(), slot: slot, keeps: keeps, refusedAlone: refusedAlone)
+	var forClosure = false
+	for error in found 'causes'
+		forClosure = forClosure or error.cause == diag.ErrorCause.needsExpectedType
+	end 'causes'
+	if keeps == AloneKeeps.joinedFirst and not forClosure then part.heldBack = found
+	parts.push(part)
 	throw NoneKept.waits
 end 'readsAlone'
 
@@ -1053,6 +1060,12 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	let spans = bareSpans(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args)
 	let chosen = inferRest(c, p: p, ms: ms, node: node, callee: callee, params: params, args: args, advice: openArgumentAdvice(c, p: p, ms: ms, params: params, specs: specs, ordered: ordered, args: args), spans: spans, undecided: undecided, erasable: erasable, code: code, errs: errs)
 	args = chosen
+	var first = diag.ErrorList.create(0)
+	if refusesBeforeWaiting(c, p: p, ms: ms, call: node, callee: callee, params: params, specs: specs, ordered: ordered, given: given, parts: parts, args: args, errs: first) 'waiting'
+		errs.truncate(mark)
+		errs.append(first)
+		return false
+	end 'waiting'
 	if failedSince(errs, mark: mark) 'unfixed'
 		refuseWaitingLiteral(c, p: p, ms: ms, call: node, parts: parts, mark: mark, errs: errs)
 		return false
