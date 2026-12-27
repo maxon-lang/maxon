@@ -1,0 +1,133 @@
+// A shift after the test of its count may be computed above that test, before a loop, where the count can be 64 or more
+// and nothing reads it. A shift of the same operands that no test covers is merged with it, and still gives 0, or the sign,
+// for such a count.
+
+typealias Bits = bits(64)
+
+typealias Far = int(0 to 200)
+
+typealias Word = int(0 to u64.max)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Counts = Array with Far
+
+let pattern = 0x8000000000000005 as Bits
+
+type Holder
+	export var n as Far
+	export var x as Bits
+
+	static function make(n Far) returns Holder
+		return Holder{n: n, x: pattern}
+	end 'make'
+
+	function bump(mutates self) returns Bits
+		n = 64
+		return 1
+	end 'bump'
+
+	function twice(mutates self) returns Bits
+		if n < 64 'in'
+			let a = x shl n
+			let b = self.bump()
+			return a xor (x shl n) xor b
+		end 'in'
+		return 0
+	end 'twice'
+
+	function leftChanges(mutates self) returns Bits
+		if n < 64 then return self.bump() shl n
+		return 0
+	end 'leftChanges'
+end 'Holder'
+
+function bumpTo(mutates n Far) returns Far
+	n = 64
+	return 3
+end 'bumpTo'
+
+function countChanges(mutates n Far, x Bits) returns Bits
+	if n < 60 then return (x shl bumpTo(n)) xor (x shr n)
+	return 0
+end 'countChanges'
+
+enum Fail implements Error
+	bad
+end 'Fail'
+
+function mayFail(mutates n Far) returns Far throws Fail
+	n = 64
+	throw Fail.bad
+end 'mayFail'
+
+function handler(x Bits, start Far) returns Bits
+	var n = start
+	let y = try mayFail(n) otherwise n
+	return (x shl n) xor (x shr y)
+end 'handler'
+
+function insideAndBelow(x Bits, n Far, rounds Count) returns Bits
+	var acc = 0 as Bits
+	for i in 0 upto rounds 'rounds'
+		if n < 64 then acc = acc xor (x shl n)
+		acc = acc + (x shl n) + i as Bits
+	end 'rounds'
+	return acc
+end 'insideAndBelow'
+
+function insideAndAfter(x Bits, v Signed, n Far, rounds Count) returns Bits
+	var acc = 0 as Bits
+	var signs = 0 as Signed
+	var i = 0 as Count
+	// The body runs at least once, so what is computed before the loop is computed on every way past it.
+	while true 'rounds'
+		if n < 64 'in'
+			acc = acc xor (x shr n) xor i as Bits
+			signs = signs xor (v shr n)
+		end 'in'
+		i = try i + 1 otherwise break
+		if i >= rounds then break
+	end 'rounds'
+	return acc xor (x shr n) xor ((signs xor (v shr n)) as Bits)
+end 'insideAndAfter'
+
+function checkedLeft(x Word, n Far, rounds Count) returns Word
+	var acc = 0 as Word
+	for i in 0 upto rounds 'rounds'
+		if n < 64 'in'
+			acc = acc xor (try x shl n otherwise 12345)
+		end 'in'
+		acc = acc xor (try x shl n otherwise 777) xor i as Word
+	end 'rounds'
+	return acc
+end 'checkedLeft'
+
+function main() returns ExitCode
+	let counts = [0, 1, 63, 64, 65, 128, 200] as Counts
+	// A count the compiler does not know keeps the loops loops.
+	let rounds = counts.count()
+	for n in counts 'every'
+		var h = Holder.make(n)
+		var g = Holder.make(n)
+		var m = n
+		print("{n}: {h.twice()} {g.leftChanges()} {countChanges(m, x: pattern)} {handler(pattern, start: n)}\n")
+		print("{insideAndBelow(pattern, n: n, rounds: rounds)} {insideAndAfter(pattern, v: -9, n: n, rounds: rounds)} {checkedLeft(5, n: n, rounds: rounds)}\n")
+	end 'every'
+	return 0
+end 'main'
+
+//> 0: 9223372036854775812 0 40 0
+//> 61 7 7
+//> 1: 11 0 40 0
+//> 97 7 7
+//> 63: 9223372036854775809 0 0 0
+//> 21 7 13111
+//> 64: 0 0 0 0
+//> 21 18446744073709551615 782
+//> 65: 0 0 0 0
+//> 21 18446744073709551615 782
+//> 128: 0 0 0 0
+//> 21 18446744073709551615 782
+//> 200: 0 0 0 0
+//> 21 18446744073709551615 782

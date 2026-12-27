@@ -4,6 +4,7 @@ union Plant
 	accessPlant(kind AccessPlant)
 	heapPlant(kind HeapPlant)
 	freedReadPlant(kind FreedReadPlant)
+	shiftPlant
 end 'Plant'
 
 // AccessPlant is a wrong access. Every one but emptySlot and emptyPop moves the index of the first access of its kind to the
@@ -15,6 +16,7 @@ end 'Plant'
 enum AccessPlant
 	elementRead
 	byteRead
+	byteWrite
 	wordRead
 	wordWrite
 	elementRemove
@@ -44,7 +46,8 @@ end 'HeapPlant'
 // array's own room before a push outgrows it. textCopy, elementsCopy, recordCopy, unionCopy and interfaceCopy free a
 // value right before the clone of it, which its copy routine reads. recordDrop and arrayDrop drop the last record or
 // array a second time, and bytesDrop does so to an array of bytes, which its drop routine reads. bufferCopy and
-// bufferDrop free an array's elements' buffer, its box left live, right before the clone or the drop of it.
+// bufferDrop free an array's elements' buffer, its box left live, right before the clone or the drop of it. byteStore and
+// wordStore drop an array of bytes before the write of a byte, or of a word, over its bytes, which reads its box.
 enum FreedReadPlant
 	textByte
 	element
@@ -60,6 +63,8 @@ enum FreedReadPlant
 	arrayDrop
 	bytesDrop
 	bufferDrop
+	byteStore
+	wordStore
 end 'FreedReadPlant'
 
 // plantIn writes plant into the function of fns, the module of p that ms holds, whose symbol is entry, the program's entry.
@@ -70,6 +75,7 @@ function plantIn(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionLis
 			accessPlant(kind) then accessPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			heapPlant(kind) then heapPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
 			freedReadPlant(kind) then freedReadPlantIn(p, ms: ms, f: fns.get(i), entry: entry, plant: kind)
+			shiftPlant then shiftPlantIn(p, ms: ms, f: fns.get(i), entry: entry)
 		end 'plant'
 	end 'functions'
 end 'plantIn'
@@ -82,6 +88,7 @@ function accessPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunctio
 	match plant 'plant'
 		elementRead or
 		byteRead or
+		byteWrite or
 		wordWrite or
 		elementRemove then provenPastEnd(f, edit: edit, k: k, call: x)
 		emptyPop then poppedEmpty(f, edit: edit, k: k, call: x)
@@ -98,6 +105,20 @@ function plantSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry Str
 	end 'instrs'
 	panic("driver: {entry} has no access that the plant {plant.name} changes:\n{irOf(p, ms: ms, f: f)}")
 end 'plantSite'
+
+// shiftPlantIn marks the first shift of f, the entry, proven, as a wrong proof of the checker would leave a shift by a count
+// of 64 or more.
+function shiftPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction, entry String)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k)
+		if x.op != ir.Opcode.opBin or (ir.binOp(x) != ir.BinOp.binShl and ir.binOp(x) != ir.BinOp.binShr) then continue 'instrs'
+		var proven = x.clone()
+		proven.flags = proven.flags or ir.flagProven
+		ir.putInstr(f, k: k, x: proven)
+		return
+	end 'instrs'
+	panic("driver: {entry} has no shift to mark proven:\n{irOf(p, ms: ms, f: f)}")
+end 'shiftPlantIn'
 
 // wordPastEnd puts in place of the word read k of f, which is load, the read of its collection's count and the word read at it.
 function wordPastEnd(mutates f ir.IrFunction, mutates edit opt.Editor, k Count, load ir.Instr)
@@ -156,7 +177,8 @@ end 'provenCall'
 function plants(plant AccessPlant, f ir.IrFunction, x ir.Instr) returns bool
 	return match plant 'plant'
 		elementRead gives calls(x, symbol: ir.Rt.rtArrayElem)
-		byteRead gives calls(x, symbol: ir.Rt.rtBytesElem)
+		byteRead or
+		byteWrite gives calls(x, symbol: ir.Rt.rtBytesElem)
 		wordRead gives x.op == ir.Opcode.opLoadWord
 		wordWrite gives calls(x, symbol: ir.Rt.rtBytesWriteWord)
 		elementRemove gives calls(x, symbol: ir.Rt.rtArrayRemove)
@@ -197,6 +219,8 @@ function freedReadPlantIn(p ast.Project, ms ast.ModuleState, mutates f ir.IrFunc
 		recordDrop then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.record)
 		arrayDrop or
 		bytesDrop then lastDroppedTwice(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray)
+		byteStore or
+		wordStore then droppedBeforeRead(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray, plant: plant)
 		bufferCopy then bufferFreedBefore(f, k: copySite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray))
 		bufferDrop then bufferFreedBefore(f, k: dropSite(p, ms: ms, f: f, entry: entry, kind: ast.TypeKind.builtinArray, ofRegister: false, last: true))
 	end 'plant'
@@ -221,6 +245,8 @@ function freedReadSite(p ast.Project, ms ast.ModuleState, f ir.IrFunction, entry
 			element or
 			lentElement gives x.op == ir.Opcode.opLoadAt and isElementAddress(f, r: ir.loadAtAddr(x), before: k)
 			field gives x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) != 0
+			byteStore gives calls(x, symbol: ir.Rt.rtBytesElem)
+			wordStore gives calls(x, symbol: ir.Rt.rtBytesWriteWord)
 			textCopy or
 			elementsCopy or
 			recordCopy or

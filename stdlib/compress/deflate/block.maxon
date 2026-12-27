@@ -47,14 +47,25 @@ typealias BitCount = int(0 to 32)
 
 typealias HeldBits = int(0 to 31)
 
+// The bits left of a word once its whole bytes are written.
+typealias PartByteBits = int(0 to 7)
+
+// The bits that a word holds while a block is written, never more than `mostHeldBits`.
+typealias HeldCount = int(0 to 63)
+
 typealias LeftBits = int(0 to 39)
 
-// For each match length its code and the bits after it, as a code's bits and length are.
-typealias LengthEntries = FixedArray with 256 Word64
+// A match length's code and the bits after it, as a code's entry is. The bound is that of the longest code with the most
+// bits after it.
+typealias LengthEntry = int(0 to 0x14FFFFFFFF)
 
-// For each distance code its bits, their count, that of the bits after them too and the code's first distance, each from
-// its `distance...Shift` on.
-typealias DistanceEntries = FixedArray with 32 Word64
+typealias LengthEntries = FixedArray with 256 LengthEntry
+
+// A distance code's bits, their count, the code's first distance and the count of its bits with those after them, each
+// from its `distance...Shift` on. The last is the highest, so that the type bounds it by `mostDistanceBits`.
+typealias DistanceEntry = int(0 to 0x1CFFFFFFFFFF)
+
+typealias DistanceEntries = FixedArray with 32 DistanceEntry
 
 typealias DistanceEntrySlot = int(0 to 31) implements ElementIndex
 
@@ -83,11 +94,15 @@ let stepDistanceShift = 32
 
 let distanceCountShift = 16
 
-let distanceWholeShift = 24
+let distanceBaseShift = 24
 
-let distanceBaseShift = 32
+let distanceWholeShift = 40
 
 let distanceCodeMask = 0xFFFF as Word64
+
+let distanceCountMask = 0xF as Word64
+
+let distanceBaseMask = 0xFFFF as Word64
 
 let wholeBytesMask = 56 as Word64
 
@@ -119,8 +134,6 @@ let distanceCodeSplit = 256
 
 let distanceCodeHighShift = 7
 
-let codeLengthMask = 0xF as Word64
-
 let longestStoredBytes = 65535
 
 let storedLengthComplement = 0xFFFF as Word64
@@ -144,7 +157,7 @@ let fewLiteralValues = 32
 let matchCodesBits = 12
 
 // What a literal is taken to take where the last block's code, or what stands for it, has none for its byte.
-let uncodedLiteralBits = 6 as Word64
+let uncodedLiteralBits = 6 as CodedLength
 
 // The length symbols above the end of a block.
 let lengthCodeCount = 29
@@ -286,7 +299,7 @@ type BlockEncoder
 		var bytes = try window.readWord64(at) otherwise panic("BlockEncoder: a literal past the window")
 		var bits = 0 as Word64
 		for _ in 0 upto count 'bytes'
-			bits = bits + (self.own.literals.get((bytes and low8Bits) as CodeSymbol) shr codeLengthShift)
+			bits = bits + (codeLength(self.own.literals.get((bytes and low8Bits) as CodeSymbol)) as Word64)
 			bytes = bytes shr bitsPerByte
 		end 'bytes'
 		return bits
@@ -403,7 +416,7 @@ type BlockEncoder
 			end 'ownEntries'
 			writeSteps(self.steps, count: self.stepCount, tail: self.tailRun, content: literalBytes, start: firstLiteral, passesMatches: passesMatches, literals: self.literalEntries, lengths: self.lengthEntries, distances: self.distanceEntries, bytes: bytes, output: self.output, into: into)
 			let closing = self.literalEntries.get(deflateformat.DeflateEndOfBlock as CodeSymbol)
-			self.output.put(closing and codeBitsMask, count: codeLength(closing) as BitCount, into: into)
+			self.output.put((closing as Word64) and codeBitsMask, count: codeLength(closing) as BitCount, into: into)
 		end 'coded'
 		weighUncoded(self.own.literals)
 		self.clear()
@@ -496,7 +509,7 @@ type BlockEncoder
 			let entry = self.header.get(at as HeaderSlot)
 			let symbol = (entry and headerSymbolMask) as CodeSymbol
 			let code = self.headerCodes.get(symbol)
-			self.output.put(code and codeBitsMask, count: codeLength(code) as BitCount, into: into)
+			self.output.put((code as Word64) and codeBitsMask, count: codeLength(code) as BitCount, into: into)
 			self.output.put((entry shr headerExtraShift) as Word64, count: headerExtraBits(symbol), into: into)
 		end 'symbols'
 	end 'writeCodes'
@@ -530,7 +543,7 @@ end 'BlockEncoder'
 function weighUncoded(mutates codes AlphabetCodes)
 	for symbol in 0 upto deflateformat.DeflateEndOfBlock 'literals'
 		let literal = symbol as CodeSymbol
-		if codes.get(literal) == 0 then codes.set(literal, value: uncodedLiteralBits shl codeLengthShift)
+		if codes.get(literal) == 0 then codes.set(literal, value: codeEntry(0, length: uncodedLiteralBits))
 	end 'literals'
 end 'weighUncoded'
 
@@ -551,8 +564,8 @@ function blockHeader(kind deflateformat.DeflateBlockType, final bool) returns Wo
 	return last or ((kind.rawValue as Word64) shl 1)
 end 'blockHeader'
 
-function codeLength(code Word64) returns CodedLength
-	return ((code shr codeLengthShift) and codeLengthMask) as CodedLength
+function codeLength(code CodeEntry) returns CodedLength
+	return (code shr codeLengthShift) as CodedLength
 end 'codeLength'
 
 function codedBits(tallies AlphabetFrequencies, codes AlphabetCodes, symbols CodeSymbolCount) returns SymbolFrequency
@@ -614,15 +627,17 @@ function fillEntries(mutates literals AlphabetCodes, mutates lengths LengthEntri
 		let entry = codes.literals.get((deflateformat.DeflateLiteralLengthSymbolsBase + code) as CodeSymbol)
 		let extra = ((offset + deflateformat.DeflateShortestMatch) as Word64) - (deflateformat.DeflateLengthBases.get(code) as Word64)
 		let count = entry shr codeLengthShift
-		let whole = count + (deflateformat.DeflateLengthExtras.get(code) as Word64)
-		lengths.set(offset, value: (entry and codeBitsMask) or (extra shl count) or (whole shl codeLengthShift))
+		let whole = count + (deflateformat.DeflateLengthExtras.get(code) as CodeEntry)
+		let low = (((entry as Word64) and codeBitsMask) or (extra shl count)) and codeBitsMask
+		lengths.set(offset, value: (low as LengthEntry) + ((whole as LengthEntry) shl codeLengthShift))
 	end 'lengths'
 	for code in 0 upto deflateformat.DeflateDistanceSymbols 'distances'
 		let entry = codes.distances.get(code)
 		let count = entry shr codeLengthShift
-		let whole = count + (deflateformat.DeflateDistanceExtras.get(code) as Word64)
-		let base = deflateformat.DeflateDistanceBases.get(code) as Word64
-		distances.set(code, value: (entry and codeBitsMask) or (count shl distanceCountShift) or (whole shl distanceWholeShift) or (base shl distanceBaseShift))
+		let whole = count + (deflateformat.DeflateDistanceExtras.get(code) as CodeEntry)
+		let base = deflateformat.DeflateDistanceBases.get(code) as DistanceEntry
+		let low = (((entry as Word64) and codeBitsMask) as DistanceEntry) or ((count as DistanceEntry) shl distanceCountShift) or (base shl distanceBaseShift)
+		distances.set(code, value: low + ((whole as DistanceEntry) shl distanceWholeShift))
 	end 'distances'
 end 'fillEntries'
 
@@ -634,62 +649,62 @@ function writeSteps(steps BlockSteps, count StepCount, tail LiteralRun, content 
 	var out = written as Word64
 	into.resize(try (written + bytes + blockWriteRoom) as Count otherwise panic("writeSteps: a stream past a count"))
 	var pending = output.pendingBits()
-	var held = output.heldBits() as Word64
+	var held = output.heldBits() as HeldCount
 	var from = start as Count
 	for index in 0 to count 'steps'
 		let step = steps.get(index as BlockSlot) if index < count else tail as Word64
 		var left = step and stepRunMask
 		var word = 0 as Word64
 		while true 'threes'
-			held = writeHeld(into, at: out, pending: pending, held: held) as Word64
+			held = writeHeld(into, at: out, pending: pending, held: held) as HeldCount
 			word = try content.readWord64(from) otherwise panic("writeSteps: a literal past the content")
 			if left < literalsTogether then break
 			let first = literals.get((word and low8Bits) as CodeSymbol)
 			let second = literals.get(((word shr bitsPerByte) and low8Bits) as CodeSymbol)
 			let third = literals.get(((word shr twoBytesShift) and low8Bits) as CodeSymbol)
-			pending = pending or ((first and codeBitsMask) shl held)
-			held = held + (first shr codeLengthShift)
-			pending = pending or ((second and codeBitsMask) shl held)
-			held = held + (second shr codeLengthShift)
-			pending = pending or ((third and codeBitsMask) shl held)
-			held = held + (third shr codeLengthShift)
+			pending = pending or (((first as Word64) and codeBitsMask) shl held)
+			held = held + (codeLength(first) as HeldCount)
+			pending = pending or (((second as Word64) and codeBitsMask) shl held)
+			held = held + (codeLength(second) as HeldCount)
+			pending = pending or (((third as Word64) and codeBitsMask) shl held)
+			held = held + (codeLength(third) as HeldCount)
 			from = try (from + literalsTogether) as Count otherwise panic("writeSteps: a literal past the content")
 			left = left - literalsTogether
 		end 'threes'
 		from = try (from + (left as Count)) as Count otherwise panic("writeSteps: a literal past the content")
-		while left > 0 'rest'
+		for _ in 0 upto left 'rest'
 			let literal = literals.get((word and low8Bits) as CodeSymbol)
-			pending = pending or ((literal and codeBitsMask) shl held)
-			held = held + (literal shr codeLengthShift)
+			pending = pending or (((literal as Word64) and codeBitsMask) shl held)
+			held = held + (codeLength(literal) as HeldCount)
 			word = word shr bitsPerByte
-			left = left - 1
 		end 'rest'
 		if index == count then break
 		let offset = (step shr stepLengthShift) and stepLengthMask
 		let length = lengths.get(offset as LengthOffset)
-		pending = pending or ((length and codeBitsMask) shl held)
-		held = held + (length shr codeLengthShift)
-		if held > mostHeldBeforeDistance then held = writeHeld(into, at: out, pending: pending, held: held) as Word64
+		pending = pending or (((length as Word64) and codeBitsMask) shl held)
+		held = held + ((length shr codeLengthShift) as HeldCount)
+		if held > mostHeldBeforeDistance then held = writeHeld(into, at: out, pending: pending, held: held) as HeldCount
 		let distance = distances.get(((step shr stepDistanceCodeShift) and stepDistanceCodeMask) as DistanceEntrySlot)
-		pending = pending or ((distance and distanceCodeMask) shl held)
-		let extra = (step shr stepDistanceShift) - (distance shr distanceBaseShift)
-		pending = pending or (extra shl (held + ((distance shr distanceCountShift) and low8Bits)))
-		held = held + ((distance shr distanceWholeShift) and low8Bits)
+		let fields = distance as Word64
+		pending = pending or ((fields and distanceCodeMask) shl held)
+		let extra = (step shr stepDistanceShift) - ((fields shr distanceBaseShift) and distanceBaseMask)
+		pending = pending or (extra shl (held + (((fields shr distanceCountShift) and distanceCountMask) as HeldCount)))
+		held = held + ((distance shr distanceWholeShift) as HeldCount)
 		if passesMatches then from = try (from + ((offset + deflateformat.DeflateShortestMatch) as Count)) as Count otherwise panic("writeSteps: a literal past the content")
 	end 'steps'
 	let kept = writeHeld(into, at: out, pending: pending, held: held)
 	into.truncate(out as Count)
-	output.hold(pending, count: kept)
+	output.hold(pending, count: kept as HeldBits)
 end 'writeSteps'
 
 // Write the whole bytes of the `held` bits of `pending` at the byte `at`, drop them, and give how many bits are left,
 // fewer than 8.
-function writeHeld(mutates into ByteArray, mutates at Word64, mutates pending Word64, held Word64) returns HeldBits
-	if held > mostHeldBits then panic("writeHeld: more bits than a word holds")
+function writeHeld(mutates into ByteArray, mutates at Word64, mutates pending Word64, held HeldCount) returns PartByteBits
 	let start = at
 	let bits = pending
 	try into.writeWord64(start as Count, value: bits) otherwise panic("writeHeld: a block past its bytes")
-	at = start + (held shr byteShift)
-	pending = bits shr (held and wholeBytesMask)
-	return (held and bitsPastByteMask) as HeldBits
+	let count = held as Word64
+	at = start + (count shr byteShift)
+	pending = bits shr (count and wholeBytesMask)
+	return (count and bitsPastByteMask) as PartByteBits
 end 'writeHeld'

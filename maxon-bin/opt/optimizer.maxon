@@ -281,7 +281,7 @@ end 'threadAndFold'
 // splitAccesses splits f's element accesses and displaces them (buffers.maxon), and leaves f's dominators in o.analysis. It
 // is the one form of the accesses, for refine and for the leaf measure (judge).
 function splitAccesses(mutates o Optimizer, mutates f ir.IrFunction)
-	if o.buffers.split(f) then o.checked(f, phase: OptPhase.buffers)
+	if o.buffers.split(f, scope: SplitScope.everyAccess) then o.checked(f, phase: OptPhase.buffers)
 	o.lap(OptPhase.buffers)
 	o.analysis.dominators(f)
 	if o.buffers.displace(f, defs: o.analysis.flow.defs) 'displaced'
@@ -305,8 +305,9 @@ end 'mergeCommon'
 // sourceOf is the source form of the function at place at of fns, a module's functions as lowerModule lowered them and
 // the optimizer then changed: the function lowered again from its declaration and taken through the passes before the
 // source form, which give the same IR each time, so no function keeps a copy that its emit may never ask for; its calls of
-// expanded functions are expanded with copies, the copies its module's lower expanded. A function that may hold
-// no loop has none, and has no hot loop to refuse.
+// expanded functions are expanded with copies, the copies its module's lower expanded, and its word writes, which the
+// selector writes no call of in place, are split into the stores that the build makes (buffers.maxon). A function that may
+// hold no loop has none, and has no hot loop to refuse.
 export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, copies ir.IrFunctionList, inRuntime bool) returns Option with ir.IrFunction
 	var instances = Option.some(ir.instancesOf(p, ms: ms, fns: fns))
 	var f = ir.lowerFunction(p, ms: ms, fn: (try fns.get(at) otherwise panic("fns: index out of range")).decl, instances: instances, inRuntime: inRuntime)
@@ -316,8 +317,17 @@ export function sourceOf(p ast.Project, mutates ms ast.ModuleState, fns ir.IrFun
 	var o = Optimizer.new(false, arch: p.targetReadBy(unrecorded).arch)
 	optimizeFunction(o, f: f)
 	if not mayLoop(f) then return Option.none
+	splitWordWrites(o, f: f)
 	return Option.some(f)
 end 'sourceOf'
+
+// splitWordWrites splits the word writes of f, a source form, and of the bodies of its closures and behaviours.
+function splitWordWrites(mutates o Optimizer, mutates f ir.IrFunction)
+	_ = o.buffers.split(f, scope: SplitScope.wordWrites)
+	for i in 0 upto f.bodies.count() 'bodies'
+		splitWordWrites(o, f: f.bodies.get(i))
+	end 'bodies'
+end 'splitWordWrites'
 
 // expectHeld stops the compile where a phase broke a rule that it alone is held to, which fault says.
 function expectHeld(o Optimizer, f ir.IrFunction, phase OptPhase, consumes fault Option with String)
@@ -417,6 +427,23 @@ function backendOrder(mutates o Optimizer, mutates f ir.IrFunction)
 	o.layout.lay(f)
 	o.checked(f, phase: OptPhase.frameBoxes)
 end 'backendOrder'
+
+// testProvenShifts writes, into the functions fns of a module ast.sanitizesModule accepts, as lowered, the tests of their
+// proven shifts (Sanitizer.testShifts). No pass has run yet, so each stands where its shift's proof holds.
+export function testProvenShifts(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList)
+	for mutates f in fns 'functions'
+		testShiftsOf(o, p: p, ms: ms, f: f)
+	end 'functions'
+	o.lap(OptPhase.sanitize)
+end 'testProvenShifts'
+
+function testShiftsOf(mutates o Optimizer, p ast.Project, ms ast.ModuleState, mutates f ir.IrFunction)
+	if f.refusals.count() > 0 then return
+	for i in 0 upto f.bodies.count() 'bodies'
+		testShiftsOf(o, p: p, ms: ms, f: f.bodies.get(i))
+	end 'bodies'
+	o.sanitizer.testShifts(f, p: p, ms: ms)
+end 'testShiftsOf'
 
 // sanitizedCode is the code that the emit of a module ast.sanitizesModule accepts compiles: a copy of fns, the module's functions
 // as refine left them, with the checks of --sanitize in each function refine refined. fns stays what the inline of every

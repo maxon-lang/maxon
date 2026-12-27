@@ -2546,8 +2546,8 @@ and that no loop holds, with a copy at each place. Where the registers do not al
 the ladder again before the reader, which is the code of a ladder at each place; x64's `mov` of any word is one instruction,
 so x64 writes each constant in place. Unsigned conditions are x64's after a comparison, and an
 unsigned add's carry is `aboveEqual`; after `fcmp` the negation of an ordered condition holds for an unordered pair. A
-checked signed division is the one that branches, for -1, since `sdiv` does not fault; a shift by a count branches past
-the word as x64's does, since `lslv` counts modulo it; `casal`, `ldaddal` and `swpal` are the atomics; and on Linux the
+checked signed division is the one that branches, for -1, since `sdiv` does not fault; a shift by a count that is not
+`proven` branches past the word as x64's does, since `lslv` counts modulo it; `casal`, `ldaddal` and `swpal` are the atomics; and on Linux the
 thread's context is `tpidr_el0`.
 
 ## Pipeline
@@ -3196,7 +3196,7 @@ indexed by `NodeID` (`NodeTypes`, `noType` where nothing was recorded); the fact
 
 | Table | Node | Entry |
 |---|---|---|
-| `arith` | a binary or unary operator, a cast | the operand and word types, and how the operation can fail, which the range analysis decides (`failOverflow`, `failDivZero`, `failShift`, `failRange`, `failBelow`, `failAbove`) |
+| `arith` | a binary or unary operator, a cast | the operand and word types, and how the operation can fail, which the range analysis decides (`failOverflow`, `failDivZero`, `failShift`, `failRange`, `failBelow`, `failAbove`); for a shift, whether its count is proven below 64 (`shiftCount`): every judgement of the shift that the analysis made, outside a loop's probe and code no path reaches, found the count from 0 to 63 |
 | `names` | a name written as an expression | what it stands for: a local, a constant, or a field of `self` |
 | `members` | a member access | the kind (field, enum case, union case, ...), the field, the case, the method |
 | `calls` | a call | the kind, the target `FuncID`, its type arguments, the parameters with their conventions, the arguments in the order of the parameters, the union and case a constructor builds, the intrinsic |
@@ -5367,12 +5367,14 @@ what a later pass such as reference counting or an optimization changes.
     constant that the index is the sum or difference of, applied to the accesses the split made once the flow says where each index is
     defined, so that `a.get(i - 3)` is `elemat %buf, %i shl 3 disp -3` and the sum that was is left to nothing; no rule displaces a `wordat`, whose displacement stays 0), so the buffer is a value that the passes below merge and move as any read: in
     `a.set(i, value: a.get(i) + x)` the buffer is read once for the read and the store, and a loop that writes no memory reads it in its
-    preheader. A byte read of a String, and a word read of one, is split the same way, the read of the address of its
+    preheader. A word written over a byte array's bytes where the room was checked or proved (a `proven` `rt.bytes.writeWord`
+    of a constant width) is split too, into the `buffer`, the `elemaddrat` of its first byte and the store of its width
+    (`storeraw.16`, `storeraw.32` or `storeraw.64`). A byte read of a String, and a word read of one, is split the same way, the read of the address of its
     bytes being `strbytes`, which writes a String that holds its bytes in its two words to a frame box of the function.
     Every address of the bytes of one String, of one register or of one parameter (which lowering reads again at each use),
     is written to one frame box, so the reads of one String at any number of indexes merge into one address and cost the
     frame one box; `strbytes` has no effect in the IR table, since only a read through its address reads the box, so the
-    fold removes one that nothing reads. A store of an element changes no array's box, length or buffer (`opt.storesElement`), so
+    fold removes one that nothing reads. A store through an element's address, of a word over bytes too, changes no array's box, length or buffer (`opt.storesElement`), so
     the passes below keep those reads across the stores of elements: in nbody's inner loop, which writes only elements,
     each array's box, length and buffer are read once an iteration for its two elements' reads and stores.
   - **Loop rotation** (`maxon-bin/opt/rotate.maxon`) turns a loop whose header tests whether to leave, as a `while` with a test is lowered,
@@ -5485,7 +5487,7 @@ what a later pass such as reference counting or an optimization changes.
     (`readOrderedWord`) has passed is then one load and a byte swap with no second test: SHA-2's block read goes from 31 to 21
     instructions a word.
   - **Elements kept in registers** (maxon-bin/opt/elements.maxon): an innermost loop that holds nothing that can fail, no
-    call and no store but of words to elements of one array at constant indices, which it reads only there, reads each
+    call and no store but of words to elements of one array of words at constant indices, which it reads only there, reads each
     such element once before the loop into a slot, works on the slots, and writes each element it wrote back on every way
     out; SSA construction then makes the slots registers, so ChaCha20's sixteen words of state stay in registers across its
     rounds. Each element is read or written in a segment that runs on every iteration before any way out, so the read
@@ -5510,6 +5512,8 @@ what a later pass such as reference counting or an optimization changes.
     done, a module outside the runtime's tier gets them in a copy of its code (`opt.sanitizedCode`), which its emit,
     `--emit-ir` and `--verify-ir` read, while the inline of every module and the build cache read its code without them; carry
     pairs and frame boxes then run again on each function that got a check, since one may stand between the two of a pair.
+    The test of a proven shift's count alone is written before the optimizer, into the module's code itself
+    (`opt.testProvenShifts`, "The sanitizer").
   - **Copy elision** (`maxon-bin/opt/copies.maxon`) runs before it: a copy that is only lent (to an operation that `ir.operandUse` says reads or
     projects it, a runtime entry that only reads included) and dropped on every path, with no clobber and no drop of anything
     else between, is the value it copied, as a `let` bound to `Array.get` that is only compared is; and a copy of a field
@@ -5620,7 +5624,9 @@ what a later pass such as reference counting or an optimization changes.
     `opt.sourceOf` makes the source form where the emit asks the driver for it (`backend.SourceForms`), by lowering the
     function again from its declaration and running the passes before it, which never make an instruction hold more values
     at once than the code they replace (`maxon-bin/opt/optimizer.maxon`) and give the IR they gave at the lower (a cache
-    hit links a unit and runs no emit, so an emit always has its module's checked state). A machine instruction keeps no
+    hit links a unit and runs no emit, so an emit always has its module's checked state). Its word writes are then split
+    into their stores as the build splits them (`maxon-bin/opt/buffers.maxon`): the selector writes no call of
+    `rt.bytes.writeWord` in place, and a test of the call would take the values live across it to be in memory. A machine instruction keeps no
     origin of its own, so where the optimized form is over and there is a source form, the emit selects the optimized one
     once more with each instruction's origin where its span goes (`HotLoops.trace`), which gives the source block and class
     of each point that is over. It then selects and spills the source form only as far as the E5001 test, writing nothing
@@ -5631,7 +5637,7 @@ what a later pass such as reference counting or an optimization changes.
   - **The checks of `--sanitize` are not counted.** They are in the code that a sanitized module's emit compiles and not in the
     source form, and each takes registers: the fill that a read is compared with, and the address that its cold block reports.
     So where a sanitized function is over, it is the function without them (`SourceForms.uncheckedOf`, the module's inline
-    source) that is selected with its origins and gives the code that was over. Where that fits, the loop does, and the
+    source less the tests of its proven shifts, `opt.removeShiftTests`) that is selected with its origins and gives the code that was over. Where that fits, the loop does, and the
     sanitized function is spilled as any other code: a sanitized build refuses no program that a plain one compiles.
   - **Origins** (`ir.BlockOrigin`). Each instruction (`ir.Instr.origin`, held beside `sub`) and each block's terminator
     (`ir.Block.origin`, and after selection `MBlock.origin`) has the block of the source form that wrote it. The end of
@@ -5789,7 +5795,7 @@ what a later pass such as reference counting or an optimization changes.
 | Group | Instructions |
 |---|---|
 | values | `const`, `str`, `datum` (a constant of the executable's data, see "Constants in the data section"), `load` and `store` (a slot; `store ... borrow` for a borrow), `addr` (a slot's address), `param`, `field`, `setfield` (`setfield ... borrow` for a field that borrows what it holds, a buffer cursor's, which its box neither drops nor copies), `fieldaddr`, `loadat`, `storeat`, `global` |
-| arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block), `cmp`, `neg`, `com` (every bit inverted: an integer's `not`; `not` on x64, `mvn` on arm64), `not` (the negation of a bool, which is 0 or 1: a bool's `not`, and a String's or a Character's `!=` of the equality's answer; `xor` with 1 on x64, `eor` on arm64), `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, and whose pair adds or subtracts as that one does, reads it from the carry flag, so a chain is one add and then adds with carry (arm64's flag after a subtract is set where no borrow was, so a chain that turns from a sum to a difference or back puts the in in the flag again); an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `guard` |
+| arithmetic | `bin` (add, sub, mul, div, mod, and, or, xor, shl, shr; `.u` for unsigned; checked ones have an `else` block; a `shl` or `shr` whose count the range analysis proved below 64 is `proven`, as `shl %a, %n proven`, and is emitted with no test of its count, where any other gives past the word what every bit leaving gives), `cmp`, `neg`, `com` (every bit inverted: an integer's `not`; `not` on x64, `mvn` on arm64), `not` (the negation of a bool, which is 0 or 1: a bool's `not`, and a String's or a Character's `!=` of the equality's answer; `xor` with 1 on x64, `eor` on arm64), `bswap` (the low 16, 32 or 64 bits of its operand, the width its second operand says, with their bytes reversed and the bits above them 0), `rotl` and `rotl32` (a word, or its low 32 bits with the rest 0, turned left by a constant: what `(x shl k) or (x shr (64 - k))` and the same of 32 bits masked to them fold to, the latter only of an `x` whose bits above 32 its definition shows are 0, and also what `(x or (x shl 32)) shr n` masked to 32 bits folds to, SHA-256's form, again of such an `x`, the mask going into the operands of an xor of such shifts and a mask of a word that fits 32 bits being the word; `rol` on x64, `extr` on arm64), `ctz` (the count of trailing zeros, 64 of 0; `tzcnt` on x64, `rbit` then `clz` on arm64), `carry.sum`, `carry.carry`, `carry.difference` and `carry.borrow` (of `left + right + carry in`, or `left - right - borrow in`, an in that is not 0 counting as 1: the word, or the carry or borrow out, 0 or 1; `__Builtins.addWithCarry`, `addCarryOut`, `subtractWithBorrow` and `subtractBorrowOut`, library tier. A word and its out of the same three words later in the block are one `add`/`adc` or `sub`/`sbb` on x64 and `adds`/`adcs` or `subs`/`sbcs` on arm64, the out taken by `setb` or `cset`; a word whose in is the out of the pair just before it, with only constants between, and whose pair adds or subtracts as that one does, reads it from the carry flag, so a chain is one add and then adds with carry (arm64's flag after a subtract is set where no borrow was, so a chain that turns from a sum to a difference or back puts the in in the flag again); an in of 0 is a plain add, and any other is put in the flag by `neg` of a copy on x64 and a compare on arm64; on arm64 a word that is the constant 0 is read from the zero register, so a row's high word plus its carry in is one `adcs` of it and `xzr`), `guard` |
 | collections | `length.array`, `length.string`, `bounds`, `elemaddr`, `elem`, `byte.array`, `byte.string`, `word.array` and `word.string` (a load of 8 to 64 bits, whose width is the last operand), and in a native build's passes after inlining `buffer`, `elemat`, `elemaddrat`, `byteat`, `wordat` (see "The primitives in the IR") |
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
 | calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` and `start` (a coroutine that runs a function, and one that runs a start body: see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
@@ -6130,7 +6136,8 @@ runtime each implement the entries. The element is always visible in the call:
   optimizer, instruction selection and the register allocator see loads and no call: `length.array %a` and `length.string
   %s` read the count (`rt.array.len`, `rt.bytes.len`, `rt.str.len`), `bounds %i, %n else b7` goes to `b7` unless `%i` is
   below `%n` (unsigned, so a negative index is past every length), `elemaddr %a, %i shl 3` is the address of the element of an
-  array of words (`rt.array.elem`) and `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`), `elem %a, %i shl s`
+  array of words (`rt.array.elem`), `elemaddr %a, %i shl 4` of an array of Strings (`rt.strs.elem`) and `elemaddr %a, %i shl 0`
+  of a byte array (`rt.bytes.elem`), `elem %a, %i shl s`
   reads it where only the `loadat` right after the call reads the address (a scalar, or a managed element or a String lent
   as `loadat` lends it), and `byte.array %a, %i` and `byte.string %s, %i` read a byte
   (`rt.bytes.get`, `rt.str.byteAt`). A read of an element is a `length`, a `bounds` and the read; the failure block of the
@@ -6140,7 +6147,8 @@ runtime each implement the entries. The element is always visible in the call:
   in the middle of a block would keep what the trap block reads live to the block's end), and an element as a load of the
   buffer's address and an indexed access (`[data + index*8]`, `[data + index]`; a string's bytes are in its box, so a
   byte of one is the access alone). Every
-  other entry stays a call: growth, insertion, removal, the byte write, lists. Where an index is proved
+  other entry stays a call: growth, insertion, removal, the write of a word over bytes (which the split of the element
+  accesses makes a store), lists. Where an index is proved
   (inside a `FixedArray` by the checker, or by the test of a `try` around `get` and `set`), lowering writes the entry's call
   `proven` (`runtime rt.array.elem(%a, %i) proven`), which the expansion makes the access alone, with no `length` or
   `bounds`: lowering writes calls only, so the source form holds every call the expansion takes out. A `get`, `set`, `first`
@@ -6165,8 +6173,8 @@ runtime each implement the entries. The element is always visible in the call:
   optimizations").
 - An array whose element is an integer that fits in a byte (`ByteArray`, `Array with Byte`) or an enum of at most 256 cases,
   whose value is its ordinal, packs one byte to an element, so it
-  calls the `rt.bytes.*` entries instead of `rt.array.*`: `rt.bytes.get` and `rt.bytes.set` in place of the address of an
-  element, and its own `insert`, `remove`, `append` (the bytes of the array it consumes), `appendStr` and `toString`. `ast.packsBytes` decides
+  calls the `rt.bytes.*` entries instead of `rt.array.*`: `rt.bytes.get` reads an element, `rt.bytes.elem` gives its
+  address, through which a byte is stored (`storebyteat`), and it has its own `insert`, `remove`, `append` (the bytes of the array it consumes), `appendStr` and `toString`. `ast.packsBytes` decides
   it and `arrayPacked` (`maxon-bin/ir/arrays.maxon`) is the one place lowering asks, so every array operation goes through it. A byte
   has no word address: an element lent to a `mutates` argument is a slot that holds the byte, which is stored back into the element after the
   call returns, on its failure path too.
@@ -7289,7 +7297,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
-  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), and three that only threads can break (below). A violation in a program the checker
+  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), a proven shift count past the word (below), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Destructors.** A box of a type with a destructor is freed only while a destructor of that type runs: a drop of one
@@ -7308,9 +7316,14 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   closure changes when its function type mutates its captures. Two words that only read may reach one place. Whether a word
   is an address, an object or a scalar decides only what it reaches, and a closure reaches the variables whose addresses it
   captured.
+- **Proven shifts.** The interpreter runs the IR as lowered, in which no shift has moved from where the program wrote it, so a
+  `proven` `shl` or `shr` whose count is 64 or more, as an unsigned word, is a wrong proof: the violation
+  `proven shift count past the word`, which names the count. A native build may run such a shift before the test that proved
+  it, where nothing reads what it gives: the machines' shifts take their count modulo 64 and fault on none. `--sanitize`
+  tests the count where the program wrote the shift ("The sanitizer").
 - **Proven accesses.** The expanded IR (`maxon-bin/opt/expand.maxon`) reads an element or a byte with no `bounds` before it where the
-  checker proved the index in range; the interpreter keeps the length test on that read (`ElemAddr`, `ElemLoad`, `LoadByte`),
-  and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
+  checker proved the index in range; the interpreter keeps the length test on that read and on the address that a store
+  goes through (`ElemAddr`, `ElemLoad`, `LoadByte`), and an index that fails it is the violation `proven access out of range`, which names the access, the index and the count
   (`a read of an element at index 5, count 5`) at the function, block and instruction. Every read whose check came first
   never reaches it, so the violation is always a wrong proof. An entry that lowering calls `proven` (an element's address, a
   byte's read, a remove or pop, the write of a word over a byte array's bytes) is held to the same test, as is the close of an
@@ -8694,18 +8707,26 @@ no unit and no checked state.
   too, writes the checks into the copy (`Sanitizer.sanitize`, `maxon-bin/opt/sanitize.maxon`), and gives each function that got a check the
   backend's order again (`backendOrder`: `carries.arrange`, then `layout.lay`, the tail that ends `refine`, since a check may stand between
   the two words of a carry pair or between a frame box and its users). The copy is the code that the module's emit, `--emit-ir` and
-  `--verify-ir` read. No optimizer, the module's own or a caller's, sees a check, so a sanitized build inlines what a plain one does and
-  tests the IR that a plain build runs; every module instruments what it emits, the functions inlined into it included, and the tier
+  `--verify-ir` read. No optimizer, the module's own or a caller's, sees one of these checks, so a sanitized build inlines what a
+  plain one does and tests the IR that a plain build runs, but where a proven shift is tested (below); every module instruments what it emits, the functions inlined into it included, and the tier
   that decides is the emitted module's. No function of the runtime's source is copied into a program's (`opt.Preemptible`), so what the
   runtime reads for the program is tested by hooks of its own (below). A build without the switch has one list for both roles and makes no
   copy.
+- **Proven shifts.** A `proven` `shl` or `shr` has no test of its count, and a pass may run it above the test that proved the
+  count, where the count says nothing of the proof. So its test is written before any pass: into the lowered functions of a
+  module that `ast.sanitizesModule` accepts, `opt.testProvenShifts` puts before each such shift a `bounds` of its count below
+  64 that fails to `rt.sanitizeShift` (`Sanitizer.testShifts`), with the interpreter's kind and words. A shift by a constant
+  below 64 gets none. These tests are part of the module's inline source, so the optimizer sees them: a caller's inline copies
+  them with the shift, CSE removes one that a branch on the path decides, and the sizes that inlining, rotation and unrolling
+  judge count them. The report names the function that wrote the shift.
 - **The access sites.** The sites are a closed set over a Buffer, a StrBytes or a Datum, the data of a collection: `ElemAt`, `ElemAddrAt`,
   `ByteAt` and `WordAt data, index, width, disp`, the read of a word of a byte array or a string (`maxon-bin/opt/buffers.maxon` splits a
   word read into its data and a `WordAt`, never an add and a raw load, so a `LoadRaw` is always the code's own read). The index plus the
   displacement of a site (and, for a `WordAt`, the bytes after the first that it reads) is tested against the length of the collection
   whose data it reads. A read that takes its slot to be filled (an `ElemAt` marked `filled`, a managed element or a String, and a filled
   load through an element's address) is followed by a test that the slot is not the empty one, by the predicate that lowering tests an
-  empty place with (`ir.emptySlotWord`). A call of a runtime entry that lowering marks `proven` and that no expansion made a load is tested
+  empty place with (`ir.emptySlotWord`). An `ElemAddrAt` of a byte is tested for what a store through it writes, and its
+  report names that: the byte, or the whole width of a word written over bytes, as its `room` proof says. A call of a runtime entry that lowering marks `proven` and that no expansion made a load is tested
   by what the checker proved of it (`indexBelow`, `nonEmpty` or `room`).
 - **One set of tables.** The `proven` column of `maxon-bin/ir/runtime_entries.tsv` gives, for each entry a proven call may name, its
   collection operand, its index operand and its requirement; the pass, the interpreter's `requireProven` and the verifier, which refuses a
@@ -9314,8 +9335,8 @@ the declaration alone). Only a module of the runtime can write it (`__Raw`), so 
 (its source's digest) already holds, so the cache has no other key for it. Instruction selection keeps it as `Selector.level` for the
 function being selected (`Selector.prepare`), and a rule guarded `sel.avx2()` (`x64.rules`) picks BMI2's forms there: a rotate by
 a constant is `rorx` (`RorxRegRegImm8`, `Rorx32RegRegImm8`: the count that rotating left by `k` turns right by is `turnRight(k, width)`, which
-arm64's `extr` rules take as well), a variable shift is `shlx`, `shrx` or `sarx` (`shiftedBy` in `emitShift`, whose test of a count past the word
-stays, since the instructions take their count modulo the word), which need no `rcx` and leave the flags alone, and the and of a value with another's
+arm64's `extr` rules take as well), a variable shift is `shlx`, `shrx` or `sarx` (`shiftedBy` in `emitShift`, whose test of a count past the word,
+on a shift that is not `proven`, stays, since the instructions take their count modulo the word), which need no `rcx` and leave the flags alone, and the and of a value with another's
 complement, where nothing else reads the complement, is `andn` (`AndnRegRegReg`, both operand orders). `tzcnt` (BMI1), which `trailingZeros` already
 is, needs no level (a processor without it runs it as `bsf`). A leaf of the baseline that the inliner copies into a function at level avx2 is selected at that level
 with the rest of the function. `mulx` and `adcx`, which write two results, are not forms yet. arm64 has one level, and its rules read none; the

@@ -581,15 +581,14 @@ function elementCell(mutates vm Vm, arr ir.Reg, index ir.Reg, what String) retur
 end 'elementCell'
 
 // execElemAddr gives the address of an element, as entryArrayElem does in range, or of a byte of a byte array, as
-// entryBytesElem does.
+// entryBytesElem does. No check guards it, so an index past the end is a proof that was wrong.
 function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 	let o = vm.ref(ir.elemAddrArr(x))
 	if vm.h.oKindAt(o) == kindBytes 'byte'
 		let b = try collection(vm, o: o, kind: kindBytes, what: ir.accessName(ir.AccessKind.byteAddress))
 		let i = ir.bitsOfWord(vm.num(ir.elemAddrIndex(x)))
-		if i >= vm.h.byteCountAt(vm.h.oDataAt(b)) 'outside'
-			panic("interp: a byte address at an index that no check let through")
-		end 'outside'
+		let n = vm.h.byteCountAt(vm.h.oDataAt(b))
+		if i >= n then throw provenOutside(vm, what: ir.accessName(ir.AccessKind.byteAddress), index: i, count: n)
 		giveByteAddress(vm, x: x, b: b, i: i, arr: ir.elemAddrArr(x))
 		return
 	end 'byte'
@@ -982,12 +981,6 @@ function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteAddress))
 	giveByteAddress(vm, x: x, b: b, i: i, arr: ir.callRuntimeArg(f, x: x, i: 0))
 end 'entryBytesElem'
-
-function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteWrite))
-	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: ir.accessName(ir.AccessKind.byteWrite))
-	try writeByte(vm, b: b, i: i, value: byte)
-end 'entryBytesSet'
 
 // entryBytesWriteWord writes the low width bytes of a word over those of a byte array from at on, the least significant
 // first, which the lowering checked are inside it or the checker proved are, as the native entry and the in-place write do.

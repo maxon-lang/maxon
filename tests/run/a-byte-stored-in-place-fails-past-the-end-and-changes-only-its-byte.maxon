@@ -1,0 +1,129 @@
+// A byte stored by set, by swap, by refill and back after a mutates argument changes that byte and no other, whether
+// the checker proved the index or not. A set past the end fails: handled, passed on, or as the panic its try names.
+// expect-exit: 2
+// expect-stderr: panic at a-byte-stored-in-place-fails-past-the-end-and-changes-only-its-byte.maxon:127: nothing at that place
+//> bytes 9 2 30 4 50 6 7
+//> handled 3 9
+//> passed on indexOutOfBounds indexOutOfBounds
+//> small 1 8 0 0 0 0 0 5
+//> swapped 1 8 5
+//> refilled 3 3 3 3 3 3 3 3
+//> loop 0 1 2 3 4 5 6 7 8 9 10 11 12
+//> raised 10 250 30
+//> refused to evaluate 10 251 30
+
+typealias Octet = int(0 to 255)
+
+typealias Octets = FixedArray with 8 Octet
+
+typealias OctetSlot = int(0 to 7) implements ElementIndex
+
+typealias Position = int(0 to u64.max) implements ElementIndex
+
+function shown(bytes ByteArray) returns String
+	var out = ""
+	for b in bytes 'each'
+		out = "{out} {b}"
+	end 'each'
+	return out
+end 'shown'
+
+function listed(octets Octets) returns String
+	var out = ""
+	for i in 0 upto 8 'each'
+		out = "{out} {octets.get(i as OctetSlot)}"
+	end 'each'
+	return out
+end 'listed'
+
+function put(mutates bytes ByteArray, at Position, value Byte) throws ArrayError
+	try bytes.set(at, value: value)
+end 'put'
+
+function putOctet(mutates octets Octets, at OctetSlot, value Octet)
+	octets.set(at, value: value)
+end 'putOctet'
+
+function swapAt(mutates bytes ByteArray, first Position, second Position)
+	bytes.swap(first, j: second)
+end 'swapAt'
+
+function counted(mutates bytes ByteArray)
+	for i in 0 upto bytes.count() 'each'
+		bytes.set(i, value: (i and 0xFF) as Byte)
+	end 'each'
+end 'counted'
+
+function raise(mutates b Byte)
+	b = try b + 100 otherwise 250
+end 'raise'
+
+function raiseAt(mutates bytes ByteArray, at Position) throws ArrayError
+	raise(try bytes.get(at))
+end 'raiseAt'
+
+function refused() returns Byte throws ArrayError
+	throw ArrayError.indexOutOfBounds
+end 'refused'
+
+function main() returns ExitCode
+	var bytes = ByteArray.create(0)
+	for i in 0 upto 7 'fill'
+		bytes.push((i + 1) as Byte)
+	end 'fill'
+	try bytes.set(0, value: 9) otherwise panic("a byte inside")
+	try put(bytes, at: 2, value: 30) otherwise panic("a byte inside")
+	try put(bytes, at: 4, value: 50) otherwise panic("a byte inside")
+	print("bytes{shown(bytes)}\n")
+	var handled = 0 as Position
+	try bytes.set(7, value: 1) otherwise 'atCount'
+		handled = handled + 1
+	end 'atCount'
+	try bytes.set(8, value: 1) otherwise 'pastCount'
+		handled = handled + 1
+	end 'pastCount'
+	try bytes.set(18446744073709551615 as Position, value: 1) otherwise 'farPast'
+		handled = handled + 1
+	end 'farPast'
+	print("handled {handled} {try bytes.get(0) otherwise 0}\n")
+	var first = ""
+	try put(bytes, at: 7, value: 1) otherwise (e) 'why'
+		first = "{e}"
+	end 'why'
+	var second = ""
+	try put(bytes, at: 4000000000000 as Position, value: 1) otherwise (e) 'why'
+		second = "{e}"
+	end 'why'
+	print("passed on {first} {second}\n")
+	var octets = Octets.create()
+	putOctet(octets, at: 0, value: 1)
+	putOctet(octets, at: 1, value: 8)
+	putOctet(octets, at: 7, value: 5)
+	print("small{listed(octets)}\n")
+	var pair = ByteArray.create(0)
+	pair.push(5)
+	pair.push(8)
+	pair.push(1)
+	swapAt(pair, first: 0, second: 2)
+	swapAt(pair, first: 1, second: 1)
+	print("swapped{shown(pair)}\n")
+	octets.refill(3)
+	print("refilled{listed(octets)}\n")
+	var long = ByteArray.create(13)
+	long.resize(13)
+	counted(long)
+	print("loop{shown(long)}\n")
+	var three = ByteArray.create(0)
+	three.push(10)
+	three.push(200)
+	three.push(30)
+	try raiseAt(three, at: 1) otherwise panic("a byte inside")
+	print("raised{shown(three)}\n")
+	try three.set(1, value: 251) otherwise panic("a byte inside")
+	try three.set(0, value: try refused() otherwise 10) otherwise panic("a byte inside")
+	try put(three, at: 2, value: try refused()) otherwise 'left'
+		print("refused to evaluate{shown(three)}\n")
+	end 'left'
+	try three.set(three.count(), value: 1) otherwise panic("nothing at that place")
+	return 0
+end 'main'

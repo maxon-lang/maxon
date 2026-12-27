@@ -1,0 +1,111 @@
+// writeWord16, writeWord32 and writeWord64 write at the last place that leaves them room and fail one past it, in an
+// array whose length is no multiple of their width, whether the checker proved the room or the write tests it. Words that
+// a loop writes over one another at constant places are written in their order.
+//> tested 13: 11 fits 12 fails, 9 fits 10 fails, 5 fits 6 fails
+//> empty and short fail 10
+//> proven 11 22 33 44 55 66 77 88 aa bb cc 34 12
+//> proven 00 00 00 00 00 11 22 33 44 55 66 77 88
+//> overlapped 03 03 03 03 03 03 03 03 02 02 02 02 0
+//> filled 1 0 2 0 3 0 4 0 5 0 6 0 0
+
+typealias Tally = int(0 to 1000)
+
+function hex(bytes ByteArray) returns String
+	var out = ""
+	let digits = "0123456789abcdef"
+	for b in bytes 'each'
+		out = "{out} {digits.sliceBytes((b shr 4) as Count, endPos: ((b shr 4) as Count) + 1)}{digits.sliceBytes((b and 15) as Count, endPos: ((b and 15) as Count) + 1)}"
+	end 'each'
+	return out
+end 'hex'
+
+function zeros(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(count)
+	return bytes
+end 'zeros'
+
+function fits16(mutates bytes ByteArray, at Count) returns bool
+	try bytes.writeWord16(at, value: 0x1234 as Word16) otherwise return false
+	return true
+end 'fits16'
+
+function fits32(mutates bytes ByteArray, at Count) returns bool
+	try bytes.writeWord32(at, value: 0x12345678 as Word32) otherwise return false
+	return true
+end 'fits32'
+
+function fits64(mutates bytes ByteArray, at Count) returns bool
+	try bytes.writeWord64(at, value: 0x1234567890abcdef as Word64) otherwise return false
+	return true
+end 'fits64'
+
+function word(fits bool) returns String
+	return "fits" if fits else "fails"
+end 'word'
+
+function proven(mutates bytes ByteArray)
+	if bytes.count() < 13 then panic("too short")
+	bytes.writeWord64(0, value: 0x8877665544332211 as Word64)
+	bytes.writeWord32(8, value: 0x00ccbbaa as Word32)
+	bytes.writeWord16(11, value: 0x1234 as Word16)
+end 'proven'
+
+function provenLast(mutates bytes ByteArray)
+	if bytes.count() != 13 then panic("not 13")
+	bytes.writeWord64(5, value: 0x8877665544332211 as Word64)
+end 'provenLast'
+
+function overlapped(mutates bytes ByteArray, rounds Count) returns Count
+	if bytes.count() < 13 then panic("too short")
+	for _ in 0 upto rounds 'rounds'
+		bytes.writeWord64(0, value: 0x0101010101010101 as Word64)
+		bytes.writeWord64(4, value: 0x0202020202020202 as Word64)
+		bytes.writeWord64(0, value: 0x0303030303030303 as Word64)
+	end 'rounds'
+	return rounds
+end 'overlapped'
+
+function filled(mutates bytes ByteArray)
+	if bytes.count() < 13 then panic("too short")
+	for i in 0 upto 6 'each'
+		bytes.writeWord16(i * 2, value: (i + 1) as Word16)
+	end 'each'
+end 'filled'
+
+function main() returns ExitCode
+	var bytes = zeros(13)
+	let a = word(fits16(bytes, at: 11))
+	let b = word(fits16(bytes, at: 12))
+	let c = word(fits32(bytes, at: 9))
+	let d = word(fits32(bytes, at: 10))
+	let e = word(fits64(bytes, at: 5))
+	let f = word(fits64(bytes, at: 6))
+	print("tested {bytes.count()}: 11 {a} 12 {b}, 9 {c} 10 {d}, 5 {e} 6 {f}\n")
+	var failed = 0 as Tally
+	for length in [0, 1, 7] 'lengths'
+		var short = zeros(length as Count)
+		if length < 2 and not fits16(short, at: 0) then failed = try failed + 1 otherwise 0
+		if length < 4 and not fits32(short, at: 0) then failed = try failed + 1 otherwise 0
+		if not fits64(short, at: 0) then failed = try failed + 1 otherwise 0
+		if not fits16(short, at: 18446744073709551615 as Count) then failed = try failed + 1 otherwise 0
+	end 'lengths'
+	print("empty and short fail {failed}\n")
+	var written = zeros(13)
+	proven(written)
+	print("proven{hex(written)}\n")
+	var last = zeros(13)
+	provenLast(last)
+	print("proven{hex(last)}\n")
+	var over = zeros(13)
+	_ = overlapped(over, rounds: 100)
+	print("overlapped{hex(over).sliceBytes(0, endPos: 36)} {try over.get(12) otherwise 9}\n")
+	var halves = zeros(13)
+	filled(halves)
+	var out = ""
+	for v in halves 'each'
+		out = "{out} {v}"
+	end 'each'
+	print("filled{out}\n")
+	return 0
+end 'main'

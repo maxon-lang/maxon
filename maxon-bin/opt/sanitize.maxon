@@ -7,14 +7,26 @@
 // the index of an ElemAt, an ElemAddrAt, a ByteAt or a WordAt, plus its displacement and, for a WordAt, the bytes after the
 // first that it reads, is tested against the length of the collection whose Buffer or StrBytes gave its data; the word of a
 // filled ElemAt, and of a filled LoadAt through an element's address, is tested against the empty slot (ir.emptySlotWord).
-// A proven call that no expansion made a load is tested by what the checker proved of it, which its entry's proven column
+// An address of a byte that a store goes through is tested for what the store writes: the byte, or the whole width of a
+// word. A proven call that no expansion made a load is tested by what the checker proved of it, which its entry's proven column
 // says (ir.provenAccess), as the interpreter's requireProven tests it. A failed test goes to a block of its own after the
 // function's, which calls the report door (runtime/sanitize.maxon), as the expansion's checks fail to theirs
 // (expand.maxon): a test that passes costs a compare and a branch. What each read gave is then tested too, by a test that
 // comes back to the code (sanitizereads.maxon).
+//
+// One test is written earlier, into the module's code itself and before any pass (testShifts): that of a proven shift's
+// count, since a pass may run the shift above the test that proved it, where the count says nothing of the proof.
 
 // noSource is the source of a register that no Buffer or StrBytes defines.
 let noSource = ir.noReg
+
+// ByteStore is what a store through the address of a byte writes: nothing where no store goes through it, one byte, or a
+// word of so many bytes from it on.
+union ByteStore
+	none
+	byte
+	word(bytes Count)
+end 'ByteStore'
 
 export type Sanitizer
 	// By register: the collection whose elements the Buffer or StrBytes that defines it addresses, or noSource, and of
@@ -23,6 +35,10 @@ export type Sanitizer
 	var sourceOf as Array with ir.Collection
 	// By register: whether a Datum defines it, the elements of a switch's table.
 	var tables as Array with bool
+	// By register: what a store through the address it holds writes.
+	var stored as Array with ByteStore
+	// By register: whether a constant below 64 gives it, a shift count that needs no test.
+	var shortCounts as Array with bool
 	var made as ir.InstrList
 	var rw as Rewriting
 	// place is where the access being tested is, which its report names (ir.namedPlace).
@@ -30,7 +46,7 @@ export type Sanitizer
 	var reads as ReadChecks
 
 	export static function new() returns Sanitizer
-		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new()}
+		return Sanitizer{source: ir.RegList.create(0), sourceOf: Array.create(0), tables: Array.create(0), stored: Array.create(0), shortCounts: Array.create(0), made: ir.InstrList.create(0), rw: Rewriting.new(), place: "", reads: ReadChecks.new()}
 	end 'new'
 
 	// sanitize writes the checks of f, a function of the module of p that ms holds, and says whether it had a place for one.
@@ -42,6 +58,49 @@ export type Sanitizer
 		let read = reads.test(f, p: p, name: name)
 		return accesses or read
 	end 'sanitize'
+
+	// testShifts writes, before each shift of f that is emitted with no test of its count, the test that the count is below
+	// 64, as the interpreter's execBin makes it. A shift by a constant below 64 has none to make.
+	export function testShifts(mutates self, mutates f ir.IrFunction, p ast.Project, ms ast.ModuleState)
+		if not self.findShortCounts(f) then return
+		let name = ir.irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		var old = rw.begin(f)
+		for x in old.drain() 'instrs'
+			rw.reach(f, x: x)
+			if self.needsShiftTest(x) 'shift'
+				place = ir.namedPlace(p, f: f, name: name, span: ir.spanAt(f, k: rw.k))
+				self.testShiftCount(f, count: ir.binRight(x))
+			end 'shift'
+			f.instrs.push(x)
+			rw.next(f)
+		end 'instrs'
+		rw.finish(f, old: old)
+	end 'testShifts'
+
+	// findShortCounts finds, by register of f, each constant below 64, and whether f has a shift to test.
+	function findShortCounts(mutates self, f ir.IrFunction) returns bool
+		ir.resetFlags(shortCounts, n: f.regs.count())
+		for x in f.instrs 'instrs'
+			if x.op != ir.Opcode.opConst or ir.isPastWord(ir.constValue(x)) then continue 'instrs'
+			table.setItemAt(shortCounts, at: ir.regIndex(x.dst), value: true)
+		end 'instrs'
+		for x in f.instrs 'shifts'
+			if self.needsShiftTest(x) then return true
+		end 'shifts'
+		return false
+	end 'findShortCounts'
+
+	// needsShiftTest is whether x is a shift whose count testShifts tests.
+	function needsShiftTest(x ir.Instr) returns bool
+		return ir.isProvenShift(x) and not table.itemAt(shortCounts, at: ir.regIndex(ir.binRight(x)))
+	end 'needsShiftTest'
+
+	// testShiftCount writes the test that count is below 64, failing to a report of the shift by it.
+	function testShiftCount(mutates self, mutates f ir.IrFunction, count ir.Reg)
+		let limit = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(limit, value: ir.wordBits))
+		self.testBelow(f, value: count, limit: limit, symbol: ir.Rt.rtSanitizeShift, what: ir.provenShiftSubject, details: [count])
+	end 'testShiftCount'
 
 	// testAccesses writes the checks of the accesses of f, whose symbol is name.
 	function testAccesses(mutates self, mutates f ir.IrFunction, p ast.Project, name String)
@@ -65,18 +124,22 @@ export type Sanitizer
 		rw.finish(f, old: old)
 	end 'testAccesses'
 
-	// findSources finds, by register of f, the collection each Buffer and StrBytes addresses, and each Datum.
+	// findSources finds, by register of f, the collection each Buffer and StrBytes addresses, each Datum, and what each
+	// store through an address writes.
 	function findSources(mutates self, f ir.IrFunction)
 		let n = f.regs.count()
 		source.clear()
 		sourceOf.clear()
 		tables.clear()
+		stored.clear()
 		for _ in 0 upto n 'regs'
 			source.push(noSource)
 			sourceOf.push(ir.Collection.collectionArray)
 			tables.push(false)
+			stored.push(ByteStore.none)
 		end 'regs'
 		for x in f.instrs 'instrs'
+			self.findStore(f, x: x)
 			if x.dst == ir.noReg then continue 'instrs'
 			let r = ir.regIndex(x.dst)
 			if x.op == ir.Opcode.opBuffer 'buffer'
@@ -90,14 +153,22 @@ export type Sanitizer
 		end 'instrs'
 	end 'findSources'
 
+	// findStore notes what x writes through the address it stores to, where it is such a store.
+	function findStore(mutates self, f ir.IrFunction, x ir.Instr)
+		if x.op == ir.Opcode.opStoreByteAt 'byte'
+			table.setItemAt(stored, at: ir.regIndex(ir.storeByteAtAddr(x)), value: ByteStore.byte)
+		end 'byte' else if x.op == ir.Opcode.opStoreRaw 'raw'
+			table.setItemAt(stored, at: ir.regIndex(ir.storeRawAddr(x)), value: ByteStore.word(ir.rawWidthBytes(ir.storeRawWidth(x))))
+		end 'raw'
+	end 'findStore'
+
 	// testIndex writes the test of the index of x, before it, where x accesses a collection at an index with no test of its
 	// own (isSite): the index plus the displacement, and the bytes after it that a word reads, below the collection's length.
 	function testIndex(mutates self, mutates f ir.IrFunction, x ir.Instr)
 		if x.op == ir.Opcode.opElemAt 'element'
 			self.testAt(f, data: ir.elemAtData(x), index: ir.elemAtIndex(x), disp: ir.elemAtDisp(x), last: 0, access: ir.AccessKind.elementRead)
 		end 'element' else if x.op == ir.Opcode.opElemAddrAt 'address'
-			let access = ir.AccessKind.byteAddress if ir.elemAddrAtShift(x) == ir.byteElementShift else ir.AccessKind.elementAddress
-			self.testAt(f, data: ir.elemAddrAtData(x), index: ir.elemAddrAtIndex(x), disp: ir.elemAddrAtDisp(x), last: 0, access: access)
+			self.testAddress(f, x: x)
 		end 'address' else if x.op == ir.Opcode.opByteAt 'byte'
 			self.testAt(f, data: ir.byteAtData(x), index: ir.byteAtIndex(x), disp: ir.byteAtDisp(x), last: 0, access: self.byteRead(ir.byteAtData(x)))
 		end 'byte' else if x.op == ir.Opcode.opWordAt 'word'
@@ -108,15 +179,33 @@ export type Sanitizer
 		end 'unhandled'
 	end 'testIndex'
 
+	// testAddress writes the test of x, an ElemAddrAt: of its element, and of a byte's address of what a store through it
+	// writes.
+	function testAddress(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		let data = ir.elemAddrAtData(x)
+		let index = ir.elemAddrAtIndex(x)
+		let disp = ir.elemAddrAtDisp(x)
+		if ir.elemAddrAtShift(x) != ir.byteElementShift 'word'
+			self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.elementAddress)
+			return
+		end 'word'
+		match table.itemAt(stored, at: ir.regIndex(x.dst)) 'stored'
+			none then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.byteAddress)
+			byte then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.byteWrite)
+			word(bytes) then self.testAt(f, data: data, index: index, disp: disp, last: 0, access: ir.AccessKind.wordWrite, room: Option.some(bytes))
+		end 'stored'
+	end 'testAddress'
+
 	// byteRead is a read of a byte of the elements data addresses, by the kind of its collection.
 	function byteRead(data ir.Reg) returns ir.AccessKind
 		return ir.AccessKind.stringByteRead if table.itemAt(sourceOf, at: ir.regIndex(data)) == ir.Collection.collectionString else ir.AccessKind.byteRead
 	end 'byteRead'
 
 	// testAt writes the test that index plus disp plus last is below the length of the collection whose elements data
-	// addresses, failing to a report of the access, where data is a collection's: the elements of a switch's table (a Datum)
-	// have no length and need no test, since the switch tested its index.
-	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind)
+	// addresses, or, with room, that room bytes from there fit in it, failing to a report of the access, where data is a
+	// collection's: the elements of a switch's table (a Datum) have no length and need no test, since the switch tested its
+	// index.
+	function testAt(mutates self, mutates f ir.IrFunction, data ir.Reg, index ir.Reg, disp ir.Word, last Count, access ir.AccessKind, room Option with Count = Option.none)
 		let src = table.itemAt(source, at: ir.regIndex(data))
 		if src == noSource 'noCollection'
 			if table.itemAt(tables, at: ir.regIndex(data)) then return
@@ -128,7 +217,13 @@ export type Sanitizer
 		let offset = try disp + (last as ir.Word) otherwise panic("opt: a displacement past a word")
 		let at = indexPlus(f, out: made, index: index, disp: offset)
 		self.writeMade(f)
-		self.testOutside(f, value: at, limit: length, access: access, index: at, length: length)
+		if not room.isSome() 'one'
+			self.testOutside(f, value: at, limit: length, access: access, index: at, length: length)
+			return
+		end 'one'
+		let width = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newConst(width, value: try room.clone().unwrap() as ir.Word otherwise panic("opt: a width of a word past a word")))
+		self.testRoom(f, index: at, width: width, length: length, access: access)
 	end 'testAt'
 
 	// testProven writes, before x where x is a proven call, the test of what the checker proved of it, which its entry's
@@ -184,20 +279,20 @@ export type Sanitizer
 		let zero = f.newReg(ir.IrKind.kindScalar)
 		f.instrs.push(ir.newConst(zero, value: 0))
 		// The word is 0 exactly at the empty slot, so a word not above 0 fails the test.
-		self.testBelow(f, value: zero, limit: word, symbol: symbol, access: access, details: details)
+		self.testBelow(f, value: zero, limit: word, symbol: symbol, what: ir.accessName(access), details: details)
 	end 'testNotEmpty'
 
 	// testOutside writes the test that value is below limit, failing to a report of the access at index outside a collection of
 	// length.
 	function testOutside(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, access ir.AccessKind, index ir.Reg, length ir.Reg)
-		self.testBelow(f, value: value, limit: limit, symbol: ir.Rt.rtSanitizeOutside, access: access, details: [index, length])
+		self.testBelow(f, value: value, limit: limit, symbol: ir.Rt.rtSanitizeOutside, what: ir.accessName(access), details: [index, length])
 	end 'testOutside'
 
 	// testBelow writes the test that value is below limit, failing to a trap that calls the report door symbol with the
-	// place of the access, its name and details.
-	function testBelow(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, symbol ir.Rt, access ir.AccessKind, details Array with ir.Reg)
+	// place of what is tested, what it is and details.
+	function testBelow(mutates self, mutates f ir.IrFunction, value ir.Reg, limit ir.Reg, symbol ir.Rt, what String, details Array with ir.Reg)
 		let site = textReg(f, out: rw.traps, text: place.clone())
-		let name = textReg(f, out: rw.traps, text: ir.accessName(access))
+		let name = textReg(f, out: rw.traps, text: what.clone())
 		var args = [site, name]
 		for r in details 'details'
 			args.push(r)
@@ -213,6 +308,30 @@ export type Sanitizer
 		end 'made'
 	end 'writeMade'
 end 'Sanitizer'
+
+// removeShiftTests takes the tests that testShifts wrote out of f and the bodies it holds, which is the form the emit judges
+// E5001 on: a sanitized build refuses no program that a plain one compiles.
+export function removeShiftTests(mutates f ir.IrFunction)
+	for i in 0 upto f.bodies.count() 'bodies'
+		removeShiftTests(f.bodies.get(i))
+	end 'bodies'
+	var edit = Editor.new()
+	edit.begin(f)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if isShiftTest(f, x: f.instrAt(k)) then edit.remove(k)
+	end 'instrs'
+	edit.finish(f)
+end 'removeShiftTests'
+
+// isShiftTest is whether x is a check that testShifts wrote, which the report that its failure block calls tells apart.
+function isShiftTest(f ir.IrFunction, x ir.Instr) returns bool
+	if x.op != ir.Opcode.opBounds then return false
+	let fail = ir.blockIndex(ir.boundsFail(x))
+	for k in f.blockAt(fail).first upto f.blockAt(fail).endAt 'trap'
+		if f.instrAt(k).op == ir.Opcode.opCallRuntime and ir.callRuntimeSymbol(f.instrAt(k)) == ir.Rt.rtSanitizeShift then return true
+	end 'trap'
+	return false
+end 'isShiftTest'
 
 // wrapping is the register of an unsigned op of left and right that f's instructions then end in, which the caller knows
 // cannot wrap.

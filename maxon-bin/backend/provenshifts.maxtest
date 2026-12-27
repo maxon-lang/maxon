@@ -1,0 +1,97 @@
+// A shift whose count is proven below 64 (the Proven flag of a Bin) is the shift alone, with no comparison of the count with
+// 64 and no branch on it, on x64 and arm64; a checked left shift keeps the check that no bit is lost.
+
+// arm64's cmp of a register with 64 is subs of the zero register by the immediate.
+let arm64CompareWordMask = 0xFFFFFC1F as Count
+
+let arm64CompareWord = 0xF101001F as Count
+
+// x64's group 1 with an 8-bit immediate names cmp in the register field of its ModRM byte.
+let x64CompareDigit = 7 as Count
+
+let x64WordBits = 64 as Count
+
+// x64WordComparisons is how many places of the code compare a register with 64: a REX prefix, group 1 with an 8-bit
+// immediate, a ModRM byte of a register that names cmp, and the immediate.
+function x64WordComparisons(code ByteArray) returns Count
+	var found = 0 as Count
+	for at in 3 upto code.count() 'bytes'
+		let rex = codeByte(code, at: at - 3)
+		let modrm = codeByte(code, at: at - 1)
+		if rex < x64RexFirst or rex > x64RexLast or codeByte(code, at: at - 2) != x64Group1Imm8 then continue 'bytes'
+		if modrm shr x64ModeShift != x64RegisterMode or ((modrm shr x64RegShift) and x64RmField) != x64CompareDigit then continue 'bytes'
+		if codeByte(code, at: at) == x64WordBits then found = target.sum(found, b: 1)
+	end 'bytes'
+	return found
+end 'x64WordComparisons'
+
+// wordComparisons is how many instructions of the code compare a register with 64.
+function wordComparisons(code ByteArray, arch ast.TargetArch) returns Count
+	var found = 0 as Count
+	match arch 'arch'
+		x64 then found = x64WordComparisons(code)
+		arm64 then found = arm64InstructionsOf(code, mask: arm64CompareWordMask, bits: arm64CompareWord)
+		wasm32 then panic("backend: wasm32 has no wordComparisons")
+	end 'arch'
+	return found
+end 'wordComparisons'
+
+enum ShiftShape
+	left
+	rightUnsigned
+	rightSigned
+	leftChecked
+end 'ShiftShape'
+
+// shiftingFunction is main of p, which shifts its first parameter by its second as shape says.
+function shiftingFunction(mutates p ast.Project, shape ShiftShape, proven bool) returns ir.IrFunction
+	var built = ir.BpFn.ofTwoWords(p)
+	let entry = built.block()
+	let x = built.loadedParam(entry, param: 0)
+	let count = built.loadedParam(entry, param: 1)
+	let shifted = built.b.f.newReg(ir.IrKind.kindScalar)
+	var op = ir.BinOp.binShl
+	match shape 'shape'
+		rightUnsigned or
+		rightSigned then op = ir.BinOp.binShr
+		left or
+		leftChecked then break
+	end 'shape'
+	var fail = ir.noBlock
+	if shape == ShiftShape.leftChecked 'checked'
+		fail = built.block()
+		built.returnsConstant(fail, value: 1)
+	end 'checked'
+	built.b.emit(entry, i: ir.newBin(shifted, op: op, left: x, right: count, unsigned: shape == ShiftShape.rightUnsigned, fail: fail, proven: proven))
+	built.b.terminate(entry, t: ir.newRet(shifted))
+	return built.b.finish()
+end 'shiftingFunction'
+
+// expectShift requires the code of the shift to compare with 64 comparisons times and to branch conditionally branches times
+// on both targets.
+function expectShift(shape ShiftShape, proven bool, comparisons Count, branches Count)
+	for machine in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		var p = ir.irProject(target: machine.clone())
+		let shifting = shiftingFunction(p, shape: shape, proven: proven)
+		let code = bodyCode(unitOf(p, f: shifting))
+		let compared = wordComparisons(code, arch: machine.arch)
+		let jumps = conditionalBranches(code, arch: machine.arch)
+		if compared != comparisons or jumps != branches then panic("{shape.name}, proven {proven}, on {machine.name()}: {compared} comparisons with 64 and {jumps} conditional branches, not {comparisons} and {branches}")
+	end 'targets'
+end 'expectShift'
+
+test 'a shift whose count is proven below 64 has no comparison of its count and no branch on it'
+	expectShift(ShiftShape.left, proven: true, comparisons: 0, branches: 0)
+	expectShift(ShiftShape.rightUnsigned, proven: true, comparisons: 0, branches: 0)
+	expectShift(ShiftShape.rightSigned, proven: true, comparisons: 0, branches: 0)
+	// The one branch is the check that no bit is lost.
+	expectShift(ShiftShape.leftChecked, proven: true, comparisons: 0, branches: 1)
+end 'a shift whose count is proven below 64 has no comparison of its count and no branch on it'
+
+test 'a shift whose count is not proven tests it'
+	expectShift(ShiftShape.left, proven: false, comparisons: 1, branches: 1)
+	expectShift(ShiftShape.rightUnsigned, proven: false, comparisons: 1, branches: 1)
+	expectShift(ShiftShape.rightSigned, proven: false, comparisons: 1, branches: 1)
+	// The count's test, and the check that no bit is lost on each side of it.
+	expectShift(ShiftShape.leftChecked, proven: false, comparisons: 1, branches: 3)
+end 'a shift whose count is not proven tests it'

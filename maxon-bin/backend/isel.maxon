@@ -1015,11 +1015,11 @@ export type Selector
 		end 'arch'
 	end 'storeIndexedByte'
 
-	// storeWidth stores the low bytes bytes of src, 2, 4 or 8, at the address base.
-	function storeWidth(mutates self, base MReg, src MReg, bytes Count)
+	// storeWidth stores the low bytes of src that width holds at the address base.
+	function storeWidth(mutates self, base MReg, src MReg, width ir.RawWidth)
 		match arch 'arch'
-			x64 then self.target(x64StoreOfWidth(bytes), a: base, b: src, c: noMReg, aux: 0, imm: 0)
-			arm64 then self.arm64Instr(arm64StoreOfWidth(bytes), a: src, b: base, c: noMReg, aux: 0, imm: 0)
+			x64 then self.target(x64StoreOfWidth(width), a: base, b: src, c: noMReg, aux: 0, imm: 0)
+			arm64 then self.arm64Instr(arm64StoreOfWidth(width), a: src, b: base, c: noMReg, aux: 0, imm: 0)
 			wasm32 then panic("backend: wasm32 has no storeWidth")
 		end 'arch'
 	end 'storeWidth'
@@ -1427,28 +1427,25 @@ end 'emitForeignOperation'
 
 // emitShift shifts by a count read as unsigned: a guard ruled out a negative one. A count past the word gives what every bit leaving gives: 0, or the
 // sign for a signed right shift. A checked left shift goes to its failure block when a bit that is not 0, or the sign,
-// leaves the word: shifting the result back must give the value.
+// leaves the word: shifting the result back must give the value. A shift whose count is proven below 64 is not tested
+// for it.
 function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	let left = ir.binOp(ins) == ir.BinOp.binShl
-	let unsigned = ir.binUnsigned(ins)
-	let checkLeft = left and ir.binHasFail(ins)
 	let x = vregOf(ir.binLeft(ins))
 	let count = vregOf(ir.binRight(ins))
+	if ir.binProven(ins) 'proven'
+		let shifted = emitShiftInWord(sel, ins: ins, x: x, count: count)
+		sel.copy(vregOf(ins.dst), src: shifted)
+		return
+	end 'proven'
+	let left = ir.binOp(ins) == ir.BinOp.binShl
 	let big = sel.mir.addBlock()
 	let done = sel.mir.addBlock()
 	sel.compareWith(count, value: shiftBitCount)
 	sel.branchTo(MCond.aboveEqual, block: big)
-	// x64's shift without BMI2 reads its count in cl, once for the shift and its check.
-	if sel.arch == ast.TargetArch.x64 and not sel.avx2() then sel.copy(x64PhysReg(rcx), src: count)
-	let shifted = shiftedBy(sel, left: left, unsigned: unsigned, x: x, count: count)
-	if checkLeft 'verify'
-		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
-		sel.compare(back, b: x)
-		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
-	end 'verify'
+	let shifted = emitShiftInWord(sel, ins: ins, x: x, count: count)
 	sel.jumpWith(done, value: shifted)
 	sel.mir.writeBlock(big)
-	if checkLeft 'lost'
+	if left and ir.binHasFail(ins) 'lost'
 		match sel.arch 'arch'
 			x64 then sel.target(X64Form.testRegReg, a: x, b: x, c: noMReg, aux: 0, imm: 0)
 			arm64 then sel.arm64CompareWith(x, value: 0)
@@ -1456,7 +1453,7 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		end 'arch'
 		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
 	end 'lost'
-	if not left and not unsigned 'sign'
+	if not left and not ir.binUnsigned(ins) 'sign'
 		let sign = match sel.arch 'arch'
 			x64 gives sel.define(X64Form.sarRegImm8, b: x, c: noMReg, aux: 0, imm: signBitShift)
 			arm64 gives sel.arm64Define(Arm64Form.sbfmRegReg, b: x, c: noMReg, aux: arm64SignShift, imm: arm64SignShift)
@@ -1469,6 +1466,21 @@ function emitShift(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'zero'
 	sel.join(done, r: ins.dst)
 end 'emitShift'
+
+// emitShiftInWord is x shifted by a count below 64, with the check of a checked left shift.
+function emitShiftInWord(mutates sel Selector, ins ir.Instr, x MReg, count MReg) returns MReg
+	let left = ir.binOp(ins) == ir.BinOp.binShl
+	let unsigned = ir.binUnsigned(ins)
+	// x64's shift without BMI2 reads its count in cl, once for the shift and its check.
+	if sel.arch == ast.TargetArch.x64 and not sel.avx2() then sel.copy(x64PhysReg(rcx), src: count)
+	let shifted = shiftedBy(sel, left: left, unsigned: unsigned, x: x, count: count)
+	if left and ir.binHasFail(ins) 'verify'
+		let back = shiftedBy(sel, left: false, unsigned: unsigned, x: shifted, count: count)
+		sel.compare(back, b: x)
+		sel.failTo(MCond.notEqual, block: ir.binFail(ins).unwrap())
+	end 'verify'
+	return shifted
+end 'emitShiftInWord'
 
 // shiftedBy is x shifted by count, a direction and a sign picking the shift.
 function shiftedBy(mutates sel Selector, left bool, unsigned bool, x MReg, count MReg) returns MReg
@@ -1739,7 +1751,6 @@ function emitCallRuntime(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 		boxedString(call) then emitBoxedString(sel, fn: fn, ins: ins, call: call)
 		failing(failure) then emitFailingCall(sel, fn: fn, ins: ins, failure: failure)
 		entry then sel.callWords(fn, symbol: ir.rtSymbol(ir.callRuntimeSymbol(ins)), start: start, count: ir.callRuntimeArgsCount(ins), dst: ins.dst)
-		writeWord(width) then emitWriteWord(sel, fn: fn, ins: ins, width: width)
 		inPlace(entry, keeps, size) then emitInPlace(sel, fn: fn, ins: ins, entry: entry, keeps: keeps, size: size)
 	end 'shape'
 end 'emitCallRuntime'
@@ -1800,14 +1811,6 @@ function emitFailingCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, f
 	sel.takeResult(ins.dst, float: false)
 end 'emitFailingCall'
 
-// emitWriteWord stores a word of width bytes over a byte array's bytes at the index, as one store: the lowering checked the
-// room, or the checker proved it.
-function emitWriteWord(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, width Count)
-	let start = ir.callRuntimeArgsStart(ins)
-	let at = sel.arrayElementAddress(argAt(fn, start: start, index: 0), index: argAt(fn, start: start, index: 1), shift: 0)
-	sel.storeWidth(at, src: argAt(fn, start: start, index: 2), bytes: width)
-end 'emitWriteWord'
-
 // emitInPlace writes an entry in place, its slow path the panic of the call's failure where it names one, and the entry
 // otherwise.
 function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry InPlaceEntry, keeps bool, size Count)
@@ -1832,7 +1835,6 @@ function emitInPlace(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, entry
 		recordsElem then emitRecordAt(sel, box: box, index: index, slow: slow, done: done, keeps: keeps, bytes: size)
 		recordsOpen then emitRecordsOpen(sel, fn: fn, start: start, box: box, index: index, slow: slow, done: done, keeps: keeps, bytes: size)
 		bytesGet then emitBytesGet(sel, box: box, index: index, slow: slow, done: done, keeps: keeps)
-		bytesSet then emitBytesSet(sel, fn: fn, start: start, box: box, index: index, slow: slow, done: done)
 		arrayInsert then emitArrayInsert(sel, fn: fn, start: start, box: box, index: index, slow: slow, done: done)
 		bytesInsert then emitBytesInsert(sel, fn: fn, start: start, box: box, index: index, slow: slow, done: done)
 		appendWord then emitAppendWord(sel, box: box, word: index, slow: slow, done: done, width: size)
@@ -1916,8 +1918,7 @@ function ownedBefore(fn ir.IrFunction, defs DefAtList, first Count, at Count) re
 		boxReply or
 		boxedString or
 		failing or
-		entry or
-		writeWord gives false
+		entry gives false
 	end 'shape'
 	if not grows then return Option.none
 	return Option.some(d as Count)
@@ -1986,7 +1987,6 @@ function growsInPlace(entry InPlaceEntry) returns bool
 		stringsElem or
 		recordsElem or
 		bytesGet or
-		bytesSet or
 		stringByteAt gives false
 	end 'entry'
 end 'growsInPlace'
@@ -2039,12 +2039,6 @@ function emitRecordsOpen(mutates sel Selector, fn ir.IrFunction, start Count, bo
 	sel.reach(done, value: at, keeps: keeps)
 end 'emitRecordsOpen'
 
-function emitBytesSet(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID)
-	let data = sel.elementBuffer(box, index: index, slow: slow)
-	sel.storeIndexedByte(data, index: index, src: argAt(fn, start: start, index: 2))
-	sel.jumpBare(done)
-end 'emitBytesSet'
-
 function emitArrayInsert(mutates sel Selector, fn ir.IrFunction, start Count, box MReg, index MReg, slow MBlockID, done MBlockID)
 	let data = sel.pushInPlace(fn, start: start, box: box, index: index, slow: slow)
 	sel.storeIndexedWord(data, index: index, src: argAt(fn, start: start, index: 2))
@@ -2067,7 +2061,7 @@ function emitAppendWord(mutates sel Selector, box MReg, word MReg, slow MBlockID
 	sel.branchTo(MCond.above, block: slow)
 	sel.store(box, disp: imm32Of(arrayLengthOffset), src: room)
 	let at = sel.arrayElementAddress(box, index: length, shift: 0)
-	sel.storeWidth(at, src: word, bytes: width)
+	sel.storeWidth(at, src: word, width: ir.rawWidthOfBytes(width))
 	sel.grew(done)
 end 'emitAppendWord'
 
@@ -3119,16 +3113,22 @@ function selectModuleFunction(mutates sel Selector, p ast.Project, mutates ms as
 	selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: linkage.symbol, instance: linkage.instance, closure: false, errs: errs)
 end 'selectModuleFunction'
 
-// x64StoreOfWidth is the x64 store of the low bytes bytes of a register, 2, 4 or 8.
-function x64StoreOfWidth(bytes Count) returns X64Form
-	if bytes == 2 then return X64Form.storeBaseDispReg16
-	if bytes == 4 then return X64Form.storeBaseDispReg32
-	return X64Form.storeBaseDispReg
+// x64StoreOfWidth is the x64 store of the low bytes of a register that width holds.
+function x64StoreOfWidth(width ir.RawWidth) returns X64Form
+	return match width 'width'
+		width8 gives X64Form.storeBaseDispReg8
+		width16 gives X64Form.storeBaseDispReg16
+		width32 gives X64Form.storeBaseDispReg32
+		width64 gives X64Form.storeBaseDispReg
+	end 'width'
 end 'x64StoreOfWidth'
 
-// arm64StoreOfWidth is the arm64 store of the low bytes bytes of a register, 2, 4 or 8.
-function arm64StoreOfWidth(bytes Count) returns Arm64Form
-	if bytes == 2 then return Arm64Form.strhOff
-	if bytes == 4 then return Arm64Form.str32Off
-	return Arm64Form.str64Off
+// arm64StoreOfWidth is the arm64 store of the low bytes of a register that width holds.
+function arm64StoreOfWidth(width ir.RawWidth) returns Arm64Form
+	return match width 'width'
+		width8 gives Arm64Form.strbOff
+		width16 gives Arm64Form.strhOff
+		width32 gives Arm64Form.str32Off
+		width64 gives Arm64Form.str64Off
+	end 'width'
 end 'arm64StoreOfWidth'

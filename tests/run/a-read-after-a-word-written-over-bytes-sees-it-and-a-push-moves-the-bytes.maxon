@@ -1,0 +1,62 @@
+// A read after a word or a byte written over the same bytes sees what was written, at each width and across the words'
+// edges, and a loop that pushes onto an array it writes reads that array's length and bytes again.
+//> 5913265740253801555 136 119 102 207 4 3 2 1 80 174 81 54 114 114 38 32 0 0 0 0 0 0 0 0
+//> 460 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 255 2
+
+typealias Words = Array with Word64
+
+function shown(bytes ByteArray) returns String
+	var out = ""
+	for b in bytes 'each'
+		out = "{out} {b}"
+	end 'each'
+	return out
+end 'shown'
+
+function zeros(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	bytes.resize(count)
+	return bytes
+end 'zeros'
+
+function overlap(mutates b ByteArray) returns Word64
+	if b.count() < 24 then panic("short")
+	var acc = 0 as Word64
+	for i in 0 upto 3 'r'
+		b.writeWord64(0, value: 0x1122334455667788 as Word64)
+		acc = acc xor b.readWord64(1)
+		b.set(3, value: 0xEE)
+		acc = acc xor b.readWord64(0) xor (b.get(3) as Word64)
+		b.writeWord16(3, value: (0xABCD + i) as Word16)
+		acc = acc xor (b.get(3) as Word64) xor (b.get(4) as Word64) xor b.readWord64(0)
+		b.writeWord32(4, value: 0x01020304 as Word32)
+		acc = acc xor (b.get(4) as Word64) xor (b.readWord16(3) as Word64) xor (b.readWord32(2) as Word64)
+		b.writeWord64(8, value: acc)
+		acc = acc xor b.readWord64(5)
+	end 'r'
+	return acc
+end 'overlap'
+
+function lengths(mutates b ByteArray, mutates w Words) returns Count
+	var total = 0 as Count
+	var i = 0 as Count
+	while i + 8 <= b.count() and i < 1000 'w'
+		b.writeWord64(i, value: 0xFFFFFFFFFFFFFFFF as Word64)
+		total = try total + b.count() + w.count() otherwise 0
+		if i < w.count() then w.set(i, value: b.count() as Word64)
+		if i == 8 then w.push(b.count() as Word64)
+		if i == 16 then b.push(1)
+		i = i + 1
+	end 'w'
+	return total
+end 'lengths'
+
+function main() returns ExitCode
+	var bytes = zeros(24)
+	print("{overlap(bytes)}{shown(bytes)}\n")
+	var words = Words.create(0)
+	words.push(1)
+	var grown = zeros(24)
+	print("{lengths(grown, w: words)}{shown(grown)} {words.count()}\n")
+	return 0
+end 'main'

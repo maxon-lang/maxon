@@ -1,0 +1,146 @@
+// A shift whose count is proven below 64 is emitted with no test of its count; one whose count is not keeps the test, and
+// a count of 64 or more moves every bit out: 0, or -1 for a negative value shifted right. The counts reach each kind of
+// shift through parameters typed below and past 64, through a test before the shift, and round a loop that changes them.
+
+typealias Bits = bits(64)
+
+typealias InWord = int(0 to 63)
+
+typealias PastWord = int(0 to 64)
+
+typealias Signed = int(i64.min to i64.max)
+
+typealias Far = int(0 to 100)
+
+typealias Counts = Array with Count
+
+typealias InWords = Array with InWord
+
+typealias PastWords = Array with PastWord
+
+let pattern = 0x8000000000000005 as Bits
+
+function typed(n Count)
+	print("typed {pattern shl n} {pattern shr n} {(-9 as Signed) shr n}\n")
+end 'typed'
+
+function typedPast(n PastWord)
+	print("past {pattern shl n} {pattern shr n} {(-9 as Signed) shr n}\n")
+end 'typedPast'
+
+function typedInWord(n InWord)
+	print("in {pattern shl n} {pattern shr n} {(-9 as Signed) shr n}\n")
+	print("checked {try (2 as Count) shl n otherwise 7} {try (3 as Count) shl n otherwise 7} {try (-2 as Signed) shl n otherwise 7} {try (3 as Signed) shl n otherwise 7}\n")
+end 'typedInWord'
+
+function tested(n Count)
+	if n < 64 'left'
+		print("tested {pattern shl n} {pattern shr n} {(-9 as Signed) shr n}\n")
+	end 'left' else 'out'
+		print("tested out\n")
+	end 'out'
+end 'tested'
+
+function testedPast(n Count)
+	if n <= 65 'near'
+		print("near {pattern shl n} {pattern shr n} {(-9 as Signed) shr n}\n")
+	end 'near'
+end 'testedPast'
+
+function onePath(n PastWord, small bool) returns Bits
+	if small 'small'
+		if n > 63 then return 1
+	end 'small'
+	return pattern shl n
+end 'onePath'
+
+function changedLater(rounds InWord) returns Bits
+	var n = 1 as PastWord
+	var out = pattern
+	for _ in 0 upto rounds 'rounds'
+		out = out shl n
+		n = 64
+	end 'rounds'
+	return out
+end 'changedLater'
+
+function summedWithin() returns Bits
+	var n = 0 as Far
+	var out = 0 as Bits
+	for _ in 0 upto 7 'rounds'
+		out = out xor (pattern shl n)
+		n = n + 8
+	end 'rounds'
+	return out
+end 'summedWithin'
+
+function summedPast() returns Bits
+	var n = 0 as Far
+	var out = 0 as Bits
+	for _ in 0 upto 10 'rounds'
+		out = out xor (pattern shr n)
+		n = n + 8
+	end 'rounds'
+	return out
+end 'summedPast'
+
+// The shift may be computed before the loop, where its count is not below 64 and nothing reads it.
+function guarded(n Count, rounds Count) returns Bits
+	var out = 0 as Bits
+	for i in 0 upto rounds 'rounds'
+		if n < 64 then out = out xor (pattern shl n) xor i as Bits
+	end 'rounds'
+	return out
+end 'guarded'
+
+function main() returns ExitCode
+	let counts = [0, 63, 64, 65, 18446744073709551615] as Counts
+	for n in counts 'every'
+		typed(n)
+		tested(n)
+		testedPast(n)
+		print("guarded {guarded(n, rounds: 3)}\n")
+	end 'every'
+	for n in [0, 63, 64] as PastWords 'past'
+		typedPast(n)
+		print("paths {onePath(n, small: true)} {onePath(n, small: false)}\n")
+	end 'past'
+	for n in [0, 1, 63] as InWords 'in'
+		typedInWord(n)
+	end 'in'
+	print("loops {changedLater(1)} {changedLater(2)} {summedPast()} {summedWithin()}\n")
+	return 0
+end 'main'
+
+//> typed 9223372036854775813 9223372036854775813 -9
+//> tested 9223372036854775813 9223372036854775813 -9
+//> near 9223372036854775813 9223372036854775813 -9
+//> guarded 9223372036854775814
+//> typed 9223372036854775808 1 -1
+//> tested 9223372036854775808 1 -1
+//> near 9223372036854775808 1 -1
+//> guarded 9223372036854775811
+//> typed 0 0 -1
+//> tested out
+//> near 0 0 -1
+//> guarded 0
+//> typed 0 0 -1
+//> tested out
+//> near 0 0 -1
+//> guarded 0
+//> typed 0 0 -1
+//> tested out
+//> guarded 0
+//> past 9223372036854775813 9223372036854775813 -9
+//> paths 9223372036854775813 9223372036854775813
+//> past 9223372036854775808 1 -1
+//> paths 9223372036854775808 9223372036854775808
+//> past 0 0 -1
+//> paths 1 0
+//> in 9223372036854775813 9223372036854775813 -9
+//> checked 2 3 -2 3
+//> in 10 4611686018427387906 -5
+//> checked 4 6 -4 6
+//> in 9223372036854775808 1 -1
+//> checked 7 7 7 7
+//> loops 10 0 9259542123273814149 9224784930855519493

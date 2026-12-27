@@ -303,9 +303,11 @@ with its `Width`): the checked row fails with `ArrayError.indexOutOfBounds` unle
 the last byte as a read does, and the twin, which the range analysis proves, tests nothing; each changes no count (`countKeep`).
 An append only grows the count (`countGrow`), which the analysis follows as a push's. The checker holds all six to an array of
 bytes (`checkWordReadArgs`). A write is the runtime entry `rt.bytes.writeWord` and an append `rt.bytes.appendWord` in its
-little-endian order, the entry the library's ordered append calls (`maxon-bin/ir/words.maxon`), and the backend writes both in place
-where the width is a constant (`ir.writtenInPlace`, `emitCallRuntime`): a write is one store of the width at the buffer plus
-`at` (`mov` of 16, 32 or 64 bits on x64, `strh`, `str w` and `str x` on arm64), and an append loads the length and the capacity,
+little-endian order, the entry the library's ordered append calls (`maxon-bin/ir/words.maxon`). A write becomes, in a native
+build, the read of the array's buffer and one store of the width at the buffer plus `at` (`opt/buffers.maxon`; `mov` of 16, 32
+or 64 bits on x64, `strh`, `str w` and `str x` on arm64), so a loop that only writes words and elements reads the buffer once,
+before it. The backend writes an append in place where the width is a constant (`ir.writtenInPlace`, `emitCallRuntime`): it
+loads the length and the capacity,
 calls the entry only where the length plus the width passes the capacity, and otherwise stores the new length and the word where
 the old length ended. Eight appends of a 4-byte word into a new 32-byte array take 8.2 ns where the library's
 `appendOrderedWord`, which called the entry for each, took 23.5; it now takes the same path.

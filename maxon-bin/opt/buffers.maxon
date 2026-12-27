@@ -1,15 +1,26 @@
 // The split of a native build's element accesses: an element read, the address of an element and a byte of a byte array
 // each read the address of the array's elements from its box before they reach the element, and each becomes that read
 // (Buffer, or StrBytes for a String's bytes) and the access at the index of the address it gives (ElemAt, ElemAddrAt,
-// ByteAt, WordAt). The address is then a value
-// as any read gives: common subexpression elimination reads it once for the accesses of the array that no write outside
-// the elements of arrays separates (motion.maxon), as in `a[i] = a[i] + x`, and loop-invariant code motion moves it out
-// of a loop that changes no array's box. The interpreter runs the accesses whole, as the expansion makes them.
+// ByteAt, WordAt). A proven word write (rt.bytes.writeWord) becomes the Buffer too, and a store of its width through the
+// address of its byte (ElemAddrAt), which is a store of an element to what reads this form (motion.maxon). The address is
+// then a value as any read gives: common subexpression elimination reads it once for the accesses of the array that no
+// write outside the elements of arrays separates (motion.maxon), as in `a[i] = a[i] + x`, and loop-invariant code motion
+// moves it out of a loop that changes no array's box. The interpreter runs the accesses whole, as the expansion and the
+// lowering make them.
+//
+// A function's source form (sourceOf) has its word writes alone split (SplitScope), so that E5001's test of it selects
+// the store that the build makes rather than a call, which values live across would be in memory for.
 //
 // The cost is one pass over the instructions of a function that accesses an element, each moved once.
 //
 // The accesses then take what their index is the sum or difference of with a constant as their displacement (displace),
 // once the flow of the split function says where each index is defined.
+
+// SplitScope is which accesses a split splits: every one of a native build's, or the word writes of a source form.
+export enum SplitScope
+	everyAccess
+	wordWrites
+end 'SplitScope'
 
 export type BufferSplit
 	var rw as Rewriting
@@ -24,21 +35,24 @@ export type BufferSplit
 	var stringBox as Array with Count
 	var paramBox as Array with Count
 	var paramOfReg as Array with Count
+	// The constants of a function with a word write, by register, that are at most a word's bytes: a word write states its
+	// width by one, which the lowering wrote.
+	var widthOfReg as table.IntMap with Count
 
 	export static function new() returns BufferSplit
-		return BufferSplit{rw: Rewriting.new(), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
+		return BufferSplit{rw: Rewriting.new(), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0), widthOfReg: table.IntMap.new()}
 	end 'new'
 
-	// split splits the element accesses of f, and says whether it had one. Its instructions are held while the walk writes
-	// f's anew, and nothing between can fail or read f's instructions, so f is never left without them.
-	export function split(mutates self, mutates f ir.IrFunction) returns bool
+	// split splits the accesses of f that scope names, and says whether it had one. Its instructions are held while the walk
+	// writes f's anew, and nothing between can fail or read f's instructions, so f is never left without them.
+	export function split(mutates self, mutates f ir.IrFunction, scope SplitScope) returns bool
 		accesses.clear()
-		if not accessesElement(f) then return false
-		self.findParamReads(f)
+		if not splitsAny(f, scope: scope) then return false
+		self.findOperands(f)
 		var old = rw.begin(f)
 		for x in old.drain() 'instrs'
 			rw.reach(f, x: x)
-			if self.splitInto(f, x: x) 'made'
+			if self.splitInto(f, x: x, scope: scope) 'made'
 				self.noteAccess(f)
 			end 'made' else 'kept'
 				f.instrs.push(x)
@@ -70,10 +84,10 @@ export type BufferSplit
 		return any
 	end 'displace'
 
-	// splitInto writes the instruction x after f's instructions, split, where it is an element access, and says whether it
-	// was; the caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is
-	// a copy.
-	function splitInto(mutates self, mutates f ir.IrFunction, x ir.Instr) returns bool
+	// splitInto writes the instruction x after f's instructions, split, where scope splits it, and says whether it did; the
+	// caller writes any other instruction as it is, moved there, since a value held in place that a call consumes is a copy.
+	function splitInto(mutates self, mutates f ir.IrFunction, x ir.Instr, scope SplitScope) returns bool
+		if not splits(x, scope: scope) then return false
 		let op = x.op
 		let dst = x.dst
 		let src = x.a
@@ -92,12 +106,14 @@ export type BufferSplit
 		end 'byte' else if op == ir.Opcode.opLoadWord 'word'
 			let data = self.bytesOf(f, src: src, of: ir.loadWordOf(x))
 			f.instrs.push(ir.newWordAt(dst, data: data, index: index, width: ir.rawWidthOfBits(ir.loadWordWidth(x)), disp: ir.noDisplacement))
-		end 'word' else if splitsStringByte(x) 'string'
+		end 'word' else if isProvenWordWrite(x) 'write'
+			self.storeWordOf(f, x: x)
+		end 'write' else if splitsStringByte(x) 'string'
 			let data = self.stringBytes(f, src: src)
 			f.instrs.push(ir.newByteAt(dst, data: data, index: index, disp: ir.noDisplacement))
-		end 'string' else 'other'
-			return false
-		end 'other'
+		end 'string' else 'unhandled'
+			panic("opt: an access that the split does not write")
+		end 'unhandled'
 		return true
 	end 'splitInto'
 
@@ -117,17 +133,48 @@ export type BufferSplit
 		return data
 	end 'stringBytes'
 
-	// findParamReads sets paramOfReg to the parameter each register of f reads, and leaves no box chosen.
-	function findParamReads(mutates self, f ir.IrFunction)
+	// storeWordOf writes the word write x after f's instructions as the buffer of its byte array, the address of the byte at
+	// its index, and the store of its word there.
+	function storeWordOf(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		let box = ir.callRuntimeArg(f, x: x, i: wordWriteBoxOperand)
+		let index = ir.callRuntimeArg(f, x: x, i: wordWriteIndexOperand)
+		let value = ir.callRuntimeArg(f, x: x, i: wordWriteValueOperand)
+		let width = widthOfReg.expect(ir.regIndex(ir.callRuntimeArg(f, x: x, i: wordWriteWidthOperand)), what: "constant width of a word write")
+		let data = buffer(f, src: box)
+		let address = f.newReg(ir.IrKind.kindScalar)
+		f.instrs.push(ir.newElemAddrAt(address, data: data, index: index, shift: ir.byteElementShift, disp: ir.noDisplacement))
+		self.noteAccess(f)
+		f.instrs.push(ir.newStoreRaw(address, src: value, width: ir.rawWidthOfBytes(width)))
+	end 'storeWordOf'
+
+	// findOperands sets paramOfReg to the parameter each register of f reads and, where f writes a word, widthOfReg to the
+	// widths its constants state, and leaves no box chosen.
+	function findOperands(mutates self, f ir.IrFunction)
 		stringBox.clear()
 		paramBox.clear()
 		paramOfReg.clear()
 		paramOfReg.resize(f.regs.count())
+		var writesWord = false
 		for k in 0 upto f.instrs.count() 'instrs'
-			if f.instrAt(k).op != ir.Opcode.opLoadParam then continue 'instrs'
-			try paramOfReg.set(ir.regIndex(f.instrAt(k).dst), value: table.successor(ir.loadParamParam(f.instrAt(k)))) otherwise panic("opt: a register past the function's")
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opLoadParam 'param'
+				try paramOfReg.set(ir.regIndex(x.dst), value: table.successor(ir.loadParamParam(x))) otherwise panic("opt: a register past the function's")
+			end 'param' else if isProvenWordWrite(x) 'write'
+				writesWord = true
+			end 'write'
 		end 'instrs'
-	end 'findParamReads'
+		if writesWord then self.findWidths(f)
+	end 'findOperands'
+
+	function findWidths(mutates self, f ir.IrFunction)
+		widthOfReg = table.IntMap.new()
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if x.op != ir.Opcode.opConst then continue 'instrs'
+			let value = ir.constValue(x)
+			if value > 0 and value <= ir.wordBytes as ir.Word then widthOfReg.insert(ir.regIndex(x.dst), value: value as Count)
+		end 'instrs'
+	end 'findWidths'
 
 	// bytesOf is the address of the bytes of src, an array or a byte array or a String as of says.
 	function bytesOf(mutates self, mutates f ir.IrFunction, src ir.Reg, of ir.Collection) returns ir.Reg
@@ -143,6 +190,20 @@ let noStringBox = 0 as Count
 
 // readsNoParam is what paramOfReg holds for a register that reads no parameter.
 let readsNoParam = 0 as Count
+
+// The operands of rt.bytes.writeWord: the byte array, the index of the word's first byte, the word and its width in bytes.
+let wordWriteBoxOperand = 0 as Count
+
+let wordWriteIndexOperand = 1 as Count
+
+let wordWriteValueOperand = 2 as Count
+
+let wordWriteWidthOperand = 3 as Count
+
+// isProvenWordWrite is whether x writes a word over a byte array's bytes where the room was checked or proved.
+function isProvenWordWrite(x ir.Instr) returns bool
+	return ir.isProvenCall(x) and ir.callRuntimeSymbol(x) == ir.Rt.rtBytesWriteWord
+end 'isProvenWordWrite'
 
 // boxAt is the frame box of f, at place at of boxes, that the address of a String's bytes is written to, made the first
 // time it is asked for.
@@ -188,16 +249,21 @@ function buffer(mutates f ir.IrFunction, src ir.Reg) returns ir.Reg
 	return data
 end 'buffer'
 
-// accessesElement is whether f has an element access that the split splits.
-function accessesElement(f ir.IrFunction) returns bool
+// splitsAny is whether f has an instruction that a split of scope splits.
+function splitsAny(f ir.IrFunction, scope SplitScope) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
-		let op = f.instrs.get(k).op
-		if op == ir.Opcode.opElemLoad or op == ir.Opcode.opElemAddr or op == ir.Opcode.opLoadWord or splitsByte(f.instrs.get(k)) or splitsStringByte(f.instrs.get(k)) 'found'
-			return true
-		end 'found'
+		if splits(f.instrAt(k), scope: scope) then return true
 	end 'instrs'
 	return false
-end 'accessesElement'
+end 'splitsAny'
+
+// splits is whether a split of scope splits x.
+function splits(x ir.Instr, scope SplitScope) returns bool
+	return match scope 'scope'
+		everyAccess gives x.op == ir.Opcode.opElemLoad or x.op == ir.Opcode.opElemAddr or x.op == ir.Opcode.opLoadWord or splitsByte(x) or splitsStringByte(x) or isProvenWordWrite(x)
+		wordWrites gives isProvenWordWrite(x)
+	end 'scope'
+end 'splits'
 
 // splitsStringByte is whether x reads a byte of a String. It becomes the address of the String's bytes (strbytes: its
 // first word, or a frame box its words are written to where it holds its bytes in them) and the byte at the index of it,

@@ -440,42 +440,47 @@ function wasmMulHigh(mutates e WasmFn, left ir.Reg, right ir.Reg, unsigned bool)
 end 'wasmMulHigh'
 
 // wasmShift writes a shift of the left by the right, which is not negative: a count past the word gives what every bit leaving
-// gives, 0 or the sign, and a checked left shift fails where a bit that is not 0, or the sign, leaves.
+// gives, 0 or the sign, and a checked left shift fails where a bit that is not 0, or the sign, leaves. wasm's own shifts take
+// their count modulo 64, so only a count proven below it is not tested.
 function wasmShift(mutates e WasmFn, x ir.Instr)
 	let left = ir.binOp(x) == ir.BinOp.binShl
 	let unsigned = ir.binUnsigned(x)
+	let proven = ir.binProven(x)
 	let l = ir.binLeft(x)
 	let r = ir.binRight(x)
-	if left 'left'
-		e.word(0)
+	if left or unsigned 'emptied'
+		if not proven then e.word(0)
 		e.get(l)
 		e.get(r)
-		e.body.i64Shl()
-		wasmCountPast(e, count: r)
-		e.body.select()
-	end 'left' else if unsigned 'logical'
-		e.word(0)
+		if left 'left'
+			e.body.i64Shl()
+		end 'left' else 'logical'
+			e.body.i64ShrU()
+		end 'logical'
+		if not proven 'past'
+			wasmCountPast(e, count: r)
+			e.body.select()
+		end 'past'
+	end 'emptied' else 'arithmetic'
 		e.get(l)
+		if not proven then e.word(wasmWordBits - 1)
 		e.get(r)
-		e.body.i64ShrU()
-		wasmCountPast(e, count: r)
-		e.body.select()
-	end 'logical' else 'arithmetic'
-		e.get(l)
-		e.word(wasmWordBits - 1)
-		e.get(r)
-		wasmCountPast(e, count: r)
-		e.body.select()
+		if not proven 'past'
+			wasmCountPast(e, count: r)
+			e.body.select()
+		end 'past'
 		e.body.i64ShrS()
 	end 'arithmetic'
 	e.set(x.dst)
 	if left and ir.binHasFail(x) 'checked'
-		wasmCountPast(e, count: r)
-		e.body.beginIfOf(WasmValType.i32)
-		e.get(l)
-		e.word(0)
-		e.body.i64Ne()
-		e.body.elseClause()
+		if not proven 'past'
+			wasmCountPast(e, count: r)
+			e.body.beginIfOf(WasmValType.i32)
+			e.get(l)
+			e.word(0)
+			e.body.i64Ne()
+			e.body.elseClause()
+		end 'past'
 		e.get(x.dst)
 		e.get(r)
 		if unsigned 'logical'
@@ -485,7 +490,7 @@ function wasmShift(mutates e WasmFn, x ir.Instr)
 		end 'arithmetic'
 		e.get(l)
 		e.body.i64Ne()
-		e.body.endOp()
+		if not proven then e.body.endOp()
 		wasmFailWhen(e, block: ir.binFail(x).unwrap())
 	end 'checked'
 end 'wasmShift'
@@ -1706,17 +1711,6 @@ function wasmFreeze(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
 	end 'string'
 end 'wasmFreeze'
 
-// wasmWriteWord stores the low width bytes of the third operand over a byte array's bytes at the second.
-function wasmWriteWord(mutates e WasmFn, f ir.IrFunction, x ir.Instr, width Count)
-	let start = ir.callRuntimeArgsStart(x)
-	wasmData(e, array: f.argAt(start))
-	e.get(f.argAt(table.successor(start)))
-	e.body.i64Add()
-	e.wrap()
-	e.get(f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")))
-	e.body.memory(wasmStoreOfBytes(width), offset: 0)
-end 'wasmWriteWord'
-
 // wasmLessThanLength pushes, as an i32, whether the index is below the length that the box of an array holds.
 function wasmBelow(mutates e WasmFn, box ir.Reg, index ir.Reg)
 	e.get(index)
@@ -1760,8 +1754,7 @@ function wasmInPlaceCondition(mutates e WasmFn, f ir.IrFunction, entry InPlaceEn
 		arrayElem or
 		stringsElem or
 		recordsElem or
-		bytesGet or
-		bytesSet then wasmBelow(e, box: box, index: index)
+		bytesGet then wasmBelow(e, box: box, index: index)
 		stringsOpen or
 		recordsOpen or
 		arrayInsert or
@@ -1798,7 +1791,6 @@ function wasmInPlaceFast(mutates e WasmFn, f ir.IrFunction, x ir.Instr, entry In
 		stringsOpen then wasmElementOpen(e, box: box, index: index, bytes: stringValueBytes, keeps: keeps, dst: x.dst)
 		recordsOpen then wasmElementOpen(e, box: box, index: index, bytes: size, keeps: keeps, dst: x.dst)
 		bytesGet then wasmByteRead(e, box: box, index: index, keeps: keeps, dst: x.dst)
-		bytesSet then wasmByteWrite(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")))
 		arrayInsert then wasmInsert(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), bytes: wordBytes)
 		bytesInsert then wasmInsert(e, box: box, index: index, value: f.argAt(try start + 2 otherwise panic("backend: an argument past the pool")), bytes: 1)
 		appendWord then wasmAppend(e, box: box, word: index, width: size)
@@ -1837,20 +1829,13 @@ function wasmByteRead(mutates e WasmFn, box ir.Reg, index ir.Reg, keeps bool, ds
 	e.set(dst)
 end 'wasmByteRead'
 
-function wasmByteWrite(mutates e WasmFn, box ir.Reg, index ir.Reg, value ir.Reg)
-	wasmElementPlace(e, box: box, index: index, bytes: 1)
-	let at = e.pushAddressOf(e.tempC, disp: 0)
-	e.get(value)
-	e.body.memory(WasmMemOp.i64Store8, offset: at)
-end 'wasmByteWrite'
-
 // wasmInsert counts an element at the end and stores the value in it.
 function wasmInsert(mutates e WasmFn, box ir.Reg, index ir.Reg, value ir.Reg, bytes Count)
 	wasmCountOne(e, box: box, index: index)
 	wasmElementPlace(e, box: box, index: index, bytes: bytes)
 	let at = e.pushAddressOf(e.tempC, disp: 0)
 	e.get(value)
-	e.body.memory(wasmStoreOfBytes(bytes), offset: at)
+	e.body.memory(wasmStoreOf(ir.rawWidthOfBytes(bytes)), offset: at)
 end 'wasmInsert'
 
 // wasmAppend appends a word of width bytes where the room past the length holds it: the length grows by the width and the word
@@ -1868,7 +1853,7 @@ function wasmAppend(mutates e WasmFn, box ir.Reg, word ir.Reg, width Count)
 	e.body.i64Add()
 	e.wrap()
 	e.get(word)
-	e.body.memory(wasmStoreOfBytes(width), offset: 0)
+	e.body.memory(wasmStoreOf(ir.rawWidthOfBytes(width)), offset: 0)
 end 'wasmAppend'
 
 function wasmStringRead(mutates e WasmFn, box ir.Reg, index ir.Reg, keeps bool, dst ir.Reg)
@@ -1951,7 +1936,6 @@ function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, 
 		freeze then wasmFreeze(e, f: f, x: x)
 		failing(failure) then wasmPanicAt(e, u: u, f: f, failure: failure)
 		entry then wasmEntryCall(e, f: f, x: x)
-		writeWord(width) then wasmWriteWord(e, f: f, x: x, width: width)
 		inPlace(entry, keeps, size) then wasmInPlace(e, u: u, f: f, x: x, entry: entry, keeps: keeps, size: size, owned: owned)
 	end 'shape'
 end 'wasmCallRuntime'

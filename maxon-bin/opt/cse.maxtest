@@ -303,3 +303,49 @@ test 'a check that reads a comparison its path decides still says that it passed
 	let cse = eliminated(f)
 	if cse.merged != 1 then panic("{cse.merged} instructions merged: the second of two equal checked sums cannot fail")
 end 'a check that reads a comparison its path decides still says that it passed'
+
+// shiftedTwice is a function that shifts x by one count in a block that a branch alone enters and again in the block that
+// one jumps to, each shift proven where the flags say. The count is the branch's own condition where known says so, which
+// the path then knows, so the first shift is written again with its number.
+function shiftedTwice(mutates p ast.Project, firstProven bool, secondProven bool, known bool) returns ir.IrFunction
+	var s = TwoWords.start(p)
+	let first = s.b.block()
+	let second = s.b.block()
+	let other = s.b.block()
+	let nonZero = s.b.cmp(s.entry, op: ir.CmpOp.cmpNe, left: s.y, right: s.x)
+	s.b.branchWith(s.entry, cond: nonZero, ifTrue: first, trueArgs: ir.RegList.create(0), ifFalse: other, falseArgs: ir.RegList.create(0))
+	let count = nonZero if known else s.y
+	let early = shiftedBy(s.b.b, block: first, value: s.x, count: count, proven: firstProven)
+	s.b.jumpTo(first, target: second, args: ir.RegList.create(0))
+	let late = shiftedBy(s.b.b, block: second, value: s.x, count: count, proven: secondProven)
+	let sum = s.b.bin(second, op: ir.BinOp.binAdd, left: early, right: late, fail: ir.noBlock)
+	s.b.b.terminate(second, t: ir.newRet(sum))
+	s.b.returnsConstant(other, value: 0)
+	return s.b.b.finish()
+end 'shiftedTwice'
+
+function shiftedBy(mutates b ir.Builder, block ir.BlockID, value ir.Reg, count ir.Reg, proven bool) returns ir.Reg
+	let r = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(block, i: ir.newBin(r, op: ir.BinOp.binShl, left: value, right: count, unsigned: true, fail: ir.noBlock, proven: proven))
+	return r
+end 'shiftedBy'
+
+test 'a tested shift and a proven one of the same operands are one, tested unless both are proven, in the copy that took the kept one s place too'
+	var p = ir.irProject()
+	let either = [false, true]
+	for firstProven in either 'first'
+		for secondProven in either 'second'
+			for known in either 'known'
+				var f = shiftedTwice(p, firstProven: firstProven, secondProven: secondProven, known: known)
+				_ = eliminated(f)
+				var shifts = 0 as Count
+				for x in f.instrs 'instrs'
+					if x.op != ir.Opcode.opBin or ir.binOp(x) != ir.BinOp.binShl then continue 'instrs'
+					shifts = shifts + 1
+					if ir.binProven(x) != (firstProven and secondProven) then panic("first {firstProven}, second {secondProven}, known {known}: the shift that stands is proven: {ir.binProven(x)}")
+				end 'instrs'
+				if shifts != 1 then panic("first {firstProven}, second {secondProven}, known {known}: {shifts} shifts, not 1")
+			end 'known'
+		end 'second'
+	end 'first'
+end 'a tested shift and a proven one of the same operands are one, tested unless both are proven, in the copy that took the kept one s place too'

@@ -4,6 +4,9 @@ let elementReadSource = "typealias Counts = Array with Count\n\nfunction main() 
 
 let byteReadSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\tif 1 < bytes.count() then print(\"\{bytes.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
 
+// byteWriteSource stores a 0 over a byte that is 0, so that a plain build prints the same where the store goes elsewhere.
+let byteWriteSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\tif 1 < bytes.count() then bytes.set(1, value: 0)\n\tif 1 < bytes.count() then print(\"\{bytes.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
+
 let wordReadSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\tlet word = try bytes.readWord32(1) otherwise 9 as Word32\n\tprint(\"\{word\}\\n\")\n\treturn 0\nend 'main'\n"
 
 let wordWriteSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(16)\n\tbytes.truncate(8)\n\ttry bytes.writeWord32(1, value: 0) otherwise panic(\"inside\")\n\tif 1 < bytes.count() then print(\"\{bytes.get(1)\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -44,6 +47,7 @@ function plantedSource(plant AccessPlant) returns String
 	return match plant 'plant'
 		elementRead gives elementReadSource
 		byteRead gives byteReadSource
+		byteWrite gives byteWriteSource
 		wordRead gives wordReadSource
 		wordWrite gives wordWriteSource
 		elementRemove gives elementRemoveSource
@@ -57,6 +61,7 @@ function plantedViolation(plant AccessPlant) returns Count
 	return match plant 'plant'
 		elementRead or
 		byteRead or
+		byteWrite or
 		wordRead or
 		wordWrite or
 		elementRemove or
@@ -71,6 +76,7 @@ function plantedAccess(plant AccessPlant) returns ir.AccessKind
 		elementRead gives ir.AccessKind.elementRead
 		byteRead or
 		wordRead gives ir.AccessKind.byteRead
+		byteWrite gives ir.AccessKind.byteWrite
 		wordWrite gives ir.AccessKind.wordWrite
 		elementRemove gives ir.AccessKind.remove
 		emptyPop gives ir.AccessKind.pop
@@ -134,6 +140,14 @@ function sanitizerReport(made TestDirectory, name String) returns String
 	return (try reportText(made, name: name).split(newlineText).get(0) otherwise panic("sanitize: {name} writes no line")).clone()
 end 'sanitizerReport'
 
+// expectSanitizedRunsAsPlain compiles source as the programs label-plain and label-checked, on plain and on sanitized, and
+// holds the sanitized build to printing what the plain one prints, with no report of --sanitize.
+function expectSanitizedRunsAsPlain(made TestDirectory, plain SharedRuntime, sanitized SharedRuntime, label String, source String)
+	_ = plantedBuild(plain, made: made, name: "{label}-plain", source: source, plant: Option.none, debugInfo: false)
+	_ = plantedBuild(sanitized, made: made, name: "{label}-checked", source: source, plant: Option.none, debugInfo: false)
+	table.assertEqStr(cleanRun(made, name: "{label}-checked"), expected: cleanRun(made, name: "{label}-plain"), label: "what a sanitized build of {label} prints")
+end 'expectSanitizedRunsAsPlain'
+
 // plantedPrograms compiles source as the programs label-plain and label-checked, with no plant, on plain and on sanitized, and
 // as label-planted (plain) and label-caught (sanitized) with plant, and holds the sanitized build of the unplanted program to
 // printing what the plain one prints. It gives the planted program that the interpreter runs and what the unplanted one prints.
@@ -154,6 +168,7 @@ function plainPlanted(made TestDirectory, name String, plant AccessPlant, printe
 	match plant 'plant'
 		elementRead or
 		byteRead or
+		byteWrite or
 		wordRead or
 		wordWrite or
 		emptySlot then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
@@ -371,6 +386,10 @@ let elementReadFreedSource = "typealias Counts = Array with Count\n\nfunction ma
 // lentReadSource an element of an array in its own room, which a push after the read outgrows.
 let fieldReadSource = "type Item\n\tvar text as String\n\tvar n as Count\n\n\tstatic function make(consumes text String, n Count) returns Item\n\t\treturn Item\{text: text, n: n\}\n\tend 'make'\nend 'Item'\n\nfunction main() returns ExitCode\n\tvar item = Item.make(\"text held in a box of its own \{1\}\", n: 5)\n\titem.n = 7\n\tprint(\"\{item.n\}\\n\")\n\treturn 0\nend 'main'\n"
 
+let byteStoreSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(64)\n\tbytes.truncate(0)\n\tbytes.push(7)\n\tif 0 < bytes.count() then bytes.set(0, value: 9)\n\treturn 0\nend 'main'\n"
+
+let wordStoreSource = "function main() returns ExitCode\n\tvar bytes = ByteArray.create(64)\n\tbytes.truncate(8)\n\tbytes.push(7)\n\tif 8 <= bytes.count() then bytes.writeWord64(0, value: 9 as Word64)\n\treturn 0\nend 'main'\n"
+
 let lentReadSource = "typealias Counts = Array with Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create(2)\n\tcounts.truncate(0)\n\tcounts.push(7)\n\tcounts.push(11)\n\tif 1 < counts.count() 'read'\n\t\tprint(\"\{counts.get(1)\}\\n\")\n\t\tcounts.push(13)\n\tend 'read'\n\treturn 0\nend 'main'\n"
 
 // textCopySource, elementsCopySource, recordCopySource and unionCopySource clone a String, an array, a record and a union
@@ -410,6 +429,8 @@ function freedReadProgram(plant FreedReadPlant) returns String
 		arrayDrop gives elementReadFreedSource
 		bytesDrop gives bytesDropSource
 		bufferDrop gives bufferDropSource
+		byteStore gives byteStoreSource
+		wordStore gives wordStoreSource
 	end 'plant'
 end 'freedReadProgram'
 
@@ -449,6 +470,8 @@ function freedReadSaid(plant FreedReadPlant) returns FreedReadSaid
 		arrayDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Count=int(0 to 18446744073709551615)", detail: ": a read of a freed array", interpreted: Option.some(ir.doubleFreeViolation))
 		bytesDrop gives FreedReadSaid.freedBox("drop stdlib::Array with Byte=int(0 to 255)", detail: ": a read of a freed byte array", interpreted: Option.some(ir.doubleFreeViolation))
 		bufferDrop gives FreedReadSaid.freedBox("drop stdlib::Array with String", detail: ": a read of a freed array buffer", interpreted: Option.none)
+		byteStore or
+		wordStore gives FreedReadSaid.freedBox(plantedFunction, detail: ": a read of a freed byte array", interpreted: Option.some(ir.useAfterFreeViolation))
 	end 'plant'
 end 'freedReadSaid'
 
@@ -464,7 +487,9 @@ function plainFreedReadPlanted(made TestDirectory, name String, plain SharedRunt
 		textCopy or
 		elementsCopy or
 		recordCopy or
-		unionCopy then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
+		unionCopy or
+		byteStore or
+		wordStore then table.assertEqStr(cleanRun(made, name: name), expected: printed, label: "what a plain build of {plant.name} prints planted")
 		interfaceCopy then entryStopped(made, name: name, panicking: wildCallDeath())
 		recordDrop or
 		bufferCopy or
@@ -530,9 +555,7 @@ test 'a sanitized build of a loop with two checks that call the door and come ba
 	var made = TestDirectory.make("sanitize", of: "coldchecks")
 	let plain = runtimeSanitizing(made, sanitizes: false)
 	let sanitized = runtimeSanitizing(made, sanitizes: true)
-	_ = plantedBuild(plain, made: made, name: "order-plain", source: orderSource, plant: Option.none, debugInfo: false)
-	_ = plantedBuild(sanitized, made: made, name: "order-checked", source: orderSource, plant: Option.none, debugInfo: false)
-	table.assertEqStr(cleanRun(made, name: "order-checked"), expected: cleanRun(made, name: "order-plain"), label: "what a sanitized build prints of a loop whose live text holds the fill's byte")
+	expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "order", source: orderSource)
 	made.ended()
 end 'a sanitized build of a loop with two checks that call the door and come back runs as the plain build does'
 
@@ -680,7 +703,7 @@ let calleeModule = "lib"
 let calleeFunction = "second"
 
 // reportDoors are the entries of the runtime that a failed check of --sanitize calls.
-let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
+let reportDoors = [ir.Rt.rtSanitizeOutside, ir.Rt.rtSanitizeShift, ir.Rt.rtSanitizeEmpty, ir.Rt.rtSanitizeEmptyAddress, ir.Rt.rtSanitizeRead]
 
 // StagedProgram is a program of two modules compiled through the stages of a compile, whose run keeps what each module's inline
 // and emit made, and the text of its IR.
@@ -902,3 +925,27 @@ test 'the ownership verifier names a drop that is left out or made twice in the 
 	end 'plants'
 	made.ended()
 end 'the ownership verifier names a drop that is left out or made twice in the IR as lowered, and nothing without the plant'
+
+// shiftSource shifts by a count of 64 that a list gives, which no test covers. hoistedShiftSource shifts in a loop inside the
+// test of its count, where the optimizer computes the shift before the loop, for a count of 64 too.
+let shiftSource = "typealias Bits = bits(64)\n\ntypealias Far = int(0 to 200)\n\ntypealias Fars = Array with Far\n\nfunction main() returns ExitCode\n\tlet counts = [64] as Fars\n\tfor n in counts 'every'\n\t\tprint(\"\{(5 as Bits) shl n\}\\n\")\n\tend 'every'\n\treturn 0\nend 'main'\n"
+
+let hoistedShiftSource = "typealias Bits = bits(64)\n\ntypealias Far = int(0 to 200)\n\ntypealias Fars = Array with Far\n\nfunction main() returns ExitCode\n\tlet counts = [3, 64] as Fars\n\tfor n in counts 'every'\n\t\tvar out = 0 as Bits\n\t\tfor i in 0 upto counts.count() 'rounds'\n\t\t\tif n < 64 then out = out xor ((5 as Bits) shl n) xor i as Bits\n\t\tend 'rounds'\n\t\tprint(\"\{out\}\\n\")\n\tend 'every'\n\treturn 0\nend 'main'\n"
+
+test 'a shift wrongly proven below 64 is reported by a sanitized build as the interpreter reports it, and a proven shift that the optimizer computes above its test is not'
+	var made = TestDirectory.make("sanitize", of: "shifts")
+	let plain = runtimeSanitizing(made, sanitizes: false)
+	let sanitized = runtimeSanitizing(made, sanitizes: true)
+	let (planted, printed) = plantedPrograms(made, plain: plain, sanitized: sanitized, label: "shift", source: shiftSource, plant: Plant.shiftPlant)
+	table.assertEqStr(printed, expected: "0\n", label: "what a plain build of a shift by 64 prints")
+	// The processor reads the low bits of a count, so a plain build runs past the plant with a wrong word.
+	table.assertEqStr(cleanRun(made, name: "shift-planted"), expected: "5\n", label: "what a plain build of a shift wrongly proven prints")
+	let kind = ir.violationName(ir.provenShiftViolation)
+	let detail = "{ir.provenShiftSubject}64{ir.provenShiftViolationTail}"
+	table.assertEqStr(sanitizerReport(made, name: "shift-caught"), expected: "{sanitizerReportStart}{kind}{sanitizerSiteStart}{plantedFunction}: {detail}", label: "what a sanitized build reports of a shift wrongly proven")
+	let violation = interpretedViolationOf(planted, name: "shift-planted")
+	let found = "{interpretedViolationStart}{kind} in function {plantedFunction}"
+	if not violation.startsWith(found) or not violation.contains(detail) then panic("sanitize: the interpreter reports `{violation}` of a shift wrongly proven")
+	expectSanitizedRunsAsPlain(made, plain: plain, sanitized: sanitized, label: "hoisted", source: hoistedShiftSource)
+	made.ended()
+end 'a shift wrongly proven below 64 is reported by a sanitized build as the interpreter reports it, and a proven shift that the optimizer computes above its test is not'

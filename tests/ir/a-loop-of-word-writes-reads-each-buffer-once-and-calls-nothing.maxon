@@ -1,0 +1,41 @@
+// A word written at a proven place is a store through an element's address, so a loop that writes only such words and
+// elements reads the buffer of each of its three arrays once, before it (opt/licm.maxtest holds where the reads go).
+// expect-ir: spread has 3 buffer
+// expect-ir: spread has 1 storeraw.64
+// expect-ir: spread does not call rt.bytes.writeWord
+// expect-ir: halves has 1 storeraw.32
+// expect-ir: halves has 1 storeraw.16
+// expect-ir: halves does not call rt.bytes.writeWord
+
+typealias Slot = int(0 to 255) implements ElementIndex
+
+typealias SlotTable = FixedArray with 256 Word64
+
+typealias Places = FixedArray with 256 Slot
+
+function spread(table SlotTable, places Places, mutates bytes ByteArray)
+	if bytes.count() < 4096 then panic("too short")
+	for at in 0 upto 256 'places'
+		bytes.writeWord64(at * 8, value: table.get(places.get(at)))
+	end 'places'
+end 'spread'
+
+function halves(mutates bytes ByteArray, word Word32)
+	try bytes.writeWord32(1, value: word) otherwise return
+	try bytes.writeWord16(5, value: 7 as Word16) otherwise return
+end 'halves'
+
+function main() returns ExitCode
+	var table = SlotTable.create()
+	var places = Places.create()
+	var bytes = ByteArray.create(0)
+	bytes.resize(4096)
+	for at in 0 upto 256 'fill'
+		table.set(at, value: at as Word64)
+		places.set(at, value: (255 - at) as Slot)
+	end 'fill'
+	spread(table, places: places, bytes: bytes)
+	halves(bytes, word: 3 as Word32)
+	print("{try bytes.readWord64(800) otherwise 0} {try bytes.readWord32(1) otherwise 0}\n")
+	return 0
+end 'main'

@@ -1977,7 +1977,6 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			boxedString(call) then self.boxedString(f, x: x, call: call)
 			failing(failure) then self.failingCall(f, failure: failure, dst: x.dst)
 			entry then self.entryCall(f, x: x)
-			writeWord(width) then self.writeWord(f, start: start, width: width)
 			inPlace(entry, keeps, size) then self.inPlace(f, x: x, entry: entry, keeps: keeps, size: size)
 		end 'shape'
 	end 'visitCallRuntime'
@@ -2033,12 +2032,6 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return not self.halted()
 	end 'addLiteral'
 
-	// writeWord stores the low width bytes of the third operand over a byte array's bytes at the second.
-	function writeWord(mutates self, f ir.IrFunction, start Count, width Count)
-		let data = self.loadWord(ir.wrapAdd(self.argWord(f, start: start, at: 0), b: arrayDataOffset))
-		self.store(ir.wrapAdd(data, b: self.argWord(f, start: start, at: 1)), value: self.argWord(f, start: start, at: 2), width: widthOfBytes(width))
-	end 'writeWord'
-
 	// inPlace runs an entry written in place: its place, where it is there, and the slow path, the panic of the call's failure
 	// or the entry, where it is not.
 	function inPlace(mutates self, f ir.IrFunction, x ir.Instr, entry backend.InPlaceEntry, keeps bool, size Count)
@@ -2052,7 +2045,6 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			recordsElem gives self.elementIn(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
 			recordsOpen gives self.opened(box, index: index, bytes: size, keeps: keeps, dst: x.dst)
 			bytesGet gives self.byteGot(box, index: index, keeps: keeps, dst: x.dst)
-			bytesSet gives self.byteSet(box, index: index, byte: self.argWord(f, start: start, at: 2))
 			arrayInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width64, shift: wordElementShift)
 			bytesInsert gives self.inserted(box, index: index, value: self.argWord(f, start: start, at: 2), width: ir.RawWidth.width8, shift: 0)
 			appendWord gives self.appended(box, word: index, width: size)
@@ -2120,12 +2112,6 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		return true
 	end 'byteGot'
 
-	function byteSet(mutates self, box Count, index Count, byte Count) returns bool
-		if not self.below(box, index: index) then return false
-		self.store(ir.wrapAdd(self.dataOf(box), b: index), value: byte, width: ir.RawWidth.width8)
-		return true
-	end 'byteSet'
-
 	function inserted(mutates self, box Count, index Count, value Count, width ir.RawWidth, shift Count) returns bool
 		match consumes self.pushed(box, index: index) 'room'
 			some(data) then self.store(ir.wrapAdd(data, b: scaled(index, shift: shift)), value: value, width: width)
@@ -2140,7 +2126,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let room = ir.wrapAdd(length, b: width)
 		if room > self.loadWord(ir.wrapAdd(box, b: arrayCapacityOffset)) then return false
 		self.storeWord(lengthAt, value: room)
-		self.store(ir.wrapAdd(self.dataOf(box), b: length), value: word, width: widthOfBytes(width))
+		self.store(ir.wrapAdd(self.dataOf(box), b: length), value: word, width: ir.rawWidthOfBytes(width))
 		return true
 	end 'appended'
 
@@ -2196,18 +2182,6 @@ end 'CallInputs'
 let viewFromOperand = 1 as Count
 
 let viewLengthOperand = 2 as Count
-
-// widthOfBytes is the RawWidth of a word of bytes bytes, which a lowering gives as 2, 4 or 8.
-function widthOfBytes(bytes Count) returns ir.RawWidth
-	if bytes == halfWordBytes then return ir.RawWidth.width16
-	if bytes == quarterWordBytes then return ir.RawWidth.width32
-	if bytes == bytesPerWord then return ir.RawWidth.width64
-	panic("model: a word of {bytes} bytes")
-end 'widthOfBytes'
-
-let halfWordBytes = 2 as Count
-
-let quarterWordBytes = 4 as Count
 
 // errorRegOf is the register a call's error goes into, noReg for a call that throws none, as a kept result's is.
 function errorRegOf(err Option with ir.Reg) returns ir.Reg

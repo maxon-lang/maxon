@@ -824,6 +824,7 @@ let flagThrows = 8 as FlagBits
 // flagProven is on a CallRuntime of an entry that reads, writes, addresses or moves out an element at an index that the
 // checker or a check before it has proved inside the collection: its expansion, where it has one, is the access alone,
 // with no bounds check.
+// On a Bin it is on a shift whose count the checker has proved below 64, which is emitted with no test of its count.
 export let flagProven = 16 as FlagBits
 
 // flagFloatResult is on a call whose result is a float, which native code returns in an xmm register.
@@ -1648,7 +1649,7 @@ end 'newBodyAddress'
 // Bin is Left Op Right; when Checked, it goes to Fail when the result does not fit, which for a
 // signed '/' is i64.min / -1. MulHi is the high word of the 128-bit product, which a division by a constant is
 // made of, and always fits.
-export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID) returns Instr
+export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID, proven bool = false) returns Instr
 	var r = Instr.make(Opcode.opBin)
 	r.dst = dst
 	r.setSub(binOpCode(op))
@@ -1657,6 +1658,7 @@ export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fa
 	if unsigned then r.flags = r.flags or flagUnsigned
 	r.c = fail as Index
 	if fail != noBlock then r.flags = r.flags or flagChecked
+	if proven then r.flags = r.flags or flagProven
 	return r
 end 'newBin'
 
@@ -3132,6 +3134,11 @@ export function binFail(x Instr) returns Option with BlockID
 	if not binHasFail(x) then return Option.none
 	return Option.some(x.c as BlockID)
 end 'binFail'
+
+export function binProven(x Instr) returns bool
+	if x.op != Opcode.opBin then wrongInstr("binProven", found: x.op)
+	return (x.flags and flagProven) != 0
+end 'binProven'
 
 export function cmpOp(x Instr) returns CmpOp
 	if x.op != Opcode.opCmp then wrongInstr("cmpOp", found: x.op)
@@ -9042,6 +9049,7 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 		var text = "{resultText(x.dst)}{binOpText(binOp(x))}"
 		if binUnsigned(x) then text = "{text}.u"
 		text = "{text} %{binLeft(x)}, %{binRight(x)}"
+		if binProven(x) then text = "{text} proven"
 		if binHasFail(x) then text = "{text} else b{binFail(x).unwrap()}"
 		return text
 	end 'opBin'

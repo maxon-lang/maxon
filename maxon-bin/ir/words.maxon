@@ -9,12 +9,18 @@ export let bitsOfByte = 8 as Count
 
 // rawWidthOfBits is the width of a load of 8, 16, 32 or 64 bits, the widths of a LoadWord.
 export function rawWidthOfBits(bits Count) returns RawWidth
-	if bits == 8 then return RawWidth.width8
-	if bits == 16 then return RawWidth.width16
-	if bits == 32 then return RawWidth.width32
-	if bits == 64 then return RawWidth.width64
-	panic("ir: a load of {bits} bits has no width")
+	if bits mod bitsOfByte != 0 then panic("ir: a load of {bits} bits has no width")
+	return rawWidthOfBytes(bits / bitsOfByte)
 end 'rawWidthOfBits'
+
+// rawWidthOfBytes is the width of a load or a store of 1, 2, 4 or 8 bytes.
+export function rawWidthOfBytes(bytes Count) returns RawWidth
+	if bytes == 1 then return RawWidth.width8
+	if bytes == 2 then return RawWidth.width16
+	if bytes == 4 then return RawWidth.width32
+	if bytes == 8 then return RawWidth.width64
+	panic("ir: a load or a store of {bytes} bytes has no width")
+end 'rawWidthOfBytes'
 
 // rawWidthBytes is how many bytes a load or a store of a RawWidth moves.
 export function rawWidthBytes(width RawWidth) returns Count
@@ -65,21 +71,16 @@ function lowerWordRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'lowerWordRead'
 
 // lowerWordWrite is the family of the rows lower=WordWrite: the low bytes bytes of value written over those of the byte
-// array from byte index on, the least significant at index, by rt.bytes.writeWord, which the backend writes in place for a
-// constant width. Checked, it fails with indexOutOfBounds unless all of them are inside the array first, as a read does;
-// proven, the call is proven.
+// array from byte index on, the least significant at index, by rt.bytes.writeWord, a proven call, which a native build
+// makes a store (opt/buffers.maxon). Checked, it fails with indexOutOfBounds unless all of them are inside the array first,
+// as a read does.
 function lowerWordWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList, bytes Count, access Access) returns Reg
 	let index = argAt(args, index: 0)
-	let checked = access == Access.accessChecked
-	if checked then wordInsideOf(l, p: p, ms: ms, src: recv, of: Collection.collectionArray, index: index, bytes: bytes, errorCase: ast.errorIndexOutOfBounds, raised: callRaises(p, ms: ms, c: c))
+	if access == Access.accessChecked then wordInsideOf(l, p: p, ms: ms, src: recv, of: Collection.collectionArray, index: index, bytes: bytes, errorCase: ast.errorIndexOutOfBounds, raised: callRaises(p, ms: ms, c: c))
 	let width = konst(l, value: try bytes as Word otherwise panic("lower: a width of a word past a word"))
 	let site = siteOf(l, p: p, node: c.node)
 	let words = argsOf4(recv, b: index, c: argAt(args, index: 1), d: width)
-	if checked 'tested'
-		entryVoid(l, p: p, site: site, symbol: Rt.rtBytesWriteWord, args: words)
-	end 'tested' else 'proven'
-		emitAccess(l, p: p, site: site, dst: noReg, symbol: Rt.rtBytesWriteWord, args: words, checked: false)
-	end 'proven'
+	emitAccess(l, p: p, site: site, dst: noReg, symbol: Rt.rtBytesWriteWord, args: words, checked: false)
 	return konst(l, value: 0 as Word)
 end 'lowerWordWrite'
 

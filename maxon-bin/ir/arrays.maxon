@@ -1,10 +1,10 @@
 // writtenInPlace is whether the backend writes the common case of a call of the runtime entry symbol in place, so that the
 // call costs no more than the instructions around it: reading the length of an array, a byte array or a string, or what a
-// frozen value holds, is a load, and reading, writing or pushing one element calls the entry only for an index out of range
-// or a buffer that has to grow; a word of a constant width written over a byte array's bytes, whose room the lowering
-// checked, is a store, and one appended in the little-endian order calls the entry only for a buffer that has to grow.
+// frozen value holds, is a load, and reading or pushing one element calls the entry only for an index out of range or a
+// buffer that has to grow; a word of a constant width appended to a byte array in the little-endian order calls the entry
+// only for a buffer that has to grow.
 export function writtenInPlace(symbol Rt) returns bool
-	return symbol == Rt.rtBytesWriteWord or symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtBytesSet or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen
+	return symbol == Rt.rtBytesAppendWord or symbol == Rt.rtArrayLen or symbol == Rt.rtBytesLen or symbol == Rt.rtStrLen or symbol == Rt.rtFrozenGet or symbol == Rt.rtArrayElem or symbol == Rt.rtStrsElem or symbol == Rt.rtBytesGet or symbol == Rt.rtStrByteAt or symbol == Rt.rtArrayInsert or symbol == Rt.rtStrsOpen or symbol == Rt.rtBytesInsert or symbol == Rt.rtRecsElem or symbol == Rt.rtRecsOpen
 end 'writtenInPlace'
 
 // readsElementInPlace is whether an entry written in place gives an element, its address or a byte's value, which a call
@@ -423,7 +423,7 @@ end 'clearFormSlot'
 // array (not checked).
 function arrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	return match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked gives elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesElem, args: argsOf2(arr, b: index), checked: checked)
+		heldPacked gives byteAddress(l, p: p, box: box, arr: arr, index: index, checked: checked)
 		heldInline(_) gives arrayAddress(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked)
 		heldString or
 		heldWord or
@@ -432,6 +432,12 @@ function arrayLend(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		heldAddress(_) gives panic("ir: an element held as the address of words elsewhere")
 	end 'way'
 end 'arrayLend'
+
+// byteAddress is where the byte at index of an array of bytes is, a proven call where the index is proved inside the array
+// (not checked).
+function byteAddress(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
+	return elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesElem, args: argsOf2(arr, b: index), checked: checked)
+end 'byteAddress'
 
 // lendFormSlot is the address of the word or String at index, trapping at an empty slot as a lent read does.
 function lendFormSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
@@ -452,7 +458,7 @@ let fillSlotMessage = "fillSlot of a slot that holds an element"
 // element, a scalar or a record held in place, no slot holds anything to drop, and it writes over what is there.
 function arrayFillSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v))
+		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: true)
 		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: true)
 		heldString or
 		heldWord or
@@ -500,7 +506,7 @@ end 'arrayMoveOut'
 // takeByte reads the byte at index of an array of bytes and leaves it 0.
 function takeByte(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, zero Reg) returns Reg
 	let byte = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: index), checked: false)
-	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: zero))
+	byteWrite(l, p: p, box: box, arr: arr, index: index, v: zero, checked: false)
 	return byte
 end 'takeByte'
 
@@ -557,8 +563,8 @@ end 'swapElements'
 function swapBytes(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, i Reg, j Reg)
 	let first = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: i), checked: false)
 	let second = elementEntry(l, p: p, site: box.site, symbol: Rt.rtBytesGet, args: argsOf2(arr, b: j), checked: false)
-	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: i, c: second))
-	entryVoid(l, p: p, site: box.site, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: j, c: first))
+	byteWrite(l, p: p, box: box, arr: arr, index: i, v: second, checked: false)
+	byteWrite(l, p: p, box: box, arr: arr, index: j, v: first, checked: false)
 end 'swapBytes'
 
 // swapWords exchanges the words words of the elements at two indexes of an array held in place, word by word.
@@ -600,10 +606,10 @@ function exchangePlaces(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 end 'exchangePlaces'
 
 // arrayWrite writes v to the element at index as arrayStore does, through a proven address where the index is proved
-// inside the array (not checked). A byte is written by its entry either way.
+// inside the array (not checked).
 function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
 	match elementWay(p, ms: ms, box: box) 'way'
-		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v)
+		heldPacked then byteWrite(l, p: p, box: box, arr: arr, index: index, v: v, checked: checked)
 		heldInline(words) then writeWords(l, p: p, ms: ms, box: box, arr: arr, index: index, v: v, words: words, checked: checked)
 		heldString or
 		heldWord or
@@ -613,13 +619,10 @@ function arrayWrite(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'way'
 end 'arrayWrite'
 
-// byteWrite writes the byte v to the element at index of an array of bytes, by its entry, which checks the index and
-// carries a try's panic where one waits (takeFailure).
-function byteWrite(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg)
-	noteEntry(l, site: box.site, symbol: Rt.rtBytesSet)
-	let instr = runtimeCall(l, dst: noReg, symbol: Rt.rtBytesSet, args: argsOf3(arr, b: index, c: v), routine: ast.noFunc, proven: false)
-	takeFailure(l, call: instr)
-	emit(l, i: instr)
+// byteWrite writes the byte v to the element at index of an array of bytes, through its address.
+function byteWrite(mutates l Lowerer, p ast.Project, box ArrayBox, arr Reg, index Reg, v Reg, checked bool)
+	let addr = byteAddress(l, p: p, box: box, arr: arr, index: index, checked: checked)
+	emit(l, i: newStoreByteAt(addr, src: v))
 end 'byteWrite'
 
 // writeForm writes the word or String v to the element at index, dropping the one it replaces.
@@ -663,8 +666,7 @@ function arrayPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	end 'way'
 end 'arrayPlace'
 
-// bytePlace is a slot that holds the byte at index of an array of bytes until writeBack stores it back, which writes a byte
-// by its entry either way.
+// bytePlace is a slot that holds the byte at index of an array of bytes until writeBack stores it back.
 function bytePlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, checked bool) returns Reg
 	let slot = l.b.f.newSlot(IrKind.kindScalar)
 	let element = arrayRead(l, p: p, ms: ms, box: box, arr: arr, index: index, checked: checked, read: SlotRead.slotLent)

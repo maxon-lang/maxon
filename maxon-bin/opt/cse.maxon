@@ -9,8 +9,8 @@
 // two uses of one number read two registers, which are one operand. An address that folds into its access (motion.maxon,
 // foldsIntoAccess) is neither merged nor recorded, since merged it would be a register held from one access to the next,
 // and an operand it gives is keyed by its computation in the same way, so the reads through two equal addresses are still
-// one. A check
-// that an identical one dominates cannot fail, since the earlier one passed: a redundant bounds check of the same index
+// one. A shift proven to have a count below 64 and a tested one of the same operands are one too, which is tested unless
+// both are proven. A check that an identical one dominates cannot fail, since the earlier one passed: a redundant bounds check of the same index
 // against the same length goes, with its failure block. A check's entry is made at the start of the segment after it,
 // which is where it is known to have passed and where its value is defined; its failure block does not see it.
 //
@@ -260,7 +260,7 @@ export type Cse
 	// An operation that reads its operands from args (ir.instrPool) holds in its fields only where they are, so its
 	// operands are compared there.
 	function sameComputation(f ir.IrFunction, a ir.Instr, b ir.Instr) returns bool
-		if a.op != b.op or a.sub() != b.sub() or a.flags != b.flags or a.imm != b.imm then return false
+		if a.op != b.op or a.sub() != b.sub() or keyFlags(a) != keyFlags(b) or a.imm != b.imm then return false
 		if a.dst != ir.noReg and b.dst != ir.noReg and not self.sameVectorWidth(f, a: a.dst, b: b.dst) then return false
 		var aStart as Count
 		var aCount as Count
@@ -296,7 +296,7 @@ export type Cse
 	function foldComputation(f ir.IrFunction, x ir.Instr, mutates h table.WordHash)
 		h.add(x.op.ordinal)
 		h.add(x.sub() as Count)
-		h.add(x.flags as Count)
+		h.add(keyFlags(x) as Count)
 		var start as Count
 		var count as Count
 		if ir.instrPool(x, start: start, count: count) 'pooled'
@@ -440,11 +440,14 @@ export type Cse
 				earlier = self.lookup(f, x: f.instrAt(k), v: seen)
 			end 'cannotWrap'
 			if earlier != noEntry 'redundant'
+				// An untested shift may not stand for a tested one, which gives 0, or the sign, past the proof.
+				let into = table.predecessor(earlier)
+				if ir.isProvenShift(f.instrAt(into)) and not ir.isProvenShift(f.instrAt(k)) then editor.unprove(f, k: into)
 				editor.remove(k)
 				merged = table.successor(merged)
 				let dst = f.instrAt(k).dst
 				if dst != ir.noReg 'value'
-					let kept = f.instrAt(earlier - 1).dst
+					let kept = f.instrAt(into).dst
 					try repl.set(ir.regIndex(dst), value: kept) otherwise panic("repl: index out of range")
 					f.lengthen(kept)
 					replaced = true
@@ -1107,6 +1110,11 @@ end 'edgeArg'
 function regPart(r ir.Reg) returns Count
 	return ir.bitsOfWord(r as ir.Word) and cseLow32Mask
 end 'regPart'
+
+// keyFlags are the flags of x that say what it computes. Proven of a Bin says only how its shift is emitted.
+function keyFlags(x ir.Instr) returns ir.FlagBits
+	return x.flags and not ir.flagProven if x.op == ir.Opcode.opBin else x.flags
+end 'keyFlags'
 
 // loopIndex is the loop that an index of ir.GraphLoops names, which is not ir.noLoop.
 function loopIndex(l ir.Index) returns Count

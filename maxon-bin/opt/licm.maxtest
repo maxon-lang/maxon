@@ -22,12 +22,66 @@ let twiceExit = 5 as Count
 
 let twiceBlocks = 6 as Count
 
+// Hoisted is what a run of the pass did: whether it moved anything, and whether it carries a place.
+type Hoisted
+	var moved as bool
+	var carried as bool
+
+	static function make(moved bool, carried bool) returns Hoisted
+		return Hoisted{moved: moved, carried: carried}
+	end 'make'
+end 'Hoisted'
+
+// hoistVerified runs the pass on the loops of f, which c found, and holds what it leaves to the verifier's rules.
+function hoistVerified(p ast.Project, mutates f ir.IrFunction, c Counting) returns Hoisted
+	var licm = Licm.new(ast.TargetArch.x64)
+	let moved = licm.hoist(f, analysis: c.analysis, facts: c.facts)
+	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+	return Hoisted.make(moved, carried: licm.carried)
+end 'hoistVerified'
+
 // expectHoisted moves what is invariant out of the loops of f, which c found, and holds it to have moved something.
 function expectHoisted(p ast.Project, mutates f ir.IrFunction, c Counting)
-	var licm = Licm.new(ast.TargetArch.x64)
-	if not licm.hoist(f, analysis: c.analysis, facts: c.facts) then panic("licm: nothing moved out of the loop")
-	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+	if not hoistVerified(p, f: f, c: c).moved then panic("licm: nothing moved out of the loop")
 end 'expectHoisted'
+
+// ownsAt is the OwnAt, in into, of growing's array, which it stores to its place; it gives what the place then holds.
+function ownsAt(mutates built Counting, into ir.BlockID, growing Growing) returns ir.Reg
+	let owned = built.bp.b.f.newReg(ir.IrKind.kindManaged)
+	built.bp.b.emit(into, i: ir.newOwnAt(owned, base: growing.through, offset: 0, src: growing.array, packed: growing.packed, key: growing.key))
+	return owned
+end 'ownsAt'
+
+// Growing is an array that a loop pushes to: the place that holds it, the array read from it, whether it packs bytes and
+// the key that the place's word takes.
+type Growing
+	var through as ir.Reg
+	var array as ir.Reg
+	var packed as bool
+	var key as Count
+
+	static function make(through ir.Reg, array ir.Reg, packed bool, key Count) returns Growing
+		return Growing{through: through, array: array, packed: packed, key: key}
+	end 'make'
+end 'Growing'
+
+// pushesThrough is a push, in into, to growing's array, which it owns first as lowering does: a call of the entry symbol
+// that inserts value at at in what the OwnAt gives.
+function pushesThrough(mutates built Counting, into ir.BlockID, growing Growing, symbol ir.Rt, at ir.Reg, value ir.Reg)
+	let owned = ownsAt(built, into: into, growing: growing)
+	let start = ir.regOf(built.bp.b.f.args.count())
+	built.bp.b.f.args.push(owned)
+	built.bp.b.f.args.push(at)
+	built.bp.b.f.args.push(value)
+	built.bp.b.emit(into, i: ir.newCallRuntime(ir.noReg, symbol: symbol, argsStart: start, argsCount: ir.regOf(3), routine: ir.noRoutine, proven: false, ownedResult: false))
+end 'pushesThrough'
+
+// bufferOf is the read, in into, of the buffer of the array src.
+function bufferOf(mutates built Counting, into ir.BlockID, src ir.Reg) returns ir.Reg
+	let data = built.bp.b.f.newReg(ir.IrKind.kindScalar)
+	built.bp.b.emit(into, i: ir.newBuffer(data, src: src))
+	return data
+end 'bufferOf'
 
 // A loop that two edges enter gets a preheader, whose parameters pass the header its own: a local the header's parameter
 // only joined holds the preheader's from the preheader's start, which no meet of the edges into it would give. What the
@@ -256,13 +310,7 @@ type KeyedPushes
 		let read = word
 		let (array, length) = self.payload(at, of: read, key: key)
 		let into = built.block(at)
-		let owned = built.bp.b.f.newReg(ir.IrKind.kindManaged)
-		built.bp.b.emit(into, i: ir.newOwnAt(owned, base: through, offset: 0, src: array, packed: false, key: ownKey))
-		let start = ir.regOf(built.bp.b.f.args.count())
-		built.bp.b.f.args.push(owned)
-		built.bp.b.f.args.push(length)
-		built.bp.b.f.args.push(i)
-		built.bp.b.emit(into, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtArrayInsert, argsStart: start, argsCount: ir.regOf(3), routine: ir.noRoutine, proven: false, ownedResult: false))
+		pushesThrough(built, into: into, growing: Growing.make(through, array: array, packed: false, key: ownKey), symbol: ir.Rt.rtArrayInsert, at: length, value: i)
 	end 'pushes'
 
 	// pushesWith is the two arms that push: the first through the union's place with its case's key, and the second
@@ -325,10 +373,7 @@ type KeyedPushes
 
 	// hoisted runs the pass on f and says whether it carries a place.
 	function hoisted(p ast.Project, mutates f ir.IrFunction) returns bool
-		var licm = Licm.new(ast.TargetArch.x64)
-		_ = licm.hoist(f, analysis: built.analysis, facts: built.facts)
-		ir.expectVerified("hoisted", p: p, f: f, optimized: false)
-		return licm.carried
+		return hoistVerified(p, f: f, c: built).carried
 	end 'hoisted'
 end 'KeyedPushes'
 
@@ -470,3 +515,95 @@ test 'a read after a loop that may never end stays in the loop around both'
 	let (adds, _) = definingPlace(f, r: next)
 	if reads != adds then panic("licm: a read left a loop past a loop inside it that may never end")
 end 'a read after a loop that may never end stays in the loop around both'
+
+// The blocks of a WordWrites: the entry, the body of a loop that leaves at its end, the way round and the exit.
+let writesEntry = 0 as Count
+
+let writesBody = 1 as Count
+
+let writesLatch = 2 as Count
+
+let writesExit = 3 as Count
+
+let writesBlocks = 4 as Count
+
+// How many arrays the body of a WordWrites reads the buffer of.
+let writesArrays = 3 as Count
+
+// LoopedWrite is the store a WordWrites makes through the address of the byte at the loop's index.
+enum LoopedWrite
+	wholeWord
+	halfWord
+	oneByte
+end 'LoopedWrite'
+
+// LoopedGrowth is what else the body of a WordWrites does: nothing, a push to the array it writes, a call that is given
+// that array, or the OwnAt of a place that holds it.
+enum LoopedGrowth
+	none
+	push
+	call
+	own
+end 'LoopedGrowth'
+
+// expectBuffersRead builds a loop that reads a byte of one array, a word of another at it, and stores through the address
+// of a byte of a third, runs the pass on it, and holds the loop to holding stayed of the reads of the buffers.
+function expectBuffersRead(write LoopedWrite, growth LoopedGrowth, stayed Count)
+	var p = ir.irProject()
+	var c = Counting.open(p, count: writesBlocks)
+	let entry = c.block(writesEntry)
+	let places = c.bp.loadedParam(entry, param: 0)
+	let table = c.bp.loadedParam(entry, param: 1)
+	let bytes = c.bp.loadedParam(entry, param: 2)
+	let holder = c.bp.loadedParam(entry, param: 3)
+	c.jump(writesEntry, to: writesBody, args: ir.regs1(c.zero))
+	let body = c.block(writesBody)
+	let i = c.bp.param(body)
+	let placesData = bufferOf(c, into: body, src: places)
+	let at = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(body, i: ir.newByteAt(at, data: placesData, index: i, disp: ir.noDisplacement))
+	let tableData = bufferOf(c, into: body, src: table)
+	let word = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(body, i: ir.newElemAt(word, data: tableData, index: at, shift: ir.wordElementShift, disp: ir.noDisplacement, filled: false))
+	let bytesData = bufferOf(c, into: body, src: bytes)
+	let address = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+	c.bp.b.emit(body, i: ir.newElemAddrAt(address, data: bytesData, index: i, shift: ir.byteElementShift, disp: ir.noDisplacement))
+	match write 'write'
+		wholeWord then c.bp.b.emit(body, i: ir.newStoreAt(address, src: word))
+		halfWord then c.bp.b.emit(body, i: ir.newStoreRaw(address, src: word, width: ir.RawWidth.width32))
+		oneByte then c.bp.b.emit(body, i: ir.newStoreByteAt(address, src: word))
+	end 'write'
+	if growth == LoopedGrowth.call 'call'
+		let answer = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+		let called = c.bp.b.callCode(answer, args: [holder, bytes])
+		c.bp.b.emit(body, i: called)
+	end 'call' else if growth != LoopedGrowth.none 'owns'
+		let held = c.bp.b.f.newReg(ir.IrKind.kindManaged)
+		c.bp.b.emit(body, i: ir.newLoadAt(held, addr: holder, filled: false))
+		let growing = Growing.make(holder, array: held, packed: true, key: noCaseKey)
+		if growth == LoopedGrowth.push 'push'
+			pushesThrough(c, into: body, growing: growing, symbol: ir.Rt.rtBytesInsert, at: i, value: at)
+		end 'push' else 'own'
+			_ = ownsAt(c, into: body, growing: growing)
+		end 'own'
+	end 'owns'
+	let next = c.added(writesBody, left: i, right: c.one)
+	c.below(writesBody, value: next, body: writesLatch, exit: writesExit)
+	c.jump(writesLatch, to: writesBody, args: ir.regs1(next))
+	var f = c.found(writesExit, result: i)
+	_ = hoistVerified(p, f: f, c: c)
+	expectInLoop(f, op: ir.Opcode.opBuffer, want: stayed, label: "{write.name}, {growth.name}")
+end 'expectBuffersRead'
+
+// A store through an element's address writes inside a buffer, whatever its width, so no box's word changes under it.
+test 'a loop that stores words and bytes through element addresses reads each buffer before it'
+	for write in LoopedWrite.allCases 'writes'
+		expectBuffersRead(write, growth: LoopedGrowth.none, stayed: 0)
+	end 'writes'
+end 'a loop that stores words and bytes through element addresses reads each buffer before it'
+
+test 'a loop that stores through element addresses and may grow or own an array reads its buffers on each pass'
+	for growth in [LoopedGrowth.push, LoopedGrowth.call, LoopedGrowth.own] 'growths'
+		expectBuffersRead(LoopedWrite.halfWord, growth: growth, stayed: writesArrays)
+	end 'growths'
+end 'a loop that stores through element addresses and may grow or own an array reads its buffers on each pass'
