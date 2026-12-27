@@ -1,26 +1,12 @@
 // The disk as the lookup of `safeffi check` asks it for libraries. Every question of the search about a path goes through LibraryDisk,
-// so that what a lookup rested on is known with its answer.
+// so that what a lookup rested on is known with its answer. The listing of glibc-hwcaps and the loader's cache are read apart, and
+// the lookup of an agreement is given neither.
 
 // LibraryBytes are the bytes of a file that may be a library, or why it is not read.
 union LibraryBytes
 	read(bytes ByteArray)
 	unread(reason String)
 end 'LibraryBytes'
-
-// libraryBytesOf reads the file at path, no further than the size that the system gives of it. A FIFO and a device have none,
-// and the open of one can wait, or its read not end, so such a file is refused unopened.
-function libraryBytesOf(path String) returns LibraryBytes
-	let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
-	let info = try File.info(named) otherwise (e) 'unseen'
-		return LibraryBytes.unread(unreadableReason(e))
-	end 'unseen'
-	if info.isDirectory then return LibraryBytes.unread("it is a directory")
-	if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
-	let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
-		return LibraryBytes.unread(unreadableReason(e))
-	end 'unread'
-	return LibraryBytes.read(bytes)
-end 'libraryBytesOf'
 
 // libraryContentIn is what the bytes of a file are as a library.
 function libraryContentIn(bytes ByteArray) returns LibraryContent
@@ -36,35 +22,89 @@ function libraryContentIn(bytes ByteArray) returns LibraryContent
 	return LibraryContent.read(file)
 end 'libraryContentIn'
 
-// isAnythingThere is whether something stands at path: anything but what the system says is not there, as a link to nothing is not.
-function isAnythingThere(path String) returns bool
-	let at = try FilePath.from(path) otherwise return false
-	_ = try File.info(at) otherwise (e) 'unseen'
-		return e != FileAccessError.notFound
-	end 'unseen'
-	return true
-end 'isAnythingThere'
+// LibraryFileSystem is what a LibraryDisk asks about a path.
+interface LibraryFileSystem
+	function bytesAt(path String) returns LibraryBytes
+	function isFileAt(path String) returns bool
+	// isAnythingAt is whether something stands at path: anything but what the system says is not there, as a link to nothing is not.
+	function isAnythingAt(path String) returns bool
+	// isNothingToReadAt is whether the reader of headers finds nothing at path.
+	function isNothingToReadAt(path String) returns bool
+	// physicalNameOf is the path that the filesystem names the file at path by, or none where it says none.
+	function physicalNameOf(path String) returns Option with String
+	// isLinkAt is whether what is at path is itself a link, whatever leads to its directory.
+	function isLinkAt(path String) returns bool
+end 'LibraryFileSystem'
 
-// physicalPath is the path that the filesystem names the file at path by, and path itself where it says none.
-function physicalPath(path String) returns String
-	let at = try FilePath.from(path) otherwise return path.clone()
-	let physical = try at.resolvedPhysically() otherwise return path.clone()
-	return physical.path.clone()
-end 'physicalPath'
+// HostLibraryFileSystem is the file system of the host.
+type HostLibraryFileSystem implements LibraryFileSystem
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	// bytesAt reads the file at path, no further than the size that the system gives of it. A FIFO and a device have none, and
+	// the open of one can wait, or its read not end, so such a file is refused unopened.
+	function bytesAt(path String) returns LibraryBytes
+		let named = try FilePath.from(path) otherwise return LibraryBytes.unread("it is no path of this system")
+		let info = try File.info(named) otherwise (e) 'unseen'
+			return LibraryBytes.unread(unreadableReason(e))
+		end 'unseen'
+		if info.isDirectory then return LibraryBytes.unread("it is a directory")
+		if info.size == 0 then return LibraryBytes.unread("it is empty or no ordinary file")
+		let bytes = try File.readRange(named, offset: 0, length: info.size as Count) otherwise (e) 'unread'
+			return LibraryBytes.unread(unreadableReason(e))
+		end 'unread'
+		return LibraryBytes.read(bytes)
+	end 'bytesAt'
+
+	function isFileAt(path String) returns bool
+		return fileIsThere(path)
+	end 'isFileAt'
+
+	function isAnythingAt(path String) returns bool
+		let at = try FilePath.from(path) otherwise return false
+		_ = try File.info(at) otherwise (e) 'unseen'
+			return e != FileAccessError.notFound
+		end 'unseen'
+		return true
+	end 'isAnythingAt'
+
+	function isNothingToReadAt(path String) returns bool
+		return isNothingToRead(path)
+	end 'isNothingToReadAt'
+
+	function physicalNameOf(path String) returns Option with String
+		let at = try FilePath.from(path) otherwise return Option.none
+		let physical = try at.resolvedPhysically() otherwise return Option.none
+		return Option.some(physical.path.clone())
+	end 'physicalNameOf'
+
+	function isLinkAt(path String) returns bool
+		let at = try FilePath.from(path) otherwise return false
+		#if bootstrap(true)
+			_ = try File.readLink(at) otherwise return false
+		#else
+			_ = try Link.target(at) otherwise return false
+		#endif
+		return true
+	end 'isLinkAt'
+end 'HostLibraryFileSystem'
 
 // heldFile is what a path holds whose file has these bytes. Bytes of a file that the system does not name are taken for the library
 // all the same, so such a path is unsettled, and not unread.
-function heldFile(path String, bytes ByteArray) returns cheader.PathHeld
-	let at = try FilePath.from(path) otherwise panic("driver: a file that was read is at no path")
-	let physical = try at.resolvedPhysically() otherwise return cheader.PathHeld.unsettled
-	return cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical.path.clone())
+function heldFile(system LibraryFileSystem, path String, bytes ByteArray) returns cheader.PathHeld
+	let ownLink = cheader.OwnLink.aLink if system.isLinkAt(path) else cheader.OwnLink.noLink
+	return match consumes system.physicalNameOf(path) 'named'
+		some(physical) gives cheader.PathHeld.read(cheader.fileDigest(bytes), identity: physical, ownLink: ownLink)
+		none gives cheader.PathHeld.unsettled
+	end 'named'
 end 'heldFile'
 
-// libraryHeldIn is what a path holds at which the look for a library found this.
-function libraryHeldIn(path String, found LibraryBytes) returns cheader.PathHeld
+// libraryHeldIn is what a path of system holds at which the look for a library found this.
+function libraryHeldIn(system LibraryFileSystem, path String, found LibraryBytes) returns cheader.PathHeld
 	return match found 'found'
-		read(bytes) gives heldFile(path, bytes: bytes)
-		unread(reason) gives cheader.PathHeld.unread(reason.clone()) if isAnythingThere(path) else heldForNoFile(path)
+		read(bytes) gives heldFile(system, path: path, bytes: bytes)
+		unread(reason) gives cheader.PathHeld.unread(reason.clone()) if system.isAnythingAt(path) else heldForNoFile(system, path: path)
 	end 'found'
 end 'libraryHeldIn'
 
@@ -90,16 +130,21 @@ type FoundFile
 end 'FoundFile'
 
 type LibraryDisk
+	var system as LibraryFileSystem
 	// asked are the paths that were asked for, with what each held.
 	var asked as cheader.AskedRecord
 
 	static function new() returns Self
-		return Self{asked: cheader.AskedRecord.new()}
+		return Self.on(HostLibraryFileSystem.make())
 	end 'new'
 
+	static function on(consumes system LibraryFileSystem) returns Self
+		return Self{system: system, asked: cheader.AskedRecord.new()}
+	end 'on'
+
 	function bytes(mutates self, path String) returns LibraryBytes
-		let found = libraryBytesOf(path)
-		asked.note(path, held: libraryHeldIn(path, found: found))
+		let found = system.bytesAt(path)
+		asked.note(path, held: libraryHeldIn(system, path: path, found: found))
 		return found
 	end 'bytes'
 
@@ -117,21 +162,35 @@ type LibraryDisk
 
 	// fileAt is the file at path, or none where the search goes past what is there: nothing, or a directory.
 	function fileAt(mutates self, path String) returns Option with FoundFile
-		if fileIsThere(path) then return Option.some(self.file(path))
-		asked.note(path, held: heldForNoFile(path))
+		if system.isFileAt(path) then return Option.some(self.file(path))
+		asked.note(path, held: heldForNoFile(system, path: path))
 		return Option.none
 	end 'fileAt'
 
 	// isTaken is whether a macOS program takes what is at the path beside it for its library, which is then to be read.
 	function isTaken(mutates self, path String) returns bool
-		if isAnythingThere(path) then return true
-		asked.note(path, held: heldForNoFile(path))
+		if system.isAnythingAt(path) then return true
+		asked.note(path, held: heldForNoFile(system, path: path))
 		return false
 	end 'isTaken'
+
+	// physicalPath is the path that the filesystem names the file at path by, and path itself where it says none.
+	function physicalPath(path String) returns String
+		return match consumes system.physicalNameOf(path) 'named'
+			some(physical) gives physical
+			none gives path.clone()
+		end 'named'
+	end 'physicalPath'
+
+	// loaderDirectory is what `@loader_path` names in the file at path: the directory of the file that a link leads to.
+	function loaderDirectory(path String) returns String
+		if not system.isLinkAt(path) then return project.parentDir(path)
+		return project.parentDir(self.physicalPath(path))
+	end 'loaderDirectory'
 end 'LibraryDisk'
 
 // heldForNoFile is what a path holds that is taken for one with no file: absent where the reader of headers would find nothing there
 // either, by which a build judges later that an absent path still is.
-function heldForNoFile(path String) returns cheader.PathHeld
-	return cheader.PathHeld.absent if isNothingToRead(path) else cheader.PathHeld.unsettled
+function heldForNoFile(system LibraryFileSystem, path String) returns cheader.PathHeld
+	return cheader.PathHeld.absent if system.isNothingToReadAt(path) else cheader.PathHeld.unsettled
 end 'heldForNoFile'

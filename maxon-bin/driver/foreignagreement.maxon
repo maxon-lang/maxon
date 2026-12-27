@@ -11,7 +11,7 @@ let agreementExtension = ".mxfa"
 
 let agreementMagic = "maxon foreign agreement"
 
-let agreementFormat = 1 as Count
+let agreementFormat = 2 as Count
 
 // unreadPathTag writes a path of which nothing was read, beside fileInputTag and absentInputTag, which write the others.
 let unreadPathTag = 4 as Count
@@ -315,9 +315,9 @@ type ForeignAgreement
 	end 'content'
 
 	// changed is the first path that does not hold now what it held, as the reason that it is, or none.
-	function changed() returns Option with AgreementReason
+	function changed(headers cheader.HeaderFiles, libraries LibraryFileSystem) returns Option with AgreementReason
 		for each in asked 'asked'
-			let found = pathChange(each)
+			let found = pathChange(each, headers: headers, libraries: libraries)
 			if found.isSome() then return found
 		end 'asked'
 		return Option.none
@@ -340,29 +340,30 @@ function holdsPath(asked cheader.AskedPaths, path cheader.AskedPath) returns boo
 end 'holdsPath'
 
 // pathChange is why asked does not hold what it did, or none where the reader of headers or that of libraries, whichever asked,
-// finds the same.
-function pathChange(asked cheader.AskedPath) returns Option with AgreementReason
+// finds the same. A library's path is never the same to the reader of headers, which leaves OwnLink unasked.
+function pathChange(asked cheader.AskedPath, headers cheader.HeaderFiles, libraries LibraryFileSystem) returns Option with AgreementReason
 	let path = asked.path.clone()
-	if asked.held.isSame(cheader.PathHeld.absent) then return Option.none if isNothingToRead(path) else Option.some(AgreementReason.headerAppeared(path))
-	let asHeader = cheader.heldAt(DiskHeaders.make(), path: path)
+	if asked.held.isSame(cheader.PathHeld.absent) then return Option.none if libraries.isNothingToReadAt(path) else Option.some(AgreementReason.headerAppeared(path))
+	let asHeader = cheader.heldAt(headers, path: path)
 	if asHeader.isSame(asked.held) then return Option.none
-	let asLibrary = libraryHeldIn(path, found: libraryBytesOf(path))
+	let asLibrary = libraryHeldIn(libraries, path: path, found: libraries.bytesAt(path))
 	if asLibrary.isSame(asked.held) then return Option.none
 	return Option.some(AgreementReason.headerChanged(path) if asHeader.isRead() or asLibrary.isRead() else AgreementReason.headerMissing(path))
 end 'pathChange'
 
 function writeAskedPath(mutates w table.ByteWriter, asked cheader.AskedPath)
 	match asked.held 'held'
-		read(digest, identity) then writeReadPath(w, path: asked.path, digest: digest, identity: identity)
+		read(digest, identity, ownLink) then writeReadPath(w, path: asked.path, digest: digest, identity: identity, ownLink: ownLink)
 		absent then writeAbsentInput(w, path: asked.path)
 		unread(why) then writeUnreadPath(w, path: asked.path, why: why)
 		unsettled then panic("driver: an agreement that rests on {asked.path}, of which it is not known what was read")
 	end 'held'
 end 'writeAskedPath'
 
-function writeReadPath(mutates w table.ByteWriter, path String, digest table.Digest, identity String)
+function writeReadPath(mutates w table.ByteWriter, path String, digest table.Digest, identity String, ownLink cheader.OwnLink)
 	writeFileInput(w, read: SourceRead.make(path.clone(), digest: digest.clone()))
 	w.text(identity)
+	w.text(ownLink.name)
 end 'writeReadPath'
 
 function writeUnreadPath(mutates w table.ByteWriter, path String, why String)
@@ -377,7 +378,9 @@ function readAskedPath(mutates r table.ByteReader) returns Option with cheader.A
 	let path = r.text()
 	if tag == fileInputTag 'read'
 		let digest = r.digest()
-		return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.read(digest, identity: r.text())))
+		let identity = r.text()
+		let ownLink = try cheader.OwnLink.fromName(r.text()) otherwise return Option.none
+		return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.read(digest, identity: identity, ownLink: ownLink)))
 	end 'read'
 	if tag == absentInputTag then return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.absent))
 	if tag == unreadPathTag then return Option.some(cheader.AskedPath.make(path, held: cheader.PathHeld.unread(r.text())))
@@ -654,7 +657,7 @@ function firstChange(agreement ForeignAgreement, place AgreementPlace, line Gene
 	if not agreement.keys.compiler.equals(place.keys.compiler) then return Option.some(AgreementReason.compilerChanged)
 	if not agreement.keys.entry.equals(place.keys.entry) then return Option.some(AgreementReason.entryChanged)
 	if not agreement.keys.library.equals(place.keys.library) then return Option.some(AgreementReason.standardLibraryChanged)
-	let changed = agreement.changed()
+	let changed = agreement.changed(DiskHeaders.make(), libraries: HostLibraryFileSystem.make())
 	if changed.isSome() then return changed
 	let holds = match consumes presentOf(line, target: target) 'present'
 		read(found) gives found.directory.declared.digest().equals(agreement.declared)

@@ -142,7 +142,7 @@ end 'an agreement that a comparison without a difference writes is read back bef
 function everyKind() returns ForeignAgreement
 	var asked = cheader.AskedPaths.create(0)
 	let root = table.workingDirectory()
-	asked.push(cheader.AskedPath.make(root.join("a.h").path.clone(), held: cheader.PathHeld.read(cheader.fileDigest("int a;".toByteArray()), identity: "elsewhere/a.h")))
+	asked.push(cheader.AskedPath.make(root.join("a.h").path.clone(), held: cheader.PathHeld.read(cheader.fileDigest("int a;".toByteArray()), identity: "elsewhere/a.h", ownLink: cheader.OwnLink.unasked)))
 	asked.push(cheader.AskedPath.make(root.join("b.h").path.clone(), held: cheader.PathHeld.absent))
 	asked.push(cheader.AskedPath.make(root.join("c.h").path.clone(), held: cheader.PathHeld.unread("it is empty")))
 	let notices = ForeignNotices from [ForeignNotice.make(NoticePlace.ofFunction(1, functionAt: 2), text: "'f' is not decided"), ForeignNotice.make(NoticePlace.ofConstant(3), text: "'C' is not decided")]
@@ -340,7 +340,7 @@ test 'a header or a library that is changed, gone or found elsewhere has the hea
 end 'a header or a library that is changed, gone or found elsewhere has the header read anew, naming it'
 
 function changeSaid(path FilePath, held cheader.PathHeld) returns String
-	return match pathChange(cheader.AskedPath.make(path.path.clone(), held: held.clone())) 'change'
+	return match pathChange(cheader.AskedPath.make(path.path.clone(), held: held.clone()), headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()) 'change'
 		some(reason) gives saidOf(reason)
 		none gives "same"
 	end 'change'
@@ -352,7 +352,7 @@ test 'a path is the same only as the same file, or unread for the same reason'
 	let at = dir.join("a.h")
 	let held = cheader.heldAt(DiskHeaders.make(), path: at.path)
 	table.assertEqStr(changeSaid(at, held: held), expected: "same", label: "the file itself")
-	table.assertEqStr(changeSaid(at, held: cheader.PathHeld.read(cheader.fileDigest("int a;\n".toByteArray()), identity: dir.join("b.h").path.clone())), expected: "headerChanged a.h", label: "the same bytes in another file")
+	table.assertEqStr(changeSaid(at, held: cheader.PathHeld.read(cheader.fileDigest("int a;\n".toByteArray()), identity: dir.join("b.h").path.clone(), ownLink: cheader.OwnLink.unasked)), expected: "headerChanged a.h", label: "the same bytes in another file")
 	table.assertEqStr(changeSaid(at, held: cheader.PathHeld.unsettled), expected: "headerChanged a.h", label: "a path that was not settled")
 	writeIn(dir, name: "empty.so", content: "")
 	let empty = dir.join("empty.so")
@@ -367,6 +367,199 @@ test 'a path is the same only as the same file, or unread for the same reason'
 	table.assertEqStr(changeSaid(empty, held: cheader.PathHeld.absent), expected: "same", label: "a directory where no header was")
 	_ = Directory.removeTree(dir)
 end 'a path is the same only as the same file, or unread for the same reason'
+
+// StagedDisk is a disk that a test gives, on which each path that stands is a file.
+type StagedDisk implements LibraryFileSystem, cheader.HeaderFiles
+	// named is the physical name of each path that stands, and held the bytes of the file of each such name.
+	var named as table.StringMap with String
+	var held as table.StringMap with ByteArray
+	var links as table.StringMap with bool
+
+	static function make() returns Self
+		return Self{named: table.StringMap.new(), held: table.StringMap.new(), links: table.StringMap.new()}
+	end 'make'
+
+	// place puts at path a file, which the file system names physicalName.
+	function place(mutates self, path String, physicalName String, bytes ByteArray)
+		named.insert(path.clone(), value: physicalName.clone())
+		held.insert(physicalName.clone(), value: bytes.clone())
+	end 'place'
+
+	// placeLink puts at path a link to the file at target.
+	function placeLink(mutates self, path String, target String)
+		named.insert(path.clone(), value: target.clone())
+		links.insert(path.clone(), value: true)
+	end 'placeLink'
+
+	function bytesAt(path String) returns LibraryBytes
+		return match consumes self.physicalNameOf(path) 'named'
+			some(physical) gives LibraryBytes.read(self.bytesNamed(physical))
+			none gives LibraryBytes.unread("nothing is there")
+		end 'named'
+	end 'bytesAt'
+
+	function isFileAt(path String) returns bool
+		return named.has(path)
+	end 'isFileAt'
+
+	function isAnythingAt(path String) returns bool
+		return named.has(path)
+	end 'isAnythingAt'
+
+	function isNothingToReadAt(path String) returns bool
+		return not named.has(path)
+	end 'isNothingToReadAt'
+
+	function physicalNameOf(path String) returns Option with String
+		var slot as Count
+		if not named.find(path, slot: slot) then return Option.none
+		return Option.some(named.valueAt(slot).clone())
+	end 'physicalNameOf'
+
+	function isLinkAt(path String) returns bool
+		return links.has(path)
+	end 'isLinkAt'
+
+	function read(path String, most Count) returns cheader.FileAnswer
+		return match consumes self.physicalNameOf(path) 'named'
+			some(physical) gives stagedAnswer(self.bytesNamed(physical), identity: physical, most: most)
+			none gives cheader.FileAnswer.missing
+		end 'named'
+	end 'read'
+
+	function bytesNamed(physical String) returns ByteArray
+		var slot as Count
+		if not held.find(physical, slot: slot) then panic("the staged disk has no file named {physical}")
+		return held.valueAt(slot).clone()
+	end 'bytesNamed'
+end 'StagedDisk'
+
+function stagedAnswer(bytes ByteArray, identity String, most Count) returns cheader.FileAnswer
+	if bytes.count() > most then return cheader.FileAnswer.tooLarge
+	return cheader.FileAnswer.file(bytes.clone(), identity: identity.clone())
+end 'stagedAnswer'
+
+// stagedPath is the path of name in the directory of a staged disk, absolute and spelled as the host spells one, as an agreement
+// keeps it.
+function stagedPath(directory String, name String) returns String
+	return table.workingDirectory().join("staged-{directory}").join(name).path.clone()
+end 'stagedPath'
+
+// throughLinkedDirectory is the directory a as a link to the directory store, in which the library that re-exports and needs
+// others is alone.
+function throughLinkedDirectory() returns StagedDisk
+	var disk = StagedDisk.make()
+	disk.place(stagedPath("a", name: machoForwardLibrary), physicalName: stagedPath("store", name: machoForwardLibrary), bytes: fileBytes("{checkedLibraries}/{machoForwardLibrary}"))
+	return disk
+end 'throughLinkedDirectory'
+
+// throughLinkedLibrary is a as a directory in which the library is a link to the same file of store, where the two that it
+// names have appeared.
+function throughLinkedLibrary() returns StagedDisk
+	var disk = StagedDisk.make()
+	for name in [machoForwardLibrary, machoRowLibrary, machoNeededByForward] 'libraries'
+		disk.place(stagedPath("store", name: name), physicalName: stagedPath("store", name: name), bytes: fileBytes("{checkedLibraries}/{name}"))
+	end 'libraries'
+	disk.placeLink(stagedPath("a", name: machoForwardLibrary), target: stagedPath("store", name: machoForwardLibrary))
+	return disk
+end 'throughLinkedLibrary'
+
+// askedOfForward is what a comparison with the library at path asks of the disk that disk asks.
+function askedOfForward(path String, consumes disk LibraryDisk) returns cheader.AskedPaths
+	var asking = disk
+	let named = NamedLibraries from [NamedLibrary.make(path.clone(), content: asking.content(path))]
+	let none = StringArray.create(0)
+	let search = LibrarySearch.make(macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none, moving: none, cache: Option.none, named: named)
+	let types = declaring([machoForwardLibrary], functions: ["total_again"], file: "{project.parentDir(path)}/window.maxon")
+	let findings = lookedUp(types, search: search, disk: asking)
+	return findings.asked.clone()
+end 'askedOfForward'
+
+function pathsAsked(asked cheader.AskedPaths) returns String
+	var lines = StringArray.create(0)
+	for each in asked 'asked'
+		let word = match each.held 'held'
+			read gives "read"
+			absent gives "absent"
+			unread gives "unread"
+			unsettled gives "unsettled"
+		end 'held'
+		lines.push("{word} {each.path}")
+	end 'asked'
+	return lines.joined(separator: "\n")
+end 'pathsAsked'
+
+// writtenAndRead is an agreement that rests on asked, as a later compile reads it from its file.
+function writtenAndRead(asked cheader.AskedPaths) returns ForeignAgreement
+	let keys = AgreementKeys.make(textDigest("compiler"), entry: textDigest("entry"), library: textDigest("library"))
+	let written = ForeignAgreement.make(keys, declared: textDigest("declared"), crossing: textDigest("crossing"), asked: asked.clone(), notices: ForeignNotices.create(0))
+	match consumes agreementIn(String.from(written.content())) 'read'
+		read(agreement) then return agreement
+		unread(reason) then panic("the agreement is not read back: {reason.name()}")
+	end 'read'
+end 'writtenAndRead'
+
+function changeOn(agreement ForeignAgreement, headers cheader.HeaderFiles, libraries LibraryFileSystem) returns String
+	return match agreement.changed(headers, libraries: libraries) 'change'
+		some(reason) gives saidOf(reason)
+		none gives "holds"
+	end 'change'
+end 'changeOn'
+
+test 'a library that becomes a link itself, with its bytes and its physical name, has the header read anew'
+	let library = stagedPath("a", name: machoForwardLibrary)
+	let asked = askedOfForward(library, disk: LibraryDisk.on(throughLinkedDirectory()))
+	table.assertEqStr(pathsAsked(asked), expected: "read {library}\nabsent {stagedPath("a", name: machoRowLibrary)}\nabsent {stagedPath("a", name: machoNeededByForward)}", label: "what is asked through a linked directory")
+	let agreement = writtenAndRead(asked)
+	let unchanged = throughLinkedDirectory()
+	table.assertEqStr(changeOn(agreement, headers: unchanged, libraries: unchanged), expected: "holds", label: "the disk as it was")
+	// Every path holds what it did there, and the lookup now asks beside the file that the link leads to.
+	let now = askedOfForward(library, disk: LibraryDisk.on(throughLinkedLibrary()))
+	table.assertEqStr(pathsAsked(now), expected: "read {library}\nread {stagedPath("store", name: machoRowLibrary)}\nread {stagedPath("store", name: machoNeededByForward)}", label: "what is asked through a linked library")
+	let changed = throughLinkedLibrary()
+	table.assertEqStr(changeOn(agreement, headers: changed, libraries: changed), expected: "headerChanged {machoForwardLibrary}", label: "the library a link itself")
+end 'a library that becomes a link itself, with its bytes and its physical name, has the header read anew'
+
+// linkedDirectory makes link a link to the directory target: on Windows a junction, which needs no privilege.
+function linkedDirectory(link FilePath, target FilePath)
+	#if os(Windows)
+		try Link.createJunction(link, target: target) otherwise panic("no junction can be made at {link.path}")
+	#else
+		try Link.create(link, target: target.path) otherwise panic("no link can be made at {link.path}")
+	#endif
+end 'linkedDirectory'
+
+// linkedFile makes link a link to the file target, and is false where the host lets this user make none, as Windows does without
+// the privilege for one.
+function linkedFile(link FilePath, target FilePath) returns bool
+	try Link.create(link, target: target.path) otherwise (e) 'refused'
+		if e != LinkCreateError.notPermitted then panic("the link at {link.path} was refused as {e.name}")
+		return false
+	end 'refused'
+	return true
+end 'linkedFile'
+
+test 'on the file system of the host, a library that becomes a link itself has the header read anew'
+	let dir = newFilesDirectory("agreement-own-link")
+	let store = dir.join("store")
+	try Directory.createAll(store.clone()) otherwise panic("a directory cannot be made")
+	let kept = store.join(machoForwardLibrary)
+	writeFileBytes(kept.path, bytes: fileBytes("{checkedLibraries}/{machoForwardLibrary}"))
+	let linked = dir.join("a")
+	linkedDirectory(linked.clone(), target: store.clone())
+	let library = linked.join(machoForwardLibrary)
+	let agreement = writtenAndRead(askedOfForward(library.path, disk: LibraryDisk.new()))
+	table.assertEqStr(changeOn(agreement, headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()), expected: "holds", label: "the disk as it was")
+	try Link.delete(linked.clone()) otherwise panic("the linked directory cannot be removed")
+	try Directory.createAll(linked.clone()) otherwise panic("a directory cannot be made")
+	if linkedFile(library.clone(), target: kept.clone()) 'linked'
+		for name in [machoRowLibrary, machoNeededByForward] 'needed'
+			writeFileBytes(store.join(name).path, bytes: fileBytes("{checkedLibraries}/{name}"))
+		end 'needed'
+		table.assertEqStr(changeOn(agreement, headers: DiskHeaders.make(), libraries: HostLibraryFileSystem.make()), expected: "headerChanged {machoForwardLibrary}", label: "the library a link itself")
+	end 'linked'
+	_ = Directory.removeTree(dir)
+end 'on the file system of the host, a library that becomes a link itself has the header read anew'
 
 test 'a library whose files change, or whose times do not tell, has the header read anew, and the second keeps no agreement'
 	var case = AgreementCase.linux("library")

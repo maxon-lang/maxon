@@ -620,17 +620,6 @@ function expandedDirectories(directories StringArray, loaderDir String, programD
 	return expanded
 end 'expandedDirectories'
 
-// loaderDirectory is what `@loader_path` names in the file at path: the directory of the file that a link leads to.
-function loaderDirectory(path String) returns String
-	let at = try FilePath.from(path) otherwise return project.parentDir(path)
-	#if bootstrap(true)
-		_ = try File.readLink(at) otherwise return project.parentDir(path)
-	#else
-		_ = try Link.target(at) otherwise return project.parentDir(path)
-	#endif
-	return project.parentDir(physicalPath(path))
-end 'loaderDirectory'
-
 // wantEach queues the libraries of names, which the file at source names.
 function wantEach(names ast.StringList, link DependencyLink, source String, searched bool, runPaths StringArray, mutates walk DependencyWalk, filtee bool = false)
 	for name in names 'names'
@@ -646,13 +635,13 @@ end 'wantEach'
 // queueNeeded adds what an image of the file at source names as loaded with it, where inherited are the run paths of those that
 // led to it and searched whether a lookup searches the file, and notes the name that the image gives itself, by which the loader
 // answers another that needs it.
-function queueNeeded(image objects.LibraryImage, source String, searched bool, inherited StringArray, mutates walk DependencyWalk)
+function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk, searched bool, inherited StringArray, mutates walk DependencyWalk)
 	match image.ownName 'own'
 		some(name) then walk.seen.insert(name.clone(), value: true)
 		none then break
 	end 'own'
 	var runPaths = StringArray.create(0)
-	let loaderDir = loaderDirectory(source)
+	let loaderDir = disk.loaderDirectory(source)
 	for runPath in image.loads.runPaths 'runPaths'
 		runPaths.push(expandedDirectory(runPath, loaderDir: loaderDir, programDir: walk.programDir))
 	end 'runPaths'
@@ -1136,7 +1125,7 @@ type LibrarySearch
 		let system = inEach(places, name: asked)
 		var files = StringArray.create(0)
 		for candidate in system 'system'
-			if self.takesAt(candidate, declared: declared, asked: asked, disk: disk) then addEachOnce(files, added: [physicalPath(candidate)])
+			if self.takesAt(candidate, declared: declared, asked: asked, disk: disk) then addEachOnce(files, added: [disk.physicalPath(candidate)])
 		end 'system'
 		if files.count() > 1 then return Option.some(FoundFile.unjudged(files.get(0), reason: severalPlacesReason))
 		match consumes self.cachedElsewhere(files, declared: declared, asked: asked, disk: disk) 'cached'
@@ -1163,7 +1152,7 @@ type LibrarySearch
 	function cachedElsewhere(files StringArray, declared String, asked String, mutates disk LibraryDisk) returns Option with String
 		if not cache.isSome() then return Option.none
 		for path in cachedPaths(cache.clone().unwrap(), name: asked) 'paths'
-			if self.takesAt(path, declared: declared, asked: asked, disk: disk) and not files.contains(physicalPath(path)) then return Option.some(path.clone())
+			if self.takesAt(path, declared: declared, asked: asked, disk: disk) and not files.contains(disk.physicalPath(path)) then return Option.some(path.clone())
 		end 'paths'
 		return Option.none
 	end 'cachedElsewhere'
@@ -1312,12 +1301,12 @@ type LibrarySearch
 			end 'other'
 			matched = true
 			exported.add(image.names)
-			queueNeeded(image, source: path, searched: true, inherited: StringArray.create(0), walk: walk)
+			queueNeeded(image, source: path, disk: record.disk, searched: true, inherited: StringArray.create(0), walk: walk)
 		end 'images'
 		if not matched then return LibraryAnswer.otherTarget(path.clone(), reason: "{self.otherTargetReason(file, kinds: kinds)}{advice}")
 		walk.seen.insert(declared.clone(), value: true)
 		walk.seen.insert(asked.clone(), value: true)
-		walk.walked.insert(physicalPath(path), value: true)
+		walk.walked.insert(record.disk.physicalPath(path), value: true)
 		var dependencies = Dependencies.create(0)
 		self.follow(walk, dependencies: dependencies, record: record)
 		return LibraryAnswer.read(path.clone(), exported: exported, dependencies: dependencies)
@@ -1365,39 +1354,39 @@ type LibrarySearch
 				found = self.neededFile(needed, programDir: walk.programDir, disk: record.disk)
 			end 'sought'
 			match consumes found 'found'
-				some(file) then self.followInto(needed, file: file, given: not given.isEmpty(), walk: walk, dependencies: dependencies)
+				some(file) then self.followInto(needed, file: file, given: not given.isEmpty(), disk: record.disk, walk: walk, dependencies: dependencies)
 				none then listUnread(needed, reason: filteeNotSoughtReason if needed.filtee else notAtHandReason, walk: walk, dependencies: dependencies)
 			end 'found'
 		end 'wanted'
 	end 'follow'
 
 	// followInto adds what the file of a needed library gives.
-	function followInto(needed NeededName, file FoundFile, given bool, mutates walk DependencyWalk, mutates dependencies Dependencies)
+	function followInto(needed NeededName, file FoundFile, given bool, disk LibraryDisk, mutates walk DependencyWalk, mutates dependencies Dependencies)
 		if file.shadowed 'shadowed'
 			listUnread(needed, reason: "'{file.path}' was found, and {behindSystemReason}", walk: walk, dependencies: dependencies)
 			return
 		end 'shadowed'
 		match file.content 'content'
 			unread(reason, _) then listUnread(needed, reason: reason, walk: walk, dependencies: dependencies)
-			read(library) then self.addNeeded(needed, path: file.path, library: library, given: given, walk: walk, dependencies: dependencies)
+			read(library) then self.addNeeded(needed, path: file.path, library: library, given: given, disk: disk, walk: walk, dependencies: dependencies)
 		end 'content'
 	end 'followInto'
 
 	// addNeeded queues what the file at path, a needed library, needs, and keeps what it exports for the target where a lookup
 	// searches it, unless the walk has read that file already.
-	function addNeeded(needed NeededName, path String, library objects.LibraryFile, given bool, mutates walk DependencyWalk, mutates dependencies Dependencies)
+	function addNeeded(needed NeededName, path String, library objects.LibraryFile, given bool, disk LibraryDisk, mutates walk DependencyWalk, mutates dependencies Dependencies)
 		if not self.hasImageForTarget(library) 'other'
 			listUnread(needed, reason: "'{path}' holds nothing for {target.name()}", walk: walk, dependencies: dependencies)
 			return
 		end 'other'
-		let file = physicalPath(path)
+		let file = disk.physicalPath(path)
 		if walk.walked.has(file) then return
 		walk.walked.insert(file, value: true)
 		var exported = ExportedNames.new()
 		for image in library.images 'images'
 			if image.targetName() != target.name() then continue 'images'
 			exported.add(image.names)
-			queueNeeded(image, source: path, searched: needed.searched, inherited: needed.runPaths, walk: walk)
+			queueNeeded(image, source: path, disk: disk, searched: needed.searched, inherited: needed.runPaths, walk: walk)
 		end 'images'
 		if not needed.searched then return
 		dependencies.push(Dependency.followed(needed.name.clone(), file: path.clone(), link: needed.link, given: given, exported: exported))
@@ -1433,7 +1422,7 @@ type LibrarySearch
 	// target a name that starts with a mark is read beside the file that needs it.
 	function neededMachoFile(needed NeededName, programDir String, mutates disk LibraryDisk) returns Option with FoundFile
 		let name = needed.name.clone()
-		let beside = loaderDirectory(needed.source)
+		let beside = disk.loaderDirectory(needed.source)
 		if target.name() != host.name() then return self.neededBeside(name, dir: beside, disk: disk)
 		match consumes self.overriding(name, declared: name, loaderDir: beside, programDir: programDir, disk: disk) 'overriding'
 			some(file) then return Option.some(file)

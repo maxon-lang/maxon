@@ -13,10 +13,18 @@ export interface HeaderFiles
 	function read(path String, most Count) returns FileAnswer
 end 'HeaderFiles'
 
+// OwnLink is whether a path that was read is itself a link, by which the look for a library places `@loader_path`. The reader of
+// headers does not ask: it takes an include from the directory of the path as it is written.
+export enum OwnLink
+	unasked
+	aLink
+	noLink
+end 'OwnLink'
+
 // PathHeld is what was found at a path that was asked for.
 export union PathHeld
 	// read is a file of these bytes (fileDigest), with its identity as FileAnswer has it.
-	read(digest table.Digest, identity String)
+	read(digest table.Digest, identity String, ownLink OwnLink)
 	absent
 	// unread is something that is there and was not read, and why, which tells one such thing from another.
 	unread(why String)
@@ -25,8 +33,8 @@ export union PathHeld
 
 	export function isSame(other PathHeld) returns bool
 		return match self 'held'
-			read(digest, identity) gives match other 'file'
-				read(otherDigest, otherIdentity) gives digest.equals(otherDigest) and identity == otherIdentity
+			read(digest, identity, ownLink) gives match other 'file'
+				read(otherDigest, otherIdentity, otherOwnLink) gives digest.equals(otherDigest) and identity == otherIdentity and ownLink == otherOwnLink
 				absent or
 				unread or
 				unsettled gives false
@@ -60,7 +68,7 @@ end 'PathHeld'
 // heldIn is what a path holds that gave answer to a reading of headers.
 function heldIn(answer FileAnswer) returns PathHeld
 	return match answer 'answer'
-		file(bytes, identity) gives PathHeld.read(fileDigest(bytes), identity: identity.clone()) if bytes.count() <= mostFileBytes else PathHeld.unread(tooLargeText())
+		file(bytes, identity) gives PathHeld.read(fileDigest(bytes), identity: identity.clone(), ownLink: OwnLink.unasked) if bytes.count() <= mostFileBytes else PathHeld.unread(tooLargeText())
 		missing gives PathHeld.absent
 		tooLarge gives PathHeld.unread(tooLargeText())
 		unreadable(why) gives PathHeld.unread(why.clone())
