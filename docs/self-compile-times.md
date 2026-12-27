@@ -1964,6 +1964,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 12:43:10 | adb29d2c | The nightly plants every row of the plants files, in a third job of the manual tests | 515939 | 9713 | 9136 | 8956 | 25689472 | 1951.5 | 2051.4 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5121 | 119638 | 2.0 | 1.6 | 0.2 | 29154 | — | 258583826151 (index 97.117132, 5eb9905e) |
 | 2026-12-27 12:48:20 | 38b6ead3 | The cases of threads that end while a CPU profile runs wait for what the runtime and the system promise | 515939 | 9268 | 9048 | 9083 | 25689472 | 1934.3 | 2031.7 | eric-pc x64-windows | Lint +34.9% since 04ea43cf | 5145 | 119638 | 5.0 | 0.5 | 1.7 | 29876 | — | 258504970796 (index 97.176296, adb29d2c) |
 | 2026-12-27 12:52:44 | 79ce6efc | A run queue's tail is published with a full fence, as Go's is, so that no wake is lost on x64 | 515939 | 9288 | 9223 | 9146 | 25689728 | 1948.5 | 2051.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5177 | 119661 | 0.8 | 3.8 | 0.1 | 29350 | — | 258735677946 (index 97.203906, 38b6ead3) |
+| 2026-12-27 13:00:04 | 9534f488 | A world that a test stops holds the monitor too, which is on no list of threads | 515939 | 9245 | 9149 | 9084 | 25689728 | 1953.0 | 2054.2 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5129 | 119661 | 3.9 | 1.3 | 0.6 | 29448 | — | 258431932881 (index 97.034309, 79ce6efc) |
 
 ## Accepted rises
 
@@ -3087,6 +3088,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 12:43:10 | adb29d2c | eric-pc x64-windows | 6 | 49352302 | 11031.6 | 15359 | 1139.9 | 1.998 | 2.03 | 1.81 | — | 31524435 | 2.000 |
 | 2026-12-27 12:48:20 | 38b6ead3 | eric-pc x64-windows | 6 | 49352302 | 11031.6 | 15500 | 1139.8 | 1.998 | 2.06 | 1.82 | — | 31524435 | 2.000 |
 | 2026-12-27 12:52:44 | 79ce6efc | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15171 | 1133.0 | 1.998 | 2.12 | 1.78 | — | 31524435 | 2.000 |
+| 2026-12-27 13:00:04 | 9534f488 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15656 | 1135.1 | 1.998 | 1.92 | 1.77 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
