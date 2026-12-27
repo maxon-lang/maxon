@@ -350,12 +350,15 @@ function requireForeignFields(mutates c Checker, p ast.Project, mutates ms ast.M
 	end 'fields'
 end 'requireForeignFields'
 
-function checkForeignLibraries(c Checker, p ast.Project, ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
-	var libraries as ast.ForeignLibraries
-	match consumes ast.foreignLibraries(p, ms: ms, module: c.modID, td: td) 'named'
-		some(found) then libraries = found
-		none then return
-	end 'named'
+function checkForeignLibraries(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, mutates errs diag.ErrorList)
+	let named = ast.foreignLibraries(p, ms: ms, module: c.modID, td: td)
+	// Nothing else types the clause. Checking it here reports each name that binds nothing, and the error or consequence in
+	// the declaration refuses the type (ast.Typing.refusedTypes), so that no lowering reads its libraries.
+	if not named.isSome() 'unbound'
+		_ = checkExpr(c, p: p, ms: ms, e: td.library, errs: errs)
+		return
+	end 'unbound'
+	let libraries = named.unwrap()
 	if libraries.isEmpty() then failForeignLibraryName(c, p: p, ms: ms, at: td.library, errs: errs)
 	for library in libraries 'libraries'
 		var name as String

@@ -1,0 +1,70 @@
+// A program of the corpus opened without the support files it names lacks what they declare, the name of a C library among
+// it. Each program that names support files and declares a foreign type is staged as a module of its own of one project, so
+// that one session checks them all, each without the others and without its support files.
+
+let WithoutSupportRootDirName = "corpus-without-its-support-files"
+
+let WithoutSupportModuleStem = "alone"
+
+let SupportDirectiveStart = "// with:"
+
+let SupportFilesDirName = "support"
+
+let ForeignDeclarationStarts = ["foreign type ", "foreign pointer ", "export foreign type ", "export foreign pointer "]
+
+// The last module of the project in the order of its paths, which is the order of the publishes for documents that are not
+// open: awaiting its publish reads every publish before it, so the server is not left writing when the session ends.
+let LastModuleDocumentName = "zzlast/last.maxon"
+
+let LastModuleSource = "function last() returns ExitCode\n\treturn undeclaredName\nend 'last'\n"
+
+test 'a foreign program of the corpus without its support files does not end the session'
+	let root = stagedProjectDiagnosticsRoot(WithoutSupportRootDirName)
+	let staged = stagedWithoutSupport(root)
+	let opened = try staged.get(0) otherwise panic("no program of the corpus names support files and declares a foreign type")
+	harness.writeCorpusFile(root, fileName: LastModuleDocumentName, content: LastModuleSource)
+	var client = LspClient.start()
+	try publishedForAll(client, root: root, opened: opened) otherwise (e) 'failed'
+		abandonedSession(client, failure: e, doing: "a project of {staged.count()} programs of the corpus without their support files was not published for", afterwards: ". The stream ending is the server process ending, in its check of a module of the project.")
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+end 'a foreign program of the corpus without its support files does not end the session'
+
+// stagedWithoutSupport writes each program into a directory of its own below root, without the support files, and gives
+// the files written.
+function stagedWithoutSupport(root FilePath) returns FilePathArray
+	var staged = FilePathArray.create(0)
+	let corpus = harness.checkoutRoot().join("tests")
+	let supportFiles = corpus.join(SupportFilesDirName)
+	for file in harness.filesUnderEndingWith(corpus, suffix: ".maxon") 'programs'
+		if file.path.startsWith(supportFiles.path) then continue 'programs'
+		let text = harness.fileText(file)
+		if not isForeignProgramWithSupport(text) then continue 'programs'
+		let module = harness.spelledPath("{WithoutSupportModuleStem}{staged.count()}").resolve(root)
+		harness.writeCorpusFile(module, fileName: file.filename(), content: text)
+		staged.push(module.join(file.filename()))
+	end 'programs'
+	return staged
+end 'stagedWithoutSupport'
+
+function isForeignProgramWithSupport(text String) returns bool
+	var supported = false
+	var foreign = false
+	for line in text.split("\n") 'lines'
+		if line.startsWith(SupportDirectiveStart) then supported = true
+		let code = line.trimStart()
+		for start in ForeignDeclarationStarts 'starts'
+			if code.startsWith(start) then foreign = true
+		end 'starts'
+	end 'lines'
+	return supported and foreign
+end 'isForeignProgramWithSupport'
+
+// publishedForAll opens one document, which checks every module of the project.
+function publishedForAll(mutates client LspClient, root FilePath, opened FilePath) throws LspClientError
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(fileUriOf(opened), content: harness.fileText(opened))
+	_ = try client.awaitProjectCheckPublish(fileUriOf(root.join(LastModuleDocumentName)))
+end 'publishedForAll'
