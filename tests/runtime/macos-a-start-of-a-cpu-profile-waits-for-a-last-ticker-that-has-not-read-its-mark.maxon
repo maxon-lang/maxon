@@ -37,7 +37,6 @@ function main() returns ExitCode
 		sourcedCpuProfileBegun(testFirst)
 		holdUntil(scheduler, hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
 		let ticker = __Raw.loadWord(profile, offset: cpuProfileTickerOffset)
-		let number = threadNumber(ticker)
 		var length as Count
 		_ = cpuProfileEnded(testFirst, length: length)
 		reportIs("the profile has stopped while its ticker is held", ok: testHeld(scheduler, bits: testTickStartHeld))
@@ -46,7 +45,10 @@ function main() returns ExitCode
 		let starts = lotAwaited(lotStarted(__Raw.codeAddress("testStartsNext"), argument: 0, count: 1), count: 1) == 1
 		reportIs("the next one has no mark while the last ticker is held", ok: __Raw.loadAcquire(words, offset: testBareOffset) == set)
 		reportIs("the next profile starts once the ticker is let go", ok: starts)
-		reportIs("its ticker is another run of the thread's", ok: __Raw.loadWord(profile, offset: cpuProfileTickerOffset) == ticker and threadNumber(ticker) != number)
+		// Only a ticker that comes to its start once more can stand at the hold again.
+		holdUntil(scheduler, hold: testHoldTickStart, bits: testTickStartHeld, value: testTickStartHeld)
+		reportIs("its ticker is another run of the thread's", ok: __Raw.loadWord(profile, offset: cpuProfileTickerOffset) == ticker)
+		testHoldsChange(scheduler, clear: testHoldTickStart or testTickStartHeld, add: 0)
 		var nextLength as Count
 		_ = cpuProfileEnded(testSecond, length: nextLength)
 		fileRemoved(testFirst)
@@ -56,14 +58,14 @@ function main() returns ExitCode
 end 'main'
 
 #if os(macOS)
-	// testReleases looks for the next profile's mark once its start has the lock, and lets the last ticker go.
+	// testReleases looks for the next profile's mark once its start has the lock, and lets the last ticker go. The hold stays for the next one.
 	function testReleases(context Count)
 		let words = testThreadArgument(context)
 		let profile = __Raw.cpuProfileAddress()
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMutexOffset), was: 0), withinNanos: testLooksNanos) then panic("the next start never took the lock")
 		let marked = lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(profile, right: cpuProfileMarkOffset), was: noProfileMark), withinNanos: testMarkNanos)
 		if not marked then __Raw.storeRelease(words, offset: testBareOffset, value: set)
-		testHoldsChange(schedulerOf(context), clear: testHoldTickStart or testTickStartHeld, add: 0)
+		testHoldsChange(schedulerOf(context), clear: testTickStartHeld, add: 0)
 		endTestThread(context)
 	end 'testReleases'
 
