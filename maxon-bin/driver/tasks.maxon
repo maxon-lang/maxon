@@ -107,8 +107,8 @@ type Compile
 	// heads are the library's modules, by the first name of their qualifiers, which the scan of each reads the modules a text
 	// names by (project.scanModule); none in a compile that has no library.
 	var heads as frozen with project.LibraryHeads
-	// libraryFiles are the files of each module of the library that the compile takes, which the index is kept under and a build's
-	// record reads the library's words again from (reachNow).
+	// libraryFiles are the files of each module of the library that the compile takes, which its scan reads, the index is kept under
+	// and a build's record reads the library's words again from (reachNow).
 	var libraryFiles as LibraryFiles
 	// indexSetup is where the library's names index is kept for this compile, and index the index it found there: with one,
 	// the scan of a library module takes its words and names from it, and without, from the module's files (libindex.maxon).
@@ -1049,10 +1049,10 @@ function takeParse(c Compile, mutates work ModuleWork, kept frozen with KeptPars
 	return work.product(segmentsUpTo(Stage.parse))
 end 'takeParse'
 
-// ColdScanItem holds the file paths and cold-scan outputs for one deferred library module.
+// ColdScanItem holds the files and cold-scan outputs for one deferred library module.
 type ColdScanItem
 	var slot as Count
-	var files as ast.StringList
+	var module as LibraryModuleFiles
 	var words as ast.StringList
 	var named as project.CountList
 	var qualifiers as ast.StringList
@@ -1061,22 +1061,24 @@ type ColdScanItem
 	var texts as project.SourceFileList
 	var namesRead as bool
 
-	static function make(slot Count, consumes files ast.StringList) returns ColdScanItem
-		return ColdScanItem{slot: slot, files: files, words: ast.StringList.create(0), named: project.CountList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), wordsHash: table.Digest.none(), texts: project.SourceFileList.create(0), namesRead: false}
+	static function make(slot Count, consumes module LibraryModuleFiles) returns ColdScanItem
+		return ColdScanItem{slot: slot, module: module, words: ast.StringList.create(0), named: project.CountList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), wordsHash: table.Digest.none(), texts: project.SourceFileList.create(0), namesRead: false}
 	end 'make'
 end 'ColdScanItem'
 
 function scanColdItem(mutates item ColdScanItem, heads project.LibraryHeads, memory project.SourceFiles)
-	var scan = project.scanModule(item.files, heads: heads, memory: memory)
-	item.texts = exchange(scan.texts, value: project.SourceFileList.create(0))
-	if scan.readable 'readable'
-		item.words = scan.words()
-		item.named = scan.namedModules(heads)
-		item.qualifiers = scan.qualifierNames()
-		item.statics = staticWordsOf(item.words)
-		item.wordsHash = wordsDigest(item.words)
-		item.namesRead = true
-	end 'readable'
+	var scanned as LibraryModuleScan
+	match consumes scanLibraryModule(item.module, heads: heads, memory: memory) 'scan'
+		some(read) then scanned = read
+		none then return
+	end 'scan'
+	item.texts = exchange(scanned.scan.texts, value: project.SourceFileList.create(0))
+	item.named = scanned.scan.namedModules(heads)
+	item.qualifiers = scanned.scan.qualifierNames()
+	item.statics = staticWordsOf(scanned.words)
+	item.words = exchange(scanned.words, value: ast.StringList.create(0))
+	item.wordsHash = scanned.digest.clone()
+	item.namesRead = true
 end 'scanColdItem'
 
 function scannedProduct(existing frozen with Product, consumes words ast.StringList, consumes named project.CountList, consumes qualifiers ast.StringList, consumes statics ast.StringList, namesRead bool, consumes wordsHash table.Digest) returns frozen with Product
@@ -1088,7 +1090,7 @@ end 'scannedProduct'
 // scanProjectTask scans every deferred library module once (from the library names index if present, else from its files in
 // parallel shares across idle processors), stores its words and named modules into known for reach, writeIndexWhenMissing,
 // and compiledReach, and keeps cold-scanned file texts in scannedTexts until reach hands the reached ones to their ModuleWork.
-function scanProjectTask(c Compile, p ast.Project, memory frozen with project.SourceFiles, mutates known Known, mutates stamps KnownStamps, mutates scannedTexts Array with project.SourceFileList, mutates timing TaskTiming)
+function scanProjectTask(c Compile, memory frozen with project.SourceFiles, mutates known Known, mutates stamps KnownStamps, mutates scannedTexts Array with project.SourceFileList, mutates timing TaskTiming)
 	scannedTexts = Array.create(0)
 	for _ in 0 upto c.compiled.count() 'slots'
 		scannedTexts.push(project.SourceFileList.create(0))
@@ -1118,10 +1120,8 @@ function scanProjectTask(c Compile, p ast.Project, memory frozen with project.So
 	end 'indexed'
 	var items as Array with ColdScanItem
 	items = Array.create(0)
-	for slot in 0 upto c.compiled.count() 'collect'
-		if not c.laterAt(slot) then continue 'collect'
-		let m = c.compiled.moduleAt(slot)
-		items.push(ColdScanItem.make(slot, files: p.moduleAt(m).filePaths.clone()))
+	for module in c.libraryFiles 'collect'
+		if c.compiled.compiles(module.place) then items.push(ColdScanItem.make(c.compiled.slotOf(module.place), module: module.clone()))
 	end 'collect'
 	if timing.shares.apart(table.SharedWork.scanning, count: items.count()) 'apart'
 		let heads = share(c.heads)

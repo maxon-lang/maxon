@@ -149,7 +149,7 @@ and against a peer in Go or C. Run it from the repository's root (`--root=<dir>`
 `maparms` takes none of these flags: its arms are variants of one program, built by the compiler in `maxon-bin/.maxon`.
 
 The ref arms run first, so that an A/B's control is the first arm. Two arms may not share a label, in any case of its
-letters. A ref's compiler is built in a worktree of its commit by the commit's own scripts, `tools/scripts/build-from-seed.sh`
+letters. A ref's compiler is built in a worktree of its commit by the commit's own scripts, its `build-from-seed.sh`
 where the commit has it and `tools/gate.sh build` where it does not, from the seed its `tools/scripts/seed-tag` pins: this checkout's `.bootstrap` seed where its record matches, and else
 the one that the commit's `fetch-seed.sh` downloads with `curl`. The output directory keeps the compiler and the
 libraries it finds, and a later run of the same commit uses them. A ref arm compiles the programs that its commit holds.

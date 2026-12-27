@@ -489,6 +489,36 @@ test 'a build record holds the words of the library that decide its reach, and a
 	if gained != "libraryWordsChanged" then panic("a member added to an unreached module found the output {gained}, not libraryWordsChanged")
 end 'a build record holds the words of the library that decide its reach, and a module that gains a member stales it'
 
+test 'a compile that scans the library records the words that a later build finds in it, for each module of it'
+	var made = TestDirectory.make("libindex-digests", of: "test")
+	_ = recordedFixtureFile(made, group: "lib/core", name: "Core.maxon", text: "export let One = 1\n\npublic function first() returns ExitCode\n\treturn 0\nend 'first'\n")
+	_ = recordedFixtureFile(made, group: "lib/util", name: "Util.maxon", text: "public function utilCode() returns ExitCode\n\treturn 0\nend 'utilCode'\n")
+	_ = recordedFixtureFile(made, group: "lib/idle", name: "Idle.maxon", text: "public function idleCode() returns ExitCode\n\treturn 0\nend 'idleCode'\n")
+	_ = recordedFixtureFile(made, group: "program", name: "main.maxon", text: "function main() returns ExitCode\n\treturn utilCode()\nend 'main'\n")
+	let home = ast.Home.make(Option.none, library: Option.some(made.madeBelow("lib")), scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none)
+	let options = made.process.options(home, cache: TestCache.dedicated(made.madeBelow("cache")))
+	var errs = diag.ErrorList.create(0)
+	var p = discoverDiskCheckProject(made.madeBelow("program"), options: options, errs: errs)
+	let run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: Goal.instances, makesProgram: false, output: "", options: options, ready: Ready.none(), errs: errs)
+	requireClean(errs, what: "the compile of the program over the fixture's library")
+	if run.compile.index.present then panic("the compile read a names index, so it scanned nothing")
+	let known = (try run.outcomes.get(try run.outcomes.count() - 1 otherwise panic("the compile ran no task")) otherwise panic("the compile ran no task")).known.clone()
+	var differing = ""
+	var withFiles = 0 as Count
+	for module in run.compile.libraryFiles 'modules'
+		if not module.files.isEmpty() then withFiles = table.successor(withFiles)
+		let recorded = known.at(run.compile.compiled.slotOf(module.place)).digests.words.clone()
+		let found = wordsDigest(project.scanModule(module.files, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk()).words())
+		if not recorded.equals(found) then differing = "{differing} {module.files.joined(separator: ",")}"
+	end 'modules'
+	let now = reachNow(run.compile.libraryFiles, compiler: options.compiler, cacheDir: made.madeBelow("empty"))
+	let agrees = now.isSome() and compiledReach(run.compile, known: known).equals(now.unwrap())
+	made.ended()
+	if withFiles != 3 then panic("the compile scans {withFiles} modules that have files, not the 3 of the fixture's library")
+	if differing != "" then panic("the compile holds other words than the files do of{differing}")
+	if not agrees then panic("the compile's digest of the library's words is not the one that a later build takes")
+end 'a compile that scans the library records the words that a later build finds in it, for each module of it'
+
 // directorySnapshot lists every entry in dir with its byte count and content digest, sorted, so comparing snapshots proves
 // nothing in dir was created, deleted, or modified.
 function directorySnapshot(dir String) returns String

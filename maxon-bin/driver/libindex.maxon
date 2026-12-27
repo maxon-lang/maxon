@@ -237,6 +237,28 @@ function wordsDigest(words ast.StringList) returns table.Digest
 	return h.digest()
 end 'wordsDigest'
 
+// LibraryModuleScan is the scan of the files of a module of the library, with the words that it found and their digest.
+type LibraryModuleScan
+	var scan as project.LibraryScan
+	var words as ast.StringList
+	var digest as table.Digest
+
+	static function of(consumes scan project.LibraryScan) returns LibraryModuleScan
+		let words = scan.words()
+		let digest = wordsDigest(words)
+		return LibraryModuleScan{scan: scan, words: words, digest: digest}
+	end 'of'
+end 'LibraryModuleScan'
+
+// scanLibraryModule is the scan of the files of module, or none where one cannot be read. A compile's scan and that of a build that
+// judges its record (reachNow) both take a module's words here, from the files of the compile's list (Compile.libraryFiles) and
+// never from the project, which holds no files of a module whose home a task has out (ast.takeHome).
+function scanLibraryModule(module LibraryModuleFiles, heads project.LibraryHeads, memory project.SourceFiles) returns Option with LibraryModuleScan
+	let scan = project.scanModule(module.files, heads: heads, memory: memory)
+	if not scan.readable then return Option.none
+	return Option.some(LibraryModuleScan.of(scan))
+end 'scanLibraryModule'
+
 // reachDigest is the digest of the words of each module of the library, by the digest of each (wordsDigest), in the index's
 // order: with the program's own text and the files of the modules it reaches, they decide which modules a program reaches
 // (reachedLibrary), so a build's record holds it.
@@ -269,9 +291,10 @@ function reachNow(files LibraryFiles, compiler table.Digest, cacheDir String) re
 	end 'indexed'
 	var modules = ast.Digests.create(0)
 	for module in files 'modules'
-		let scan = project.scanModule(module.files, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk())
-		if not scan.readable then return Option.none
-		modules.push(wordsDigest(scan.words()))
+		match consumes scanLibraryModule(module, heads: project.LibraryHeads.none(), memory: project.SourceFiles.disk()) 'scan'
+			some(scanned) then modules.push(scanned.digest.clone())
+			none then return Option.none
+		end 'scan'
 	end 'modules'
 	return Option.some(reachDigest(modules))
 end 'reachNow'
