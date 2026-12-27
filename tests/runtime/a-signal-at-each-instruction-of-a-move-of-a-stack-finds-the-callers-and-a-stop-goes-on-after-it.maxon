@@ -2,8 +2,9 @@
 // stack, the copy, the change of the records, and the way back to the body on the new stack. A signal comes at each instruction of that,
 // one after the other, by the processor's own steps. In its handler a walk from the registers, as the ones of a fault, of a dump and of a
 // sample are, ends with the callers of the function. And an ask of the monitor's that comes at any one of them stops the green thread
-// there, at a return, or not at all, and it goes on as if nothing had come. Only while the records change, which is a few stores, is there
-// no walk: the listing says that the stack is unavailable. What is written in more words than one is told whole at each instruction, or not at all, to
+// there, at a return, or not at all, and it goes on as if nothing had come. A return that an ask has changed goes along with a move that comes
+// before it is taken: an ask comes at each instruction of a function of the runtime's, up to where that calls the program, whose check moves the
+// stack. Only while the records change, which is a few stores, is there no walk: the listing says that the stack is unavailable. What is written in more words than one is told whole at each instruction, or not at all, to
 // a handler and to a debugger that has the thread suspended there: the bounds in the record are those of one stack or of none, since a
 // handler whose own stack lay between two would leave it by a door, for the frames that the thread has in use; and the place where the thread
 // left the green thread's stack is on the stack that the green thread has.
@@ -24,7 +25,7 @@ let testFlagsOffset = 176 as Count
 let testTrapFlag = 256 as Count
 
 // What the test shares with its handler: whether the steps are to end, how many there were, the step to ask at first or 0, how many walks failed
-// and where the first did, how many asks changed a return and how many nothing, how often a changed return was there in a call, how many returns there are above the function that is called, and the returns.
+// and where the first did, how many asks changed a return and how many nothing, how many changed returns moved with the stack, how many returns there are above the function that is called, and the returns.
 let testDoneOffset = 0 as Count
 
 let testStepsOffset = 8 as Count
@@ -39,7 +40,7 @@ let testAskedOffset = 40 as Count
 
 let testRefusedOffset = 48 as Count
 
-let testSeenOffset = 56 as Count
+let testMovedOffset = 56 as Count
 
 let testCountOffset = 64 as Count
 
@@ -48,20 +49,31 @@ let testReturnsOffset = 72 as Count
 // testMixedOffset is how many steps found words of two stacks.
 let testMixedOffset = (9 + 32 + 64) * wordBytes
 
+// testOnceOffset is whether the only ask is the one at the step.
+let testOnceOffset = (10 + 32 + 64) * wordBytes
+
+// testReachedOffset is how many steps a call of the runtime's took to come to the program's function that it calls.
+let testReachedOffset = (11 + 32 + 64) * wordBytes
+
+// testPartOffset is the area that the runtime's loop runs in, which is not on the stack that moves.
+let testPartOffset = (12 + 32 + 64) * wordBytes
+
 // testAskEvery is how many steps lie between two asks of a round, each of which asks one step later than the one before.
 let testAskEvery = 25 as Count
 
-// testMostTimes is how often the rounds are made at most. Whether an ask changes a return that a move then finds depends on what the allocation in
-// a round goes through, and about one run in ten comes by none in the first.
-let testMostTimes = 20 as Count
+// testNoStep is more steps than there are.
+let testNoStep = 0xFFFFFFFFFFFFFFFF as Count
 
-// testLeastRounds is more than the stacks that a move leaves are kept: once the first of them has gone back to the system, a stack goes over to
+// testRounds is more than the stacks that a move leaves are kept: once the first of them has gone back to the system, a stack goes over to
 // one above it, where all before went down.
-let testLeastRounds = 80 as Count
+let testRounds = 80 as Count
 
 let testMostReturns = 32 as Count
 
-let testRoomBytes = (9 + 32 + 64 + 1) * wordBytes
+let testRoomBytes = (12 + 32 + 64) * wordBytes + partBytes
+
+// testSum is what the calls of a round give.
+let testSum = 31 as Count
 
 // testFoundOffset is where the handler puts what a walk finds, of testMostFound at most.
 let testFoundOffset = (9 + 32) * wordBytes
@@ -90,14 +102,25 @@ end 'main'
 		print("every walk ends with the callers: {"yes" if failed == 0 else "no"}\n")
 		if failed != 0 then print("{failed} of {__Raw.loadWord(room, offset: testStepsOffset)}, the first at {__Raw.loadWord(room, offset: testFailedAtOffset)}\n")
 		var right = true
-		for round in 0 upto testAskEvery * testMostTimes 'rounds'
-			if round >= testLeastRounds and __Raw.loadWord(room, offset: testSeenOffset) > 0 then break 'rounds'
+		for round in 0 upto testRounds 'rounds'
 			_ = testRound(room, askAt: round mod testAskEvery + 1)
 			right = right and __Raw.loadWord(greenCurrent(), offset: greenReturnSlotOffset) == noReturnSlot
 		end 'rounds'
+		let before = __Raw.loadWord(room, offset: testAskedOffset)
+		// The ask comes one step later in each call, until the program's function is there before it.
+		var askAt = 1 as Count
+		while testCall(room, askAt: askAt) >= askAt 'calls'
+			right = right and __Raw.loadWord(greenCurrent(), offset: greenReturnSlotOffset) == noReturnSlot
+			askAt = __Raw.wrappingAdd(askAt, right: 1)
+		end 'calls'
 		schedUnpin()
+		let changed = __Raw.wrappingSub(__Raw.loadWord(room, offset: testAskedOffset), right: before)
+		let moved = __Raw.loadWord(room, offset: testMovedOffset)
+		let astray = __Raw.loadWord(room, offset: testFailedOffset)
+		let along = astray == 0 and changed > 0 and moved == changed
+		if not along then print("of {changed} returns that asks changed in {askAt} calls {moved} moved with the stack, and at {astray} steps, the first {__Raw.loadWord(room, offset: testFailedAtOffset)}, one was not where the record says\n")
 		print("what is told is of one stack or of none: {"yes" if __Raw.loadWord(room, offset: testMixedOffset) == 0 else "no"}\n")
-		print("a stop at each instruction: every sum is {"right" if right else "wrong"}, a changed return moves along {"yes" if __Raw.loadWord(room, offset: testFailedOffset) == 0 and __Raw.loadWord(room, offset: testSeenOffset) > 0 else "no"}, {"some" if __Raw.loadWord(room, offset: testAskedOffset) > 0 else "none"} were asked at a return, {"some" if __Raw.loadWord(room, offset: testRefusedOffset) > 0 else "none"} not at all\n")
+		print("a stop at each instruction: every sum is {"right" if right else "wrong"}, a changed return moves along {"yes" if along else "no"}, {"some" if __Raw.loadWord(room, offset: testAskedOffset) > 0 else "none"} were asked at a return, {"some" if __Raw.loadWord(room, offset: testRefusedOffset) > 0 else "none"} not at all\n")
 		return 0
 	end 'testMoved'
 
@@ -105,6 +128,7 @@ end 'main'
 	function testRound(room Count, askAt Count) returns Count
 		let count = runningFrames(callersFrame(), into: __Raw.wrappingAdd(room, right: testReturnsOffset), most: testMostReturns)
 		__Raw.storeWord(room, offset: testCountOffset, value: count)
+		__Raw.storeWord(room, offset: testOnceOffset, value: unset)
 		__Raw.storeWord(room, offset: testStepsOffset, value: 0)
 		__Raw.storeWord(room, offset: testAskAtOffset, value: askAt)
 		__Raw.storeWord(room, offset: testDoneOffset, value: unset)
@@ -115,9 +139,40 @@ end 'main'
 		freeUncounted(allocUncounted(testMostFound))
 		stackStands()
 		__Raw.storeWord(room, offset: testDoneOffset, value: set)
-		if sum != 31 then panic("a sum over a stack that was moved is {sum}")
+		if sum != testSum then panic("a sum over a stack that was moved is {sum}")
 		return __Raw.loadWord(room, offset: testStepsOffset)
 	end 'testRound'
+
+	// testCall has the processor step through a call of a function of the runtime's that calls one of the program's, with one ask at a step of it,
+	// and gives how many steps it took until the program's was there. The nearest return into the program that an ask finds in the runtime's
+	// function is that function's own, which is taken only once the program's, and the move at its check, are over.
+	function testCall(room Count, askAt Count) returns Count
+		__Raw.storeWord(room, offset: testOnceOffset, value: set)
+		__Raw.storeWord(room, offset: testAskAtOffset, value: testNoStep)
+		__Raw.storeWord(room, offset: testDoneOffset, value: unset)
+		signalOwnThread(preemptionSignal)
+		// The steps count from here, so that no ask changes the return of the call that sent the signal.
+		__Raw.storeWord(room, offset: testStepsOffset, value: 0)
+		__Raw.storeWord(room, offset: testAskAtOffset, value: askAt)
+		let sum = parallelRunUpTo(__Raw.codeAddress("testCalled"), env: room, count: 1, drop: noDrop, part: __Raw.wrappingAdd(room, right: testPartOffset), cap: 1)
+		stackStands()
+		__Raw.storeWord(room, offset: testDoneOffset, value: set)
+		if sum != testSum then panic("a sum over a stack that was moved under the runtime's call is {sum}")
+		return __Raw.loadWord(room, offset: testReachedOffset)
+	end 'testCall'
+
+	// testCalled is what the runtime calls. It has the stack move at the next check, and counts a changed return that went along.
+	function testCalled(part Count) returns Count
+		let room = __Raw.loadWord(part, offset: partEnvOffset)
+		__Raw.storeWord(room, offset: testReachedOffset, value: __Raw.loadWord(room, offset: testStepsOffset))
+		let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+		_ = __Raw.setStackLimit(everyCheck)
+		let sum = testDescend(1, b: 10, c: 20)
+		let now = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+		if slot != noReturnSlot and now != slot and onStackOf(g, address: now) and __Raw.loadWord(now, offset: 0) == __Raw.returnPreemptAddress() then _ = addWord(room, offset: testMovedOffset, change: 1)
+		return sum
+	end 'testCalled'
 
 	// testDescend calls itself, so it keeps its check in every link.
 	function testDescend(n Count, b Count, c Count) returns Count
@@ -144,7 +199,8 @@ end 'main'
 			return
 		end 'walks'
 		if not testHeldRight(signalContext) and addWord(room, offset: testFailedOffset, change: 1) == 1 then __Raw.storeWord(room, offset: testFailedAtOffset, value: steps)
-		if steps mod testAskEvery == askAt mod testAskEvery 'asks'
+		let once = __Raw.loadWord(room, offset: testOnceOffset) == set
+		if steps == askAt or (not once and steps mod testAskEvery == askAt mod testAskEvery) 'asks'
 			let context = __Raw.threadContext()
 			let g = __Raw.loadWord(context, offset: contextGreenOffset)
 			__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
@@ -193,7 +249,6 @@ end 'main'
 		end 'moves'
 		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
 		if slot == noReturnSlot or not recordedCall(context) then return true
-		_ = addWord(__Raw.loadWord(context, offset: contextTestArgumentOffset), offset: testSeenOffset, change: 1)
 		return onStackOf(g, address: slot) and __Raw.loadWord(slot, offset: 0) == __Raw.returnPreemptAddress()
 	end 'testHeldRight'
 
