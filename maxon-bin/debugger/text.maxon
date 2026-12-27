@@ -18,7 +18,7 @@ export function textLines(reply DebugReply, sources SourceFiles) returns StringA
 		help(commands) then lines.append(commands.clone())
 		breakpoint(answer) then lines.push(breakpointText(answer, sources: sources))
 		stopped(stop) then appendStop(lines, stop: stop, sources: sources)
-		walked(frames, green, reason) then appendWalk(lines, frames: frames, green: green, reason: reason, sources: sources)
+		walked(backtrace, green, reason) then appendWalk(lines, backtrace: backtrace, green: green, reason: reason, sources: sources)
 		frameSelected(frame) then lines.push(frameText(frame, sources: sources))
 		threads(view) then appendThreads(lines, view: view, sources: sources)
 		greenThread(answer) then lines.push(greenText(answer))
@@ -34,10 +34,11 @@ export function textLines(reply DebugReply, sources SourceFiles) returns StringA
 	return lines
 end 'textLines'
 
-function appendWalk(mutates lines StringArray, frames FrameList, green Option with Count, reason String, sources SourceFiles)
+function appendWalk(mutates lines StringArray, backtrace Backtrace, green Option with Count, reason String, sources SourceFiles)
 	if green.isSome() then lines.push("green thread {green.clone().unwrap()}:")
 	if reason != "" then lines.push("no frames: {reason}")
-	appendFrames(lines, frames: frames, sources: sources)
+	appendFrames(lines, frames: backtrace.frames, sources: sources)
+	if backtrace.more then lines.push("more frames are on the stack than are listed")
 end 'appendWalk'
 
 function appendThreads(mutates lines StringArray, view ThreadsView, sources SourceFiles)
@@ -107,7 +108,12 @@ function appendStop(mutates lines StringArray, stop StopReport, sources SourceFi
 end 'appendStop'
 
 function stopHeadline(stop StopReport, sources SourceFiles) returns String
-	if stop.outsideProgram then return "stopped (pause) in no program code, thread {stop.machine}"
+	let outside = match stop.stand 'stand'
+		inProgram gives ""
+		outsideProgram gives "in no program code"
+		onBrokenStack gives "on a stack whose calls return into themselves"
+	end 'stand'
+	if outside != "" then return "stopped (pause) {outside}, thread {stop.machine}"
 	let spot = spotText(stop.file, line: stop.line, sources: sources)
 	return match stop.reason 'reason'
 		trap gives "trap at {spot} ({hexWord(stop.offset)})"

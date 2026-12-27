@@ -197,7 +197,7 @@ end 'walkCode'
 
 function walkedBy(code ImageCode, memory WordMemory, seed PhysicalFrame, base Option with Count) returns String
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	return walkedNames(code.sidecar(), frames: walk.frames(memory, code: code, seed: seed, base: base))
+	return walkedNames(code.sidecar(), frames: walk.frames(memory, code: code, seed: seed, base: base).frames)
 end 'walkedBy'
 
 function expectWalked(what String, names String, wanted String)
@@ -207,9 +207,8 @@ end 'expectWalked'
 function expectFrameWalk(targetTriple String, arch ast.TargetArch, memory WordMemory, seed PhysicalFrame, base Option with Count, what String)
 	let code = walkCode(targetTriple, arch: arch)
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	let frames = walk.frames(memory, code: code, seed: seed, base: base)
-	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: "runtime::wait main rt.entry")
-	let place = placeOfFrames(code.sidecar(), textBase: 0, frames: frames, view: StopView.hiding(0))
+	expectWalked(what, names: walkedBy(code, memory: memory, seed: seed, base: base), wanted: "runtime::wait main rt.entry")
+	let place = placeOnTrail(walk, memory: memory, code: code, trail: walk.trail(memory, code: code, seed: seed, base: base), view: StopView.hiding(0))
 	if not place.isSome() or place.clone().unwrap().functionName != "main" or place.unwrap().runtime then panic("{what}: the thread does not stand in main, the program's frame below the runtime's")
 end 'expectFrameWalk'
 
@@ -417,13 +416,20 @@ let walkCyclingUcontext = 0x3800 as Count
 // outside the image; a second, taken at the trampoline's first instruction before the first's handler ran, whose x4 is the first's
 // ucontext; and one whose x4 is its own.
 function macosDeliveryNames(ucontext Count) returns String
+	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: macosDeliveries(), seed: macosDeliverySeed(ucontext), base: Option.some(walkTsd))
+end 'macosDeliveryNames'
+
+function macosDeliverySeed(ucontext Count) returns PhysicalFrame
+	return contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: walkSigreturnStart, sp: 0x2E00, fp: walkSystemFp, link: walkOutsideImage, context: ucontext))
+end 'macosDeliverySeed'
+
+function macosDeliveries() returns WordMemory
 	var words = walkWords(walkMacosKey, slot: walkTsdSlot(), entryFp: walkEntryFp)
 	placeMacosDelivery(words, ucontext: walkDeliveredUcontext, mcontext: plus(walkDeliveredUcontext, by: 0x100), pc: walkOutsideImage, context: 0)
 	placeMacosDelivery(words, ucontext: walkNestedUcontext, mcontext: plus(walkNestedUcontext, by: 0x100), pc: walkSigreturnStart, context: walkDeliveredUcontext)
 	placeMacosDelivery(words, ucontext: walkCyclingUcontext, mcontext: plus(walkCyclingUcontext, by: 0x100), pc: walkSigreturnStart, context: walkCyclingUcontext)
-	let seed = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: walkSigreturnStart, sp: 0x2E00, fp: walkSystemFp, link: walkOutsideImage, context: ucontext))
-	return walkedBy(walkCode("arm64-macos", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.some(walkTsd))
-end 'macosDeliveryNames'
+	return WordMemory.of(walkMemoryBase, words: words)
+end 'macosDeliveries'
 
 test 'a signal taken in a system call walks on through the record to the caller of the call'
 	expectWalked("a signal in a system call", names: macosDeliveryNames(walkDeliveredUcontext), wanted: "rt.sigreturn runtime::wait main rt.entry")
@@ -626,7 +632,7 @@ test 'a walk from any point of the call for a longer stack names the function th
 		for stop in askStops(arch) 'stops'
 			let what = "{arch.name} at 0x{stop.pc:x}"
 			let seed = contextSeed(stoppedRegisters(arch, pc: stop.pc, sp: stop.sp, fp: stop.fp, link: stop.link, kept: stop.kept))
-			let frames = walk.frames(askMemory(arch, filled: stop.filled), code: code, seed: seed, base: Option.some(walkLinuxBase(arch)))
+			let frames = walk.frames(askMemory(arch, filled: stop.filled), code: code, seed: seed, base: Option.some(walkLinuxBase(arch))).frames.clone()
 			expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: "{stop.names} deep main rt.entry")
 			let asks = frames.get(try frames.count() - 3 otherwise panic("a walk of fewer than three frames")).clone()
 			let caller = frames.get(try frames.count() - 2 otherwise panic("a walk of fewer than two frames")).clone()
@@ -654,7 +660,7 @@ end 'walkLinuxBase'
 function walkedFrames(targetTriple String, arch ast.TargetArch, words project.CountList, seed PhysicalFrame, base Count) returns PhysicalFrames
 	let code = walkCode(targetTriple, arch: arch)
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	return walk.frames(WordMemory.of(walkMemoryBase, words: words.clone()), code: code, seed: seed, base: Option.some(base))
+	return walk.frames(WordMemory.of(walkMemoryBase, words: words.clone()), code: code, seed: seed, base: Option.some(base)).frames.clone()
 end 'walkedFrames'
 
 // expectChangedWalk holds a walk to its functions, and the frames of the addresses given to those addresses.
@@ -796,7 +802,7 @@ function expectSwitchWalk(what String, arch ast.TargetArch, at Count, sp Count, 
 	if resumed == walkPreemptStart then placeWalkWord(words, address: plus(onto, by: wordBytes), value: walkLeftReturn)
 	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkHandlerStart, by: at), sp: sp, fp: fp, link: link))
 	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
-	let frames = walk.frames(WordMemory.of(walkMemoryBase, words: words), code: code, seed: seed, base: Option.some(walkLinuxBase(arch)))
+	let frames = walk.frames(WordMemory.of(walkMemoryBase, words: words), code: code, seed: seed, base: Option.some(walkLinuxBase(arch))).frames.clone()
 	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: wanted)
 	let outermost = table.itemAt(frames, at: table.predecessor(frames.count())).sp
 	if outermost != ends then panic("{what}: the walk ends at the stack pointer {hexWord(outermost)}, not {hexWord(ends)}")
@@ -981,7 +987,7 @@ end 'a thread off its green thread stack is walked on from the call that left it
 		if capture.stands.signalStack.isSome() != expectSignal then panic("{what}: the thread stands on its signal stack: {capture.stands.signalStack.isSome()}")
 		copyFurther(capture, walk: walk, code: code)
 		let frozen = FrozenWindow.of(capture.takeWindow())
-		let frames = walk.frames(frozen, code: code, seed: seed, base: Option.some(base))
+		let frames = walk.frames(frozen, code: code, seed: seed, base: Option.some(base)).frames.clone()
 		let missed = missedSnapshot(frozen, walk: walk, code: code, physical: frames, base: Option.some(base))
 		return "{walkedNames(code.sidecar(), frames: frames)}{" missed" if missed else ""}"
 	end 'walkFrozenSnapshot'

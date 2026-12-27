@@ -29,8 +29,25 @@ end 'SourceLine'
 
 export typealias SourceLines = Array with SourceLine
 
-// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none. outsideProgram is a pause whose
-// thread holds no frame of the program's own code; fired are the breakpoints that stopped it, each owner's.
+// PauseStand is where the thread of a pause stands to the program's own code: with a frame in it, with none, or with none up to where the
+// stack's calls return into themselves, past which nobody can tell.
+export enum PauseStand
+	inProgram
+	outsideProgram
+	onBrokenStack
+
+	// location is the word for a stop that is not in the program's own code, which its motions are refused with.
+	function location() returns Option with String
+		return match self 'stand'
+			inProgram gives Option.none
+			outsideProgram gives Option.some(pausedOutsideProgram.clone())
+			onBrokenStack gives Option.some(pausedOnBrokenStack.clone())
+		end 'stand'
+	end 'location'
+end 'PauseStand'
+
+// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none; fired are the breakpoints that stopped it, each
+// owner's.
 export type StopReport
 	export var reason as StopReason
 	export var fault as String
@@ -41,14 +58,14 @@ export type StopReport
 	export var offset as Count
 	export var machine as Count
 	export var source as SourceLines
-	export var frames as FrameList
-	export var outsideProgram as bool
+	export var backtrace as Backtrace
+	export var stand as PauseStand
 	export var fired as FiredHolds
 	// green is the green thread the stopped thread runs, none where it runs none.
 	export var green as Option with Count
 
-	export static function make(reason StopReason, consumes fault String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, fired: FiredHolds.create(0), green: Option.none}
+	export static function make(reason StopReason, consumes fault String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes backtrace Backtrace) returns StopReport
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, backtrace: backtrace, stand: PauseStand.inProgram, fired: FiredHolds.create(0), green: Option.none}
 	end 'make'
 
 	// conditionUnreadable is whether an owner's breakpoint stopped the program because its condition could not be read there.
@@ -214,7 +231,7 @@ export union DebugReply
 	breakpoint(answer BreakAnswer)
 	stopped(stop StopReport)
 	// walked is a backtrace: of a green thread where green names one, and why it has no frames where reason is not empty.
-	walked(frames FrameList, green Option with Count, reason String)
+	walked(backtrace Backtrace, green Option with Count, reason String)
 	// frameSelected is the logical frame `frame` selected.
 	frameSelected(frame Frame)
 	threads(view ThreadsView)
@@ -237,7 +254,7 @@ function eventLine(reply DebugReply, sources SourceFiles) returns String
 	return match reply 'which'
 		breakpoint(answer) gives breakpointObject(answer, sources: sources)
 		stopped(stop) gives stopObject(stop, sources: sources)
-		walked(frames, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{listOrAbsence("frames", list: frameArray(frames, sources: sources), present: frames.count() > 0, reason: noBacktraceReason if reason == "" else reason.clone())}\}"
+		walked(backtrace, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{backtraceFields("frames", backtrace: backtrace, reason: noBacktraceReason if reason == "" else reason.clone(), sources: sources)}\}"
 		frameSelected(frame) gives "\{\"event\":\"frame\",{frameFields(frame, sources: sources)}\}"
 		threads(view) gives threadsObject(view, sources: sources)
 		greenThread(answer) gives greenObject(answer)
@@ -274,6 +291,8 @@ end 'stateName'
 // pausedOutsideProgram is where a pause stopped the program when no thread stood in its own code.
 let pausedOutsideProgram = "paused-in-no-program-code"
 
+let pausedOnBrokenStack = "paused-on-a-stack-whose-calls-return-into-themselves"
+
 // conditionUnreadableWord is what a stop at a breakpoint says of a condition it could not read.
 let conditionUnreadableWord = "unreadable"
 
@@ -302,14 +321,20 @@ end 'breakpointObject'
 
 function stopObject(stop StopReport, sources SourceFiles) returns String
 	var out = "\{\"event\":\"stop\",\"reason\":{jsonrpc.quotedText(stop.reason.name)}"
-	if stop.outsideProgram then out = "{out},\"location\":{jsonrpc.quotedText(pausedOutsideProgram)}"
+	let location = stop.stand.location()
+	if location.isSome() then out = "{out},\"location\":{jsonrpc.quotedText(location.unwrap())}"
 	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{jsonrpc.quotedText(conditionUnreadableWord)}"
 	if stop.fault != "" then out = "{out},\"fault\":{jsonrpc.quotedText(stop.fault)}"
 	out = "{out}{placeFields(stop.functionName, file: stop.file, line: stop.line, sources: sources)},\"col\":{stop.column},\"offset\":{jsonrpc.quotedText(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"
-	out = "{out},{listOrAbsence("backtrace", list: frameArray(stop.frames, sources: sources), present: stop.frames.count() > 0, reason: noBacktraceReason)}"
-	return "{out}\}"
+	return "{out},{backtraceFields("backtrace", backtrace: stop.backtrace, reason: noBacktraceReason, sources: sources)}\}"
 end 'stopObject'
+
+// backtraceFields are a stack's frames under a key, or why it has none, and beside a list that the stack goes on past, that it does.
+function backtraceFields(key String, backtrace Backtrace, reason String, sources SourceFiles) returns String
+	let list = listOrAbsence(key, list: frameArray(backtrace.frames, sources: sources), present: backtrace.frames.count() > 0, reason: reason)
+	return "{list},\"{key}Truncated\":true" if backtrace.more else list
+end 'backtraceFields'
 
 // optionalCount is a count under its key after a comma, nothing for none.
 function optionalCount(key String, value Option with Count) returns String

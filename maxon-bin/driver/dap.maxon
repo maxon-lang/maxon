@@ -497,7 +497,9 @@ type DapServer implements debugger.SessionClient
 			return
 		end 'parked'
 		let green = greenOfThreadId(request.numberOr(DapWholeArgument.threadId, absent: mainThreadId))
-		let walked = (debugger.DebugCommand.backtrace if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green))
+		let levels = request.numberOr(DapWholeArgument.levels, absent: 0)
+		let span = debugger.FrameSpan.of(request.numberOr(DapWholeArgument.startFrame, absent: 0), most: debugger.mostFrames if levels == 0 else levels)
+		let walked = (debugger.DebugCommand.backtrace(span) if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green, span: span))
 		self.ask(request, ask: debugger.SessionAsk.perform(walked))
 	end 'stackTrace'
 
@@ -708,22 +710,17 @@ type DapServer implements debugger.SessionClient
 		end 'motion'
 	end 'answer'
 
-	// answerStack windows the walk by startFrame and levels, giving each frame shown an id until the program moves.
+	// answerStack answers the span of the frames that the request asked for, giving each an id until the program moves. The protocol has a
+	// client ask on for as long as more frames are said to be there than it was given.
 	function answerStack(mutates self, request DapRequest, sorted Collected, sources debugger.SourceFiles)
-		let start = request.numberOr(DapWholeArgument.startFrame, absent: 0)
-		let levels = request.numberOr(DapWholeArgument.levels, absent: 0)
-		let total = sorted.walk.count()
-		let window = try start + levels otherwise total
-		let stop = total if levels == 0 or window > total else window
 		var shown = StringArray.create(0)
 		var texts = SourceTexts.new()
-		for i in start upto stop 'frames'
-			let f = sorted.walk.get(i)
+		for f in sorted.walk.frames 'frames'
 			frames.push(FrameRef.make(sorted.walkedGreen.clone(), number: f.number))
 			let column = protocolColumn(f, sources: sources, texts: texts)
 			shown.push(frameObject(frames.count(), frame: f, column: column, numbering: numbering, sources: sources))
 		end 'frames'
-		self.respond(request, body: stackTraceBody(shown, total: total))
+		self.respond(request, body: stackTraceBody(shown, total: table.successor(sorted.walk.known) if sorted.walk.more else sorted.walk.known))
 	end 'answerStack'
 
 	function answerVariables(mutates self, request DapRequest, sorted Collected)
@@ -892,17 +889,17 @@ end 'DapServer'
 type Collected
 	var failure as Option with String
 	var threads as Option with debugger.ThreadsView
-	var walk as debugger.FrameList
+	var walk as debugger.Backtrace
 	var walkedGreen as Option with Count
 	var values as Option with debugger.ValueTree
 	var breaks as Array with debugger.BreakAnswer
 
 	static function of(replies debugger.DebugReplies) returns Collected
-		var c = Collected{failure: Option.none, threads: Option.none, walk: debugger.FrameList.create(0), walkedGreen: Option.none, values: Option.none, breaks: Array.create(0)}
+		var c = Collected{failure: Option.none, threads: Option.none, walk: debugger.Backtrace.empty(), walkedGreen: Option.none, values: Option.none, breaks: Array.create(0)}
 		for reply in replies 'replies'
 			match reply 'reply'
 				breakpoint(answer) then c.breaks.push(answer.clone())
-				walked(frames, green, reason) then c.walkedOn(frames, green: green)
+				walked(backtrace, green, reason) then c.walkedOn(backtrace, green: green)
 				threads(view) then c.threads = Option.some(view.clone())
 				locals(functionName, values) then c.values = Option.some(values.clone())
 				value(tree) then c.values = Option.some(tree.clone())
@@ -925,8 +922,8 @@ type Collected
 		return try breaks.get(at) otherwise panic("dap: a breakpoint ask without its answer")
 	end 'answerAt'
 
-	function walkedOn(mutates self, frames debugger.FrameList, green Option with Count)
-		walk = frames.clone()
+	function walkedOn(mutates self, backtrace debugger.Backtrace, green Option with Count)
+		walk = backtrace.clone()
 		walkedGreen = green.clone()
 	end 'walkedOn'
 

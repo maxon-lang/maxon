@@ -186,7 +186,53 @@ end 'PhysicalFrame'
 
 export typealias PhysicalFrames = Array with PhysicalFrame
 
-let mostFrames = 100 as Count
+// mostFrames is how many frames of a stack a profiler's sample holds, and a list of a debugger's that nobody asked for more of.
+export let mostFrames = 100 as Count
+
+// mostDescents is how many frames of a walk may lie no higher than the one before them, as where it goes on to another stack. A call's
+// frame lies above what it called (walksOn), so a chain with more of them returns into itself.
+let mostDescents = 100 as Count
+
+// StackTrail is a walk of a stack as far as it has gone (FrameWalk.goOn): the frame that it is at, none past the outermost one, and whether
+// it ended where the stack's calls return into themselves.
+type StackTrail
+	var at as Option with PhysicalFrame
+	var base as Option with Count
+	var changed as Option with ChangedReturn
+	var descents as Count
+	var broken as bool
+
+	static function from(consumes at Option with PhysicalFrame, consumes base Option with Count, consumes changed Option with ChangedReturn) returns StackTrail
+		return StackTrail{at: at, base: base, changed: changed, descents: 0, broken: false}
+	end 'from'
+
+	// none is the trail of a stack that has no frame to walk.
+	static function none() returns StackTrail
+		return StackTrail.from(Option.none, base: Option.none, changed: Option.none)
+	end 'none'
+end 'StackTrail'
+
+// WalkedStack is the innermost frames of a stack, and whether it has more of them.
+type WalkedStack
+	var frames as PhysicalFrames
+	var cut as bool
+
+	static function make(consumes frames PhysicalFrames, cut bool) returns WalkedStack
+		return WalkedStack{frames: frames, cut: cut}
+	end 'make'
+end 'WalkedStack'
+
+// ProgramSearch is what a search of a stack for the innermost frame in the program's own code came to: that frame and the one that it
+// called, none of which there is where the stack holds none, and whether the search ended where the stack's calls return into themselves.
+type ProgramSearch
+	var frame as Option with PhysicalFrame
+	var called as Option with PhysicalFrame
+	var broken as bool
+
+	static function make(consumes frame Option with PhysicalFrame, consumes called Option with PhysicalFrame, broken bool) returns ProgramSearch
+		return ProgramSearch{frame: frame, called: called, broken: broken}
+	end 'make'
+end 'ProgramSearch'
 
 // Return is a frame's return as the walk of one stop reads it. What is kept over a resume of the program is a ReturnPoint.
 type Return
@@ -239,7 +285,7 @@ function returnAt(memory M, sp Count, pushes Count, fp Count) uses M returns Opt
 	return Option.some(Return.make(address.unwrap(), sp: plus(slot, by: wordBytes), fp: fp))
 end 'returnAt'
 
-// deepestFramePointer is the frame pointer a stack's deepest frame runs with, which holds no frame record (FrameWalk.frames).
+// deepestFramePointer is the frame pointer a stack's deepest frame runs with, which holds no frame record (FrameWalk.trail).
 let deepestFramePointer = 0 as Count
 
 function callerReturn(memory M, fp Count, sp Count) uses M returns Option with Return where M implements ProgramMemory
@@ -314,21 +360,63 @@ type FrameWalk
 	// thread's stack, the first frame runs with deepestFramePointer, which no record returns from.
 	// A walk of the stack of a green thread that no OS thread runs names its record as parked, which keeps the changed return
 	// of that stack: the context of a thread names the record of every other.
-	function frames(memory M, code C, seed PhysicalFrame, base Option with Count, parked Option with Count = Option.none) uses M, C returns PhysicalFrames where M implements ProgramMemory, C implements CodeSource
-		var frames = PhysicalFrames.create(0)
+	function trail(memory M, code C, seed PhysicalFrame, base Option with Count, parked Option with Count = Option.none) uses M, C returns StackTrail where M implements ProgramMemory, C implements CodeSource
 		let changed = self.changedReturn(memory, base: base, parked: parked)
 		let entered = self.programEntry(memory, code: code, seed: seed, base: base, changed: changed)
-		if not entered.isSome() then return frames
-		var frame = entered.unwrap()
-		while frames.count() < mostFrames 'walk'
-			if not self.inProgramCode(code, frame: frame) then return frames
-			frames.push(frame.clone())
-			let next = self.callerOf(memory, code: code, frame: frame, base: base, changed: changed)
-			if not next.isSome() then return frames
-			frame = next.unwrap()
-		end 'walk'
-		return frames
+		return StackTrail.from(self.inImage(code, frame: entered), base: base.clone(), changed: changed)
+	end 'trail'
+
+	// goOn takes a trail from the frame that it is at to the one that called it.
+	function goOn(memory M, code C, mutates trail StackTrail) uses M, C where M implements ProgramMemory, C implements CodeSource
+		if not trail.at.isSome() then return
+		let left = trail.at.clone().unwrap()
+		trail.at = self.inImage(code, frame: self.callerOf(memory, code: code, frame: left, base: trail.base, changed: trail.changed))
+		if not trail.at.isSome() or trail.at.clone().unwrap().sp > left.sp then return
+		trail.descents = table.successor(trail.descents)
+		if trail.descents <= mostDescents then return
+		trail.at = Option.none
+		trail.broken = true
+	end 'goOn'
+
+	// inImage is a frame that a walk goes on in, none where it is outside the image's code.
+	function inImage(code C, consumes frame Option with PhysicalFrame) uses C returns Option with PhysicalFrame where C implements CodeSource
+		if not frame.isSome() or not self.inProgramCode(code, frame: frame.clone().unwrap()) then return Option.none
+		return frame
+	end 'inImage'
+
+	// frames are the innermost frames of a stack, mostFrames at most.
+	function frames(memory M, code C, seed PhysicalFrame, base Option with Count) uses M, C returns WalkedStack where M implements ProgramMemory, C implements CodeSource
+		return self.framesOn(memory, code: code, trail: self.trail(memory, code: code, seed: seed, base: base))
 	end 'frames'
+
+	// framesOn are the frames of a trail from where it is on, mostFrames at most.
+	function framesOn(memory M, code C, consumes trail StackTrail) uses M, C returns WalkedStack where M implements ProgramMemory, C implements CodeSource
+		var on = trail
+		var frames = PhysicalFrames.create(0)
+		while on.at.isSome() and frames.count() < mostFrames 'walk'
+			frames.push(on.at.clone().unwrap())
+			self.goOn(memory, code: code, trail: on)
+		end 'walk'
+		return WalkedStack.make(frames, cut: on.at.isSome() or on.broken)
+	end 'framesOn'
+
+	// isOfProgram is whether a frame stands in the program's own code.
+	function isOfProgram(code C, frame PhysicalFrame) uses C returns bool where C implements CodeSource
+		return isAuthoredAt(code.sidecar(), offset: lookupOffset(frame, textBase: textBase))
+	end 'isOfProgram'
+
+	// programFrame looks for the innermost frame in the program's own code, from where a trail is on.
+	function programFrame(memory M, code C, consumes trail StackTrail) uses M, C returns ProgramSearch where M implements ProgramMemory, C implements CodeSource
+		var on = trail
+		var called = Option.none as Option with PhysicalFrame
+		while on.at.isSome() 'frames'
+			let frame = on.at.clone().unwrap()
+			if self.isOfProgram(code, frame: frame) then return ProgramSearch.make(on.at.clone(), called: called, broken: false)
+			self.goOn(memory, code: code, trail: on)
+			called = Option.some(frame)
+		end 'frames'
+		return ProgramSearch.make(Option.none, called: Option.none, broken: on.broken)
+	end 'programFrame'
 
 	function contextOf(memory M, base Option with Count) uses M returns Count where M implements ProgramMemory
 		return match route 'route'

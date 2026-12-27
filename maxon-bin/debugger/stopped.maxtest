@@ -68,7 +68,63 @@ test 'a look at a program that stands says of its threads and of a green thread 
 	end 'looks'
 end 'a look at a program that stands says of its threads and of a green thread what a session says, and gives the memory back'
 
+// deepRecordsAt is where the frame records of a deep stack begin, past the scene's memory.
+let deepRecordsAt = 0x6000 as Count
+
+// deepScene is the words of the scene with room for a stack of a count of frames past it: runtime::park innermost, whose record is at
+// deepRecordsAt, then the function that inner returns into, once or many times, main, and rt.entry.
+function deepScene(count Count, inner Count = walkMainReturn) returns project.CountList
+	var words = sceneRunning()
+	let records = table.predecessor(count)
+	for _ in 0 upto records 'room'
+		words.append([0, 0] as project.CountList)
+	end 'room'
+	var at = deepRecordsAt
+	for record in 1 upto records 'records'
+		let next = plus(at, by: frameRecordBytes)
+		placeRecord(words, at: at, saved: next, returnsTo: walkMainReturn if record == table.predecessor(records) else inner)
+		at = next
+	end 'records'
+	placeRecord(words, at: at, saved: 0, returnsTo: walkEntryReturn)
+	return words
+end 'deepScene'
+
+function standingDeep() returns StandingThread
+	return standingScene(aThread, sp: minus(deepRecordsAt, by: 0x18), fp: deepRecordsAt)
+end 'standingDeep'
+
+// deepCounts are a stack that the bound of a sample holds whole, the shallowest one that it cuts, and one far deeper.
+function deepCounts() returns project.CountList
+	return [mostFrames, table.successor(mostFrames), plus(mostFrames, by: 400)] as project.CountList
+end 'deepCounts'
+
+test 'a look says every frame of a stack, however deep it is'
+	for count in deepCounts() 'counts'
+		var program = StoppedProgram.of(sceneSidecar(), imageBase: 0) as StoppedProgram with WordMemory
+		var memory = wholeScene()
+		memory.bytes = (try memory.bytes.slice(0, endIndex: walkMemoryBase) otherwise panic("stopped: no code before the scene")).toArray()
+		memory.bytes.append(wordBytesOf(deepScene(count), width: wordBytes))
+		program.stands(memory, threads: [standingDeep(), standingOnGreen()])
+		let told = program.look().threads.get(0).clone()
+		if told.frames.count() != count or told.truncated then panic("a look tells {told.frames.count()} frames of {count}")
+	end 'counts'
+end 'a look says every frame of a stack, however deep it is'
+
 #if not os(Wasi)
+	test 'the profiler says that a stack is cut short where a frame of it is left out, and not of one that its bound just holds'
+		for count in deepCounts() 'counts'
+			var capture = SteppedCapture.of(sceneSidecar(), imageBase: 0, text: walkText(ast.TargetArch.x64)) as SteppedCapture with WordMemory
+			capture.takes(standingDeep())
+			// A stack is copied by whole chunks, so memory goes on past its end.
+			var words = deepScene(count)
+			words.append(project.CountList.filled(stackChunkBytes / wordBytes, value: 0))
+			_ = readsAll(capture, words: words)
+			let told = capture.lets()
+			if told.frames.count() != mostFrames then panic("the profiler: {told.frames.count()} frames are told of {count}")
+			if told.truncated != (count > mostFrames) then panic("the profiler: {count} frames are told as {"cut short" if told.truncated else "whole"}")
+		end 'counts'
+	end 'the profiler says that a stack is cut short where a frame of it is left out, and not of one that its bound just holds'
+
 	// steppedCapture is the profiler's reader of the scene, which has taken thread b.
 	function steppedCapture() returns SteppedCapture with WordMemory
 		var capture = SteppedCapture.of(sceneSidecar(), imageBase: 0, text: walkText(ast.TargetArch.x64)) as SteppedCapture with WordMemory

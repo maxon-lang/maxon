@@ -263,8 +263,10 @@ function runsNamed(engine DebugEngine with H, thread Count, context Count, named
 	let registers = read.unwrap()
 	let green = StackName.green(engine.host.knownWord(plus(named, by: layout.id))).key()
 	if stackKeyAt(engine, thread: thread, sp: registers.stackPointer()) == green then return true
-	for frame in engine.framesFrom(contextSeed(registers), of: thread) 'frames'
-		if stackKeyAt(engine, thread: thread, sp: frame.sp) == green then return true
+	var trail = threadTrail(engine, thread: thread)
+	while trail.at.isSome() 'frames'
+		if stackKeyAt(engine, thread: thread, sp: trail.at.clone().unwrap().sp) == green then return true
+		engine.frameWalk.goOn(engine.host, code: engine, trail: trail)
 	end 'frames'
 	return false
 end 'runsNamed'
@@ -293,48 +295,39 @@ function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Cou
 	return greens
 end 'liveGreens'
 
-// greenFrames are the frames of a green thread: an OS thread's that runs it, from its registers, or else from its switch
+// greenTrail is the walk of a green thread: an OS thread's that runs it, from its registers, or else from its switch
 // record, whose stack pointer stands at the return address of the switch that left the stack, the caller's stack above what
-// the switch pushed; one with no stack has none.
-function greenFrames(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns PhysicalFrames where H implements DebugHost
+// the switch pushed; one with no stack has no frame.
+function greenTrail(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns StackTrail where H implements DebugHost
 	let runner = threads.runner(record.address)
-	if runner.isSome() then return threadFrames(engine, thread: runner.unwrap())
-	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
+	if runner.isSome() then return threadTrail(engine, thread: runner.unwrap())
+	if record.stack == 0 or record.sp == 0 then return StackTrail.none()
 	let read = engine.host.readWord(record.sp)
-	if not read.isSome() then return PhysicalFrames.create(0)
+	if not read.isSome() then return StackTrail.none()
 	let parked = Option.some(record.address)
 	let back = originalReturn(read.unwrap(), changed: engine.frameWalk.changedReturn(engine.host, base: Option.none as Option with Count, parked: parked))
-	if not back.isSome() then return PhysicalFrames.create(0)
-	return engine.frameWalk.frames(engine.host, code: engine, seed: engine.frameWalk.resumedAt(engine, address: back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp), base: Option.none as Option with Count, parked: parked)
-end 'greenFrames'
+	if not back.isSome() then return StackTrail.none()
+	return engine.frameWalk.trail(engine.host, code: engine, seed: engine.frameWalk.resumedAt(engine, address: back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp), base: Option.none as Option with Count, parked: parked)
+end 'greenTrail'
 
-// threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
-function threadFrames(engine DebugEngine with H, thread Count) uses H returns PhysicalFrames where H implements DebugHost
+// threadTrail is the walk of an OS thread from its registers, with no frame where they cannot be read.
+function threadTrail(engine DebugEngine with H, thread Count) uses H returns StackTrail where H implements DebugHost
 	return match consumes engine.host.registers(thread) 'read'
-		some(r) gives engine.framesFrom(contextSeed(r), of: thread)
-		none gives PhysicalFrames.create(0)
+		some(r) gives engine.frameWalk.trail(engine.host, code: engine, seed: contextSeed(r), base: engine.host.threadBase(thread))
+		none gives StackTrail.none()
 	end 'read'
-end 'threadFrames'
+end 'threadTrail'
 
-function programFrame(reader mxdbg.MxdbgReader, textBase Count, frames PhysicalFrames) returns Option with Count
-	for i in 0 upto frames.count() 'frames'
-		if isAuthoredAt(reader, offset: lookupOffset(frames.get(i), textBase: textBase)) then return Option.some(i)
-	end 'frames'
-	return Option.none
-end 'programFrame'
-
-// placeOfFrames is where a thread whose walk is frames stands in the image's code: its innermost frame in the program's own
+// placeOnTrail is where a thread of a walk stands in the image's code: its innermost frame in the program's own
 // code, else its innermost frame, which is the runtime's, and the innermost inlined body's place in it.
-function placeOfFrames(reader mxdbg.MxdbgReader, textBase Count, frames PhysicalFrames, view StopView) returns Option with ThreadPlace
-	if frames.count() == 0 then return Option.none
-	let program = programFrame(reader, textBase: textBase, frames: frames)
-	let at = program.clone().unwrap() if program.isSome() else 0
-	var one = PhysicalFrames.create(0)
-	one.push((try frames.get(at) otherwise panic("debugger: a frame past the walk")).clone())
-	let logical = logicalFrames(reader, textBase: textBase, physical: one, view: view.clone() if at == 0 else StopView.hiding(0))
-	let innermost = try logical.get(0) otherwise panic("debugger: a frame with no logical frame")
-	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line, runtime: not program.isSome()))
-end 'placeOfFrames'
+function placeOnTrail(walk FrameWalk, memory M, code C, trail StackTrail, view StopView) uses M, C returns Option with ThreadPlace where M implements ProgramMemory, C implements CodeSource
+	if not trail.at.isSome() then return Option.none
+	let program = walk.programFrame(memory, code: code, trail: trail.clone())
+	let stands = program.frame.clone().unwrap() if program.frame.isSome() else trail.at.clone().unwrap()
+	let logical = logicalsOf(code.sidecar(), textBase: walk.textBase, frame: stands, physical: 0, first: 0, view: StopView.hiding(0) if program.called.isSome() else view.clone())
+	let innermost = (try logical.get(0) otherwise panic("debugger: a frame with no logical frame")).frame.clone()
+	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line, runtime: not program.frame.isSome()))
+end 'placeOnTrail'
 
 // osStand is where an OS thread stands: the place of its frames, and whether it is in a system call, its registers outside the image
 // (the call's program frame the thread's system record names) or in a call its own code made (DebugHost.inSystemCall), a thread
@@ -347,14 +340,15 @@ function osStand(engine DebugEngine with H, thread Count, view StopView) uses H 
 end 'osStand'
 
 function osStandAt(engine DebugEngine with H, thread Count, seed PhysicalFrame, view StopView) uses H returns ThreadStand where H implements DebugHost
-	return ThreadStand.make(placeOfFrames(engine.reader, textBase: engine.frameWalk.textBase, frames: engine.framesFrom(seed, of: thread), view: view), system: not engine.frameWalk.inProgramCode(engine, frame: seed) or engine.host.inSystemCall(thread))
+	let trail = engine.frameWalk.trail(engine.host, code: engine, seed: seed, base: engine.host.threadBase(thread))
+	return ThreadStand.make(placeOnTrail(engine.frameWalk, memory: engine.host, code: engine, trail: trail, view: view), system: not engine.frameWalk.inProgramCode(engine, frame: seed) or engine.host.inSystemCall(thread))
 end 'osStandAt'
 
 // greenStand is where a green thread stands: an OS thread's that runs it, else the frames of its switch record.
 function greenStand(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns ThreadStand where H implements DebugHost
 	let runner = threads.runner(record.address)
 	if runner.isSome() then return osStand(engine, thread: runner.unwrap(), view: StopView.hiding(0))
-	return ThreadStand.make(placeOfFrames(engine.reader, textBase: engine.frameWalk.textBase, frames: greenFrames(engine, threads: threads, record: record), view: StopView.hiding(0)), system: false)
+	return ThreadStand.make(placeOnTrail(engine.frameWalk, memory: engine.host, code: engine, trail: greenTrail(engine, threads: threads, record: record), view: StopView.hiding(0)), system: false)
 end 'greenStand'
 
 // threadsView is `threads`'s answer: every OS thread, each live green thread up to mostListedGreens, newest last, and
@@ -407,11 +401,11 @@ function lookupGreen(engine DebugEngine with H, id Count) uses H returns GreenLo
 	end 'record'
 end 'lookupGreen'
 
-// walkGreen is `gt-backtrace`'s answer for a green thread: its frames, none with why where it has none.
-function walkGreen(engine DebugEngine with H, id Count) uses H returns DebugReply where H implements DebugHost
+// walkGreen is `gt-backtrace`'s answer for a green thread: a span of its frames, none with why where it has none.
+function walkGreen(engine DebugEngine with H, id Count, span FrameSpan) uses H returns DebugReply where H implements DebugHost
 	return match consumes lookupGreen(engine, id: id) 'lookup'
-		found(threads, record) gives DebugReply.walked(logicalFrames(engine.reader, textBase: engine.frameWalk.textBase, physical: greenFrames(engine, threads: threads, record: record), view: StopView.hiding(0)), green: Option.some(id), reason: "")
-		refused(reason) gives DebugReply.walked(FrameList.create(0), green: Option.some(id), reason: reason)
+		found(threads, record) gives DebugReply.walked(backtraceOf(engine.frameWalk, memory: engine.host, code: engine, trail: greenTrail(engine, threads: threads, record: record), view: StopView.hiding(0), span: span), green: Option.some(id), reason: "")
+		refused(reason) gives DebugReply.walked(Backtrace.empty(), green: Option.some(id), reason: reason)
 	end 'lookup'
 end 'walkGreen'
 
@@ -427,10 +421,15 @@ end 'frameReading'
 // memory makes no call, so only such a frame stands in one, and its words hold for every frame's values.
 function heldAtStop(engine DebugEngine with H, walk FocusWalk) uses H returns HeldElements where H implements DebugHost
 	var held = HeldElements.none()
-	for i in 0 upto walk.physical.count() 'frames'
-		let frame = walk.physical.get(i).clone()
+	var trail = walk.trail.clone()
+	var physical = 0 as Count
+	while trail.at.isSome() 'frames'
+		let frame = trail.at.clone().unwrap()
+		engine.frameWalk.goOn(engine.host, code: engine, trail: trail)
+		let at = physical
+		physical = table.successor(physical)
 		if not frame.top then continue 'frames'
-		let reading = frameReading(frame, physical: i, registers: walk.registers)
+		let reading = frameReading(frame, physical: at, registers: walk.registers)
 		reading.hold(engine.host, reader: engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), view: held)
 	end 'frames'
 	return held
@@ -448,29 +447,26 @@ type FrameFocus
 	end 'make'
 end 'FrameFocus'
 
-// FocusWalk is the walk `frame` numbers and print and locals read in: its physical frames, the registers of its top frame where
-// an OS thread holds them, and the logical frame read where `frame` selected none, none where none is in the program's code.
+// FocusWalk is the walk `frame` numbers and print and locals read in: its trail, the registers of its top frame where
+// an OS thread holds them, and the logical frame read where `frame` selected none.
 type FocusWalk
-	var physical as PhysicalFrames
+	var trail as StackTrail
 	var registers as Option with RegisterFile
-	var unselected as Option with Count
+	var unselected as FrameChoice
 	var view as StopView
 
-	static function make(consumes physical PhysicalFrames, consumes registers Option with RegisterFile, consumes unselected Option with Count, consumes view StopView) returns FocusWalk
-		return FocusWalk{physical: physical, registers: registers, unselected: unselected, view: view}
+	static function make(consumes trail StackTrail, consumes registers Option with RegisterFile, consumes unselected FrameChoice, consumes view StopView) returns FocusWalk
+		return FocusWalk{trail: trail, registers: registers, unselected: unselected, view: view}
 	end 'make'
 
 	static function empty() returns FocusWalk
-		return FocusWalk{physical: PhysicalFrames.create(0), registers: Option.none, unselected: Option.none, view: StopView.hiding(0)}
+		return FocusWalk.make(StackTrail.none(), registers: Option.none, unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
 	end 'empty'
 end 'FocusWalk'
 
 // stoppedWalk is the stopped thread's walk, read at its top frame where `frame` selected none.
 function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk where H implements DebugHost
-	let registers = engine.registers()
-	if not registers.isSome() then return FocusWalk.empty()
-	let physical = engine.framesFrom(contextSeed(registers.clone().unwrap()), of: engine.thread)
-	return FocusWalk.make(physical, registers: registers, unselected: Option.some(0), view: engine.view.clone())
+	return FocusWalk.make(threadTrail(engine, thread: engine.thread), registers: engine.registers(), unselected: FrameChoice.numbered(0), view: engine.view.clone())
 end 'stoppedWalk'
 
 // greenWalk is a green thread's walk, read where `frame` selected none at its innermost frame in the program's own code; one
@@ -483,38 +479,28 @@ function greenWalk(engine DebugEngine with H, id Count) uses H returns FocusWalk
 end 'greenWalk'
 
 function walkOf(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns FocusWalk where H implements DebugHost
-	let physical = greenFrames(engine, threads: threads, record: record)
 	let runner = threads.runner(record.address)
 	var registers as Option with RegisterFile
 	registers = Option.none
 	if runner.isSome() then registers = engine.host.registers(runner.unwrap())
-	let unselected = firstLogical(engine, physical: physical, at: programFrame(engine.reader, textBase: engine.frameWalk.textBase, frames: physical))
-	return FocusWalk.make(physical, registers: registers, unselected: unselected, view: StopView.hiding(0))
+	return FocusWalk.make(greenTrail(engine, threads: threads, record: record), registers: registers, unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
 end 'walkOf'
 
-// firstLogical is the number of the first logical frame of a walk's physical frame at an index, its innermost inlined body's.
-function firstLogical(engine DebugEngine with H, physical PhysicalFrames, at Option with Count) uses H returns Option with Count where H implements DebugHost
-	if not at.isSome() then return Option.none
-	let frames = logicalWalk(engine.reader, textBase: engine.frameWalk.textBase, physical: physical, view: StopView.hiding(0))
-	for i in 0 upto frames.count() 'frames'
-		if frames.get(i).physical == at.clone().unwrap() then return Option.some(i)
-	end 'frames'
-	return panic("debugger: a physical frame with no logical frame")
-end 'firstLogical'
+// frameIn is the logical frame of a walk that a choice names.
+function frameIn(engine DebugEngine with H, walk FocusWalk, choice FrameChoice) uses H returns FrameFind where H implements DebugHost
+	return chosenFrame(engine.frameWalk, memory: engine.host, code: engine, trail: walk.trail.clone(), view: walk.view, choice: choice)
+end 'frameIn'
 
-// frameFocus is the focus of a walk's logical frame of a number, none past its last. An inlined frame shares its physical
+// frameFocus is the focus of a walk's logical frame. An inlined frame shares its physical
 // frame's reading: the walk's registers at its top frame where an OS thread holds them, and else its frame pointer alone.
-function frameFocus(engine DebugEngine with H, walk FocusWalk, number Count) uses H returns Option with FrameFocus where H implements DebugHost
-	let frames = logicalWalk(engine.reader, textBase: engine.frameWalk.textBase, physical: walk.physical, view: walk.view)
-	if number >= frames.count() then return Option.none
-	let logical = frames.get(number).clone()
-	let frame = (try walk.physical.get(logical.physical) otherwise panic("debugger: a logical frame past the walk")).clone()
-	let offset = lookupOffset(frame, textBase: engine.frameWalk.textBase)
+function frameFocus(engine DebugEngine with H, walk FocusWalk, chosen ChosenFrame) uses H returns FrameFocus where H implements DebugHost
+	let logical = chosen.logical.clone()
+	let offset = lookupOffset(chosen.frame, textBase: engine.frameWalk.textBase)
 	let f = engine.reader.functionAt(offset).unwrap()
-	var reading = frameReading(frame, physical: logical.physical, registers: walk.registers)
+	var reading = frameReading(chosen.frame, physical: logical.physical, registers: walk.registers)
 	reading.held = heldAtStop(engine, walk: walk)
 	let place = walk.view.place.clone() if logical.physical == 0 else Option.none as Option with Count
-	return Option.some(FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone(), place: place), functionName: logical.frame.functionName.clone(), reading: reading))
+	return FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone(), place: place), functionName: logical.frame.functionName.clone(), reading: reading)
 end 'frameFocus'
 
 // selectionOf is `gt <id>`'s answer: selected, or refused where no live green thread has the id.

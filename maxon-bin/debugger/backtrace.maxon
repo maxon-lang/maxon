@@ -1,0 +1,101 @@
+// What is asked of the frames that a backtrace shows and numbers (logicalsOf): a span of them, or one alone. Either walks as far as the
+// asked frames lie, however deep that is.
+
+// FrameSpan is which frames of a backtrace are asked for: at most a count of them, from the frame of a number on.
+export type FrameSpan
+	var first as Count
+	var most as Count
+
+	export static function of(first Count, most Count) returns FrameSpan
+		return FrameSpan{first: first, most: most}
+	end 'of'
+
+	// listed is the span of a list that nobody asked for more of.
+	export static function listed() returns FrameSpan
+		return FrameSpan.of(0, most: mostFrames)
+	end 'listed'
+end 'FrameSpan'
+
+// Backtrace is the frames of a span: known is how many frames of the stack were met, those before the span among them, and more is whether
+// the stack goes on past them.
+export type Backtrace
+	export var frames as FrameList
+	export var known as Count
+	export var more as bool
+
+	export static function make(consumes frames FrameList, known Count, more bool) returns Backtrace
+		return Backtrace{frames: frames, known: known, more: more}
+	end 'make'
+
+	export static function empty() returns Backtrace
+		return Backtrace.make(FrameList.create(0), known: 0, more: false)
+	end 'empty'
+end 'Backtrace'
+
+// backtraceOf is a span of the frames of a trail, those of its first physical frame as its stop's view shows them.
+function backtraceOf(walk FrameWalk, memory M, code C, consumes trail StackTrail, view StopView, span FrameSpan) uses M, C returns Backtrace where M implements ProgramMemory, C implements CodeSource
+	var on = trail
+	var frames = FrameList.create(0)
+	var known = 0 as Count
+	var physical = 0 as Count
+	while on.at.isSome() 'physical'
+		for logical in logicalsOf(code.sidecar(), textBase: walk.textBase, frame: on.at.clone().unwrap(), physical: physical, first: known, view: view) 'logical'
+			if known >= span.first and frames.count() >= span.most then return Backtrace.make(frames, known: known, more: true)
+			if known >= span.first then frames.push(logical.frame.clone())
+			known = table.successor(known)
+		end 'logical'
+		walk.goOn(memory, code: code, trail: on)
+		physical = table.successor(physical)
+	end 'physical'
+	return Backtrace.make(frames, known: known, more: on.broken)
+end 'backtraceOf'
+
+// FrameChoice is which frame of a backtrace is looked for: the one of a number, or the first of the innermost physical frame in the
+// program's own code.
+union FrameChoice
+	numbered(number Count)
+	ofProgram
+end 'FrameChoice'
+
+// ChosenFrame is a frame of a backtrace with the physical frame that it stands in, how many bodies that one's code is inlined through
+// around it, and the physical frames on both sides: the one that it called and the one that called it.
+type ChosenFrame
+	var logical as LogicalFrame
+	var frame as PhysicalFrame
+	var depth as Count
+	var called as Option with PhysicalFrame
+	var caller as Option with PhysicalFrame
+
+	static function make(consumes logical LogicalFrame, consumes frame PhysicalFrame, depth Count, consumes called Option with PhysicalFrame, consumes caller Option with PhysicalFrame) returns ChosenFrame
+		return ChosenFrame{logical: logical, frame: frame, depth: depth, called: called, caller: caller}
+	end 'make'
+end 'ChosenFrame'
+
+// FrameFind is what a search for a frame came to: the frame, or none among all the known frames of the stack, or none up to where the
+// stack's calls return into themselves.
+union FrameFind
+	found(chosen ChosenFrame)
+	past(known Count)
+	broken
+end 'FrameFind'
+
+function chosenFrame(walk FrameWalk, memory M, code C, consumes trail StackTrail, view StopView, choice FrameChoice) uses M, C returns FrameFind where M implements ProgramMemory, C implements CodeSource
+	var on = trail
+	var known = 0 as Count
+	var physical = 0 as Count
+	var called = Option.none as Option with PhysicalFrame
+	while on.at.isSome() 'physical'
+		let frame = on.at.clone().unwrap()
+		let logicals = logicalsOf(code.sidecar(), textBase: walk.textBase, frame: frame, physical: physical, first: known, view: view)
+		walk.goOn(memory, code: code, trail: on)
+		let at = match choice 'choice'
+			numbered(number) gives minus(number, by: known)
+			ofProgram gives (0 if walk.isOfProgram(code, frame: frame) else logicals.count()) as Count
+		end 'choice'
+		if at < logicals.count() then return FrameFind.found(ChosenFrame.make(logicals.get(at).clone(), frame: frame, depth: minus(table.predecessor(logicals.count()), by: at), called: called, caller: on.at.clone()))
+		known = plus(known, by: logicals.count())
+		physical = table.successor(physical)
+		called = Option.some(frame)
+	end 'physical'
+	return FrameFind.broken if on.broken else FrameFind.past(known)
+end 'chosenFrame'

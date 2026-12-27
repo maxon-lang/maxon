@@ -4733,7 +4733,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     frame stops where it lands in the program's code; one that lands in the runtime's, as from a pause inside a `print`, runs
     to its return into the program's frame that called the runtime and stops there, and runs on where none did, as past the end
     of `main`. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
-    its physical frame's return (the return point, reached in that frame alone), refused in the outermost frame; an inlined body,
+    its physical frame's return (the return point, reached in that frame alone), refused where the frame has no caller in the program's own code; an inlined body,
     which has no return of its own, is walked out of from the depth it is inlined at, until control leaves the body, the walk
     beginning, for a body inlined into an outer physical frame, in the phase that runs a call over, at the return into that
     frame. A test is an outermost frame as `main` is: a body copied straight into what the compiler wrote has no caller of
@@ -4757,7 +4757,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     running program (`DebugBreakProcess`, which starts a thread of the system's that traps outside the program's code) and
     stops in the first of the program's threads, in the order the host learned of them, that holds a frame of the program's
     own code (a thread in the system's code holds those that its system record walks on to: "Green threads" below); where none does, it stops in the first thread, and its `stop` carries `"location":"paused-in-no-program-code"`,
-    from which `step`, `next`, `until` and `finish` are refused with that reason. A stop that comes before the break-in's
+    from which `step`, `next`, `until` and `finish` are refused with that reason. A thread whose calls return into themselves before
+    a frame of the program's is met, as those of a stack that was written over can, has the location
+    `paused-on-a-stack-whose-calls-return-into-themselves` instead. A stop that comes before the break-in's
     trap answers the `pause` as itself, and the trap is passed by the run it comes in. `pause` of a stopped program is
     refused (`the program is already stopped`). A fault stops the program with a `stop` of reason `fault` whose `fault`
     names it as the program's own fault handler would (the host's `FaultClass`): the Windows host by the exception code,
@@ -4823,6 +4825,15 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     arm64-macos into dyld, outside the image, where no frame is walked; on Linux the entry and a new thread, and on every system a
     green thread's stack, run their first frame with a frame pointer of 0, which no frame record returns from. A backtrace
     therefore shows the `rt.entry` and `rt.mainGreen` frames.
+
+    A question about one place walks as far as it takes (`chosenFrame`, `FrameWalk.programFrame`): the frame that `frame <n>` names, the
+    caller that `finish` runs to, the program's code under a pause. A list of frames ends at `mostFrames`, 100, and says where the stack goes on
+    past it: `"framesTruncated":true` in the `backtrace` event, `"backtraceTruncated":true` in the `stop` event, a last line in a
+    conversation. DAP's `stackTrace` lists the frames from `startFrame` on, `levels` of them, or 100 where it names none, and its
+    `totalFrames` is one more than the frames walked while there are more, so that the client asks for the next ones. The profiler keeps
+    the innermost 100 frames of a sample, and marks the stack as truncated only where it left one out. An ordinary call's frame lies above
+    the one that it called and only a change of stacks goes down, so a walk that has gone down more than 100 times (`mostDescents`) is of
+    calls that return into themselves, and is said to be.
   - **The debug stream.** `--trace` runs the program with the debug stream on, as `maxon monitor` does ("The debug stream"
     in SUBSET.md): the session publishes the segment (`stream.maxon`, the one reader of the ring and decoder of the log
     family, the monitor's) and launches the program with `MAXON_DEBUGSTREAM` naming it, the debugger's own environment
@@ -8722,8 +8733,8 @@ same routines and the same image.
   what `stackMoved` has stored in the system record: the old one until its pc is 0, and the new one, by the distance that the move goes,
   from the store of the new pc on.
 
-  **Where a reader is excused** is a closed set (`HoldMoment`) of four places. A reader is excused only after it was found wrong, and only
-  where it says exactly what the place has it say. The lane prints how often each was met.
+  **Where a reader is excused** is a closed set (`HoldMoment`) of five places. A reader is excused only where it says exactly what the
+  place has it say, and not what the machine has. The lane prints how often each was met.
 
   - In `stackMoved`, between the two: no word of the program leads to the green thread's frames there. The debugger lists the frames of
     the thread's own stack alone, while it still names the green thread that the thread runs.
@@ -8731,6 +8742,8 @@ same routines and the same image.
   - A green thread's stack before its first switch: the debugger shows the start of `rt.greenStart`, which the switch goes to, for one
     that has run nothing.
   - A finished green thread, from its last switch off its stack until its thread names another or none: the debugger still lists it.
+  - A stack of more frames than a sample holds: the profiler says the innermost ones, as many as it holds, and that it left some out. One
+    that says so of a stack that it could hold whole is found, and so is one that leaves frames out and does not say so.
 
   A thread before its first step in `rt.threadStart` and one past the return of its worker's main are held to what they run as any other.
 

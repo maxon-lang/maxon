@@ -400,35 +400,33 @@ end 'LogicalFrame'
 
 typealias LogicalFrames = Array with LogicalFrame
 
-// logicalWalk is the frames a backtrace shows, numbered as `frame` selects them: each physical frame's inlined bodies,
-// innermost first, then its function, those of physical frame 0 as its stop's view shows them.
+// logicalsOf is the frames that a backtrace shows of a walk's physical frame, the one at an index of it, numbered from first on, as
+// `frame` selects them: its inlined bodies, innermost first, then its function, those of physical frame 0 as its stop's view shows them.
+function logicalsOf(reader mxdbg.MxdbgReader, textBase Count, frame PhysicalFrame, physical Count, first Count, view StopView) returns LogicalFrames
+	var frames = LogicalFrames.create(0)
+	let offset = minus(frame.pc, by: textBase)
+	let shown = presentedBy(reader, offset: lookupOffset(frame, textBase: textBase), view: view.clone() if physical == 0 else StopView.hiding(0))
+	var file = shown.position.file
+	var line = shown.position.line
+	var column = shown.position.column
+	var site = shown.site.clone()
+	while site.isSome() 'sites'
+		let s = site.unwrap()
+		frames.push(LogicalFrame.make(Frame.make(plus(first, by: frames.count()), functionName: reader.nameOf(reader.sites, i: s), file: file, line: line, column: column, offset: offset, inlined: true), physical: physical, site: Option.some(s)))
+		file = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallFileId)
+		line = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallLine) as Count
+		column = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallCol) as Count
+		site = parentSite(reader, site: s)
+	end 'sites'
+	frames.push(LogicalFrame.make(Frame.make(plus(first, by: frames.count()), functionName: reader.displayNameOf(shown.position.func.clone().unwrap()), file: file, line: line, column: column, offset: offset, inlined: false), physical: physical, site: Option.none))
+	return frames
+end 'logicalsOf'
+
+// logicalWalk is the frames that a backtrace shows of physical frames.
 function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, view StopView) returns LogicalFrames
 	var frames = LogicalFrames.create(0)
-	for i in 0 upto physical.count() 'physical'
-		let offset = minus(physical.get(i).pc, by: textBase)
-		let shown = presentedBy(reader, offset: lookupOffset(physical.get(i), textBase: textBase), view: view.clone() if i == 0 else StopView.hiding(0))
-		var file = shown.position.file
-		var line = shown.position.line
-		var column = shown.position.column
-		var site = shown.site.clone()
-		while site.isSome() 'sites'
-			let s = site.unwrap()
-			frames.push(LogicalFrame.make(Frame.make(frames.count(), functionName: reader.nameOf(reader.sites, i: s), file: file, line: line, column: column, offset: offset, inlined: true), physical: i, site: Option.some(s)))
-			file = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallFileId)
-			line = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallLine) as Count
-			column = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallCol) as Count
-			site = parentSite(reader, site: s)
-		end 'sites'
-		frames.push(LogicalFrame.make(Frame.make(frames.count(), functionName: reader.displayNameOf(shown.position.func.clone().unwrap()), file: file, line: line, column: column, offset: offset, inlined: false), physical: i, site: Option.none))
+	for (i, frame) in physical.enumerated() 'physical'
+		frames.append(logicalsOf(reader, textBase: textBase, frame: frame, physical: i as Count, first: frames.count(), view: view))
 	end 'physical'
 	return frames
 end 'logicalWalk'
-
-// logicalFrames are the frames a backtrace shows.
-function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, view StopView) returns FrameList
-	var frames = FrameList.create(0)
-	for logical in logicalWalk(reader, textBase: textBase, physical: physical, view: view) 'walk'
-		frames.push(logical.frame.clone())
-	end 'walk'
-	return frames
-end 'logicalFrames'

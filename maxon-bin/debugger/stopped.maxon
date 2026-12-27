@@ -87,16 +87,28 @@ export type StoppedProgram uses M where M implements ProgramMemory and Droppable
 		end 'threads'
 		var threads = ToldThreads.create(0)
 		for t in listed.os 'os'
-			let frames = threadFrames(engine, thread: t.thread)
-			let outermost = engine.frameWalk.outermostPlace(engine.host, base: engine.host.threadBase(t.thread), thread: t.thread, physical: frames)
-			threads.push(ToldThread.make(t.thread, frames: frames, outermost: outermost, runs: Option.some(t.runs), truncated: false))
+			let walked = self.wholeStack(threadTrail(engine, thread: t.thread))
+			let outermost = engine.frameWalk.outermostPlace(engine.host, base: engine.host.threadBase(t.thread), thread: t.thread, physical: walked.frames)
+			threads.push(ToldThread.make(t.thread, frames: walked.frames, outermost: outermost, runs: Option.some(t.runs), truncated: walked.cut))
 		end 'os'
 		var greens = ToldGreens.create(0)
 		for g in listed.greens 'greens'
-			greens.push(ToldGreen.make(g.address, id: g.id, runner: listed.runner(g.address), frames: greenFrames(engine, threads: listed, record: g)))
+			let walked = self.wholeStack(greenTrail(engine, threads: listed, record: g))
+			greens.push(ToldGreen.make(g.address, id: g.id, runner: listed.runner(g.address), frames: walked.frames))
 		end 'greens'
 		return ToldProgram.make(threads, greens: greens)
 	end 'look'
+
+	// wholeStack is every frame of a trail, as a debugger's client that asks on past each list gets them.
+	function wholeStack(consumes trail StackTrail) returns WalkedStack
+		var on = trail
+		var frames = PhysicalFrames.create(0)
+		while on.at.isSome() 'frames'
+			frames.push(on.at.clone().unwrap())
+			engine.frameWalk.goOn(engine.host, code: engine, trail: on)
+		end 'frames'
+		return WalkedStack.make(frames, cut: on.broken)
+	end 'wholeStack'
 end 'StoppedProgram'
 
 let onlyLookedAt = "debugger: a program that stands only to be looked at was asked to go on or to change"

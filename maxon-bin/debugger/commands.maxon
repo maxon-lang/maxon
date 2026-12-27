@@ -222,14 +222,14 @@ export union DebugCommand
 	finish
 	// runUntil's target is empty for gdb's until: run on to a later line of the stopped frame.
 	runUntil(target String)
-	backtrace
+	backtrace(span FrameSpan)
 	// frame selects the logical frame of a number, as backtrace numbers them, for print and locals.
 	frame(number Count)
 	printPath(path String)
 	locals
 	threads
 	// The green-thread commands name a thread by its id; gt-backtrace and gt may leave it out.
-	greenBacktrace(id Option with Count)
+	greenBacktrace(id Option with Count, span FrameSpan)
 	greenSelect(id Option with Count)
 	greenPark(id Count)
 	greenResume(id Count)
@@ -276,7 +276,7 @@ export union DebugCommand
 			printPath(path) gives path.clone()
 			trace(lines) gives "{lines}"
 			frame(number) gives "{number}"
-			greenBacktrace(id) gives idText(id)
+			greenBacktrace(id, span) gives idText(id)
 			greenSelect(id) gives idText(id)
 			greenPark(id) gives "{id}"
 			greenResume(id) gives "{id}"
@@ -338,12 +338,12 @@ export function commandOf(name CommandName, argument String) returns Option with
 		stepOver gives Option.some(DebugCommand.stepOver)
 		finish gives Option.some(DebugCommand.finish)
 		runUntil gives Option.some(DebugCommand.runUntil(argument.clone()))
-		backtrace gives Option.some(DebugCommand.backtrace)
+		backtrace gives Option.some(DebugCommand.backtrace(FrameSpan.listed()))
 		frame gives Option.some(DebugCommand.frame(parseNumber(argument).unwrap()))
 		printPath gives Option.some(DebugCommand.printPath(argument.clone()))
 		locals gives Option.some(DebugCommand.locals)
 		threads gives Option.some(DebugCommand.threads)
-		greenBacktrace gives Option.some(DebugCommand.greenBacktrace(parseNumber(argument)))
+		greenBacktrace gives Option.some(DebugCommand.greenBacktrace(parseNumber(argument), span: FrameSpan.listed()))
 		greenSelect gives Option.some(DebugCommand.greenSelect(parseNumber(argument)))
 		greenPark gives Option.some(DebugCommand.greenPark(parseNumber(argument).unwrap()))
 		greenResume gives Option.some(DebugCommand.greenResume(parseNumber(argument).unwrap()))
@@ -499,8 +499,6 @@ let endFailedMessage = "the program could not be ended, so it may still run, and
 // The reasons a motion of the program is refused at its stop.
 let faultIsTerminalReason = "fault-is-terminal"
 
-let pausedOutsideProgramReason = "paused-in-no-program-code"
-
 // noContractMessage is why `threads` is refused for a program whose sidecar carries no figure of the green threads' records.
 let noContractMessage = "the program's sidecar does not describe the runtime's green threads: build it again with this compiler"
 
@@ -579,12 +577,12 @@ type DebugSession uses H where H implements DebugHost
 			stepOver or
 			finish or
 			runUntil then replies = self.begun(self.moved(command))
-			backtrace then replies.push(self.backtrace())
+			backtrace(span) then replies.push(self.backtrace(span))
 			frame(number) then replies.push(self.selectFrame(number))
 			printPath(path) then replies.push(self.printPath(path))
 			locals then replies.push(self.locals())
 			threads then replies.push(self.threads())
-			greenBacktrace(id) then replies.push(self.greenBacktrace(id))
+			greenBacktrace(id, span) then replies.push(self.greenBacktrace(id, span: span))
 			greenSelect(id) then replies.push(self.select(id))
 			greenPark(id) then replies.push(self.hold(id, holding: true))
 			greenResume(id) then replies.push(self.hold(id, holding: false))
@@ -664,7 +662,8 @@ type DebugSession uses H where H implements DebugHost
 		let name = command.name()
 		if selected.isSome() then return Option.some(DebugReply.failed("'{spelling(name)}' is refused while green thread {idText(selected)} is selected: `{spelling(CommandName.greenSelect)}` with no id clears the selection"))
 		if engine.reason.holds(StopReason.fault) then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}"))
-		if engine.stopReport().outsideProgram then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}"))
+		let outside = engine.pauseStand().location()
+		if outside.isSome() then return Option.some(DebugReply.failed("'{spelling(name)}' is refused: {outside.unwrap()}"))
 		return match command 'which'
 			stepInto gives engine.walk(WalkMode.into)
 			stepOver gives engine.walk(WalkMode.over)
@@ -719,19 +718,27 @@ type DebugSession uses H where H implements DebugHost
 	// function.
 	function focus() returns Option with FrameFocus
 		let walk = self.focusWalk()
-		let number = frameAt.clone() if frameAt.isSome() else walk.unselected.clone()
-		if not number.isSome() then return Option.none
-		return frameFocus(engine, walk: walk, number: number.unwrap())
+		let choice = FrameChoice.numbered(frameAt.clone().unwrap()) if frameAt.isSome() else walk.unselected.clone()
+		return match consumes frameIn(engine, walk: walk, choice: choice) 'frame'
+			found(chosen) gives Option.some(frameFocus(engine, walk: walk, chosen: chosen))
+			past or
+			broken gives Option.none
+		end 'frame'
 	end 'focus'
 
 	// selectFrame selects the logical frame of a number for print and locals, refused past the walk's last.
 	function selectFrame(mutates self, number Count) returns DebugReply
-		let walk = self.focusWalk()
-		let frames = logicalWalk(engine.reader, textBase: engine.frameWalk.textBase, physical: walk.physical, view: walk.view)
-		if number >= frames.count() then return DebugReply.failed("'{spelling(CommandName.frame)} {number}' is refused: the backtrace has {frames.count()} frames, numbered from 0")
-		frameAt = Option.some(number)
-		return DebugReply.frameSelected(frames.get(number).frame.clone())
+		return match consumes frameIn(engine, walk: self.focusWalk(), choice: FrameChoice.numbered(number)) 'frame'
+			found(chosen) gives self.selectedFrame(chosen.logical.frame)
+			past(known) gives DebugReply.failed("'{spelling(CommandName.frame)} {number}' is refused: the backtrace has {known} frames, numbered from 0")
+			broken gives DebugReply.failed("'{spelling(CommandName.frame)} {number}' is refused: the stack's calls return into themselves before that frame")
+		end 'frame'
 	end 'selectFrame'
+
+	function selectedFrame(mutates self, frame Frame) returns DebugReply
+		frameAt = Option.some(frame.number)
+		return DebugReply.frameSelected(frame.clone())
+	end 'selectedFrame'
 
 	function locals() returns DebugReply
 		let found = self.focus()
@@ -759,9 +766,9 @@ type DebugSession uses H where H implements DebugHost
 	end 'detached'
 
 	// backtrace walks the selected green thread, or the stopped thread where none is selected.
-	function backtrace() returns DebugReply
-		if selected.isSome() then return walkGreen(engine, id: selected.clone().unwrap())
-		return DebugReply.walked(engine.stopReport().frames.clone(), green: Option.none, reason: "")
+	function backtrace(span FrameSpan) returns DebugReply
+		if selected.isSome() then return walkGreen(engine, id: selected.clone().unwrap(), span: span)
+		return DebugReply.walked(backtraceOf(engine.frameWalk, memory: engine.host, code: engine, trail: threadTrail(engine, thread: engine.thread), view: engine.view, span: span), green: Option.none, reason: "")
 	end 'backtrace'
 
 	function threads() returns DebugReply
@@ -772,10 +779,10 @@ type DebugSession uses H where H implements DebugHost
 	end 'threads'
 
 	// greenBacktrace walks the green thread an id names, or the selected one where the command names none.
-	function greenBacktrace(id Option with Count) returns DebugReply
+	function greenBacktrace(id Option with Count, span FrameSpan) returns DebugReply
 		let named = id.clone() if id.isSome() else selected.clone()
 		if not named.isSome() then return DebugReply.failed("'{spelling(CommandName.greenBacktrace)}' needs a green thread's id, or one selected with `{spelling(CommandName.greenSelect)} <id>`")
-		return walkGreen(engine, id: named.unwrap())
+		return walkGreen(engine, id: named.unwrap(), span: span)
 	end 'greenBacktrace'
 
 	// select selects the green thread an id names, or clears the selection where the command names none. Either ends the frame

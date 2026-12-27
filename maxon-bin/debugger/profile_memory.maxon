@@ -310,17 +310,20 @@
 		var physical as PhysicalFrames
 		// outermost is where the outermost frame stands, none for a walk of no frame.
 		var outermost as Option with StackPlace
+		// truncated is whether a frame of the stack is left out: past the walk's bound, or in memory that the snapshot missed.
+		var truncated as bool
 
-		static function of(frozen FrozenWindow, walk FrameWalk, code C, seed PhysicalFrame, base Option with Count, thread Count) uses C returns HeldWalk where C implements CodeSource
-			let physical = walk.frames(frozen, code: code, seed: seed, base: base)
-			let outermost = walk.outermostPlace(frozen, base: base, thread: thread, physical: physical)
-			return HeldWalk{pc: seed.pc, physical: physical, outermost: outermost}
+		static function of(consumes frozen FrozenWindow, walk FrameWalk, code C, seed PhysicalFrame, base Option with Count, thread Count) uses C returns HeldWalk where C implements CodeSource
+			let walked = walk.frames(frozen, code: code, seed: seed, base: base)
+			let outermost = walk.outermostPlace(frozen, base: base, thread: thread, physical: walked.frames)
+			let truncated = walked.cut or missedSnapshot(frozen, walk: walk, code: code, physical: walked.frames, base: base)
+			return HeldWalk{pc: seed.pc, physical: walked.frames, outermost: outermost, truncated: truncated}
 		end 'of'
 	end 'HeldWalk'
 
-	// missedSnapshot is whether a walk over frozen stopped early because a read missed the snapshot.
+	// missedSnapshot is whether a walk over frozen, which no bound cut, stopped early because a read missed the snapshot.
 	function missedSnapshot(consumes frozen FrozenWindow, walk FrameWalk, code C, physical PhysicalFrames, base Option with Count) uses C returns bool where C implements CodeSource
-		if physical.count() == 0 or physical.count() >= mostFrames then return false
+		if physical.count() == 0 then return false
 		let last = table.itemAt(physical, at: table.predecessor(physical.count()))
 		if walk.isFunctionNamed(code, frame: last, name: ir.rtSymbol(ir.Rt.rtGreenStart)) then return false
 		if not last.top and last.fp == deepestFramePointer then return false

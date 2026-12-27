@@ -1,0 +1,121 @@
+let DeepStackCaseLabel = "a-stack-deeper-than-a-page"
+
+let DeepStackFixtureName = "deepstack"
+
+let BottomAnchor = "bottom"
+
+let DroppingLine = "dropping"
+
+let SunkFunctionName = "export::sunk"
+
+let DroppedFunctionName = "export::dropped"
+
+let ProgramFunctionPrefix = "export::"
+
+let DepthLocalName = "kept"
+
+let FirstPageLevels = 20
+
+// Frame n of the stop is the fixture's call whose depth is n, from 0 to 150, and main called the last.
+let PageStart = 110
+
+let PageLevels = 20
+
+let LastPageStart = 140
+
+let LastPageLevels = 50
+
+let MostDropPauses = 200
+
+type DeepStackSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let bottom as SourceLine
+	export var firstPage as StringArray
+	export var firstTotal as DapNumber
+	export var page as StringArray
+	export var pageTotal as DapNumber
+	export var pageDepth as String
+	export var lastPage as StringArray
+	export var lastTotal as DapNumber
+	export var pausedDeep as bool
+	export var stepAnswered as bool
+	export var framesAfterStep as StringArray
+
+	static function create(executable FilePath, source FilePath, bottom SourceLine) returns DeepStackSession
+		return Self{executable: executable.clone(), source: source.clone(), bottom: bottom, firstPage: StringArray.create(0), firstTotal: 0, page: StringArray.create(0), pageTotal: 0, pageDepth: "", lastPage: StringArray.create(0), lastTotal: 0, pausedDeep: false, stepAnswered: false, framesAfterStep: StringArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.bottom))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		let first = try client.request(StackTraceCommand, argumentsJson: dapStackPageArguments(threadId, startFrame: 0, levels: FirstPageLevels))
+		self.firstPage = dapStackFrameNames(first)
+		self.firstTotal = dapBodyNumber(first, key: TotalFramesKey)
+		let paged = try client.request(StackTraceCommand, argumentsJson: dapStackPageArguments(threadId, startFrame: PageStart, levels: PageLevels))
+		self.page = dapStackFrameNames(paged)
+		self.pageTotal = dapBodyNumber(paged, key: TotalFramesKey)
+		if self.page.count() > 0 'paged'
+			let scopes = try client.request(ScopesCommand, argumentsJson: dapScopesArguments(dapFrameIdAt(paged, frame: 0)))
+			let variables = try client.request(VariablesCommand, argumentsJson: dapVariablesArguments(dapScopeReference(scopes, name: LocalsScopeName)))
+			self.pageDepth = dapVariableValue(variables, name: DepthLocalName)
+		end 'paged'
+		let last = try client.request(StackTraceCommand, argumentsJson: dapStackPageArguments(threadId, startFrame: LastPageStart, levels: LastPageLevels))
+		self.lastPage = dapStackFrameNames(last)
+		self.lastTotal = dapBodyNumber(last, key: TotalFramesKey)
+		_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(threadId))
+		_ = try client.awaitOutputContaining(DroppingLine)
+		try self.pausesDeep(client, first: threadId)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+
+	// pausesDeep pauses the program until it stands in a drop with a whole page of the drop's own calls innermost, and steps from there. A pause
+	// in the runtime's code that the drop calls is not one: a step ends at each line there, as often as a loop goes round.
+	function pausesDeep(mutates self, mutates client DapClient, first DapNumber) throws DapClientError
+		var threadId = first
+		for _ in 0 upto MostDropPauses 'pauses'
+			_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(threadId))
+			threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+			let names = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+			self.pausedDeep = names.count() > 0 and not namesTheProgram(names) and not dapFrameNameAt(names, frame: 0).startsWith(RuntimeFramePrefix)
+			if self.pausedDeep then break 'pauses'
+			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(threadId))
+		end 'pauses'
+		if not self.pausedDeep then return
+		self.stepAnswered = dapSuccess(try client.request(NextCommand, argumentsJson: dapThreadArguments(threadId)))
+		if not self.stepAnswered then return
+		threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: ThreadIdKey)
+		self.framesAfterStep = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId)))
+	end 'pausesDeep'
+end 'DeepStackSession'
+
+function namesTheProgram(names StringArray) returns bool
+	for name in names 'names'
+		if name.startsWith(ProgramFunctionPrefix) then return true
+	end 'names'
+	return false
+end 'namesTheProgram'
+
+test 'the pages of a deep stack reach its entry with the locals of each frame, and a step from a pause deep in a drop stops in the program'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: DeepStackCaseLabel, fixture: DeepStackFixtureName)
+	let program = staged.join(harness.StagedProgramFileName)
+	var session = DeepStackSession.create(harness.buildStagedSource(program, staged: staged), source: program, bottom: anchorLine(program, anchor: BottomAnchor))
+	try dapRunSession(session, completing: "complete")
+	try Expect.equal(session.firstPage.count(), expected: FirstPageLevels, message: "the first page holds the frames that were asked for")
+	try Expect.isTrue(session.firstTotal > FirstPageLevels, message: "a client asks for the next page only where `{TotalFramesKey}` says that there is one; it said {session.firstTotal}")
+	try Expect.equal(session.page.count(), expected: PageLevels, message: "a page past the frames that one list holds has the frames that were asked for: {harness.joined(session.page, separator: harness.Space)}")
+	try Expect.equal(dapFrameNameAt(session.page, frame: 0), expected: SunkFunctionName, message: "frame {PageStart} is a call of `{SunkFunctionName}`")
+	try Expect.isTrue(session.pageTotal > PageStart + PageLevels, message: "the stack goes on past the page, and `{TotalFramesKey}` says {session.pageTotal}")
+	try Expect.contains(session.pageDepth, needle: "{PageStart}", message: "`{DepthLocalName}` of frame {PageStart} is that frame's own; it said {session.pageDepth}")
+	try Expect.isTrue(session.lastPage.contains(harness.MainFrameFunctionName), message: "`{harness.MainFrameFunctionName}` is on the last page: {harness.joined(session.lastPage, separator: harness.Space)}")
+	try Expect.equal(session.lastTotal, expected: (LastPageStart as DapNumber) + (session.lastPage.count() as DapNumber), message: "the last page ends with the stack, and `{TotalFramesKey}` counts it")
+	try Expect.isTrue(session.pausedDeep, message: "none of {MostDropPauses} pauses met the program deep in a drop, so nothing below is about one")
+	try Expect.isTrue(session.stepAnswered, message: "the program's own code called the drop, however many calls ago, so `{NextCommand}` has a place to go")
+	try Expect.equal(dapFrameNameAt(session.framesAfterStep, frame: 0), expected: DroppedFunctionName, message: "`{NextCommand}` runs the drop to its return into the program: {harness.joined(session.framesAfterStep, separator: harness.Space)}")
+	harness.discardStagedDir(staged)
+end 'the pages of a deep stack reach its entry with the locals of each frame, and a step from a pause deep in a drop stops in the program'

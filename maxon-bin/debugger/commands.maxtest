@@ -134,9 +134,9 @@ end 'the green-thread commands take an id, which gt and gt-backtrace may leave o
 test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
 	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))))
-	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
-	replies.push(DebugReply.walked(FrameList.create(0), green: Option.none, reason: ""))
-	replies.push(DebugReply.walked(FrameList.create(0), green: Option.some(2), reason: "not-walkable"))
+	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), backtrace: Backtrace.empty())))
+	replies.push(DebugReply.walked(Backtrace.empty(), green: Option.none, reason: ""))
+	replies.push(DebugReply.walked(Backtrace.empty(), green: Option.some(2), reason: "not-walkable"))
 	replies.push(DebugReply.greenThread(clearedSelection()))
 	replies.push(DebugReply.locals("main", values: ValueTree.new()))
 	var tree = ValueTree.new()
@@ -182,9 +182,9 @@ function lineIn(file mxdbg.MxdbgIndex, line Count) returns Position
 end 'lineIn'
 
 // stopLine is the event line of a stop of a reason, outside the program's code or at a condition that could not be read.
-function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bool) returns String
-	var stop = StopReport.make(reason, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
-	stop.outsideProgram = outsideProgram
+function stopLine(reason StopReason, stand PauseStand, conditionUnreadable bool) returns String
+	var stop = StopReport.make(reason, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), backtrace: Backtrace.empty())
+	stop.stand = stand
 	if conditionUnreadable then stop.fired.push(FiredHold.make(BreakOwner.console, unreadable: true, view: StopView.hiding(0)))
 	return eventLine(DebugReply.stopped(stop), sources: testSources())
 end 'stopLine'
@@ -207,7 +207,7 @@ test 'trace takes a count of lines up to the bound of the store, and its event h
 end 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
 
 test 'a pause outside the program names where it stopped, and detach answers an event'
-	let line = stopLine(StopReason.pause, outsideProgram: true, conditionUnreadable: false)
+	let line = stopLine(StopReason.pause, stand: PauseStand.outsideProgram, conditionUnreadable: false)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",") then panic("a pause outside the program writes '{line}'")
 	if eventLine(DebugReply.detached, sources: testSources()) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached, sources: testSources())}'")
 	if readyLine(ProgramState.detached) != "\{\"event\":\"ready\",\"state\":\"detached\"\}" then panic("a detached program's ready line is '{readyLine(ProgramState.detached)}'")
@@ -218,7 +218,7 @@ test 'a conditioned breakpoint names its condition, and a stop where it could no
 	answer.condition = "i == 3"
 	let set = eventLine(DebugReply.breakpoint(answer), sources: testSources())
 	if not set.endsWith(",\"condition\":\"i == 3\"\}") then panic("a conditioned breakpoint writes '{set}'")
-	let line = stopLine(StopReason.breakpoint, outsideProgram: false, conditionUnreadable: true)
+	let line = stopLine(StopReason.breakpoint, stand: PauseStand.inProgram, conditionUnreadable: true)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop at an unreadable condition writes '{line}'")
 end 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
 

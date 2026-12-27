@@ -1,0 +1,65 @@
+let DeepCallsCaseDirPrefix = "cli-debug-a-stack-deeper-than-a-backtrace-lists-"
+
+let DeepCallsProgram = "typealias Depth = int(0 to 1000000)\n\nunion Chain\n\tlink(rest Chain, depth Depth, other Chain)\n\tlast\nend 'Chain'\n\nfunction sunk(mutates above Depth, depth Depth)\n\tif depth == 0 'bottom'\n\t\tprint(\"bottom\\n\")\n\t\treturn\n\tend 'bottom'\n\tvar kept = depth\n\tsunk(kept, depth: depth - 1)\n\tabove = try depth + 1 otherwise panic(\"out of range\")\nend 'sunk'\n\nfunction chained(count Depth) returns Chain\n\tvar chain = Chain.last\n\tfor i in 0 upto count 'links'\n\t\tchain = Chain.link(chain, depth: i, other: Chain.last)\n\tend 'links'\n\treturn chain\nend 'chained'\n\nfunction dropped(rounds Depth, count Depth) returns Depth\n\tvar sum = 0 as Depth\n\tfor i in 0 upto rounds 'rounds'\n\t\tlet chain = chained(count)\n\t\tmatch chain 'chain'\n\t\t\tlink(rest, depth, other) then sum = depth\n\t\t\tlast then sum = i\n\t\tend 'chain'\n\tend 'rounds'\n\treturn sum\nend 'dropped'\n\nfunction main() returns ExitCode\n\tvar deepest = 0 as Depth\n\tsunk(deepest, depth: 150)\n\tprint(\"\{deepest\}\\n\")\n\tprint(\"dropping\\n\")\n\tprint(\"\{dropped(1000000, count: 2000)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let DeepCallsBottomLine = 10
+
+let DeepCallsDroppingLine = 41
+
+let DeepCallsListed = 100
+
+// The calls of every depth from 150 down to 0, main, and the few of the entry that called it, whose number is each target's own.
+let DeepCallsFramesStart = "the backtrace has 15"
+
+let DeepCallsPauses = 4
+
+let DeepCallsStopTimeoutFlag = "--stop-timeout=0.3"
+
+let DeepCallsFrameEventStart = "\{\"event\":\"frame\""
+
+let DeepCallsValueEventStart = "\{\"event\":\"value\""
+
+// deepCallsSession is what a batch session of commands writes over the program, built for a case.
+function deepCallsSession(caseName String, commands String) returns String throws TestFailure
+	let caseDirName = "{DeepCallsCaseDirPrefix}{caseName}"
+	let executable = harness.debuggeeIn(caseDirName, source: DeepCallsProgram)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", DeepCallsStopTimeoutFlag, "--commands={commands}", executable.path.clone()], staged: harness.testScratchDir())
+	try Expect.isTrue(ran.succeeded(), message: "the session {ran.status.description()}: {ran.stdout}{ran.stderr}")
+	harness.discardStagedDir(harness.outsideCheckoutPath(caseDirName))
+	return ran.stdout.clone()
+end 'deepCallsSession'
+
+function onlyLine(said String, start String) returns String throws TestFailure
+	let lines = eventLines(said, start: start)
+	try Expect.equal(lines.count(), expected: 1, message: "the session writes one event that starts {start}: {said}")
+	return try lines.get(0).clone() otherwise panic("counted")
+end 'onlyLine'
+
+test 'a list of a deep stack says that the stack goes on'
+	if not (try harness.sessionsRun()) then return
+	let listed = try onlyLine(try deepCallsSession("list", commands: "break {DeepCallsBottomLine};run;backtrace"), start: BacktraceEventStart)
+	try Expect.equal(backtraceFunctions(listed).count(), expected: DeepCallsListed, message: "a backtrace lists the innermost frames: {listed}")
+	try Expect.isTrue(listed.endsWith(",\"framesTruncated\":true\}"), message: "a list that is not the whole stack says so: {listed}")
+end 'a list of a deep stack says that the stack goes on'
+
+test 'frame selects a frame past the list of a deep stack, and counts the whole stack where it has no such frame'
+	if not (try harness.sessionsRun()) then return
+	let said = try deepCallsSession("frame", commands: "break {DeepCallsBottomLine};run;frame 100000;frame 120;print kept")
+	try Expect.contains(said, needle: DeepCallsFramesStart, message: "the refusal of a frame past the outermost one counts the whole stack: {said}")
+	try Expect.contains(try onlyLine(said, start: DeepCallsFrameEventStart), needle: "\"frame\":120,\"function\":\"export::sunk\"", message: "a frame past the list is selected by its number: {said}")
+	try Expect.contains(try onlyLine(said, start: DeepCallsValueEventStart), needle: "120", message: "`kept` is read in the frame that was selected: {said}")
+end 'frame selects a frame past the list of a deep stack, and counts the whole stack where it has no such frame'
+
+test 'finish of the last frame that a list of a deep stack holds stops in its caller'
+	if not (try harness.sessionsRun()) then return
+	let said = try deepCallsSession("finish", commands: "break {DeepCallsBottomLine};run;frame {DeepCallsListed - 1};finish;print kept")
+	try Expect.isFalse(said.contains("needs a caller frame"), message: "the last frame of the list has a caller: {said}")
+	try Expect.contains(try onlyLine(said, start: DeepCallsValueEventStart), needle: "{DeepCallsListed}", message: "`finish` stops in the call that called the frame: {said}")
+end 'finish of the last frame that a list of a deep stack holds stops in its caller'
+
+test 'a pause deep in a drop stands in the program that dropped the value'
+	if not (try harness.sessionsRun()) then return
+	let said = try deepCallsSession("pause", commands: "break {DeepCallsDroppingLine};run;continue;pause;continue;pause;continue;pause;continue;pause")
+	try Expect.equal(said.split("\"reason\":\"pause\"").count(), expected: DeepCallsPauses + 1, message: "the program is paused {DeepCallsPauses} times: {said}")
+	try Expect.isFalse(said.contains("\"location\":"), message: "the program's own code called whatever the pauses stand in: {said}")
+end 'a pause deep in a drop stands in the program that dropped the value'

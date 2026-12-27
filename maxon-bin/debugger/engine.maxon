@@ -1213,15 +1213,20 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	// standsInProgram is whether a thread's frames hold a function of the program's own code.
 	function standsInProgram(t Count) returns bool
-		return self.holdsProgramFrame(threadFrames(self, thread: t))
+		return self.programFrameOf(t).frame.isSome()
 	end 'standsInProgram'
 
-	function holdsProgramFrame(frames PhysicalFrames) returns bool
-		for frame in frames 'frames'
-			if isAuthoredAt(reader, offset: lookupOffset(frame, textBase: frameWalk.textBase)) then return true
-		end 'frames'
-		return false
-	end 'holdsProgramFrame'
+	function programFrameOf(t Count) returns ProgramSearch
+		return frameWalk.programFrame(host, code: self, trail: threadTrail(self, thread: t))
+	end 'programFrameOf'
+
+	// pauseStand is where the stop's thread stands to the program's own code. Every stop but a pause's is one that the program's code made.
+	function pauseStand() returns PauseStand
+		if not reason.holds(StopReason.pause) then return PauseStand.inProgram
+		let search = self.programFrameOf(thread)
+		if search.frame.isSome() then return PauseStand.inProgram
+		return PauseStand.onBrokenStack if search.broken else PauseStand.outsideProgram
+	end 'pauseStand'
 
 	// stopAt records a stop of a thread for a reason: a breakpoint's hides the fewest inlined frames any breakpoint on the code
 	// there that fired hides, or is at the statement of the first that fired where none is on the code, a step's shows itself as
@@ -1360,10 +1365,6 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return DebugReply.timedOut("the detached program's end")
 	end 'awaitDetachedEnd'
 
-	function framesFrom(seed PhysicalFrame, of Count) returns PhysicalFrames
-		return frameWalk.frames(host, code: self, seed: seed, base: host.threadBase(of))
-	end 'framesFrom'
-
 	// changedReturnOf is what a return word of the stack that thread t runs on is read through (originalReturn).
 	function changedReturnOf(t Count) returns Option with ChangedReturn
 		return frameWalk.changedReturn(host, base: host.threadBase(t))
@@ -1381,43 +1382,27 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'caller'
 	end 'returningFrom'
 
-	// standingOffset is where the stopped thread, at pc with the walk frames, stands in the image's code: in rt.returnPreempt,
+	// standingOffset is where the stopped thread, at pc with the innermost frame of its walk, stands in the image's code: in rt.returnPreempt,
 	// at the call whose changed return it is taking.
-	function standingOffset(pc Count, frames PhysicalFrames) returns Count
-		if frameWalk.standsInReturnStub(pc) and frames.count() > 0 'stub'
-			return lookupOffset(frames.get(0), textBase: frameWalk.textBase)
+	function standingOffset(pc Count, innermost Option with PhysicalFrame) returns Count
+		if frameWalk.standsInReturnStub(pc) and innermost.isSome() 'stub'
+			return lookupOffset(innermost.clone().unwrap(), textBase: frameWalk.textBase)
 		end 'stub'
 		return minus(pc, by: frameWalk.textBase)
 	end 'standingOffset'
 
-	// stoppedFrames are the frames of the stopped thread, none where its registers cannot be read.
-	function stoppedFrames() returns PhysicalFrames
-		return threadFrames(self, thread: thread)
-	end 'stoppedFrames'
-
-	// hasProgramCaller is whether physical frame p was called by the program's own code, so that its return is a place in it.
-	function hasProgramCaller(frames PhysicalFrames, p Count) returns bool
-		let caller = table.successor(p)
-		if frames.count() <= caller then return false
-		let returned = frames.get(caller)
-		return isAuthoredAt(reader, offset: lookupOffset(returned, textBase: frameWalk.textBase))
-	end 'hasProgramCaller'
-
-	// callerReturn is where physical frame p returns to in the program's own code, none where the program did not call it or
-	// its return cannot be found.
-	function callerReturn(frames PhysicalFrames, p Count) returns Option with ReturnPoint
-		if not self.hasProgramCaller(frames, p: p) then return Option.none
-		return self.returnPointFrom(try frames.get(p) otherwise panic("debugger: a frame with a caller is no frame"))
-	end 'callerReturn'
+	// isProgramFrame is whether there is a frame, and it stands in the program's own code.
+	function isProgramFrame(frame Option with PhysicalFrame) returns bool
+		return frame.isSome() and frameWalk.isOfProgram(self, frame: frame.clone().unwrap())
+	end 'isProgramFrame'
 
 	// programReturn is where the walk's thread, in the runtime's code, returns to in the innermost frame of the program's own that
 	// called it, none where none did, as past the end of main.
 	function programReturn() returns Option with ReturnPoint
-		let frames = self.stoppedFrames()
-		return match consumes programFrame(reader, textBase: frameWalk.textBase, frames: frames) 'frame'
-			some(p) gives self.callerReturn(frames, p: table.predecessor(p))
+		return match consumes self.programFrameOf(thread).called.clone() 'called'
+			some(frame) gives self.returnPointFrom(frame)
 			none gives Option.none
-		end 'frame'
+		end 'called'
 	end 'programReturn'
 
 	// returnPointFrom is where a frame of the stopped thread returns to, none where its return cannot be found.
@@ -1437,37 +1422,33 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// as gdb's: a function's own body runs to its physical frame's return, and a body inlined into a physical frame, which has
 	// no return of its own, is walked out of, from where the stop stands in the stopped frame and else from the return into it.
 	function finish(mutates self, frame Count) returns Option with DebugReply
-		let physical = self.stoppedFrames()
-		if physical.count() == 0 then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
-		let frames = logicalWalk(reader, textBase: frameWalk.textBase, physical: physical, view: view)
-		if frame >= frames.count() then panic("debugger: finish of frame {frame} of a backtrace of {frames.count()}")
-		let p = frames.get(frame).physical
-		var depth = 0 as Count
-		for f in table.successor(frame) upto frames.count() 'within'
-			if frames.get(f).physical == p then depth = table.successor(depth)
-		end 'within'
+		let trail = threadTrail(self, thread: thread)
+		if not trail.at.isSome() then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
+		let chosen = match consumes chosenFrame(frameWalk, memory: host, code: self, trail: trail, view: view, choice: FrameChoice.numbered(frame)) 'chosen'
+			found(c) gives c
+			past(known) gives panic("debugger: finish of frame {frame} of a backtrace of {known}")
+			broken gives panic("debugger: finish of frame {frame}, which no walk of the stack reaches")
+		end 'chosen'
 		// A body copied straight into what the compiler wrote has no caller of the program's, as one the compiler calls has none.
-		let standing = try physical.get(p) otherwise panic("debugger: a logical frame in no physical one")
-		if depth == 1 and isCompilerCode(reader, offset: lookupOffset(standing, textBase: frameWalk.textBase)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
-		if depth > 0 and p == 0 then return self.walk(WalkMode.out, framesOut: frame)
-		if depth > 0 then return self.walkOutOf(physical, p: p, depth: depth)
-		if not self.hasProgramCaller(physical, p: p) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
-		let back = self.callerReturn(physical, p: p)
+		if chosen.depth == 1 and isCompilerCode(reader, offset: lookupOffset(chosen.frame, textBase: frameWalk.textBase)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
+		if chosen.depth > 0 and not chosen.called.isSome() then return self.walk(WalkMode.out, framesOut: frame)
+		if chosen.depth > 0 then return self.walkOutOf(chosen)
+		if not self.isProgramFrame(chosen.caller) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
+		let back = self.returnPointFrom(chosen.frame)
 		if not back.isSome() then return Option.some(DebugReply.failed("the return of frame {frame} cannot be found"))
 		return self.runTo(RunTo.make(project.CountList.create(0), views: StopViews.create(0), back: back.clone()))
 	end 'finish'
 
-	// walkOutOf begins the finish of a body inlined at a depth into physical frame p, an outer one: a walk out of that body that
-	// first runs at full speed to the return into p of the frame p called.
-	function walkOutOf(mutates self, physical PhysicalFrames, p Count, depth Count) returns Option with DebugReply
-		let into = self.returnPointFrom(try physical.get(table.predecessor(p)) otherwise panic("debugger: an outer frame with no frame inside it"))
+	// walkOutOf begins the finish of a body inlined into an outer physical frame: a walk out of that body that
+	// first runs at full speed to the return into that frame of the one that it called.
+	function walkOutOf(mutates self, body ChosenFrame) returns Option with DebugReply
+		let into = self.returnPointFrom(body.called.clone().unwrap())
 		if not into.isSome() then return Option.some(DebugReply.failed("the return into the frame to finish cannot be found"))
 		let back = into.unwrap()
 		if not self.plant(back.offset, purpose: TrapPurpose.returnPoint) then return Option.some(DebugReply.failed("the code at {hexWord(back.offset)} cannot be written, so the frame to finish cannot be run to"))
-		let outer = try physical.get(p) otherwise panic("debugger: an outer frame past the walk")
-		let stood = lookupOffset(outer, textBase: frameWalk.textBase)
+		let stood = lookupOffset(body.frame, textBase: frameWalk.textBase)
 		let start = presentedAt(reader, offset: stood, hidden: 0)
-		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, startOffset: stood, frameReturn: self.returnPointFrom(outer))
+		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: body.depth, startOffset: stood, frameReturn: self.returnPointFrom(body.frame))
 		w.phase = WalkPhase.over(back.clone())
 		self.stepOffFrom(thread)
 		return self.began(Motion.walk(w))
@@ -1482,8 +1463,18 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				return Option.some(DebugReply.failed("the code at {hexWord(offsets.get(i))} cannot be written, so 'until' cannot run to it"))
 			end 'unwritable'
 		end 'plant'
-		return self.runTo(RunTo.make(offsets.clone(), views: views.clone(), back: self.callerReturn(self.stoppedFrames(), p: 0)))
+		return self.runTo(RunTo.make(offsets.clone(), views: views.clone(), back: self.returnOfInnermost()))
 	end 'runUntil'
+
+	// returnOfInnermost is where the stopped thread's innermost frame returns to in the program's own code, none where the program did not
+	// call it or its return cannot be found.
+	function returnOfInnermost() returns Option with ReturnPoint
+		var trail = threadTrail(self, thread: thread)
+		let innermost = trail.at.clone()
+		frameWalk.goOn(host, code: self, trail: trail)
+		if not self.isProgramFrame(trail.at) then return Option.none
+		return self.returnPointFrom(innermost.unwrap())
+	end 'returnOfInnermost'
 
 	function liftRunTargets(mutates self, offsets project.CountList)
 		for i in 0 upto offsets.count() 'lift'
@@ -1509,8 +1500,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let read = self.registers()
 		if not read.isSome() then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
 		let startRegisters = read.unwrap()
-		let frames = self.framesFrom(contextSeed(startRegisters), of: thread)
-		let startOffset = self.standingOffset(startRegisters.pc, frames: frames)
+		let innermost = threadTrail(self, thread: thread).at.clone()
+		let startOffset = self.standingOffset(startRegisters.pc, innermost: innermost)
 		var walkMode = mode
 		if mode == WalkMode.into and view.hidden > 0 'hidden'
 			let exposed = outerSite(reader, offset: startOffset, out: view.hidden - 1).unwrap()
@@ -1525,7 +1516,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			if walkEnds(walkMode, here: own.position, start: start.position, left: false, entry: own.entry, depth: own.depth, startDepth: minus(start.depth, by: framesOut)) then return self.began(Motion.expose(entries))
 		end 'atPlace'
 		var frameReturn = Option.none as Option with ReturnPoint
-		if frames.count() > 0 then frameReturn = self.returnPointFrom(frames.get(0))
+		if innermost.isSome() then frameReturn = self.returnPointFrom(innermost.clone().unwrap())
 		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), startOffset: startOffset, frameReturn: frameReturn)
 		match consumes self.nextInstruction(w) 'first'
 			goOn(motion) then return self.began(motion)
@@ -1682,16 +1673,16 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	function stopReport() returns StopReport
 		let registers = self.registers()
 		let pc = registers.clone().unwrap().pc if registers.isSome() else 0
-		let physical = self.framesFrom(contextSeed(registers.clone().unwrap()), of: thread) if registers.isSome() else PhysicalFrames.create(0)
-		let offset = self.standingOffset(pc, frames: physical)
+		let trail = threadTrail(self, thread: thread)
+		let offset = self.standingOffset(pc, innermost: trail.at)
 		let shown = presentedBy(reader, offset: offset, view: view)
 		let p = shown.position.clone()
 		let why = match reason 'reason'
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
 		end 'reason'
-		var report = StopReport.make(why, fault: faultWords(faultClass), functionName: shown.name(reader), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: frameWalk.textBase, physical: physical, view: view))
-		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
+		var report = StopReport.make(why, fault: faultWords(faultClass), functionName: shown.name(reader), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), backtrace: backtraceOf(frameWalk, memory: host, code: self, trail: trail, view: view, span: FrameSpan.listed()))
+		report.stand = self.pauseStand()
 		report.fired = fired.clone()
 		report.green = greenOfThread(self, thread: thread)
 		return report
@@ -1745,7 +1736,7 @@ function runLanding(reader mxdbg.MxdbgReader, to RunTo, offset Count) returns St
 end 'runLanding'
 
 function noCallerFrame(frame Count) returns String
-	return "'finish' needs a caller frame, and frame {frame} is in the outermost one"
+	return "'finish' needs a caller frame in the program's own code, and frame {frame} has none"
 end 'noCallerFrame'
 
 // walkEnds is whether a line entry a walk reaches ends it: step's and next's once control left the line the walk started on,

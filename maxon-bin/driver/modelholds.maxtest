@@ -369,6 +369,64 @@
 		end 'bends'
 	end 'a frame of a routine that is the innermost one is found missing, twice and in another\'s place, as one of a function is'
 
+	// A program whose main calls down further than a sample holds, and yields to a green thread at the deepest.
+	let sunkSource = "let testRounds = 3 as Count\n\nfunction main() returns ExitCode\n\tlet other = greenSpawn(__Raw.codeAddress(\"testRuns\"))\n\tgreenReady(other)\n\tlet sum = testRuns(0)\n\treturn 0 if greenAwait(other) == sum else 1\nend 'main'\n\nfunction testRuns(_ Count) returns Count\n\tvar sum = 0 as Count\n\tfor _ in 0 upto testRounds 'rounds'\n\t\tsum = __Raw.wrappingAdd(sum, right: testDown(130))\n\tend 'rounds'\n\treturn sum\nend 'testRuns'\n\nfunction testDown(level Count) returns Count\n\tif level == 0 'deepest'\n\t\tgreenYield()\n\t\treturn 0\n\tend 'deepest'\n\tlet below = testDown(__Raw.wrappingSub(level, right: 1))\n\treturn __Raw.wrappingAdd(below, right: 1)\nend 'testDown'\n"
+
+	// CutReaders are the shipped readers, but that the profiler says at most a count of frames of a stack, and of one that it cuts, that it missed
+	// some where says is so.
+	type CutReaders implements model.Holder
+		var shipped as ShippedReaders
+		var most as Count
+		var says as bool
+
+		static function of(holds PlannedHolds, most Count, says bool) returns CutReaders
+			return CutReaders{shipped: ShippedReaders.of(holds), most: most, says: says}
+		end 'of'
+
+		function everyThread(mutates self, mutates memory model.Memory, threads model.StoppedThreads) returns model.SeenProcess
+			return shipped.everyThread(memory, threads: threads)
+		end 'everyThread'
+
+		function takes(mutates self, thread model.StoppedThread)
+			shipped.takes(thread)
+		end 'takes'
+
+		function readsOn(mutates self, mutates memory model.Memory) returns bool
+			return shipped.readsOn(memory)
+		end 'readsOn'
+
+		function lets(mutates self) returns model.SeenThread
+			var told = shipped.toldAlone()
+			if told.frames.count() < most then return seenThread(told)
+			while told.frames.count() > most 'cuts'
+				_ = told.frames.pop()
+			end 'cuts'
+			told.truncated = says
+			return seenThread(told)
+		end 'lets'
+	end 'CutReaders'
+
+	test 'a profiler may leave frames out of a stack that has more than a sample holds, where it says so and has all that fit'
+		let held = HeldProgram.of("holds-deep", source: sunkSource)
+		let bound = debugger.mostFrames
+		for (most, says) in [(bound, true), (bound, false), (table.predecessor(bound), true)] 'readers'
+			var full = 0 as Count
+			var found = Option.none as Option with String
+			for seed in 0 upto rareSeeds 'seeds'
+				let outcome = held.run(seed, holding: model.Holding.holds(CutReaders.of(held.planned, most: most, says: says), count: rareHolds))
+				full = target.sum(full, b: outcome.holds.metAt(model.HoldMoment.sampleFull))
+				found = foundTrue(outcome, what: "a reader of {most} frames")
+				if found.isSome() or full > 0 then break 'seeds'
+			end 'seeds'
+			if says and most == bound 'shipped'
+				if found.isSome() then panic("model holds: of a stack of more frames than a sample: {found.unwrap()}")
+				if full == 0 then panic("model holds: no sample is full")
+				continue 'readers'
+			end 'shipped'
+			if not found.isSome() or not found.clone().unwrap().contains(", past {most} others") then panic("model holds: a sample of {most} frames, which says {says}, is found as \"{found.unwrap() if found.isSome() else "right"}\"")
+		end 'readers'
+	end 'a profiler may leave frames out of a stack that has more than a sample holds, where it says so and has all that fit'
+
 	// A program whose main compares two long runs of bytes in the runtime's code until a green thread behind it has answered, so that a stop of
 	// main changes the return of a compare.
 	let comparedSource = "let testBytes = 4096 as Count\n\nfunction main() returns ExitCode\n\tlet one = testFilled()\n\tlet other = testFilled()\n\tlet answered = alloc(wordBytes)\n\t__Raw.storeWord(answered, offset: 0, value: unset)\n\tlet answerer = greenSpawn(__Raw.codeAddress(\"testAnswerer\"))\n\tgreenSetArgument(answerer, index: 0, value: answered)\n\tgreenReady(answerer)\n\twhile __Raw.loadAcquire(answered, offset: 0) == unset 'compare'\n\t\tif not bytesEqual(one, other: other, count: testBytes) then panic(\"two runs of one byte differ\")\n\tend 'compare'\n\t_ = greenAwait(answerer)\n\tfree(one)\n\tfree(other)\n\tfree(answered)\n\treturn 0\nend 'main'\n\nfunction testFilled() returns Count\n\tlet bytes = alloc(testBytes)\n\tfillBytes(bytes, count: testBytes, value: 7 as Byte)\n\treturn bytes\nend 'testFilled'\n\nfunction testAnswerer(g Count) returns Count\n\t__Raw.storeRelease(greenArgument(g, index: 0), offset: 0, value: set)\n\treturn 0\nend 'testAnswerer'\n"
