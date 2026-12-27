@@ -532,17 +532,26 @@ type AgreementPlace
 	end 'make'
 end 'AgreementPlace'
 
+// AgreementUse is what a command does with the agreements of the build cache.
+enum AgreementUse
+	// kept is a command that makes a program: it reads them, and keeps one of each comparison that agrees.
+	kept
+	// read is a command that writes nothing: it takes those that builds kept.
+	read
+end 'AgreementUse'
+
 // AskedAgreement is an entry whose agreement was asked for before the compile.
 type AskedAgreement
 	var line as GenerationLine
 	// from is the directory that relative paths are read from.
 	var from as FilePath
-	// place is none where no agreement is kept, however the comparison ends.
+	// place is none where no agreement is read or kept, however the comparison ends.
 	var place as Option with AgreementPlace
+	var use as AgreementUse
 	var standing as AgreementStanding
 
-	static function make(line GenerationLine, from FilePath, consumes place Option with AgreementPlace, consumes standing AgreementStanding) returns Self
-		return Self{line: line.clone(), from: from.clone(), place: place, standing: standing}
+	static function make(line GenerationLine, from FilePath, consumes place Option with AgreementPlace, use AgreementUse, consumes standing AgreementStanding) returns Self
+		return Self{line: line.clone(), from: from.clone(), place: place, use: use, standing: standing}
 	end 'make'
 
 	// atComparison is what the agreement says of program, the entry's as it compiled.
@@ -625,7 +634,7 @@ type AskedPlan
 	// agreementFrom is the agreement that checked, a comparison of program with what was read, makes, or none where it makes none.
 	function agreementFrom(checked CheckedDirectory, program ComparedProgram, read Option with cheader.AskedPaths, notices ForeignNotices, options Options) returns Option with ForeignAgreement
 		let declared = plan.declaredWhole()
-		if not asked.place.isSome() or not declared.isSome() or not checked.acceptsEntry() then return Option.none
+		if asked.use == AgreementUse.read or not asked.place.isSome() or not declared.isSome() or not checked.acceptsEntry() then return Option.none
 		let held = asked.place.clone().unwrap()
 		// Taken again, so that what changed since the first is in no agreement, nor what other options read.
 		let keys = keysAt(plan.line, options: options, folder: project.parentDir(held.path), stamp: held.stamp, from: asked.from)
@@ -679,17 +688,27 @@ function keepAgreement(agreement ForeignAgreement, path String)
 end 'keepAgreement'
 
 // agreementBefore asks, before the compile, whether an agreement of the entry of line holds, as far as no program shows it.
-function agreementBefore(line GenerationLine, options Options) returns AskedAgreement
-	let folder = cacheFolder(agreementsFolder, mode: CacheRootMode.make) if usesBuildCache(options) else CacheFolder.off
-	return askedAgreement(folder, line: line, options: options, from: table.workingDirectory())
+function agreementBefore(line GenerationLine, options Options, use AgreementUse = AgreementUse.kept) returns AskedAgreement
+	var keyed = options.clone()
+	// A command that reads takes no cache for its compile (withCache), which is what gives the keys their compiler.
+	if use == AgreementUse.read then keyed.compiler = compilerIdentity()
+	return askedAgreement(agreementsOf(options, use: use), line: line, options: keyed, from: table.workingDirectory(), use: use)
 end 'agreementBefore'
 
+// agreementsOf is the folder of the agreements that a command of use takes: none where it takes no build cache.
+function agreementsOf(options Options, use AgreementUse) returns CacheFolder
+	return match use 'use'
+		kept gives cacheFolder(agreementsFolder, mode: CacheRootMode.make) if usesBuildCache(options) else CacheFolder.off
+		read gives cacheFolder(agreementsFolder, mode: CacheRootMode.find) if options.usesCache and not refusesCache(options) else CacheFolder.off
+	end 'use'
+end 'agreementsOf'
+
 // askedAgreement is agreementBefore with the agreements in folder, for a process that works in the directory from.
-function askedAgreement(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath) returns AskedAgreement
-	let place = agreementPlace(folder, line: line, options: options, from: from)
+function askedAgreement(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath, use AgreementUse = AgreementUse.kept) returns AskedAgreement
+	let place = agreementPlace(folder, line: line, options: options, from: from, use: use)
 	return match place 'place'
-		at(found) gives AskedAgreement.make(line, from: from, place: Option.some(found.clone()), standing: standingAt(found, line: line, options: options, from: from))
-		untold(reason) gives AskedAgreement.make(line, from: from, place: Option.none, standing: AgreementStanding.reads(reason.clone()))
+		at(found) gives AskedAgreement.make(line, from: from, place: Option.some(found.clone()), use: use, standing: standingAt(found, line: line, options: options, from: from))
+		untold(reason) gives AskedAgreement.make(line, from: from, place: Option.none, use: use, standing: AgreementStanding.reads(reason.clone()))
 	end 'place'
 end 'askedAgreement'
 
@@ -699,7 +718,7 @@ union FoundPlace
 	untold(reason AgreementReason)
 end 'FoundPlace'
 
-function agreementPlace(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath) returns FoundPlace
+function agreementPlace(consumes folder CacheFolder, line GenerationLine, options Options, from FilePath, use AgreementUse) returns FoundPlace
 	let output = try FilePath.from(line.output) otherwise return FoundPlace.untold(AgreementReason.noCache)
 	var path as String
 	match consumes placeByIdentity(folder, path: output.anchoredAt(from).path, extension: ".{options.target.name()}{agreementExtension}", temporary: options.cacheTemporary) 'place'
@@ -709,8 +728,14 @@ function agreementPlace(consumes folder CacheFolder, line GenerationLine, option
 		unidentified then return FoundPlace.untold(AgreementReason.noCache)
 	end 'place'
 	let dir = project.parentDir(path)
-	// Before anything of the library is looked at, so that what is written later is at a later time.
-	let now = fileSystemNow(dir)
+	// Before anything of the library is looked at, so that what is written later is at a later time. A reader takes the time at
+	// which the agreement was written, at which its library was settled, and writes no file to learn one: markUsed then leaves
+	// the agreement as it is.
+	let now = match use 'use'
+		kept gives fileSystemNow(dir)
+		read gives fileTime(path)
+	end 'use'
+	if use == AgreementUse.read and not now.isSome() then return FoundPlace.untold(AgreementReason.noAgreement)
 	let entry = entryKey(line, target: options.target, from: from)
 	if not now.isSome() or not entry.isSome() then return FoundPlace.untold(AgreementReason.noCache)
 	let stamp = now.unwrap()

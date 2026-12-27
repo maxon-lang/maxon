@@ -77,11 +77,7 @@ type GenerationPlan
 
 	// ofAdditions is the run that adds additions of plan to the declarations present.
 	static function ofAdditions(plan DeclarationsPlan, additions safeffigen.ForeignAdditions, present safeffigen.PresentDeclarations, consumes comparison Comparison, consumes tests TestsWritten, consumes newFiles NewFiles, consumes changes SourceWrites) returns Self
-		var names = StringArray.create(0)
-		for f in additions.added 'functions'
-			names.push(f.name.clone())
-		end 'functions'
-		return GenerationPlan.make(plan.headerName(), isNew: false, generated: additions.asked.clone(), added: names, declared: additions.declarationNames.clone(), present: present.declared.clone(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
+		return GenerationPlan.make(plan.headerName(), isNew: false, generated: additions.asked.clone(), added: functionNames(additions.added), declared: additions.declarationNames.clone(), present: present.declared.clone(), comparison: comparison, tests: tests, newFiles: newFiles, changes: changes)
 	end 'ofAdditions'
 
 	// writing is the run that writes what plan adds and nothing beside it.
@@ -515,17 +511,30 @@ function pathInProgram(place ProgramPlace, path String) returns String
 	return FilePath.joinedSpelling(place.path, name: FilePath.toSlash(below.unwrap()))
 end 'pathInProgram'
 
-// comparedAdditions compiles the program at place once, with what each plan adds held in memory over its file of
-// declarations, and compares the line of each plan. It writes nothing. A plan that isMarked() leaves the program uncompiled.
-function comparedAdditions(plans DeclarationsPlans, place ProgramPlace, options Options) returns CheckedAdditions
+function functionNames(functions safeffigen.ForeignFunctions) returns StringArray
+	var names = StringArray.create(0)
+	for f in functions 'functions'
+		names.push(f.name.clone())
+	end 'functions'
+	return names
+end 'functionNames'
+
+// heldTexts are what each plan writes, each at the path by which a compile of the program at place reads its file.
+function heldTexts(plans DeclarationsPlans, place ProgramPlace) returns project.SourceFileList
 	var held = project.SourceFileList.create(0)
 	for plan in plans 'held'
 		let written = plan.written()
 		if written.isSome() then held.push(project.SourceFile.make(pathInProgram(place, path: plan.line.output), text: written.unwrap()))
 	end 'held'
+	return held
+end 'heldTexts'
+
+// comparedAdditions compiles the program at place once, with what each plan adds held in memory over its file of
+// declarations, and compares the line of each plan. It writes nothing. A plan that isMarked() leaves the program uncompiled.
+function comparedAdditions(plans DeclarationsPlans, place ProgramPlace, options Options) returns CheckedAdditions
 	let checked = declarationsOptions(place, options: options)
 	var errs = diag.ErrorList.create(0)
-	let p = compiledDeclarations(place, files: project.SourceFiles.overDisk(held), options: checked, errs: errs)
+	let p = compiledDeclarations(place, files: project.SourceFiles.overDisk(heldTexts(plans, place: place)), options: checked, errs: errs)
 	if errs.count() > 0 then return CheckedAdditions.uncompiled(errs)
 	var entries = CheckedDirectories.create(0)
 	for plan in plans 'entries'

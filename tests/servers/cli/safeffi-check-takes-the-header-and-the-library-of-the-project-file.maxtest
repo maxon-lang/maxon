@@ -1,0 +1,166 @@
+// `safeffi check` of a described root with no header given: each entry of the project file for the target is compared as `check`
+// compares it, the report is of the foreign types that no entry covers, and nothing is written.
+
+#if os(Linux) and arch(x64)
+	let SafeffiOtherTarget = "x64-windows"
+
+	let SafeffiOtherLibrary = "total.dll"
+#else
+	let SafeffiOtherTarget = "x64-linux"
+
+	let SafeffiOtherLibrary = "libtotal-elf-x64.so"
+#endif
+
+// The names of these share no end with the entry's library, so a line of one is never taken for a line of the other.
+let UncoveredLibrary = "elsewhere.library"
+
+let UncoveredDeclarationsName = "src/other/Other.maxon"
+
+let UncoveredTotal = "foreign type Other has library \"elsewhere.library\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Other'\n"
+
+let UncoveredMisspelled = "foreign type Other has library \"elsewhere.library\"\n\tforeign function no_such_function(a CInt) returns CInt\nend 'Other'\n"
+
+let SafeffiCheckWords = [SafeffiCommandWord, SafeffiVerb, "src"]
+
+// safeffiCheckWith is `safeffi check` of the sources with more words.
+function safeffiCheckWith(more StringArray) returns StringArray
+	var words = [SafeffiCommandWord, SafeffiVerb]
+	words.append(more.clone())
+	words.push("src")
+	return words
+end 'safeffiCheckWith'
+
+// stagedWithUncovered is a project of one entry whose program declares a second foreign type, over a library that no entry names.
+function stagedWithUncovered(name String) returns ForeignBuild
+	var more = declaring(TotalRow)
+	more.push(harness.TreeFile.make(UncoveredDeclarationsName, content: UncoveredTotal))
+	let project = ForeignBuild.stagedIn(name, more: more)
+	harness.writeStagedBytes(project.path("src/other/{UncoveredLibrary}"), content: checkedLibraryBytes(HostTotalLibrary))
+	return project
+end 'stagedWithUncovered'
+
+// safeffiSaid holds `maxon` over words to writing nothing and ending with code, and gives what it printed on each stream.
+function safeffiSaid(project ForeignBuild, words StringArray, code ExitInt, what String) returns MxCollectedOutput throws TestFailure
+	let ran = try project.commandWritingNothing(words, what: what)
+	try Expect.isTrue(ran.status.exitCode().holds(code), message: "{what} {ran.status.description()}:\n{ran.stdout}{ran.stderr}")
+	return ran
+end 'safeffiSaid'
+
+test 'safeffi check takes the header and the library of the project file, in order or not, and writes nothing'
+	let header = "#ifndef TOTAL_SCALE\n#error TOTAL_SCALE is not defined\n#endif\n#include \"part.h\"\n"
+	let entry = totalEntry(", includes: [\"c/inc\"], macros: [\"TOTAL_SCALE=1\"]")
+	var more = declaring(TotalRow)
+	more.push(harness.TreeFile.make("c/inc/part.h", content: OneTotalHeader))
+	let project = ForeignBuild.stagedIn("safeffi-entries", header: header, project: foreignProject(entry), more: more)
+	for words in [SafeffiCheckWords, [SafeffiCommandWord, SafeffiVerb], [SafeffiCommandWord, SafeffiVerb, "build"]] 'runs'
+		let inOrder = try safeffiSaid(project, words: words, code: 0, what: "safeffi check of declarations in order")
+		try Expect.equal(inOrder.stdout, expected: "", message: "safeffi check reports a library of a type that the entry covers: {inOrder.stdout}")
+		try Expect.isFalse(inOrder.stderr.contains("error "), message: "safeffi check reports an error:\n{inOrder.stderr}")
+	end 'runs'
+	project.write("c/inc/part.h", content: BothTotalsHeader)
+	let wanted = [placeIn(ForeignDeclarationsName, at: "1:1"), "`Total`", harness.StagedProjectFileName, "`total_of_every_row`", "`maxon build`"]
+	_ = try project.expectReported(SafeffiCheckWords, code: "E3938", wanted: wanted, what: "safeffi check of a file that lacks a function")
+	project.write("c/inc/part.h", content: "int total(int a, long long b);\n")
+	let differs = [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from ", "parameter 2 'b' is CInt here and long long there", "`Total`"]
+	_ = try project.expectReported(SafeffiCheckWords, code: "E3937", wanted: differs, what: "safeffi check of a declaration that differs")
+	harness.removeFile(project.path("c/inc/part.h"))
+	let unincluded = try project.expectReported(SafeffiCheckWords, code: "E3939", wanted: ["the header \"part.h\" is not beside the file that includes it and in no directory that `includes:` gives"], what: "safeffi check of a header that cannot be read to its end")
+	try expectProjectsWords(unincluded, what: "safeffi check")
+	harness.removeFile(project.path(ForeignHeaderName))
+	let unread = try project.expectReported(SafeffiCheckWords, code: "E3939", wanted: ["`Total`", "{ForeignHeaderName}: there is no such file"], what: "safeffi check of an entry with no header")
+	try expectProjectsWords(unread, what: "safeffi check")
+	project.write(ForeignHeaderName, content: OneTotalHeader)
+	harness.removeFile(project.path(HostTotalLibrary))
+	let unopened = try project.expectReported(SafeffiCheckWords, code: "E3939", wanted: ["`Total`", HostTotalLibrary], what: "safeffi check of an entry with no library")
+	try expectProjectsWords(unopened, what: "safeffi check")
+	project.discard()
+end 'safeffi check takes the header and the library of the project file, in order or not, and writes nothing'
+
+test 'safeffi check of a project whose file of declarations is not there names the entry at the project file'
+	let project = ForeignBuild.stagedIn("safeffi-new", header: BothTotalsHeader)
+	let wanted = ["{harness.StagedProjectFileName}:1:1: ", "`Total`", ForeignDeclarationsName, "`total`", "`total_of_every_row`", "`maxon build`"]
+	_ = try project.expectReported(SafeffiCheckWords, code: "E3938", wanted: wanted, what: "safeffi check of a project whose file is not there")
+	try Expect.equal(project.agreements().count(), expected: 0, message: "safeffi check kept an agreement")
+	project.discard()
+end 'safeffi check of a project whose file of declarations is not there names the entry at the project file'
+
+test 'safeffi check looks up a foreign type that no entry covers as it does with no entry, beside one that an entry covers'
+	let project = stagedWithUncovered("safeffi-uncovered")
+	_ = try project.built("the build")
+	let found = try safeffiSaid(project, words: SafeffiCheckWords, code: 0, what: "safeffi check of both types")
+	try Expect.isTrue(found.stdout.contains("{UncoveredLibrary} (") and found.stdout.contains("): 1 of 1 function found"), message: "the report does not say of the library that no entry names: {found.stdout}{found.stderr}")
+	try Expect.isFalse(found.stdout.contains("{HostTotalLibrary} ("), message: "the report says of the library of the entry: {found.stdout}")
+	let json = try safeffiSaid(project, words: safeffiCheckWith(["--json"]), code: 0, what: "safeffi check --json of both types")
+	try Expect.isTrue(json.stdout.contains("\"name\":\"Other\"") and not json.stdout.contains("\"name\":\"Total\""), message: "the document is not of the uncovered type alone: {json.stdout}")
+	let unfit = try safeffiSaid(project, words: safeffiCheckWith(["--library={HostTotalLibrary}"]), code: 1, what: "safeffi check over a --library= of the entry's library alone")
+	try Expect.isTrue(unfit.stderr.contains("safeffi check: --library={HostTotalLibrary} fits no library of a foreign type that {harness.StagedProjectFileName} has no entry for"), message: "the refusal does not say whose library the file is: {unfit.stderr}")
+	project.write(UncoveredDeclarationsName, content: UncoveredMisspelled)
+	let missing = try safeffiSaid(project, words: SafeffiCheckWords, code: 1, what: "safeffi check of an uncovered type that names what its library lacks")
+	try Expect.isTrue(missing.stdout.contains("{UncoveredLibrary} has no 'no_such_function'"), message: "the report does not name what is missing: {missing.stdout}{missing.stderr}")
+	try Expect.isFalse(missing.stderr.contains("error E"), message: "safeffi check gives what no entry covers a diagnostic:\n{missing.stderr}")
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	let both = try safeffiSaid(project, words: SafeffiCheckWords, code: 1, what: "safeffi check of a type that lacks beside one with a missing function")
+	try Expect.isTrue(both.stderr.contains("error E3938: ") and both.stderr.contains("`total_of_every_row`"), message: "safeffi check does not name what lacks:\n{both.stderr}")
+	try Expect.isTrue(both.stdout.contains("{UncoveredLibrary} has no 'no_such_function'"), message: "safeffi check says nothing of the uncovered type: {both.stdout}")
+	project.discard()
+end 'safeffi check looks up a foreign type that no entry covers as it does with no entry, beside one that an entry covers'
+
+// A build would add a function to `Total` above `Other`, and the check compiles that text, whose lines are not the disk's.
+test 'safeffi check places a type below declarations that lack something at its line on disk'
+	let both = "{declaredTotals(TotalRow)}{UncoveredMisspelled}"
+	let project = ForeignBuild.stagedIn("safeffi-below", header: BothTotalsHeader, more: [harness.TreeFile.make(ForeignDeclarationsName, content: both)])
+	harness.writeStagedBytes(project.path("src/clib/{UncoveredLibrary}"), content: checkedLibraryBytes(HostTotalLibrary))
+	let ran = try safeffiSaid(project, words: SafeffiCheckWords, code: 1, what: "safeffi check of a type below one that lacks")
+	try Expect.isTrue(ran.stdout.contains("{placeIn(ForeignDeclarationsName, at: "5:2")}{UncoveredLibrary} has no 'no_such_function'"), message: "the report places the function elsewhere: {ran.stdout}{ran.stderr}")
+	project.discard()
+end 'safeffi check places a type below declarations that lack something at its line on disk'
+
+test 'safeffi check accepts a file with more constants than `only:` asks for, and compares each'
+	let header = "#include \"codes.h\"\nint total(int a, int b);\n"
+	let codes = harness.TreeFile.make("c/codes.h", content: "#define CODE_ONE 1\n#define CODE_TWO 2\n")
+	let project = ForeignBuild.stagedIn("safeffi-constants", header: header, more: [codes])
+	_ = try project.built("the build with no `only:`")
+	try Expect.isTrue(project.declarations().contains("CODE_TWO"), message: "the build wrote no constant of the included header:\n{project.declarations()}")
+	project.write(harness.StagedProjectFileName, content: foreignProject(totalEntry(", only: [\"total\"]")))
+	let said = try project.expectAccepted(SafeffiCheckWords, what: "safeffi check of more constants than `only:` asks for")
+	try Expect.equal(said, expected: "", message: "safeffi check of declarations in order says something:\n{said}")
+	project.write("c/codes.h", content: "#define CODE_ONE 1\n#define CODE_TWO 3\n")
+	_ = try project.expectReported(SafeffiCheckWords, code: "E3937", wanted: ["CODE_TWO", "`Total`"], what: "safeffi check of a constant that `only:` does not ask for and that differs")
+	project.discard()
+end 'safeffi check accepts a file with more constants than `only:` asks for, and compares each'
+
+test 'safeffi check of a project that lists no C library reads no header and reports each foreign type'
+	let project = ForeignBuild.stagedIn("safeffi-none", header: BothTotalsHeader, project: NoForeignProject, more: declaring(TotalRow))
+	let ran = try safeffiSaid(project, words: safeffiCheckWith(["--library={HostTotalLibrary}"]), code: 0, what: "safeffi check of a project with no C library")
+	try Expect.isTrue(ran.stdout.contains("{HostTotalLibrary} (") and ran.stdout.contains("): 1 of 1 function found"), message: "the report is not that of the library: {ran.stdout}{ran.stderr}")
+	let unfit = try safeffiSaid(project, words: safeffiCheckWith(["--library={HostTotalLibrary}", "--library=../{UncoveredLibrary}"]), code: 1, what: "safeffi check over a file that is not there")
+	try Expect.isFalse(unfit.stderr.contains("has no entry"), message: "safeffi check of a project with no C library speaks of entries: {unfit.stderr}")
+	try Expect.isFalse(Directory.isDirectory(project.agreementsDir()), message: "safeffi check made the folder of the agreements")
+	project.discard()
+end 'safeffi check of a project that lists no C library reads no header and reports each foreign type'
+
+test 'safeffi check with a header given takes no entry of the project file, and speaks of the command line'
+	let project = ForeignBuild.stagedIn("safeffi-header-given", header: BothTotalsHeader, more: declaring(TotalRow))
+	let words = safeffiCheckWith(["--header={ForeignHeaderName}", "--library={HostTotalLibrary}"])
+	let ran = try safeffiSaid(project, words: words, code: 0, what: "safeffi check with a header, over declarations that lack a function of it")
+	try Expect.isTrue(ran.stdout.contains("headers read as ") and ran.stdout.contains("1 agrees"), message: "safeffi check does not report the comparison: {ran.stdout}{ran.stderr}")
+	try Expect.isFalse(ran.stderr.contains("error "), message: "safeffi check with a header reports an error:\n{ran.stderr}")
+	let unfound = try safeffiSaid(project, words: safeffiCheckWith(["--header=c/none.h", "--library={HostTotalLibrary}"]), code: 1, what: "safeffi check with a header that is not there")
+	try Expect.isTrue(unfound.stderr.contains("safeffi check: --header=c/none.h: "), message: "the refusal does not name the word of the command line: {unfound.stderr}")
+	let stray = try safeffiSaid(project, words: safeffiCheckWith(["--include=c"]), code: 1, what: "safeffi check with --include= and no header")
+	try Expect.isTrue(stray.stderr.contains("--include= and --safeffi-define= are for the headers of --header=, and none is given"), message: "the refusal is another: {stray.stderr}")
+	project.discard()
+end 'safeffi check with a header given takes no entry of the project file, and speaks of the command line'
+
+test 'safeffi check takes the entries of the target that --target= names'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{SafeffiOtherLibrary}\", output: \"{ForeignDeclarationsName}\", target: \"{SafeffiOtherTarget}\")"
+	let declarations = "foreign type Total has library \"{SafeffiOtherLibrary}\"\n{TotalRow}end 'Total'\n"
+	let project = ForeignBuild.stagedIn("safeffi-target", project: foreignProject(entry), more: [harness.TreeFile.make(ForeignDeclarationsName, content: declarations)])
+	harness.writeStagedBytes(project.path(SafeffiOtherLibrary), content: checkedLibraryBytes(SafeffiOtherLibrary))
+	let words = safeffiCheckWith(["--target={SafeffiOtherTarget}"])
+	let inOrder = try safeffiSaid(project, words: words, code: 0, what: "safeffi check for the target of the entry")
+	try Expect.equal(inOrder.stdout, expected: "", message: "safeffi check reports a library of a type that the entry covers: {inOrder.stdout}")
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	_ = try project.expectReported(words, code: "E3938", wanted: ["`total_of_every_row`", SafeffiOtherTarget], what: "safeffi check for the target of the entry")
+	project.discard()
+end 'safeffi check takes the entries of the target that --target= names'

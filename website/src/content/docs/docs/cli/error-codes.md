@@ -1500,6 +1500,14 @@ The compiler reports it as:
 - `{said}; remove the declaration from the foreign type of the C library '{entry}' of {projectFile}, and declare it in a foreign type of its own for the system's C library`
 - `{said}; name {library} in the type's 'has library', or give the C library '{entry}' of {projectFile} the file that the type names`
 
+### E3938 — `foreignLacks`
+
+The declarations that a project's build writes for one of its C libraries lack something that the header of the library has: a function that the entry asks for, a constant or a record that one crosses with, or the whole file. `check`, `lint` and `safeffi check` of the project report it and write nothing. Run `maxon build`, which writes what is lacking.
+
+The compiler reports it as:
+
+- `{output} lacks {names} of the C library '{entry}' of {projectFile} for {target}; run 'maxon build', which writes it`
+
 ### E3939 — `foreignEntry`
 
 A `ForeignLibrary` of the project file cannot be read for the build's target: its header or its library's file is not there or cannot be read, or its declarations cannot be made of them. Correct the entry, or put it in the list only where its files are there, with `if File.exists(...)` in the project file: the build then compiles the declarations as they are. The first build that writes a file asks for the header and the library of every entry that shares it; a later one asks for those of its own target alone.

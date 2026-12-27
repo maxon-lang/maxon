@@ -86,7 +86,7 @@ function lintPlaced(place ProgramPlace, subject String, fixes bool, options Opti
 		let fixed = try fixForLint(place, options: linted)
 		if fixed != 0 then return fixed
 	end 'fix'
-	let code = lintTargets(place, options: linted)
+	let code = lintTargets(place, options: linted, unlinted: options)
 	if code == 0 then print("{lintedPrefix}{subject}\n")
 	return code
 end 'lintPlaced'
@@ -113,18 +113,50 @@ end 'lintTiered'
 
 // lintTargets reports the findings of the program at place for every target fix checks it for, each once: a
 // declaration that only one target's `#if` branch holds is judged where it is compiled, so the findings are the same on
-// every host, and the same as those `lint --fix` repairs.
-function lintTargets(place ProgramPlace, options Options) returns ExitCode
+// every host, and the same as those `lint --fix` repairs. What the declarations of its C libraries lack is reported as `check`
+// reports it, of the program that unlinted, the options before the lint's own, compile.
+function lintTargets(place ProgramPlace, options Options, unlinted Options) returns ExitCode
+	var declarations = Option.none as Option with ReportedDeclarations
+	if reportsDeclarations(place, options: place.settled(unlinted)) then declarations = Option.some(reportedDeclarations(place, options: checkedOptionsOf(place, options: unlinted)))
+	var held = freeze(project.SourceFileList.create(0))
+	if declarations.isSome() 'declarations'
+		let reported = declarations.clone().unwrap()
+		if reported.compiled.isSome() 'compiled'
+			held = reported.compiled.clone().unwrap().heldSources.clone()
+		end 'compiled' else 'stopped'
+			// What a lint found of the program would follow from what its declarations lack.
+			var errs = reported.errors.clone()
+			return report(errs)
+		end 'stopped'
+	end 'declarations'
 	var prog as FixProgram
 	match consumes lintRead(place, options: options) 'program'
-		read(held) then prog = held
+		read(found) then prog = found
 		refused(code) then return code
 	end 'program'
 	prog.base.reportsAs(options)
 	prog.reportsAll = false
+	prog.files = heldOver(prog.files.clone(), held: held)
 	var errs = checkFixing(prog, libraries: noFixLibraries(), lanes: CheckLanes.everyCore, checked: FixTargets.whereVerdictsDiffer).errs.clone()
+	if declarations.isSome() then addDeclarationErrors(errs, path: place.path, reported: declarations.clone().unwrap())
 	return report(errs)
 end 'lintTargets'
+
+// heldOver is files with the text of each of held in place of that of the file at its place, and after them each of held that no
+// file of files is at.
+function heldOver(consumes files project.SourceFileList, held frozen with project.SourceFileList) returns project.SourceFileList
+	var over = files
+	for text in held 'held'
+		var isPlaced = false
+		for at in 0 upto over.count() 'files'
+			if not project.samePlace(table.itemAt(over, at: at).path, b: text.path) then continue 'files'
+			over.set(at, value: text.clone())
+			isPlaced = true
+		end 'files'
+		if not isPlaced then over.push(text.clone())
+	end 'held'
+	return over
+end 'heldOver'
 
 // fixForLint makes the repairs of `lint --fix` in the program at place, as fix makes them (fixProgram) for a compile with options'
 // tier: it writes each file they changed and names it with the findings they repaired there, in path order. It is the code of a

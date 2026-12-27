@@ -1415,12 +1415,14 @@ type that is not a number is the value itself, moved or borrowed as the operand 
 ### C libraries
 
 A `foreign type Name has library "<name>"` declares the functions of a C library
-([Foreign Libraries](/docs/language/foreign-libraries/)). The compiler cannot check a declaration against the C code,
-so after writing or changing one, run `maxon safeffi check <path> --header=<header.h> --include=<dir>` with the library's
-header, once for each `--target=` that the program is built for. It finds a name that the library does not have, and each
-parameter, result, field and function type that differs from the header. Change the declarations until nothing differs, and
-read each `agrees if` line against the library's documentation. In the project's tests, expect `value.missingFunctions()` to be
-empty: it looks up every declared function, also one that nothing calls, in the library that is installed.
+([Foreign Libraries](/docs/language/foreign-libraries/)). Where the `.maxproj` file lists the library in
+`foreignLibraries:` ([C Libraries](/docs/cli/project-structure/#c-libraries)), `maxon build`, `check` and `safeffi check` of the source
+root compare its declarations with the header. A declaration with no such entry is compared only when asked: after writing or
+changing one, run `maxon safeffi check <path> --header=<header.h> --include=<dir>` with the library's header, once for each
+`--target=` that the program is built for. It finds a name that the library does not have, and each parameter, result, field
+and function type that differs from the header. Change the declarations until nothing differs, and read each `agrees if` line
+against the library's documentation. In the project's tests, expect `value.missingFunctions()` to be empty: it looks up every
+declared function, also one that nothing calls, in the library that is installed.
 
 Start the declarations from the header with `maxon safeffi generate <header.h> --library=<file> --type=<Name>
 --output=<file.maxon>` ([Writing Foreign Declarations](/docs/cli/#writing-foreign-declarations)), and settle each

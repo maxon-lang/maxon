@@ -185,6 +185,9 @@ type Options
 	// of those for its target before its compile, which the compile compares (followedOptions), none for a compile that compares none.
 	var foreignLibraries as projectfile.ForeignEntries
 	var foreignLooks as frozen with ForeignLooks
+	// heldSources are texts that the compile reads in place of those of their files: what a build would write of the declarations,
+	// for a command that writes nothing (reportedDeclarations).
+	var heldSources as frozen with project.SourceFileList
 	// home is where the compiler's runtime, library and own source are (ast.Home), which every project of the compile holds.
 	var home as ast.Home
 	// checkedTier is the widest tier of codes the compile checks (diag.CodeTier): build, or lint, which checks the build tier's
@@ -220,7 +223,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), foreignLibraries: projectfile.ForeignEntries.create(0), foreignLooks: freeze(ForeignLooks.create(0)), heldSources: freeze(project.SourceFileList.create(0)), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, refusesForeignLentParts: false, judgesClosureWaits: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, reversesSettling: false, forcedSharing: Option.none, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, owesNoMain: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", cacheTemporary: Option.none, usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, command line,
@@ -918,32 +921,44 @@ end 'checkedOptionsOf'
 // checkedAt checks the program at place.
 function checkedAt(place ProgramPlace, options Options) returns ExitCode
 	let checked = checkedOptionsOf(place, options: options)
-	if checked.checksTests then return checkedWithTests(place.path, options: checked)
+	if reportsDeclarations(place, options: checked) 'declarations'
+		var errs = diag.ErrorList.create(0)
+		addDeclarationErrors(errs, path: place.path, reported: reportedDeclarations(place, options: checked))
+		return report(errs)
+	end 'declarations'
+	if checked.checksTests 'tests'
+		var errs = checkErrorsOf(place.path, options: checked)
+		return report(errs)
+	end 'tests'
 	return buildPath(place.path, output: "", options: checked, hold: Option.none).unstopped().code
 end 'checkedAt'
 
-// checkedWithTests is `check --tests` of the program at path, which accepts nothing that `check` of it refuses: what a check
-// with its files of tests finds and, where it read them beside other files and left something for a check without them to find
-// (TestlessScope), what that one finds as well (addErrorsAtNewPlaces), as a build reads the program. --trace= writes the first.
-function checkedWithTests(path String, options Options) returns ExitCode
-	var withTests = options.clone()
-	withTests.answersErrors = true
-	var first = buildPath(path, output: "", options: withTests, hold: Option.none).unstopped()
+// checkErrorsOf are what refuses the check of the program at path. `check --tests` accepts nothing that `check` of it refuses:
+// what a check with its files of tests finds and, where it read them beside other files and left something for a check without
+// them to find (TestlessScope), what that one finds as well (addErrorsAtNewPlaces), as a build reads the program. --trace=
+// writes the first.
+function checkErrorsOf(path String, options Options) returns diag.ErrorList
+	var answered = options.clone()
+	answered.answersErrors = true
+	var first = buildPath(path, output: "", options: answered, hold: Option.none).unstopped()
 	var errs = exchange(first.errors, value: diag.ErrorList.create(0))
+	if not options.checksTests then return errs
 	let scope = TestlessScope.after(errs, met: first.met.clone()) if first.testsBesideSources else TestlessScope.nothing
 	let from = scope.checksFrom()
 	if from.isSome() 'testless'
-		var built = withTests.clone()
+		var built = answered.clone()
 		built.checksTests = false
 		built.owesNoMain = true
 		built.checksFrom = from.unwrap()
 		built.trace = ""
 		built.traceHold = Option.none
+		// A compile with no error compared the declarations of the C libraries and said what it could not decide.
+		if errs.isEmpty() then built.foreignLooks = freeze(ForeignLooks.create(0))
 		var second = buildPath(path, output: "", options: built, hold: Option.none).unstopped()
 		addErrorsAtNewPlaces(errs, found: second.errors)
 	end 'testless'
-	return report(errs)
-end 'checkedWithTests'
+	return errs
+end 'checkErrorsOf'
 
 // refusedProgramPath is the exit of command, refused the program at path (programPathRefusal) once it is printed, or none where
 // the path names a program.

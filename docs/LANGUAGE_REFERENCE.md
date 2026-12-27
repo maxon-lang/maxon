@@ -8361,7 +8361,9 @@ own. Where the header does not settle a type, the file holds a mark such as `Dec
 compile until you replace it with one of the choices written above it.
 [`maxon safeffi generate`](CLI_REFERENCE.md#writing-foreign-declarations) describes what is written, what is left out and
 the choices. `maxon run` and `maxon test` treat the libraries of the build they compile as `maxon build` does
-([C libraries](CLI_REFERENCE.md#c-libraries)).
+([C libraries](CLI_REFERENCE.md#c-libraries)). `maxon check`, `maxon lint` and `maxon safeffi check` of the root say what
+the declarations lack ([E3938](../maxon-bin/diag/codes.tsv#e3938)) or have otherwise than C, and write nothing
+([Checking without writing](CLI_REFERENCE.md#checking-without-writing)).
 
 **What an entry says.** `ForeignLibrary.create` takes the name of the foreign type, the header, the library's file and the
 file to write, and optionally `only:` (patterns of the C names of the functions to declare, which also keep the constants

@@ -1,0 +1,43 @@
+// What `lint` says of the C libraries of the described root that it lints, and that neither it nor `fix` writes declarations.
+
+test 'lint of a project names what its declarations lack and writes nothing'
+	let project = ForeignBuild.stagedIn("lint-lacks", more: declaring(TotalRow))
+	_ = try project.built("the build before the header gained a function")
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	let wanted = [placeIn(ForeignDeclarationsName, at: "1:1"), "`Total`", harness.StagedProjectFileName, "`total_of_every_row`", "`maxon build`"]
+	_ = try project.expectReported([LintCommandName, "src"], code: "E3938", wanted: wanted, what: "the lint of a file that lacks a function")
+	_ = try project.expectReported([LintCommandName], code: "E3938", wanted: ["`total_of_every_row`", "`maxon build`"], what: "the lint of the target's sources")
+	project.discard()
+end 'lint of a project names what its declarations lack and writes nothing'
+
+test 'lint of a project whose file of declarations is not there names the entry at the project file'
+	let project = ForeignBuild.stagedIn("lint-new", header: BothTotalsHeader)
+	let wanted = ["{harness.StagedProjectFileName}:1:1: ", "`Total`", ForeignDeclarationsName, "`total_of_every_row`", "`maxon build`"]
+	let said = try project.expectReported([LintCommandName, "src"], code: "E3938", wanted: wanted, what: "the lint of a project whose file is not there")
+	try Expect.equal(said.split("\n").filter(function(line String) gives line.contains("error ")).count(), expected: 1, message: "the lint reports more than what lacks:\n{said}")
+	try Expect.isFalse(File.exists(project.path(ForeignLockName)), message: "the lint took the lock of the declarations")
+	project.discard()
+end 'lint of a project whose file of declarations is not there names the entry at the project file'
+
+test 'lint of a project compares its declarations with the header, and lints it where they are in order'
+	let project = ForeignBuild.stagedIn("lint-compares", more: declaring(TotalRow))
+	_ = try project.built("the build")
+	_ = try project.expectAccepted([LintCommandName, "src"], what: "the lint of a project in order")
+	project.write(ForeignHeaderName, content: "int total(int a, long long b);\n")
+	let wanted = [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from {ForeignHeaderName}:1: parameter 2 'b' is CInt here and long long there"]
+	_ = try project.expectReported([LintCommandName, "src"], code: "E3937", wanted: wanted, what: "the lint of a declaration that differs")
+	project.discard()
+end 'lint of a project compares its declarations with the header, and lints it where they are in order'
+
+test 'fix and lint --fix of a project write no declarations'
+	let project = ForeignBuild.stagedIn("fix-lacks", header: BothTotalsHeader, more: declaring(TotalRow))
+	let before = project.found()
+	_ = project.command([FixCommandName, "src"])
+	_ = try project.expectRefused(project.command([LintCommandName, "--fix", "src"]), code: "E3938", wanted: ["`total_of_every_row`"], what: "the lint that fixes")
+	try project.expectAsFound(before, what: "fix or lint --fix")
+	harness.removeFile(project.path(ForeignDeclarationsName))
+	_ = project.command([FixCommandName, "src"])
+	_ = project.command([LintCommandName, "--fix", "src"])
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "fix or lint --fix wrote the declarations")
+	project.discard()
+end 'fix and lint --fix of a project write no declarations'

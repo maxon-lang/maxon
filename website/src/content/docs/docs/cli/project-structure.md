@@ -163,6 +163,7 @@ the header:
 | `maxon run <task>`, where the task describes a build | those of that build |
 | `maxon test` | those of the target from whose source root the tests are compiled: the target named, the only one, or for a path the first that describes the root holding it. Every run that compiles tests takes them, `--compile-only` among them; `--list` alone compiles nothing and writes nothing |
 | the MCP server's `build` and `debug_start`, `maxon dap`'s `launch` | those of the build that each makes of a project, by running `maxon build` |
+| `maxon check`, `maxon lint` and, with no `--header=`, `maxon safeffi check` of a source root that the `.maxproj` file describes | those of the settings that the root is checked with; they write nothing ([below](#checking-without-writing)) |
 
 A command takes the entries for its target: one whose `target` is another is left out, and `wasm32-wasi`, which has no
 foreign types, takes none. A build of a file or directory with no `.maxproj` file has no entries. A `.maxproj` file in a
@@ -197,6 +198,19 @@ entry's one needs, so it is a `warning:` line at every compile that names each s
 Windows the DLL alone is looked in, so there it is always E3937. A function of the system's C library is declared in a
 foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
 error says so.
+
+#### Checking without writing
+
+`maxon check`, `maxon lint` and `maxon safeffi check` of a described source root take the entries for their target (that of
+`--target=`, and for `lint` the host) and write nothing: no declaration, no lock and no agreement. An entry whose
+declarations lack something is
+[E3938](/docs/cli/error-codes/#e3938--foreignlacks), at its foreign type, or at the project file where the file of declarations is not
+there. It names what is lacking, and `maxon build` writes it. What differs is E3937 and what cannot be read is E3939, as in a
+build, and what the header does not decide is a `warning:` line. The program is compiled with what a build would add held in
+memory, so no error stands that only follows from what is lacking. Where a build would write a mark to decide, or an entry
+cannot be read, those errors and E3938 are all that is reported. `check` takes an agreement that a build kept, and reads no
+header where one holds; `lint` and `safeffi check` read the headers each time. A subdirectory or a single file is compiled
+with no settings, so it has no entries and nothing is said of any. Neither `maxon fix` nor `lint --fix` writes declarations.
 
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it

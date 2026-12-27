@@ -1,0 +1,109 @@
+// What `check` says of the C libraries of the described root that it checks, and that it writes nothing to say it.
+
+#if os(Linux) and arch(x64)
+	let OtherTargetName = "x64-windows"
+
+	let OtherTotalLibrary = "total.dll"
+#else
+	let OtherTargetName = "x64-linux"
+
+	let OtherTotalLibrary = "libtotal-elf-x64.so"
+#endif
+
+test 'check of a project names what its declarations lack and writes nothing'
+	let project = ForeignBuild.stagedIn("check-lacks", more: declaring(TotalRow))
+	_ = try project.built("the build before the header gained a function")
+	project.write(ForeignHeaderName, content: BothTotalsHeader)
+	let wanted = [placeIn(ForeignDeclarationsName, at: "1:1"), "`Total`", harness.StagedProjectFileName, "`total_of_every_row`", "`maxon build`"]
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3938", wanted: wanted, what: "the check of a file that lacks a function")
+	try Expect.isFalse(said.contains("E3937"), message: "the check finds a difference where a function lacks:\n{said}")
+	project.discard()
+end 'check of a project names what its declarations lack and writes nothing'
+
+test 'check of a project whose file of declarations is not there names the entry at the project file'
+	let project = ForeignBuild.stagedIn("check-new", header: BothTotalsHeader)
+	let wanted = ["{harness.StagedProjectFileName}:1:1: ", "`Total`", ForeignDeclarationsName, "`total`", "`total_of_every_row`", "`maxon build`"]
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3938", wanted: wanted, what: "the check of a project whose file is not there")
+	try Expect.equal(said.split("\n").filter(function(line String) gives line.contains("error ")).count(), expected: 1, message: "the check reports more than what lacks:\n{said}")
+	try Expect.isFalse(File.exists(project.path(ForeignDeclarationsName)), message: "the check wrote the declarations")
+	try Expect.isFalse(File.exists(project.path(ForeignLockName)), message: "the check took the lock of the declarations")
+	try Expect.equal(project.agreements().count(), expected: 0, message: "the check kept an agreement")
+	project.discard()
+end 'check of a project whose file of declarations is not there names the entry at the project file'
+
+// A mark stands in a text that no file holds, so an error at it would name a line that is nowhere.
+test 'check of a project whose new file would hold a mark to decide reports what lacks alone'
+	let project = ForeignBuild.stagedIn("check-marked", header: "int total(int a, int b);\nint total_of_every_row(int *rows);\n")
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3938", wanted: ["`total_of_every_row`"], what: "the check of a project whose new file would hold a mark")
+	try Expect.equal(said.split("\n").filter(function(line String) gives line.contains("error ")).count(), expected: 1, message: "the check reports more than what lacks:\n{said}")
+	_ = try project.expectRefused(project.build(), code: "E3011", wanted: StringArray.create(0), what: "the build, which writes the mark")
+	let written = try project.expectReported([harness.CheckCommandName, "src"], code: "E3011", wanted: ["{harness.spelledPath(ForeignDeclarationsName).path}:"], what: "the check of the written mark")
+	try Expect.isFalse(written.contains("E3938"), message: "the check says that something lacks where the mark is written:\n{written}")
+	project.discard()
+end 'check of a project whose new file would hold a mark to decide reports what lacks alone'
+
+test 'check of a project whose declarations are in order exits 0 and writes nothing'
+	let project = ForeignBuild.stagedIn("check-in-order", more: declaring(TotalRow))
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check before any build")
+	try Expect.equal(project.agreements().count(), expected: 0, message: "the check kept an agreement")
+	_ = try project.built("the build")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check after a build")
+	_ = try project.expectAccepted([harness.CheckCommandName, "--tests", "src"], what: "the check with the files of tests")
+	project.write(ForeignHeaderName, content: "// A comment of the header.\n{OneTotalHeader}")
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check after the header gained a comment")
+	project.discard()
+end 'check of a project whose declarations are in order exits 0 and writes nothing'
+
+test 'check of a declaration that differs from the header is refused as a build refuses it'
+	let project = ForeignBuild.stagedIn("check-differs", more: declaring(TotalRow))
+	_ = try project.built("the build before the header changed")
+	project.write(ForeignHeaderName, content: "int total(int a, long long b);\n")
+	let wanted = [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from {ForeignHeaderName}:1: parameter 2 'b' is CInt here and long long there", "`Total`", harness.StagedProjectFileName]
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: wanted, what: "the check of a declaration that differs")
+	try Expect.isFalse(said.contains("E3938"), message: "the check says that something lacks:\n{said}")
+	project.discard()
+end 'check of a declaration that differs from the header is refused as a build refuses it'
+
+test 'check of a declaration that differs beside a function that lacks reports both'
+	let project = ForeignBuild.stagedIn("check-differs-and-lacks", header: "int total(int a, long long b);\nint total_of_every_row(int a);\n", more: declaring(TotalRow))
+	let wanted = [placeIn(ForeignDeclarationsName, at: "2:2"), "'total' differs from {ForeignHeaderName}:1: parameter 2 'b' is CInt here and long long there"]
+	let said = try project.expectReported([harness.CheckCommandName, "src"], code: "E3937", wanted: wanted, what: "the check of a declaration that differs beside what lacks")
+	try Expect.isTrue(said.contains("error E3938: ") and said.contains("`total_of_every_row`"), message: "the check does not name what lacks:\n{said}")
+	project.discard()
+end 'check of a declaration that differs beside a function that lacks reports both'
+
+test 'check of an entry whose header is not there is refused naming it'
+	let project = ForeignBuild.stagedIn("check-no-header", more: declaring(TotalRow))
+	harness.removeFile(project.path(ForeignHeaderName))
+	_ = try project.expectReported([harness.CheckCommandName, "src"], code: "E3939", wanted: ["`Total`", ForeignHeaderName], what: "the check of an entry with no header")
+	project.discard()
+end 'check of an entry whose header is not there is refused naming it'
+
+test 'check says what is not decided of the declarations, once, with the files of tests or without'
+	let project = ForeignBuild.stagedIn("check-undecided", header: UndecidedHeader, more: declaring(UndecidedRows))
+	project.stageTest()
+	for words in [[harness.CheckCommandName, "src"], [harness.CheckCommandName, "--tests", "src"]] 'runs'
+		let said = try project.expectAccepted(words, what: "the check of a function of which nothing is decided")
+		let warnings = said.split("\n").filter(function(line String) gives line.startsWith("warning: ") and line.contains("total_of_every_row"))
+		try Expect.equal(warnings.count(), expected: 1, message: "the check does not warn once:\n{said}")
+	end 'runs'
+	project.discard()
+end 'check says what is not decided of the declarations, once, with the files of tests or without'
+
+test 'check takes the entries of the target that --target= names'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"{OtherTotalLibrary}\", output: \"{ForeignDeclarationsName}\", target: \"{OtherTargetName}\")"
+	let declarations = "foreign type Total has library \"{OtherTotalLibrary}\"\n{TotalRow}end 'Total'\n"
+	let project = ForeignBuild.stagedIn("check-target", header: BothTotalsHeader, project: foreignProject(entry), more: [harness.TreeFile.make(ForeignDeclarationsName, content: declarations)])
+	harness.writeStagedBytes(project.path(OtherTotalLibrary), content: checkedLibraryBytes(OtherTotalLibrary))
+	let said = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check for the host")
+	try Expect.isFalse(said.contains("C library"), message: "the check for the host says of another target's library:\n{said}")
+	_ = try project.expectReported([harness.CheckCommandName, "--target={OtherTargetName}", "src"], code: "E3938", wanted: ["`total_of_every_row`", OtherTargetName], what: "the check for the other target")
+	project.discard()
+end 'check takes the entries of the target that --target= names'
+
+test 'check of a project that lists no C library makes no folder for agreements'
+	let project = ForeignBuild.stagedIn("check-none", project: NoForeignProject, more: declaring(TotalRow))
+	_ = try project.expectAccepted([harness.CheckCommandName, "src"], what: "the check of a project with no C library")
+	try Expect.isFalse(Directory.isDirectory(project.agreementsDir()), message: "the check made the folder of the agreements")
+	project.discard()
+end 'check of a project that lists no C library makes no folder for agreements'
