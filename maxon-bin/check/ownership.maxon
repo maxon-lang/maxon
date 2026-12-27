@@ -949,6 +949,15 @@ type HeldPlace
 	static function make(consumes path AccessPath, changes bool) returns HeldPlace
 		return HeldPlace{path: path, changes: changes}
 	end 'make'
+
+	// alike is whether other is the same place, reached in the same way.
+	function alike(other HeldPlace) returns bool
+		if changes != other.changes or path.root != other.path.root or path.steps.count() != other.path.steps.count() then return false
+		for i in 0 upto path.steps.count() 'steps'
+			if not path.stepAt(i).alike(other.path.stepAt(i)) then return false
+		end 'steps'
+		return true
+	end 'alike'
 end 'HeldPlace'
 
 typealias HeldPlaces = Array with HeldPlace
@@ -968,6 +977,8 @@ type OwnBorrows
 	// closure is the closure expression that captured name, or 0 where name is not a capture of a closure written here.
 	var closure as ast.NodeID
 	var roots as ast.LocalIDList
+	// places and inherits hold each once: a value made of two that borrow one place, as the branches of a conditional may, borrows it
+	// once, or a chain of such values would hold twice as many at each.
 	var places as HeldPlaces
 	// inherits are the parameters and bindings whose values it carries what they borrow, which is not known here;
 	// untracked is whether it borrows what cannot be followed, a temporary among it, and unfollowed whether it borrows
@@ -995,8 +1006,20 @@ type OwnBorrows
 			self.name = borrowed.clone()
 		end 'first'
 		if not roots.contains(path.root) then roots.push(path.root)
-		places.push(HeldPlace.make(path, changes: changes))
+		self.addPlace(HeldPlace.make(path, changes: changes))
 	end 'add'
+
+	function addPlace(mutates self, consumes held HeldPlace)
+		for place in places 'places'
+			if place.alike(held) then return
+		end 'places'
+		places.push(held)
+	end 'addPlace'
+
+	// inherit records that the value carries what that of local borrows.
+	function inherit(mutates self, local ast.LocalID)
+		if not inherits.contains(local) then inherits.push(local)
+	end 'inherit'
 
 	function addAll(mutates self, other OwnBorrows)
 		if self.name == "" 'first'
@@ -1010,8 +1033,16 @@ type OwnBorrows
 		for root in other.roots 'roots'
 			if not roots.contains(root) then roots.push(root)
 		end 'roots'
-		places.append(other.places.clone())
-		inherits.append(other.inherits.clone())
+		if places.isEmpty() 'none'
+			places = other.places.clone()
+		end 'none' else 'some'
+			for place in other.places 'places'
+				self.addPlace(place.clone())
+			end 'places'
+		end 'some'
+		for local in other.inherits 'inherits'
+			self.inherit(local)
+		end 'inherits'
 		untracked = untracked or other.untracked
 		unfollowed = unfollowed or other.unfollowed
 	end 'addAll'

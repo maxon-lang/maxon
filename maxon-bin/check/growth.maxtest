@@ -146,3 +146,34 @@ test 'a merge of ownership states grows with the facts and emptied arrays they h
 	let n = 3000 as GrowthSize
 	assertLinear(mergeWork(n), large: mergeWork(n * 2), sites: n, perSite: 2 as Count, what: "ownership merges")
 end 'a merge of ownership states grows with the facts and emptied arrays they hold'
+
+// joinedBorrows is what the last of n values borrows, each of which may be either of two that borrow what the one before does: a place
+// that is read, one of its fields, one that a frozen value holds, one that is changed, and what a parameter borrows.
+function joinedBorrows(n GrowthSize) returns OwnBorrows
+	let read = 1 as ast.LocalID
+	let changed = 2 as ast.LocalID
+	var borrows = OwnBorrows.new()
+	for step in [PathStep.fieldOf(ast.noType, field: 1), PathStep.contents()] 'parts'
+		var part = AccessPath.at(read)
+		part.steps.push(step.clone())
+		borrows.add("read", path: part, changes: false)
+	end 'parts'
+	borrows.add("read", path: AccessPath.at(read), changes: false)
+	borrows.add("changed", path: AccessPath.at(changed), changes: false)
+	borrows.add("changed", path: AccessPath.at(changed), changes: true)
+	borrows.inherit(3 as ast.LocalID)
+	for _ in 0 upto n 'values'
+		var next = OwnBorrows.new()
+		next.addAll(borrows)
+		next.addAll(borrows)
+		borrows = next
+	end 'values'
+	return borrows
+end 'joinedBorrows'
+
+test 'a value that may be either of two borrows each place once, however long the chain of them'
+	for n in [0 as GrowthSize, 1 as GrowthSize, 16 as GrowthSize] 'chains'
+		let borrows = joinedBorrows(n)
+		if borrows.places.count() != 5 or borrows.inherits.count() != 1 then panic("growth: a chain of {n} values holds {borrows.places.count()} places and what {borrows.inherits.count()} locals borrow, not 5 and 1")
+	end 'chains'
+end 'a value that may be either of two borrows each place once, however long the chain of them'
