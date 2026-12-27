@@ -8683,6 +8683,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     run that ends at its first race may end before the one listed.
   - **A fix of a lost wakeup** is proven by a harness of the lane and the seed that finds the loss without the fix, and adds no bit
     to the test holds of the runtime: the search reaches the window that a hold would hold open.
+  - **A green lane is evidence and no proof.** A seed is one schedule of many, and some faults no seed can show: one of the
+    hand-written code of `rt.moreStack` and `rt.moveStack`, which the model runs by a meaning of its own (native tests step through the
+    code); a stop inside the copy of a stack's words, which is one step; one that takes an order of memory weaker than x86-TSO, as arm64's
+    is, unless it is a race that the race oracle finds; and one of the code that only Windows, macOS or arm64 has.
   - **The plants** of a harness are the faults that it must find, in `<harness>.plants` beside it, one row each. A row starts with
     `row <name>`, no two of a file alike. It then has, each once, `file <path from the root of the checkout>` (a file below
     `runtime/`, `stdlib/`, `maxon-bin/` or `tests/support/`), `red <text>` and `seeds <n>`, then the old lines, one after each
