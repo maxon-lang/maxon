@@ -22,7 +22,7 @@ let spillerBoxes = 129 as Count
 // How long main looks for the threads asleep on the lock, within the runner's 10 seconds.
 let asleepNanos = 8000 * nanosPerMilli
 
-// The record the threads share with main: how many have freed all but their last box, and the gate they free it at.
+// The record the threads share with main: how many have freed all but their last box, and the lock that main holds until they may free it.
 let readyOffset = 0 as Count
 
 let gateOffset = 8 as Count
@@ -41,6 +41,7 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = schedPin()
 	let shared = alloc(sharedBytes)
+	lock(shared, offset: gateOffset)
 	let records = alloc(spillers * spillerBytes)
 	let threads = alloc(spillers * wordBytes)
 	for index in 0 upto spillers 'start'
@@ -49,7 +50,7 @@ function main() returns ExitCode
 		__Raw.storeWord(record, offset: spillerBoxesOffset, value: alloc(spillerBoxes * wordBytes))
 		__Raw.storeWord(threads, offset: index * wordBytes, value: startTestThread(scheduler, code: __Raw.codeAddress("spiller"), argument: record))
 	end 'start'
-	awaitCount(shared, offset: readyOffset, count: spillers)
+	watchOnThread(__Raw.codeAddress("allAreReady"), argument: shared)
 	let pages = runningPages()
 	// The monitor takes the page heap's lock for its release passes.
 	holdMonitor(scheduler)
@@ -59,12 +60,7 @@ function main() returns ExitCode
 	// either would need the lock.
 	if testAsleep(pages, withinNanos: 0) then panic("the threads sleep on a lock that nobody holds")
 	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
-	lock(pages, offset: pagesLockOffset)
-	__Raw.storeRelease(shared, offset: gateOffset, value: set)
-	testStateChanged(scheduler)
-	let asleep = testAsleep(pages, withinNanos: asleepNanos)
-	unlock(pages, offset: pagesLockOffset)
-	if not asleep then panic("the threads did not come to sleep on the page heap's lock")
+	_ = callWithWords(__Raw.codeAddress("holdPagesUntilAsleep"), first: pages, second: shared, third: 0, fourth: 0)
 	for index in 0 upto spillers 'stopped'
 		awaitStopped(__Raw.loadWord(threads, offset: index * wordBytes))
 	end 'stopped'
@@ -85,12 +81,28 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
+// holdPagesUntilAsleep has the page heap's lock, on the thread's own stack, until every spiller sleeps on it.
+function holdPagesUntilAsleep(call Count) returns Count
+	let pages = __Raw.loadWord(call, offset: callFirstOffset)
+	lockHeap(pages, offset: pagesLockOffset)
+	unlock(__Raw.loadWord(call, offset: callSecondOffset), offset: gateOffset)
+	let asleep = testAsleep(pages, withinNanos: asleepNanos)
+	unlockHeap(pages, offset: pagesLockOffset)
+	if not asleep then panic("the threads did not come to sleep on the page heap's lock")
+	return 0
+end 'holdPagesUntilAsleep'
+
+function allAreReady(shared Count) returns Count
+	return set if __Raw.loadAcquire(shared, offset: readyOffset) == spillers else unset
+end 'allAreReady'
+
 // testAsleep is whether every spiller comes to sleep on the page heap's lock.
 function testAsleep(pages Count, withinNanos Count) returns bool
 	return lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(pages, right: pagesLockOffset), sleepers: spillers), withinNanos: withinNanos)
 end 'testAsleep'
 
-// spiller makes its boxes and frees all but one, which fills its stack, tells main, frees the last once the gate is open, and stops.
+// spiller makes its boxes and frees all but one, which fills its stack, tells main, frees the last once main has let the gate's lock go, and
+// stops.
 function spiller(context Count) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
@@ -103,7 +115,8 @@ function spiller(context Count) returns Count
 		freeUncounted(__Raw.loadWord(boxes, offset: at * wordBytes))
 	end 'drop'
 	countTold(shared, offset: readyOffset)
-	watchOnThread(__Raw.codeAddress("wordIsSet"), argument: __Raw.wrappingAdd(shared, right: gateOffset))
+	lock(shared, offset: gateOffset)
+	unlock(shared, offset: gateOffset)
 	freeUncounted(__Raw.loadWord(boxes, offset: (spillerBoxes - 1) * wordBytes))
 	endTestThread(context)
 	return 0
