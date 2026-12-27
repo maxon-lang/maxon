@@ -1,0 +1,24 @@
+// StuckBoundMs is a bound that the compiler of the case outlives, whose program sleeps.
+let StuckBoundMs = 100 as WaitDeadlineMs
+
+let DumpFooter = "maxon: SIGQUIT: end of runtime state"
+
+test 'a compiler that outlives its bound is reported with the whole dump of its runtime state'
+	let what = "maxon execute, whose program sleeps,"
+	let meeting = Rendezvous.open()
+	let staged = CommandCase.stagedProgram("harness-dump-at-the-bound", program: sleepingProgram(meeting.port()))
+	var compiler = spawnServer(testedCompilerPath(), arguments: [ExitOnStdinEofFlag, ExecuteCommandName, "{staged.tree.join(StagedProgramFileName).path}"], environment: staged.environment(), what: what)
+	var met = meeting
+	_ = toldIdentity(compiler, meeting: met, what: what)
+	met.close()
+	let reading = async textToEnd(errorsWithDump(compiler, what: what), stream: "standard error of {what}")
+	let status = try compiler.wait(WaitDeadline.within(StuckBoundMs)) otherwise (e) 'unended'
+		let report = unendedReport(what, boundMs: StuckBoundMs, since: "its start", failure: e, errors: await reading)
+		compiler.release()
+		staged.discard()
+		try Expect.isTrue(report.contains("did not exit within {StuckBoundMs} ms of its start"), message: "the report names the bound: {report}")
+		try Expect.isTrue(report.contains(DumpFooter), message: "the report has the dump to its last line: {report}")
+		return
+	end 'unended'
+	try Expect.fail("{what} {status.description()} before its bound. It wrote to stderr: {await reading}")
+end 'a compiler that outlives its bound is reported with the whole dump of its runtime state'

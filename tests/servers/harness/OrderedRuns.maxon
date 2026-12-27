@@ -105,11 +105,13 @@ end 'sleepingExecuteEnded'
 // expectOwnEnd holds a compiler that nothing ends to exiting by itself with code and to leaving nothing in staged's temporary area. A
 // compiler that does not is ended by the wait's deadline.
 public function expectOwnEnd(mutates compiler StreamingSubprocess, staged CommandCase, code ExitInt, what String) throws TestFailure
+	let reading = async textToEnd(errorsWithDump(compiler, what: what), stream: "standard error of {what}")
 	let ended = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
+		let dumped = await reading
 		compiler.release()
-		panic("{what} did not exit within {OrderBoundMs} ms: {e.displayReason()}")
+		panic("{unendedReport(what, boundMs: OrderBoundMs, since: "its start", failure: e, errors: dumped)}")
 	end 'unended'
-	let errors = serverErrors(compiler)
+	let errors = await reading
 	compiler.release()
 	try Expect.isTrue(ended.exitCode().holds(code), message: "{what} ends with its program's code, and it {ended.description()}. It wrote to stderr: {errors}")
 	try staged.expectTemporaryAreaEmpty(what)
@@ -205,19 +207,21 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		signalledAfter(_, signal) then sendCompilerSignal(compiler, signal: signal, what: what)
 		byItself(_) then break
 	end 'end'
+	let reading = async textToEnd(errorsWithDump(compiler, what: what), stream: "standard error of {what}")
 	let status = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
 		// On macOS the program leads a group of its own, which no end of this test's tree reaches.
 		_ = endedIfAlive(program, identity: identity, what: what)
 		program.close()
 		_ = compiler.endTree()
+		let dumped = await reading
 		compiler.release()
-		panic("{what} did not exit within {OrderBoundMs} ms of its end: {e.displayReason()}")
+		panic("{unendedReport(what, boundMs: OrderBoundMs, since: "its end", failure: e, errors: dumped)}")
 	end 'unended'
 	let outlived = not (try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended"))
 	if outlived then awaitEnd(program, identity: identity, what: what)
 	program.close()
-	// The program holds the compiler's standard error, so it is read once the program is gone.
-	let errors = serverErrors(compiler)
+	// The program holds the compiler's standard error, which ends once the program is gone.
+	let errors = await reading
 	compiler.release()
 	return EndedCompiler.make(status, heldWhileRunning: held, outlived: outlived, errors: errors)
 end 'endedWhileItsProgramSleeps'

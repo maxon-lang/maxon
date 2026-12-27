@@ -101,6 +101,22 @@ public function serverErrorReader(mutates server StreamingSubprocess, what Strin
 	end 'stderrNotTaken'
 end 'serverErrorReader'
 
+// DumpGraceMs bounds how long a compiler that outlived its bound has to write the dump of its runtime's state and end.
+let DumpGraceMs = 30000 as WaitDeadlineMs
+
+// errorsWithDump is the standard error of a compiler that a case is about to wait for within a bound: a wait whose deadline comes
+// asks it for the dump of its runtime's state first, which says where each of its green threads and threads stood. The case reads
+// it beside the wait (textToEnd in a coroutine), since a dump may be more than the pipe holds.
+public function errorsWithDump(mutates compiler StreamingSubprocess, what String) returns ChildOutputReader
+	compiler.setDumpGrace(WaitDeadline.within(DumpGraceMs))
+	return serverErrorReader(compiler, what: what)
+end 'errorsWithDump'
+
+// unendedReport is what a case says of a compiler that did not exit within boundMs of since, given what errorsWithDump gave.
+public function unendedReport(what String, boundMs WaitDeadlineMs, since String, failure MxSubprocessError, errors String) returns String
+	return "{what} did not exit within {boundMs} ms of {since}: {failure.displayReason()}. It wrote to stderr, the dump of its runtime's state at the bound included: {errors}"
+end 'unendedReport'
+
 // serverErrors is what a server that has exited wrote to its standard error.
 public function serverErrors(mutates server StreamingSubprocess) returns String
 	var reader = try server.takeStderr() otherwise return "(its standard error could not be taken)"
