@@ -1948,6 +1948,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 10:37:01 | b8fb05af | Share the frozen library prefix across compiles on SharedRuntime | 513703 | 9144 | 9039 | 8917 | 25537792 | 1943.5 | 2046.0 | eric-pc x64-windows | Lint +31.4% since 04ea43cf | 5119 | 119624 | 1.5 | 2.5 | 1.3 | 28991 | — | 257224277025 (index 96.632096, ac6e1feb) |
 | 2026-12-27 11:10:24 | 767232c6 | Several targets share one file of C declarations, which a build writes and compares for each (#1113) | 514790 | 9284 | 8916 | 8869 | 25628224 | 1948.4 | 2048.7 | eric-pc x64-windows | Lint +32.8% since 04ea43cf | 5106 | 119624 | 1.3 | 2.1 | 2.5 | 29346 | — | 257732644157 (index 96.697081, b8fb05af) |
 | 2026-12-27 11:17:15 | 6e7bf6ee | fmt writes a directive line's tokens as the source writes them, so a second pass changes nothing | 514825 | 9242 | 9015 | 8846 | 25628288 | 1950.6 | 2047.1 | eric-pc x64-windows | Lint +31.0% since 04ea43cf | 5120 | 119624 | 1.1 | 2.2 | 1.7 | 28968 | — | 257785001436 (index 96.821950, 767232c6) |
+| 2026-12-27 11:24:11 | 36b1b9df | The seed is frozen and published by tools/release, and `gate seed` renews it | 514825 | 9283 | 8946 | 8865 | 25628288 | 1951.5 | 2049.7 | eric-pc x64-windows | Lint +31.3% since 04ea43cf | 5128 | 119624 | 0.8 | 1.4 | 0.4 | 29029 | — | 258136833575 (index 96.850452, 6e7bf6ee) |
 
 ## Accepted rises
 
@@ -3055,6 +3056,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 10:37:01 | b8fb05af | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15609 | 1137.7 | 1.998 | 2.03 | 1.83 | — | 31520236 | 2.000 |
 | 2026-12-27 11:10:24 | 767232c6 | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15437 | 1134.5 | 1.998 | 1.91 | 1.78 | — | 31520251 | 2.000 |
 | 2026-12-27 11:17:15 | 6e7bf6ee | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15546 | 1134.9 | 1.998 | 2.14 | 1.81 | — | 31520251 | 2.000 |
+| 2026-12-27 11:24:11 | 36b1b9df | eric-pc x64-windows | 6 | 49343848 | 11031.0 | 15375 | 1130.1 | 1.998 | 2.16 | 1.82 | — | 31520251 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
