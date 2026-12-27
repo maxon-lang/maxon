@@ -1983,6 +1983,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 14:44:41 | 53184733 | The tests of a running seed build their program with the compiler under test | 516376 | 9914 | 8983 | 8957 | 25735296 | 1953.0 | 2055.8 | eric-pc x64-windows | Lint +32.9% since 04ea43cf | 5201 | 119730 | 2.1 | 3.1 | 0.2 | 29457 | — | 259114490047 (index 97.434455, cb2912a6) |
 | 2026-12-27 14:46:55 | 9a4a32f2 | A failure's list has the functions on the worker's stack that called the system's code, or filled their area | 516812 | 9567 | 9113 | 9240 | 25752640 | 1952.8 | 2056.7 | eric-pc x64-windows | Lint +33.0% since 04ea43cf | 5139 | 119813 | 4.8 | 0.7 | 0.3 | 29510 | — | 259339200478 (index 97.601488, 53184733) |
 | 2026-12-27 14:50:36 | 4c248bde | A program for the machine model keeps no project, so the scheduler lane holds 3.3 GB where it held 6.0 | 516883 | 9641 | 9354 | 9175 | 25756672 | 1956.0 | 2057.6 | eric-pc x64-windows | Lint +31.5% since 04ea43cf | 5180 | 119813 | 2.1 | 1.2 | 0.2 | 29176 | — | 259308703254 (index 97.567073, 9a4a32f2) |
+| 2026-12-27 14:55:25 | 4ab71295 | Each processor keeps service records, and moves them a batch at a time under the table's lock | 516886 | 9256 | 8970 | 9008 | 25758080 | 1957.8 | 2057.9 | eric-pc x64-windows | Lint +32.5% since 04ea43cf | 5158 | 119953 | 0.4 | 2.1 | 0.4 | 29409 | — | 259249490132 (index 97.626892, 4c248bde) |
 
 ## Accepted rises
 
@@ -3125,6 +3126,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 14:44:41 | 53184733 | eric-pc x64-windows | 6 | 49364619 | 11033.0 | 15375 | 1135.6 | 1.998 | 2.01 | 1.79 | — | 31524484 | 2.000 |
 | 2026-12-27 14:46:55 | 9a4a32f2 | eric-pc x64-windows | 6 | 49376030 | 11032.7 | 14937 | 1138.8 | 1.998 | 2.01 | 1.79 | — | 31539541 | 2.000 |
 | 2026-12-27 14:50:36 | 4c248bde | eric-pc x64-windows | 6 | 49376030 | 11032.7 | 15156 | 1133.4 | 1.998 | 2.39 | 1.82 | — | 31539541 | 2.000 |
+| 2026-12-27 14:55:25 | 4ab71295 | eric-pc x64-windows | 6 | 49391226 | 11033.8 | 15640 | 1131.3 | 1.998 | 2.32 | 1.88 | — | 31539541 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
