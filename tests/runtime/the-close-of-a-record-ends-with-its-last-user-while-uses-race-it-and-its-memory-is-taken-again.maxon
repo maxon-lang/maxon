@@ -13,7 +13,7 @@
 //> each close ended with the last user of its record
 //> each close that raced its last user's drop waited for it
 //> a user that comes after the close is refused, and gives no unit
-// model-harness: processors 1 2 3 4, steps 1566493
+// model-harness: processors 1 2 3 4, steps 1566493, judges uses
 
 // The record: the count of its users with the mark of its close, the semaphore of its close, how many users are at it by the test's own
 // count, and whose it is, a number that no two owners share.
@@ -28,7 +28,7 @@ let recordOwnerOffset = 24 as Count
 let recordBytes = 32 as Count
 
 // Where the users find the record: a lock, the record or 0, how many of the test's threads with no processor have ended, and the semaphore
-// that a user waits for its turn to drop by.
+// that a user waits for its turn to drop by, and whether a user found a record.
 let placeLockOffset = 0 as Count
 
 let placeRecordOffset = 8 as Count
@@ -37,7 +37,9 @@ let placeEndedOffset = 16 as Count
 
 let placeTurnOffset = 24 as Count
 
-let placeBytes = 32 as Count
+let placeUsedOffset = 32 as Count
+
+let placeBytes = 40 as Count
 
 let closeRounds = 24 as Count
 
@@ -68,6 +70,7 @@ function testCoordinator(g Count) returns Count
 	__Raw.storeWord(place, offset: placeRecordOffset, value: 0)
 	__Raw.storeWord(place, offset: placeEndedOffset, value: 0)
 	__Raw.storeWord(place, offset: placeTurnOffset, value: 0)
+	__Raw.storeWord(place, offset: placeUsedOffset, value: unset)
 	let users = lotStarted(__Raw.codeAddress("testUser"), argument: place, count: testUsers)
 	_ = startTestThread(scheduler, code: __Raw.codeAddress("testThread"), argument: place)
 	let record = alloc(recordBytes)
@@ -80,6 +83,7 @@ function testCoordinator(g Count) returns Count
 	end 'rounds'
 	_ = lotAwaited(users, count: testUsers)
 	awaitCount(place, offset: placeEndedOffset, count: 1)
+	if __Raw.loadAcquire(place, offset: placeUsedOffset) == set then writeText(standardError(), text: "judged uses\n")
 	testWrite("each close ended with the last user of its record\n")
 	testDrops(place, record: record)
 	testWrite("each close that raced its last user's drop waited for it\n")
@@ -173,6 +177,7 @@ function testUse(place Count, nanos Count)
 	if __Raw.loadAcquire(record, offset: recordOwnerOffset) != owner then panic("a record was taken again while a user was at it")
 	_ = __Raw.atomicAdd(record, offset: recordBusyOffset, value: stepDown)
 	usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
+	__Raw.storeRelease(place, offset: placeUsedOffset, value: set)
 end 'testUse'
 
 function testUser(g Count) returns Count

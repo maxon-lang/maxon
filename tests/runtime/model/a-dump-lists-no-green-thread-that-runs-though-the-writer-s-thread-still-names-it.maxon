@@ -7,10 +7,10 @@
 // Windows has no signals to ask the dump by.
 // unsupported-targets: x64-windows, wasm32-wasi
 //> a green thread that runs is not listed
-// model-harness: processors 1 2 3, steps 687664
+// model-harness: processors 1 2 3, steps 687857, judges parked
 
 // The words the parties share: the green thread that runs, how many turns it has taken, the unit that it gives main as it starts its turns,
-// and one that nobody gives.
+// one that nobody gives, and main's green thread.
 let testGreenOffset = 0 as Count
 
 let testTurnsOffset = 8 as Count
@@ -19,7 +19,9 @@ let testStartedOffset = 16 as Count
 
 let testNeverOffset = 24 as Count
 
-let testRecordBytes = 32 as Count
+let testMainOffset = 32 as Count
+
+let testRecordBytes = 40 as Count
 
 let testNanos = 1000000 as Count
 
@@ -34,6 +36,7 @@ function main() returns ExitCode
 		let g = greenSpawn(__Raw.codeAddress("testRuns"))
 		greenSetArgument(g, index: 0, value: shared)
 		__Raw.storeRelease(shared, offset: testGreenOffset, value: g)
+		__Raw.storeRelease(shared, offset: testMainOffset, value: greenCurrent())
 		greenReady(g)
 		greenSemAcquire(__Raw.wrappingAdd(shared, right: testStartedOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
 		// From here on the green thread stays where it runs, on a thread made before the writer's, so that the list of the threads has the
@@ -86,6 +89,8 @@ end 'main'
 		let line = traceLine(__Raw.frameBuffer(traceListBytes))
 		dumpThreads(line, scheduler: scheduler, registers: signalContext, own: noListingFrame, now: 0)
 		if __Raw.loadWord(__Raw.loadAcquire(shared, offset: testGreenOffset), offset: greenTracedOffset) == set then __Raw.exitProcess(testListed)
+		// Main waits for good, so a dump that lists any green thread lists it.
+		if __Raw.loadWord(__Raw.loadAcquire(shared, offset: testMainOffset), offset: greenTracedOffset) == set then writeText(standardError(), text: "judged parked\n")
 		writeText(standardSlot(standardOutputStream), text: "a green thread that runs is not listed\n")
 		__Raw.exitProcess(0)
 	end 'testDumped'

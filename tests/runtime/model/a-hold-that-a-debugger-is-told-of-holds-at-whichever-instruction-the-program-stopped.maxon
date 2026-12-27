@@ -11,11 +11,18 @@
 // Windows has no signals to stop the world by.
 // unsupported-targets: x64-windows, wasm32-wasi
 //> each hold that was accepted held
-// model-harness: processors 1 2 3 4, steps 67607819, holds 200
+// model-harness: processors 1 2 3 4, steps 67607819, holds 200, judges ping pong call start answer
 
 let testRounds = 8 as Count
 
+// The shortest sleep of a call, and the bits of what a call sleeps longer. Calls of one length can keep in step with the monitor's rounds
+// for as long as a run lasts, so that each round finds the processor between two states and takes it from none of the calls.
 let testCallMicros = 30 as Count
+
+let testCallSpread = 31 as Count
+
+// How often a message gives way before it is answered: a debugger may hold one only while no thread has taken it to run.
+let testYields = 8 as Count
 
 // The words the parties share: the semaphores that a pair hands a unit back and forth by, whether the holds are to end, the
 // semaphore that their thread ends by, the green threads to hold and how often each has run on, by who it is.
@@ -52,7 +59,10 @@ service Answerer has stopPolicy Drain
 	end 'create'
 
 	export function answers(shared Count) returns bool
-		testRan(shared, who: testAnswers)
+		for _ in 0 upto testYields 'yields'
+			Scheduler.yield()
+			testRan(shared, who: testAnswers)
+		end 'yields'
 		return true
 	end 'answers'
 end 'Answerer'
@@ -132,9 +142,11 @@ end 'testRan'
 
 	function testCaller(g Count) returns Count
 		let shared = greenArgument(g, index: 0)
+		var longer = 0 as Count
 		while not testEnds(shared) 'calls'
+			longer = __Raw.wrappingAdd(longer, right: 11) and testCallSpread
 			enterBlocking()
-			sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+			sleepMicros(__Raw.threadContext(), micros: __Raw.wrappingAdd(testCallMicros, right: longer))
 			exitBlocking()
 			testRan(shared, who: testCalls)
 		end 'calls'
@@ -173,6 +185,11 @@ end 'testRan'
 		if not accepted then return
 		if not staysHeld(scheduler, g: g, runs: runs, was: was) then panic("party {who} ran, and a debugger had been told that it is held")
 		holdGreen(scheduler, g: g, held: false)
+		if who == testPings then writeText(standardError(), text: "judged ping\n")
+		if who == testPongs then writeText(standardError(), text: "judged pong\n")
+		if who == testCalls then writeText(standardError(), text: "judged call\n")
+		if who == testStarts then writeText(standardError(), text: "judged start\n")
+		if who == testAnswers then writeText(standardError(), text: "judged answer\n")
 	end 'testHolds'
 
 	// testGreenOf is the green thread of a party that lives in a stopped world, or noGreen.

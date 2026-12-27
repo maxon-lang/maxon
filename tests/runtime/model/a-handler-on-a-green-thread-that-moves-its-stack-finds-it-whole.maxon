@@ -13,14 +13,15 @@
 // with: runtime/watches
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 //> a green thread stopped as its stack moved: every sum is right
-// model-harness: processors 1 2, steps 427082, moves 1000000
+// model-harness: processors 1 2, steps 915176, moves 1000000, judges check growth park changes
 
 // How many entry checks of a thread lie between two moves of the mode's: more than a run makes but where the test counts them up.
 let testEvery = 1000000 as Count
 
 // The words the mover and its handler share: whether the mover is below the callers that it has told of, its timer, the span of its
 // stack as the timer was set, how many those callers are, whether a signal has been looked into since then, whether another has been
-// answered, the callers, and the last sample.
+// answered, how many samples were held to the callers, whether a signal came as the records of the stack changed, the callers, and the
+// last sample.
 let testBelowOffset = 0 as Count
 
 let testTimerOffset = 8 as Count
@@ -33,7 +34,11 @@ let testHeardOffset = 32 as Count
 
 let testAnsweredOffset = 40 as Count
 
-let testReturnsOffset = 48 as Count
+let testHeldOffset = 48 as Count
+
+let testChangingOffset = 56 as Count
+
+let testReturnsOffset = 64 as Count
 
 let testMostReturns = 16 as Count
 
@@ -77,15 +82,15 @@ function main() returns ExitCode
 		if before == 0 then moveStacksReady(scheduler, moves: testEvery)
 		emptyStackCaches(scheduler)
 		__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
-		testRun(room, at: testAtCheck)
-		testRun(room, at: testAtGrowth)
+		testRun(room, at: testAtCheck, judged: "judged check\n")
+		testRun(room, at: testAtGrowth, judged: "judged growth\n")
 		// The stacks that growth leaves now go to the processor's cache.
 		// Between the two, a check of main's would find the room it asks for and no mode that says why it came.
 		let limit = stackLimit(switchedStackSpan(greenCurrent()))
 		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: 0)
 		_ = __Raw.setStackLimit(limit)
 		emptyStackCaches(scheduler)
-		testRun(room, at: testAtPark)
+		testRun(room, at: testAtPark, judged: "judged park\n")
 		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: before)
 		print("a green thread stopped as its stack moved: every sum is right\n")
 	#endif
@@ -93,13 +98,16 @@ function main() returns ExitCode
 end 'main'
 
 #if os(Linux)
-	function testRun(room Count, at Count)
+	// testRun has a stack move, and says what it judged where a sample was held to the callers.
+	function testRun(room Count, at Count, judged String)
 		fillWords(room, bytes: testRoomBytes, word: 0)
 		let mover = greenSpawn(__Raw.codeAddress("testMover"))
 		greenSetArgument(mover, index: 0, value: room)
 		greenSetArgument(mover, index: 1, value: at)
 		greenReady(mover)
 		_ = greenAwait(mover)
+		if __Raw.loadAcquire(room, offset: testHeldOffset) != 0 then writeText(standardError(), text: judged)
+		if __Raw.loadAcquire(room, offset: testChangingOffset) == set then writeText(standardError(), text: "judged changes\n")
 	end 'testRun'
 
 	// testMover keeps its thread, whose signals it sets and whose handler's code it gives.
@@ -233,7 +241,10 @@ end 'main'
 		__Raw.storeRelease(room, offset: testHeardOffset, value: set)
 		testSamples(context, g: g, registers: signalContext, room: room)
 		let moving = __Raw.loadAcquire(context, offset: contextMovingOffset)
-		if moving == stackChanges and not testRecordWhole(context, g: g) then panic("the record of where the thread left its stack is of another stack than the green thread has")
+		if moving == stackChanges 'changing'
+			__Raw.storeRelease(room, offset: testChangingOffset, value: set)
+			if not testRecordWhole(context, g: g) then panic("the record of where the thread left its stack is of another stack than the green thread has")
+		end 'changing'
 		_ = __Raw.onWorkerStack(__Raw.codeAddress("testStayed"), arg1: context)
 		let moved = switchedStackSpan(g) != __Raw.loadWord(room, offset: testSpanOffset)
 		// An ask that is pending before a move of the mode's has begun would have it wait, so none is made until one has.
@@ -256,6 +267,7 @@ end 'main'
 		for i in 0 upto wanted 'callers'
 			if __Raw.loadWord(frames, offset: frameWordsBytes(__Raw.wrappingAdd(above, right: i))) != __Raw.loadWord(room, offset: __Raw.wrappingAdd(testReturnsOffset, right: frameWordsBytes(i))) then panic("a sample's walk in a handler is torn: its calls do not end with those above the code that moves")
 		end 'callers'
+		__Raw.storeRelease(room, offset: testHeldOffset, value: __Raw.wrappingAdd(__Raw.loadAcquire(room, offset: testHeldOffset), right: 1))
 	end 'testSamples'
 
 	// testRecordWhole is whether the thread's record, where it tells of a place, tells of one on the stack that the green thread has.
