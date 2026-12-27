@@ -3612,26 +3612,42 @@ end 'sharesOnCopy'
 // element that carries one. Nothing else can: what goes into a field, an element, a payload or a box is refused there where it
 // borrows, and so is what stands for a type parameter (check.requireNotKept), so code over one need not ask it.
 export function carriesFunction(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var walked = TypesWalked.new()
+	return carriesFunctionWithin(tt, reads: reads, t: t, walked: walked)
+end 'carriesFunction'
+
+function carriesFunctionWithin(tt TypeSlot, reads TypeTable, t TypeID, mutates walked TypesWalked) returns bool
 	if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) then return true
-	if not isTupleType(tt, reads: reads, t: t) then return false
+	if not isTupleType(tt, reads: reads, t: t) or not walked.enters(t) then return false
 	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'elements'
-		if carriesFunction(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i)) then return true
+		if carriesFunctionWithin(tt, reads: reads, t: typeArgAt(tt, reads: reads, t: t, index: i), walked: walked) then return true
 	end 'elements'
 	return false
-end 'carriesFunction'
+end 'carriesFunctionWithin'
 
 // standsForFunction is the type parameter in declared, the type a function declares a parameter with, that a function value in
 // an argument of the type given stands for, alone or as an element of a tuple.
 export function standsForFunction(tt TypeSlot, reads TypeTable, declared TypeID, given TypeID) returns Option with TypeID
 	if not carriesFunction(tt, reads: reads, t: given) then return Option.none
-	if hasTypeKind(tt, reads: reads, t: declared, kind: TypeKind.typeParam) then return Option.some(declared)
-	if not isTupleType(tt, reads: reads, t: declared) then return Option.none
+	var walked = BindingsWalked.new()
+	var carried = TypesWalked.new()
+	return standsForFunctionWithin(tt, reads: reads, declared: declared, given: given, walked: walked, carried: carried)
+end 'standsForFunction'
+
+// standsForFunctionWithin is standsForFunction for a part of the two types. walked are the tuples it has entered, each with what it
+// was given, and carried the types that it found no function value in: one that has any where a type parameter stands ends the walk.
+function standsForFunctionWithin(tt TypeSlot, reads TypeTable, declared TypeID, given TypeID, mutates walked BindingsWalked, mutates carried TypesWalked) returns Option with TypeID
+	if hasTypeKind(tt, reads: reads, t: declared, kind: TypeKind.typeParam) 'param'
+		return Option.some(declared) if carriesFunctionWithin(tt, reads: reads, t: given, walked: carried) else Option.none
+	end 'param'
+	if not isTupleType(tt, reads: reads, t: declared) or not isTupleType(tt, reads: reads, t: given) then return Option.none
+	if not walked.enters(declared, bindings: oneType(given)) then return Option.none
 	for i in 0 upto typeEntry(tt, reads: reads, t: declared).typeArgs.count() 'elements'
-		let found = standsForFunction(tt, reads: reads, declared: typeArgAt(tt, reads: reads, t: declared, index: i), given: typeArgAt(tt, reads: reads, t: given, index: i))
+		let found = standsForFunctionWithin(tt, reads: reads, declared: typeArgAt(tt, reads: reads, t: declared, index: i), given: typeArgAt(tt, reads: reads, t: given, index: i), walked: walked, carried: carried)
 		if found.isSome() then return found
 	end 'elements'
 	return Option.none
-end 'standsForFunction'
+end 'standsForFunctionWithin'
 
 // changesInPlace is whether a value of the type can be changed where it is held, so that a program can tell a copy of it
 // from a share: a copy is then a choice of meaning, never the only change that keeps one. A value that cannot be changed

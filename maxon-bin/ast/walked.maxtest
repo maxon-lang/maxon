@@ -128,7 +128,7 @@ test 'what a type holds is found through any number of paths'
 	let owner = instantiateType(ms.types, reads: p.types, origin: p.builtins.serviceOwnerOrigin, args: oneType(state))
 	let promise = promiseOf(ms, p: p, result: count, error: count)
 	let shown = declared(ms, kind: TypeKind.interfaceTy, name: "Shown")
-	let closure = internFuncType(ms.types, reads: p.types, params: TypeIDList.create(0), shape: FuncShape.make(ConventionList.create(0), mutatesCaptures: false), result: count)
+	let closure = makerOf(ms, p: p, mutatesCaptures: false, result: count)
 	let pin = declared(ms, kind: TypeKind.record, name: "__ManagedPin")
 	ms.types.openEntry(pin).threadBound = true
 	for q in Question.allCases 'plain'
@@ -485,3 +485,60 @@ test 'every walk of a type that nests without end by promises ends'
 	expectAnswer(holdsBorrow(ms.types, reads: p.types, t: borrows), want: true, what: "holdsBorrow of a nesting type")
 	giveBack(p, ms: ms)
 end 'every walk of a type that nests without end by promises ends'
+
+// nestedPair is a tuple of leaf twice, in a tuple of that twice, to levels: 2 to the levels paths lead to the leaf.
+function nestedPair(mutates ms ModuleState, p Project, leaf TypeID, levels Count) returns TypeID
+	var t = leaf
+	for _ in 0 upto levels 'levels'
+		t = tupleType(ms.types, reads: p.types, elems: TypeIDList from [t, t])
+	end 'levels'
+	return t
+end 'nestedPair'
+
+// carryingWork is how many types the walk for a function value in a nest of leaf asks to enter, which finds none.
+function carryingWork(mutates ms ModuleState, p Project, leaf TypeID, levels Count) returns Count
+	let nest = nestedPair(ms, p: p, leaf: leaf, levels: levels)
+	var walked = TypesWalked.new()
+	expectAnswer(carriesFunctionWithin(ms.types, reads: p.types, t: nest, walked: walked), want: false, what: "carriesFunction of a nest of no function value")
+	return walked.asked
+end 'carryingWork'
+
+// standingWork is how many types the walk for a type parameter that a function value stands for asks to enter, in a nest of declared
+// that is given a nest of given, which finds none.
+function standingWork(mutates ms ModuleState, p Project, declared TypeID, given TypeID, levels Count) returns Count
+	let takes = nestedPair(ms, p: p, leaf: declared, levels: levels)
+	let gets = nestedPair(ms, p: p, leaf: given, levels: levels)
+	var walked = BindingsWalked.new()
+	var carried = TypesWalked.new()
+	expectAnswer(standsForFunctionWithin(ms.types, reads: p.types, declared: takes, given: gets, walked: walked, carried: carried).isSome(), want: false, what: "standsForFunction of a nest whose parameter stands for a Count")
+	return try walked.asked + carried.asked otherwise panic("walked: a count past memory")
+end 'standingWork'
+
+// expectByTheLevel holds the work of a nest of twice the levels to at most two and a half times the work.
+function expectByTheLevel(few Count, twice Count, what String)
+	let doubled = try twice * 2 otherwise panic("walked: a count past memory")
+	let most = try few * 5 otherwise panic("walked: a count past memory")
+	if doubled > most then panic("{what} asked of {few} types in a nest of 8 levels, and of {twice} in one of 16")
+end 'expectByTheLevel'
+
+test 'a function value in a tuple is asked for with work that grows by the level'
+	var p = moduleProject("walked")
+	var ms = lendProject(p)
+	let count = p.builtins.countTy
+	let closure = makerOf(ms, p: p, mutatesCaptures: false, result: count)
+	let holder = declared(ms, kind: TypeKind.record, name: "Holder")
+	let param = parameterOf(ms, owner: holder, name: "T")
+	let takes = tupleType(ms.types, reads: p.types, elems: TypeIDList from [closure, param])
+	let given = tupleType(ms.types, reads: p.types, elems: TypeIDList from [closure, count])
+	expectByTheLevel(carryingWork(ms, p: p, leaf: count, levels: 8), twice: carryingWork(ms, p: p, leaf: count, levels: 16), what: "carriesFunction")
+	expectByTheLevel(standingWork(ms, p: p, declared: takes, given: given, levels: 8), twice: standingWork(ms, p: p, declared: takes, given: given, levels: 16), what: "standsForFunction")
+	let closures = tupleType(ms.types, reads: p.types, elems: TypeIDList from [closure, closure])
+	let lent = nestedPair(ms, p: p, leaf: closures, levels: 16)
+	let declares = nestedPair(ms, p: p, leaf: takes, levels: 16)
+	expectAnswer(carriesFunction(ms.types, reads: p.types, t: lent), want: true, what: "carriesFunction of a nest of function values")
+	match standsForFunction(ms.types, reads: p.types, declared: declares, given: lent) 'stands'
+		some(found) then expectAnswer(found == param, want: true, what: "standsForFunction is the parameter")
+		none then panic("standsForFunction found no parameter")
+	end 'stands'
+	giveBack(p, ms: ms)
+end 'a function value in a tuple is asked for with work that grows by the level'
