@@ -1,17 +1,28 @@
 // AccessCase is what two threads of one program do to a record of their own, at the address at: the first does what comes before the edge
-// that the case is of and the second what comes after it. Whether the race oracle is to find the two unordered is races.
+// that the case is of and the second what comes after it. writes and reads are how a race names the two accesses that the case is about,
+// and the race oracle is to find those unordered where the case has no unorderedFirst. A case that has one is ordered, so no race of its
+// threads is to be found, which would also be so where an access of it were compiled away: it is run again with unorderedFirst as its
+// first part, which has the same write where no edge orders it, or on the byte that is read, and must then race.
 type AccessCase
 	var name as String
 	var first as String
 	var second as String
-	var races as bool
+	var writes as String
+	var reads as String
+	var unorderedFirst as Option with String
 
-	static function ordered(consumes name String, consumes first String, consumes second String) returns AccessCase
-		return AccessCase{name: name, first: first, second: second, races: false}
+	// ordered is a case whose first thread does before, then access, then edge, which gives what it did to the second.
+	static function ordered(consumes name String, before String, access String, edge String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
+		return AccessCase{name: name, first: "{before}{access}\n\t{edge}", second: second, writes: writes, reads: reads, unorderedFirst: Option.some("{before}{edge}\n\t{access}")}
 	end 'ordered'
 
-	static function racing(consumes name String, consumes first String, consumes second String) returns AccessCase
-		return AccessCase{name: name, first: first, second: second, races: true}
+	// apart is an ordered case that no edge orders: its two accesses are of different bytes.
+	static function apart(consumes name String, consumes first String, consumes overlapping String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
+		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, unorderedFirst: Option.some(overlapping)}
+	end 'apart'
+
+	static function racing(consumes name String, consumes first String, consumes second String, consumes writes String, consumes reads String) returns AccessCase
+		return AccessCase{name: name, first: first, second: second, writes: writes, reads: reads, unorderedFirst: Option.none}
 	end 'racing'
 end 'AccessCase'
 
@@ -25,24 +36,52 @@ let datumLoaded = "__Raw.storeWord(at, offset: 248, value: __Raw.loadWord(at, of
 
 let flagAwaited = "while __Raw.loadAcquire(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"
 
+// The handler of the signals that the cases send, whichever case sends one, reads the datum.
+let handlerRead = "a plain read of 8 bytes in export::onSignal ("
+
+function datumWrite(name String) returns String
+	return "a plain write of 8 bytes in export::first{name} ("
+end 'datumWrite'
+
+function datumRead(name String) returns String
+	return "a plain read of 8 bytes in export::second{name} ("
+end 'datumRead'
+
+function byteWrite(name String) returns String
+	return "a plain write of 1 byte in export::first{name} ("
+end 'byteWrite'
+
+function byteRead(name String, bytes String) returns String
+	return "a plain read of {bytes} in export::second{name} ("
+end 'byteRead'
+
+// datumOrdered and datumRacing are the cases whose accesses are the first part's write of the datum and the second's read of it.
+function datumOrdered(name String, edge String, second String) returns AccessCase
+	return AccessCase.ordered(name.clone(), before: "", access: datumStored, edge: edge, second: second.clone(), writes: datumWrite(name), reads: datumRead(name))
+end 'datumOrdered'
+
+function datumRacing(name String, first String, second String) returns AccessCase
+	return AccessCase.racing(name.clone(), first: first.clone(), second: second.clone(), writes: datumWrite(name), reads: datumRead(name))
+end 'datumRacing'
+
 function accessCases() returns AccessCases
 	var cases = AccessCases.create(0)
-	cases.push(AccessCase.racing("Unordered", first: datumStored.clone(), second: datumLoaded.clone()))
-	cases.push(AccessCase.ordered("Release", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
-	cases.push(AccessCase.racing("PlainPoll", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.loadWord(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
-	cases.push(AccessCase.ordered("Add", first: "{datumStored}\n\t_ = __Raw.atomicAdd(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
-	cases.push(AccessCase.ordered("Exchange", first: "{datumStored}\n\t_ = __Raw.atomicExchange(at, offset: 8, value: 1)", second: "while __Raw.atomicExchange(at, offset: 8, value: 0) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
-	cases.push(AccessCase.ordered("Swapped", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 0, desired: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 1, desired: 2) != 1 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
-	cases.push(AccessCase.racing("UnswappedGives", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6)", second: "_ = __Raw.loadAcquire(at, offset: 8)\n\t{datumLoaded}"))
-	cases.push(AccessCase.ordered("UnswappedTakes", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
-	cases.push(AccessCase.racing("Overlapping", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadWord32(at, offset: 0))"))
-	cases.push(AccessCase.ordered("Neighbours", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 4) as Count)"))
-	cases.push(AccessCase.racing("Copied", first: "__Raw.copyBytes(__Raw.wrappingAdd(at, right: 128), target: at, count: 40)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 39) as Count)"))
-	cases.push(AccessCase.racing("KernelBuffer", first: datumStored.clone(), second: "_ = __Raw.syscall2(linuxSysClockGettime, arg1: linuxClockMonotonic, arg2: at)"))
-	cases.push(AccessCase.ordered("Woken", first: "{datumStored}\n\twhile __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(at, right: 8), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1) == 0 'asleep'\n\t\t__Raw.spinPause()\n\tend 'asleep'", second: "futexWait(__Raw.wrappingAdd(at, right: 8), value: 0)\n\t{datumLoaded}"))
-	cases.push(AccessCase.racing("TimedOut", first: datumStored.clone(), second: "futexWaitFor(__Raw.wrappingAdd(at, right: 8), value: 0, nanos: 1000, time: __Raw.wrappingAdd(at, right: 128))\n\t{datumLoaded}"))
-	cases.push(AccessCase.ordered("Action", first: "{datumStored}\n\thandle(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 64))", second: "while handlerOf(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 128)) != __Raw.codeAddress(\"onSignal\") 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr2)"))
-	cases.push(AccessCase.ordered("Signal", first: "handle(linuxSigusr1, action: __Raw.wrappingAdd(at, right: 64))\n\t{flagAwaited}\n\t{datumStored}\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.loadWord(at, offset: 8), arg3: linuxSigusr1)", second: "__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t__Raw.storeRelease(at, offset: 8, value: __Raw.syscall0(linuxSysGettid))\n\twhile __Raw.loadWord(at, offset: 16) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"))
+	cases.push(datumRacing("Unordered", first: datumStored.clone(), second: datumLoaded.clone()))
+	cases.push(datumOrdered("Release", edge: "__Raw.storeRelease(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
+	cases.push(datumRacing("PlainPoll", first: "{datumStored}\n\t__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.loadWord(at, offset: 8) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(datumOrdered("Add", edge: "_ = __Raw.atomicAdd(at, offset: 8, value: 1)", second: "{flagAwaited}\n\t{datumLoaded}"))
+	cases.push(datumOrdered("Exchange", edge: "_ = __Raw.atomicExchange(at, offset: 8, value: 1)", second: "while __Raw.atomicExchange(at, offset: 8, value: 0) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(datumOrdered("Swapped", edge: "_ = __Raw.compareExchange(at, offset: 8, expected: 0, desired: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 1, desired: 2) != 1 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(datumRacing("UnswappedGives", first: "{datumStored}\n\t_ = __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6)", second: "_ = __Raw.loadAcquire(at, offset: 8)\n\t{datumLoaded}"))
+	cases.push(datumOrdered("UnswappedTakes", edge: "__Raw.storeRelease(at, offset: 8, value: 1)", second: "while __Raw.compareExchange(at, offset: 8, expected: 5, desired: 6) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t{datumLoaded}"))
+	cases.push(AccessCase.racing("Overlapping", first: "__Raw.storeByte(at, offset: 3, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadWord32(at, offset: 0))", writes: byteWrite("Overlapping"), reads: byteRead("Overlapping", bytes: "4 bytes")))
+	cases.push(AccessCase.apart("Neighbours", first: "__Raw.storeByte(at, offset: 3, value: 1)", overlapping: "__Raw.storeByte(at, offset: 4, value: 1)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 4) as Count)", writes: byteWrite("Neighbours"), reads: byteRead("Neighbours", bytes: "1 byte")))
+	cases.push(AccessCase.racing("Copied", first: "__Raw.copyBytes(__Raw.wrappingAdd(at, right: 128), target: at, count: 40)", second: "__Raw.storeWord(at, offset: 248, value: __Raw.loadByte(at, offset: 39) as Count)", writes: "a plain write of a run of bytes in rt.copyBytes", reads: byteRead("Copied", bytes: "1 byte")))
+	cases.push(AccessCase.racing("KernelBuffer", first: datumStored.clone(), second: "_ = __Raw.syscall2(linuxSysClockGettime, arg1: linuxClockMonotonic, arg2: at)", writes: datumWrite("KernelBuffer"), reads: ", by the call clock_gettime"))
+	cases.push(datumOrdered("Woken", edge: "while __Raw.syscall3(linuxSysFutex, arg1: __Raw.wrappingAdd(at, right: 8), arg2: linuxFutexWake or linuxFutexPrivateFlag, arg3: 1) == 0 'asleep'\n\t\t__Raw.spinPause()\n\tend 'asleep'", second: "futexWait(__Raw.wrappingAdd(at, right: 8), value: 0)\n\t{datumLoaded}"))
+	cases.push(datumRacing("TimedOut", first: datumStored.clone(), second: "futexWaitFor(__Raw.wrappingAdd(at, right: 8), value: 0, nanos: 1000, time: __Raw.wrappingAdd(at, right: 128))\n\t{datumLoaded}"))
+	cases.push(AccessCase.ordered("Action", before: "", access: datumStored, edge: "handle(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 64))", second: "while handlerOf(linuxSigusr2, action: __Raw.wrappingAdd(at, right: 128)) != __Raw.codeAddress(\"onSignal\") 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr2)", writes: datumWrite("Action"), reads: handlerRead.clone()))
+	cases.push(AccessCase.ordered("Signal", before: "handle(linuxSigusr1, action: __Raw.wrappingAdd(at, right: 64))\n\t{flagAwaited}\n\t", access: datumStored, edge: "_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.loadWord(at, offset: 8), arg3: linuxSigusr1)", second: "__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t__Raw.storeRelease(at, offset: 8, value: __Raw.syscall0(linuxSysGettid))\n\twhile __Raw.loadWord(at, offset: 16) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'", writes: datumWrite("Signal"), reads: handlerRead.clone()))
 	return cases
 end 'accessCases'
 
@@ -83,14 +122,30 @@ function racesNaming(run SourceRun, text String) returns String
 	return found
 end 'racesNaming'
 
-// expectCases runs the program of cases, called name, and holds the race oracle to find a case's two threads unordered where the
-// case says so.
+// racesBetween is whether a run met a race of the two accesses that writes and reads name.
+function racesBetween(run SourceRun, writes String, reads String) returns bool
+	for race in run.outcome.races 'races'
+		let key = race.key()
+		if key.contains(writes) and key.contains(reads) then return true
+	end 'races'
+	return false
+end 'racesBetween'
+
+// expectCases runs the program of cases, called name, and holds the race oracle to find unordered the accesses that a racing case is
+// about, and no accesses of an ordered case's threads. The ordered cases are then run again planted unordered, where each must race.
 function expectCases(name String, cases AccessCases) returns SourceRun throws TestFailure
 	let run = try listedRun(name, source: threadsSource(cases))
+	var planted = AccessCases.create(0)
 	for c in cases 'cases'
-		let found = racesNaming(run, text: "{c.name} (")
-		try Expect.isTrue((found != "") == c.races, message: "the case {c.name} races: {c.races}, and the oracle found{found}")
+		if c.unorderedFirst.isSome() 'ordered'
+			let found = racesNaming(run, text: "{c.name} (")
+			try Expect.isTrue(found == "", message: "the case {c.name} of {name} is ordered, and the oracle found{found}")
+			planted.push(AccessCase.racing(c.name.clone(), first: c.unorderedFirst.clone().unwrap(), second: c.second.clone(), writes: c.writes.clone(), reads: c.reads.clone()))
+		end 'ordered' else 'racing'
+			try Expect.isTrue(racesBetween(run, writes: c.writes, reads: c.reads), message: "the case {c.name} of {name} has no race of `{c.writes}` with `{c.reads}`: the oracle found{racesNaming(run, text: "(")}")
+		end 'racing'
 	end 'cases'
+	if not planted.isEmpty() then _ = try expectCases("{name}-unordered", cases: planted)
 	return run
 end 'expectCases'
 
@@ -103,7 +158,7 @@ test 'the machine model finds a race of two threads of a program where no edge o
 end 'the machine model finds a race of two threads of a program where no edge orders their accesses, and none where one does'
 
 test 'a list of races holds one that two runs met once, with both, and the command of the first'
-	let cases = [AccessCase.racing("Unordered", first: datumStored.clone(), second: datumLoaded.clone())] as AccessCases
+	let cases = [AccessCase.racing("Unordered", first: datumStored.clone(), second: datumLoaded.clone(), writes: datumWrite("Unordered"), reads: datumRead("Unordered"))] as AccessCases
 	let run = outcomeOfSource("listed-race", source: threadsSource(cases), steps: model.stepBound, races: model.RaceMode.lists)
 	var listed = RaceList.new()
 	listed.add(run.outcome.races, run: 3, harness: "one", replay: "replay 3")
@@ -116,7 +171,8 @@ end 'a list of races holds one that two runs met once, with both, and the comman
 
 test 'a store that nothing orders against the discard of its page is found'
 	let first = "let page = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: 4096, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)\n\t__Raw.storeWord(at, offset: 16, value: page)\n\t__Raw.storeRelease(at, offset: 8, value: 1)\n\t__Raw.storeWord(page, offset: 0, value: 1)"
-	let cases = [AccessCase.racing("Discarded", first: first, second: "{flagAwaited}\n\t_ = unusedPages(__Raw.loadWord(at, offset: 16), bytes: 4096)")] as AccessCases
+	let second = "{flagAwaited}\n\t_ = unusedPages(__Raw.loadWord(at, offset: 16), bytes: 4096)"
+	let cases = [AccessCase.racing("Discarded", first: first, second: second, writes: datumWrite("Discarded"), reads: ", by the call madvise")] as AccessCases
 	_ = expectCases("discarded-store", cases: cases)
 end 'a store that nothing orders against the discard of its page is found'
 
@@ -125,9 +181,8 @@ end 'a store that nothing orders against the discard of its page is found'
 // and the time that the second thread sleeps at 32.
 function sentAgainCases(again bool) returns AccessCases
 	let sent = "_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.loadWord(at, offset: 8), arg3: linuxSigusr1)"
-	let first = "{flagAwaited}\n\t{datumStored}\n\t{sent if again else datumLoaded}"
 	let second = "handle(linuxSigusr1, action: __Raw.wrappingAdd(at, right: 64))\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextGreenOffset, value: at)\n\t__Raw.storeWord(at, offset: 24, value: 512)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: __Raw.wrappingAdd(at, right: 24), arg3: 0, arg4: linuxSignalMaskBytes)\n\t_ = __Raw.syscall3(linuxSysTgkill, arg1: osProcessId(), arg2: __Raw.syscall0(linuxSysGettid), arg3: linuxSigusr1)\n\t__Raw.storeRelease(at, offset: 8, value: __Raw.syscall0(linuxSysGettid))\n\t__Raw.storeWord(at, offset: 40, value: 1000000)\n\t_ = __Raw.syscall2(linuxSysNanosleep, arg1: __Raw.wrappingAdd(at, right: 32), arg2: 0)\n\t_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigUnblock, arg2: __Raw.wrappingAdd(at, right: 24), arg3: 0, arg4: linuxSignalMaskBytes)\n\twhile __Raw.loadWord(at, offset: 16) == 0 'wait'\n\t\t__Raw.spinPause()\n\tend 'wait'"
-	let sentAgain = AccessCase.ordered("SentAgain", first: first, second: second) if again else AccessCase.racing("SentOnce", first: first, second: second)
+	let sentAgain = AccessCase.ordered("SentAgain", before: "{flagAwaited}\n\t", access: datumStored, edge: sent, second: second, writes: datumWrite("SentAgain"), reads: handlerRead.clone()) if again else AccessCase.racing("SentOnce", first: "{flagAwaited}\n\t{datumStored}\n\t{datumLoaded}", second: second, writes: datumWrite("SentOnce"), reads: handlerRead.clone())
 	return [sentAgain] as AccessCases
 end 'sentAgainCases'
 
