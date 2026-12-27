@@ -133,10 +133,17 @@ type LinkUnit
 	// has them once a mark has found it live, and they are used only while it is.
 	var targets as project.CountList
 	var dataPieces as project.CountList
+	// codeIds is the id of what each code pointer of the unit's data names. A piece has them once a mark has found it live, and
+	// they are used only while it is.
+	var codeIds as project.CountList
 
-	static function make(consumes layout frozen with UnitSections, consumes liveCode BoolList, consumes liveData BoolList, consumes cut BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList) returns LinkUnit
-		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces}
+	static function make(consumes layout frozen with UnitSections, consumes liveCode BoolList, consumes liveData BoolList, consumes cut BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList, consumes codeIds project.CountList) returns LinkUnit
+		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces, codeIds: codeIds}
 	end 'make'
+
+	function codeIdAt(at Count) returns borrowed Count
+		return try codeIds.get(at) otherwise panic("LinkUnit.codeIds: an index past the end")
+	end 'codeIdAt'
 
 	function codeAtAt(at Count) returns borrowed Count
 		return try codeAt.get(at) otherwise panic("LinkUnit.codeAt: an index past the end")
@@ -273,7 +280,7 @@ function newLinkUnit(u CodeUnit) returns LinkUnit
 	end 'ready'
 	let sectionCount = table.predecessor(layout.sections.count())
 	let pieceCount = table.predecessor(layout.pieces.count())
-	return LinkUnit.make(layout, liveCode: falses(sectionCount), liveData: falses(pieceCount), cut: falses(sectionCount), codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()))
+	return LinkUnit.make(layout, liveCode: falses(sectionCount), liveData: falses(pieceCount), cut: falses(sectionCount), codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()), codeIds: zeros(u.data.codePointers.count()))
 end 'newLinkUnit'
 
 // requireRoutineSteps holds each routine's section, of sections that end with one past the last, to its steps: they are its
@@ -660,10 +667,11 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let roleWanted = namedByLiveCode(links, id: foreignRoleStubs)
 	let roleAt = target.alignUp(constSize, alignment: linkDataAlignment)
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
-	let pointers = livePointers(links, units: units)
+	let live = livePointers(links, units: units, defined: defined)
+	let positions = dataPositions(links, live: live)
 	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords))
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
+	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
 	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
 	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
@@ -686,7 +694,7 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			none then break 'stubs'
 		end 'stubs'
 	end 'role'
-	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
+	writePointers(platform.system, image: image, data: parts.data, pointers: imagePointers(links, live: live, positions: positions, image: image, places: places))
 	// The code is patched, so its hash is what a reader of the executable finds.
 	let buildId = codeBuildId(code)
 	if factsWanted then writeTraceFacts(parts.constants, at: factsAt, links: links, symbols: symbols, defined: defined, image: image, buildId: buildId)
@@ -712,31 +720,108 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	return Linked.make(image, symbolMap: symbolMap, lines: lines, buildId: buildId, codeBytes: sizes.code, scheduled: scheduled, startsHostProcess: startsHostProcess, copies: copies, parts: described)
 end 'link'
 
-// livePointers are the words of the live data that hold the address of other data, with both where they end up in the data
-// section, in the order of their places, which is the order the base relocations list them in.
-function livePointers(links LinkUnitList, units LinkUnits) returns DataPointerList
-	var out = DataPointerList.create(0)
+// PointerReach is what a word of data holds the address of: data of its own piece, as its DataPointer says, or the code of a
+// function.
+union PointerReach
+	data(pointer DataPointer, at LinkTarget)
+	code(named NamedCode)
+end 'PointerReach'
+
+// LivePointer is a word of a live piece of a unit's data that holds an address, at offset of the unit's data.
+type LivePointer
+	var unit as Count
+	var piece as Count
+	var offset as Count
+	var reaches as PointerReach
+
+	static function make(unit Count, piece Count, offset Count, consumes reaches PointerReach) returns LivePointer
+		return LivePointer{unit: unit, piece: piece, offset: offset, reaches: reaches}
+	end 'make'
+end 'LivePointer'
+
+typealias LivePointerList = Array with LivePointer
+
+// livePointers are the words of the live data that hold addresses, in the order of the units and of their offsets, which is the
+// order the data is laid out in.
+function livePointers(links LinkUnitList, units LinkUnits, defined LinkTargetList) returns LivePointerList
+	var live = LivePointerList.create(0)
 	for u in 0 upto links.count() 'units'
-		for pointerItem in units.at(u).data.pointers 'pointers'
-			let pointer = pointerItem.clone()
-			let piece = containing(links.get(u).layout.pieces, offset: pointer.pos)
-			if not links.get(u).liveDataAt(piece) then continue 'pointers'
-			if links.get(u).readOnlyAt(piece) then panic("link: a word that holds an address in a piece of read-only data")
-			if containing(links.get(u).layout.pieces, offset: pointer.target) != piece 'apart'
-				panic("link: a pointer of the data reaches past its piece")
-			end 'apart'
-			let base = try links.get(u).dataBase + links.get(u).dataAtAt(piece) otherwise panic("link: data past memory")
-			let pos = try base + (try pointer.pos - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
-			if out.count() > 0 and (try out.get(table.predecessor(out.count())) otherwise panic("out: index out of range")).pos >= pos 'order'
-				panic("link: the pointers of the data are out of order")
-			end 'order'
-			let target = try base + (try pointer.target - links.get(u).pieceAt(piece) otherwise panic("link: a pointer before its piece")) otherwise panic("link: data past memory")
-			pointer.checkAddendRoom(target)
-			out.push(DataPointer.make(pos, target: target, addend: pointer.addend))
-		end 'pointers'
+		addLivePointers(linkAt(links, i: u), u: units.at(u), unit: u, defined: defined, live: live)
 	end 'units'
-	return out
+	return live
 end 'livePointers'
+
+// addLivePointers adds the words of the unit u, at place unit of the link's layout, that hold the address of data and of code, as
+// one list in the order of their offsets.
+function addLivePointers(l LinkUnit, u CodeUnit, unit Count, defined LinkTargetList, mutates live LivePointerList)
+	var d = 0 as Count
+	var c = 0 as Count
+	let dataCount = u.data.pointers.count()
+	let codeCount = u.data.codePointers.count()
+	while d < dataCount or c < codeCount 'words'
+		if c >= codeCount or (d < dataCount and u.data.pointerAt(d).pos < u.data.codePointerAt(c).pos) 'data'
+			let pointer = u.data.pointerAt(d).clone()
+			d = table.successor(d)
+			let held = livePieceOfWord(l, offset: pointer.pos)
+			if held.isSome() 'kept'
+				let piece = held.unwrap()
+				if containing(l.layout.pieces, offset: pointer.target) != piece then panic("link: a pointer of the data reaches past its piece")
+				let at = LinkTarget.make(LinkTargetKind.linkData, unit: unit, part: piece, offset: pointer.target)
+				live.push(LivePointer.make(unit, piece: piece, offset: pointer.pos, reaches: PointerReach.data(pointer, at: at)))
+			end 'kept'
+		end 'data' else 'code'
+			let word = u.data.codePointerAt(c)
+			let held = livePieceOfWord(l, offset: word.pos)
+			if held.isSome() 'reached'
+				live.push(LivePointer.make(unit, piece: held.unwrap(), offset: word.pos, reaches: PointerReach.code(namedCodeAt(l, u: u, at: c, defined: defined))))
+			end 'reached'
+			c = table.successor(c)
+		end 'code'
+	end 'words'
+end 'addLivePointers'
+
+// livePieceOfWord is the live piece that holds the word of an address at offset of a unit's data, none for a word of a piece
+// that the link drops.
+function livePieceOfWord(l LinkUnit, offset Count) returns Option with Count
+	let piece = containing(l.layout.pieces, offset: offset)
+	if not l.liveDataAt(piece) then return Option.none
+	if l.readOnlyAt(piece) then panic("link: a word that holds an address in a piece of read-only data")
+	return Option.some(piece)
+end 'livePieceOfWord'
+
+// dataPositions are where the words of live are in the image's data, in increasing order, which is the order the base
+// relocations list them in.
+function dataPositions(links LinkUnitList, live LivePointerList) returns project.CountList
+	var positions = project.CountList.create(0)
+	var last = Option.none as Option with Count
+	for word in live 'words'
+		let pos = pieceDataOffset(linkAt(links, i: word.unit), piece: word.piece, offset: word.offset)
+		if last.isSome() and last.unwrap() >= pos then panic("link: the pointers of the data are out of order")
+		last = Option.some(pos)
+		positions.push(pos)
+	end 'words'
+	return positions
+end 'dataPositions'
+
+// imagePointers are the words of live at their places in the image's data, each with the address that it holds.
+function imagePointers(links LinkUnitList, live LivePointerList, positions project.CountList, image Image, places TablePlaces) returns ImagePointerList
+	var out = ImagePointerList.create(0)
+	for i in 0 upto live.count() 'words'
+		let word = live.get(i)
+		let rva = match word.reaches 'reaches'
+			data(pointer, at) gives pointedAddress(pointer, address: targetRva(links, t: at, image: image, places: places))
+			code(named) gives targetRva(links, t: named.target, image: image, places: places)
+		end 'reaches'
+		out.push(ImagePointer.make(try positions.get(i) otherwise panic("link: a pointer with no place"), rva: rva))
+	end 'words'
+	return out
+end 'imagePointers'
+
+// pointedAddress is the address that pointer holds, whose target is at address.
+function pointedAddress(pointer DataPointer, address Count) returns Count
+	pointer.checkAddendRoom(address)
+	return try address + pointer.addend otherwise panic("link: an address past the image")
+end 'pointedAddress'
 
 // MapEntry is one function or routine in the executable's code, as the symbol map lists it.
 type MapEntry
@@ -848,7 +933,7 @@ function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds
 	while at < work.count() 'reach'
 		let section = work.get(at).clone()
 		at = at + 1
-		markSection(links, u: units.at(section.unit), symbols: symbols, defined: defined, section: section, work: work, refusals: refusals)
+		markSection(links, units: units, symbols: symbols, defined: defined, section: section, work: work, refusals: refusals)
 	end 'reach'
 end 'markLive'
 
@@ -911,17 +996,18 @@ function referrerOf(links LinkUnitList, u CodeUnit, unit Count, index Count) ret
 	return "the program"
 end 'referrerOf'
 
-// markSection reads one live section, of the unit u: the pieces of data and the sections of code it refers to. It queues the
-// sections that no one had reached before.
-function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList, mutates refusals LinkRefusals)
+// markSection reads one live section: the pieces of data and the sections of code it refers to. It queues the sections that no
+// one had reached before.
+function markSection(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, section LiveSection, mutates work LiveSectionList, mutates refusals LinkRefusals)
 	let unit = section.unit
+	let u = units.at(unit)
 	let begin = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section.index).clone()
 	let nextSection = table.successor(section.index)
 	let finish = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(nextSection).clone()
 	for j in begin.dataFixups upto finish.dataFixups 'data'
 		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).layout.pieces, offset: u.asm.dataFixupAt(j).dataOffset)
 		try (try links.get(unit) otherwise panic("links: index out of range")).dataPieces.set(j, value: piece) otherwise panic("LinkUnit.dataPieces: an index past the end")
-		try (try links.get(unit) otherwise panic("links: index out of range")).liveData.set(piece, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+		reachPiece(links, units: units, symbols: symbols, defined: defined, referrer: section, unit: unit, piece: piece, work: work, refusals: refusals)
 	end 'data'
 	for j in begin.symbolFixups upto finish.symbolFixups 'symbols'
 		// A fixup's id is the same in every mark of a link, which a mark's lookup fills in once: no symbol's id is 0.
@@ -931,13 +1017,10 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			try (try links.get(unit) otherwise panic("links: index out of range")).targets.set(j, value: id) otherwise panic("LinkUnit.targets: an index past the end")
 		end 'unlooked'
 		let target = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
-		if let entry = try (refusals.lacking.get(u.asm.symbolFixupAt(j).symbol)).clone() 'lacking'
-			refusals.note("'{referrerOf(links, u: u, unit: section.unit, index: section.index)}' reaches the runtime entry '{entry}', which the runtime of the target has no implementation of")
-		end 'lacking'
-		if target.kind == LinkTargetKind.linkUndefined then refusals.note("'{referrerOf(links, u: u, unit: section.unit, index: section.index)}' reaches '{u.asm.symbolFixupAt(j).symbol}', which no unit of the program defines")
+		noteRefused(links, units: units, referrer: section, symbol: u.asm.symbolFixupAt(j).symbol, target: target, refusals: refusals)
 		match target.kind 'kind'
 			linkUndefined then continue 'symbols'
-			linkData then try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+			linkData then reachPiece(links, units: units, symbols: symbols, defined: defined, referrer: section, unit: target.unit, piece: target.part, work: work, refusals: refusals)
 			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
 			linkTraceFacts then reachNamed(links, work: work, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
 			linkForeignFunctions then reachForeignStubs(links, work: work, symbols: symbols, defined: defined, symbol: foreignStubTableSymbol)
@@ -950,6 +1033,104 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 		end 'kind'
 	end 'symbols'
 end 'markSection'
+
+// noteRefused keeps why the runtime of the target cannot give the program what the section referrer reaches by symbol, which is
+// defined as target says.
+function noteRefused(links LinkUnitList, units LinkUnits, referrer LiveSection, symbol String, target LinkTarget, mutates refusals LinkRefusals)
+	if let entry = try (refusals.lacking.get(symbol)).clone() 'lacking'
+		refusals.note("'{referrerOf(links, u: units.at(referrer.unit), unit: referrer.unit, index: referrer.index)}' reaches the runtime entry '{entry}', which the runtime of the target has no implementation of")
+	end 'lacking'
+	if target.kind == LinkTargetKind.linkUndefined then refusals.note("'{referrerOf(links, u: units.at(referrer.unit), unit: referrer.unit, index: referrer.index)}' reaches '{symbol}', which no unit of the program defines")
+end 'noteRefused'
+
+// codePointersOf is where the code pointers of a piece of the unit u start and end among them.
+function codePointersOf(l LinkUnit, u CodeUnit, piece Count) returns (Count, Count)
+	return (firstSymbolWord(u.data.codePointers, offset: l.pieceAt(piece)), firstSymbolWord(u.data.codePointers, offset: l.pieceAt(table.successor(piece))))
+end 'codePointersOf'
+
+// reachPiece keeps a piece of a unit's data, which the section referrer refers to, and reaches the code whose addresses it holds.
+function reachPiece(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, referrer LiveSection, unit Count, piece Count, mutates work LiveSectionList, mutates refusals LinkRefusals)
+	if (try links.get(unit) otherwise panic("links: index out of range")).liveDataAt(piece) then return
+	try (try links.get(unit) otherwise panic("links: index out of range")).liveData.set(piece, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
+	let u = units.at(unit)
+	let (first, past) = codePointersOf(linkAt(links, i: unit), u: u, piece: piece)
+	for i in first upto past 'words'
+		let id = lookupSymbol(symbols, symbol: u.data.codePointerAt(i).symbol)
+		try (try links.get(unit) otherwise panic("links: index out of range")).codeIds.set(i, value: id) otherwise panic("LinkUnit.codeIds: an index past the end")
+		let target = targetOf(defined, id: id).clone()
+		noteRefused(links, units: units, referrer: referrer, symbol: u.data.codePointerAt(i).symbol, target: target, refusals: refusals)
+		match target.kind 'kind'
+			linkCode then reachCode(links, work: work, unit: target.unit, part: target.part)
+			linkUndefined then continue 'words'
+			linkData or
+			linkCodeMap or
+			linkWaitNames or
+			linkCodeStart or
+			linkCodeEnd or
+			linkTraceFacts or
+			linkForeignFunctions or
+			linkImportWords or
+			linkForeignRoleStubs then panic("link: a word of data holds the address of {u.data.codePointerAt(i).symbol}, which is not code")
+		end 'kind'
+	end 'words'
+end 'reachPiece'
+
+// NamedCode is code that a reference reaches, and the symbol that it names it by.
+type NamedCode
+	var symbol as String
+	var target as LinkTarget
+
+	static function make(consumes symbol String, consumes target LinkTarget) returns NamedCode
+		return NamedCode{symbol: symbol, target: target}
+	end 'make'
+end 'NamedCode'
+
+typealias NamedCodeList = Array with NamedCode
+
+// codeNamedThroughData is the code whose addresses the data that a live section refers to holds. A walk of what the code of a
+// section may reach counts a reference to such a piece as one to that code.
+function codeNamedThroughData(links LinkUnitList, units LinkUnits, defined LinkTargetList, at LiveSection) returns NamedCodeList
+	var named = NamedCodeList.create(0)
+	let l = linkAt(links, i: at.unit)
+	let next = table.successor(at.index)
+	for j in l.sectionAt(at.index).dataFixups upto l.sectionAt(next).dataFixups 'data'
+		addPieceCode(links, units: units, defined: defined, unit: at.unit, piece: l.dataPieceAt(j), named: named)
+	end 'data'
+	for j in l.sectionAt(at.index).symbolFixups upto l.sectionAt(next).symbolFixups 'symbols'
+		let t = targetOf(defined, id: l.targetAt(j))
+		if t.kind == LinkTargetKind.linkData then addPieceCode(links, units: units, defined: defined, unit: t.unit, piece: t.part, named: named)
+	end 'symbols'
+	return named
+end 'codeNamedThroughData'
+
+// addPieceCode adds the code whose addresses a live piece of a unit's data holds.
+function addPieceCode(links LinkUnitList, units LinkUnits, defined LinkTargetList, unit Count, piece Count, mutates named NamedCodeList)
+	let u = units.at(unit)
+	if u.data.codePointers.count() == 0 then return
+	let l = linkAt(links, i: unit)
+	let (first, past) = codePointersOf(l, u: u, piece: piece)
+	for i in first upto past 'words'
+		named.push(namedCodeAt(l, u: u, at: i, defined: defined))
+	end 'words'
+end 'addPieceCode'
+
+// namedCodeAt is the code that the code pointer at place at of the unit's data, in a live piece, names.
+function namedCodeAt(l LinkUnit, u CodeUnit, at Count, defined LinkTargetList) returns NamedCode
+	return NamedCode.make(u.data.codePointerAt(at).symbol.clone(), target: targetOf(defined, id: l.codeIdAt(at)).clone())
+end 'namedCodeAt'
+
+// liveNamedCode is the code whose addresses the live data of the link holds, whichever section refers to it.
+function liveNamedCode(links LinkUnitList, units LinkUnits, defined LinkTargetList) returns NamedCodeList
+	var named = NamedCodeList.create(0)
+	for unit in 0 upto links.count() 'units'
+		let l = linkAt(links, i: unit)
+		let u = units.at(unit)
+		for i in 0 upto u.data.codePointers.count() 'words'
+			if livePieceOfWord(l, offset: u.data.codePointerAt(i).pos).isSome() then named.push(namedCodeAt(l, u: u, at: i, defined: defined))
+		end 'words'
+	end 'units'
+	return named
+end 'liveNamedCode'
 
 // defineMade defines an entry of the runtime whose place the link itself makes, in no unit.
 function defineMade(mutates symbols SymbolIds, mutates defined LinkTargetList, id Count, kind LinkTargetKind, rt ir.Rt)
@@ -1238,9 +1419,10 @@ typealias StackChain = Array with StackChainLink
 
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
 // below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
-// of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
-// nothing, nor a call of an import, which is the system's own stack, nor the call of an entry check, which has the stack grown. Of the slow
-// path of an area only its frame counts: the rest of it runs on the thread's own stack, and may end the program there.
+// of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A reference to data counts the code whose
+// addresses its piece holds (codeNamedThroughData) and nothing else. Nothing is counted of a call of an import, which is the
+// system's own stack, nor of the call of an entry check, which has the stack grown. Of the slow path of an area only its frame
+// counts: the rest of it runs on the thread's own stack, and may end the program there.
 type StackDepths
 	var kind as StackDepthKind
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
@@ -1284,22 +1466,26 @@ type StackDepths
 		if kind == StackDepthKind.returningChains and not ir.isWorkerStackDoor(symbol) then self.refuseUnnamed(links, u: u, unit: unit, section: section)
 		let first = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(section).symbolFixups
 		let last = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(table.successor(section)).symbolFixups
-		var most = 0 as Count
-		var mostArea = 0 as Count
+		var called = NamedCodeList.create(0)
 		for j in first upto last 'fixups'
 			let target = (try defined.get((try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)) otherwise panic("defined: index out of range")).clone()
 			if target.kind != LinkTargetKind.linkCode or not inBody(links, unit: unit, section: section, offset: u.asm.symbolFixupAt(j).pos) then continue 'fixups'
-			let callee = (try links.get(target.unit) otherwise panic("links: index out of range")).sectionAt(target.part).clone()
-			if not self.counts(callee) then continue 'fixups'
+			called.push(NamedCode.make(u.asm.symbolFixupAt(j).symbol.clone(), target: target))
+		end 'fixups'
+		called.append(codeNamedThroughData(links, units: units, defined: defined, at: LiveSection.make(unit, index: section)))
+		var most = 0 as Count
+		var mostArea = 0 as Count
+		for named in called 'calls'
+			let callee = (try links.get(named.target.unit) otherwise panic("links: index out of range")).sectionAt(named.target.part).clone()
+			if not self.counts(callee) then continue 'calls'
 			if not callee.stackKnown 'unknown'
-				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
+				panic("link: a stack depth through {named.symbol}, whose code says nothing of its stack")
 			end 'unknown'
-			let symbol = u.asm.symbolFixupAt(j).symbol.clone()
-			let under = 0 as Count if isAreaSlowPath(symbol) else self.below(links, units: units, defined: defined, unit: target.unit, section: target.part, symbol: symbol)
+			let under = 0 as Count if isAreaSlowPath(named.symbol) else self.below(links, units: units, defined: defined, unit: named.target.unit, section: named.target.part, symbol: named.symbol)
 			let total = try callee.stackBytes + under otherwise panic("link: a stack depth past memory")
 			most = maxOf(most, b: total)
-			mostArea = maxOf(mostArea, b: addCounts(callee.areaBytes, b: self.areaBelow(target.unit, section: target.part)))
-		end 'fixups'
+			mostArea = maxOf(mostArea, b: addCounts(callee.areaBytes, b: self.areaBelow(named.target.unit, section: named.target.part)))
+		end 'calls'
 		_ = try chain.pop() otherwise panic("StackDepths: a section off an empty chain")
 		try state.get(unit).set(section, value: stackDepthFound) otherwise panic("StackDepths: an index past the end")
 		try depth.get(unit).set(section, value: most) otherwise panic("StackDepths: an index past the end")
@@ -1340,7 +1526,7 @@ type StackDepths
 	end 'recursion'
 end 'StackDepths'
 
-// stackDepthsWord is the word of the two depths of a function's calls, as StackDepthWord says.
+// stackDepthsWord is the word of the two depths of a function's calls, as stackDepthBits says.
 function stackDepthsWord(stack Count, area Count) returns Count
 	if stack >= imm32Values or area >= imm32Values then panic("link: a stack depth past 4 GiB")
 	return (area shl stackDepthBits) or stack

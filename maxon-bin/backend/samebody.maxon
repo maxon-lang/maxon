@@ -235,7 +235,8 @@ function dataDifference(data DataSection, at Count, od DataSection, otherAt Coun
 		i = table.successor(i)
 		j = table.successor(j)
 	end 'pointers'
-	if depthsOf(data, begin: begin, finish: finish) != depthsOf(od, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the stack depths of different functions")
+	if symbolWordsOf(data.codePointers, begin: begin, finish: finish) != symbolWordsOf(od.codePointers, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the addresses of different functions")
+	if symbolWordsOf(data.depths, begin: begin, finish: finish) != symbolWordsOf(od.depths, begin: otherBegin, finish: otherFinish) then return Option.some("they hold the stack depths of different functions")
 	return Option.none
 end 'dataDifference'
 
@@ -245,14 +246,22 @@ function firstPointer(data DataSection, offset Count) returns Count
 	return first as Count
 end 'firstPointer'
 
-// depthsOf names the functions whose stack depths the link writes in the data from begin up to finish, each after its place there.
-function depthsOf(data DataSection, begin Count, finish Count) returns String
+// firstSymbolWord is the first word of the list, which is in the order of its offsets, at offset or after.
+function firstSymbolWord(words SymbolWordList, offset Count) returns Count
+	let (first, _) = words.binarySearchBy(function(word SymbolWord) gives Ordering.lessThan if word.pos < offset else Ordering.greaterThan)
+	return first as Count
+end 'firstSymbolWord'
+
+// symbolWordsOf names the functions that the words of the list from begin up to finish are filled in from, each after its place
+// there.
+function symbolWordsOf(words SymbolWordList, begin Count, finish Count) returns String
 	var text = ""
-	for word in data.depths 'depths'
-		if word.pos >= begin and word.pos < finish then text = "{text}{after(begin, at: word.pos)} {word.symbol}\n"
-	end 'depths'
+	for i in firstSymbolWord(words, offset: begin) upto firstSymbolWord(words, offset: finish) 'words'
+		let word = try words.get(i) otherwise panic("link: a word of a symbol past the end")
+		text = "{text}{after(begin, at: word.pos)} {word.symbol}\n"
+	end 'words'
 	return text
-end 'depthsOf'
+end 'symbolWordsOf'
 
 // holdsPadding is whether the bytes from begin up to finish can be the zeros before the piece after them (DataSection.startPieceOf),
 // which the last piece of a unit's data has none of.

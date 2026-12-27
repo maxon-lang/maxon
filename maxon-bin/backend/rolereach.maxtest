@@ -67,6 +67,24 @@ test 'a role that reaches a read of the context through two calls is refused wit
 	expectRole(roleGraph(SectionNotes.create(0)), role: roleOf(RoleCalls.create(0)), expected: "", label: "a read outside the role")
 end 'a role that reaches a read of the context through two calls is refused with the whole chain, and one that reaches none passes'
 
+// wordNamingGraph is an image whose role goes from its root to roleMiddle, which refers to a word of data that holds the address
+// of roleDeep, which reads the context.
+function wordNamingGraph() returns CodeUnit
+	var u = imageOf([RoleSection.make(roleRoot, calls: [roleMiddle]), RoleSection.make(roleDeep, calls: StringArray.create(0), notes: [SectionNote.readsContext])])
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction(roleMiddle, instance: false)
+	u.asm.leaSymbol(rax, symbol: codeWord)
+	u.asm.ret()
+	u.setSectionStack(0)
+	defineCodeWord(u, symbol: codeWord, named: roleDeep, instance: false)
+	return u
+end 'wordNamingGraph'
+
+test 'a role goes on to the code whose address the data that it refers to holds, and ends there at a stop'
+	expectRole(wordNamingGraph(), role: roleOf(RoleCalls.create(0)), expected: "the test's role reaches the thread context: {roleRoot} -> {roleMiddle} -> {roleDeep}", label: "a read behind a word of data")
+	expectRole(wordNamingGraph(), role: roleStopping(roleDeep), expected: "", label: "a stop behind a word of data")
+end 'a role goes on to the code whose address the data that it refers to holds, and ends there at a stop'
+
 test 'a role ends at the functions that it stops at, and goes on past every other'
 	let graph = roleGraph([SectionNote.readsContext])
 	expectRole(graph, role: roleStopping(roleMiddle), expected: "", label: "a stop before the read of the context")

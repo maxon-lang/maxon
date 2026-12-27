@@ -52,12 +52,20 @@ type AreaChains
 				for j in l.sectionAt(s).symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
 					let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
 					if target.kind != LinkTargetKind.linkCode or referenceOf(u, fixup: u.asm.symbolFixupAt(j)) != CodeReference.address then continue 'fixups'
-					let to = LiveSection.make(target.unit, index: target.part)
-					if linkAt(links, i: to.unit).sectionAt(to.index).kind != SectionKind.intrinsic and not holdsSection(taken, at: to) then taken.push(to)
+					self.take(links, target: target)
 				end 'fixups'
 			end 'sections'
 		end 'units'
+		for named in liveNamedCode(links, units: units, defined: defined) 'words'
+			self.take(links, target: named.target)
+		end 'words'
 	end 'findTaken'
+
+	// take adds the code of target to the taken, but for a handler written by hand.
+	function take(mutates self, links LinkUnitList, target LinkTarget)
+		let to = LiveSection.make(target.unit, index: target.part)
+		if linkAt(links, i: to.unit).sectionAt(to.index).kind != SectionKind.intrinsic and not holdsSection(taken, at: to) then taken.push(to)
+	end 'take'
 
 	// callees are the sections that the code of a section refers to, and those that a call in it that no symbol names may be of.
 	function callees(links LinkUnitList, units LinkUnits, defined LinkTargetList, at LiveSection) returns LiveSectionList
@@ -69,6 +77,9 @@ type AreaChains
 			let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
 			if target.kind == LinkTargetKind.linkCode then out.push(LiveSection.make(target.unit, index: target.part))
 		end 'fixups'
+		for named in codeNamedThroughData(links, units: units, defined: defined, at: at) 'words'
+			out.push(LiveSection.make(named.target.unit, index: named.target.part))
+		end 'words'
 		if not makesUnnamedCall(units.at(at.unit), begin: begin.code, finish: finish.code) or isSection(hostCall, at: at) then return out
 		out.append(taken.clone())
 		if listing.isSome() and not isSection(workerStack, at: at) then out.push(listing.clone().unwrap())

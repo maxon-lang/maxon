@@ -10,6 +10,16 @@ type AreaCode
 		return AreaCode{code: CheckedCode.new(ast.TargetArch.x64)}
 	end 'new'
 
+	// throughRegister is a program whose root calls giver, which takes the address of taken, and caller, which calls through a
+	// register.
+	static function throughRegister(taken String) returns AreaCode
+		var made = AreaCode.new()
+		made.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
+		made.calling("giver", taken: [taken.clone()])
+		made.calling("caller", taken: StringArray.create(0))
+		return made
+	end 'throughRegister'
+
 	// takes writes a function of kind that takes area bytes and calls each of calls.
 	function takes(mutates self, symbol String, kind SectionKind, area Count, calls StringArray)
 		code.plain(symbol, kind: kind, stack: 16, calls: calls)
@@ -27,6 +37,15 @@ type AreaCode
 		code.finish()
 		code.u.setSectionStack(16)
 	end 'calling'
+
+	// referring writes a compiled function that takes the address of name and makes no call.
+	function referring(mutates self, symbol String, name String)
+		code.u.beginSection(SectionKind.compiled)
+		code.u.defineCode(symbol)
+		code.u.asm.leaSymbol(rax, symbol: name)
+		code.finish()
+		code.u.setSectionStack(16)
+	end 'referring'
 
 	// jumping writes a routine that jumps on to a function, as the table of an interface does.
 	function jumping(mutates self, symbol String, to String)
@@ -65,16 +84,10 @@ test 'a chain that comes back to a function does not fit, though it takes nothin
 end 'a chain that comes back to a function does not fit, though it takes nothing'
 
 test 'a call that no symbol names may be of any function or table whose address the code takes, and of no handler'
-	var code = AreaCode.new()
-	code.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
-	code.calling("giver", taken: ["what"])
-	code.calling("caller", taken: StringArray.create(0))
+	var code = AreaCode.throughRegister("what")
 	code.takes("what", kind: SectionKind.compiled, area: 0, calls: ["caller"])
 	expectAreasFit(code, fits: false, label: "a function calls itself through its address")
-	var handled = AreaCode.new()
-	handled.takes(areaRoot, kind: SectionKind.compiled, area: 0, calls: ["giver", "caller"])
-	handled.calling("giver", taken: ["what"])
-	handled.calling("caller", taken: StringArray.create(0))
+	var handled = AreaCode.throughRegister("what")
 	handled.takes("what", kind: SectionKind.intrinsic, area: 0, calls: ["caller"])
 	expectAreasFit(handled, fits: true, label: "a handler whose address the system is given")
 	var table = AreaCode.new()
@@ -84,3 +97,15 @@ test 'a call that no symbol names may be of any function or table whose address 
 	table.calling("method", taken: StringArray.create(0))
 	expectAreasFit(table, fits: false, label: "a method calls itself through its interface's table")
 end 'a call that no symbol names may be of any function or table whose address the code takes, and of no handler'
+
+test 'a word of data that the code refers to takes the address of the code it names, and leads a chain of calls on to it'
+	var through = AreaCode.throughRegister(codeWord)
+	through.takes("what", kind: SectionKind.compiled, area: 0, calls: ["caller"])
+	defineCodeWord(through.code.u, symbol: codeWord, named: "what", instance: false)
+	expectAreasFit(through, fits: false, label: "a function calls itself through a word of data")
+	var past = AreaCode.new()
+	past.referring(areaRoot, name: codeWord)
+	past.takes("past", kind: SectionKind.compiled, area: addCounts(blockReach(handlerAreaBytes), b: 16), calls: StringArray.create(0))
+	defineCodeWord(past.code.u, symbol: codeWord, named: "past", instance: false)
+	expectAreasFit(past, fits: false, label: "a function behind a word of data that takes more than a block")
+end 'a word of data that the code refers to takes the address of the code it names, and leads a chain of calls on to it'

@@ -404,6 +404,10 @@ type CheckChoice
 		for u in 0 upto links.count() 'read'
 			choice.readUnit(links.get(u), u: units.at(u), defined: defined, seen: seen)
 		end 'read'
+		// A word of live data that holds the address of code takes it, as a fixup of the address does.
+		for named in liveNamedCode(links, units: units, defined: defined) 'words'
+			table.setItemAt(choice.taken, at: choice.nodeOf(named.target.unit, section: named.target.part), value: true)
+		end 'words'
 		choice.callsFrom.push(choice.callees.count())
 		for name in seldomRun 'seldom'
 			match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: name) 'live'
@@ -895,6 +899,21 @@ function takenCodeOf(symbol String) returns TakenCode
 	return TakenCode.unlisted
 end 'takenCodeOf'
 
+// isHandWritten is whether t names a section of hand-written code.
+function isHandWritten(links LinkUnitList, t LinkTarget) returns bool
+	return t.kind == LinkTargetKind.linkCode and linkAt(links, i: t.unit).sectionAt(t.part).kind == SectionKind.intrinsic
+end 'isHandWritten'
+
+// takenMayGrow is whether the hand-written code of symbol, whose address the code of the section at takes, may run on a stack
+// that grows (takenCodeOf).
+function takenMayGrow(links LinkUnitList, units LinkUnits, symbol String, at LiveSection) returns bool
+	return match takenCodeOf(symbol) 'code'
+		growing gives true
+		elsewhere gives false
+		unlisted gives panic("link: {nameOf(links, units: units, at: at)} takes the address of {symbol}, hand-written code that nothing says may run on a stack that grows or may not (takenCodeOf)")
+	end 'code'
+end 'takenMayGrow'
+
 // callsOffGrowingStack is whether hand-written code may call code that no symbol names though it may stand on a stack that grows: the
 // doors, which leave such a stack before the call, and the start of a green thread, whose call is the first on its stack.
 function callsOffGrowingStack(symbol String) returns bool
@@ -1013,19 +1032,22 @@ type StackRoom
 			let l = linkAt(links, i: at.unit)
 			for j in l.sectionAt(at.index).symbolFixups upto l.sectionAt(table.successor(at.index)).symbolFixups 'fixups'
 				let t = try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")
-				if t.kind != LinkTargetKind.linkCode or linkAt(links, i: t.unit).sectionAt(t.part).kind != SectionKind.intrinsic then continue 'fixups'
+				if not isHandWritten(links, t: t) then continue 'fixups'
 				let to = LiveSection.make(t.unit, index: t.part)
 				if self.growsUnder(to) then continue 'fixups'
 				if referenceOf(u, fixup: u.asm.symbolFixupAt(j)) == CodeReference.address 'address'
-					match takenCodeOf(u.asm.symbolFixupAt(j).symbol) 'code'
-						growing then break 'code'
-						elsewhere then continue 'fixups'
-						unlisted then panic("link: {nameOf(links, units: units, at: at)} takes the address of {u.asm.symbolFixupAt(j).symbol}, hand-written code that nothing says may run on a stack that grows or may not (takenCodeOf)")
-					end 'code'
+					if not takenMayGrow(links, units: units, symbol: u.asm.symbolFixupAt(j).symbol, at: at) then continue 'fixups'
 				end 'address'
 				self.setGrowing(to)
 				work.push(to)
 			end 'fixups'
+			for named in codeNamedThroughData(links, units: units, defined: defined, at: at) 'words'
+				if not isHandWritten(links, t: named.target) then continue 'words'
+				let to = LiveSection.make(named.target.unit, index: named.target.part)
+				if self.growsUnder(to) or not takenMayGrow(links, units: units, symbol: named.symbol, at: at) then continue 'words'
+				self.setGrowing(to)
+				work.push(to)
+			end 'words'
 		end 'work'
 	end 'findGrowing'
 

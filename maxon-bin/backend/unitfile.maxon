@@ -70,11 +70,7 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 		w.count(run.chance.ordinal)
 	end 'runs'
 	writeData(w, data: u.data)
-	w.count(u.data.depths.count())
-	for i in 0 upto u.data.depths.count() 'depths'
-		w.count(u.data.depths.get(i).pos)
-		w.text(u.data.depths.get(i).symbol)
-	end 'depths'
+	writeSymbolWords(w, words: u.data.depths)
 	writeSymbols(w, defs: u.codeSymbols)
 	writeSymbols(w, defs: u.dataSymbols)
 	w.count(u.waitNames.count())
@@ -223,7 +219,16 @@ function writeData(mutates w table.ByteWriter, data DataSection)
 		w.count(data.pointers.get(i).target)
 		w.count(data.pointers.get(i).addend)
 	end 'pointers'
+	writeSymbolWords(w, words: data.codePointers)
 end 'writeData'
+
+function writeSymbolWords(mutates w table.ByteWriter, words SymbolWordList)
+	w.count(words.count())
+	for word in words 'words'
+		w.count(word.pos)
+		w.text(word.symbol)
+	end 'words'
+end 'writeSymbolWords'
 
 function readData(mutates r table.ByteReader, mutates data DataSection)
 	data.bytes = r.run()
@@ -237,7 +242,15 @@ function readData(mutates r table.ByteReader, mutates data DataSection)
 		let reaches = r.count()
 		data.pointers.push(DataPointer.make(pos, target: reaches, addend: r.count()))
 	end 'pointers'
+	readSymbolWords(r, words: data.codePointers)
 end 'readData'
+
+function readSymbolWords(mutates r table.ByteReader, mutates words SymbolWordList)
+	for _ in 0 upto r.items() 'words'
+		let pos = r.count()
+		words.push(SymbolWord.make(pos, symbol: r.text()))
+	end 'words'
+end 'readSymbolWords'
 
 // writeFixupPlace lays out the kind of a fixup and where it is, which readUnit reads first of each.
 function writeFixupPlace(mutates w table.ByteWriter, kind FixupKind, pos Count)
@@ -464,10 +477,7 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules, p ast.
 		u.asm.callRuns.push(CallRun.make(first, endAt: endAt, chance: try CallChance.fromRawValue(r.count()) otherwise panic("backend: a kept unit holds a call of no chance")))
 	end 'runs'
 	readData(r, data: u.data)
-	for _ in 0 upto r.items() 'depths'
-		let pos = r.count()
-		u.data.depths.push(StackDepthWord.make(pos, symbol: r.text()))
-	end 'depths'
+	readSymbolWords(r, words: u.data.depths)
 	u.codeSymbols = readSymbols(r)
 	u.dataSymbols = readSymbols(r)
 	for _ in 0 upto r.items() 'waitNames'

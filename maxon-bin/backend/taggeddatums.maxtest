@@ -87,19 +87,19 @@ test 'a kept unit keeps the addend of a pointer'
 end 'a kept unit keeps the addend of a pointer'
 
 // PE and static ELF hold the address in the image at its base, the addend added to it.
-test 'the pe and elf writers add a pointer\'s addend to its address'
-	let reaches = 32 as Count
-	var pointers = DataPointerList.create(0)
-	pointers.push(DataPointer.make(wordBytes, target: reaches, addend: taggedPayloadKey))
+test 'the link adds a pointer\'s addend to its address in a PE and an ELF image'
 	for system in [ast.TargetSystem.windows, ast.TargetSystem.linux] 'systems'
-		var data = ByteArray.create(40, zeroed: true)
-		let layout = testLayout(1, dataBytes: data.count(), pointers: pointers.clone())
-		let image = buildImage(ast.Target.make(ast.TargetArch.x64, system: system), layout: layout, imports: NameList.create(0), stamp: ImageStamp.unnamed())
-		writePointers(system, image: image, data: data, pointers: pointers)
-		let expected = target.sum(target.sum(image.base, b: image.dataRva), b: target.sum(reaches, b: taggedPayloadKey))
-		expectValue(target.readLittle(data, at: wordBytes, width: wordBytes), expected: expected, label: "{system.name}: the word")
+		let platform = ast.Target.make(ast.TargetArch.x64, system: system)
+		var u = CodeUnit.new()
+		namingFunction(u, arch: platform.arch, symbol: ir.rtSymbol(ir.Rt.rtEntry), names: [taggedDatumSymbol])
+		let at = u.data.startPiece(false)
+		pushPointer(u.data, address: at, addend: taggedPayloadKey)
+		u.dataSymbols.push(SymbolDef.make(taggedDatumSymbol.clone(), offset: at, instance: false))
+		let linked = imageOfUnit(u, platform: platform)
+		let box = keptAddress(linked, symbol: taggedDatumSymbol)
+		expectValue(imageWord(linked, address: box), expected: target.sum(box, b: taggedPayloadKey), label: "{system.name}: the word")
 	end 'systems'
-end 'the pe and elf writers add a pointer\'s addend to its address'
+end 'the link adds a pointer\'s addend to its address in a PE and an ELF image'
 
 // findWord is the offset of the first place of bytes that holds the word.
 function findWord(bytes ByteArray, word ir.Word, label String) returns Count

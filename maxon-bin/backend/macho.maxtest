@@ -102,20 +102,20 @@ function machoRebasedData() returns ByteArray
 	return data
 end 'machoRebasedData'
 
-function machoRebasedPointers() returns DataPointerList
-	var pointers = DataPointerList.create(0)
-	pointers.push(DataPointer.make(0, target: machoMessageAt, addend: 0))
-	pointers.push(DataPointer.make(wordBytes, target: machoExitCodeAt, addend: 0))
-	pointers.push(DataPointer.make(machoSecondPageAt, target: 0, addend: 0))
-	pointers.push(DataPointer.make(target.sum(machoSecondPageAt, b: 16), target: machoExitCodeAt, addend: 0))
-	pointers.push(DataPointer.make(target.sum(machoSecondPageAt, b: 24), target: machoExitCodeAt, addend: machoTaggedKey))
+function machoRebasedPointers(dataRva Count) returns ImagePointerList
+	var pointers = ImagePointerList.create(0)
+	pointers.push(ImagePointer.make(0, rva: target.sum(dataRva, b: machoMessageAt)))
+	pointers.push(ImagePointer.make(wordBytes, rva: target.sum(dataRva, b: machoExitCodeAt)))
+	pointers.push(ImagePointer.make(machoSecondPageAt, rva: dataRva))
+	pointers.push(ImagePointer.make(target.sum(machoSecondPageAt, b: 16), rva: target.sum(dataRva, b: machoExitCodeAt)))
+	pointers.push(ImagePointer.make(target.sum(machoSecondPageAt, b: 24), rva: target.sum(dataRva, b: target.sum(machoExitCodeAt, b: machoTaggedKey))))
 	return pointers
 end 'machoRebasedPointers'
 
-// testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose pointers are the data's rebases, and which
+// testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose words at relocated are rebased, and which
 // has no signal trampoline.
-function testLayout(codeBytes Count, dataBytes Count, consumes pointers DataPointerList) returns ImageLayout
-	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, pointers: pointers, signalTrampoline: Option.none)
+function testLayout(codeBytes Count, dataBytes Count, consumes relocated project.CountList) returns ImageLayout
+	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, relocated: relocated, signalTrampoline: Option.none)
 end 'testLayout'
 
 function libSystemImports(count Count) returns NameList
@@ -125,16 +125,16 @@ function libSystemImports(count Count) returns NameList
 	return names
 end 'libSystemImports'
 
-// testImage is the unsigned image of codeBytes of code and dataBytes of data that binds the imports, whose pointers are the
-// data's rebases. The segments' places depend on the sizes only by whole pages, and the programs are far smaller than one,
+// testImage is the unsigned image of codeBytes of code and dataBytes of data that binds the imports, whose words at relocated are
+// rebased. The segments' places depend on the sizes only by whole pages, and the programs are far smaller than one,
 // so the image made for one byte of code is the probe a program is written against.
-function testImage(codeBytes Count, dataBytes Count, pointers DataPointerList, imports NameList) returns Image
-	return buildMachOImage(testLayout(codeBytes, dataBytes: dataBytes, pointers: pointers.clone()), imports: imports, stamp: ImageStamp.unnamed())
+function testImage(codeBytes Count, dataBytes Count, relocated project.CountList, imports NameList) returns Image
+	return buildMachOImage(testLayout(codeBytes, dataBytes: dataBytes, relocated: relocated.clone()), imports: imports, stamp: ImageStamp.unnamed())
 end 'testImage'
 
 // writtenImage is the file of the image as writeImage signs and writes it at the temporary file name, attachable or not,
 // read back as dyld and the kernel would (checkMachO).
-function writtenImage(image Image, code ByteArray, imports NameList, pointers DataPointerList, name String, attachable bool) returns ByteArray
+function writtenImage(image Image, code ByteArray, imports NameList, pointers ImagePointerList, name String, attachable bool) returns ByteArray
 	let path = imageTempPath(name)
 	writeTestImage(image.clone(), path: path.clone(), attachable: attachable)
 	let file = try File.readBinary(path.clone()) otherwise panic("cannot read {name}")
@@ -146,15 +146,15 @@ end 'writtenImage'
 // machoExitImage is the file of the program that exits with 0, attachable or not.
 function machoExitImage(name String, attachable bool) returns ByteArray
 	let code = machoExitCode()
-	return writtenImage(machoExitImageOf(code), code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: name, attachable: attachable)
+	return writtenImage(machoExitImageOf(code), code: code, imports: libSystemImports(1), pointers: ImagePointerList.create(0), name: name, attachable: attachable)
 end 'machoExitImage'
 
 function machoExitCode() returns ByteArray
-	return machoExitProgram(testImage(1, dataBytes: 0, pointers: DataPointerList.create(0), imports: libSystemImports(1)))
+	return machoExitProgram(testImage(1, dataBytes: 0, relocated: project.CountList.create(0), imports: libSystemImports(1)))
 end 'machoExitCode'
 
 function machoExitImageOf(code ByteArray) returns Image
-	var image = testImage(code.count(), dataBytes: 0, pointers: DataPointerList.create(0), imports: libSystemImports(1))
+	var image = testImage(code.count(), dataBytes: 0, relocated: project.CountList.create(0), imports: libSystemImports(1))
 	placeCode(image, at: 0, bytes: code)
 	return image
 end 'machoExitImageOf'
@@ -169,9 +169,11 @@ end 'linkeditMemory'
 function machoRebasedImage() returns ByteArray
 	let imports = libSystemImports(2)
 	var data = machoRebasedData()
-	let pointers = machoRebasedPointers()
-	let code = machoRebasedProgram(testImage(1, dataBytes: data.count(), pointers: pointers, imports: imports))
-	var image = testImage(code.count(), dataBytes: data.count(), pointers: pointers, imports: imports)
+	let relocated = positionsOf(machoRebasedPointers(0))
+	let probe = testImage(1, dataBytes: data.count(), relocated: relocated, imports: imports)
+	let code = machoRebasedProgram(probe)
+	var image = testImage(code.count(), dataBytes: data.count(), relocated: relocated, imports: imports)
+	let pointers = machoRebasedPointers(image.dataRva)
 	writePointers(ast.TargetSystem.macos, image: image, data: data, pointers: pointers)
 	placeCode(image, at: 0, bytes: code)
 	placeData(image, at: 0, bytes: data)
@@ -196,9 +198,9 @@ end 'mach o exit'
 test 'mach o names its signal trampoline'
 	let code = machoExitCode()
 	let trampolineAt = try code.count() - arm64WordBytes otherwise panic("the exit program has no brk")
-	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0), signalTrampoline: Option.some(trampolineAt)), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: 0, entryOffset: 0, relocated: project.CountList.create(0), signalTrampoline: Option.some(trampolineAt)), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
 	placeCode(image, at: 0, bytes: code)
-	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: "maxon_macho_trampoline", attachable: false)
+	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: ImagePointerList.create(0), name: "maxon_macho_trampoline", attachable: false)
 	expectValue(symbolTableWord(file, field: symtabCountField), expected: 1, label: "symbols")
 	let symbol = symbolTableWord(file, field: symtabOffsetField)
 	let strings = symbolTableWord(file, field: symtabStringsField)
@@ -226,7 +228,7 @@ test 'mach o holds the frames of its code'
 	code.append(ByteArray.create(try codeBytes - code.count() otherwise panic("the exit program is longer than the slots' place")))
 	var image = framedImage(codeBytes, frames: frames.clone())
 	placeCode(image, at: 0, bytes: code)
-	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: "maxon_macho_frames", attachable: false)
+	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: ImagePointerList.create(0), name: "maxon_macho_frames", attachable: false)
 	let text = target.machoSegmentNamed(file, commands: target.machoCommandsOf(file), name: target.machoTextSegment)
 	expectValue(text.size, expected: target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: 3)), label: "__TEXT's sections")
 	let section = target.sum(text.start, b: target.sum(target.segmentCommandBaseSize, b: target.product(target.sectionHeaderSize, b: 2)))
@@ -239,7 +241,7 @@ end 'mach o holds the frames of its code'
 
 // framedImage is testImage of an image with no data that has the frames of its code.
 function framedImage(codeBytes Count, frames FrameTable) returns Image
-	return buildMachOImage(ImageLayout.make(codeBytes, constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0), signalTrampoline: Option.none, frames: Option.some(frames.clone())), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+	return buildMachOImage(ImageLayout.make(codeBytes, constSize: 0, dataSize: 0, entryOffset: 0, relocated: project.CountList.create(0), signalTrampoline: Option.none, frames: Option.some(frames.clone())), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
 end 'framedImage'
 
 // The address in a section_64, after its two names.
@@ -391,7 +393,7 @@ end 'readU64BE'
 // checkMachO reads the signed file back as dyld and the kernel would: its load commands in order, its segments one after
 // the other in memory as in the file, its code where __text and LC_MAIN say, the chains of fixups that cover every rebase
 // and every bind once from the page starts, and the signature's hashes of the file.
-function checkMachO(file ByteArray, image Image, code ByteArray, imports NameList, pointers DataPointerList, identifier String, blobs target.SignedBlobs)
+function checkMachO(file ByteArray, image Image, code ByteArray, imports NameList, pointers ImagePointerList, identifier String, blobs target.SignedBlobs)
 	expectValue(target.readLittle(file, at: 0, width: target.machoU32Bytes), expected: target.mhMagic64, label: "magic")
 	expectValue(target.readLittle(file, at: 4, width: target.machoU32Bytes), expected: target.machoCpuArm64, label: "cpu type")
 	expectValue(target.readLittle(file, at: 12, width: target.machoU32Bytes), expected: target.mhExecute, label: "file type")
@@ -456,10 +458,9 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	checkSignature(file, commands: commands, identifier: identifier, execSegLimit: target.readLittle(file, at: target.sum(text.start, b: target.segFilesizeField), width: target.machoU64Bytes), blobs: blobs)
 end 'checkMachO'
 
-function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataOffset Count, dataSize Count, image Image, imports NameList, pointers DataPointerList)
-	let fixupsCommand = target.machoCommandOfKind(commands, kind: lcDyldChainedFixups)
-	let cf = target.readLittle(file, at: target.sum(fixupsCommand.start, b: target.lcDataOffsetField), width: target.machoU32Bytes)
-	let startsAt = target.sum(cf, b: target.readLittle(file, at: target.sum(cf, b: 4), width: target.machoU32Bytes))
+function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataOffset Count, dataSize Count, image Image, imports NameList, pointers ImagePointerList)
+	let cf = chainedFixupsAt(file, commands: commands)
+	let startsAt = chainedStartsAt(file, fixups: cf)
 	let importsAt = target.sum(cf, b: target.readLittle(file, at: target.sum(cf, b: 8), width: target.machoU32Bytes))
 	let symbolsAt = target.sum(cf, b: target.readLittle(file, at: target.sum(cf, b: 12), width: target.machoU32Bytes))
 	expectValue(target.readLittle(file, at: target.sum(cf, b: 16), width: target.machoU32Bytes), expected: imports.count(), label: "imports")
@@ -475,45 +476,93 @@ function checkChainedFixups(file ByteArray, commands target.MachOCommands, dataO
 			expectValue(target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(segment, b: 1), b: 4)), width: target.machoU32Bytes), expected: 0, label: "segment {segment}'s starts")
 		end 'none'
 	end 'segments'
-	let seg = target.sum(startsAt, b: target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(machoDataSegmentIndex, b: 1), b: 4)), width: target.machoU32Bytes))
+	let seg = dataStartsAt(file, commands: commands)
 	expectValue(target.readLittle(file, at: target.sum(seg, b: 4), width: target.machoU32Bytes) and 0xFFFF, expected: target.machoPageBytes, label: "page size")
 	expectValue(codeByte(file, at: target.sum(seg, b: 6)), expected: dyldChainedPtr64Offset, label: "pointer format")
 	expectValue(target.readLittle(file, at: target.sum(seg, b: 8), width: target.machoU64Bytes), expected: dataOffset, label: "segment offset")
-	let pages = (target.readLittle(file, at: target.sum(seg, b: 20), width: target.machoU32Bytes) and 0xFFFF)
-	expectValue(pages, expected: dataSize / target.machoPageBytes, label: "pages")
-	var binds = project.CountList.create(0)
-	var rebases = DataPointerList.create(0)
-	for page in 0 upto pages 'pages'
+	expectValue(chainedPagesAt(file, seg: seg), expected: dataSize / target.machoPageBytes, label: "pages")
+	let words = chainedWordsOf(file, commands: commands, image: image)
+	expectValue(words.binds.count(), expected: imports.count(), label: "binds")
+	for i in 0 upto words.binds.count() 'binds'
+		let bind = words.binds.get(i)
+		expectValue(bind.ordinal, expected: i, label: "bind {i}")
+		expectValue(target.sum(image.dataRva, b: bind.pos), expected: target.sum(image.iatRva, b: target.product(i, b: importSlotBytes)), label: "the slot of bind {i}")
+	end 'binds'
+	expectValue(words.rebases.count(), expected: pointers.count(), label: "rebases")
+	for i in 0 upto words.rebases.count() 'rebases'
+		let rebase = words.rebases.get(i)
+		let pointer = try pointers.get(i) otherwise panic("pointers: index out of range")
+		expectValue(rebase.pos, expected: pointer.pos, label: "rebase {i}'s place")
+		expectValue(rebase.rva, expected: pointer.rva, label: "rebase {i}'s destination")
+	end 'rebases'
+end 'checkChainedFixups'
+
+// chainedFixupsAt is where the payload of LC_DYLD_CHAINED_FIXUPS is in a file, and chainedStartsAt where the table of the starts
+// of its segments is, from that.
+function chainedFixupsAt(file ByteArray, commands target.MachOCommands) returns Count
+	let fixupsCommand = target.machoCommandOfKind(commands, kind: lcDyldChainedFixups)
+	return target.readLittle(file, at: target.sum(fixupsCommand.start, b: target.lcDataOffsetField), width: target.machoU32Bytes)
+end 'chainedFixupsAt'
+
+function chainedStartsAt(file ByteArray, fixups Count) returns Count
+	return target.sum(fixups, b: target.readLittle(file, at: target.sum(fixups, b: 4), width: target.machoU32Bytes))
+end 'chainedStartsAt'
+
+// dataStartsAt is where the starts of the pages of __DATA are in a file.
+function dataStartsAt(file ByteArray, commands target.MachOCommands) returns Count
+	let startsAt = chainedStartsAt(file, fixups: chainedFixupsAt(file, commands: commands))
+	return target.sum(startsAt, b: target.readLittle(file, at: target.sum(startsAt, b: target.product(target.sum(machoDataSegmentIndex, b: 1), b: 4)), width: target.machoU32Bytes))
+end 'dataStartsAt'
+
+function chainedPagesAt(file ByteArray, seg Count) returns Count
+	return target.readLittle(file, at: target.sum(seg, b: 20), width: target.machoU32Bytes) and 0xFFFF
+end 'chainedPagesAt'
+
+// ChainedBind is a bind of a chain: the word of __DATA at pos, of the import ordinal.
+type ChainedBind
+	var pos as Count
+	var ordinal as Count
+
+	static function make(pos Count, ordinal Count) returns ChainedBind
+		return ChainedBind{pos: pos, ordinal: ordinal}
+	end 'make'
+end 'ChainedBind'
+
+typealias ChainedBinds = Array with ChainedBind
+
+// ChainedWords are the words of __DATA that the chains of its pages reach, in their order.
+type ChainedWords
+	var binds as ChainedBinds
+	var rebases as ImagePointerList
+
+	static function new() returns ChainedWords
+		return ChainedWords{binds: ChainedBinds.create(0), rebases: ImagePointerList.create(0)}
+	end 'new'
+end 'ChainedWords'
+
+// chainedWordsOf follows the chain of each page of the __DATA of the image's file from the page's start, as dyld does.
+function chainedWordsOf(file ByteArray, commands target.MachOCommands, image Image) returns ChainedWords
+	let seg = dataStartsAt(file, commands: commands)
+	var words = ChainedWords.new()
+	for page in 0 upto chainedPagesAt(file, seg: seg) 'pages'
 		let start = target.readLittle(file, at: target.sum(seg, b: target.sum(22, b: target.product(page, b: 2))), width: target.machoU32Bytes) and 0xFFFF
 		if start == dyldChainedPtrStartNone then continue 'pages'
-		var at = target.sum(target.sum(dataOffset, b: target.product(page, b: target.machoPageBytes)), b: start)
+		var at = target.sum(target.sum(image.dataRva, b: target.product(page, b: target.machoPageBytes)), b: start)
 		var next = 1 as Count
 		while next != 0 'chain'
 			let word = target.readLittle(file, at: at, width: target.machoU64Bytes)
 			next = (word shr dyldChainedNextShift) and 0xFFF
+			let pos = try at - image.dataRva otherwise panic("a fixup before __DATA")
 			if word >= dyldChainedBind 'bind'
-				let ordinal = word and 0xFFFFFF
-				let inSegment = try at - dataOffset otherwise panic("a bind before __DATA")
-				expectValue(target.sum(image.dataRva, b: inSegment), expected: target.sum(image.iatRva, b: target.product(ordinal, b: importSlotBytes)), label: "the slot of bind {ordinal}")
-				binds.push(ordinal)
+				words.binds.push(ChainedBind.make(pos, ordinal: word and 0xFFFFFF))
 			end 'bind' else 'rebase'
-				let target = word and (dyldChainedRebaseTargetLimit - 1)
-				rebases.push(DataPointer.make(try at - dataOffset otherwise panic("a rebase before __DATA"), target: try target - image.dataRva otherwise panic("a rebase before the data"), addend: 0))
+				words.rebases.push(ImagePointer.make(pos, rva: word and (dyldChainedRebaseTargetLimit - 1)))
 			end 'rebase'
 			at = target.sum(at, b: target.product(next, b: dyldChainedNextStride))
 		end 'chain'
 	end 'pages'
-	expectValue(binds.count(), expected: imports.count(), label: "binds")
-	for i in 0 upto binds.count() 'binds'
-		expectValue(binds.get(i), expected: i, label: "bind {i}")
-	end 'binds'
-	expectValue(rebases.count(), expected: pointers.count(), label: "rebases")
-	for i in 0 upto rebases.count() 'rebases'
-		expectValue(rebases.get(i).pos, expected: (try pointers.get(i) otherwise panic("pointers: index out of range")).pos, label: "rebase {i}'s place")
-		let pointer = (try pointers.get(i) otherwise panic("pointers: index out of range")).clone()
-		expectValue(rebases.get(i).target, expected: target.sum(pointer.target, b: pointer.addend), label: "rebase {i}'s target and addend")
-	end 'rebases'
-end 'checkChainedFixups'
+	return words
+end 'chainedWordsOf'
 
 // checkSignature reads the signature back: its SuperBlob, the CodeDirectory's fields, the blobs after it with the hash of
 // each one's special slot, and the hashes of the pages.

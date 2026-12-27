@@ -134,7 +134,7 @@ function pieceBytes(l LinkUnit, piece Count) returns Count
 end 'pieceBytes'
 
 // layOutData gives each live piece of data of the units an address from wasmDataBase on, unit after unit, and gives the data's
-// bytes, with the words that hold the address of other data written.
+// bytes, whose words that hold addresses are still to be written (wasmPointers).
 function layOutData(links LinkUnitList, units LinkUnits, mutates places DataPlaces) returns ByteArray
 	var cursor = wasmDataBase
 	for i in 0 upto links.count() 'units'
@@ -163,17 +163,6 @@ function layOutData(links LinkUnitList, units LinkUnits, mutates places DataPlac
 			let at = try places.address(i, piece: p) - wasmDataBase otherwise panic("link: data before its base")
 			copyRange(bytes, at: at, src: u.data.bytes, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
 		end 'pieces'
-		for pointer in u.data.pointers 'pointers'
-			let piece = containing(l.layout.pieces, offset: pointer.pos)
-			if not l.liveDataAt(piece) then continue 'pointers'
-			let base = places.address(i, piece: piece)
-			let inPiece = try pointer.pos - l.pieceAt(piece) otherwise panic("link: a pointer before its piece")
-			let reaches = try pointer.target - l.pieceAt(piece) otherwise panic("link: a pointer before its piece")
-			let at = try target.sum(base, b: inPiece) - wasmDataBase otherwise panic("link: data before its base")
-			let address = target.sum(base, b: reaches)
-			pointer.checkAddendRoom(address)
-			target.writeLittle(bytes, at: at, width: wordBytes, value: target.sum(address, b: pointer.addend))
-		end 'pointers'
 	end 'copy'
 	return bytes
 end 'layOutData'
@@ -185,6 +174,22 @@ function addressOfData(links LinkUnitList, places DataPlaces, unit Count, offset
 	let inPiece = try offset - l.pieceAt(piece) otherwise panic("link: an offset before its piece")
 	return target.sum(places.address(unit, piece: piece), b: inPiece)
 end 'addressOfData'
+
+// wasmPointers are the words of the live data that hold addresses, at their places in the data from wasmDataBase on: a word of
+// data's address holds its address in memory, and a word of code's holds what code that takes the function's address gives, its
+// index in the table.
+function wasmPointers(links LinkUnitList, places DataPlaces, plan WasmPlan, live LivePointerList) returns ImagePointerList
+	var out = ImagePointerList.create(0)
+	for word in live 'words'
+		let at = try addressOfData(links, places: places, unit: word.unit, offset: word.offset) - wasmDataBase otherwise panic("link: data before its base")
+		let value = match word.reaches 'reaches'
+			data(pointer, at) gives pointedAddress(pointer, address: addressOfData(links, places: places, unit: at.unit, offset: at.offset))
+			code(named) gives plan.valueOf(named.symbol)
+		end 'reaches'
+		out.push(ImagePointer.make(at, rva: value))
+	end 'words'
+	return out
+end 'wasmPointers'
 
 // FunctionPlaces are the function indices of the live functions of each unit: of each of its functions, noFunction for one the
 // link drops.
@@ -450,7 +455,7 @@ function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, define
 	addWasiImports(module)
 	var plan = WasmPlan.new(module)
 	var data = DataPlaces.new()
-	let bytes = layOutData(links, units: units, places: data)
+	var bytes = layOutData(links, units: units, places: data)
 	var functions = FunctionPlaces.new()
 	numberFunctions(links, units: units, places: functions)
 	var names = FunctionNames.create(0)
@@ -461,6 +466,8 @@ function linkWasm(links LinkUnitList, units LinkUnits, symbols SymbolIds, define
 		plan.keepCode(adapter.symbol.clone(), index: next, signature: adapter.replaced.clone())
 		next = table.successor(next)
 	end 'adapters'
+	// After the adapters, whose indices the symbols they stand in for have.
+	writeAddresses(bytes, pointers: wasmPointers(links, places: data, plan: plan, live: livePointers(links, units: units, defined: defined)), base: 0)
 	addFunctions(plan, links: links, units: units, places: data)
 	for adapter in adapters 'bodies'
 		let typeIndex = plan.typeOf(adapter.replaced.clone())

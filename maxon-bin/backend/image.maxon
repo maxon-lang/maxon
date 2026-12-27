@@ -35,30 +35,38 @@ type Image
 	end 'none'
 end 'Image'
 
+// ImagePointer is a word of the image's data, at pos of the data, that holds the address rva of the image, counted from the
+// image's base: of data or of code. In WebAssembly, whose memory starts at 0, it is an address of the memory or a function's index.
+type ImagePointer
+	var pos as Count
+	var rva as Count
+
+	static function make(pos Count, rva Count) returns ImagePointer
+		return ImagePointer{pos: pos, rva: rva}
+	end 'make'
+end 'ImagePointer'
+
+typealias ImagePointerList = Array with ImagePointer
+
 // ImageLayout is what a writer lays an image out for: the sizes of the code, the read-only data and the data, the offset
-// of the entry point in the code, the words of the data, in increasing order of their offsets, that hold addresses of
-// the data, which the format says how the loader moves, and the offset in the code of rt.sigreturn, the code a signal's handler
+// of the entry point in the code, the offsets of the words of the data, in increasing order, that hold addresses of
+// the image, which the format says how the loader moves, and the offset in the code of rt.sigreturn, the code a signal's handler
 // returns through, where the link keeps it, which a Mach-O names in its symbol table, and the frames of the code, where C calls code of the image.
 type ImageLayout
 	var codeSize as Count
 	var constSize as Count
 	var dataSize as Count
 	var entryOffset as Count
-	var pointers as DataPointerList
+	var relocated as project.CountList
 	var signalTrampoline as Option with Count
 	var frames as Option with FrameTable
 
-	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes pointers DataPointerList, consumes signalTrampoline Option with Count, consumes frames Option with FrameTable = Option.none) returns ImageLayout
-		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, pointers: pointers, signalTrampoline: signalTrampoline, frames: frames}
+	static function make(codeSize Count, constSize Count, dataSize Count, entryOffset Count, consumes relocated project.CountList, consumes signalTrampoline Option with Count, consumes frames Option with FrameTable = Option.none) returns ImageLayout
+		return ImageLayout{codeSize: codeSize, constSize: constSize, dataSize: dataSize, entryOffset: entryOffset, relocated: relocated, signalTrampoline: signalTrampoline, frames: frames}
 	end 'make'
-
-	// relocated are the offsets of the words of the data that hold addresses.
-	function relocated() returns project.CountList
-		return positionsOf(pointers)
-	end 'relocated'
 end 'ImageLayout'
 
-function positionsOf(pointers DataPointerList) returns project.CountList
+function positionsOf(pointers ImagePointerList) returns project.CountList
 	var out = project.CountList.create(0)
 	for i in 0 upto pointers.count() 'pointers'
 		out.push(pointers.get(i).pos)
@@ -118,24 +126,25 @@ function buildImage(target ast.Target, layout ImageLayout, imports NameList, sta
 	end 'format'
 end 'buildImage'
 
-// writePointers fills in the words of the data that hold addresses of the data, as the system's format has them: the
+// writePointers fills in the words of the data that hold addresses of the image, as the system's format has them: the
 // address in the image at its base for PE, whose base relocations move it, and for ELF, which is never moved,
 // and for Mach-O a chained rebase, which dyld turns into the address.
-function writePointers(system ast.TargetSystem, image Image, mutates data ByteArray, pointers DataPointerList)
+function writePointers(system ast.TargetSystem, image Image, mutates data ByteArray, pointers ImagePointerList)
 	match ast.imageFormatOf(system) 'format'
 		pe or
-		elf then writeAbsolutePointers(image, data: data, pointers: pointers)
-		machO then writeChainedRebases(image, data: data, pointers: pointers)
-		wasm then panic("backend: a wasm module holds no data pointer that the image writes")
+		elf then writeAddresses(data, pointers: pointers, base: image.base)
+		machO then writeChainedRebases(data, pointers: pointers)
+		wasm then panic("backend: the WebAssembly link writes the words of its data itself")
 	end 'format'
 end 'writePointers'
 
-function writeAbsolutePointers(image Image, mutates data ByteArray, pointers DataPointerList)
-	for i in 0 upto pointers.count() 'pointers'
-		let address = try image.base + image.dataRva + pointers.get(i).target + pointers.get(i).addend otherwise panic("link: an address past the image")
-		target.writeLittle(data, at: pointers.get(i).pos, width: wordBytes, value: address)
+// writeAddresses writes in each word the address that its pointer names, in an image loaded at base.
+function writeAddresses(mutates data ByteArray, pointers ImagePointerList, base Count)
+	for pointer in pointers 'pointers'
+		let address = try base + pointer.rva otherwise panic("link: an address past the image")
+		target.writeLittle(data, at: pointer.pos, width: wordBytes, value: address)
 	end 'pointers'
-end 'writeAbsolutePointers'
+end 'writeAddresses'
 
 function placeCode(mutates image Image, at Count, bytes ByteArray)
 	target.copyInto(image.file, at: target.sum(image.codeOffset, b: at), src: bytes)

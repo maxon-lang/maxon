@@ -499,21 +499,22 @@ end 'DataPointer'
 
 export typealias DataPointerList = Array with DataPointer
 
-// StackDepthWord is a word of the data that the link fills in with the depths of the calls of a function's code
-// (__Raw.calleeStackDepth), the function named by its symbol: the low stackDepthBits are the most that they may take of the stack
-// below its stack pointer, and the high ones the most of the area above its room.
-export let stackDepthBits = 32
-
-export type StackDepthWord
+// SymbolWord is a word of the data that the link fills in from the code of the function that symbol names: the list that holds
+// it says with what.
+export type SymbolWord
 	export var pos as Count
 	export var symbol as String
 
-	export static function make(pos Count, consumes symbol String) returns StackDepthWord
-		return StackDepthWord{pos: pos, symbol: symbol}
+	export static function make(pos Count, consumes symbol String) returns SymbolWord
+		return SymbolWord{pos: pos, symbol: symbol}
 	end 'make'
-end 'StackDepthWord'
+end 'SymbolWord'
 
-export typealias StackDepthWordList = Array with StackDepthWord
+export typealias SymbolWordList = Array with SymbolWord
+
+// The word of the depths of a function's calls (__Raw.calleeStackDepth) holds in its low stackDepthBits the most that they may
+// take of the stack below its stack pointer, and in its high ones the most of the area above its room.
+export let stackDepthBits = 32
 
 // textRoom is how many bytes the bytes of a text take in the data: whole words, so a word-at-a-time read of them stays in
 // their piece, and at least one byte for the empty text, whose address, never 0, is what tells it from an empty place and
@@ -548,11 +549,14 @@ export type DataSection
 	var vectorAts as project.CountList
 	// pointers are the words of the constants that hold addresses, in the order of their offsets.
 	export var pointers as DataPointerList
-	// depths are the words of the constants that the link fills in with a stack depth, in the order of their offsets.
-	export var depths as StackDepthWordList
+	// codePointers are the words that hold the address of code, in the order of their offsets: a function's address natively, and
+	// its index in the table in WebAssembly.
+	export var codePointers as SymbolWordList
+	// depths are the words of the constants that the link fills in with a stack depth (stackDepthBits), in the order of their offsets.
+	export var depths as SymbolWordList
 
 	export static function new() returns DataSection
-		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), ends: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), depths: StackDepthWordList.create(0)}
+		return DataSection{bytes: ByteArray.create(0), strings: StringOffsets.new(), literals: StringOffsets.new(), inlines: StringOffsets.new(), words: WordOffsets.new(), pieces: project.CountList.create(0), ends: project.CountList.create(0), readOnly: Array.create(0), wide: Array.create(0), vectorLows: project.CountList.create(0), vectorHighs: project.CountList.create(0), vectorAts: project.CountList.create(0), pointers: DataPointerList.create(0), codePointers: SymbolWordList.create(0), depths: SymbolWordList.create(0)}
 	end 'new'
 
 	// stackDepthOffset is where the word is that the link fills in with the stack depth of the calls of the function of a
@@ -563,7 +567,7 @@ export type DataSection
 		end 'known'
 		let at = self.startPiece(true)
 		target.pushU64(bytes, v: 0)
-		depths.push(StackDepthWord.make(at, symbol: symbol.clone()))
+		depths.push(SymbolWord.make(at, symbol: symbol.clone()))
 		return at
 	end 'stackDepthOffset'
 
@@ -684,6 +688,14 @@ export type DataSection
 	function wideAt(at Count) returns borrowed bool
 		return try wide.get(at) otherwise panic("DataSection.wide: an index past the end")
 	end 'wideAt'
+
+	function pointerAt(at Count) returns borrowed DataPointer
+		return try pointers.get(at) otherwise panic("DataSection.pointers: an index past the end")
+	end 'pointerAt'
+
+	function codePointerAt(at Count) returns borrowed SymbolWord
+		return try codePointers.get(at) otherwise panic("DataSection.codePointers: an index past the end")
+	end 'codePointerAt'
 end 'DataSection'
 
 // CodeUnit is the code and data of one module, of the routines of some types, or of the entry, with the symbols it defines.
@@ -1366,6 +1378,17 @@ export type CodeUnit
 	export function defineDatum(mutates self, d ir.Datum)
 		dataSymbols.push(SymbolDef.make(d.symbol.clone(), offset: layOutDatum(data, d: d), instance: true))
 	end 'defineDatum'
+
+	// refersTo says whether the unit's code or a word of its data names symbol.
+	export function refersTo(symbol String) returns bool
+		for fixup in asm.symbolFixups 'code'
+			if fixup.symbol == symbol then return true
+		end 'code'
+		for word in data.codePointers 'data'
+			if word.symbol == symbol then return true
+		end 'data'
+		return false
+	end 'refersTo'
 
 	// defineDatumOnce is defineDatum of a datum the unit may define already, which it then leaves as it is.
 	export function defineDatumOnce(mutates self, d ir.Datum)

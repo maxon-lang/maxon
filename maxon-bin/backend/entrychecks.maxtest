@@ -772,6 +772,7 @@ enum RoomFault
 	silent
 	callsBack
 	unlisted
+	unlistedThroughData
 	asksTooLittle
 	noStopRoom
 	unasked
@@ -792,6 +793,7 @@ function hasCutFault(fault RoomFault) returns bool
 		silent or
 		callsBack or
 		unlisted or
+		unlistedThroughData or
 		asksTooLittle or
 		noStopRoom gives false
 	end 'fault'
@@ -804,12 +806,19 @@ function twoCallersOfOne(mutates code CheckedCode)
 	code.checked("d", stack: 64, calls: noCalls)
 end 'twoCallersOfOne'
 
+// referToCodeWord has the function written last take the address of a word of data that holds the address of the code of named.
+function referToCodeWord(mutates u CodeUnit, named String)
+	u.asm.leaSymbol(rax, symbol: codeWord)
+	defineCodeWord(u, symbol: codeWord, named: named, instance: false)
+end 'referToCodeWord'
+
 // proveFault proves the room of a link with the fault. A fault of the choice is made by cutting the checks of a and b whatever it chose.
 function proveFault(fault RoomFault)
 	var code = CheckedCode.new(ast.TargetArch.x64)
 	code.checked(checkRoot, stack: 128, calls: ["a"])
 	match fault 'root'
 		unlisted then code.u.asm.leaSymbol(rax, symbol: "hand")
+		unlistedThroughData then referToCodeWord(code.u, named: "hand")
 		deepChain or
 		recursion or
 		unnamed or
@@ -830,7 +839,8 @@ function proveFault(fault RoomFault)
 		deepHand or
 		silent or
 		callsBack or
-		unlisted then code.checked("a", stack: 136, calls: ["hand"])
+		unlisted or
+		unlistedThroughData then code.checked("a", stack: 136, calls: ["hand"])
 		deepSlowPath then code.checked("a", stack: 40, calls: ["b"])
 		asksTooLittle then code.checkedFor("a", stack: 144, calls: noCalls, asks: 128)
 		noStopRoom then code.uncheckedRoutine("a", callee: "b")
@@ -847,7 +857,8 @@ function proveFault(fault RoomFault)
 		deepSlowPath then code.checked("b", stack: 136, calls: noCalls)
 		silent then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
 		callsBack then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: ["a"])
-		unlisted then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
+		unlisted or
+		unlistedThroughData then code.plain("hand", kind: SectionKind.intrinsic, stack: 8, calls: noCalls)
 		asksTooLittle then break 'under'
 		noStopRoom then code.checked("b", stack: 136, calls: noCalls)
 		unasked or
@@ -933,6 +944,10 @@ end 'hand-written code on a stack that grows calls no compiled code by symbol'
 test 'hand-written code whose address is taken has to be listed'
 	expectRoomRefused(RoomFault.unlisted, expected: "link: {checkRoot} takes the address of hand, hand-written code that nothing says may run on a stack that grows or may not")
 end 'hand-written code whose address is taken has to be listed'
+
+test 'hand-written code whose address a word of data holds has to be listed too, where code that refers to the word is on a stack that grows'
+	expectRoomRefused(RoomFault.unlistedThroughData, expected: "link: {checkRoot} takes the address of hand, hand-written code that nothing says may run on a stack that grows or may not")
+end 'hand-written code whose address a word of data holds has to be listed too, where code that refers to the word is on a stack that grows'
 
 // linkedCode is the program that the tests below link: the entry has every check that the link kept go to its slow path and exits with
 // how many did, plus 16 for each function that ran. A chain of 72 and 64 bytes, whose lower

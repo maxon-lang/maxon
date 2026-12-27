@@ -63,6 +63,9 @@ function dataText(data DataSection) returns String
 	for word in data.depths 'depths'
 		text = "{text}\n depth {word.pos} {word.symbol}"
 	end 'depths'
+	for word in data.codePointers 'code'
+		text = "{text}\n code {word.pos} {word.symbol}"
+	end 'code'
 	return "{text}\n ends {data.ends.joined(separator: " ")}"
 end 'dataText'
 
@@ -281,6 +284,28 @@ end 'writeConstants'
 test 'a constant under a symbol is once in the joined unit, and the addresses in the others move with them'
 	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeConstants(u, n: n))
 end 'a constant under a symbol is once in the joined unit, and the addresses in the others move with them'
+
+// writeCodeNamed writes function n, which lays out data that holds the address of code after a word that only it asks for: a piece
+// of its own, and a constant that the function beside it names too.
+function writeCodeNamed(mutates u CodeUnit, n CaseNumber)
+	writeCode(u, n: n)
+	let before = u.data.wordOffset(target.sum(n as Count, b: 200))
+	referTo(u, dataOffset: before)
+	let own = u.data.startPiece(false)
+	pushCodePointer(u.data, symbol: "f{n}")
+	pushPointer(u.data, address: own, addend: 0)
+	referTo(u, dataOffset: own)
+	u.dataSymbols.push(SymbolDef.make("own {n}", offset: own, instance: false))
+	let pair = "pair {n / 2}"
+	for def in u.dataSymbols 'defined'
+		if def.symbol == pair then return
+	end 'defined'
+	defineCodeWord(u, symbol: pair, named: "f{n / 2}", instance: true)
+end 'writeCodeNamed'
+
+test 'the words that hold the address of code move with their pieces, and a constant of them is once in the joined unit'
+	requireJoined(function(mutates u CodeUnit, n CaseNumber) gives writeCodeNamed(u, n: n))
+end 'the words that hold the address of code move with their pieces, and a constant of them is once in the joined unit'
 
 // writeNamed writes function n, which asks for the routines of types and names types and places of sanitized reads.
 function writeNamed(mutates u CodeUnit, n CaseNumber)

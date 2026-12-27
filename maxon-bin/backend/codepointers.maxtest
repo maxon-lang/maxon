@@ -1,0 +1,339 @@
+// The words of a unit's data that hold the address of code (DataSection.codePointers), linked into the image of each native system
+// and read back from it. The units are written by hand.
+
+let codeWord = "box app::f"
+
+let otherCodeWord = "box app::g"
+
+let nestedCodeWord = "box app::h"
+
+let namedFunction = "app::f"
+
+let unnamedFunction = "app::g"
+
+let nestedFunction = "app::h"
+
+let secondFunction = "app::second"
+
+// calledExitCode is what the function that a word names gives, which the program leaves by.
+let calledExitCode = 42
+
+let readOnlyCodeWordOption = "holds-the-address-of-code-in-read-only-data"
+
+// defineCodeWord defines symbol at a word of the data that holds the address of the code that named names.
+function defineCodeWord(mutates u CodeUnit, symbol String, named String, instance bool)
+	let at = u.data.startPiece(false)
+	pushCodePointer(u.data, symbol: named)
+	u.dataSymbols.push(SymbolDef.make(symbol.clone(), offset: at, instance: instance))
+end 'defineCodeWord'
+
+// namingFunction defines symbol as code that takes the address of each of names and returns.
+function namingFunction(mutates u CodeUnit, arch ast.TargetArch, symbol String, names StringArray, instance bool = false)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(symbol, instance: instance)
+	for name in names 'names'
+		match arch 'take'
+			x64 then u.asm.leaSymbol(rax, symbol: name)
+			arm64 then u.asm.arm64Address(stubTemp, symbol: name)
+			wasm32 then panic("wasm32 takes no address so")
+		end 'take'
+	end 'names'
+	match arch 'return'
+		x64 then u.asm.ret()
+		arm64 then u.asm.arm64Ret()
+		wasm32 then panic("wasm32 returns not so")
+	end 'return'
+	u.asm.endLabels()
+end 'namingFunction'
+
+// returningFunction defines symbol as code that gives value.
+function returningFunction(mutates u CodeUnit, arch ast.TargetArch, symbol String, value FullRangeInt, instance bool = false)
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(symbol, instance: instance)
+	match arch 'arch'
+		x64 then returnX64(u, value: value)
+		arm64 then returnArm64(u, value: value)
+		wasm32 then panic("wasm32 returns not so")
+	end 'arch'
+	u.asm.endLabels()
+end 'returningFunction'
+
+function returnX64(mutates u CodeUnit, value FullRangeInt)
+	u.asm.movImm(rax, imm: value)
+	u.asm.ret()
+end 'returnX64'
+
+function returnArm64(mutates u CodeUnit, value FullRangeInt)
+	u.asm.arm64MovImm(arm64InternalResult, value: value)
+	u.asm.arm64Ret()
+end 'returnArm64'
+
+function describedImage(consumes own UnitList, platform ast.Target) returns Linked
+	return linkedFrom(LinkUnits.make(freeze(UnitList.create(0)), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), platform: platform, describes: true)
+end 'describedImage'
+
+function imageOfUnit(consumes u CodeUnit, platform ast.Target) returns Linked
+	var own = UnitList.create(0)
+	own.push(u)
+	return describedImage(own, platform: platform)
+end 'imageOfUnit'
+
+function keptAddress(linked Linked, symbol String) returns Count
+	return match consumes linked.resolve(symbol) 'kept'
+		some(address) gives address
+		none gives panic("the image does not keep {symbol}")
+	end 'kept'
+end 'keptAddress'
+
+function requireDropped(linked Linked, symbol String)
+	if linked.resolve(symbol).isSome() then panic("the image keeps {symbol}, which nothing that it reaches names")
+end 'requireDropped'
+
+function imageWord(linked Linked, address Count) returns Count
+	return target.readLittle(linked.fileBytes(address, count: wordBytes), at: 0, width: wordBytes)
+end 'imageWord'
+
+// loadedAddress is the address that the word at the address at holds, as the loader of the platform's format has it.
+function loadedAddress(linked Linked, platform ast.Target, at Count) returns Count
+	let word = imageWord(linked, address: at)
+	return match ast.imageFormatOf(platform.system) 'format'
+		pe or
+		elf gives word
+		machO gives target.sum(linked.image.base, b: word and (dyldChainedRebaseTargetLimit - 1))
+		wasm gives panic("a wasm module has no such word")
+	end 'format'
+end 'loadedAddress'
+
+function expectHeld(linked Linked, platform ast.Target, at Count, expected Count, label String)
+	let held = loadedAddress(linked, platform: platform, at: at)
+	if held != expected then panic("{platform.name()}: {label} holds {held}, not {expected}")
+end 'expectHeld'
+
+// baseRelocatedRvas are the addresses, from the image's base, of the words that the base relocations of a PE move.
+function baseRelocatedRvas(file ByteArray) returns project.CountList
+	let signature = target.readLittle(file, at: 0x3C, width: 4)
+	let sections = target.readLittle(file, at: target.sum(signature, b: 6), width: 2)
+	let optional = target.readLittle(file, at: target.sum(signature, b: 20), width: 2)
+	let first = target.sum(signature, b: target.sum(24, b: optional))
+	var rvas = project.CountList.create(0)
+	for s in 0 upto sections 'sections'
+		let header = target.sum(first, b: target.product(s, b: 40))
+		if readCString(file, at: header) != ".reloc" then continue 'sections'
+		let size = target.readLittle(file, at: target.sum(header, b: 8), width: 4)
+		var at = target.readLittle(file, at: target.sum(header, b: 20), width: 4)
+		let finish = target.sum(at, b: size)
+		while at < finish 'blocks'
+			let page = target.readLittle(file, at: at, width: 4)
+			let bytes = target.readLittle(file, at: target.sum(at, b: 4), width: 4)
+			for entry in 0 upto (try bytes - 8 otherwise panic("a block of relocations shorter than its head")) / 2 'entries'
+				let word = target.readLittle(file, at: target.sum(at, b: target.sum(8, b: target.product(entry, b: 2))), width: 2)
+				if word shr 12 == 10 then rvas.push(target.sum(page, b: word and 0xFFF))
+			end 'entries'
+			at = target.sum(at, b: bytes)
+		end 'blocks'
+	end 'sections'
+	return rvas
+end 'baseRelocatedRvas'
+
+// expectMoved holds the words at the addresses at, which hold the addresses held, to what the platform's loader moves them by: a
+// PE's base relocations, a Mach-O's chains. An ELF executable is never moved.
+function expectMoved(linked Linked, platform ast.Target, at project.CountList, held project.CountList)
+	match ast.imageFormatOf(platform.system) 'format'
+		pe then expectBaseRelocated(linked, at: at)
+		machO then expectChained(linked, at: at, held: held)
+		elf then break 'format'
+		wasm then panic("a wasm module has no such word")
+	end 'format'
+end 'expectMoved'
+
+function expectBaseRelocated(linked Linked, at project.CountList)
+	let listed = baseRelocatedRvas(linked.image.file)
+	for address in at 'words'
+		let rva = try address - linked.image.base otherwise panic("a word below the image")
+		if not listed.contains(rva) then panic("no base relocation moves the word at {rva}")
+	end 'words'
+end 'expectBaseRelocated'
+
+function expectChained(linked Linked, at project.CountList, held project.CountList)
+	let commands = target.machoCommandsOf(linked.image.file)
+	let chained = chainedWordsOf(linked.image.file, commands: commands, image: linked.image)
+	for i in 0 upto at.count() 'words'
+		let word = at.get(i)
+		let address = try held.get(i) otherwise panic("a word with no address")
+		let pos = try word - linked.image.base - linked.image.dataRva otherwise panic("a word below the data")
+		let rva = try address - linked.image.base otherwise panic("an address below the image")
+		var found = false
+		for rebase in chained.rebases 'rebases'
+			if rebase.pos == pos and rebase.rva == rva then found = true
+		end 'rebases'
+		if not found then panic("no chain rebases the word at {pos} of the data to {rva}")
+	end 'words'
+end 'expectChained'
+
+// codeWordUnit is an entry that names a piece of three words: the address of namedFunction, the address of the piece itself,
+// and that of secondFunction.
+function codeWordUnit(arch ast.TargetArch) returns CodeUnit
+	var u = CodeUnit.new()
+	namingFunction(u, arch: arch, symbol: ir.rtSymbol(ir.Rt.rtEntry), names: [codeWord])
+	returningFunction(u, arch: arch, symbol: namedFunction, value: calledExitCode)
+	returningFunction(u, arch: arch, symbol: secondFunction, value: 7)
+	let at = u.data.startPiece(false)
+	pushCodePointer(u.data, symbol: namedFunction)
+	pushPointer(u.data, address: at, addend: 0)
+	pushCodePointer(u.data, symbol: secondFunction)
+	u.dataSymbols.push(SymbolDef.make(codeWord.clone(), offset: at, instance: false))
+	return u
+end 'codeWordUnit'
+
+// expectCodeWords holds the piece of codeWordUnit, as it is linked for platform, to the addresses of what it names.
+function expectCodeWords(consumes u CodeUnit, platform ast.Target)
+	let linked = imageOfUnit(u, platform: platform)
+	let box = keptAddress(linked, symbol: codeWord)
+	let at = [box, target.sum(box, b: wordBytes), target.sum(box, b: 2 * wordBytes)] as project.CountList
+	let held = [keptAddress(linked, symbol: namedFunction), box, keptAddress(linked, symbol: secondFunction)] as project.CountList
+	for i in 0 upto at.count() 'words'
+		expectHeld(linked, platform: platform, at: at.get(i), expected: try held.get(i) otherwise panic("a word with no address"), label: "word {i}")
+	end 'words'
+	expectMoved(linked, platform: platform, at: at, held: held)
+end 'expectCodeWords'
+
+test 'a word of data holds the address of the code it names in an ELF, a PE and a Mach-O image, which the loader moves'
+	for platform in nativeTargets 'targets'
+		expectCodeWords(codeWordUnit(platform.arch), platform: platform)
+	end 'targets'
+end 'a word of data holds the address of the code it names in an ELF, a PE and a Mach-O image, which the loader moves'
+
+test 'a kept unit keeps the words that hold the address of code'
+	for platform in nativeTargets 'targets'
+		expectCodeWords(keptUnit(codeWordUnit(platform.arch)), platform: platform)
+	end 'targets'
+end 'a kept unit keeps the words that hold the address of code'
+
+// reachUnit has a word of data that the entry names, whose function names another word, and a word that nothing names.
+function reachUnit(arch ast.TargetArch) returns CodeUnit
+	var u = CodeUnit.new()
+	namingFunction(u, arch: arch, symbol: ir.rtSymbol(ir.Rt.rtEntry), names: [codeWord])
+	namingFunction(u, arch: arch, symbol: namedFunction, names: [nestedCodeWord])
+	returningFunction(u, arch: arch, symbol: unnamedFunction, value: 1)
+	returningFunction(u, arch: arch, symbol: nestedFunction, value: 2)
+	defineCodeWord(u, symbol: codeWord, named: namedFunction, instance: false)
+	defineCodeWord(u, symbol: otherCodeWord, named: unnamedFunction, instance: false)
+	defineCodeWord(u, symbol: nestedCodeWord, named: nestedFunction, instance: false)
+	return u
+end 'reachUnit'
+
+test 'code that a word of data names is linked when code reaches the word, and not when nothing does'
+	for platform in nativeTargets 'targets'
+		let linked = imageOfUnit(reachUnit(platform.arch), platform: platform)
+		expectHeld(linked, platform: platform, at: keptAddress(linked, symbol: codeWord), expected: keptAddress(linked, symbol: namedFunction), label: "the word")
+		expectHeld(linked, platform: platform, at: keptAddress(linked, symbol: nestedCodeWord), expected: keptAddress(linked, symbol: nestedFunction), label: "the word that named code names")
+		requireDropped(linked, symbol: otherCodeWord)
+		requireDropped(linked, symbol: unnamedFunction)
+	end 'targets'
+end 'code that a word of data names is linked when code reaches the word, and not when nothing does'
+
+// wordsHolding is how many words of the live data of the image hold value.
+function wordsHolding(linked Linked, value Count) returns Count
+	var found = 0 as Count
+	for section in linked.sections() 'sections'
+		match section.source 'source'
+			data then found = target.sum(found, b: wordsHoldingFrom(linked, start: section.start, finish: section.finish, value: value))
+			irFunction or
+			routine or
+			intrinsic then continue 'sections'
+		end 'source'
+	end 'sections'
+	return found
+end 'wordsHolding'
+
+function wordsHoldingFrom(linked Linked, start Count, finish Count, value Count) returns Count
+	let bytes = linked.fileBytes(start, count: try finish - start otherwise panic("a part that ends before it starts"))
+	var found = 0 as Count
+	var at = 0 as Count
+	while target.sum(at, b: wordBytes) <= bytes.count() 'words'
+		if target.readLittle(bytes, at: at, width: wordBytes) == value then found = table.successor(found)
+		at = target.sum(at, b: wordBytes)
+	end 'words'
+	return found
+end 'wordsHoldingFrom'
+
+// pairImage links two units for x64 Linux, each with an equal body of namedFunction: an entry that names codeWord and
+// secondFunction, and secondFunction, which names secondNames. The second defines codeWord, and so does the first where
+// bothDefine, as a constant that every unit which reads it has.
+function pairImage(secondNames StringArray, bothDefine bool) returns Linked
+	let arch = ast.TargetArch.x64
+	var first = CodeUnit.new()
+	namingFunction(first, arch: arch, symbol: ir.rtSymbol(ir.Rt.rtEntry), names: [codeWord, secondFunction])
+	returningFunction(first, arch: arch, symbol: namedFunction, value: calledExitCode, instance: true)
+	if bothDefine then defineCodeWord(first, symbol: codeWord, named: namedFunction, instance: true)
+	var second = CodeUnit.new()
+	namingFunction(second, arch: arch, symbol: secondFunction, names: secondNames)
+	returningFunction(second, arch: arch, symbol: namedFunction, value: calledExitCode, instance: true)
+	defineCodeWord(second, symbol: codeWord, named: namedFunction, instance: bothDefine)
+	var own = UnitList.create(0)
+	own.push(first)
+	own.push(second)
+	return describedImage(own, platform: ast.Target.make(arch, system: ast.TargetSystem.linux))
+end 'pairImage'
+
+test 'two units that define one piece that names code have it kept once, and its word names the code'
+	let platform = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)
+	let linked = pairImage([codeWord], bothDefine: true)
+	let kept = keptAddress(linked, symbol: namedFunction)
+	expectHeld(linked, platform: platform, at: keptAddress(linked, symbol: codeWord), expected: kept, label: "the piece")
+	expectValue(wordsHolding(linked, value: kept), expected: 1, label: "words of data that hold the function's address")
+end 'two units that define one piece that names code have it kept once, and its word names the code'
+
+test 'a word of a unit names the body that is kept of two equal ones, though its own unit has the other'
+	let platform = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)
+	let linked = pairImage(StringArray.create(0), bothDefine: false)
+	let kept = keptAddress(linked, symbol: namedFunction)
+	if kept >= keptAddress(linked, symbol: secondFunction) then panic("the body kept is not the first unit's")
+	expectHeld(linked, platform: platform, at: keptAddress(linked, symbol: codeWord), expected: kept, label: "the word")
+end 'a word of a unit names the body that is kept of two equal ones, though its own unit has the other'
+
+// callingUnit is an x64 Linux program that calls through the word at codeWord and leaves with what the call gives.
+function callingUnit() returns CodeUnit
+	var u = CodeUnit.new()
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
+	u.asm.leaSymbol(rbx, symbol: codeWord)
+	u.asm.load(rax, base: rbx, disp: 0)
+	u.callRegister(rax)
+	u.asm.mov(rdi, src: rax)
+	emitExit(u, system: ast.TargetSystem.linux)
+	u.asm.endLabels()
+	returningFunction(u, arch: ast.TargetArch.x64, symbol: namedFunction, value: calledExitCode)
+	defineCodeWord(u, symbol: codeWord, named: namedFunction, instance: false)
+	return u
+end 'callingUnit'
+
+test 'an x64 Linux program calls through a word of its data that names a function'
+	let platform = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux)
+	var linked = linkedAlone(callingUnit(), platform: platform)
+	if ast.Target.host().name() != platform.name() then return
+	runImage(exchange(linked.image, value: Image.none(ast.ImageFormat.elf)), name: "maxon_code_word", expectedCode: calledExitCode, expectedOutput: "")
+end 'an x64 Linux program calls through a word of its data that names a function'
+
+function linkReadOnlyCodeWord()
+	var u = CodeUnit.new()
+	namingFunction(u, arch: ast.TargetArch.x64, symbol: ir.rtSymbol(ir.Rt.rtEntry), names: [codeWord])
+	returningFunction(u, arch: ast.TargetArch.x64, symbol: namedFunction, value: calledExitCode)
+	let at = u.data.startPiece(true)
+	pushCodePointer(u.data, symbol: namedFunction)
+	u.dataSymbols.push(SymbolDef.make(codeWord.clone(), offset: at, instance: false))
+	_ = linkedAlone(u, platform: ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux))
+end 'linkReadOnlyCodeWord'
+
+test 'a piece of read-only data that holds the address of code stops the link'
+	if table.startedWith(readOnlyCodeWordOption) then linkReadOnlyCodeWord()
+	table.expectPanicOfSecondRun(readOnlyCodeWordOption, expected: "link: a word that holds an address in a piece of read-only data")
+end 'a piece of read-only data that holds the address of code stops the link'
+
+test 'a word of data that names code which no unit defines is refused, naming the function that reaches the word'
+	let entry = ir.rtSymbol(ir.Rt.rtEntry)
+	var u = CodeUnit.new()
+	namingFunction(u, arch: ast.TargetArch.x64, symbol: entry, names: [codeWord])
+	defineCodeWord(u, symbol: codeWord, named: namedFunction, instance: false)
+	expectRefused(u, platform: ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.linux), refusal: "'{entry}' reaches '{namedFunction}', which no unit of the program defines")
+end 'a word of data that names code which no unit defines is refused, naming the function that reaches the word'
