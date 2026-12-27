@@ -42,21 +42,77 @@ typealias LinkTargetList = Array with LinkTarget
 
 typealias BoolList = Array with bool
 
-// LinkUnit is a unit as the link sees it: its sections and pieces, which of them the entry reaches, and where those go.
-type LinkUnit
-	// sections and pieces end with one past the last, so part i runs to the start of part i+1.
+// UnitSections is the read-only layout of a unit's code sections and data pieces that a link reads: sections and pieces
+// end with one past the last, so part i runs to the start of part i+1. A ready unit builds it once and freezes it so that
+// every link sharing the unit takes it without copying.
+type UnitSections
 	var sections as CodeSectionList
 	var sectionStarts as project.CountList
 	var pieces as project.CountList
+	// readOnly says which pieces go in the image's read-only data (DataSection.readOnly) rather than its data.
+	var readOnly as BoolList
+	// wide says which pieces start on a vectorAlignment boundary (DataSection.wide).
+	var wide as BoolList
+
+	static function of(u CodeUnit) returns UnitSections
+		var sections = CodeSectionList.create(0)
+		if u.sections.count() == 0 'single'
+			sections.push(CodeSection.make(0, symbolFixups: 0, dataFixups: 0, importFixups: 0, alignment: functionAlignment, walk: CodeWalk.opaque, kind: SectionKind.intrinsic, steps: 0))
+		end 'single' else 'several'
+			if u.sections.get(0).code != 0 then panic("link: a unit has code before its first section")
+			for i in 0 upto u.sections.count() 'copy'
+				sections.push(u.sections.get(i).clone())
+			end 'copy'
+		end 'several'
+		sections.push(u.endSection())
+		requireRoutineSteps(sections, steps: u.steps)
+		requireWholeChecks(sections)
+		var sectionStarts = project.CountList.create(0)
+		for i in 0 upto sections.count() 'starts'
+			sectionStarts.push(sections.get(i).code)
+		end 'starts'
+		if u.sections.count() > 0 then requireWholeParts(sectionStarts, part: "section of the code")
+		var pieces = project.CountList.create(0)
+		var readOnly = BoolList.create(0)
+		var wide = BoolList.create(0)
+		if u.data.pieces.count() == 0 'none'
+			pieces.push(0)
+			readOnly.push(false)
+			wide.push(false)
+		end 'none' else 'some'
+			for i in 0 upto u.data.pieces.count() 'copy'
+				pieces.push(u.data.pieces.get(i))
+				readOnly.push(u.data.readOnlyAt(i))
+				wide.push(u.data.wideAt(i))
+			end 'copy'
+		end 'some'
+		pieces.push(u.data.bytes.count())
+		if u.data.pieces.count() > 0 then requireWholeParts(pieces, part: "piece of the data")
+		return UnitSections{sections: sections, sectionStarts: sectionStarts, pieces: pieces, readOnly: readOnly, wide: wide}
+	end 'of'
+end 'UnitSections'
+
+// freezeUnits prepares every unit's read-only link sections and freezes the list so that links sharing it take those
+// sections without copying.
+export function freezeUnits(consumes units UnitList) returns frozen with UnitList
+	var prepared = units
+	for i in 0 upto prepared.count() 'units'
+		if not prepared.get(i).linkSections.isSome() 'prepare'
+			let ready = freeze(UnitSections.of(prepared.get(i)))
+			prepared.get(i).linkSections = Option.some(ready)
+		end 'prepare'
+	end 'units'
+	return freeze(prepared)
+end 'freezeUnits'
+
+// LinkUnit is a unit as the link sees it: its sections and pieces, which of them the entry reaches, and where those go.
+type LinkUnit
+	var layout as frozen with UnitSections
 	var liveCode as BoolList
 	var liveData as BoolList
 	// cut says which sections go in the image without their entry check: the link chooses them (cutEntryChecks), and a unit, which
 	// several links may share, holds every check.
 	var cut as BoolList
-	// readOnly says which pieces go in the image's read-only data (DataSection.readOnly) rather than its data.
-	var readOnly as BoolList
-	// wide says which pieces start on a vectorAlignment boundary (DataSection.wide).
-	var wide as BoolList
 	// codeAt and dataAt are where each live section and piece go, counted from codeBase, and from dataBase or constBase by
 	// the piece's part of the image, where the layout puts the unit; codeSize, dataSize and constSize are how much the
 	// unit's live parts take.
@@ -78,8 +134,8 @@ type LinkUnit
 	var targets as project.CountList
 	var dataPieces as project.CountList
 
-	static function make(consumes sections CodeSectionList, consumes sectionStarts project.CountList, consumes pieces project.CountList, consumes liveCode BoolList, consumes liveData BoolList, consumes cut BoolList, consumes readOnly BoolList, consumes wide BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList) returns LinkUnit
-		return LinkUnit{sections: sections, sectionStarts: sectionStarts, pieces: pieces, liveCode: liveCode, liveData: liveData, cut: cut, readOnly: readOnly, wide: wide, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces}
+	static function make(consumes layout frozen with UnitSections, consumes liveCode BoolList, consumes liveData BoolList, consumes cut BoolList, consumes codeAt project.CountList, consumes dataAt project.CountList, consumes targets project.CountList, consumes dataPieces project.CountList) returns LinkUnit
+		return LinkUnit{layout: layout, liveCode: liveCode, liveData: liveData, cut: cut, codeAt: codeAt, dataAt: dataAt, codeBase: 0 as Count, dataBase: 0 as Count, constBase: 0 as Count, codeSize: 0 as Count, dataSize: 0 as Count, constSize: 0 as Count, hasCode: false, hasData: false, hasConst: false, firstID: 0 as Count, targets: targets, dataPieces: dataPieces}
 	end 'make'
 
 	function codeAtAt(at Count) returns borrowed Count
@@ -103,15 +159,15 @@ type LinkUnit
 	end 'liveDataAt'
 
 	function pieceAt(at Count) returns borrowed Count
-		return try pieces.get(at) otherwise panic("LinkUnit.pieces: an index past the end")
+		return try layout.pieces.get(at) otherwise panic("LinkUnit.pieces: an index past the end")
 	end 'pieceAt'
 
 	function readOnlyAt(at Count) returns borrowed bool
-		return try readOnly.get(at) otherwise panic("LinkUnit.readOnly: an index past the end")
+		return try layout.readOnly.get(at) otherwise panic("LinkUnit.readOnly: an index past the end")
 	end 'readOnlyAt'
 
 	function sectionAt(at Count) returns borrowed CodeSection
-		return try sections.get(at) otherwise panic("LinkUnit.sections: an index past the end")
+		return try layout.sections.get(at) otherwise panic("LinkUnit.sections: an index past the end")
 	end 'sectionAt'
 
 	function cutAt(at Count) returns borrowed bool
@@ -157,7 +213,7 @@ type LinkUnit
 	end 'targetAt'
 
 	function wideAt(at Count) returns borrowed bool
-		return try wide.get(at) otherwise panic("LinkUnit.wide: an index past the end")
+		return try layout.wide.get(at) otherwise panic("LinkUnit.wide: an index past the end")
 	end 'wideAt'
 end 'LinkUnit'
 
@@ -211,42 +267,13 @@ function requireWholeParts(starts project.CountList, part String)
 end 'requireWholeParts'
 
 function newLinkUnit(u CodeUnit) returns LinkUnit
-	var sections = CodeSectionList.create(0)
-	if u.sections.count() == 0 'single'
-		sections.push(CodeSection.make(0, symbolFixups: 0, dataFixups: 0, importFixups: 0, alignment: functionAlignment, walk: CodeWalk.opaque, kind: SectionKind.intrinsic, steps: 0))
-	end 'single' else 'several'
-		if u.sections.get(0).code != 0 then panic("link: a unit has code before its first section")
-		for i in 0 upto u.sections.count() 'copy'
-			sections.push(u.sections.get(i).clone())
-		end 'copy'
-	end 'several'
-	sections.push(u.endSection())
-	requireRoutineSteps(sections, steps: u.steps)
-	requireWholeChecks(sections)
-	var sectionStarts = project.CountList.create(0)
-	for i in 0 upto sections.count() 'starts'
-		sectionStarts.push(sections.get(i).code)
-	end 'starts'
-	if u.sections.count() > 0 then requireWholeParts(sectionStarts, part: "section of the code")
-	var pieces = project.CountList.create(0)
-	var readOnly = BoolList.create(0)
-	var wide = BoolList.create(0)
-	if u.data.pieces.count() == 0 'none'
-		pieces.push(0)
-		readOnly.push(false)
-		wide.push(false)
-	end 'none' else 'some'
-		for i in 0 upto u.data.pieces.count() 'copy'
-			pieces.push(u.data.pieces.get(i))
-			readOnly.push(u.data.readOnlyAt(i))
-			wide.push(u.data.wideAt(i))
-		end 'copy'
-	end 'some'
-	pieces.push(u.data.bytes.count())
-	if u.data.pieces.count() > 0 then requireWholeParts(pieces, part: "piece of the data")
-	let sectionCount = sections.count() - 1
-	let pieceCount = pieces.count() - 1
-	return LinkUnit.make(sections, sectionStarts: sectionStarts, pieces: pieces, liveCode: falses(sectionCount), liveData: falses(pieceCount), cut: falses(sectionCount), readOnly: readOnly, wide: wide, codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()))
+	let layout = match u.linkSections 'ready'
+		some(held) gives share(held)
+		none gives freeze(UnitSections.of(u))
+	end 'ready'
+	let sectionCount = table.predecessor(layout.sections.count())
+	let pieceCount = table.predecessor(layout.pieces.count())
+	return LinkUnit.make(layout, liveCode: falses(sectionCount), liveData: falses(pieceCount), cut: falses(sectionCount), codeAt: zeros(sectionCount), dataAt: zeros(pieceCount), targets: zeros(u.asm.symbolFixups.count()), dataPieces: zeros(u.asm.dataFixups.count()))
 end 'newLinkUnit'
 
 // requireRoutineSteps holds each routine's section, of sections that end with one past the last, to its steps: they are its
@@ -692,10 +719,10 @@ function livePointers(links LinkUnitList, units LinkUnits) returns DataPointerLi
 	for u in 0 upto links.count() 'units'
 		for pointerItem in units.at(u).data.pointers 'pointers'
 			let pointer = pointerItem.clone()
-			let piece = containing(links.get(u).pieces, offset: pointer.pos)
+			let piece = containing(links.get(u).layout.pieces, offset: pointer.pos)
 			if not links.get(u).liveDataAt(piece) then continue 'pointers'
 			if links.get(u).readOnlyAt(piece) then panic("link: a word that holds an address in a piece of read-only data")
-			if containing(links.get(u).pieces, offset: pointer.target) != piece 'apart'
+			if containing(links.get(u).layout.pieces, offset: pointer.target) != piece 'apart'
 				panic("link: a pointer of the data reaches past its piece")
 			end 'apart'
 			let base = try links.get(u).dataBase + links.get(u).dataAtAt(piece) otherwise panic("link: data past memory")
@@ -781,18 +808,18 @@ function defineSymbols(links LinkUnitList, units LinkUnits, index Count, mutates
 	if copies.counts then copies.noteUnit(u.asm.code.count())
 	var id = l.firstID
 	for i in 0 upto u.codeSymbols.count() 'code'
-		let entered = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.sectionStarts, def: u.codeSymbols.get(i))
+		let entered = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkCode, unit: index, starts: l.layout.sectionStarts, def: u.codeSymbols.get(i))
 		if not entered and copies.counts 'copy'
-			let part = containing(l.sectionStarts, offset: u.codeSymbols.get(i).offset)
+			let part = containing(l.layout.sectionStarts, offset: u.codeSymbols.get(i).offset)
 			let next = table.successor(part)
-			let sectionEnd = try l.sectionStarts.get(next) otherwise panic("link: a section without its end")
-			let sectionStart = try l.sectionStarts.get(part) otherwise panic("link: a section without its start")
+			let sectionEnd = try l.layout.sectionStarts.get(next) otherwise panic("link: a section without its end")
+			let sectionStart = try l.layout.sectionStarts.get(part) otherwise panic("link: a section without its start")
 			copies.noteCopy(try sectionEnd - sectionStart otherwise panic("link: sections out of order"))
 		end 'copy'
 		id = table.successor(id)
 	end 'code'
 	for i in 0 upto u.dataSymbols.count() 'data'
-		_ = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.pieces, def: u.dataSymbols.get(i))
+		_ = defineSame(links, units: units, symbols: symbols, defined: defined, id: id, kind: LinkTargetKind.linkData, unit: index, starts: l.layout.pieces, def: u.dataSymbols.get(i))
 		id = table.successor(id)
 	end 'data'
 end 'defineSymbols'
@@ -879,7 +906,7 @@ end 'requireFrameRecords'
 // the unit defines in it.
 function referrerOf(links LinkUnitList, u CodeUnit, unit Count, index Count) returns String
 	for i in 0 upto u.codeSymbols.count() 'symbols'
-		if containing((try links.get(unit) otherwise panic("links: index out of range")).sectionStarts, offset: u.codeSymbols.get(i).offset) == index then return u.codeSymbols.get(i).symbol.clone()
+		if containing((try links.get(unit) otherwise panic("links: index out of range")).layout.sectionStarts, offset: u.codeSymbols.get(i).offset) == index then return u.codeSymbols.get(i).symbol.clone()
 	end 'symbols'
 	return "the program"
 end 'referrerOf'
@@ -892,7 +919,7 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 	let nextSection = table.successor(section.index)
 	let finish = (try links.get(unit) otherwise panic("links: index out of range")).sectionAt(nextSection).clone()
 	for j in begin.dataFixups upto finish.dataFixups 'data'
-		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).pieces, offset: u.asm.dataFixupAt(j).dataOffset)
+		let piece = containing((try links.get(unit) otherwise panic("links: index out of range")).layout.pieces, offset: u.asm.dataFixupAt(j).dataOffset)
 		try (try links.get(unit) otherwise panic("links: index out of range")).dataPieces.set(j, value: piece) otherwise panic("LinkUnit.dataPieces: an index past the end")
 		try (try links.get(unit) otherwise panic("links: index out of range")).liveData.set(piece, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 	end 'data'
@@ -1437,7 +1464,7 @@ end 'isLiveTarget'
 // image and fills in the addresses they refer to. What the image keeps of a section moves as a whole. The units
 // come in the order of their places, so the code is written in that order, with traps in the gaps that align a section.
 function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links LinkUnitList, unit Count, u CodeUnit, defined LinkTargetList, image Image, imports LinkImports, places TablePlaces, arch ast.TargetArch, mutates depths StackDepths, units LinkUnits, symbols SymbolIds)
-	let l = (try links.get(unit) otherwise panic("links: index out of range")).clone()
+	let l = try links.get(unit) otherwise panic("links: index out of range")
 	for p in 0 upto l.liveData.count() 'pieces'
 		if not l.liveData.get(p) then continue 'pieces'
 		if l.readOnlyAt(p) 'constant'
@@ -1447,7 +1474,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		end 'data'
 	end 'pieces'
 	for d in 0 upto u.data.depths.count() 'depths'
-		let piece = containing(l.pieces, offset: u.data.depths.get(d).pos)
+		let piece = containing(l.layout.pieces, offset: u.data.depths.get(d).pos)
 		if not l.liveDataAt(piece) then continue 'depths'
 		let destination = (try defined.get(lookupSymbol(symbols, symbol: u.data.depths.get(d).symbol)) otherwise panic("defined: index out of range")).clone()
 		if destination.kind != LinkTargetKind.linkCode 'notCode'
