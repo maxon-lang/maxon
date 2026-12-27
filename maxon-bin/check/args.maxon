@@ -304,12 +304,17 @@ function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		end 'literal'
 		// What the parameter takes whatever the arguments are, for a value that may have no type but its place's.
 		let wanted = ast.noType if hint != ast.noType or literal or hasOneType(kind) else atKnown(p, ms: ms, declared: argumentWant(table.itemAt(specs, at: i)), params: params, args: placed)
+		// A closure that names no type for its parameters is refused for that only where the other arguments join.
+		let awaitsJoin = kind == ast.NodeKind.closureExpr and wanted == ast.noType and hint == ast.noType and ordered.count() > 1 and namesAny(p, ms: ms, t: table.itemAt(specs, at: i).ty, params: params)
 		let marks = marksBefore(c, ms: ms, node: e, joins: joins or (called and places))
 		var t = ast.noType
-		if wanted == ast.noType 'standing'
+		if wanted == ast.noType and not awaitsJoin 'standing'
 			t = checkExpecting(c, p: p, ms: ms, e: e, want: hint, errs: errs, isHint: true)
 		end 'standing' else 'placeable'
-			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise continue 'each'
+			t = try readsAlone(c, p: p, ms: ms, e: e, hint: hint, keeps: AloneKeeps.placeIndependent, parts: parts, slot: i, told: errs) otherwise 'waits'
+				if awaitsJoin then (try parts.last() otherwise panic("checkedArgs: readsAlone added no part")).untyped = true
+				continue 'each'
+			end 'waits'
 		end 'placeable'
 		let erred = failedSince(errs, mark: mark)
 		if t != ast.noType and marks.isSome() and hint == ast.noType and not erred 'read'
@@ -441,6 +446,25 @@ end 'typesAlone'
 function needsPlaceType(error diag.CompileError) returns bool
 	return error.cause == diag.ErrorCause.needsExpectedType or error.code == diag.errCannotInfer or error.code == diag.errBareGenericSubjectUnbound
 end 'needsPlaceType'
+
+// namesAny is whether the type t names one of params.
+function namesAny(p ast.Project, ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList) returns bool
+	for param in params 'params'
+		if ast.mentionsType(ms.types, reads: p.types, t: t, target: param) then return true
+	end 'params'
+	return false
+end 'namesAny'
+
+// tellsUntyped tells what refuses the first of parts, arguments of call, that waited for the join of the others since it has
+// no type by itself (JoinedPart.untyped), and is whether one did.
+function tellsUntyped(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, parts JoinedParts, mutates errs diag.ErrorList) returns bool
+	for part in parts 'waiting'
+		if not part.untyped then continue 'waiting'
+		readUnwanted(c, p: p, ms: ms, part: part, call: call, told: errs)
+		return true
+	end 'waiting'
+	return false
+end 'tellsUntyped'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.
 function bindArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, names ParamNames, specs ast.ParamSpecList, argsChecked bool, arguments Arguments, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
@@ -996,6 +1020,7 @@ end 'openArgs'
 // arguments are known (fixPlaced), and then from the literals (fixWritten); from the bounds, where the result goes and the
 // bounds again; and last from bare numbers (bareSpans). Where the bounds leave a parameter to two bindings, only an argument
 // or where the result goes chooses. A literal that is no value of what it goes to then is read again for it (closeArguments).
+// Arguments that give a parameter types of which no one type holds all refuse the call before any of that (refusesUnjoined).
 // code is the refusal of a call that fixes some of them by none. erasable are the parameters that may stay open (inferRest).
 // parts are the arguments' (checkedArgs), which it marks where they join (markJoined): a literal among them that has no type
 // alone is not read yet, and where the type arguments are not all fixed, what refuses it is told in place of that.
@@ -1003,8 +1028,8 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 	args = openArgs(params.count())
 	let mark = errs.count()
 	var given = argumentsGiven(c, p: p, ms: ms, ordered: ordered, parts: parts)
-	fixDeclared(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, given: given, args: args, errs: errs)
-	if failedSince(errs, mark: mark) then return false
+	var refused = RefusedParams.create(0)
+	fixDeclared(c, p: p, ms: ms, params: params, specs: specs, given: given, args: args, refused: refused)
 	var written = false
 	for each in given 'given'
 		written = written or each.written
@@ -1013,9 +1038,11 @@ function infer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nod
 		_ = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 		fixPlaced(c, p: p, ms: ms, params: params, specs: specs, given: given, result: result, args: args)
 		takeForms(c, p: p, ms: ms, params: params, specs: specs, given: given, ordered: ordered, args: args)
-		fixWritten(c, p: p, ms: ms, node: node, callee: callee, params: params, specs: specs, given: given, parts: parts, args: args, errs: errs)
-		if failedSince(errs, mark: mark) then return false
+		fixWritten(c, p: p, ms: ms, params: params, specs: specs, given: given, parts: parts, args: args, refused: refused)
 	end 'written'
+	if refusesUnjoined(c, p: p, ms: ms, call: node, callee: callee, refused: refused, specs: specs, ordered: ordered, given: given, parts: parts, errs: errs) then return false
+	if tellsUntyped(c, p: p, ms: ms, call: node, parts: parts, errs: errs) then return false
+	narrowSpanned(p, ms: ms, params: params, specs: specs, given: given, args: args, targetReads: c.reads)
 	var undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)
 	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
 	if undecided.count() > 0 then undecided = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args, targetReads: c.reads)

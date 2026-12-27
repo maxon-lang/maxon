@@ -194,7 +194,7 @@ function joinedType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 			at = joinedForms(c, p: p, ms: ms, values: met, join: join)
 		end 'forms'
 		if join.isRefused() or join.unjoined.isSome() 'refused'
-			refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
+			if not refusesByItself(c, p: p, ms: ms, parts: values.parts, call: 0 as ast.NodeID, errs: errs) then refuseJoined(c, p: p, ms: ms, join: join, nodes: nodes, meeting: meeting, place: place, errs: errs)
 			return ast.noType
 		end 'refused'
 	end 'several'
@@ -229,8 +229,13 @@ end 'meetingOf'
 // metValue is the value that node writes, of type own, as one of those of meeting.
 function metValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID, meeting Meeting) returns MetValue
 	let form = formOfMet(c, p: p, ms: ms, node: node, own: own, meeting: meeting)
-	return MetValue.make(node, own: own, form: form, given: form if isBareNumber(p, ms: ms, t: form) else codepointed(p, ms: ms, own: own, form: form))
+	return metValueOf(p, ms: ms, node: node, own: own, form: form)
 end 'metValue'
+
+// metValueOf is the value that node writes, of type own and the open form form, as one that stands in a literal.
+function metValueOf(p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, own ast.TypeID, form ast.TypeID) returns MetValue
+	return MetValue.make(node, own: own, form: form, given: form if isBareNumber(p, ms: ms, t: form) else codepointed(p, ms: ms, own: own, form: form, depth: 1))
+end 'metValueOf'
 
 // metValues are values, those of meeting, that have a type, with the span of those written as numbers as one more.
 function metValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, values JoinedValues, meeting Meeting) returns MetValues
@@ -292,14 +297,21 @@ function goingsAmong(c Checker, p ast.Project, mutates ms ast.ModuleState, value
 	return goings if writesCase else Goings.create(0)
 end 'goingsAmong'
 
+// readUnwanted reads the value of part, which waits for its place, with nothing expected of it, as an argument of call where
+// that is one, and tells told what is wrong with it.
+function readUnwanted(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, call ast.NodeID, mutates told diag.ErrorList)
+	var alone = part.clone()
+	alone.want = ast.noType
+	if call != 0 then alone.stands = JoinStand.argument(call)
+	_ = readStanding(c, p: p, ms: ms, part: alone, errs: told)
+end 'readUnwanted'
+
 // refuseEveryWaiting tells what refuses the first of parts, the values of a place none of which has a type alone, read with
 // nothing expected.
 function refuseEveryWaiting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, mutates errs diag.ErrorList)
 	for part in parts 'waiting'
 		if not part.waits.isSome() then continue 'waiting'
-		var first = part.clone()
-		first.want = ast.noType
-		_ = readStanding(c, p: p, ms: ms, part: first, errs: errs)
+		readUnwanted(c, p: p, ms: ms, part: part, call: 0 as ast.NodeID, told: errs)
 		return
 	end 'waiting'
 end 'refuseEveryWaiting'
@@ -317,7 +329,13 @@ function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		refuseUnheld(c, p: p, ms: ms, refused: join.unheld.clone().unwrap(), met: met, nodes: nodes, place: place, errs: errs)
 		return
 	end 'unheld'
-	let refused = join.apart.clone().unwrap() if join.apart.isSome() else join.unjoined.clone().unwrap()
+	let (earlier, later) = unjoinedValues(c, p: p, ms: ms, refused: join.refusal().unwrap(), met: met)
+	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, nodes: nodes, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
+end 'refuseJoined'
+
+// unjoinedValues are the two of met that a refusal of their join at refused names, in the order of the source. Which two they
+// are does not depend on the order that the values are written in.
+function unjoinedValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, refused RefusedParts, met MetValues) returns (MetValue, MetValue)
 	let outer = goingsAmong(c, p: p, ms: ms, values: met) if refused.at.isEmpty() else Goings.create(0)
 	let clashing = clashingValues(p, ms: ms, met: met, at: refused.at)
 	var parts = ast.TypeIDList.create(0)
@@ -325,9 +343,27 @@ function refuseJoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		parts.push(value.partAt(p, ms: ms, at: refused.at))
 	end 'parts'
 	let (first, second) = clashingPair(p, ms: ms, parts: parts, over: refused.over, outer: outer, targetReads: c.reads)
-	let (earlier, later) = asWritten(c, p: p, ms: ms, a: table.itemAt(clashing, at: first), b: table.itemAt(clashing, at: second))
-	tellUnjoined(c, p: p, ms: ms, earlier: earlier, later: later, nodes: nodes, isAliases: join.apart.isSome(), site: place.siteOf(earlier.node, b: later.node, nodes: nodes), errs: errs)
-end 'refuseJoined'
+	return asWritten(c, p: p, ms: ms, a: table.itemAt(clashing, at: first), b: table.itemAt(clashing, at: second))
+end 'unjoinedValues'
+
+// refusesByItself tells what a value among parts that waits for its place has wrong whatever type the place gives, and is
+// whether one has: each is read with nothing expected, as an argument of call where that is one. It is told in place of a
+// join that refuses the values, which would hide it.
+function refusesByItself(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, call ast.NodeID, mutates errs diag.ErrorList) returns bool
+	for part in parts 'waiting'
+		if not part.waits.isSome() then continue 'waiting'
+		var told = diag.ErrorList.create(0)
+		readUnwanted(c, p: p, ms: ms, part: part, call: call, told: told)
+		var refused = false
+		for one in told 'told'
+			if needsPlaceType(one) then continue 'told'
+			errs.push(one.clone())
+			refused = true
+		end 'told'
+		if refused then return true
+	end 'waiting'
+	return false
+end 'refusesByItself'
 
 // clashingValues are the values of met that have a part at the place at, where their join was refused, in the order of the
 // names of their types, and the first written of those that have one name and one part.

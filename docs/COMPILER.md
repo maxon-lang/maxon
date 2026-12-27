@@ -8252,8 +8252,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   builds `from` them, a tuple in an array, a conditional, conditionals in one another, chained and grouped, a `match` and the
   arguments of a generic call, one function for each placement. Each accepted one prints what it holds, the values in the order they
   were drawn and, for each value that is no literal, a constant of it beside. The lane judges that the orders of one place are
-  accepted alike or refused with one code and in one text (but for the order its branches are named in, and not at a call, whose first
-  argument stands), that an accepted place has one type, that the array literal and the call agree on whether the values join and on
+  accepted alike or refused with one code and in one text (but for the order its branches are named in, and not at a call, whose
+  refusal names an argument), that an accepted place has one type, that the array literal and the call agree on whether the values join and on
   what, and so do the `match` and the conditionals in one another, that what is printed
   is what was drawn, under the interpreter and natively, and that no message names `erased`. A run of 12 seeds or more also fails where
   the checker accepts fewer than a third of the placements or none of a family's. A failing case is made smaller by a value, a wrap

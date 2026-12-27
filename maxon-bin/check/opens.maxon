@@ -48,6 +48,14 @@ type GivenJoin
 		return unheld.isSome() or apart.isSome()
 	end 'isRefused'
 
+	// refusal is the parts that no one type holds, numbers that share no alias before any others, or none where every part
+	// joined or only numbers that no word holds were met.
+	function refusal() returns Option with RefusedParts
+		if apart.isSome() then return Option.some(apart.clone().unwrap())
+		if unjoined.isSome() then return Option.some(unjoined.clone().unwrap())
+		return Option.none
+	end 'refusal'
+
 	function noteApart(mutates self, numbers ast.TypeIDList)
 		if not apart.isSome() then apart = Option.some(RefusedParts.make(at.clone(), parts: numbers.clone(), over: Joining.values))
 	end 'noteApart'
@@ -197,8 +205,8 @@ function joinWhole(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDLi
 		end 'shaped'
 		let covering = coveringPart(p, ms: ms, parts: parts, outer: outer, targetReads: targetReads)
 		if covering != ast.noType then return covering
-		// An interface value goes into no other interface. Where two meet, the first stands for a call, which refuses the
-		// others where they go.
+		// An interface value goes into no other interface, so two that meet join at nothing: the first stands until the join
+		// is refused, and no number is taken for what they join at.
 		for part in parts 'interfaces'
 			if not typeHasKind(p, ms: ms, t: part, kind: ast.TypeKind.interfaceTy) then continue 'interfaces'
 			join.noteClash(parts, over: Joining.values)
@@ -329,8 +337,9 @@ function standing(p ast.Project, ms ast.ModuleState, parts ast.TypeIDList) retur
 end 'standing'
 
 // joinDeclared is what declared arguments that give one type parameter parts join at, whatever their order: what joinWhole says.
-// Where they join at nothing one stands (standing), its messages filled from those it joins, and an argument that gave another
-// is refused where it goes. It is noType where there are none.
+// Where they join at nothing one stands (standing), its messages filled from those it joins, until the call is refused
+// (refusesUnjoined) or, of a frozen value beside its contents, the argument that does not go into it is. It is noType where
+// there are none.
 function joinDeclared(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeIDList, outer Goings, mutates join GivenJoin, mutates targetReads ast.TargetReads) returns ast.TypeID
 	if parts.isEmpty() then return ast.noType
 	var at = standing(p, ms: ms, parts: parts)
@@ -556,7 +565,7 @@ function openForm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'call'
 	// Inside another literal own is of the whole word, or of the whole float, which says nothing of the number.
 	let typed = ast.nodeType(c.typing, node: value)
-	if typeIsAnonInt(ms.types, reads: p.types, t: own) or ast.isNumberConstant(ms.types, reads: p.types, t: typed) then return rangeOfNumber(p, ms: ms, t: typed)
+	if typeIsAnonInt(ms.types, reads: p.types, t: own) or ast.isNumberConstant(ms.types, reads: p.types, t: typed) or ast.isSpannedFloat(ms.types, reads: p.types, t: typed) then return rangeOfNumber(p, ms: ms, t: typed)
 	let origin = ast.originOf(ms.types, reads: p.types, t: own)
 	if k == ast.NodeKind.byteStrLit and origin == p.builtins.arrayOrigin then return ast.arrayTypeOf(ms.types, reads: p.types, b: p.builtins, element: p.builtins.erasedTy)
 	var forms = ast.TypeIDList.create(0)
@@ -606,17 +615,22 @@ function partBeside(p ast.Project, ms ast.ModuleState, beside ast.TypeID, own as
 	return ast.typeArgAt(ms.types, reads: p.types, t: beside, index: index)
 end 'partBeside'
 
-// codepointed is own, the type of a value of the open form form, with the whole word at each part where the value writes a
-// character literal that form reads as its code point, a number.
-function codepointed(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, form ast.TypeID) returns ast.TypeID
+// LiteralDepth is how many literals a value stands in, of which more than one is told as two.
+typealias LiteralDepth = int(0 to 2)
+
+// codepointed is own, the type of a value of the open form form that stands inside depth literals, with a number at each
+// part where the value writes a character literal that form reads as its code point. That number is what a number written
+// there has: the range of itself in a literal that stands in no other, and the whole word deeper.
+function codepointed(p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, form ast.TypeID, depth LiteralDepth) returns ast.TypeID
 	if own == form or own == ast.noType then return own
 	if own == p.builtins.characterTy 'character'
-		return p.builtins.anon64Ty if ast.isIntType(ms.types, reads: p.types, t: form) else own
+		if not ast.isIntType(ms.types, reads: p.types, t: form) then return own
+		return form if depth <= 1 else p.builtins.anon64Ty
 	end 'character'
 	if isFunction(p, ms: ms, t: own) or not isOneShape(p, ms: ms, a: own, b: form) then return own
 	var args = ast.TypeIDList.create(0)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: own).typeArgs.count() 'args'
-		args.push(codepointed(p, ms: ms, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i), form: ast.typeArgAt(ms.types, reads: p.types, t: form, index: i)))
+		args.push(codepointed(p, ms: ms, own: ast.typeArgAt(ms.types, reads: p.types, t: own, index: i), form: ast.typeArgAt(ms.types, reads: p.types, t: form, index: i), depth: 2 if depth > 0 else 1))
 	end 'args'
 	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: own), args: args)
 end 'codepointed'
@@ -921,8 +935,8 @@ function formAt(given GivenArguments, slot Count) returns ast.TypeID
 end 'formAt'
 
 // fixDeclared fixes each of params, at args, that an argument with a declared type names, at what all of them join at, whatever
-// their order. Two named numbers that share no alias are refused (E3180).
-function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args ast.TypeIDList, mutates errs diag.ErrorList)
+// their order. refused takes each that they join at nothing.
+function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args ast.TypeIDList, mutates refused RefusedParams)
 	for (pi, param) in params.enumerated() 'params'
 		var join = GivenJoin.new()
 		var types = ast.TypeIDList.create(0)
@@ -933,7 +947,7 @@ function fixDeclared(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			end 'parts'
 		end 'given'
 		let at = joinDeclared(p, ms: ms, parts: types, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: c.reads)
-		if refusesApart(c, p: p, ms: ms, node: node, callee: callee, param: param, join: join, errs: errs) then return
+		noteRefused(param, join: join, refused: refused)
 		table.setItemAt(args, at: pi as Count, value: at)
 	end 'params'
 end 'fixDeclared'
@@ -952,18 +966,129 @@ function clashingPair(p ast.Project, mutates ms ast.ModuleState, parts ast.TypeI
 	return (0, 1)
 end 'clashingPair'
 
-// refusesApart refuses a call whose arguments give the type parameter param numbers that share no alias (E3180), which join
-// met, and is whether it did.
-function refusesApart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, param ast.TypeID, join GivenJoin, mutates errs diag.ErrorList) returns bool
-	if not join.apart.isSome() then return false
-	var named = join.apart.clone().unwrap().parts.clone()
-	named.sortBy(function(a ast.TypeID, b ast.TypeID) gives nameOfType(p, ms: ms, t: a).compare(nameOfType(p, ms: ms, t: b)))
-	let (first, second) = clashingPair(p, ms: ms, parts: named, over: Joining.values, outer: Goings.create(0), targetReads: c.reads)
-	let names = clashSorted(p, ms: ms, a: table.itemAt(named, at: first), b: table.itemAt(named, at: second))
-	let name = ast.typeEntry(ms.types, reads: p.types, t: param).name.clone()
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errNoCommonTypeArgument, msg: diag.noCommonTypeArgument(callee, param: name, first: table.itemAt(names, at: 0), second: table.itemAt(names, at: 1)), errs: errs)
-	return true
-end 'refusesApart'
+// RefusedParam is a type parameter of a call that the arguments give types of which no one type holds all: join is the parts
+// that refused it, and isApart whether they are numbers that share no alias.
+type RefusedParam
+	var param as ast.TypeID
+	var join as RefusedParts
+	var isApart as bool
+
+	static function make(param ast.TypeID, consumes join RefusedParts, isApart bool) returns Self
+		return Self{param: param, join: join, isApart: isApart}
+	end 'make'
+end 'RefusedParam'
+
+typealias RefusedParams = Array with RefusedParam
+
+// noteRefused adds param to refused where join refused what its arguments give it.
+function noteRefused(param ast.TypeID, join GivenJoin, mutates refused RefusedParams)
+	match consumes join.refusal() 'refusal'
+		some(parts) then refused.push(RefusedParam.make(param, join: parts, isApart: join.apart.isSome()))
+		none then return
+	end 'refusal'
+end 'noteRefused'
+
+// What a call's refusal says of two types that no one type holds: numbers of aliases, and any others.
+let whyApart = "share no alias they both implement"
+
+let whyUnheld = "have no type that holds both"
+
+// refusesUnjoined refuses a call of callee whose arguments give a type parameter types that no one type holds, one of
+// refused, and is whether it did. It names two of them as a literal does its values (unjoinedValues), at the later written.
+// What a value that waits for its parameter has wrong by itself is told instead (refusesByItself).
+function refusesUnjoined(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, refused RefusedParams, specs ast.ParamSpecList, ordered ast.NodeIDList, given GivenArguments, parts JoinedParts, mutates errs diag.ErrorList) returns bool
+	for each in refused 'refused'
+		let met = argumentValues(p, ms: ms, param: each.param, specs: specs, ordered: ordered, given: given)
+		let clashing = withoutHeldFrozen(p, ms: ms, met: met, join: each.join, targetReads: c.reads)
+		if clashing.isEmpty() then continue 'refused'
+		let (earlier, later) = unjoinedValues(c, p: p, ms: ms, refused: each.join, met: clashing)
+		// Messages of two instances are refused in words of their own, at the message (refusesArgumentsApart).
+		if messagesApart(p, ms: ms, a: earlier.own, b: later.own, how: Apart.twoInstances, targetReads: c.reads).isSome() then continue 'refused'
+		if refusesByItself(c, p: p, ms: ms, parts: parts, call: call, errs: errs) then return true
+		tellUnjoinedArguments(c, p: p, ms: ms, call: call, callee: callee, refused: each, earlier: earlier, later: later, ordered: ordered, errs: errs)
+		return true
+	end 'refused'
+	return false
+end 'refusesUnjoined'
+
+// argumentValues are the values that the arguments given give the type parameter param, one for each place where the type of
+// its parameter names it, each written by its argument.
+function argumentValues(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList, given GivenArguments) returns MetValues
+	var met = MetValues.create(0)
+	for each in given 'given'
+		if each.own == ast.noType then continue 'given'
+		let declared = table.itemAt(specs, at: each.slot).ty
+		let node = table.itemAt(ordered, at: each.slot)
+		let forms = partsGiven(p, ms: ms, param: param, declared: declared, arg: each.form)
+		for (i, own) in partsGiven(p, ms: ms, param: param, declared: declared, arg: each.own).enumerated() 'parts'
+			let form = rangeOfNumber(p, ms: ms, t: table.itemAt(forms, at: i as Count) if (i as Count) < forms.count() else own)
+			met.push(metValueOf(p, ms: ms, node: node, own: own, form: form))
+		end 'parts'
+	end 'given'
+	return met
+end 'argumentValues'
+
+// withoutHeldFrozen are the values of met whose join was refused at join: a frozen value whose contents another is does not
+// go into the type that the call chooses, and is refused where it goes, so it is left out, and none are left where the
+// others join.
+function withoutHeldFrozen(p ast.Project, mutates ms ast.ModuleState, met MetValues, join RefusedParts, mutates targetReads ast.TargetReads) returns MetValues
+	var types = ast.TypeIDList.create(0)
+	for value in met 'types'
+		types.push(value.partAt(p, ms: ms, at: join.at))
+	end 'types'
+	var held = MetValues.create(0)
+	var rest = ast.TypeIDList.create(0)
+	for (i, value) in met.enumerated() 'values'
+		let t = table.itemAt(types, at: i as Count)
+		if t == ast.noType or t == p.builtins.erasedTy then continue 'values'
+		if isFrozenType(p, ms: ms, t: t) and types.contains(ast.contentType(ms.types, reads: p.types, t: t)) then continue 'values'
+		held.push(value.clone())
+		rest.push(t)
+	end 'values'
+	if held.count() == met.count() then return held
+	var again = GivenJoin.new()
+	_ = joinWritten(p, ms: ms, parts: rest, over: join.over, outer: Goings.create(0), join: again, targetReads: targetReads)
+	return held if again.refusal().isSome() else MetValues.create(0)
+end 'withoutHeldFrozen'
+
+// tellUnjoinedArguments refuses the call of callee at the argument later, whose type and that of earlier no one type holds.
+function tellUnjoinedArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, refused RefusedParam, earlier MetValue, later MetValue, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	var types = ast.TypeIDList.create(0)
+	var nodes = ast.NodeIDList.create(0)
+	for node in ordered 'given'
+		if node == 0 then continue 'given'
+		nodes.push(node)
+		types.push(ast.nodeType(c.typing, node: node))
+	end 'given'
+	let names = clashSorted(p, ms: ms, a: earlier.own, b: later.own)
+	let first = table.itemAt(names, at: 0)
+	let second = table.itemAt(names, at: 1)
+	let other = argumentNamed(ms, call: call, node: earlier.node)
+	let given = familyName(p, ms: ms, t: earlier.own, named: clashTypes(p, ms: ms, a: earlier.own, b: later.own).first.clone())
+	let name = ast.typeEntry(ms.types, reads: p.types, t: refused.param).name.clone()
+	// Numbers that clash inside a tuple or an instance leave the values that hold them with no one type.
+	let why = whyApart if refused.isApart and refused.join.at.isEmpty() else whyUnheld
+	let text = diag.noCommonTypeArgument(callee, param: name, first: first, second: second, why: why, other: other, given: given)
+	var advice = joinAdvice(c, p: p, ms: ms, nodes: nodes, types: types, a: earlier.own, b: later.own)
+	// A type parameter is opaque in its body whatever the program makes of it, which the two names do not tell.
+	if typeHasKind(p, ms: ms, t: earlier.own, kind: ast.TypeKind.typeParam) != typeHasKind(p, ms: ms, t: later.own, kind: ast.TypeKind.typeParam) then advice = "{advice}: {diag.opaqueTypeParameterReason()}"
+	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: later.node), code: diag.errNoCommonTypeArgument, msg: "{text}{advice}", errs: errs)
+end 'tellUnjoinedArguments'
+
+// argumentNamed is how a refusal names the argument of call whose value is node: by its label, or by its place among the
+// arguments where it has none.
+function argumentNamed(ms ast.ModuleState, call ast.NodeID, node ast.NodeID) returns String
+	let args = ast.callExprArgsRef(ms.tree(), id: call)
+	for i in 0 upto ms.tree().listLen(args) 'args'
+		let arg = ms.tree().listAt(args, index: i) as ast.NodeID
+		if ast.argValue(ms.tree(), id: arg) != node then continue 'args'
+		let label = ast.argLabel(ms.tree(), id: arg)
+		if label != "" then return "'{label}'"
+		let place = i + 1
+		return "{place}"
+	end 'args'
+	panic("check: a refused value is no argument of its call")
+end 'argumentNamed'
 
 // fixPlaced fixes each of params, at args, that no declared argument named and an argument written for its place does, at what
 // the place of the call's result says of it, where the argument by itself is no value of that and can be read as one. A value
@@ -994,7 +1119,7 @@ end 'readsAs'
 // arguments give it (openDefault). One that they give a bare number alone is left to the bounds and to where the result
 // goes, and one that declared arguments fixed holds what the literals declare of it too (widenedDeclared). Those of parts
 // that give a parameter which they fix alone are joined there.
-function fixWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, callee String, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates parts JoinedParts, mutates args ast.TypeIDList, mutates errs diag.ErrorList)
+function fixWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates parts JoinedParts, mutates args ast.TypeIDList, mutates refused RefusedParams)
 	for (pi, param) in params.enumerated() 'params'
 		let index = pi as Count
 		if isWhollyFixed(p, ms: ms, arg: table.itemAt(args, at: index)) 'fixed'
@@ -1003,13 +1128,25 @@ function fixWritten(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		end 'fixed'
 		var join = GivenJoin.new()
 		let at = openDefault(p, ms: ms, param: param, specs: specs, given: given, from: table.itemAt(args, at: index), join: join, targetReads: c.reads)
-		if refusesApart(c, p: p, ms: ms, node: node, callee: callee, param: param, join: join, errs: errs) then return
+		noteRefused(param, join: join, refused: refused)
 		if at == ast.noType or not nameable(p, ms: ms, t: at) then continue 'params'
 		holdFilled(p, ms: ms, given: given, at: at)
 		table.setItemAt(args, at: index, value: bareRange(p, ms: ms, t: at))
 		markJoined(p, ms: ms, parts: parts, specs: specs, param: param)
 	end 'params'
 end 'fixWritten'
+
+// narrowSpanned fixes each of params, at args, that is a float which no alias names at the alias that the array literal of
+// what the arguments give it is of: a float that is computed or chosen among the arguments of declared types is fitted to
+// that alias where it holds every number that no alias names.
+function narrowSpanned(p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, given GivenArguments, mutates args ast.TypeIDList, mutates targetReads ast.TargetReads)
+	for (pi, param) in params.enumerated() 'params'
+		if not typeIsAnonFloat(ms.types, reads: p.types, t: table.itemAt(args, at: pi as Count)) then continue 'params'
+		var join = GivenJoin.new(ofValues: true)
+		let at = joinedAt(p, ms: ms, param: param, specs: specs, given: given, from: ast.noType, outer: goingsOf(p, ms: ms, param: param, specs: specs, given: given), join: join, targetReads: targetReads)
+		if not join.isRefused() and not join.refusal().isSome() and typeIsNamedFloat(ms.types, reads: p.types, t: at) then table.setItemAt(args, at: pi as Count, value: at)
+	end 'params'
+end 'narrowSpanned'
 
 // markJoined marks each of parts, arguments of a call for the parameters specs, that gives the type parameter param, which
 // nothing but such arguments fixes, as one that joins the others (JoinedPart.joined).
@@ -1110,7 +1247,8 @@ function openDefault(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID
 		if each.own == ast.noType then continue 'given'
 		let declared = table.itemAt(specs, at: each.slot).ty
 		let expected = ast.substituteType(ms.types, reads: p.types, t: declared, params: fixes, args: forms)
-		let own = codepointed(p, ms: ms, own: each.own, form: each.form)
+		// An argument stands in no literal of its own.
+		let own = codepointed(p, ms: ms, own: each.own, form: each.form, depth: 0)
 		let whole = filledForm(p, ms: ms, form: expected, own: own)
 		filled.append(partsGiven(p, ms: ms, param: param, declared: declared, arg: whole))
 		let numbered = filledForm(p, ms: ms, form: each.form, own: own, spansWords: true)

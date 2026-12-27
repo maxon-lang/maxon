@@ -2239,7 +2239,11 @@ A call infers `T` from its arguments, whichever is written first:
   [`implements`](#subtypes-with-implements), and two with none are **E3180**. All the arguments are joined at once: a value
   and an interface it implements give the interface, an enum beside an alias that holds its numbers, or beside values
   that share such an alias, gives the alias, and function values give a function type that takes what each of them
-  takes. An interface value goes into no other interface.
+  takes. An interface value goes into no other interface. A float that no alias names, computed or chosen by a
+  conditional, is fitted to the alias of the others where that holds it, and a character literal inside a literal beside
+  integers is its code point, as in an array.
+- Arguments that no one type holds are **E3180**, at the later written of two of them, the same two in every order; an
+  argument that is wrong by itself is reported instead.
 - A [frozen value](#frozen-values) given to a `let` parameter declared `T` is lent as `T`, so beside an owned value, or
   a literal, the call gives the owned type. Beside an owned value, a `consumes` or `mutates` parameter refuses a frozen
   one (**E3197**), and a frozen value inside an argument, as an element of a tuple or of an array, is refused

@@ -1195,11 +1195,11 @@ The compiler reports it as:
 
 ### E3180 — `genericArgumentsHaveNoCommonType`
 
-The arguments of a generic call give one type parameter types that share no alias they both implement.
+The arguments of a generic call give one type parameter types that no one type holds: aliases that share none they all implement, two interfaces, or two instances of one type. Pass values that one type holds, or cast one.
 
 The compiler reports it as:
 
-- `the arguments of '{callee}' give type parameter '{param}' no one type: '{first}' and '{second}' share no alias they both implement`
+- `the arguments of '{callee}' give type parameter '{param}' no one type: '{first}' and '{second}' {why}, and argument {other} gives '{given}'`
 
 ### E3182 — `namespaceDirectoryNotNameable`
 

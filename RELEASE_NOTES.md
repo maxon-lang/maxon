@@ -160,6 +160,12 @@ release's version as its heading when the release is cut.
   states its parameters and no result, after a function that returns an alias, gives what its body gives.
   Fix: write the type with a typed head (`Prices from [1.5, price]`), or cast the value
   (`var v = (price if c else amount) as FullRangeFloat`).
+- A float that no alias names and that a conditional chooses between constants is fitted to the alias beside it, where
+  that holds it, in the parts of a tuple of a literal and among the arguments of a call too: with
+  `let k = 3.5 if c else 0.5`, `[(k, 1), (price(), 1)]` holds `(Price, ...)` and `larger(k, b: price())` gives a `Price`,
+  where 0.7.0 gave `FullRangeFloat`. A use that needs the wider type is `E3005`.
+  Fix: cast the value of the alias beside the float (`[(k, 1), (price() as FullRangeFloat, 1)]`,
+  `larger(k, b: price() as FullRangeFloat)`).
 - Values of two aliases that share no ancestor have no one type whatever stands beside them: with `amount` and `other` of two
   such aliases, `[amount, 500, other]` is `E3005`, a `match` whose arms give the three is `E3005`, and
   `amount if a else (500 if b else other)` is `E2028`. So is a value that may be negative beside values of two subtypes of an

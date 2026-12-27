@@ -466,7 +466,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-sync.maxon:12:9: argument type mismatch for 'other': expected 'Narrow', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
+error E3180: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-sync.maxon:12:25: the arguments of 'inner' give type parameter 'T' no one type: 'Narrow' and 'T' have no type that holds both, and argument 1 gives 'Narrow': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async -->
@@ -495,7 +495,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async.maxon:13:16: argument type mismatch for 'other': expected 'Narrow', got 'type parameter': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
+error E3180: specs/regions-byref-types/a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async.maxon:13:32: the arguments of 'inner' give type parameter 'T' no one type: 'Narrow' and 'T' have no type that holds both, and argument 1 gives 'Narrow': a generic body is compiled ONCE, against the declaration view, so a type parameter is an opaque machine word here and nothing has fixed what it points at — this is refused even where every 'with' in the program binds it to that very type. Declare the place at the type parameter too, or make the call from a concrete instantiation, where the type argument is known
 ```
 
 <!-- test: a-type-parameter-by-reference-handed-on-to-a-wider-formal-is-refused-in-the-body-and-at-the-caller-sync -->

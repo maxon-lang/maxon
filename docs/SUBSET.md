@@ -1734,7 +1734,9 @@ end 'wrap'
 
   1. **From the arguments with a declared type**: every argument but a literal and a call that only literals fixed (4). Where several name one parameter, all of them
      are joined at once. Numbers give the nearest alias that all implement, and `E3180` where they share none; a float that
-     no alias names and one of an alias give `FullRangeFloat`, or the alias where it holds both. Function values called alike
+     no alias names, computed or chosen by a conditional, beside one of an alias gives the alias where it holds every number
+     that no alias names, as in a literal of them, and `FullRangeFloat` otherwise (`pick(k, b: price())` over a
+     `let k = 3.5 if c else 0.5` gives `Price`). Function values called alike
      give, at each parameter, the type that each of them takes, and for the result the type that holds what each gives
      (`function(int(0 to 10))`, `function(int(5 to 20))` and `function(int(6 to 8))` give `function(int(6 to 8))`). Any
      others give the one among them that all the others go into: an interface beside a conformer, a runtime-sized fixed array
@@ -1742,10 +1744,15 @@ end 'wrap'
      share, beside an enum whose numbers it holds, a case written as the argument by its own number, and `T` beside a `frozen
      with T` where each argument that gives the frozen value is the whole argument of a `let` parameter, which is lent it, a
      literal beside such a value being read as `T`. A frozen value that a parameter consumes or changes, or that is a part of
-     an argument, does not go into `T`, and arguments that are all frozen give `frozen with T`. Where there is none the
-     arguments do not join: the first interface among them stands, or else the first, a `T` standing in place of a `frozen
-     with T`, and an argument that does not go into it is refused where it goes. An interface value goes into no other
-     interface, so two interfaces never join.
+     an argument, does not go into `T`, and is refused where it goes beside what it holds, which gives `T`; arguments that
+     are all frozen give `frozen with T`. An interface value goes into no other interface, so two interfaces never join.
+
+     Where there is none the arguments do not join, and the call is refused (`E3180`) as a literal of them is: at the later
+     written of two of them, the same two in every order, naming the type parameter and the argument that gives the other
+     type. An argument that is wrong by itself (an undefined name, a missing member) is reported instead, and a closure
+     that names no type for its parameters is refused for that only where the others join. A literal beside an argument of
+     a declared type is no part of this join: it is built as `T` (4) and refused where it is written. An argument whose
+     parameter no other shares the type parameter of is told what was expected of it.
   2. **From the bounds.** A type parameter that a bound binds an associated type to (`where T implements Base with X`) is fixed
      by the conformances the call's module sees of the argument's type, when they give one binding that agrees with the
      arguments already fixed; where two modules give it two, the bound leaves `X` open, and where the result goes, or an
@@ -1781,7 +1788,8 @@ end 'wrap'
   argument beside a float one, and bare numbers beside an argument that names the parameter only in what a function takes or
   gives, a closure, fix nothing.
 
-  A character literal that a part of a literal writes beside integers is its code point, as in an array.
+  A character literal that a part of a literal writes beside integers is its code point, as in an array: `both(['c'], b: [t])`
+  over a `t` of an `int(0 to 50)` gives an array of `int(0 to 99)`.
 
   A literal argument, or such a call, that is no value of its parameter's type once the type arguments are fixed is typed again
   as where that type is written: `exchange(e, value: ("food", 12))` over an `e` of `(String, Amount)`. Of several that do not go
@@ -2846,7 +2854,8 @@ over an `amt()` of `int(0 to 100)` and a `b` of the same is an `Array with int(0
 read again for an interface result gives its value in one, and what does not go is refused (`E3005`, `E3009` for a float into an
 integer). Elements that no one type holds are refused at the later written of two of them, the same two in every order: "the elements of
 this literal are 'A' and 'B', and no one type holds both" (`E3005`; "or cast one" for numbers of two aliases; "no common integer type" for
-a negative number and one above `i64.max`; two instances of a generic service's messages name both). A generic service's message that no
+a negative number and one above `i64.max`; two instances of a generic service's messages name both), unless an element is wrong by itself,
+which is reported instead. A generic service's message that no
 instance types takes the instance that another element names, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot

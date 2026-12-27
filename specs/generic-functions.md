@@ -26,7 +26,8 @@ end 'larger'
 A call never names `T`: it is inferred from the arguments whose parameters are declared `T`.
 
 - Arguments of one alias give that alias. Two different aliases give their nearest common ancestor under
-  `implements`; two aliases with no common ancestor are refused (**E3180**).
+  `implements`; two aliases with no common ancestor are refused (**E3180**), as are any other arguments that no one type
+  holds.
 - An argument with no alias — a literal, an arithmetic result over literals — adopts the alias of the
   other arguments, so `larger(xs.count(), b: 3)` is an `ElementIndex` and `larger(2 + 2, b: 4)` a plain
   `int`. A float literal is a `float`.
@@ -209,7 +210,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3180: <fragment>:16:10: the arguments of 'larger' give type parameter 'T' no one type: 'Apples' and 'Oranges' share no alias they both implement
+error E3180: specs/generic-functions/error.sibling-aliases-with-no-common-ancestor.maxon:16:23: the arguments of 'larger' give type parameter 'T' no one type: 'Apples' and 'Oranges' share no alias they both implement, and argument 1 gives 'Apples'
 ```
 
 <!-- test: error.two-files-same-range-limits-give-no-one-type -->
@@ -265,7 +266,7 @@ end 'main'
 ```maxoncstderr
 error E3167: a/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:6:18: exported field 'a.Ha.v' names unexported typealias 'Limit' in its type
 error E3167: b/specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:17:18: exported field 'b.Hb.v' names unexported typealias 'Limit' in its type
-error E3180: specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:42:11: the arguments of 'larger' give type parameter 'T' no one type: 'a.Limit' and 'b.Limit' share no alias they both implement
+error E3180: specs/generic-functions/error.two-files-same-range-limits-give-no-one-type.maxon:42:36: the arguments of 'larger' give type parameter 'T' no one type: 'a.Limit' and 'b.Limit' share no alias they both implement, and argument 1 gives 'a.Limit'
 ```
 
 <!-- test: error.a-record-that-is-not-equatable -->
