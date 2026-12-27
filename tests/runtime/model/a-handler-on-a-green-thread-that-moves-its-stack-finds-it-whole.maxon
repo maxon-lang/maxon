@@ -1,0 +1,277 @@
+// A green thread moves its stack again and again while its own thread's signals come at each step of a move: at an entry check where
+// stacks move, as the stack grows, and as a park shrinks it. A timer of the thread's processor time sends each signal at a step of a
+// move that the run's random bytes pick, so that the seeds of a search go over every step. At that signal the handler takes a sample, as
+// the profiler's does, calls a door to the worker's stack, and asks the green thread to stop, as the monitor does. A sample that has
+// callers ends with those of the code that moves, the record of where the thread left its stack is of the stack that the green thread
+// has, the door stays on the stack it was called on, and every sum over a moved stack is right.
+// with: runtime/cpuprofiles
+// with: runtime/frames
+// with: runtime/looks
+// with: runtime/moves
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> a green thread stopped as its stack moved: every sum is right
+// model-harness: processors 1 2, steps 427082, moves 1000000
+
+// How many entry checks of a thread lie between two moves of the mode's: more than a run makes but where the test counts them up.
+let testEvery = 1000000 as Count
+
+// The words the mover and its handler share: whether the mover is below the callers that it has told of, its timer, the span of its
+// stack as the timer was set, how many those callers are, whether a signal has been looked into since then, whether another has been
+// answered, the callers, and the last sample.
+let testBelowOffset = 0 as Count
+
+let testTimerOffset = 8 as Count
+
+let testWantedOffset = 16 as Count
+
+let testSpanOffset = 24 as Count
+
+let testHeardOffset = 32 as Count
+
+let testAnsweredOffset = 40 as Count
+
+let testReturnsOffset = 48 as Count
+
+let testMostReturns = 16 as Count
+
+let testFramesOffset = testReturnsOffset + testMostReturns * wordBytes
+
+let testRoomBytes = testFramesOffset + mxcpuMostFrames * wordBytes
+
+// How many calls lie above the sweep, whose returns each sample holds.
+let testCallers = 4 as Count
+
+// How many calls lie below the call whose check moves the stack, and their sum.
+let testLevels = 3 as Count
+
+let testSum = testLevels * (testLevels + 1) / 2
+
+// How many calls with a frame of a page hold more than a first stack.
+let testGrownLevels = 4 as Count
+
+let testGrownBytes = 4096 as Count
+
+// How many signals each kind of move is given.
+let testArms = 8 as Count
+
+// A time that no move takes, which the timer is set to where how long one takes is measured.
+let testLongNanos = 100000000 as Count
+
+// Which move the timer is set before.
+let testAtCheck = 0 as Count
+
+let testAtGrowth = 1 as Count
+
+let testAtPark = 2 as Count
+
+function main() returns ExitCode
+	#if os(Linux)
+		let scheduler = schedulerOfThread()
+		testHoldsChange(scheduler, clear: 0, add: testHoldNoPreempt)
+		if not setAction(profileSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, blocked: signalSetBit(preemptionSignal)) then panic("the action was not taken")
+		let room = keep(testRoomBytes)
+		let before = stackMoves(scheduler)
+		if before == 0 then moveStacksReady(scheduler, moves: testEvery)
+		emptyStackCaches(scheduler)
+		__Raw.storeWord(greenCurrent(), offset: greenShrinkAtOffset, value: neverShrinks)
+		testRun(room, at: testAtCheck)
+		testRun(room, at: testAtGrowth)
+		// The stacks that growth leaves now go to the processor's cache.
+		// Between the two, a check of main's would find the room it asks for and no mode that says why it came.
+		let limit = stackLimit(switchedStackSpan(greenCurrent()))
+		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: 0)
+		_ = __Raw.setStackLimit(limit)
+		emptyStackCaches(scheduler)
+		testRun(room, at: testAtPark)
+		__Raw.storeRelease(scheduler, offset: schedMoveStacksOffset, value: before)
+		print("a green thread stopped as its stack moved: every sum is right\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux)
+	function testRun(room Count, at Count)
+		fillWords(room, bytes: testRoomBytes, word: 0)
+		let mover = greenSpawn(__Raw.codeAddress("testMover"))
+		greenSetArgument(mover, index: 0, value: room)
+		greenSetArgument(mover, index: 1, value: at)
+		greenReady(mover)
+		_ = greenAwait(mover)
+	end 'testRun'
+
+	// testMover keeps its thread, whose signals it sets and whose handler's code it gives.
+	function testMover(g Count) returns Count
+		let room = greenArgument(g, index: 0)
+		let at = greenArgument(g, index: 1)
+		_ = schedPin()
+		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: room)
+		__Raw.storeWord(room, offset: testTimerOffset, value: threadTimerMade())
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testStops"))
+		if testCalling(testCallers, room: room, at: at) != testCallers then panic("a caller of the sweep's is lost")
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+		_ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
+		schedUnpin()
+		return 0
+	end 'testMover'
+
+	function testCalling(left Count, room Count, at Count) returns Count
+		if left == 0 'sweeps'
+			testSweep(room, at: at)
+			return 0
+		end 'sweeps'
+		return __Raw.wrappingAdd(testCalling(__Raw.wrappingSub(left, right: 1), room: room, at: at), right: 1)
+	end 'testCalling'
+
+	// testSweep measures how long a move takes, and then sets the timer to a time within that before each of the next ones.
+	function testSweep(room Count, at Count)
+		// The frame's address is a plain word, which no move changes: no move of the mode's is due for long after this.
+		__Raw.storeWord(__Raw.threadContext(), offset: contextMoveChecksOffset, value: 0)
+		testToldCallers(room, frame: callersFrame())
+		__Raw.storeRelease(room, offset: testBelowOffset, value: set)
+		let takes = testMoved(room, at: at, nanos: testLongNanos)
+		if takes == testLongNanos then panic("a move took longer than the timer was set to")
+		for _ in 0 upto testArms 'arms'
+			_ = testMoved(room, at: at, nanos: __Raw.wrappingAdd(testRandom(takes), right: 1))
+		end 'arms'
+		__Raw.storeRelease(room, offset: testBelowOffset, value: unset)
+	end 'testSweep'
+
+	// testMoved has the stack move once with the timer set before it, and gives how much of the timer's time had run when all was over.
+	function testMoved(room Count, at Count, nanos Count) returns Count
+		let g = greenCurrent()
+		let timer = __Raw.loadWord(room, offset: testTimerOffset)
+		let every = stackMoves(schedulerOfThread())
+		if at == testAtGrowth then testShrinks(g)
+		if at == testAtPark and testGrown(testGrownLevels) != testSum then panic("a sum over a stack that was moved is wrong")
+		// An ask that was refused has the next move of the mode's wait for it.
+		__Raw.storeRelease(g, offset: greenPreemptOffset, value: unset)
+		__Raw.storeWord(room, offset: testSpanOffset, value: switchedStackSpan(g))
+		__Raw.storeRelease(room, offset: testHeardOffset, value: unset)
+		__Raw.storeRelease(room, offset: testAnsweredOffset, value: unset)
+		var sum = testSum
+		_ = threadTimerSet(timer, nanos: nanos)
+		if at == testAtCheck 'check'
+			__Raw.storeWord(__Raw.threadContext(), offset: contextMoveChecksOffset, value: __Raw.wrappingSub(every, right: 1))
+			sum = testDescend(testLevels)
+		end 'check' else if at == testAtGrowth 'grows'
+			sum = testGrown(testGrownLevels)
+		end 'grows' else 'shrinks'
+			testShrinks(g)
+		end 'shrinks'
+		let left = testLeft(timer)
+		_ = threadTimerSet(timer, nanos: 0)
+		if sum != testSum then panic("a sum over a stack that was moved is wrong")
+		return __Raw.wrappingSub(nanos, right: left)
+	end 'testMoved'
+
+	// testLeft is what is left of the time of a timer that was set below a second, in nanoseconds.
+	function testLeft(timer Count) returns Count
+		let left = __Raw.frameBuffer(linuxItimerspecBytes)
+		if failed(__Raw.syscall2(linuxSysTimerGettime, arg1: timer, arg2: left)) then panic("the timer was not read")
+		return __Raw.loadWord(left, offset: linuxItimerspecValueOffset + wordBytes)
+	end 'testLeft'
+
+	// testRandom is a number below a bound, from the random bytes of the system.
+	function testRandom(below Count) returns Count
+		let word = __Raw.frameBuffer(wordBytes)
+		if failed(__Raw.syscall3(linuxSysGetrandom, arg1: word, arg2: wordBytes, arg3: 0)) then panic("no random bytes")
+		return try __Raw.loadWord(word, offset: 0) mod below otherwise panic("a number below none")
+	end 'testRandom'
+
+	// testShrinks gives up what the green thread does not use of its stack, as a park does before it leaves the thread.
+	function testShrinks(g Count)
+		shrinkStack(__Raw.loadAcquire(schedulerOfThread(), offset: schedClockOffset), g: g)
+	end 'testShrinks'
+
+	// testToldCallers puts the returns above the frame of its caller in the room, up to the green thread's start, which no sample has.
+	function testToldCallers(room Count, frame Count)
+		let told = __Raw.wrappingAdd(room, right: testReturnsOffset)
+		let found = runningFrames(frame, into: told, most: testMostReturns)
+		var wanted = 0 as Count
+		while wanted < found and not isStubStart(__Raw.loadWord(told, offset: frameWordsBytes(wanted)), start: traceFactsGreenStartOffset) 'callers'
+			wanted = __Raw.wrappingAdd(wanted, right: 1)
+		end 'callers'
+		__Raw.storeWord(room, offset: testWantedOffset, value: wanted)
+	end 'testToldCallers'
+
+	// testDescend calls itself, so it keeps its check in every link.
+	function testDescend(n Count) returns Count
+		if n == 0 then return 0
+		return __Raw.wrappingAdd(testDescend(__Raw.wrappingSub(n, right: 1)), right: n)
+	end 'testDescend'
+
+	// testGrown is testDescend of testLevels under frames that no first stack holds.
+	function testGrown(levels Count) returns Count
+		if levels == 0 then return testDescend(testLevels)
+		let grown = __Raw.frameBuffer(testGrownBytes)
+		__Raw.storeWord(grown, offset: 0, value: levels)
+		let sum = testGrown(__Raw.wrappingSub(levels, right: 1))
+		if __Raw.loadWord(grown, offset: 0) != levels then return 0
+		return sum
+	end 'testGrown'
+
+	// testStops is the code that the mover's thread calls at each of its signals.
+	function testStops(signalContext Count)
+		let context = __Raw.threadContext()
+		let room = __Raw.loadWord(context, offset: contextTestArgumentOffset)
+		let g = __Raw.loadWord(context, offset: contextGreenOffset)
+		if g == noGreen then return
+		// The monitor sends its preemption signal too, at any time, and under a clock that jumps it asks again at each of its rounds, so
+		// that answering each would leave the mover few steps to run in. In each arm one of its signals is answered. The next is not, and
+		// its claim of the thread stays, so that it sends no more until the timer's handler gives the claim back.
+		if __Raw.loadAcquire(room, offset: testHeardOffset) == set or testLeft(__Raw.loadWord(room, offset: testTimerOffset)) != 0 'unheard'
+			if __Raw.loadAcquire(room, offset: testAnsweredOffset) == unset 'first'
+				__Raw.storeRelease(room, offset: testAnsweredOffset, value: set)
+				preemptSignal(signalContext)
+			end 'first'
+			return
+		end 'unheard'
+		__Raw.storeRelease(room, offset: testHeardOffset, value: set)
+		testSamples(context, g: g, registers: signalContext, room: room)
+		let moving = __Raw.loadAcquire(context, offset: contextMovingOffset)
+		if moving == stackChanges and not testRecordWhole(context, g: g) then panic("the record of where the thread left its stack is of another stack than the green thread has")
+		_ = __Raw.onWorkerStack(__Raw.codeAddress("testStayed"), arg1: context)
+		let moved = switchedStackSpan(g) != __Raw.loadWord(room, offset: testSpanOffset)
+		// An ask that is pending before a move of the mode's has begun would have it wait, so none is made until one has.
+		if moving != stackStays or moved then __Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+		preemptSignal(signalContext)
+	end 'testStops'
+
+	// testSamples takes a sample as the profiler's handler does, and holds one that has the green thread's calls to the callers told.
+	function testSamples(context Count, g Count, registers Count, room Count)
+		let frames = __Raw.wrappingAdd(room, right: testFramesOffset)
+		var count as Count
+		let flags = sampleStack(context, registers: registers, into: frames, count: count)
+		if flags != 0 or __Raw.loadAcquire(room, offset: testBelowOffset) != set then return
+		// The scheduler's calls are made while the thread names the green thread still, and a sample of one is of the scheduler's.
+		let ofGreen = leftGreenStack(context, g: g) if recordedCall(context) else onStackOf(g, address: stoppedStackPointer(registers))
+		if not ofGreen then return
+		let wanted = __Raw.loadWord(room, offset: testWantedOffset)
+		if count <= wanted then panic("a sample's walk in a handler is torn: it has fewer calls than lie above the code that moves")
+		let above = __Raw.wrappingSub(count, right: wanted)
+		for i in 0 upto wanted 'callers'
+			if __Raw.loadWord(frames, offset: frameWordsBytes(__Raw.wrappingAdd(above, right: i))) != __Raw.loadWord(room, offset: __Raw.wrappingAdd(testReturnsOffset, right: frameWordsBytes(i))) then panic("a sample's walk in a handler is torn: its calls do not end with those above the code that moves")
+		end 'callers'
+	end 'testSamples'
+
+	// testRecordWhole is whether the thread's record, where it tells of a place, tells of one on the stack that the green thread has.
+	function testRecordWhole(context Count, g Count) returns bool
+		if not recordedCall(context) then return true
+		let record = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
+		return onStackOf(g, address: __Raw.loadWord(record, offset: systemRecordSpOffset)) and onStackOf(g, address: __Raw.loadWord(record, offset: systemRecordFpOffset))
+	end 'testRecordWhole'
+
+	// testStayed ends the program where the door from the handler left the handler's stack. The stack that it then went to holds
+	// the frames of the code that the signal stopped, so nothing returns from there.
+	function testStayed(context Count) returns Count
+		if not inHandler(context) 'left'
+			writeText(standardError(), text: "a door in a handler left the stack that it was called on\n")
+			__Raw.exitProcess(1)
+		end 'left'
+		return 0
+	end 'testStayed'
+#endif

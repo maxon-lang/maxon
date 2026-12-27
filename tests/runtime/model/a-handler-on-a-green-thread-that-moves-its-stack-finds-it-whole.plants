@@ -1,0 +1,46 @@
+# The faults that a-handler-on-a-green-thread-that-moves-its-stack-finds-it-whole.maxon must find.
+# docs/COMPILER.md ("fuzz --scheduler", the plants of a harness) says how a row is read.
+
+# A door takes the ends of the stack from two words of the record, which a move writes one after the other: a handler's frame,
+# above both ends of a new stack, is on it while one of them is written.
+row both-ends-of-a-stack-read-from-two-words
+file maxon-bin/backend/workerstack.maxon
+red a door in a handler left the stack that it was called on
+seeds 2000
+-	return DoorBounds.span(greenSwitchOffset + stackRecordSpanOffset)
++	return DoorBounds.ends(greenSwitchOffset + switchStackLowOffset, high: greenSwitchOffset + switchStackBaseOffset)
+
+# A stop changes a return of a stack that a move has copied already, which the green thread no longer runs on.
+row a-stop-that-does-not-look-whether-a-move-is-under-way
+file runtime/green.maxon
+red a green thread finished with a changed return on its stack
+seeds 2000
+-	if __Raw.loadAcquire(context, offset: contextMovingOffset) != stackStays then return preemptCountUnsafeOffset
+
+# A move gives the pages of the old stack back while the record of where the thread left it still tells of a place on it, which a
+# sample walks and reads as zeros. closeStack goes on to guard the pages, at which the walk would fault with a report that does not
+# name it, so the row plants the giving back alone.
+row the-old-stack-given-back-before-its-last-reader-let-go
+file runtime/stacks.maxon
+red a sample's walk in a handler is torn
+seeds 2000
+-		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
++		if stackMoves(__Raw.loadWord(context, offset: contextSchedulerOffset)) != 0 then _ = unusedPages(spanLow(switchedStackSpan(g)), bytes: spanBytes(switchedStackSpan(g)))
++		let slot = __Raw.loadWord(g, offset: greenReturnSlotOffset)
+
+# A sample walks a record half of which names the old stack and half the new one.
+row neither-the-look-nor-the-flag-holds-a-walk-off-a-record-that-changes
+file runtime/stacks.maxon
+red a sample's walk in a handler is torn
+seeds 2000
+-		__Raw.storeRelease(context, offset: contextMovingOffset, value: stackChanges)
+-		// The place that the green thread left its stack at tells nothing until it is on the new one, with all that goes with it.
+-		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: 0)
+
+# The record tells of a place while its stack pointer and its frame pointer are being moved to the new stack.
+row the-record-tells-of-a-place-while-it-changes
+file runtime/stacks.maxon
+red the record of where the thread left its stack is of another stack than the green thread has
+seeds 2000
+-		// The place that the green thread left its stack at tells nothing until it is on the new one, with all that goes with it.
+-		__Raw.storeRelease(system, offset: systemRecordPcOffset, value: 0)
