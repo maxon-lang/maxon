@@ -1,0 +1,126 @@
+// What an `only:` leaves of the constants of included headers, as it is said: how many of each header, and patterns that give
+// the names of the most of them.
+
+// mostPatterns is how many patterns are said of one header.
+let mostPatterns = 3 as Count
+
+// NameGroup are the names that share a key.
+type NameGroup
+	var key as String
+	var names as StringArray
+
+	static function of(key String, name String) returns NameGroup
+		return NameGroup{key: key.clone(), names: [name.clone()]}
+	end 'of'
+
+	// pattern is the name where all are of one, as a macro and an enumerator may be, and otherwise what all start with, up to
+	// its last `_`, and any rest.
+	function pattern() returns String
+		let first = table.itemAt(names, at: 0).clone()
+		var isOneName = true
+		var shared = first.byteLength()
+		for name in names 'names'
+			if name != first then isOneName = false
+			var at = 0 as Count
+			while at < shared and at < name.byteLength() and name.byteAt(at) == first.byteAt(at) 'same'
+				at = table.successor(at)
+			end 'same'
+			shared = at
+		end 'names'
+		if isOneName then return first
+		// Names that differ and share a key share the `_` that ends it.
+		while first.byteAt(table.predecessor(shared)) != '_' 'word'
+			shared = table.predecessor(shared)
+		end 'word'
+		return "{first.sliceBytes(0, endPos: shared)}*"
+	end 'pattern'
+end 'NameGroup'
+
+typealias NameGroups = Array with NameGroup
+
+// wordOf is a name up to the first `_` past those that it starts with, that one included, or the whole of one with no other.
+function wordOf(name String) returns String
+	var at = 0 as Count
+	while at < name.byteLength() and name.byteAt(at) == '_' 'leading'
+		at = table.successor(at)
+	end 'leading'
+	while at < name.byteLength() 'word'
+		if name.byteAt(at) == '_' then return name.sliceBytes(0, endPos: table.successor(at)).clone()
+		at = table.successor(at)
+	end 'word'
+	return name.clone()
+end 'wordOf'
+
+// groupsOf puts together the names that keyOf gives one key, the groups in the order of their first names.
+function groupsOf(keys StringArray, names StringArray) returns NameGroups
+	var groups = NameGroups.create(0)
+	var places = table.StringMap.new() as table.StringMap with Count
+	for (i, key) in keys.enumerated() 'keys'
+		let name = table.itemAt(names, at: i as Count).clone()
+		var slot as Count
+		if places.find(key, slot: slot) 'held'
+			(try groups.get(places.valueAt(slot)) otherwise panic("safeffigen: a group past the last one")).names.push(name)
+			continue 'keys'
+		end 'held'
+		places.insert(key.clone(), value: groups.count())
+		groups.push(NameGroup.of(key, name: name))
+	end 'keys'
+	return groups
+end 'groupsOf'
+
+// GroupSize is a group's number among those of a list and how many names it holds.
+type GroupSize
+	var group as Count
+	var size as Count
+
+	static function make(group Count, size Count) returns GroupSize
+		return GroupSize{group: group, size: size}
+	end 'make'
+end 'GroupSize'
+
+typealias GroupSizes = Array with GroupSize
+
+typealias GroupOrder = Array with Count
+
+// largestFirst are the numbers of the groups, the one of the most names first and those of as many in their order.
+function largestFirst(groups NameGroups) returns GroupOrder
+	var sizes = GroupSizes.create(0)
+	for (at, held) in groups.enumerated() 'groups'
+		sizes.push(GroupSize.make(at as Count, size: held.names.count()))
+	end 'groups'
+	sizes.sortBy(function(a GroupSize, b GroupSize) gives table.countOrder(a.group, b: b.group) if a.size == b.size else table.countOrder(b.size, b: a.size))
+	var order = GroupOrder.create(0)
+	for held in sizes 'sizes'
+		order.push(held.group)
+	end 'sizes'
+	return order
+end 'largestFirst'
+
+// leftOfHeader is what is said of the names that one header leaves.
+function leftOfHeader(path String, names StringArray) returns LeftConstantHeader
+	var words = StringArray.create(0)
+	for name in names 'names'
+		words.push(wordOf(name))
+	end 'names'
+	let groups = groupsOf(words, names: names)
+	var patterns = StringArray.create(0)
+	var given = 0 as Count
+	for at in largestFirst(groups) 'groups'
+		if patterns.count() == mostPatterns then break 'groups'
+		let group = try groups.get(at) otherwise panic("safeffigen: a group past the last one")
+		patterns.push(group.pattern())
+		given = target.sum(given, b: group.names.count())
+	end 'groups'
+	return LeftConstantHeader.make(ast.lastComponent(path), count: names.count(), patterns: patterns, given: given)
+end 'leftOfHeader'
+
+// leftByHeader is what is said of names, each of the header at its place among paths, the header of the most first.
+function leftByHeader(paths StringArray, names StringArray) returns LeftConstantHeaders
+	let headers = groupsOf(paths, names: names)
+	var left = LeftConstantHeaders.create(0)
+	for at in largestFirst(headers) 'headers'
+		let held = try headers.get(at) otherwise panic("safeffigen: a group past the last one")
+		left.push(leftOfHeader(held.key, names: held.names))
+	end 'headers'
+	return left
+end 'leftByHeader'

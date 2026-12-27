@@ -630,11 +630,26 @@ target (E3104); on another host than the program's, `--target=` with `--library=
 
 | Answer | Meaning |
 |---|---|
-| found | a declared library has it, or a library that one of them needs or re-exports, which was read, has it; for the second, a line names the function, that file and the declared library |
-| missing | no file read has it, and none of the program's libraries can: each needed and re-exported library that a lookup searches was named with `--library=`, or there is none |
+| found | a declared library has it, or a library that one of them needs or re-exports, which was read and is not one of the system's own, has it; for the second, a line names the function, that file and the declared library |
+| missing | no file read has it, and none of the program's libraries can: each needed and re-exported library that a lookup searches, the system's own aside, was named with `--library=`, or there is none |
 | not found | no file read has it, and a needed or re-exported library may: the line names each that may, which was not read, or which the command placed by its own search, so that the loader may take another file |
 
 It is `not checked` where a declared library itself was not read, or could not be told from another file of its name.
+
+**The system's own libraries are no place that a function may come from.** The system's C libraries and C++ runtimes,
+and what goes with them, are told by the name that the loader is given:
+
+| Target | Names |
+|---|---|
+| Linux | `libc.so.6`, `libc.musl-*.so.1`, `libm.so.6`, `libpthread.so.0`, `libdl.so.2`, `libgcc_s.so.1`, the loader (`ld-linux-*.so.*`), `libstdc++.so.6`, `libc++.so.1`, `libc++abi.so.1` |
+| macOS | `/usr/lib/libSystem.B.dylib`, `/usr/lib/libc++.1.dylib`, `/usr/lib/libc++abi.dylib` |
+
+Where a library needs one of these, no function of its is looked for there, or in what it re-exports or needs that no other
+library brings too, whether or not they were read: so a function that only such a one has is `missing`. A library that the
+type itself names is read as any other is, whatever its name, and what a library re-exports is its own. Where a header of
+`--header=` shows that a missing function is declared by a header of the system's C library, and the type names no C
+library, the line says whose it is: `…, which belongs to the system's C library (<string.h> declares it): declare it in a
+foreign type of its own for that library`.
 
 **The libraries behind a declared one** are looked up with it, as the program's `open` finds their functions through it:
 what an ELF library needs (`DT_NEEDED`) or takes definitions from as a filter (`DT_FILTER`, `DT_AUXILIARY`), and what a
@@ -733,18 +748,18 @@ nowhere.dll: not checked: no file of this name is beside the source file or wher
 ```
 
 ```text
-window.maxon:4:2: 'sqlite3_opn' is not found in libsqlite3.so.0, which has 'sqlite3_open', 'sqlite3Expr', 'sqlite3_log'; it may come from libm.so.6 or libc.so.6 or ld-linux-aarch64.so.1, and which file the loader takes for them is not judged
+window.maxon:4:2: libsqlite3.so.0 has no 'sqlite3_opn'; it has 'sqlite3_open', 'sqlite3Expr', 'sqlite3_log'
 libsqlite3.so.0 (/lib/aarch64-linux-gnu/libsqlite3.so.0): 2 of 3 functions found
   needs libm.so.6 (/lib/aarch64-linux-gnu/libm.so.6)
   needs libc.so.6 (/lib/aarch64-linux-gnu/libc.so.6)
   needs ld-linux-aarch64.so.1 (/lib/ld-linux-aarch64.so.1)
-1 not found
+1 missing
 ```
 
 A function that none of the files read has is `missing` where no other library can have it, and `not found` where a needed
 or re-exported one may: one that was not read, or one that the command's own search placed, whose file may not be the one
-that the loader takes. Every library that Apple's linker makes needs `/usr/lib/libSystem.B.dylib`, which is no file that
-can be read, so what such a library does not have is `not found`.
+that the loader takes. The system's own libraries are none of these, so what a library that needs only those does not have is
+`missing`, on macOS too, where `/usr/lib/libSystem.B.dylib` is no file that can be read.
 
 Where every function was found and a library was not read, the last line says so: `found; 1 declared library not read`,
 `found; 2 needed libraries not read`.
@@ -931,7 +946,7 @@ The header here declares `int total(char *names);`, the variadic `int total_of_e
 `int absent(int a);`, and the library exports the first two. The file it writes is:
 
 ```text
-// total.h as total.dll gives it on x64-windows, written by `maxon safeffi generate`.
+// total.h as total.dll gives it on x64-windows, written by Maxon.
 //
 // DecidePointer, DecideOwner, DecideCallback and DecideType name no type: replace each by one of the choices that its line in
 // the comment above it gives, which `|` separates. The file does not compile before.
@@ -968,7 +983,7 @@ function such as zlib's `deflateInit_` takes where the header's macro that passe
 | `--type=<Name>` | the name of the foreign type (required) |
 | `--output=<file.maxon>` | the file that is written, or added to where it is there (required) |
 | `--tests` | also write two files of tests of the declarations beside `--output=` |
-| `--only=<pattern>` | write only the functions whose C name a pattern gives, where `*` is any run of characters (repeatable) |
+| `--only=<pattern>` | write only the functions whose C name a pattern gives, and of the constants of included headers only those [asked for](#what-only-asks-for); `*` is any run of characters (repeatable) |
 | `--include=<dir>` | look in this directory for the header and for what it includes (repeatable, in order) |
 | `--safeffi-define=<name>[=<value>]` | define a C macro for the header, as `1` where no value is given (repeatable) |
 | `--define=<name>=<value>` | replace a `String` constant of the program, where a file that is there is checked (repeatable) |
@@ -984,6 +999,25 @@ file lists none. The library is read by its file: a
 DLL, an import library, which names the DLL it stands for, an ELF shared object or a Mach-O dynamic library or `.tbd`; a
 static library is refused, since `has library` cannot name one yet (E3931). The declarations are of one target, which
 the file's first comment names, and they are the same whatever host writes them.
+
+#### What `only` asks for
+
+With `--only=`, or the `only:` of a project's C library, the constants of the header itself are written as without it:
+each of its macros and enumerations. Of the headers that it includes, a macro or an enumerator is written only where a
+pattern gives its C name, or where it is of a type that a written function uses: the alias of a typedef that the header
+casts it to, or an enumeration, which is then written with all its constants. A pattern that gives the name of an
+enumeration asks for it with its constants, and a pattern may give constants alone. Standard output says how many were not
+written, header by header, the one with the most first, each with up to three patterns for the names of the most of them.
+Of more than ten headers, the others are summed:
+
+```text
+not written: 5 constants of headers that total.h includes. --only= writes those whose name a pattern gives:
+- codes.h 4: "TOTAL_*" "LIMIT_LOW"
+- extra.h 1: "EXTRA"
+```
+
+A file that is there is left as it is: where it holds constants that `only` does not ask for, each is compared with the
+header as any other is, and none is removed.
 
 A directory of the C library holds other libraries' headers too (`/usr/include`). A header that stands in one is the C
 library's unless it was given or is one of a given header's own. Those are what that header includes with quotes from its
@@ -1061,7 +1095,7 @@ header.
 **A file at `--output=` that is there is added to, and no line of it changes.** The command adds each function of the
 header that the library exports and that a declaration can be written of, those that `--only=` gives where it is given,
 that the foreign type called `--type=` in that file does not declare. With them go the declarations that they use, the
-header's constants, and any type that a file of the directory names, where no file of the directory declares it. A
+constants that a new file would hold, and any type that a file of the directory names, where no file of the directory declares it. A
 function is known by its C name and any other declaration by its name: what the directory declares stands as it is, in
 whichever of its files it is, and a function that you delete is added again by the next run that asks for it, a
 constant by the next run.
@@ -1095,7 +1129,7 @@ as far as the system says it. Where a write fails after another was made, the me
 Exit 0 new files were written, whatever they leave to decide, or the declarations that were there now agree with the
 header and nothing in them is left to decide. Exit 1 something differs or is left to decide, or a declaration of the
 directory keeps another from being added, as above; or the command wrote nothing: the header is not there or cannot be read
-to its end, the library is not read or is static, a pattern of `--only=` gives no function of the header, `--type=` is no
+to its end, the library is not read or is static, a pattern of `--only=` gives no function and no constant, `--type=` is no
 name a type may have, `--output=` is a directory or the header itself, the file there does not parse, declares no foreign
 type `--type=` or changed while the command ran, a file of tests that `--tests` would write beside a new file is there, or
 the one that it would add to is the file of `--output=` or the header or cannot be read, or a file cannot be written; or
@@ -2355,11 +2389,12 @@ alone is looked in, with no search of the system's directories. A declaration th
 file. Both fail the build, and the executable of the build before stays. What the header does not decide is a `warning:`
 line at the declaration, and the build goes on.
 
-**A function that the library does not have** is E3937 only where no other library can have it. The build reads no library
-that the entry's one needs, so where it needs one the function may come from that: it is a `warning:` line at every compile,
-and the build goes on. So it is for macOS, where every library that Apple's linker makes needs
-`/usr/lib/libSystem.B.dylib`, and for Linux where the library needs `libc.so.6` or any other. For Windows the DLL alone is
-looked in, so there the function is E3937.
+**A function that the library does not have** is E3937. Where the entry's library needs one that is not of
+[the system's own](#checking-foreign-declarations) the function may come from that: the build reads no library that the
+entry's one needs, so it is a `warning:` line at every compile that names each such library, and the build goes on. For
+Windows the DLL alone is looked in, so there it is always E3937. A function of the system's C library is declared in a
+foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
+error says so.
 
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it

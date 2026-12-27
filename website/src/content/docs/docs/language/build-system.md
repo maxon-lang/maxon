@@ -154,7 +154,7 @@ wrote src/total/total.maxon: `Total`, 1 function of total.h for x64-windows
 ```
 
 ```maxon
-// total.h as total.dll gives it on x64-windows, written by `maxon safeffi generate`.
+// total.h as total.dll gives it on x64-windows, written by Maxon.
 
 let totalLibrary = "total.dll"
 
@@ -172,16 +172,18 @@ last comparison rested on has changed. It writes what the declarations lack: the
 otherwise the functions that the header has gained, with what they use. **No line that is there is changed.** Before it
 places the executable it compares the declarations with the header and the library, and where one is not what C has it fails,
 naming it, and leaves the executable of the build before ([E3937](/docs/cli/error-codes/#e3937--foreigndiffers)): correct the
-declaration, or delete it and build again, which writes it from the header. A function that the library's file lacks is a
-warning instead where the library needs another, which may have it, as every macOS library and nearly every Linux one does
-([C libraries](/docs/cli/project-structure/#c-libraries)). Where the header does not settle a type, the file
-holds a mark such as `DecidePointer`, and the program does not compile until you replace it with one of the choices written
-above it. [`maxon safeffi generate`](/docs/cli/#writing-foreign-declarations) describes what is written, what is left
-out and the choices. `maxon run` and `maxon test` treat the libraries of the build they compile as `maxon build` does
+declaration, or delete it and build again, which writes it from the header. A function that the library's file lacks fails
+the build too, unless the library needs one that is not of the system's own and may have it, where it is a warning
+([C libraries](/docs/cli/project-structure/#c-libraries)): a function of the system's C library is declared in a foreign type of its
+own. Where the header does not settle a type, the file holds a mark such as `DecidePointer`, and the program does not
+compile until you replace it with one of the choices written above it.
+[`maxon safeffi generate`](/docs/cli/#writing-foreign-declarations) describes what is written, what is left out and
+the choices. `maxon run` and `maxon test` treat the libraries of the build they compile as `maxon build` does
 ([C libraries](/docs/cli/project-structure/#c-libraries)).
 
 **What an entry says.** `ForeignLibrary.create` takes the name of the foreign type, the header, the library's file and the
-file to write, and optionally `only:` (patterns of the names of the functions to declare), `includes:` (directories of the
+file to write, and optionally `only:` (patterns of the C names of the functions to declare, which also keep the constants
+of the headers that `header` includes to [those asked for](/docs/cli/#what-only-asks-for)), `includes:` (directories of the
 headers that the header includes), `macros:` (C macros to read it with) and `target:`
 ([`ForeignLibrary`](/docs/stdlib/build/#foreignlibrary)).
 

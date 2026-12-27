@@ -1,15 +1,6 @@
 // What a build says of an entry of its project file names the entry's fields, and nothing of `maxon safeffi`, whose options a
 // build does not take. A header of an entry is read where it is written and is searched for nowhere.
 
-// SafeffiWords are what only a `maxon safeffi` command line has.
-let SafeffiWords = ["--include=", "--safeffi-define=", "--header=", "--library=", "--only=", "--type=", "maxon safeffi check"]
-
-function expectProjectsWords(said String, what String) throws TestFailure
-	for word in SafeffiWords 'words'
-		try Expect.isFalse(said.contains(word), message: "{what} names `{word}`, which is of `maxon safeffi`:\n{said}")
-	end 'words'
-end 'expectProjectsWords'
-
 test 'a build of an entry whose header stands under a directory of includes alone is refused, naming the path that was looked at'
 	let project = ForeignBuild.stagedIn("header-in-includes", project: foreignProject(totalEntry(", includes: [\"inc\"]")), more: [harness.TreeFile.make("inc/{ForeignHeaderName}", content: OneTotalHeader)])
 	harness.removeFile(project.path(ForeignHeaderName))
@@ -35,13 +26,26 @@ test 'a build over a header that asks for a macro of the C library names `includ
 	project.discard()
 end 'a build over a header that asks for a macro of the C library names `includes:` and `macros:`'
 
-test 'a build that writes declarations for the first time says nothing of `maxon safeffi`'
-	let project = ForeignBuild.stagedIn("first-write")
+test 'a build that writes declarations for the first time says nothing of `maxon safeffi`, and neither does the file'
+	let project = ForeignBuild.stagedIn("first-write", project: foreignProject(totalEntry(", macros: [\"LIB_API=\"]")))
 	let said = try project.built("the build")
 	try Expect.isTrue(said.contains("wrote {ForeignDeclarationsName}: `Total`"), message: "the build does not say what it wrote:\n{said}")
 	try expectProjectsWords(said, what: "the build")
+	let written = harness.withoutCarriageReturns(project.declarations())
+	try expectProjectsWords(written, what: "the written file")
+	try Expect.isTrue(written.contains("written by Maxon.\n//\n// Read with the macro `LIB_API=`.\n"), message: "the head of the written file does not say what it was read from:\n{written}")
 	project.discard()
-end 'a build that writes declarations for the first time says nothing of `maxon safeffi`'
+end 'a build that writes declarations for the first time says nothing of `maxon safeffi`, and neither does the file'
+
+test 'a build that leaves constants of included headers out counts them and names `only:`'
+	let header = "#include \"codes.h\"\nint total(int a, int b);\n"
+	let codes = harness.TreeFile.make("c/codes.h", content: "#define CODE_ONE 1\n#define CODE_TWO 2\n")
+	let project = ForeignBuild.stagedIn("left-constants", header: header, project: foreignProject(totalEntry(", only: [\"total\"]")), more: [codes])
+	let said = try project.built("the build")
+	try Expect.isTrue(said.contains("not written: 2 constants of headers that total.h includes. `only:` writes those whose name a pattern gives:\n- codes.h 2: \"CODE_*\"\n"), message: "the build does not count the constants left out:\n{said}")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build that leaves constants of included headers out counts them and names `only:`'
 
 test 'a build of declarations whose library is not that of the entry names `library:`'
 	let other = "foreign type Total has library \"other.dll\"\n\tforeign function total(a CInt, b CInt) returns CInt\nend 'Total'\n"

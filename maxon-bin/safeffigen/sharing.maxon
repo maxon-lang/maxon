@@ -1,0 +1,130 @@
+// What differs between the targets whose declarations stand in one file, and the `#if` that holds it: the one maker of such a
+// condition.
+
+// SharedLibrary is the library that an entry names, by its file.
+type SharedLibrary implements Cloneable
+	let fileName as String
+	let file as objects.LibraryFile
+
+	static function make(consumes fileName String, consumes file objects.LibraryFile) returns SharedLibrary
+		return SharedLibrary{fileName: fileName, file: file}
+	end 'make'
+end 'SharedLibrary'
+
+// SharingEntry is another target of the file: its `only:`, and the library that it names where the file is written anew. A file
+// that is there takes nothing of another target's library.
+export type SharingEntry implements Cloneable
+	let cTarget as cheader.CTarget
+	let only as StringArray
+	let library as Option with SharedLibrary
+
+	export static function make(cTarget cheader.CTarget, consumes only StringArray, consumes libraryFile String, consumes library objects.LibraryFile) returns SharingEntry
+		return SharingEntry{cTarget: cTarget, only: only, library: Option.some(SharedLibrary.make(libraryFile, file: library))}
+	end 'make'
+
+	export static function withoutLibrary(cTarget cheader.CTarget, consumes only StringArray) returns SharingEntry
+		return SharingEntry{cTarget: cTarget, only: only, library: Option.none}
+	end 'withoutLibrary'
+end 'SharingEntry'
+
+export typealias SharingEntries = Array with SharingEntry
+
+// TargetLibrary is a SharingEntry whose library has been read.
+type TargetLibrary implements Cloneable
+	let cTarget as cheader.CTarget
+	let only as StringArray
+	let libraryFile as String
+	let found as FoundLibrary
+
+	static function make(cTarget cheader.CTarget, only StringArray, libraryFile String, consumes found FoundLibrary) returns TargetLibrary
+		return TargetLibrary{cTarget: cTarget, only: only.clone(), libraryFile: libraryFile.clone(), found: found}
+	end 'make'
+
+	function wants(name String) returns bool
+		return matchesOnly(only, name: name)
+	end 'wants'
+end 'TargetLibrary'
+
+typealias TargetLibraries = Array with TargetLibrary
+
+typealias CTargets = Array with cheader.CTarget
+
+// fileTargets are the targets of a file of declarations, this run's and those that share it with it, in the order of CTarget.
+function fileTargets(request GenerationRequest, own cheader.CTarget) returns CTargets
+	var targets = CTargets.create(0)
+	for cTarget in cheader.CTarget.allCases 'targets'
+		var isShared = false
+		for other in request.sharing 'sharing'
+			if other.cTarget == own then panic("safeffigen: two entries of one target share a file")
+			if other.cTarget == cTarget then isShared = true
+		end 'sharing'
+		if cTarget == own or isShared then targets.push(cTarget)
+	end 'targets'
+	return targets
+end 'fileTargets'
+
+// targetOf is the target whose C headers are read as cTarget.
+function targetOf(cTarget cheader.CTarget) returns ast.Target
+	for target in ast.foreignTargets() 'targets'
+		if cheader.cTargetOf(target) == cTarget then return target.clone()
+	end 'targets'
+	panic("safeffigen: no target reads its headers as {cTarget.rawValue}")
+end 'targetOf'
+
+// TargetText is the lines that stand in a file for one target, each with the end of its line, or none.
+type TargetText
+	let cTarget as cheader.CTarget
+	let text as Option with String
+
+	static function make(cTarget cheader.CTarget, consumes text Option with String) returns TargetText
+		return TargetText{cTarget: cTarget, text: text}
+	end 'make'
+end 'TargetText'
+
+typealias TargetTexts = Array with TargetText
+
+// underConditions is what texts say in one file: the text itself where every target has the same one, and otherwise a `#if` at
+// indent with an arm for each different text, in the order of the targets, its lines one tab deeper. It has no `#else`, so that
+// a target that none of them is for gets nothing.
+function underConditions(texts TargetTexts, indent String) returns String
+	var arms = NoteGroups.new()
+	var among = CTargets.create(0)
+	for one in texts 'texts'
+		among.push(one.cTarget)
+		if one.text.isSome() then arms.add(one.text.clone().unwrap(), member: one.cTarget.rawValue)
+	end 'texts'
+	var written = ""
+	for (at, arm) in arms.groups.enumerated() 'arms'
+		if arm.members.count() == among.count() then return arm.heading.clone()
+		let word = "#if" if at == 0 else "#elseif"
+		written = "{written}{indent}{word} {conditionText(arm.members, among: among)}\n{deeper(arm.heading)}"
+	end 'arms'
+	return written if written.isEmpty() else "{written}{indent}#endif\n"
+end 'underConditions'
+
+// conditionText is the condition that holds for the chosen targets and for no other of among: each system by its `os` alone, and
+// with `arch` where among has another target of it.
+function conditionText(chosen StringArray, among CTargets) returns String
+	var terms = StringArray.create(0)
+	for cTarget in among 'targets'
+		if not chosen.contains(cTarget.rawValue) then continue 'targets'
+		let system = cTarget.system()
+		var isWholeSystem = true
+		for other in among 'others'
+			if other.system() == system and not chosen.contains(other.rawValue) then isWholeSystem = false
+		end 'others'
+		let os = "os({ast.systemName(system)})"
+		let term = os.clone() if isWholeSystem else "{os} and arch({ast.archName(targetOf(cTarget).arch)})"
+		if not terms.contains(term) then terms.push(term)
+	end 'targets'
+	return terms.joined(separator: " or ")
+end 'conditionText'
+
+// deeper is lines one tab deeper, an empty one as it is.
+function deeper(text String) returns String
+	var lines = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		lines.push(line.clone() if line.isEmpty() else "\t{line}")
+	end 'lines'
+	return lines.joined(separator: "\n")
+end 'deeper'

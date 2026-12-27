@@ -76,27 +76,27 @@ test 'a build that compares over modules the build cache restored finds what a c
 	project.discard()
 end 'a build that compares over modules the build cache restored finds what a cold one finds'
 
-// Each library that the linker of macOS makes needs the system library, which is no file there: a function that the library lacks may
-// come from it, so it is never known to be missing.
-#if os(macOS)
-	test 'a build of a declared function that the library does not have warns of the system library that was not read'
-		let project = ForeignBuild.stagedIn("lacking", header: BothTotalsHeader, more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
-		_ = try project.built("the first build")
-		harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
-		let said = try compiledSaying(project.build(), what: "the build over a library that lost a function")
-		let isWarned = said.split("\n").containsWhere(function(line String) gives line.startsWith("warning: ") and line.contains("'total_of_every_row'") and line.contains("/usr/lib/libSystem.B.dylib"))
-		try Expect.isTrue(isWarned, message: "the build does not warn of 'total_of_every_row' naming the system library:\n{said}")
-		project.discard()
-	end 'a build of a declared function that the library does not have warns of the system library that was not read'
-#else
-	test 'a build of a declared function that the library does not have is refused'
-		let project = ForeignBuild.stagedIn("lacking", header: BothTotalsHeader, more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
-		_ = try project.built("the first build")
-		harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
-		_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "3:2"), "has no 'total_of_every_row'", "`Total`", harness.StagedProjectFileName], what: "the build over a library that lost a function")
-		project.discard()
-	end 'a build of a declared function that the library does not have is refused'
-#endif
+test 'a build of a declared function that the library does not have is refused'
+	let project = ForeignBuild.stagedIn("lacking", header: BothTotalsHeader, more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
+	_ = try project.built("the first build")
+	harness.writeStagedBytes(project.path(HostTotalLibrary), content: hostTotalWithoutEveryRow())
+	_ = try project.expectRefused(project.build(), code: "E3937", wanted: [placeIn(ForeignDeclarationsName, at: "3:2"), "has no 'total_of_every_row'", "`Total`", harness.StagedProjectFileName], what: "the build over a library that lost a function")
+	project.discard()
+end 'a build of a declared function that the library does not have is refused'
+
+// The header of a C library that a directory of `includes` gives, with what tells that the directory holds a part of glibc.
+let GivenCLibrary = "clib"
+
+test 'a build of a declared function of the C library that another library lacks says to declare it apart'
+	let entry = "ForeignLibrary.create(\"Total\", header: \"{ForeignHeaderName}\", library: \"libtotal-elf-x64.so\", output: \"{ForeignDeclarationsName}\", includes: [\"{GivenCLibrary}\"])"
+	let declared = declaredTotals("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function length(n CInt) returns CInt\n").replace(HostTotalLibrary, with: "libtotal-elf-x64.so")
+	let project = ForeignBuild.stagedIn("of-the-c-library", header: "#include <string.h>\nint total(int a, int b);\n", project: foreignProject(entry), more: [harness.TreeFile.make(ForeignDeclarationsName, content: declared), harness.TreeFile.make("{GivenCLibrary}/string.h", content: "int length(int n);\n"), harness.TreeFile.make("{GivenCLibrary}/gnu-versions.h", content: ""), harness.TreeFile.make("{GivenCLibrary}/gnu/stubs.h", content: "#if defined(__x86_64__)\n#endif\n")])
+	harness.writeStagedBytes(project.path("libtotal-elf-x64.so"), content: checkedLibraryBytes("libtotal-elf-x64.so"))
+	let wanted = [placeIn(ForeignDeclarationsName, at: "3:2"), "libtotal-elf-x64.so has no 'length', which belongs to the system's C library (<string.h> declares it)", "`Total`", harness.StagedProjectFileName, "declare it in a foreign type of its own for the system's C library", "; remove the declaration from the foreign type of the C library `Total` of "]
+	let said = try project.expectRefused(project.build(["--target=x64-linux"]), code: "E3937", wanted: wanted, what: "the build of a function of the C library under another library")
+	try expectProjectsWords(said, what: "the build")
+	project.discard()
+end 'a build of a declared function of the C library that another library lacks says to declare it apart'
 
 test 'a build of a declared function that the header does not declare is refused'
 	let project = ForeignBuild.stagedIn("undeclared", more: declaring("\tforeign function total(a CInt, b CInt) returns CInt\n\tforeign function total_of_every_row(a CInt) returns CInt\n"))
@@ -128,6 +128,8 @@ end 'a build of a function that may be in a library which was not read compiles,
 function expectUnreadWarning(said String, what String) throws TestFailure
 	let isWarned = said.split("\n").containsWhere(function(line String) gives line.startsWith("warning: ") and line.contains("'total_gone'") and line.contains(NeededLibrary))
 	try Expect.isTrue(isWarned, message: "{what} does not warn of 'total_gone' naming {NeededLibrary}:\n{said}")
+	let namesSystem = said.split("\n").containsWhere(function(line String) gives line.startsWith("warning: ") and line.contains("libSystem"))
+	try Expect.isFalse(namesSystem, message: "{what} names the system library beside {NeededLibrary}:\n{said}")
 end 'expectUnreadWarning'
 
 let OpenHeader = "int total(int *a, int b);\n"

@@ -1,0 +1,309 @@
+// The declarations that `safeffigen` writes for targets that share one file: what differs between them stands under `#if`, a
+// target's build adds to them under the same conditions, and the lines that a person pastes where a target is listed later.
+
+// SharedTarget is a target that a file of the tests is for: its `only:` and the file that it calls the library.
+type SharedTarget
+	let cTarget as cheader.CTarget
+	let only as StringArray
+	let libraryFile as String
+
+	static function of(cTarget cheader.CTarget, only StringArray) returns SharedTarget
+		return SharedTarget{cTarget: cTarget, only: only.clone(), libraryFile: libraryNamed(cTarget)}
+	end 'of'
+
+	static function called(cTarget cheader.CTarget, only StringArray, libraryFile String) returns SharedTarget
+		return SharedTarget{cTarget: cTarget, only: only.clone(), libraryFile: libraryFile.clone()}
+	end 'called'
+end 'SharedTarget'
+
+typealias SharedTargets = Array with SharedTarget
+
+function windowsShared() returns SharedTarget
+	return SharedTarget.of(cheader.CTarget.x64Windows, only: ["lib_*", "win_*"])
+end 'windowsShared'
+
+function linuxShared(only StringArray) returns SharedTarget
+	return SharedTarget.of(cheader.CTarget.x64Linux, only: only)
+end 'linuxShared'
+
+// sharedWithThere are the targets that a file that is there is shared with, whose libraries a build takes nothing of.
+function sharedWithThere(request safeffigen.GenerationRequest, others SharedTargets) returns safeffigen.GenerationRequest
+	var shared = request.clone()
+	for other in others 'others'
+		shared.sharing.push(safeffigen.SharingEntry.withoutLibrary(other.cTarget, only: other.only.clone()))
+	end 'others'
+	return shared
+end 'sharedWithThere'
+
+// ownLibraryOf is a library that exports what one for its target would: the functions that its entry asks for alone.
+function ownLibraryOf(shared SharedTarget, listing cheader.HeaderWithMacros) returns objects.LibraryFile
+	let asked = ownRequest("held.h", own: shared)
+	var names = ast.StringList.create(0)
+	for f in listing.declarations.functions 'functions'
+		if asked.wants(f.name) then names.push(f.symbol.clone())
+	end 'functions'
+	return libraryOf(names, cTarget: shared.cTarget)
+end 'ownLibraryOf'
+
+function sharingEntry(other SharedTarget, header String) returns safeffigen.SharingEntry
+	let listing = listingOf(["held.h", header.clone()], header: "held.h", cTarget: other.cTarget)
+	let library = ownLibraryOf(other, listing: listing)
+	return safeffigen.SharingEntry.make(other.cTarget, only: other.only.clone(), libraryFile: other.libraryFile.clone(), library: library)
+end 'sharingEntry'
+
+function sharedRequest(headerName String, header String, own SharedTarget, others SharedTargets) returns safeffigen.GenerationRequest
+	var request = ownRequest(headerName, own: own)
+	for other in others 'others'
+		request.sharing.push(sharingEntry(other, header: header))
+	end 'others'
+	return request
+end 'sharedRequest'
+
+function ownRequest(headerName String, own SharedTarget) returns safeffigen.GenerationRequest
+	var request = safeffigen.GenerationRequest.make(headerName.clone(), libraryFile: own.libraryFile.clone(), typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+	request.only = own.only.clone()
+	return request
+end 'ownRequest'
+
+// sharedText is the file of the header fixture name, written from own's reading of it.
+function sharedText(name String, own SharedTarget, others SharedTargets) returns String
+	let header = headerFixture("{name}.h")
+	let request = sharedRequest("{name}.h", header: header, own: own, others: others)
+	let listing = listingOf(["{name}.h", header.clone()], header: "{name}.h", cTarget: own.cTarget)
+	let library = ownLibraryOf(own, listing: listing)
+	return writtenBy(safeffigen.generate(listing, library: library, request: request, bare: bareProject(own.cTarget))).text.clone()
+end 'sharedText'
+
+// expectAgrees holds the declarations to the header for each target: they are laid out as `maxon fmt` lays them, compile, and
+// nothing of them differs.
+function expectAgrees(text String, header String, targets SharedTargets)
+	match syntax.formatSource("held.maxon", text: text) 'formatted'
+		formatted(written) then expectLines(written, expected: text, label: "the layout")
+		refused(errors) then panic("the text does not parse: {table.itemAt(errors, at: 0).message}\n{text}")
+	end 'formatted'
+	for one in targets 'targets'
+		let answers = answersText(CheckedProgram.on(one.cTarget, source: text).answersTo(header))
+		for line in answers.split("\n") 'lines'
+			if line.endsWith(" agrees") or line.contains("' agrees if ") then continue 'lines'
+			panic("{one.cTarget.rawValue}: {line}\n\n{answers}\n\n{text}")
+		end 'lines'
+		if answers.trim().isEmpty() then panic("{one.cTarget.rawValue}: nothing was compared\n{text}")
+	end 'targets'
+end 'expectAgrees'
+
+function expectShared(name String, expected String, own SharedTarget, others SharedTargets)
+	let text = sharedText(name, own: own, others: others)
+	expectLines(text, expected: headerFixture("{name}.{expected}.txt"), label: "{name} for {expected}")
+	var all = others.clone()
+	all.push(own.clone())
+	expectAgrees(text, header: headerFixture("{name}.h"), targets: all)
+end 'expectShared'
+
+test 'two targets that share a file have what differs between them under #if'
+	expectShared("shared", expected: "x64-windows+x64-linux", own: windowsShared(), others: [linuxShared(["lib_*", "posix_*"])])
+end 'two targets that share a file have what differs between them under #if'
+
+// expectAskedTogether is a file that own writes and other shares, each of whose entries asks for a constant of an included
+// header.
+function expectAskedTogether(own SharedTarget, other SharedTarget) throws TestFailure
+	let files = ["held.h", "#include \"part.h\"\nint total(int a);\n", "part.h", "#define PART_W 1\n#define PART_L 2\n#define PART_NONE 3\n"]
+	var request = ownRequest("held.h", own: own)
+	let theirs = ownLibraryOf(other, listing: listingOf(files, header: "held.h", cTarget: other.cTarget))
+	request.sharing.push(safeffigen.SharingEntry.make(other.cTarget, only: other.only.clone(), libraryFile: other.libraryFile.clone(), library: theirs))
+	let listing = listingOf(files, header: "held.h", cTarget: own.cTarget)
+	let library = ownLibraryOf(own, listing: listing)
+	let file = writtenBy(safeffigen.generate(listing, library: library, request: request, bare: bareProject(own.cTarget)))
+	// The library's name differs between the two, so it stands under `#if` and is no line of this list.
+	try Expect.equal(declaredNames(file.text), expected: "PART_W PART_L")
+	try Expect.equal(leftText(file.leftConstants), expected: "part.h 1: PART_NONE gives 1")
+end 'expectAskedTogether'
+
+test 'targets that share a file have every constant that the `only:` of one of them asks for'
+	let windows = SharedTarget.of(cheader.CTarget.x64Windows, only: ["total", "PART_W"])
+	let linux = linuxShared(["total", "PART_L"])
+	try expectAskedTogether(windows, other: linux)
+	try expectAskedTogether(linux, other: windows)
+end 'targets that share a file have every constant that the `only:` of one of them asks for'
+
+function macosShared() returns SharedTarget
+	return SharedTarget.of(cheader.CTarget.arm64Macos, only: ["lib_*", "posix_*"])
+end 'macosShared'
+
+test 'three targets share a file, and those that are alike share an arm'
+	expectShared("shared", expected: "x64-windows+x64-linux+arm64-macos", own: windowsShared(), others: [linuxShared(["lib_*", "posix_*", "x64_*"]), macosShared()])
+end 'three targets share a file, and those that are alike share an arm'
+
+test 'two architectures of one system are told apart where they differ'
+	let arm = SharedTarget.called(cheader.CTarget.arm64Linux, only: ["lib_*", "posix_*"], libraryFile: "liblib-arm64.so")
+	expectShared("shared", expected: "x64-windows+x64-linux+arm64-linux", own: windowsShared(), others: [linuxShared(["lib_*", "posix_*", "x64_*"]), arm])
+end 'two architectures of one system are told apart where they differ'
+
+test 'the entries in either order give one text'
+	let linux = linuxShared(["lib_*", "posix_*", "x64_*"])
+	let first = sharedText("shared", own: windowsShared(), others: [linux.clone(), macosShared()])
+	let second = sharedText("shared", own: windowsShared(), others: [macosShared(), linux.clone()])
+	expectLines(second, expected: first, label: "the other entries in the other order")
+	// Written by either target's build, the file is one but for what it says that it was read from.
+	let posix = linuxShared(["lib_*", "posix_*"])
+	let fromLinux = sharedText("shared", own: posix, others: [windowsShared()])
+	let fromWindows = replacedIn(headerFixture("shared.x64-windows+x64-linux.txt"), old: "lib.dll gives it on x64-windows", made: "liblib.so gives it on x64-linux")
+	expectLines(fromLinux, expected: fromWindows, label: "written by the other target's build")
+end 'the entries in either order give one text'
+
+// ThereRun is what a run of own over declarations that are there takes.
+type ThereRun
+	let listing as cheader.HeaderWithMacros
+	let library as objects.LibraryFile
+	let request as safeffigen.GenerationRequest
+	let source as safeffigen.DirectorySource
+
+	static function of(declarations String, name String, own SharedTarget, others SharedTargets) returns ThereRun
+		let header = headerFixture("{name}.h")
+		let listing = listingOf(["{name}.h", header.clone()], header: "{name}.h", cTarget: own.cTarget)
+		let library = ownLibraryOf(own, listing: listing)
+		let request = sharedWithThere(ownRequest("{name}.h", own: own), others: others)
+		return ThereRun{listing: listing, library: library, request: request, source: safeffigen.DirectorySource.make("held.maxon", text: declarations.clone())}
+	end 'of'
+end 'ThereRun'
+
+// additionsTo is declarations with what a run of own adds to them.
+function additionsTo(declarations String, name String, own SharedTarget, others SharedTargets) returns String
+	let run = ThereRun.of(declarations, name: name, own: own, others: others)
+	let present = match consumes safeffigen.presentDeclarations(run.source, others: safeffigen.DirectorySources.create(0), typeName: generatedType, target: foreignTargetOf(own.cTarget)) 'present'
+		read(found) gives found
+		unparsed(path, _) gives panic("{path} does not parse:\n{declarations}")
+		noType gives panic("no foreign type:\n{declarations}")
+		typeElsewhere gives panic("the foreign type is elsewhere:\n{declarations}")
+	end 'present'
+	return match consumes safeffigen.generateAdditions(run.listing.clone(), library: run.library, request: run.request, bare: bareProject(own.cTarget), present: present.declared.clone()) 'generated'
+		added(additions) gives declarations.clone() if additions.isEmpty() else additions.declarationsWith(declarations, present: present.written)
+		refused(why) gives panic("nothing is added: {why}")
+	end 'generated'
+end 'additionsTo'
+
+test 'what a target build adds to a shared file stands under the same conditions, outside the branches that are there'
+	let whole = headerFixture("shared.x64-windows+x64-linux.txt")
+	// The branch of Windows is the last thing in the foreign type here, so what is for both goes after it.
+	let paint = "\t// int lib_paint(enum shared_colour colour, flags_t flags);\n\tforeign function lib_paint(colour shared_colour, flags flags_t) returns CInt\n"
+	let posix = "\t#if os(Linux)\n\t\t// int posix_lock(int fd);\n\t\tforeign function posix_lock(fd CInt) returns CInt\n\t#endif\n"
+	let place = "\t// int lib_place(shared_point point);\n\tforeign function lib_place(consumes point shared_point) returns CInt\n"
+	let lacking = replacedIn(replacedIn(replacedIn(whole, old: paint, made: ""), old: posix, made: ""), old: place, made: "")
+	let linux = linuxShared(["lib_*", "posix_*"])
+	// A target build completes its own declarations alone: `posix_lock` is for Linux, whose build adds it.
+	let byWindows = additionsTo(lacking, name: "shared", own: windowsShared(), others: [linux.clone()])
+	expectLines(byWindows, expected: replacedIn(lacking, old: "end 'Lib'\n", made: "{paint}{place}end 'Lib'\n"), label: "what Windows adds")
+	let added = additionsTo(lacking, name: "shared", own: linux, others: [windowsShared()])
+	let note = "\t// Added from shared.h as liblib.so gives it on x64-linux, written by Maxon.\n\t//\n"
+	expectLines(added, expected: replacedIn(lacking, old: "end 'Lib'\n", made: "{note}{paint}{posix}{place}end 'Lib'\n"), label: "what Linux adds")
+	expectAgrees(added, header: headerFixture("shared.h"), targets: [windowsShared(), linux.clone()])
+	expectLines(additionsTo(added, name: "shared", own: windowsShared(), others: [linux.clone()]), expected: added, label: "Windows lacks nothing")
+	expectLines(additionsTo(added, name: "shared", own: linux, others: [windowsShared()]), expected: added, label: "Linux lacks nothing")
+end 'what a target build adds to a shared file stands under the same conditions, outside the branches that are there'
+
+// linesFor is what own's build says to paste into declarations, which were written for others.
+function linesFor(declarations String, name String, own SharedTarget, others SharedTargets) returns safeffigen.LinesForTarget
+	let run = ThereRun.of(declarations, name: name, own: own, others: others)
+	return safeffigen.linesForTarget(run.source, listing: run.listing, library: run.library, request: run.request)
+end 'linesFor'
+
+// pastedInto is declarations with the lines that own's build gives put in place of those that it names.
+function pastedInto(declarations String, name String, own SharedTarget, others SharedTargets) returns String
+	return match consumes linesFor(declarations, name: name, own: own, others: others) 'answer'
+		paste(lines) gives withLines(declarations, lines: lines)
+		holds gives panic("{own.cTarget.rawValue} has nothing to paste into:\n{declarations}")
+		refused(why) gives panic("nothing to paste: {why}")
+	end 'answer'
+end 'pastedInto'
+
+function withLines(declarations String, lines safeffigen.PastedLines) returns String
+	var made = StringArray.create(0)
+	for (at, line) in declarations.split("\n").enumerated() 'lines'
+		let number = table.successor(at as Count)
+		if number == lines.firstLine 'first'
+			let text = try lines.text.cutSuffix("\n") otherwise panic("lines to paste that do not end a line:\n{lines.text}")
+			made.push(text.clone())
+		end 'first'
+		if number < lines.firstLine or number > lines.lastLine then made.push(line.clone())
+	end 'lines'
+	return made.joined(separator: "\n")
+end 'withLines'
+
+function expectNoLines(declarations String, name String, own SharedTarget, others SharedTargets)
+	match consumes linesFor(declarations, name: name, own: own, others: others) 'answer'
+		holds then return
+		paste(lines) then panic("{own.cTarget.rawValue} is told to paste from line {lines.firstLine}:\n{lines.text}")
+		refused(why) then panic("{own.cTarget.rawValue} is refused: {why}")
+	end 'answer'
+end 'expectNoLines'
+
+function pasteLinux() returns SharedTarget
+	return linuxShared(["lib_*", "posix_*"])
+end 'pasteLinux'
+
+test 'the lines to paste into a file of one target make it agree for two'
+	let written = sharedText("paste", own: windowsShared(), others: SharedTargets.create(0))
+	let pasted = pastedInto(written, name: "paste", own: pasteLinux(), others: [windowsShared()])
+	expectLines(pasted, expected: headerFixture("paste.x64-windows+x64-linux.txt"), label: "a file of Windows with the lines for Linux")
+	let header = headerFixture("paste.h")
+	expectAgrees(pasted, header: header, targets: [windowsShared(), pasteLinux()])
+	expectNoLines(pasted, name: "paste", own: pasteLinux(), others: [windowsShared()])
+	expectNoLines(pasted, name: "paste", own: windowsShared(), others: [pasteLinux()])
+	// What each target's build then adds is its own.
+	let added = additionsTo(pasted, name: "paste", own: pasteLinux(), others: [windowsShared()])
+	try Expect.contains(added, needle: "\t#if os(Linux)\n\t\t// int posix_call(int a);\n\t\tforeign function posix_call(a CInt) returns CInt\n\t#endif\nend 'Lib'\n")
+	expectAgrees(added, header: header, targets: [windowsShared(), pasteLinux()])
+	expectLines(additionsTo(added, name: "paste", own: windowsShared(), others: [pasteLinux()]), expected: added, label: "Windows lacks nothing")
+end 'the lines to paste into a file of one target make it agree for two'
+
+test 'a file written on Linux is given its lines for Windows'
+	let written = sharedText("paste", own: pasteLinux(), others: SharedTargets.create(0))
+	let pasted = pastedInto(written, name: "paste", own: windowsShared(), others: [pasteLinux()])
+	try Expect.contains(pasted, needle: "#if os(Windows)\n\tlet libLibrary = \"lib.dll\"\n#elseif os(Linux)\n\tlet libLibrary = \"liblib.so\"\n#endif\n")
+	try Expect.contains(pasted, needle: "#if os(Windows)\n\ttypealias row_id = int(0 to u32.max) implements CUlong\n#elseif os(Linux)\n\ttypealias row_id = int(0 to u64.max) implements CUlong\n#endif\n")
+	try Expect.contains(pasted, needle: "\t#if os(Linux)\n\t\t// int posix_call(int a);\n\t\tforeign function posix_call(a CInt) returns CInt\n\t#endif\n")
+	expectAgrees(pasted, header: headerFixture("paste.h"), targets: [windowsShared(), pasteLinux()])
+end 'a file written on Linux is given its lines for Windows'
+
+test 'a third target gets an arm of its own, in the ends of lines of the file'
+	let macos = SharedTarget.of(cheader.CTarget.arm64Macos, only: ["lib_*"])
+	let two = headerFixture("paste.x64-windows+x64-linux.txt")
+	let three = pastedInto(two, name: "paste", own: macos, others: [windowsShared(), pasteLinux()])
+	try Expect.contains(three, needle: "#elseif os(Linux)\n\tlet libLibrary = \"liblib.so\"\n#elseif os(macOS)\n\tlet libLibrary = \"/usr/lib/liblib.dylib\"\n#endif\n")
+	try Expect.contains(three, needle: "\ttypealias row_id = int(0 to u64.max) implements CUlong\n#elseif os(macOS)\n\ttypealias row_id = int(0 to u64.max) implements CUlong\n#endif\n")
+	expectAgrees(three, header: headerFixture("paste.h"), targets: [windowsShared(), pasteLinux(), macos.clone()])
+	let returned = pastedInto(two.replace("\n", with: "\r\n"), name: "paste", own: macos, others: [windowsShared(), pasteLinux()])
+	expectLines(returned, expected: three.replace("\n", with: "\r\n"), label: "a file whose lines end with a return")
+end 'a third target gets an arm of its own, in the ends of lines of the file'
+
+// indentedMore is two lines of a foreign type one tab deeper.
+function indentedMore(lines String) returns String
+	return "\t{lines.replace("\n\t", with: "\n\t\t")}"
+end 'indentedMore'
+
+function expectRefusedLines(declarations String, own SharedTarget, others SharedTargets, why String)
+	match consumes linesFor(declarations, name: "paste", own: own, others: others) 'answer'
+		refused(said) then expectLines(said, expected: why, label: "why no lines are given")
+		holds then panic("nothing stands against {own.cTarget.rawValue}:\n{declarations}")
+		paste(lines) then panic("lines are given:\n{lines.text}")
+	end 'answer'
+end 'expectRefusedLines'
+
+test 'where no lines can be given, that is said with what to change'
+	let written = sharedText("paste", own: windowsShared(), others: SharedTargets.create(0))
+	let literal = replacedIn(written, old: "has library libLibrary", made: "has library \"lib.dll\"")
+	expectRefusedLines(literal, own: pasteLinux(), others: [windowsShared()], why: "`has library` of 'Lib' in held.maxon names no constant: give it `let libLibrary = \"liblib.so\"` of its own under `#if`")
+	// A literal that says the target's library already stands, wherever its clause is written.
+	let same = replacedIn(written, old: " has library libLibrary\n", made: "\n\thas library \"liblib.so\"\n\n")
+	try Expect.contains(pastedInto(same, name: "paste", own: pasteLinux(), others: [windowsShared()]), needle: "\thas library \"liblib.so\"\n")
+	let held = replacedIn(written, old: "let libLibrary = \"lib.dll\"\n", made: "#if os(Windows) or os(Linux)\n\tlet libLibrary = \"lib.dll\"\n#endif\n")
+	expectRefusedLines(held, own: pasteLinux(), others: [windowsShared()], why: "'libLibrary' of held.maxon stands under a condition that holds for x64-linux: change its `#if` by hand, so that x64-linux has `let libLibrary = \"liblib.so\"`")
+	expectRefusedLines("foreign function\n", own: pasteLinux(), others: [windowsShared()], why: "held.maxon does not parse")
+	// A new arm would be dead after one that holds for Linux already, and is no syntax after `#else`.
+	let run = "\t// int lib_run(row_id row, enum mode m);\n\tforeign function lib_run(row row_id, m mode) returns CInt\n"
+	let dead = "'lib_run' of held.maxon is left out by a `#if` that can take no arm for x64-linux: change it by hand, so that x64-linux has `foreign function lib_run(row row_id, m mode) returns CInt`"
+	let other = "\t// int lib_other(long a);\n\tforeign function lib_other(a CLong) returns CInt\n"
+	for word in ["#elseif os(Linux)", "#else"] 'words'
+		let chained = replacedIn(replacedIn(written, old: other, made: ""), old: run, made: "\t#if os(Windows)\n{indentedMore(run)}\t{word}\n{indentedMore(other)}\t#endif\n")
+		expectRefusedLines(chained, own: pasteLinux(), others: [windowsShared()], why: dead)
+	end 'words'
+end 'where no lines can be given, that is said with what to change'

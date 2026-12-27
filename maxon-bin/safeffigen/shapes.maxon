@@ -230,12 +230,14 @@ type Shapes
 	// macros are those that were found to be constants or not, by their number.
 	var macros as cheader.COwnMacros
 	let typeName as String
-	let libraryFile as String
+	// targets are those that the file is of.
+	let targets as CTargets
 	// present is what is declared already: a record of it is built by its own factory.
 	let present as DirectoryDeclarations
 
 	static function of(consumes d cheader.HeaderDeclarations, consumes macros cheader.COwnMacros, request GenerationRequest, present DirectoryDeclarations) returns Shapes
-		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), libraryFile: request.libraryFile.clone(), present: present.clone()}
+		let targets = fileTargets(request, own: d.cTarget)
+		var shapes = Shapes{d: d, recordNames: NamesById.new(), enumNames: NamesById.new(), pointerNames: NamesById.new(), otherPointers: OtherPointers.create(0), fileNames: WrittenNames.new(), macros: macros, typeName: request.typeName.clone(), targets: targets, present: present.clone()}
 		shapes.nameByTypedefs()
 		return shapes
 	end 'of'
@@ -399,11 +401,17 @@ extension Shapes
 		return self.asked(ItemKey.of(ItemKind.enumeration, number: id as Count), name: name, made: MadeName.inFunction(name, part: ""), place: held.place, reach: reach)
 	end 'enumText'
 
-	// aliasText is the declaration of an alias, whose range is the whole one of its type: C may give any number of it.
+	// aliasText is the declaration of an alias, whose range is the whole one of its type: C may give any number of it. That of one
+	// over C's `long` is each target's own.
 	function aliasText(name String, integer cheader.CInteger, base String) returns String
-		let bits = integer.bits(d.cTarget)
-		let range = "i{bits}.min to i{bits}.max" if integer.isSigned(d.cTarget) else "0 to u{bits}.max"
-		return "typealias {name} = int({range}) implements {base}"
+		let isLong = base == ast.ForeignScalar.CLong.name or base == ast.ForeignScalar.CUlong.name
+		var texts = TargetTexts.create(0)
+		for cTarget in targets 'targets'
+			let judged = cTarget if isLong else d.cTarget
+			let range = rangeText(integer.bits(judged), isSigned: integer.isSigned(judged))
+			texts.push(TargetText.make(cTarget, text: Option.some("typealias {name} = int({range}) implements {base}\n")))
+		end 'targets'
+		return underConditions(texts, indent: "")
 	end 'aliasText'
 
 	// typedefAliasText is the declaration of an own typedef of a number, over the alias of what stands behind it.
@@ -433,6 +441,11 @@ extension Shapes
 		end 'form'
 	end 'typedefAliasText'
 end 'Shapes'
+
+// rangeText is the whole range of an integer of so many bits.
+function rangeText(bits Count, isSigned bool) returns String
+	return "i{bits}.min to i{bits}.max" if isSigned else "0 to u{bits}.max"
+end 'rangeText'
 
 function isExactName(name String) returns bool
 	for exact in ExactName.allCases 'names'

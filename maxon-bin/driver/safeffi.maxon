@@ -131,7 +131,7 @@ function printedComparison(findings LibraryFindings, headers HeaderReport, json 
 	if json 'json'
 		print(findings.json(headers))
 	end 'json' else 'text'
-		print("{findings.text()}{headers.text()}")
+		print("{findings.text(headers)}{headers.text()}")
 	end 'text'
 	printRefusals(findings.optionErrors)
 	printRefusals(headers.errors())
@@ -527,15 +527,17 @@ end 'DependencyLink'
 // not read.
 union Dependency
 	// given is whether a `--library=` file is the one that was followed, and not one that the command's own search placed.
-	followed(name String, file String, link DependencyLink, given bool, exported ExportedNames)
-	notRead(name String, reason String, link DependencyLink)
+	// isSystems is whether it is one of the system's own, or comes with one: no function of the declared library may come from it,
+	// and a followed one offers no names.
+	followed(name String, file String, link DependencyLink, given bool, exported ExportedNames, isSystems bool)
+	notRead(name String, reason String, link DependencyLink, isSystems bool)
 	// unsearched is a library that is loaded and that no lookup searches, so that it can have no function, and was not read.
 	unsearched(name String, reason String)
 
 	function link() returns DependencyLink
 		return match self 'dependency'
-			followed(_, _, link, _, _) gives link
-			notRead(_, _, link) gives link
+			followed(_, _, link, _, _, _) gives link
+			notRead(_, _, link, _) gives link
 			unsearched gives DependencyLink.needs
 		end 'dependency'
 	end 'link'
@@ -543,7 +545,7 @@ union Dependency
 	// fileWith is the file of a followed library that has name.
 	function fileWith(name String) returns Option with String
 		return match self 'dependency'
-			followed(_, file, _, _, exported) gives fileIfHeld(file, exported: exported, name: name)
+			followed(_, file, _, _, exported, _) gives fileIfHeld(file, exported: exported, name: name)
 			notRead gives Option.none
 			unsearched gives Option.none
 		end 'dependency'
@@ -568,9 +570,10 @@ type NeededName
 	var filtee as bool
 	// runPaths are where `@rpath` in name may stand, of the file at source and then of those that led to it.
 	var runPaths as StringArray
+	var isSystems as bool
 
-	static function make(consumes name String, link DependencyLink, consumes source String, searched bool, filtee bool, consumes runPaths StringArray) returns Self
-		return Self{name: name, link: link, source: source, searched: searched, filtee: filtee, runPaths: runPaths}
+	static function make(consumes name String, link DependencyLink, consumes source String, searched bool, filtee bool, consumes runPaths StringArray, isSystems bool) returns Self
+		return Self{name: name, link: link, source: source, searched: searched, filtee: filtee, runPaths: runPaths, isSystems: isSystems}
 	end 'make'
 end 'NeededName'
 
@@ -580,9 +583,11 @@ typealias LibraryNameSet = table.StringMap with bool
 
 // DependencyWalk is one walk of the libraries behind the file that answers for a declared library.
 type DependencyWalk
-	// wanted are the libraries whose functions a lookup searches, and unsearched the others, which are walked after them all, so
-	// that none stands for one of wanted.
+	// wanted are the libraries whose functions a lookup searches, systems those of the system's among them and unsearched the
+	// others. Each of the two is walked after all that stands before it, so that none stands for one of an earlier list: a library
+	// that another than the system's brings too is that one's.
 	var wanted as NeededNames
+	var systems as NeededNames
 	var unsearched as NeededNames
 	// seen are the names that the loader answers with what it has met, and walked the files that have been read.
 	var seen as LibraryNameSet
@@ -590,10 +595,22 @@ type DependencyWalk
 	var told as LibraryNameSet
 	// programDir is the directory that the program is taken to be in, which `@executable_path` is.
 	var programDir as String
+	// system is the target's, by whose names a library is the system's own.
+	var system as ast.TargetSystem
 
-	static function make(consumes programDir String) returns Self
-		return Self{wanted: NeededNames.create(0), unsearched: NeededNames.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), told: table.StringMap.new(), programDir: programDir}
+	static function make(system ast.TargetSystem, consumes programDir String) returns Self
+		return Self{wanted: NeededNames.create(0), systems: NeededNames.create(0), unsearched: NeededNames.create(0), seen: table.StringMap.new(), walked: table.StringMap.new(), told: table.StringMap.new(), programDir: programDir, system: system}
 	end 'make'
+
+	function queueHeldBack(mutates self)
+		if not systems.isEmpty() 'systems'
+			wanted.append(systems.clone())
+			systems = NeededNames.create(0)
+			return
+		end 'systems'
+		wanted.append(unsearched.clone())
+		unsearched = NeededNames.create(0)
+	end 'queueHeldBack'
 end 'DependencyWalk'
 
 // listUnread lists needed as not read, for reason, once.
@@ -602,7 +619,7 @@ function listUnread(needed NeededName, reason String, mutates walk DependencyWal
 	if walk.told.has(line) then return
 	walk.told.insert(line, value: true)
 	if needed.searched 'searched'
-		dependencies.push(Dependency.notRead(needed.name.clone(), reason: reason.clone(), link: needed.link))
+		dependencies.push(Dependency.notRead(needed.name.clone(), reason: reason.clone(), link: needed.link, isSystems: needed.isSystems))
 		return
 	end 'searched'
 	dependencies.push(Dependency.unsearched(needed.name.clone(), reason: reason.clone()))
@@ -627,22 +644,26 @@ function expandedDirectories(directories StringArray, loaderDir String, programD
 	return expanded
 end 'expandedDirectories'
 
-// wantEach queues the libraries of names, which the file at source names.
-function wantEach(names ast.StringList, link DependencyLink, source String, searched bool, runPaths StringArray, mutates walk DependencyWalk, filtee bool = false)
+// wantEach queues the libraries of names, which the file at source names, where ofSystem is whether that file is one of the
+// system's own.
+function wantEach(names ast.StringList, link DependencyLink, source String, searched bool, ofSystem bool, runPaths StringArray, mutates walk DependencyWalk, filtee bool = false)
 	for name in names 'names'
-		let needed = NeededName.make(name.clone(), link: link, source: source.clone(), searched: searched, filtee: filtee, runPaths: runPaths.clone())
-		if searched 'searched'
-			walk.wanted.push(needed)
-		end 'searched' else 'unsearched'
+		let isSystems = ofSystem or (link == DependencyLink.needs and isSystemsLibrary(name, system: walk.system))
+		let needed = NeededName.make(name.clone(), link: link, source: source.clone(), searched: searched, filtee: filtee, runPaths: runPaths.clone(), isSystems: isSystems)
+		if not searched 'unsearched'
 			walk.unsearched.push(needed)
-		end 'unsearched'
+		end 'unsearched' else if isSystems 'systems'
+			walk.systems.push(needed)
+		end 'systems' else 'own'
+			walk.wanted.push(needed)
+		end 'own'
 	end 'names'
 end 'wantEach'
 
 // queueNeeded adds what an image of the file at source names as loaded with it, where inherited are the run paths of those that
-// led to it and searched whether a lookup searches the file, and notes the name that the image gives itself, by which the loader
-// answers another that needs it.
-function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk, searched bool, inherited StringArray, mutates walk DependencyWalk)
+// led to it, searched whether a lookup searches the file and ofSystem whether it is one of the system's own, and notes the name
+// that the image gives itself, by which the loader answers another that needs it.
+function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk, searched bool, ofSystem bool, inherited StringArray, mutates walk DependencyWalk)
 	match image.ownName 'own'
 		some(name) then walk.seen.insert(name.clone(), value: true)
 		none then break
@@ -653,10 +674,10 @@ function queueNeeded(image objects.LibraryImage, source String, disk LibraryDisk
 		runPaths.push(expandedDirectory(runPath, loaderDir: loaderDir, programDir: walk.programDir))
 	end 'runPaths'
 	runPaths.append(inherited.clone())
-	wantEach(image.reexports, link: DependencyLink.reexports, source: source, searched: searched, runPaths: runPaths, walk: walk)
-	wantEach(image.needs, link: DependencyLink.needs, source: source, searched: searched, runPaths: runPaths, walk: walk)
-	wantEach(image.loads.filtees, link: DependencyLink.needs, source: source, searched: searched, runPaths: runPaths, walk: walk, filtee: true)
-	wantEach(image.loads.unsearched, link: DependencyLink.needs, source: source, searched: false, runPaths: runPaths, walk: walk)
+	wantEach(image.reexports, link: DependencyLink.reexports, source: source, searched: searched, ofSystem: ofSystem, runPaths: runPaths, walk: walk)
+	wantEach(image.needs, link: DependencyLink.needs, source: source, searched: searched, ofSystem: ofSystem, runPaths: runPaths, walk: walk)
+	wantEach(image.loads.filtees, link: DependencyLink.needs, source: source, searched: searched, ofSystem: ofSystem, runPaths: runPaths, walk: walk, filtee: true)
+	wantEach(image.loads.unsearched, link: DependencyLink.needs, source: source, searched: false, ofSystem: ofSystem, runPaths: runPaths, walk: walk)
 end 'queueNeeded'
 
 // LibraryAnswer is what answers for a declared library: a file read for the target; a file for another target, which a Linux
@@ -729,7 +750,7 @@ end 'LibraryAnswer'
 function addUnread(mutates names StringArray, dependencies Dependencies)
 	for dependency in dependencies 'dependencies'
 		match dependency 'dependency'
-			notRead(name, _, _) then names.push(name.clone())
+			notRead(name, _, _, _) then names.push(name.clone())
 			unsearched(name, _) then names.push(name.clone())
 			followed then continue 'dependencies'
 		end 'dependency'
@@ -739,16 +760,18 @@ end 'addUnread'
 function addUnsettled(mutates unread StringArray, mutates placed StringArray, dependencies Dependencies)
 	for dependency in dependencies 'dependencies'
 		match dependency 'dependency'
-			notRead(name, _, _) then addEachOnce(unread, added: [name.clone()])
-			followed(name, _, _, given, _) then addPlaced(placed, name: name, given: given)
+			notRead(name, _, _, isSystems) then addUnsettledName(unread, name: name, isSettled: isSystems)
+			followed(name, _, _, given, _, isSystems) then addUnsettledName(placed, name: name, isSettled: given or isSystems)
 			unsearched then continue 'dependencies'
 		end 'dependency'
 	end 'dependencies'
 end 'addUnsettled'
 
-function addPlaced(mutates placed StringArray, name String, given bool)
-	if not given then addEachOnce(placed, added: [name.clone()])
-end 'addPlaced'
+// addUnsettledName adds a library that may have a function, unless that is settled: it was read for certain, or it is of the
+// system's own, which have none of its functions.
+function addUnsettledName(mutates names StringArray, name String, isSettled bool)
+	if not isSettled then addEachOnce(names, added: [name.clone()])
+end 'addUnsettledName'
 
 // Holding is what a declared library says of a name: it has it; a needed or re-exported library that was read has it, in file;
 // none of them has it; or it cannot be looked in.
@@ -1298,7 +1321,7 @@ type LibrarySearch
 
 	function answerOfRead(path String, file objects.LibraryFile, declared String, asked String, advice String, programDir String, mutates record SearchRecord) returns LibraryAnswer
 		var exported = ExportedNames.new()
-		var walk = DependencyWalk.make(programDir.clone())
+		var walk = DependencyWalk.make(target.system, programDir: programDir.clone())
 		var kinds = ast.StringList.create(0)
 		var matched = false
 		for image in file.images 'images'
@@ -1310,7 +1333,7 @@ type LibrarySearch
 			end 'other'
 			matched = true
 			exported.add(image.names)
-			queueNeeded(image, source: path, disk: record.disk, searched: true, inherited: StringArray.create(0), walk: walk)
+			queueNeeded(image, source: path, disk: record.disk, searched: true, ofSystem: false, inherited: StringArray.create(0), walk: walk)
 		end 'images'
 		if not matched then return LibraryAnswer.otherTarget(path.clone(), reason: "{self.otherTargetReason(file, kinds: kinds)}{advice}")
 		walk.seen.insert(declared.clone(), value: true)
@@ -1339,11 +1362,8 @@ type LibrarySearch
 	// name of dyld's is one by the file that it is found in.
 	function follow(mutates walk DependencyWalk, mutates dependencies Dependencies, mutates record SearchRecord)
 		var next = 0 as Count
-		while next < walk.wanted.count() or not walk.unsearched.isEmpty() 'wanted'
-			if next == walk.wanted.count() 'rest'
-				walk.wanted.append(walk.unsearched.clone())
-				walk.unsearched = NeededNames.create(0)
-			end 'rest'
+		while next < walk.wanted.count() or not walk.systems.isEmpty() or not walk.unsearched.isEmpty() 'wanted'
+			if next == walk.wanted.count() then walk.queueHeldBack()
 			let entry = try walk.wanted.get(next) otherwise panic("driver: the walk of the needed libraries went past the last one")
 			let needed = entry.clone()
 			next = table.successor(next)
@@ -1394,11 +1414,11 @@ type LibrarySearch
 		var exported = ExportedNames.new()
 		for image in library.images 'images'
 			if image.targetName() != target.name() then continue 'images'
-			exported.add(image.names)
-			queueNeeded(image, source: path, disk: disk, searched: needed.searched, inherited: needed.runPaths, walk: walk)
+			if not needed.isSystems then exported.add(image.names)
+			queueNeeded(image, source: path, disk: disk, searched: needed.searched, ofSystem: needed.isSystems, inherited: needed.runPaths, walk: walk)
 		end 'images'
 		if not needed.searched then return
-		dependencies.push(Dependency.followed(needed.name.clone(), file: path.clone(), link: needed.link, given: given, exported: exported))
+		dependencies.push(Dependency.followed(needed.name.clone(), file: path.clone(), link: needed.link, given: given, exported: exported, isSystems: needed.isSystems))
 	end 'addNeeded'
 
 	// neededFile is the file that the search gives for a needed library that no `--library=` names.
@@ -1594,6 +1614,13 @@ type Lookup
 	end 'lookedThrough'
 end 'Lookup'
 
+// MissingSaid is what is said of a missing function, told apart by whether it is one of the system's C library that another
+// library's type declares.
+union MissingSaid
+	ofLibrary(said String)
+	ofCLibrary(said String)
+end 'MissingSaid'
+
 // LibraryFindings are what `safeffi check` found: a report of each library, the findings of each type, and the errors of the
 // `--library=` files.
 type LibraryFindings
@@ -1708,16 +1735,16 @@ type LibraryFindings
 	end 'distinctNames'
 
 	// text is the report as the command prints it: the functions that are not found, then the libraries.
-	function text() returns String
+	function text(headers HeaderReport) returns String
 		var lines = StringArray.create(0)
-		for declaredType in types 'types'
-			for finding in declaredType.functions 'functions'
+		for (t, declaredType) in types.enumerated() 'types'
+			for (f, finding) in declaredType.functions.enumerated() 'functions'
 				let at = finding.declared.at.clone()
 				let place = placePrefix(at)
 				match finding.verdict 'verdict'
 					found then continue 'functions'
 					foundNeeded(library, file) then lines.push("{place}'{finding.declared.name}' is found in {file}, a needed library of {library}\n")
-					missing(nearest) then lines.push("{place}{missingText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), nearest: nearest)}\n")
+					missing(nearest) then lines.push("{place}{self.missingLine(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count))}\n")
 					notFound(nearest, _, why) then lines.push("{place}{notFoundText(finding.declared.name, libraries: self.declaredNamesAt(declaredType.libraries), nearest: nearest, why: why)}\n")
 					notChecked(_, why) then lines.push("{place}'{finding.declared.name}' is not checked: {why}\n")
 				end 'verdict'
@@ -1740,6 +1767,26 @@ type LibraryFindings
 		end 'places'
 		return names
 	end 'declaredNamesAt'
+
+	// missingSaid is what is said of a function that is missing from the libraries of its type: whose it is, where header of the
+	// system's C library declares it and none of them is that library.
+	function missingSaid(declaredType TypeFinding, name String, nearest NearestNames, header Option with String) returns MissingSaid
+		let libraries = self.declaredNamesAt(declaredType.libraries)
+		let said = missingText(name, libraries: libraries, nearest: nearest)
+		if not header.isSome() then return MissingSaid.ofLibrary(said)
+		for library in libraries 'libraries'
+			if isSystemsCLibrary(library, system: target.system) then return MissingSaid.ofLibrary(said)
+		end 'libraries'
+		return MissingSaid.ofCLibrary("{said}, which belongs to the system's C library (<{header.clone().unwrap()}> declares it)")
+	end 'missingSaid'
+
+	// missingLine is what `safeffi check` says after the place of a function that is missing.
+	function missingLine(declaredType TypeFinding, name String, nearest NearestNames, header Option with String) returns String
+		return match self.missingSaid(declaredType, name: name, nearest: nearest, header: header) 'said'
+			ofLibrary(text) gives text.clone()
+			ofCLibrary(text) gives "{text}: declare it in a foreign type of its own for that library"
+		end 'said'
+	end 'missingLine'
 
 	// json is the findings as one document, with what is said of the headers.
 	function json(headers HeaderReport) returns String
@@ -1835,8 +1882,8 @@ function readReportText(entry LibraryReport, file String, dependencies Dependenc
 	var lines = "{entry.declared} ({file}): {looked}\n"
 	for dependency in dependencies 'dependencies'
 		let line = match dependency 'dependency'
-			followed(name, followedFile, link, _, _) gives "  {link.rawValue} {name} ({followedFile})"
-			notRead(name, reason, link) gives "  {link.rawValue} {name}, which was not read: {reason}"
+			followed(name, followedFile, link, _, _, _) gives "  {link.rawValue} {name} ({followedFile})"
+			notRead(name, reason, link, _) gives "  {link.rawValue} {name}, which was not read: {reason}"
 			unsearched(name, reason) gives "  {dependency.link().rawValue} {name}, which was not read: {reason}"
 		end 'dependency'
 		lines = "{lines}{line}\n"
@@ -1887,8 +1934,8 @@ function dependenciesJson(dependencies Dependencies, link DependencyLink, mutate
 	for dependency in dependencies 'dependencies'
 		if dependency.link() != link then continue 'dependencies'
 		let node = match dependency 'dependency'
-			followed(name, file, _, _, _) gives namedJson(name, key: "file", value: file, doc: doc)
-			notRead(name, reason, _) gives namedJson(name, key: "reason", value: reason, doc: doc)
+			followed(name, file, _, _, _, _) gives namedJson(name, key: "file", value: file, doc: doc)
+			notRead(name, reason, _, _) gives namedJson(name, key: "reason", value: reason, doc: doc)
 			unsearched(name, reason) gives namedJson(name, key: "reason", value: reason, doc: doc)
 		end 'dependency'
 		items.push(node)
@@ -2032,7 +2079,7 @@ function addNamesOf(mutates known ExportedNames, exported ExportedNames, depende
 	known.add(exported.listed)
 	for dependency in dependencies 'dependencies'
 		match dependency 'dependency'
-			followed(_, _, _, _, names) then known.add(names.listed)
+			followed(_, _, _, _, names, _) then known.add(names.listed)
 			notRead then continue 'dependencies'
 			unsearched then continue 'dependencies'
 		end 'dependency'

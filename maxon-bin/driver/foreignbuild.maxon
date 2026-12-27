@@ -493,7 +493,7 @@ function addDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEn
 end 'addDifferences'
 
 function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport, header String)
-	addLibraryDifferences(errs, entry: entry, findings: findings)
+	addLibraryDifferences(errs, entry: entry, findings: findings, headers: headers)
 	match headers.reading 'reading'
 		compared(answers) then addHeaderDifferences(errs, entry: entry, answers: answers, header: header)
 		unread(refusal) then errs.push(unreadHeader(entry, target: findings.target.name(), refusal: refusal))
@@ -502,14 +502,14 @@ function addRefuted(mutates errs diag.ErrorList, entry projectfile.ForeignEntry,
 	end 'reading'
 end 'addRefuted'
 
-function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings)
-	for declaredType in findings.types 'types'
+function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.ForeignEntry, findings LibraryFindings, headers HeaderReport)
+	for (t, declaredType) in findings.types.enumerated() 'types'
 		for error in findings.optionErrors 'unfitting'
 			errs.push(differenceAt(declaredType.at, message: diag.foreignLibraryUnfit(error, entry: entry.name, projectFile: entry.projectFileName(), library: entry.library)))
 		end 'unfitting'
-		for finding in declaredType.functions 'functions'
+		for (f, finding) in declaredType.functions.enumerated() 'functions'
 			match finding.verdict 'verdict'
-				missing(nearest) then errs.push(differenceAt(finding.declared.at, message: diag.foreignNotInLibrary(missingText(finding.declared.name, libraries: findings.declaredNamesAt(declaredType.libraries), nearest: nearest), entry: entry.name, projectFile: entry.projectFileName())))
+				missing(nearest) then errs.push(differenceAt(finding.declared.at, message: missingMessage(findings.missingSaid(declaredType, name: finding.declared.name, nearest: nearest, header: headers.cLibraryHeaderAt(t as Count, functionAt: f as Count)), entry: entry)))
 				notChecked(_, why) then addUnchecked(errs, finding: finding, why: why, entry: entry, isSaid: not findings.optionErrors.isEmpty())
 				found or
 				foundNeeded or
@@ -518,6 +518,15 @@ function addLibraryDifferences(mutates errs diag.ErrorList, entry projectfile.Fo
 		end 'functions'
 	end 'types'
 end 'addLibraryDifferences'
+
+// missingMessage says of a function that its library lacks what to do: a function of the C library under another library's type is
+// declared apart, and any other is removed or looked for in another file.
+function missingMessage(said MissingSaid, entry projectfile.ForeignEntry) returns String
+	return match said 'said'
+		ofLibrary(text) gives diag.foreignNotInLibrary(text, entry: entry.name, projectFile: entry.projectFileName())
+		ofCLibrary(text) gives diag.foreignOfCLibrary(text, entry: entry.name, projectFile: entry.projectFileName())
+	end 'said'
+end 'missingMessage'
 
 // addUnchecked adds that a function was looked up in no library, where isSaid is not that its type says so for all of them.
 function addUnchecked(mutates errs diag.ErrorList, finding FunctionFinding, why String, entry projectfile.ForeignEntry, isSaid bool)

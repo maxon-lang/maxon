@@ -408,7 +408,7 @@ test 'only the functions asked for are written, and no declaration is said to be
 	try Expect.equal(names.joined(separator: " "), expected: "keep_one keep_two other")
 	try Expect.equal(notesText(file.leftNotes()), expected: "keep_away: is variadic\n")
 	request.only = ["keep_*", "absent_*"]
-	expectNoFile(generatedBy(["few.h", "int keep_one(int a);\n"], request: request, header: "few.h", cTarget: cheader.CTarget.x64Windows), why: "'absent_*' matches no function that the library's own headers declare")
+	expectNoFile(generatedBy(["few.h", "int keep_one(int a);\n"], request: request, header: "few.h", cTarget: cheader.CTarget.x64Windows), why: "'absent_*' matches no function and no constant that the library's own headers declare")
 end 'only the functions asked for are written, and no declaration is said to be unread'
 
 function expectNoFile(answer safeffigen.GeneratedDeclarations, why String)
@@ -474,7 +474,7 @@ test 'the macros that a header was read with stand in the head'
 	var request = typedRequest(generatedType)
 	request.defines = ["LIB_API=", "MODE=2"]
 	let file = writtenBy(generatedBy(["one.h", "int f(int a);\n"], request: request, header: "one.h", cTarget: cheader.CTarget.x64Windows))
-	let head = "// one.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n//\n// Read with `--safeffi-define=LIB_API=`.\n// Read with `--safeffi-define=MODE=2`.\n\n"
+	let head = "// one.h as lib.dll gives it on x64-windows, written by Maxon.\n//\n// Read with the macro `LIB_API=`.\n// Read with the macro `MODE=2`.\n\n"
 	if not file.text.startsWith(head) then panic("the head is another one:\n{file.text}")
 end 'the macros that a header was read with stand in the head'
 
@@ -507,7 +507,7 @@ test 'constants and left-outs come from the given headers and those beside or be
 	let away = "typedef unsigned away;\ntypedef enum colour \{ RED \} colour;\nenum shade \{ DARK \};\nenum \{ AWAY_BIT = 8 \};\n#define AWAY 5\n#define AWAY_CALL(x) x\nstruct stranger \{ int x; \};\ntypedef long span;\nextern int far_state;\nint far_call(int a);\nint absent_far(int a);\nstatic inline int absent_far_inline(int a) \{ return a; \}\n"
 	let files = ["own/main.h", main, "own/beside.h", "#define BESIDE 2\nenum \{ BESIDE_BIT = 4 \};\n", "own/deep/below.h", "#define BELOW 3\n", "own/../ownish/next.h", "#define NEXT 4\n#define NEXT_CALL(x) x\nstruct unread \{ int x; \};\n", "far/away.h", away]
 	let file = generatedWith(files, header: "own/main.h", directories: ["far"], cTarget: cheader.CTarget.x64Windows)
-	let expected = "// main.h as lib.dll gives it on x64-windows, written by `maxon safeffi generate`.\n\nlet libLibrary = \"lib.dll\"\n\nlet BESIDE = 2 as CInt\n\nlet BESIDE_BIT = 4 as CInt\n\nlet BELOW = 3 as CInt\n\ntypealias away = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet MAIN = 1 as CInt\n\nforeign type Lib has library libLibrary\n\t// int far_call(int a);\n\tforeign function far_call(a CInt) returns CInt\n\t// int use(away a, colour c);\n\tforeign function use(a away, c colour) returns CInt\nend 'Lib'\n"
+	let expected = "// main.h as lib.dll gives it on x64-windows, written by Maxon.\n\nlet libLibrary = \"lib.dll\"\n\nlet BESIDE = 2 as CInt\n\nlet BESIDE_BIT = 4 as CInt\n\nlet BELOW = 3 as CInt\n\ntypealias away = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet MAIN = 1 as CInt\n\nforeign type Lib has library libLibrary\n\t// int far_call(int a);\n\tforeign function far_call(a CInt) returns CInt\n\t// int use(away a, colour c);\n\tforeign function use(a away, c colour) returns CInt\nend 'Lib'\n"
 	expectLines(file.text, expected: expected, label: "the constants of a library of several folders")
 	try Expect.equal(notesText(file.leftNotes()), expected: "")
 end 'constants and left-outs come from the given headers and those beside or below them, and other headers give the types alone'
@@ -539,9 +539,89 @@ test 'a header that a given one quotes is written from too inside a folder of th
 	let main = "#include \"zconf.h\"\n#include <other.h>\n#include \"stdio.h\"\nint inflate(int a);\n"
 	let files = ["sys/gnu-versions.h", "", "sys/zlib.h", main, "sys/zconf.h", "#define MAX_WBITS 15\nint zalloc(int a);\n", "sys/other.h", "#define OTHER 2\nint other_call(int a);\n", "sys/stdio.h", "#define THEIRS 3\nint their_call(int a);\n"]
 	let file = generatedWith(files, header: "sys/zlib.h", directories: ["sys"], cTarget: cheader.CTarget.x64Linux)
-	let expected = "// zlib.h as liblib.so gives it on x64-linux, written by `maxon safeffi generate`.\n\nlet libLibrary = \"liblib.so\"\n\nlet MAX_WBITS = 15 as CInt\n\nforeign type Lib has library libLibrary\n\t// int zalloc(int a);\n\tforeign function zalloc(a CInt) returns CInt\n\t// int inflate(int a);\n\tforeign function inflate(a CInt) returns CInt\nend 'Lib'\n"
+	let expected = "// zlib.h as liblib.so gives it on x64-linux, written by Maxon.\n\nlet libLibrary = \"liblib.so\"\n\nlet MAX_WBITS = 15 as CInt\n\nforeign type Lib has library libLibrary\n\t// int zalloc(int a);\n\tforeign function zalloc(a CInt) returns CInt\n\t// int inflate(int a);\n\tforeign function inflate(a CInt) returns CInt\nend 'Lib'\n"
 	expectLines(file.text, expected: expected, label: "a header and the one that it quotes, in a folder of the C library")
 end 'a header that a given one quotes is written from too inside a folder of the C library'
+
+// askedHeader and askedPart are a header of a library and one that it includes, which has constants of every kind.
+let askedHeader = "#include \"part.h\"\n#define MAIN_ONE 1\n#define SHAPE_ROUND SHAPE_ROUND\nenum own \{ OWN_A \};\nint total(colour c, pattern_t n);\nint total_of_every_row(int a);\n"
+
+let askedPart = "typedef unsigned int pattern_t;\ntypedef unsigned int mode_bits;\ntypedef enum \{ RED, GREEN \} colour;\nenum shape \{ SHAPE_ROUND, SHAPE_SQUARE \};\nenum \{ LIMIT_LOW = 1, LIMIT_HIGH = 9 \};\n#define PART_ONE 1\n#define PART_TWO ((mode_bits)2)\n#define PART_WAIT ((pattern_t)3)\n#define PART_BAD (sizeof(struct nowhere))\n"
+
+// everyConstant is the file of askedHeader with no `only:`.
+let everyConstant = "// main.h as lib.dll gives it on x64-windows, written by Maxon.\n\nlet libLibrary = \"lib.dll\"\n\ntypealias pattern_t = int(0 to u32.max) implements CUint\n\ntypealias mode_bits = int(0 to u32.max) implements CUint\n\ntypealias colour = int(i32.min to i32.max) implements CInt\n\nlet RED = 0 as colour\n\nlet GREEN = 1 as colour\n\ntypealias shape = int(i32.min to i32.max) implements CInt\n\nlet SHAPE_ROUND = 0 as shape\n\nlet SHAPE_SQUARE = 1 as shape\n\nlet LIMIT_LOW = 1 as CInt\n\nlet LIMIT_HIGH = 9 as CInt\n\nlet PART_ONE = 1 as CInt\n\nlet PART_TWO = 2 as mode_bits\n\nlet PART_WAIT = 3 as pattern_t\n\nlet MAIN_ONE = 1 as CInt\n\ntypealias own = int(i32.min to i32.max) implements CInt\n\nlet OWN_A = 0 as own\n\nforeign type Lib has library libLibrary\n\t// int total(colour c, pattern_t n);\n\tforeign function total(c colour, n pattern_t) returns CInt\n\t// int total_of_every_row(int a);\n\tforeign function total_of_every_row(a CInt) returns CInt\nend 'Lib'\n"
+
+function askedFor(files StringArray, header String, only StringArray) returns safeffigen.ForeignFile
+	var request = safeffigen.GenerationRequest.make(header.clone(), libraryFile: "lib.dll", typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+	request.only = only.clone()
+	return writtenBy(generatedBy(files, request: request, header: header, cTarget: cheader.CTarget.x64Windows))
+end 'askedFor'
+
+function askedOfMain(only StringArray) returns safeffigen.ForeignFile
+	return askedFor(["main.h", askedHeader, "part.h", askedPart], header: "main.h", only: only)
+end 'askedOfMain'
+
+// declaredNames are the constants and the number types of a text, in its order.
+function declaredNames(text String) returns String
+	var names = StringArray.create(0)
+	for line in text.split("\n") 'lines'
+		if line.startsWith("let ") or line.startsWith("typealias ") then names.push((try line.split(" ").get(1) otherwise panic("a declaration with no name: {line}")).clone())
+	end 'lines'
+	return names.joined(separator: " ")
+end 'declaredNames'
+
+// leftText says of each header what its `only:` left of it.
+function leftText(left safeffigen.LeftConstantHeaders) returns String
+	var lines = StringArray.create(0)
+	for held in left 'headers'
+		lines.push("{held.header} {held.count}: {held.patterns.joined(separator: " ")} gives {held.given}")
+	end 'headers'
+	return lines.joined(separator: "; ")
+end 'leftText'
+
+// expectOfMain holds what an `only:` writes of askedHeader, what it says it left of each header, and what it notes.
+function expectOfMain(only StringArray, declared String, left String, notes String) throws TestFailure
+	let file = askedOfMain(only)
+	try Expect.equal(declaredNames(file.text), expected: declared)
+	try Expect.equal(leftText(file.leftConstants), expected: left)
+	try Expect.equal(notesText(file.leftNotes()), expected: notes)
+end 'expectOfMain'
+
+test 'with an `only:`, a constant of an included header is written where a pattern or the type of a written function asks'
+	expectLines(askedOfMain(StringArray.create(0)).text, expected: everyConstant, label: "with no `only:`")
+	// What no pattern asks for and no constant can be written of is none that was left out, so nothing is noted.
+	try expectOfMain(["total", "LIMIT_H*"], declared: "libLibrary pattern_t colour RED GREEN shape SHAPE_ROUND LIMIT_HIGH PART_WAIT MAIN_ONE own OWN_A", left: "part.h 4: PART_* SHAPE_SQUARE LIMIT_LOW gives 4", notes: "")
+end 'with an `only:`, a constant of an included header is written where a pattern or the type of a written function asks'
+
+test 'the patterns of what was left out write it'
+	// A pattern asks for what cannot be written too, which is then said.
+	try expectOfMain(["total", "LIMIT_H*", "PART_*", "SHAPE_SQUARE", "LIMIT_LOW"], declared: "libLibrary pattern_t mode_bits colour RED GREEN shape SHAPE_ROUND SHAPE_SQUARE LIMIT_LOW LIMIT_HIGH PART_ONE PART_TWO PART_WAIT MAIN_ONE own OWN_A", left: "", notes: "PART_BAD: is no constant: 'sizeof' of struct nowhere, which has no size here\n")
+end 'the patterns of what was left out write it'
+
+test 'a pattern that gives the name of an enum asks for the enum with its members, and one may ask for constants alone'
+	let file = askedOfMain(["shape", "PART_O*"])
+	try Expect.equal(declaredNames(file.text), expected: "libLibrary shape SHAPE_ROUND SHAPE_SQUARE PART_ONE MAIN_ONE own OWN_A")
+	try Expect.equal(file.functions.count(), expected: 0)
+	var request = safeffigen.GenerationRequest.make("main.h", libraryFile: "lib.dll", typeName: generatedType.clone(), asker: cheader.Asker.commandLine)
+	request.only = ["PART_*", "ABSENT_*"]
+	expectNoFile(generatedBy(["main.h", askedHeader, "part.h", askedPart], request: request, header: "main.h", cTarget: cheader.CTarget.x64Windows), why: "'ABSENT_*' matches no function and no constant that the library's own headers declare")
+end 'a pattern that gives the name of an enum asks for the enum with its members, and one may ask for constants alone'
+
+test 'a header that only includes others gives no constant of theirs unasked, and says what each holds, the most first'
+	let umbrella = "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n"
+	let files = ["all.h", umbrella, "a.h", "int total(int a);\n#define A_ONE 1\n", "b.h", "#define MY_COLOR_RED 1\n#define MY_COLOR_BLUE 2\nenum \{ kFirst, kSecond \};\n", "c.h", "#define AA_X 1\n#define BB_X 2\n#define CC_X 3\n#define DD_X 4\n"]
+	let file = askedFor(files, header: "all.h", only: ["total"])
+	try Expect.equal(declaredNames(file.text), expected: "libLibrary")
+	try Expect.equal(leftText(file.leftConstants), expected: "b.h 4: MY_COLOR_* kFirst kSecond gives 4; c.h 4: AA_X BB_X CC_X gives 3; a.h 1: A_ONE gives 1")
+	let followed = askedFor(files, header: "all.h", only: ["total", "MY_COLOR_*", "kFirst", "kSecond", "A_ONE", "AA_X", "BB_X", "CC_X"])
+	try Expect.equal(leftText(followed.leftConstants), expected: "c.h 1: DD_X gives 1")
+end 'a header that only includes others gives no constant of theirs unasked, and says what each holds, the most first'
+
+test 'two constants of one name are counted, and the pattern that writes both is the name'
+	let files = ["main.h", "#include \"part.h\"\nint total(int a);\n", "part.h", "enum \{ twice = 1 \};\n#define twice 2\n"]
+	let file = askedFor(files, header: "main.h", only: ["total"])
+	try Expect.equal(leftText(file.leftConstants), expected: "part.h 2: twice gives 2")
+end 'two constants of one name are counted, and the pattern that writes both is the name'
 
 // RootedFiles are files of a test whose full names are under `/root/`, whichever way a path spells them.
 type RootedFiles implements cheader.HeaderFiles

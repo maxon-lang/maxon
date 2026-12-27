@@ -104,6 +104,25 @@ test 'a given header is its own wherever it stands'
 	Expect.equal(declaredText(listing), expected: "records: \nenums: \ntypedefs: gz\nmacros: Z_OK")
 end 'a given header is its own wherever it stands'
 
+// cLibraryHeadersOf are, of each function of names, the header of the C library that declares it, or `-`.
+function cLibraryHeadersOf(d HeaderDeclarations, names ast.StringList) returns String
+	var lines = StringArray.create(0)
+	for name in names 'names'
+		let id = d.functionNamed(name)
+		if not id.isSome() then panic("no function {name} is declared")
+		let header = d.cLibraryHeaderOf(d.functionAt(id.unwrap()).place)
+		lines.push("{name}: {header.clone().unwrap() if header.isSome() else "-"}")
+	end 'names'
+	return lines.joined(separator: ", ")
+end 'cLibraryHeadersOf'
+
+test 'a function that a header of the C library declares, or one that such a header includes, is told with that header'
+	let main = "#include <string.h>\n#include <other.h>\nint mine(int a);"
+	let listing = besideLibrary(ast.StringList from ["c"], header: "main.c", files: ["main.c", main.clone(), "c/string.h", "int length(int a);\n#include <bits/deeper.h>\n", "c/bits/deeper.h", "int deeper(int a);", "c/other.h", "int other(int a);"])
+	let names = ast.StringList from ["length", "deeper", "other", "mine"]
+	Expect.equal(cLibraryHeadersOf(listing.declarations, names: names), expected: "length: string.h, deeper: string.h, other: -, mine: -")
+end 'a function that a header of the C library declares, or one that such a header includes, is told with that header'
+
 // ownFunctionsText is the functions that are of the user's headers and of the library that the reading is of.
 function ownFunctionsText(d HeaderDeclarations) returns String
 	var names = StringArray.create(0)

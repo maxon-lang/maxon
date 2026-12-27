@@ -7,6 +7,9 @@ let bareProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 // memberIndent stands before the names under a heading of the report.
 let memberIndent = "    "
 
+// mostLeftHeaders is how many headers the report of the constants left names.
+let mostLeftHeaders = 10 as Count
+
 union GenerationAsked
 	asked(line GenerationLine)
 	refused(code ExitCode)
@@ -191,8 +194,34 @@ function writtenReport(plan GenerationPlan, line GenerationLine) returns String
 		leftOut.add(note.text, member: subjectOf(note))
 	end 'leftOuts'
 	if not leftOut.groups.isEmpty() then report = "{report}left out:\n{headedLines(leftOut)}"
-	return "{report}{closingLines(file)}"
+	return "{report}{leftConstantLines(file, plan: plan, line: line)}{closingLines(file)}"
 end 'writtenReport'
+
+// leftConstantLines count the constants that `only:` does not ask for, header by header, each line with the patterns that
+// write the most of them.
+function leftConstantLines(file safeffigen.ForeignFile, plan GenerationPlan, line GenerationLine) returns String
+	if file.leftConstants.isEmpty() then return ""
+	var lines = StringArray.create(0)
+	var total = 0 as Count
+	var others = 0 as Count
+	var otherConstants = 0 as Count
+	for (at, left) in file.leftConstants.enumerated() 'headers'
+		total = target.sum(total, b: left.count)
+		if (at as Count) >= mostLeftHeaders 'other'
+			others = table.successor(others)
+			otherConstants = target.sum(otherConstants, b: left.count)
+			continue 'headers'
+		end 'other'
+		var patterns = ""
+		for pattern in left.patterns 'patterns'
+			patterns = "{patterns} \"{pattern}\""
+		end 'patterns'
+		let said = ":{patterns}" if left.given == left.count else ", of which{patterns} give {left.given}"
+		lines.push("- {left.header} {left.count}{said}\n")
+	end 'headers'
+	if others > 0 then lines.push("- {counted(others, one: "more header", many: "more headers")}: {otherConstants}\n")
+	return "not written: {counted(total, one: "constant", many: "constants")} of headers that {plan.header} includes. {line.headers.asker.words().onlyWord} writes those whose name a pattern gives:\n{lines.joined(separator: "")}"
+end 'leftConstantLines'
 
 // groupLines are a line to each heading, with its members after it.
 function groupLines(groups safeffigen.NoteGroups) returns String
@@ -241,7 +270,7 @@ function additionsReport(plan GenerationPlan, line GenerationLine) returns Strin
 	report = "{report}{testLines(plan.tests, line: line)}{markedLines(plan)}{assumedLines(plan.generated)}"
 	let undeclarable = undeclarableLines(plan)
 	if not undeclarable.isEmpty() then report = "{report}left out:\n{undeclarable}"
-	return "{report}{apartLines(plan)}{closingLines(plan.generated)}"
+	return "{report}{apartLines(plan)}{leftConstantLines(plan.generated, plan: plan, line: line)}{closingLines(plan.generated)}"
 end 'additionsReport'
 
 // undeclarableLines are the functions asked for that no declaration can be written of and none is there of, by reason.

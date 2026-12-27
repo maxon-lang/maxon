@@ -77,8 +77,8 @@ command line wins over the described build's.
 A C library whose foreign type a build writes from the library's header, listed in the `foreignLibraries`
 of `Build.build` or of a `BuildConfig`. `header`, `library`, `output` and each of `includes` are read
 against the project file's directory. `maxon build`, `run` and `test` write what the file of declarations lacks, change
-no line that is there, and fail where a declaration is not what the header or the library has, save that a function which
-a library that this one needs may have is a warning; see
+no line that is there, and fail where a declaration is not what the header or the library has, save that a function which a
+needed library that is not of the system's own may have is a warning; see
 [C Libraries of a Project](/docs/language/build-system/#c-libraries-of-a-project) and the
 [CLI reference](/docs/cli/project-structure/#c-libraries).
 
@@ -97,7 +97,7 @@ end 'app'
 | `header` | `String` | The C header that declares the functions. It is a path, and is not searched for in `includes`. |
 | `library` | `String` | The library's file, which decides what is declared and gives the name that `has library` takes: a DLL, an import library, an ELF shared object or a Mach-O dynamic library or `.tbd`. A static library is refused. |
 | `output` | `String` | The `.maxon` file of the declarations. |
-| `only` | `StringArray` | Patterns of the names of the functions to declare, where `*` is any run of characters; empty for every function that can be written. |
+| `only` | `StringArray` | Patterns of C names, where `*` is any run of characters: only the functions that one gives are declared, and of the constants of the headers that `header` includes [only those asked for](/docs/cli/#what-only-asks-for). Empty for every function and constant that can be written. |
 | `includes` | `StringArray` | Directories to search for the headers that `header` includes. |
 | `macros` | `StringArray` | C macros the header is read with, each `<name>[=<value>]`, as `1` where no value is given. |
 | `target` | `String` | The one target the entry is for, spelled as `--target=` spells it. Empty means every target. |

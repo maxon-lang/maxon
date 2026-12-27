@@ -240,8 +240,8 @@ test 'an added function says what it was read from where the note above it says 
 	_ = writtenPlan(linuxLine(dir, only: ["total"], define: ""))
 	_ = writtenPlan(linuxLine(dir, only: ["total_of_every_row"], define: "B"))
 	_ = writtenPlan(linuxLine(dir, only: ["total_weak"], define: ""))
-	expectHolds(dir, part: "written by `maxon safeffi generate`.\n\t// Read with `--safeffi-define=B`.\n\t//\n")
-	expectHolds(dir, part: "written by `maxon safeffi generate`.\n\t//\n\t// int total_weak(int a);\n")
+	expectHolds(dir, part: "written by Maxon.\n\t// Read with the macro `B`.\n\t//\n")
+	expectHolds(dir, part: "written by Maxon.\n\t//\n\t// int total_weak(int a);\n")
 	_ = Directory.removeTree(dir)
 end 'an added function says what it was read from where the note above it says another'
 
@@ -481,7 +481,7 @@ test 'an entry is compared as its one foreign type with its one library file'
 	let compared = comparedWithHost(dir)
 	mustCompare(compared, wanted: ["Total.total found"], accepted: true)
 	let said = match compared 'compared'
-		compared(findings, headers) gives "{findings.reports.count()} libraries, {findings.optionErrors.count()} errors\n{findings.text()}{headers.text()}"
+		compared(findings, headers) gives "{findings.reports.count()} libraries, {findings.optionErrors.count()} errors\n{findings.text(headers)}{headers.text()}"
 		uncompiled or
 		noForeignType panic("nothing was compared")
 	end 'compared'
@@ -545,15 +545,54 @@ test 'a comparison gives the paths of the reading and those that the lookup of t
 	_ = Directory.removeTree(dir)
 end 'a comparison gives the paths of the reading and those that the lookup of the functions asked for, each once'
 
-test 'a function that the library lacks is a difference, unless a library that it needs was not read'
+test 'a function that the library lacks is a difference, unless a library that it needs, none of the system\'s, was not read'
 	let dir = newFilesDirectory("engine-lacks")
 	writeIn(dir, name: "total.h", content: "int total(int a, int b);\nint total_gone(int a);\n")
 	let linux = comparedWithGone(dir, library: linuxLibrary, cTarget: cheader.CTarget.x64Linux)
 	mustCompare(linux, wanted: ["Total.total found", "Total.total_gone missing"], accepted: false)
-	let macos = comparedWithGone(dir, library: "libtotal-macho-arm64.dylib", cTarget: cheader.CTarget.arm64Macos)
-	mustCompare(macos, wanted: ["Total.total found", "Total.total_gone not found"], accepted: true)
+	let macos = comparedWithGone(dir, library: machoNeededByForward, cTarget: cheader.CTarget.arm64Macos)
+	mustCompare(macos, wanted: ["Total.total found", "Total.total_gone missing"], accepted: false)
+	var line = entryLine(dir, typeName: "Total", library: machoNeededByForward, output: "decls.maxon", cTarget: cheader.CTarget.arm64Macos)
+	line.library = libraryWritten(dir.path, name: machoNeededByForward, bytes: renamedCopy(table.supportFile("objects/{machoNeededByForward}"), name: machoSystemLibrary, with: "/usr/lib/libgone.dylib"))
+	mustCompare(comparedIn(dir, line: line), wanted: ["Total.total found", "Total.total_gone not found"], accepted: true)
 	_ = Directory.removeTree(dir)
-end 'a function that the library lacks is a difference, unless a library that it needs was not read'
+end 'a function that the library lacks is a difference, unless a library that it needs, none of the system\'s, was not read'
+
+// cLibraryWords is what is said after the name of a function that a header of the C library declares and the library lacks.
+let cLibraryWords = ", which belongs to the system's C library (<string.h> declares it): declare it in a foreign type of its own for that library\n"
+
+function findingsText(checked CheckedDirectory) returns String
+	return match checked 'compared'
+		compared(findings, headers) gives findings.text(headers)
+		uncompiled or
+		noForeignType panic("nothing was compared")
+	end 'compared'
+end 'findingsText'
+
+test 'a function of the C library that another library\'s type declares is said to be the C library\'s'
+	let dir = newFilesDirectory("engine-c-library")
+	let headers = dir.join("c")
+	try Directory.createAll(headers.join("gnu")) otherwise panic("a directory cannot be made")
+	writeIn(headers, name: "gnu-versions.h", content: "")
+	writeIn(headers.join("gnu"), name: "stubs.h", content: "#if defined(__x86_64__)\n#endif\n")
+	writeIn(headers, name: "string.h", content: "int length(int n);\n")
+	writeIn(dir, name: "total.h", content: "#include <string.h>\nint total(int a, int b);\nint total_gone(int a);\n")
+	let functions = "{totalDeclared}\tforeign function total_gone(a CInt) returns CInt\n\tforeign function length(n CInt) returns CInt\n"
+	for (library, isCLibrary) in [(linuxLibrary.clone(), false), ("libc.so.6", true)] 'libraries'
+		writeIn(dir, name: "decls.maxon", content: declaredTotal("Total", library: library, functions: functions))
+		var line = entryLine(dir, typeName: "Total", library: linuxLibrary, output: "decls.maxon", cTarget: cheader.CTarget.x64Linux)
+		line.headers.include(headers.path)
+		if isCLibrary 'own'
+			line.library = dir.join(library).path.clone()
+			writeFileBytes(line.library, bytes: table.supportFile("objects/{linuxLibrary}"))
+		end 'own'
+		let said = findingsText(comparedIn(dir, line: line))
+		if not said.contains("{library} has no 'total_gone'") or not said.contains("{library} has no 'length'") then panic("both are not said to be missing:\n{said}")
+		if said.contains("'total_gone'{cLibraryWords}") then panic("a function of the header of the entry is said to be the C library's:\n{said}")
+		if said.contains("'length'{cLibraryWords}") == isCLibrary then panic("{library}: the words of the C library are wrong:\n{said}")
+	end 'libraries'
+	_ = Directory.removeTree(dir)
+end 'a function of the C library that another library\'s type declares is said to be the C library\'s'
 
 test 'a function that the library has and the header no longer declares is a difference'
 	let dir = hostEntry("header-gone", header: "int other(int a);\n", declared: hostTotal())

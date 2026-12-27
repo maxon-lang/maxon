@@ -1,0 +1,61 @@
+// The system's own C libraries and C++ runtimes, by the names that a loader is given them. What a declared library needs of
+// these is no place that a function of its may come from, whether it was read or not, and what one of them brings with it
+// counts with it. What a declared library re-exports is its own whatever its name.
+
+// linuxCLibraries are glibc's; musl's is named by a pattern.
+let linuxCLibraries = ["libc.so.6"]
+
+let linuxOtherSystemLibraries = ["libm.so.6", "libpthread.so.0", "libdl.so.2", "libgcc_s.so.1", "libstdc++.so.6", "libc++.so.1", "libc++abi.so.1"]
+
+let muslPrefix = "libc.musl-"
+
+let muslSuffix = ".so.1"
+
+let linuxLoaderPrefix = "ld-linux-"
+
+let linuxLoaderVersion = ".so."
+
+let macosCLibraries = ["/usr/lib/libSystem.B.dylib"]
+
+let macosOtherSystemLibraries = ["/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib"]
+
+let windowsCLibraries = ["ucrtbase.dll", "msvcrt.dll"]
+
+// isSystemsCLibrary is whether name is that of the system's C library on system.
+function isSystemsCLibrary(name String, system ast.TargetSystem) returns bool
+	return match system 'system'
+		linux gives isLinuxCLibrary(fileNameOf(name, system: system))
+		macos gives macosCLibraries.contains(installNameOf(name))
+		windows gives windowsCLibraries.contains(fileNameOf(askedNameOf(name, system: system), system: system).toLower())
+		wasi gives false
+	end 'system'
+end 'isSystemsCLibrary'
+
+// isSystemsLibrary is whether name is that of the system's C library on system, or of another library of the table: a C++
+// runtime, or what goes with them.
+function isSystemsLibrary(name String, system ast.TargetSystem) returns bool
+	if isSystemsCLibrary(name, system: system) then return true
+	return match system 'system'
+		linux gives isOtherLinuxSystemLibrary(fileNameOf(name, system: system))
+		macos gives macosOtherSystemLibraries.contains(installNameOf(name))
+		windows or
+		wasi gives false
+	end 'system'
+end 'isSystemsLibrary'
+
+function isLinuxCLibrary(soname String) returns bool
+	if soname.startsWith(muslPrefix) then return soname.endsWith(muslSuffix)
+	return linuxCLibraries.contains(soname)
+end 'isLinuxCLibrary'
+
+function isOtherLinuxSystemLibrary(soname String) returns bool
+	if soname.startsWith(linuxLoaderPrefix) then return soname.contains(linuxLoaderVersion)
+	return linuxOtherSystemLibraries.contains(soname)
+end 'isOtherLinuxSystemLibrary'
+
+// installNameOf is the install name that dyld is given for name: a name with no directory is one that it looks for in the
+// system's own.
+function installNameOf(name String) returns String
+	if namesAPath(name, system: ast.TargetSystem.macos) then return name.clone()
+	return pathIn(macosLibraryDirectory, name: name)
+end 'installNameOf'

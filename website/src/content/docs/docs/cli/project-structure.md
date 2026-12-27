@@ -191,11 +191,12 @@ alone is looked in, with no search of the system's directories. A declaration th
 file. Both fail the build, and the executable of the build before stays. What the header does not decide is a `warning:`
 line at the declaration, and the build goes on.
 
-**A function that the library does not have** is E3937 only where no other library can have it. The build reads no library
-that the entry's one needs, so where it needs one the function may come from that: it is a `warning:` line at every compile,
-and the build goes on. So it is for macOS, where every library that Apple's linker makes needs
-`/usr/lib/libSystem.B.dylib`, and for Linux where the library needs `libc.so.6` or any other. For Windows the DLL alone is
-looked in, so there the function is E3937.
+**A function that the library does not have** is E3937. Where the entry's library needs one that is not of
+[the system's own](/docs/cli/#checking-foreign-declarations) the function may come from that: the build reads no library that the
+entry's one needs, so it is a `warning:` line at every compile that names each such library, and the build goes on. For
+Windows the DLL alone is looked in, so there it is always E3937. A function of the system's C library is declared in a
+foreign type of its own: where the entry's header shows that a header of the C library declares a missing function, the
+error says so.
 
 **Agreements.** A comparison that finds no difference is kept in the build cache, in its folder `foreign`, as an agreement:
 one for each file of declarations and target. A later compile reads no header where all that the agreement rests on is as it

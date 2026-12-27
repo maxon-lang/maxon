@@ -1,0 +1,137 @@
+// The system's own C libraries, which no function of a declared library may come from where the library needs them.
+
+// What was asked for here and no library has.
+let Lacked = "nothing_like_it"
+
+// Where the value of an entry of a dynamic table starts, after its tag.
+let dynamicValueAt = 8 as Count
+
+let dynamicWordBytes = 4 as Count
+
+// needingTwo is needingCopy of two names, which together are no longer than the library's own: the second need takes the first
+// spare entry of the dynamic table.
+function needingTwo(library String, first String, second String) returns ByteArray
+	var bytes = needingCopy(library, needed: "{first}\0{second}")
+	let firstAt = dynamicEntryAt(bytes, tag: target.elfDynamicNeeded as Byte)
+	let named = target.readLittle(bytes, at: target.sum(firstAt, b: dynamicValueAt), width: dynamicWordBytes)
+	let spare = dynamicEntryAt(bytes, tag: elfSpareTag)
+	writeWord(bytes, at: spare, value: target.elfDynamicNeeded)
+	writeWord(bytes, at: target.sum(spare, b: dynamicValueAt), value: target.sum(named, b: target.sum(first.byteLength(), b: 1)))
+	return bytes
+end 'needingTwo'
+
+// macSaying is what is said of functions of the arm64 library of the name in the directory dir.
+function macSaying(dir String, library String, functions StringArray, named StringArray = StringArray.create(0)) returns String
+	return saidBy(findingsIn(dir, target: macosOn(ast.TargetArch.arm64), libraries: [library.clone()], functions: functions.clone(), named: named.clone()))
+end 'macSaying'
+
+// frontSaying is what is said of functions of an x64 `libfront.so` of the bytes front, in the directory dir.
+function frontSaying(dir String, consumes front ByteArray, functions StringArray, places StringArray = StringArray.create(0), named StringArray = StringArray.create(0)) returns String
+	_ = libraryWritten(dir, name: "libfront.so", bytes: front)
+	return saidBy(findingsIn(dir, target: ast.Target.linuxX64(), libraries: ["libfront.so"], functions: functions.clone(), named: named.clone(), places: places.clone()))
+end 'frontSaying'
+
+function mustSayOf(said String, holds String)
+	mustHold(said.contains(holds), what: "{said}without: {holds}")
+end 'mustSayOf'
+
+function mustNotSayOf(said String, holds String)
+	mustHold(not said.contains(holds), what: "{said}with: {holds}")
+end 'mustNotSayOf'
+
+test 'a function that an ELF library lacks is missing though a C library of the system that it needs was not read'
+	var made = TestDirectory.make("safeffi", of: "system-elf")
+	let needs = ["libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "libgcc_s.so.1", "ld-linux-a.so.2", "libc.musl-x86.so.1", "libstdc++.so.6", "libc++.so.1", "libc++abi.so.1", "/gone/libc.so.6"]
+	for (at, needed) in needs.enumerated() 'needs'
+		let said = frontSaying(made.madeBelow("{at}"), front: needingCopy(elfX64Total, needed: needed), functions: [Lacked])
+		mustSayOf(said, holds: "libfront.so has no '{Lacked}'\n")
+		mustSayOf(said, holds: "  needs {needed}, which was not read: it is not at hand\n1 missing; 1 needed library not read\n")
+	end 'needs'
+	made.ended()
+end
+
+test 'a function that a Mach-O library lacks is missing though a library of the system that it needs was not read'
+	var made = TestDirectory.make("safeffi", of: "system-macho")
+	for (at, needed) in [machoSystemLibrary.clone(), "/usr/lib/libc++.1.dylib", "/usr/lib/libc++abi.dylib"].enumerated() 'needs'
+		let dir = made.madeBelow("{at}")
+		_ = libraryWritten(dir, name: machoNeededByForward, bytes: renamedCopy(table.supportFile("objects/{machoNeededByForward}"), name: machoSystemLibrary, with: needed))
+		let said = macSaying(dir, library: machoNeededByForward, functions: [Lacked])
+		mustSayOf(said, holds: "{machoNeededByForward} has no '{Lacked}'\n")
+		mustSayOf(said, holds: "  needs {needed}, which was not read: it is not at hand\n1 missing; 1 needed library not read\n")
+	end 'needs'
+	made.ended()
+end
+
+test 'another needed library that was not read is named alone, and not the system library beside it'
+	var made = TestDirectory.make("safeffi", of: "system-beside")
+	for (at, needs) in [("libc.so.6", "libz.so"), ("libz.so", "libc.so.6")].enumerated() 'orders'
+		let (first, second) = needs
+		let said = frontSaying(made.madeBelow("{at}"), front: needingTwo(elfX64Total, first: first, second: second), functions: [Lacked])
+		mustSayOf(said, holds: "'{Lacked}' is not found in libfront.so; it may come from libz.so, which was not read\n")
+		mustSayOf(said, holds: "1 not found; 2 needed libraries not read\n")
+	end 'orders'
+	let mac = made.madeBelow("mac")
+	_ = copyOf(machoForwardLibrary, directory: mac, name: machoForwardLibrary)
+	let said = macSaying(mac, library: machoForwardLibrary, functions: [Lacked])
+	mustSayOf(said, holds: "'{Lacked}' is not found in {machoForwardLibrary}; it may come from @rpath/{machoRowLibrary} or @rpath/{machoNeededByForward}, which were not read\n")
+	made.ended()
+end
+
+test 'a function of a C library of the system that a library needs is missing though that library is read'
+	var made = TestDirectory.make("safeffi", of: "system-read")
+	let system = made.madeBelow("system")
+	let cLibrary = copyOf(elfX64Total, directory: system, name: "libc.so.6")
+	for (at, given) in [(StringArray.create(0), [system.clone()]), ([cLibrary.clone()], StringArray.create(0))].enumerated() 'ways'
+		let (named, places) = given
+		let said = frontSaying(made.madeBelow("{at}"), front: frontFor(elfX64Total, needed: "libc.so.6"), functions: ["total_weak", "total_weka"], places: places, named: named)
+		mustSayOf(said, holds: "libfront.so has no 'total_weak'")
+		mustSayOf(said, holds: "libfront.so has no 'total_weka'")
+		// No name of the C library is offered for one that the library lacks.
+		mustNotSayOf(said, holds: "it has 'total_weak'")
+		mustSayOf(said, holds: "  needs libc.so.6 ({cLibrary})\n")
+	end 'ways'
+	made.ended()
+end
+
+test 'what a system library brings is the system library\'s, but not what another library brings by the same name'
+	var made = TestDirectory.make("safeffi", of: "system-brings")
+	let system = made.madeBelow("system")
+	_ = needingIn(system, name: "libc.so.6", library: elfX64Total, needed: "libgone.so")
+	_ = needingIn(system, name: "libdep.so", library: elfX64Total, needed: "libgone.so")
+	let alone = frontSaying(made.madeBelow("alone"), front: needingCopy(elfX64Total, needed: "libc.so.6"), functions: [Lacked], places: [system.clone()])
+	mustSayOf(alone, holds: "libfront.so has no '{Lacked}'\n")
+	mustSayOf(alone, holds: "  needs libgone.so, which was not read: it is not at hand\n")
+	let both = frontSaying(made.madeBelow("both"), front: needingTwo(elfX64Total, first: "libc.so.6", second: "libdep.so"), functions: [Lacked], places: [system.clone()])
+	mustSayOf(both, holds: "'{Lacked}' is not found in libfront.so; it may come from libgone.so, which was not read")
+	let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\ninstall-name:    '{machoSystemLibrary}'\nreexported-libraries:\n  - targets:         [ arm64-macos ]\n    libraries:       [ '/usr/lib/system/libsystem_gone.dylib' ]\nexports:\n  - targets:         [ arm64-macos ]\n    symbols:         [ _abort ]\n...\n"
+	let named = libraryWritten(made.path, name: "libSystem.tbd", bytes: stub.toByteArray())
+	let types = declaring([machoNeededByForward.clone()], functions: [Lacked], file: declaringFile)
+	let none = StringArray.create(0)
+	let mac = saidBy(checkDeclarations(types, named: [named], target: macosOn(ast.TargetArch.arm64), host: ast.Target.linuxX64(), places: none, overrides: none))
+	mustSayOf(mac, holds: "{machoNeededByForward} has no '{Lacked}'\n")
+	mustSayOf(mac, holds: "  re-exports /usr/lib/system/libsystem_gone.dylib, which was not read: it is not at hand\n")
+	made.ended()
+end
+
+test 'a library of the system that a type names is read as any other'
+	var made = TestDirectory.make("safeffi", of: "system-named")
+	_ = libraryWritten(made.path, name: "libc.so.6", bytes: needingCopy(elfX64Total, needed: "ld-linux-a.so.2"))
+	let said = saidBy(findingsIn(made.path, target: ast.Target.linuxX64(), libraries: ["libc.so.6"], functions: ["total", Lacked.clone()], named: StringArray.create(0)))
+	mustSayOf(said, holds: "libc.so.6 has no '{Lacked}'\n")
+	mustSayOf(said, holds: "1 of 2 functions found\n")
+	mustSayOf(said, holds: "1 missing; 1 needed library not read\n")
+	made.ended()
+end
+
+test 'what a library re-exports is its own, whatever its name'
+	var made = TestDirectory.make("safeffi", of: "system-reexport")
+	let reexported = "/usr/lib/libc++.1.dylib"
+	_ = libraryWritten(made.path, name: machoForwardLibrary, bytes: renamedCopy(table.supportFile("objects/{machoForwardLibrary}"), name: "@rpath/{machoRowLibrary}", with: reexported))
+	let unread = macSaying(made.path, library: machoForwardLibrary, functions: ["total_of_the_stub"])
+	mustSayOf(unread, holds: "it may come from {reexported} or @rpath/{machoNeededByForward}, which were not read\n")
+	let stub = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64-macos ]\ninstall-name:    '{reexported}'\nexports:\n  - targets:         [ arm64-macos ]\n    symbols:         [ _total_of_the_stub ]\n...\n"
+	let named = libraryWritten(made.path, name: "libc++.tbd", bytes: stub.toByteArray())
+	let found = macSaying(made.path, library: machoForwardLibrary, functions: ["total_of_the_stub"], named: [named.clone()])
+	mustSayOf(found, holds: "'total_of_the_stub' is found in {named}, a needed library of {machoForwardLibrary}\n")
+	made.ended()
+end

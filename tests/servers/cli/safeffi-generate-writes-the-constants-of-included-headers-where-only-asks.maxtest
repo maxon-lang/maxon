@@ -1,0 +1,105 @@
+let IncludedCaseDirName = "cli-safeffi-generate-included-constants"
+
+// IncludedHeader is a header of a library that includes IncludedPart, whose `colour` a function takes.
+let IncludedHeader = "#include \"part.h\"\n#define MAIN_ONE 1\nint total(colour c, int n);\nint total_of_every_row(int a);\n"
+
+let IncludedPart = "typedef enum \{ RED, GREEN \} colour;\n#define PART_ONE 1\n#define PART_TWO 2\n#define LIMIT_LOW 3\n"
+
+let IncludedFlags = ["--library=../total.dll", "--type=Total", "--output=decls.maxon"]
+
+let IncludedLeftOut = "not written: 3 constants of headers that main.h includes. --only= writes those whose name a pattern gives:\n- part.h 3: \"PART_*\" \"LIMIT_LOW\"\n"
+
+function includedCase(name String) returns SafeffiCase
+	let headers = [harness.TreeFile.make("main.h", content: IncludedHeader), harness.TreeFile.make("part.h", content: IncludedPart)]
+	return SafeffiCase.staged("{IncludedCaseDirName}-{name}", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+end 'includedCase'
+
+function includedRun(generating SafeffiCase, only StringArray) returns MxCollectedOutput
+	var flags = IncludedFlags.clone()
+	for pattern in only 'patterns'
+		flags.push("--only={pattern}")
+	end 'patterns'
+	return generating.generate("main.h", flags: flags)
+end 'includedRun'
+
+function declarationsOf(generating SafeffiCase) returns String
+	return harness.withoutCarriageReturns(try File.readText(generating.treeCase.tree.join("decls.maxon")) otherwise panic("the gate could not run — decls.maxon cannot be read"))
+end 'declarationsOf'
+
+function expectHolds(text String, holds StringArray, lacks StringArray) throws TestFailure
+	for part in holds 'held'
+		try Expect.isTrue(text.contains(part), message: "`{part}` is not in: {text}")
+	end 'held'
+	for part in lacks 'lacked'
+		try Expect.isFalse(text.contains(part), message: "`{part}` is in: {text}")
+	end 'lacked'
+end 'expectHolds'
+
+test 'safeffi generate with --only= counts the constants of included headers that it does not write, and its patterns write them'
+	let generating = includedCase("advice")
+	let ran = includedRun(generating, only: ["total"])
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}: {ran.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).contains(IncludedLeftOut), message: "standard output does not count what was left out: {ran.stdout}")
+	try expectHolds(declarationsOf(generating), holds: ["let RED = 0 as colour\n", "let MAIN_ONE = 1 as CInt\n"], lacks: ["PART_", "LIMIT_LOW"])
+	let followed = includedRun(generating, only: ["total", "PART_*", "LIMIT_LOW"])
+	try Expect.isTrue(followed.succeeded(), message: "the run that follows the patterns {followed.status.description()}: {followed.stdout}{followed.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(followed.stdout).contains("added 3 declarations of main.h to decls.maxon, for x64-windows:\n    PART_ONE, PART_TWO, LIMIT_LOW\n"), message: "the run that follows the patterns said: {followed.stdout}")
+	try expectHolds(harness.withoutCarriageReturns(followed.stdout), holds: StringArray.create(0), lacks: ["not written:"])
+	try expectHolds(declarationsOf(generating), holds: ["let PART_ONE = 1 as CInt\n", "let PART_TWO = 2 as CInt\n", "let LIMIT_LOW = 3 as CInt\n"], lacks: StringArray.create(0))
+	generating.discard()
+end 'safeffi generate with --only= counts the constants of included headers that it does not write, and its patterns write them'
+
+test 'safeffi generate counts what it does not write where it adds to a file'
+	let generating = includedCase("adds")
+	let first = includedRun(generating, only: ["total"])
+	try Expect.isTrue(first.succeeded(), message: "the first run {first.status.description()}: {first.stderr}")
+	let added = includedRun(generating, only: ["total", "total_of_every_row", "PART_O*"])
+	try Expect.isTrue(added.succeeded(), message: "the second run {added.status.description()}: {added.stdout}{added.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(added.stdout).contains("not written: 2 constants of headers that main.h includes. --only= writes those whose name a pattern gives:\n- part.h 2: \"PART_TWO\" \"LIMIT_LOW\"\n"), message: "the run that adds did not count what was left out: {added.stdout}")
+	generating.discard()
+end 'safeffi generate counts what it does not write where it adds to a file'
+
+test 'safeffi generate with --only= over a file with every constant changes no byte of it, and compares each constant'
+	let generating = includedCase("every-constant")
+	let first = includedRun(generating, only: StringArray.create(0))
+	try Expect.isTrue(first.succeeded(), message: "the first run {first.status.description()}: {first.stderr}")
+	let written = declarationsOf(generating)
+	try expectHolds(written, holds: ["let PART_ONE = 1 as CInt\n", "let LIMIT_LOW = 3 as CInt\n"], lacks: StringArray.create(0))
+	try expectHolds(harness.withoutCarriageReturns(first.stdout), holds: StringArray.create(0), lacks: ["not written:"])
+	generating.age("decls.maxon")
+	let again = includedRun(generating, only: ["total"])
+	try Expect.isTrue(again.succeeded(), message: "a second run {again.status.description()}: {again.stdout}{again.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(again.stdout).endsWith("`Total` declares each function of main.h that --only= gives\n"), message: "a second run said: {again.stdout}")
+	generating.expectAged("decls.maxon")
+	try Expect.equal(declarationsOf(generating), expected: written, message: "a second run changed the declarations")
+	let edited = written.replace("let PART_ONE = 1 as CInt\n", with: "let PART_ONE = 7 as CInt\n")
+	try File.writeText(generating.treeCase.tree.join("decls.maxon"), content: edited) otherwise panic("the gate could not run — decls.maxon cannot be written")
+	let differing = includedRun(generating, only: ["total"])
+	try Expect.isTrue(differing.status.exitCode().holds(1), message: "a run over a constant that differs {differing.status.description()}: {differing.stdout}{differing.stderr}")
+	try Expect.isTrue(differing.stdout.contains("'PART_ONE' differs from part.h:2: it is 7 here and 1 there"), message: "a constant that no `only:` asks for is not compared: {differing.stdout}")
+	generating.discard()
+end 'safeffi generate with --only= over a file with every constant changes no byte of it, and compares each constant'
+
+test 'safeffi generate lists the ten headers with the most constants left, and sums the others'
+	var includes = ""
+	var headers = harness.TreeFileArray.create(0)
+	for number in 1 to 12 'headers'
+		includes = "{includes}#include \"p{number}.h\"\n"
+		var defines = "#define ONE{number} 1\n"
+		if number == 12 then defines = "{defines}#define TWO{number} 2\n"
+		headers.push(harness.TreeFile.make("p{number}.h", content: defines))
+	end 'headers'
+	headers.push(harness.TreeFile.make("all.h", content: "{includes}int total(int a, int b);\n"))
+	let generating = SafeffiCase.staged("{IncludedCaseDirName}-many", program: safeffiProgram(StringArray.create(0)), libraries: ["total.dll"], headers: headers)
+	var flags = IncludedFlags.clone()
+	flags.push("--only=total")
+	let ran = generating.generate("all.h", flags: flags)
+	try Expect.isTrue(ran.succeeded(), message: "the run {ran.status.description()}: {ran.stderr}")
+	var listed = "- p12.h 2: \"ONE12\" \"TWO12\"\n"
+	for number in 1 to 9 'listed'
+		listed = "{listed}- p{number}.h 1: \"ONE{number}\"\n"
+	end 'listed'
+	let wanted = "not written: 13 constants of headers that all.h includes. --only= writes those whose name a pattern gives:\n{listed}- 2 more headers: 2\n"
+	try Expect.isTrue(harness.withoutCarriageReturns(ran.stdout).contains(wanted), message: "standard output does not sum the headers past ten: {ran.stdout}")
+	generating.discard()
+end 'safeffi generate lists the ten headers with the most constants left, and sums the others'

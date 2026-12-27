@@ -90,6 +90,11 @@ extension Sources
 		return place != noPlace and self.ownerAt(place) == SourceOwner.library
 	end 'isByGiven'
 
+	// isInGiven is whether a place is in a header that the reading was given, itself and not one that it includes.
+	function isInGiven(place Place) returns bool
+		return self.isByGiven(place) and self.entryOf(place).includer == noPlace
+	end 'isInGiven'
+
 	function ownerAt(place Place) returns SourceOwner
 		return try owners.get(self.sourceOf(place)) otherwise panic("cheader: a file whose owner the reading has not decided")
 	end 'ownerAt'
@@ -117,6 +122,24 @@ extension Sources
 		end 'outward'
 		return chain
 	end 'chainOf'
+
+	// cLibraryHeaderOf is the header of the C library that a place is in, or is reached through, by the name that C gives it: the
+	// innermost one, so that a part that such a header includes counts with it.
+	function cLibraryHeaderOf(place Place, library GivenLibrary) returns Option with String
+		var inner = place
+		while inner != noPlace 'files'
+			let entry = self.entryOf(inner)
+			let path = self.sourceAt(entry.source as Count).path.clone()
+			for directory in library.directories 'directories'
+				let prefix = headerPath(directory, name: "")
+				if not path.startsWith(prefix) then continue 'directories'
+				let name = path.sliceBytes(prefix.byteLength(), endPos: path.byteLength()).clone()
+				if isStandardName(name) then return Option.some(name)
+			end 'directories'
+			inner = entry.includer
+		end 'files'
+		return Option.none
+	end 'cLibraryHeaderOf'
 
 	// usersInOrder are the numbers of the places that are in the user's headers, in the order of the reading.
 	function usersInOrder(places CPlaces) returns Tallies

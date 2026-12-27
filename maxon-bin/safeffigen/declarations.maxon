@@ -4,11 +4,11 @@
 let arrayFieldName = "values"
 
 extension Shapes
-	// requireFunction throws where a function is left out whatever its types are.
-	function requireFunction(id Count, found FoundLibrary) throws LeftOut
+	// requireFunction throws where a function is left out whatever its types are. lackedBy is the file of a library that lacks it.
+	function requireFunction(id Count, lackedBy Option with String) throws LeftOut
 		let f = table.itemAt(d.functions, at: id)
 		if f.isInline then throw LeftOut.because("is an inline function")
-		if not found.exported.has(f.symbol) then throw LeftOut.because("is not in {cheader.shownName(libraryFile)}")
+		if lackedBy.isSome() then throw LeftOut.because("is not in {cheader.shownName(lackedBy.clone().unwrap())}")
 		if ast.isReservedName(f.symbol) then throw LeftOut.because("starts with `__`, which Maxon reserves, {calledThroughC}")
 		if not syntax.takesName(syntax.NamedPlace.foreignFunction, name: f.symbol) then throw LeftOut.because("has a name that Maxon cannot write, {calledThroughC}")
 		if ast.takenName(ast.TypeKind.record, foreign: ast.ForeignKind.library, name: f.symbol).isSome() then throw LeftOut.because("has the name of a member that every foreign type has, {calledThroughC}")
@@ -47,7 +47,7 @@ extension Shapes
 		try 'item'
 			return match item.key.kind 'kind'
 				foreignPointer gives self.foreignPointerDeclaration(item.key.number, name: name, notes: notes)
-				alias gives "{self.typedefAliasText(try item.key.number as cheader.CTypedefId otherwise panic("safeffigen: a typedef past its range"), name: name)}\n"
+				alias gives self.typedefAliasText(try item.key.number as cheader.CTypedefId otherwise panic("safeffigen: a typedef past its range"), name: name)
 				enumeration gives self.enumDeclaration(enumIdOf(item.key), name: name)
 				enumerator gives try self.enumeratorText(enumIdOf(item.key), at: item.key.at, name: name, reach: reach)
 				macro gives try self.macroText(table.itemAt(macros, at: item.key.number), name: name, reach: reach)
@@ -71,7 +71,7 @@ extension Shapes
 
 	function enumDeclaration(id cheader.CEnumId, name String) returns String
 		let integer = d.types.enumAt(id).integer
-		return "{self.aliasText(name, integer: integer, base: self.integerText(integer))}\n"
+		return self.aliasText(name, integer: integer, base: self.integerText(integer))
 	end 'enumDeclaration'
 
 	function enumeratorText(id cheader.CEnumId, at Count, name String, mutates reach Reach) returns String throws LeftOut
@@ -122,7 +122,8 @@ extension Shapes
 	end 'recordDeclaration'
 
 	// recordBlock is a `type` of the file: its fields, and the factory that gives it with every field zero. names are those of the
-	// fields and, after them, the factory's, and size is C's `sizeof` of what it holds on the target.
+	// fields and, after them, the factory's, and size is C's `sizeof` of what it holds on the target, which a file of several
+	// targets says nothing of.
 	function recordBlock(comment String, size Count, name String, names StringArray, forms FieldForms) returns String
 		var fields = StringArray.create(0)
 		var zeros = StringArray.create(0)
@@ -134,7 +135,8 @@ extension Shapes
 		let factory = table.itemAt(names, at: forms.count()).clone()
 		let zeroed = "\tstatic function {factory}() returns Self\n\t\treturn Self\{{zeros.joined(separator: ", ")}\}\n\tend '{factory}'\n"
 		let unit = "byte" if size == 1 else "bytes"
-		return "{commentLine("{comment}, {size} {unit}")}\ntype {name}\n{fields.joined()}\n{zeroed}end '{name}'\n"
+		let said = "{comment}, {size} {unit}" if targets.count() == 1 else comment.clone()
+		return "{commentLine(said)}\ntype {name}\n{fields.joined()}\n{zeroed}end '{name}'\n"
 	end 'recordBlock'
 
 	function recordComment(item Item, id cheader.CRecordId) returns String

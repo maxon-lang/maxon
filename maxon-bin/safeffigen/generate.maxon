@@ -6,25 +6,33 @@ export type GenerationRequest implements Cloneable
 	let header as String
 	let libraryFile as String
 	let typeName as String
-	// defines are the macros as the command line writes them, and only the patterns of the functions that are written, or nothing for
-	// all: `*` is any run of characters, and every other character itself.
+	// defines are the macros as the command line writes them, and only the patterns of the names that are asked for, or nothing
+	// for all: `*` is any run of characters, and every other character itself. They decide the functions, and the constants of
+	// the headers that a given one includes.
 	export var defines as StringArray
 	export var only as StringArray
 	// asker is by whose words what is written says what can be changed.
 	let asker as cheader.Asker
+	// sharing are the other targets whose declarations stand in the one file with this run's.
+	export var sharing as SharingEntries
 
 	export static function make(consumes header String, consumes libraryFile String, consumes typeName String, asker cheader.Asker) returns GenerationRequest
-		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker}
+		return GenerationRequest{header: header, libraryFile: libraryFile, typeName: typeName, defines: StringArray.create(0), only: StringArray.create(0), asker: asker, sharing: SharingEntries.create(0)}
 	end 'make'
 
 	export function wants(name String) returns bool
-		if only.isEmpty() then return true
-		for pattern in only 'patterns'
-			if matchesPattern(name, pattern: pattern) then return true
-		end 'patterns'
-		return false
+		return matchesOnly(only, name: name)
 	end 'wants'
 end 'GenerationRequest'
+
+// matchesOnly is whether an `only:` asks for a name: one with no pattern asks for all.
+function matchesOnly(only StringArray, name String) returns bool
+	if only.isEmpty() then return true
+	for pattern in only 'patterns'
+		if matchesPattern(name, pattern: pattern) then return true
+	end 'patterns'
+	return false
+end 'matchesOnly'
 
 // matchesPattern is whether a pattern gives the whole of a name.
 function matchesPattern(name String, pattern String) returns bool
@@ -73,7 +81,8 @@ function namingWriter(consumes listing cheader.HeaderWithMacros, request Generat
 	found.take(symbols, from: 0)
 	var everything = request.clone()
 	everything.only = StringArray.create(0)
-	var writer = Writer.of(listing, request: everything, found: found, present: DirectoryDeclarations.none(), isAdding: false)
+	everything.sharing = SharingEntries.create(0)
+	var writer = Writer.of(listing, request: everything, found: found, others: TargetLibraries.create(0), present: DirectoryDeclarations.none(), isAdding: false)
 	writer.find()
 	return writer
 end 'namingWriter'
@@ -87,10 +96,22 @@ function preparedWriter(consumes listing cheader.HeaderWithMacros, library objec
 			because(why) gives PreparedWriter.refused(why.clone())
 		end 'why'
 	end 'noLibrary'
-	let unmatched = unmatchedPattern(listing.declarations, request: request)
-	if unmatched.isSome() then return PreparedWriter.refused("'{unmatched.unwrap()}' matches no function that the library's own headers declare")
+	var others = TargetLibraries.create(0)
+	for other in request.sharing 'sharing'
+		if isAdding then break
+		if not other.library.isSome() then panic("safeffigen: a file written anew for {other.cTarget.rawValue} too, without its library")
+		let named = other.library.clone().unwrap()
+		let theirs = try libraryFor(named.file, fileName: named.fileName, target: other.cTarget.rawValue) otherwise (none) 'noOtherLibrary'
+			return match none 'why'
+				because(why) gives PreparedWriter.refused(why.clone())
+			end 'why'
+		end 'noOtherLibrary'
+		others.push(TargetLibrary.make(other.cTarget, only: other.only, libraryFile: named.fileName, found: theirs))
+	end 'sharing'
 	var naming = namingWriter(listing.clone(), request: request)
-	var writer = Writer.of(listing, request: request, found: found, present: present, isAdding: isAdding)
+	let unmatched = unmatchedPattern(listing.declarations, request: request, naming: naming)
+	if unmatched.isSome() then return PreparedWriter.refused("'{unmatched.unwrap()}' matches no function and no constant that the library's own headers declare")
+	var writer = Writer.of(listing, request: request, found: found, others: others, present: present, isAdding: isAdding)
 	writer.find()
 	if request.only.isEmpty() and not isAdding then writer.findUnwritten()
 	if not writer.nameItems(naming, bare: bare) then return PreparedWriter.refused("the header has a type or a constant '{request.typeName}' of its own: give the foreign type another name")
@@ -126,9 +147,9 @@ function additionsOf(consumes prepared Writer) returns ForeignAdditions
 	return writer.writeAdditions()
 end 'additionsOf'
 
-function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationRequest) returns Option with String
+function unmatchedPattern(d cheader.HeaderDeclarations, request GenerationRequest, naming Writer) returns Option with String
 	for pattern in request.only 'patterns'
-		var isMatched = false
+		var isMatched = naming.givesConstant(pattern)
 		for f in d.functions 'functions'
 			if not matchesPattern(f.name, pattern: pattern) or not d.isOwn(f.place) then continue 'functions'
 			isMatched = true

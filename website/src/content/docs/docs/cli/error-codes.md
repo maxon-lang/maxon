@@ -1490,13 +1490,14 @@ A `foreign type` or a `foreign pointer` is written as a literal, `Name{...}` or 
 
 ### E3937 — `foreignDiffers`
 
-A declaration in the file that a project's build writes for one of its C libraries is not what C has: a function, a constant or a record that crosses differs from the header, or the header or the library's file does not have it. The build makes no executable, and leaves the one before it. Correct the declaration, or delete it and build again, which writes it from the header; remove one that C no longer has, or name in the project file the header or the library that has it.
+A declaration in the file that a project's build writes for one of its C libraries is not what C has: a function, a constant or a record that crosses differs from the header, or the header or the library's file does not have it. The build makes no executable, and leaves the one before it. Correct the declaration, or delete it and build again, which writes it from the header; remove one that C no longer has, or name in the project file the header or the library that has it. A library does not have the functions of the system's own C libraries that it needs: declare each of those in a foreign type of its own for the C library.
 
 The compiler reports it as:
 
 - `{said}; correct the declaration, or delete it and build again, which writes what the header of the C library '{entry}' of {projectFile} has`
 - `{said}; remove the declaration, or give the C library '{entry}' of {projectFile} the header that has it`
 - `{said}; remove the declaration, or give the C library '{entry}' of {projectFile} the library's file that has it`
+- `{said}; remove the declaration from the foreign type of the C library '{entry}' of {projectFile}, and declare it in a foreign type of its own for the system's C library`
 - `{said}; name {library} in the type's 'has library', or give the C library '{entry}' of {projectFile} the file that the type names`
 
 ### E3939 — `foreignEntry`
