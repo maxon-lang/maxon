@@ -1,0 +1,142 @@
+#if not os(Wasi)
+	// climb calls itself with values of each kind over the call, and its last call goes on through what a walk meets below the program's code: a
+	// coroutine, which has the thread switch stacks, the clock, which is read through rt.hostCall, and the runtime's growth of a stack.
+	let climbingSource = "typealias Real = float(f64.min to f64.max)\n\ntypealias Small = int(0 to 1000)\n\nfunction worked(n Small) returns Small\n\tif n == 0 then return Clock.nowMs() mod 2\n\tlet below = worked(n - 1)\n\treturn (below + n) mod 1000\nend 'worked'\n\nfunction climb(name String, x Real, depth Small) returns Small\n\tif depth == 0 'last'\n\t\tlet one = async worked(3)\n\t\tlet two = await one\n\t\treturn (two + name.byteLength() mod 10) mod 1000\n\tend 'last'\n\tlet own = \"\{name\}\{depth\}\"\n\tlet y = x * 0.5\n\tlet z = x + 3.0\n\tlet kept = (depth * 7) mod 1000\n\tlet other = kept xor 5\n\tlet below = climb(own, x: y, depth: depth - 1)\n\tprint(\"\{own\} \{y\} \{z\} \{kept\} \{other\} \{x\}\\n\")\n\treturn (below + kept + other) mod 1000\nend 'climb'\n\nfunction main() returns ExitCode\n\tprint(\"\{climb(\"n\", x: 64.0, depth: 2)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+	let climbName = "export::climb"
+
+	// The bound of the steps: past the end of the calls, but where the stacks move, which takes far more.
+	let mostClimbSteps = 40000 as Count
+
+	typealias HeldWords = table.StringMap with project.CountList
+
+	// ClimbCheck holds, at each instruction of a program's, every register that a frame in a call is told to have to what the register held at
+	// that call.
+	type ClimbCheck
+		var held as HeldWords
+		var seen as CodePlaces
+		var wrong as StringArray
+		var saves as KnownSaves
+		var told as Count
+		// untold are the functions that the thread stood in where a register could not be told.
+		var untold as StringArray
+
+		static function new() returns ClimbCheck
+			return ClimbCheck{held: HeldWords.new(), seen: CodePlaces.new(), wrong: StringArray.create(0), saves: KnownSaves.new(), told: 0, untold: StringArray.create(0)}
+		end 'new'
+
+		// step notes what the registers held where the thread, which stood at before one instruction ago, has just called.
+		function step(mutates self, engine DebugEngine with PtraceHost, before RegisterFile, after RegisterFile)
+			let sp = after.stackPointer()
+			let (back, caller) = match consumes after.linkRegister() 'link'
+				some(link) gives (link, sp)
+				none gives (engine.host.knownWord(sp), plus(sp, by: wordBytes))
+			end 'link'
+			if caller != before.stackPointer() or back <= before.pc or minus(back, by: before.pc) > mostCallBytes or after.pc == back then return
+			held.insert(calledFromKey(engine, sp: caller, pc: back), value: before.words.clone())
+		end 'step'
+
+		// look checks the frames of the stopped thread, once for each instruction.
+		function look(mutates self, engine DebugEngine with PtraceHost, pc Count)
+			if seen.has(pc) then return
+			seen.insert(pc, value: true)
+			let reader = engine.reader.clone()
+			let walk = engine.frameWalk.clone()
+			let frames = walk.framesOn(engine.host, code: engine, trail: threadTrail(engine, thread: engine.thread)).frames.clone()
+			var inner = PhysicalFrames.create(0)
+			for (nth, frame) in frames.enumerated() 'frames'
+				if nth == 0 'top'
+					inner.push(frame.clone())
+					continue 'frames'
+				end 'top'
+				let key = calledFromKey(engine, sp: frame.sp, pc: frame.pc)
+				if held.has(key) 'known'
+					let words = try held.get(key) otherwise panic("a frame without its registers")
+					for number in 0 upto words.count() 'registers'
+						if not isPreserved(walk.arch, number: number as Count) then continue 'registers'
+						let read = walk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number as Count, saves: saves)
+						if not read.isSome() 'untold'
+							let name = functionNameAt(reader, offset: minus(pc, by: walk.textBase))
+							if not untold.contains(name) then untold.push(name)
+							continue 'registers'
+						end 'untold'
+						told = table.successor(told)
+						let want = table.itemAt(words, at: number as Count)
+						if read.clone().unwrap() != want then wrong.push("register {number} of {functionNameAt(reader, offset: lookupOffset(frame, textBase: walk.textBase))}, frame {nth} of a thread at {hexWord(pc)}, is {hexWord(read.unwrap())}, not {hexWord(want)}")
+					end 'registers'
+				end 'known'
+				inner.push(frame.clone())
+			end 'frames'
+		end 'look'
+	end 'ClimbCheck'
+
+	// calledFromKey names a frame in a call on whatever memory its stack lies.
+	function calledFromKey(engine DebugEngine with PtraceHost, sp Count, pc Count) returns String
+		return "{engine.placeOn(engine.thread, sp: sp).key()} {pc}"
+	end 'calledFromKey'
+
+	let movesStacks = "MAXON_MOVE_STACKS=1"
+
+	// Far less than either run tells.
+	let leastTold = 10000 as Count
+
+	// No call takes more of the code.
+	let mostCallBytes = 7 as Count
+
+	function climbEveryStep(launch ProgramLaunch, built BuiltProgram) returns ClimbCheck
+		let reader = built.reader()
+		var engine = launchedEngine(launch, reader: reader)
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
+		requireReached(reachFrom(engine, entry: entry, offset: deliveryTarget(engine, name: climbName), name: climbName))
+		let thread = engine.thread
+		var check = ClimbCheck.new()
+		for _ in 0 upto mostClimbSteps 'steps'
+			let before = engine.host.registers(thread).unwrap()
+			stepOne(engine.host.trace, thread: thread as DebuggeeThreadId)
+			let after = engine.host.registers(thread).unwrap()
+			let name = functionNameAt(engine.reader, offset: minus(after.pc, by: engine.frameWalk.textBase))
+			if name == "export::main" and after.stackPointer() > before.stackPointer() 'back'
+				engine.terminate()
+				return check
+			end 'back'
+			check.step(engine, before: before, after: after)
+			check.look(engine, pc: after.pc)
+		end 'steps'
+		engine.terminate()
+		return check
+	end 'climbEveryStep'
+
+	// expectConvention holds isPreserved to the registers that the record of a switch keeps: those of the internal convention, which the backend has
+	// it hold.
+	function expectConvention(built BuiltProgram)
+		let reader = built.reader()
+		let arch = programTarget(reader).arch
+		var kept = project.CountList.create(0)
+		let switch = reader.functionAt(deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtStackSwitch))).unwrap()
+		for save in switchSaves(arch, code: built.code.codeOf(switch).unwrap()) 'saves'
+			if save.number != target.stackPointerNumber(arch) and save.number != target.framePointerNumber(arch) then kept.push(save.number)
+		end 'saves'
+		for number in 0 upto target.registerFileSize(arch) 'registers'
+			if isPreserved(arch, number: number as Count) != kept.contains(number as Count) then panic("register {number} of {ast.archName(arch)} is {"no " if isPreserved(arch, number: number as Count) else "a "}register that the switch keeps")
+		end 'registers'
+	end 'expectConvention'
+
+	test 'every register that a frame in a call is told to have is what it held at the call, at each instruction of the calls below it'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		let built = BuiltProgram.build("climbing", source: climbingSource, options: StringArray.create(0))
+		expectConvention(built)
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		for moves in [false, true] 'runs'
+			var launch = singleProcessor(built)
+			if moves and launch.assign(movesStacks).isSome() then panic("cannot set {movesStacks}")
+			let check = climbEveryStep(launch, built: built)
+			if not check.wrong.isEmpty() then panic("{check.wrong.count()} registers are told wrong:\n{check.wrong.joined(separator: "\n")}")
+			if check.told < leastTold then panic("only {check.told} registers were told")
+			for name in check.untold 'untold'
+				if name != "" and name != ir.rtSymbol(ir.Rt.rtStackSwitch) then panic("a register under {name} is not told")
+			end 'untold'
+		end 'runs'
+		Scheduler.unpinFromMachine()
+		built.discard()
+	end 'every register that a frame in a call is told to have is what it held at the call, at each instruction of the calls below it'
+#endif

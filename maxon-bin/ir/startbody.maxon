@@ -146,13 +146,15 @@ type StartWords
 end 'StartWords'
 
 // needsStartBody is whether the coroutine of the async call e that starts c runs a start body: whether c does anything but call a
-// function that has code of its own with the words of its arguments, which a function's thunk does (backend.startedFunction). owned
-// and held are startWithBody's.
+// function that has code of its own with the words of its arguments, which a function's thunk does (backend.startedFunction): the
+// thunk leaves nothing in the places of the words that come back in registers (WordPlan). owned and held are startWithBody's.
 function needsStartBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, owned table.ArgSet, held table.ArgSet) returns bool
 	if held != table.noArgs then return true
 	if c.info(p).kind != ast.CallKind.callFunction and c.info(p).kind != ast.CallKind.callStatic then return true
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info(p).fn)
 	if entry.intrinsic != ast.Intrinsic.intrNone or ast.expandedBy(entry, tt: ms.types, reads: p.types) != ast.Expansion.notExpanded then return true
+	let called = callee(l, p: p, ms: ms, node: c.node, info: c.info(p), receiver: c.receiver)
+	if givesWords(p, ms: ms, f: called) then return true
 	for i in 0 upto c.info(p).ordered.count() 'args'
 		let owns = startOwns(l, p: p, owned: owned, place: i)
 		if lendsByte(l, p: p, ms: ms, c: c, index: i) or (owns and lendsHeld(l, p: p, ms: ms, c: c, index: i)) or (not owns and lendsBoxed(l, p: p, ms: ms, e: e, c: c, index: i)) then return true

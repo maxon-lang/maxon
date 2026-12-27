@@ -1,0 +1,62 @@
+// What the editor lays beside a call and the way out of a block (edit.maxon): the words that they pass stand with them.
+
+// WordsPassed is a function that calls another, takes two words back from it and gives both back at its return.
+type WordsPassed
+	var f as ir.IrFunction
+
+	static function made() returns WordsPassed
+		var b = ir.Builder.new()
+		b.start(0 as ast.FuncID, name: "words", paramCount: 0)
+		let block = b.newBlock()
+		let given = b.f.newReg(ir.IrKind.kindScalar)
+		let instr = b.call(given, target: 0 as ast.FuncID, args: ir.RegList.create(0), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.make(table.noArgs, result: false))
+		b.emit(block, i: instr)
+		var words = ir.RegList.create(0)
+		for place in 0 upto 2 'taken'
+			let word = b.f.newReg(ir.IrKind.kindScalar)
+			b.emit(block, i: ir.newTakeWord(word, param: place))
+			words.push(word)
+		end 'taken'
+		for (place, word) in words.enumerated() 'given'
+			b.emit(block, i: ir.newGiveWord(place as Count, src: word))
+		end 'given'
+		b.terminate(block, t: ir.newRet(given))
+		return WordsPassed{f: b.finish()}
+	end 'made'
+end 'WordsPassed'
+
+// operations are the names of f's operations, apart by spaces.
+function operations(f ir.IrFunction) returns String
+	var names = ast.StringList.create(0)
+	for x in f.instrs 'instrs'
+		names.push(ir.opcodeName(x.op))
+	end 'instrs'
+	return names.joined(separator: " ")
+end 'operations'
+
+test 'what is appended to a block or put before a word it gives back lies before all of them'
+	var words = WordsPassed.made()
+	let last = table.predecessor(words.f.instrs.count())
+	var editor = Editor.new()
+	editor.begin(words.f)
+	let known = editor.appendConst(words.f, b: 0, v: 1)
+	let before = words.f.newReg(ir.IrKind.kindScalar)
+	editor.replace(last, x: ir.newConst(before, value: 2))
+	editor.replace(last, x: ir.newGiveWord(1, src: before))
+	editor.finish(words.f)
+	Expect.equal(operations(words.f), expected: "Call TakeWord TakeWord Const Const GiveWord GiveWord")
+	Expect.equal(ir.giveWordSrc(words.f.instrAt(words.f.instrs.count() - 1)), expected: before)
+	Expect.equal(words.f.instrAt(4).dst, expected: known)
+end 'what is appended to a block or put before a word it gives back lies before all of them'
+
+test 'what follows a call or a word that it gives back lies behind the last of the words'
+	var words = WordsPassed.made()
+	let slot = words.f.newSlot(ir.IrKind.kindScalar)
+	var editor = Editor.new()
+	editor.begin(words.f)
+	for k in 0 upto 3 'each'
+		editor.follow(words.f, k: k, x: ir.newStoreSlot(slot, src: words.f.instrAt(k).dst, borrow: false))
+	end 'each'
+	editor.finish(words.f)
+	Expect.equal(operations(words.f), expected: "Call TakeWord TakeWord StoreSlot StoreSlot StoreSlot GiveWord GiveWord")
+end 'what follows a call or a word that it gives back lies behind the last of the words'

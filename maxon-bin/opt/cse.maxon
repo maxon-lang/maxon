@@ -25,6 +25,8 @@
 // elements of arrays has versions of its own, given the same way, which a store of an element does not change
 // (motion.maxon): a read that reads no element (a box's length or buffer, a slot, a parameter's place, a field) is keyed
 // by those, so the box, length and buffer of an array are read once around the stores of its elements.
+// A store of the word that a read of the same place gave goes where nothing but arithmetic, checks and reads stands between the two
+// (storesBack).
 //
 // A segment that starts a block which only one side of a branch enters knows the branch's condition, true or false,
 // everywhere it dominates, as the table knows what was computed: a branch below it on the same condition becomes a jump to
@@ -413,6 +415,8 @@ export type Cse
 		end 'passed'
 		var v = try entry.get(s) otherwise panic("entry: index out of range")
 		var w = try outsideEntry.get(s) otherwise panic("outsideEntry: index out of range")
+		// since is the first instruction from which on nothing stands that may write, call or stop (standsAside).
+		var since = analysis.flow.segFirstAt(s)
 		let last = facts.clobberAt(s)
 		let lastOutside = facts.lastOutsideAt(s)
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
@@ -425,12 +429,19 @@ export type Cse
 			if opAt(f, k: k) == ir.Opcode.opCmp then self.decideCompare(f, x: f.instrAt(k), analysis: analysis)
 			let m = motionOf(f.instrAt(k))
 			if m == Motion.clobber 'clobber'
+				if self.storesBack(f, x: f.instrAt(k), since: since, analysis: analysis) 'unchanged'
+					editor.remove(k)
+					merged = table.successor(merged)
+					continue 'instrs'
+				end 'unchanged'
+				since = table.successor(k)
 				v = (try exit.get(s) otherwise panic("exit: index out of range")) if table.successor(k) == last else nextVersion(versions)
 				if not storesElement(f, defs: analysis.flow.defs, x: f.instrAt(k)) 'outside'
 					w = (try outsideExit.get(s) otherwise panic("outsideExit: index out of range")) if table.successor(k) == lastOutside else nextVersion(versions)
 				end 'outside'
 				continue 'instrs'
 			end 'clobber'
+			if not standsAside(m) then since = table.successor(k)
 			if not keyed(m) or self.isFolded(f.instrAt(k).dst) then continue 'instrs'
 			var seen = noVersion
 			if m == Motion.read then seen = w if readsBeyondElements(f, defs: analysis.flow.defs, x: f.instrAt(k)) else v
@@ -1002,6 +1013,15 @@ export type Cse
 		end 'decided'
 	end 'takeKnownSide'
 
+	// storesBack is whether x, a plain store, stores the number that a plain read of its place gave from since on: what a call gave back
+	// of a word that it did not change (ir.WordPlan). Atomic, release and raw stores are operations of their own, and stay.
+	function storesBack(f ir.IrFunction, x ir.Instr, since Count, analysis Analysis) returns bool
+		if x.op != ir.Opcode.opStoreAt or f.kindAt(ir.storeAtSrc(x)) != ir.IrKind.kindScalar then return false
+		let at = analysis.flow.defs.instrAt(ir.regIndex(ir.storeAtSrc(x)))
+		if at == ir.noDef or (at as Count) < since or f.instrAt(at as Count).op != ir.Opcode.opLoadAt then return false
+		return self.sameKeyOperand(f, a: ir.loadAtAddr(f.instrAt(at as Count)), b: ir.storeAtAddr(x))
+	end 'storesBack'
+
 	// lookup is the instruction plus 1 in the table that computes what instruction x does with memory at version v, or
 	// noEntry.
 	function lookup(f ir.IrFunction, x ir.Instr, v Count) returns Count
@@ -1027,6 +1047,23 @@ export type Cse
 		filled.push(slot)
 	end 'record'
 end 'Cse'
+
+// standsAside is whether an operation of the motion m neither writes, calls, allocates nor waits, and reads only what no other thread
+// writes, so that a word read before it is still what its place has after it.
+function standsAside(m Motion) returns bool
+	return match m 'motion'
+		constant or
+		address or
+		pure or
+		divides or
+		check or
+		read or
+		counts gives true
+		sharedRead or
+		quiet or
+		clobber gives false
+	end 'motion'
+end 'standsAside'
 
 // leastWhere is how much a value is at least where `value op n` holds, n being a number of 0 or more. An order, signed or
 // not, puts a value at least at n (above n for >), and so does equality; a value that an unsigned test says is not 0 is at

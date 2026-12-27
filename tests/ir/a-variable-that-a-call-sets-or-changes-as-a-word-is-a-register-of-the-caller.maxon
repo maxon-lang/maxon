@@ -1,0 +1,103 @@
+// A variable of one word that a call of a function which is not copied gives its value (`sets`) or changes (`mutates`) comes back in
+// a register: the caller takes no address of it and loads and stores no word of it, for an int range, a bool and an enum, in a loop
+// and where the call fails. The function holds its own such parameters in registers too, one that it hands on among them. The fourth word of a
+// call goes by its address, which is one slot of the caller.
+// expect-ir: ends calls digits
+// expect-ir: ends has no addr
+// expect-ir: ends has no load
+// expect-ir: ends has no store
+// expect-ir: ends has no loadat
+// expect-ir: ends has no storeat
+// expect-ir: walks calls advance
+// expect-ir: walks has no addr
+// expect-ir: walks has no load
+// expect-ir: walks has no store
+// expect-ir: walks has no loadat
+// expect-ir: walks has no storeat
+// expect-ir: digits has no addr
+// expect-ir: digits has no loadat
+// expect-ir: digits has no storeat
+// expect-ir: advance has no addr
+// expect-ir: advance has no loadat
+// expect-ir: advance has no storeat
+// expect-ir: fourth calls four
+// expect-ir: fourth has 1 addr
+// unsupported-targets: wasm32-wasi
+
+typealias Whole = int(0 to 1000000)
+
+typealias Places = int(0 to 20)
+
+enum Turn
+	left
+	right
+end 'Turn'
+
+enum Fault implements Error
+	past
+end 'Fault'
+
+// digits calls itself, so no call of it is copied.
+function digits(n Whole, sets first Whole, sets even bool) returns Places
+	if n < 10 'one'
+		first = n
+		even = n mod 2 == 0
+		return 1
+	end 'one'
+	var inner as bool
+	let rest = digits(n / 10, first: first, even: inner)
+	even = (n mod 2 == 0) == inner
+	return try rest + 1 otherwise 0
+end 'digits'
+
+function ends(n Whole) returns Whole
+	var first as Whole
+	var even as bool
+	let count = digits(n, first: first, even: even)
+	if even then return first
+	return count
+end 'ends'
+
+function advance(mutates at Whole, mutates turn Turn, by Whole) throws Fault
+	if by == 0 then return
+	at = try at + by otherwise throw Fault.past
+	turn = Turn.right if turn == Turn.left else Turn.left
+	try advance(at, turn: turn, by: by / 2)
+end 'advance'
+
+function walks(limit Whole) returns Whole
+	var at = 0 as Whole
+	var turn = Turn.left
+	for i in 0 upto limit 'steps'
+		try advance(at, turn: turn, by: i) otherwise return at
+		if turn == Turn.right and at > 1000 then return at
+	end 'steps'
+	return at
+end 'walks'
+
+function four(n Whole, sets a Whole, sets b Whole, sets c Whole, sets d Whole) returns bool
+	a = n
+	b = n / 2
+	c = n / 3
+	d = n / 4
+	if n == 0 then return true
+	var one as Whole
+	var two as Whole
+	var three as Whole
+	var last as Whole
+	return four(n - 1, a: one, b: two, c: three, d: last) and one >= last
+end 'four'
+
+function fourth(n Whole) returns Whole
+	var a as Whole
+	var b as Whole
+	var c as Whole
+	var d as Whole
+	if not four(n, a: a, b: b, c: c, d: d) then return a
+	return d if b > c else c
+end 'fourth'
+
+function main() returns ExitCode
+	print("{ends(2468)} {ends(135)} {walks(100)} {fourth(12)}\n")
+	return 0
+end 'main'

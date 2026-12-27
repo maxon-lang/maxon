@@ -520,7 +520,7 @@ export union EntriesError implements Error
 	twoFunctions(entry String)
 	globalFunction(entry String)
 	notSignature(signature String)
-	mutates(signature String, param String)
+	place(signature String, param String, convention String)
 	notWord(signature String, ty String)
 	noEntry(signature String, entry String)
 	drop(name String, entry String)
@@ -577,7 +577,7 @@ export union EntriesError implements Error
 			twoFunctions(entry) gives "entry {entry} has two runtime functions"
 			globalFunction(entry) gives "entry {entry} is a global, which no function defines"
 			notSignature(signature) gives "runtime function {output.quoted(signature)} is not 'name(param Type, ...) Result'"
-			mutates(signature, param) gives "runtime function {output.quoted(signature)} takes {param} mutates: the compiler passes an entry values, never places"
+			place(signature, param, convention) gives "runtime function {output.quoted(signature)} takes {param} {convention}: the compiler passes an entry values, never places"
 			notWord(signature, ty) gives "runtime function {output.quoted(signature)} names {ty}: a runtime function takes and gives only words, of a type of primTypes or an enum of the table"
 			noEntry(signature, entry) gives "runtime function {output.quoted(signature)} names the entry {entry}, which the table does not have"
 			drop(name, entry) gives "the native drop of {name} names {entry}, which is no internal entry"
@@ -863,6 +863,10 @@ function lastClose(text String) returns Option with Count
 	return Option.none
 end 'lastClose'
 
+// placeConventions are those of a parameter that is a place. The word of one could come back in a register (ir.WordPlan), and a
+// call that names an entry's symbol alone takes none back.
+let placeConventions = [mutatesConvention, setsConvention]
+
 // parseRuntimeFunction reads a signature, `name(param Type, ...) Result`, which takes and gives only words and no place.
 function parseRuntimeFunction(types Types, entry Entry, signature String) returns RtFunc throws EntriesError
 	let open = Cut.of(signature, separator: signatureOpen)
@@ -875,6 +879,11 @@ function parseRuntimeFunction(types Types, entry Entry, signature String) return
 	let inner = signature.sliceBytes(openAt + 1, endPos: close).trim()
 	if inner != "" 'params'
 		for p in inner.split(argumentSeparator) 'each'
+			let said = Cut.of(p.trim(), separator: wordSeparator)
+			if placeConventions.contains(said.before) and said.after.isSome() 'place'
+				let named = Cut.of(said.rest(), separator: wordSeparator)
+				if named.after.isSome() then throw EntriesError.place(signature.clone(), param: named.before.clone(), convention: said.before.clone())
+			end 'place'
 			let param = try parseParam(p.trim(), aliases: types.aliases) otherwise (error) 'cell'
 				throw EntriesError.typeCell(error)
 			end 'cell'
@@ -885,9 +894,6 @@ function parseRuntimeFunction(types Types, entry Entry, signature String) return
 	let result = try parseType(voidType if resultText == "" else resultText.clone(), aliases: types.aliases) otherwise (error) 'cell'
 		throw EntriesError.typeCell(error)
 	end 'cell'
-	for p in params 'mutates'
-		if p.conv == mutatesConvention then throw EntriesError.mutates(signature.clone(), param: p.name.clone())
-	end 'mutates'
 	for p in params 'words'
 		if not isEntryWord(types, ty: p.ty) then throw EntriesError.notWord(signature.clone(), ty: p.ty.name.clone())
 	end 'words'

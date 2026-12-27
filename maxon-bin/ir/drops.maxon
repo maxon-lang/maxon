@@ -61,7 +61,9 @@ function leaveDirect(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'inline'
 	endBindings(l, depth: dest.stopDepth())
 	if dest.leavesFunction() then l.exitsEmitted = table.successor(l.exitsEmitted)
-	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: term)
+	if l.b.terminated(l.cur) then return
+	if dest.leavesFunction() then giveBack(l, throws: term.kind == TermKind.termThrow)
+	l.b.terminate(l.cur, t: term)
 end 'leaveDirect'
 
 function leaveReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes value Option with Reg, storeSlot bool)
@@ -227,15 +229,19 @@ function returnTerminal(mutates l Lowerer) returns BlockID
 		let blk = openExitTerminal(l)
 		if l.resultWords > 0 'inPlace'
 			let area = areaReg(l, kind: IrKind.kindScalar)
+			giveBack(l, throws: false)
 			l.b.terminate(l.cur, t: newRet(area))
 		end 'inPlace' else if l.retSlot == noSlot 'void'
 			let v = konst(l, value: 0 as Word)
+			giveBack(l, throws: false)
 			l.b.terminate(l.cur, t: newRet(v))
 		end 'void' else if l.b.f.lendsResult 'lent'
 			let v = load(l, slot: slotIndex(l.retSlot))
+			giveBack(l, throws: false)
 			l.b.terminate(l.cur, t: newRet(v))
 		end 'lent' else 'value'
 			let v = fetch(l, slot: slotIndex(l.retSlot))
+			giveBack(l, throws: false)
 			l.b.terminate(l.cur, t: newRet(v))
 		end 'value'
 		l.retTerms.push(blk)
@@ -256,6 +262,7 @@ function throwTerminal(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 			dropAt(l, p: p, ms: ms, addr: addr, t: place.ty)
 		end 'sets'
 		let err = fetch(l, slot: slotIndex(l.errSlot))
+		giveBack(l, throws: true)
 		l.b.terminate(l.cur, t: newThrow(err))
 		l.throwTerms.push(blk)
 	end 'base'
@@ -371,8 +378,9 @@ function awaitArgument(mutates l Lowerer, p ast.Project, e ast.NodeID)
 end 'awaitArgument'
 
 // defineSetArguments defines, for the debug info, each local that the call c, which has just been emitted, gave its value: its
-// arguments, already lowered, are the last of l.args.
-function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite)
+// arguments, already lowered, are the last of l.args, which has every word of the call from base on. stores is whether the call is
+// of the function whose words l.callWords are, so that a store of such a word has defined its local.
+function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite, base Count, stores bool)
 	if not l.b.keepsSpans then return
 	let count = c.info(p).ordered.count()
 	let first = try l.args.count() - count otherwise panic("ir: a call with fewer arguments lowered than it is given")
@@ -384,6 +392,9 @@ function defineSetArguments(mutates l Lowerer, p ast.Project, c CallSite)
 			defineParam(l, loc: loc, addr: addr)
 			continue 'arguments'
 		end 'parameter'
+		var word as Count
+		let place = try first - base + i otherwise panic("ir: an argument before those of its call")
+		if stores and l.callWords.holds(place, at: word) then continue 'arguments'
 		let binding = slotBinding(l, slot: slotOf(l, e: loc))
 		if binding != noBinding then l.b.f.debug.push(DebugEntry.value(binding, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
 	end 'arguments'

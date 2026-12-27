@@ -64,6 +64,12 @@ enum Unread
 	stays
 end 'Unread'
 
+// Stands is what an instruction that stays may not be parted from: the way out of its block or the call before it.
+enum Stands
+	withExit
+	withCall
+end 'Stands'
+
 // Domain is what the operands of an operation that its cases compute are: 64-bit integers, or the doubles their words
 // hold, which the function order gives the order of where a case compares them.
 union Domain
@@ -255,13 +261,14 @@ export type Op
 	var effects as StringArray
 	// unread is none for a terminator, which ends its block whatever is read.
 	var unread as Option with Unread
+	var stands as Option with Stands
 	var text as String
 	var eval as Eval
 	var address as AddressUse
 	var line as Count
 
-	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes unread Option with Unread, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
-		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, unread: unread, text: text, eval: eval, address: address, line: line}
+	static function make(consumes name String, term bool, consumes result Option with Result, consumes effects StringArray, consumes unread Option with Unread, consumes stands Option with Stands, consumes eval Eval, consumes address AddressUse, consumes text String, consumes doc String, line Count) returns Op
+		return Op{name: name, term: term, doc: doc, result: result, operands: Operands.create(0), effects: effects, unread: unread, stands: stands, text: text, eval: eval, address: address, line: line}
 	end 'make'
 
 	// givesValue is whether the operation always gives a register's value.
@@ -375,11 +382,19 @@ function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 	end 'some'
 	var unread as Option with Unread
 	unread = Option.none
+	var stands as Option with Stands
+	stands = Option.none
 	var next = 4 as Count
 	if not term 'unread'
-		let word = row.column(next)
-		if word == tsv.noneCell then throw Problem.unreadUnset(row.line, op: row.column(1))
+		let cell = row.column(next)
+		if cell == tsv.noneCell then throw Problem.unreadUnset(row.line, op: row.column(1))
+		let words = cell.splitOn()
+		let word = try words.first() otherwise panic("ir: a cell with no word")
 		unread = Option.some(try Unread.fromName(word) otherwise throw Problem.cell(row.notWord(next, words: Unread.allCaseNames)))
+		if words.count() > 1 'stands'
+			if words.count() > 2 or word != Unread.stays.name then throw Problem.standing(row.line, cell: cell)
+			stands = Option.some(try Stands.fromName(words.last()) otherwise throw Problem.standing(row.line, cell: cell))
+		end 'stands'
 		next = next + 1
 	end 'unread'
 	let cell = row.column(next)
@@ -394,7 +409,7 @@ function readOp(mutates t Table, row tsv.Row, term bool) throws Problem
 		some(use) gives use
 		none throws Problem.addressing(row.line, cell: addressed.clone())
 	end 'address'
-	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), unread: unread, eval: ev, address: address, text: row.text(next + 2), doc: doc(row.text(next + 3)), line: row.line))
+	t.ops.push(Op.make(row.column(1), term: term, result: result, effects: row.text(3).splitOn(), unread: unread, stands: stands, eval: ev, address: address, text: row.text(next + 2), doc: doc(row.text(next + 3)), line: row.line))
 end 'readOp'
 
 // readOperand adds an operand row to the operation above it.

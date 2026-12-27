@@ -161,10 +161,25 @@ export function expectIrOf(label String, p ast.Project, f IrFunction, want ast.S
 	expectIr(label, got: irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f), want: want)
 end 'expectIrOf'
 
+// interpFunction is the function of interpEntry.
 export function interpFunction(mutates p ast.Project, name String, convs ConvList) returns ast.FuncID
 	let entry = interpEntry(p, name: name, convs: convs)
 	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 end 'interpFunction'
+
+// arrayFunction is a function as interpFunction's that takes an array for each parameter: a box, which lies where the caller has it
+// though the function changes it, where the word of a Count may come back in a register (WordPlan).
+export function arrayFunction(mutates p ast.Project, name String, convs ConvList) returns ast.FuncID
+	var entry = interpEntry(p, name: name, convs: convs)
+	let array = arrayType(p, element: p.builtins.countTy)
+	entry.params.clear()
+	entry.paramTypes.clear()
+	for i in 0 upto convs.count() 'params'
+		entry.addParam(ast.ParamSpec.make("p{i}", ty: array, conv: convs.get(i)))
+		entry.paramTypes.push(array)
+	end 'params'
+	return ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+end 'arrayFunction'
 
 // interpEntry is the declaration of a function of the first module, at a node of its own, whose parameters are Counts taken
 // by the conventions convs.
@@ -334,6 +349,13 @@ export type BpFn
 		b.emit(block, i: newLoadParam(r, param: param))
 		return r
 	end 'loadedParam'
+
+	// takenWord is the word that a call gave back for its parameter param, taken in block.
+	export function takenWord(mutates self, block BlockID, param Count) returns Reg
+		let r = b.f.newReg(IrKind.kindScalar)
+		b.emit(block, i: newTakeWord(r, param: param))
+		return r
+	end 'takenWord'
 
 	// stringBytes is the address of the bytes of the String src, which block takes into a frame box of its own.
 	export function stringBytes(mutates self, block BlockID, src Reg) returns Reg

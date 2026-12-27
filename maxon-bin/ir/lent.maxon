@@ -40,7 +40,7 @@ end 'giveLent'
 function subjectGrown(mutates l Lowerer, subject SubjectPlace, owned Reg, key Count)
 	for w in subject.writeBacks 'owed'
 		match w 'one'
-			relend(at) then giveGrown(l, at: at, owned: owned, key: key)
+			relend(at, _) then giveGrown(l, at: at, owned: owned, key: key)
 			element(_, _, _, _) panic("ir: an array grows in a payload of a union that lies in a byte of an array")
 			byteAt(_, _) panic("ir: an array grows in a payload of a union that lies in a byte")
 			word(_, _) panic("ir: an array grows in a payload of a union that is the niche payload of another")
@@ -214,7 +214,7 @@ function lentAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 		element(held, index, box) gives elementAddress(l, p: p, ms: ms, box: box, held: held, index: index)
 		payload(subject, caseIndex, index, _) gives payloadAddress(l, p: p, ms: ms, subject: subject, caseIndex: caseIndex, index: index)
 	end 'source'
-	l.writeBacks.push(WriteBack.relend(at))
+	l.writeBacks.push(WriteBack.relend(at, given: addr))
 	return addr
 end 'lentAddress'
 
@@ -287,9 +287,12 @@ function fillPlaces(mutates l Lowerer, mark Count)
 			element(_, _, _, _) then continue 'each'
 			byteAt(_, _) then continue 'each'
 			word(_, _) then continue 'each'
-			relend(_) then continue 'each'
+			relend(_, _) then continue 'each'
 		end 'owed'
 	end 'each'
+	for i in mark upto l.writeBacks.count() 'copied'
+		holdCopied(l, owed: l.writeBackAt(i).clone())
+	end 'copied'
 end 'fillPlaces'
 
 function untagInto(mutates l Lowerer, address Reg, slot Count, given Reg, caseIndex Count)
@@ -308,14 +311,15 @@ function writeBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	l.writeBacks.truncate(mark)
 end 'writeBack'
 
-function settleWriteBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, consumes w WriteBack)
+function settleWriteBack(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, w WriteBack)
 	match w 'owed'
 		element(box, arr, index, slot) then storeByteElement(l, p: p, ms: ms, box: box, arr: arr, index: index, slot: slot)
 		byteAt(at, slot) then storeLentByte(l, at: at, slot: slot)
 		word(address, slot) then storeLentWord(l, address: address, slot: slot)
 		retag(address, slot, _, caseIndex) then retagWord(l, address: address, slot: slot, caseIndex: caseIndex)
-		relend(place) then lend(l, p: p, ms: ms, at: place)
+		relend(place, _) then lend(l, p: p, ms: ms, at: place)
 	end 'owed'
+	releaseCopy(l, owed: w)
 end 'settleWriteBack'
 
 function storeByteElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, box ArrayBox, arr Reg, index Reg, slot Count)

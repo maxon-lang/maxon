@@ -24,10 +24,11 @@
 #   vector ones (vector).
 # list	target	name	registers
 #   a list of a target's registers that a convention names as @name.
-# system	target	os	thread context	compiled
+# system	target	os	thread context	word results	compiled
 #   a system the target runs, in the order its declarations are written: how a thread reads the word of its context there (a
-#   case of the target's ThreadContext enum), and whether the backend compiles for it (no: its declarations are written, and
-#   knownTargets leaves it out).
+#   case of the target's ThreadContext enum), the registers of the words that a function gives back beside its result by the
+#   internal convention, in order (ir.WordPlan: the scalars that its sets and mutates parameters end with; - where it takes the
+#   address of each; of a target with no registers, whose functions return any number of words, how many there are), and whether the backend compiles for it (no: its declarations are written, and knownTargets leaves it out).
 # convention	target	os	role	args	float args	result	float result	second result	error	number	shadow bytes	variadic	callee saved	caller saved	doc
 #   a convention of a target: its internal one (os -, role internal), the one between the compiler's own functions, the same
 #   on every system; or of a system the target runs, its host convention (host), the one of the system's libraries, and the
@@ -51,18 +52,20 @@ os	wasi	Wasi	wasm	components	.wasm	TMPDIR	HOME	-	255
 
 # x64 on Windows and on Linux. The internal convention is maxon's, the same on every x64 system; Windows' host convention is
 # Win64, and Linux's System V, whose kernel a program calls itself, with no library between.
+# The word results of each are what is left beside the result, the second word of a String, the error flag and what the give of
+# an area writes before the return (areaGiveWrites).
 target	x64	yes	16	rsp	rbp	-	rsp rbp
 registers	x64	general	rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15
 registers	x64	vector	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15
 convention	x64	-	internal	rcx rdx rax r9 rsi rdi	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	r8	xmm0	r9	r10	-	0	registers	rbx r12 r13 r14 r15 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	rax rcx rdx rsi rdi r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	the convention between the compiler's own functions, maxon's
 # A thread's context is in a TLS slot of its TEB, which gs points at, at the index the entry stub keeps in rt.tlsOffset.
-system	x64	windows	tlsSlot	yes
+system	x64	windows	tlsSlot	rdx rsi rdi	yes
 # Win64 gives an argument its register by its position among all of them: the argument at position i is in the i-th register
 # of its class's list, the word one or the float one, and the other list's i-th register holds nothing. A float result is in
 # xmm0.
 convention	x64	windows	host	rcx rdx r8 r9	xmm0 xmm1 xmm2 xmm3	rax	xmm0	-	-	-	32	registers	rbx rsi rdi r12 r13 r14 r15 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	rax rcx rdx r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5	Win64, the convention of a DLL's functions
 # A thread's context is the word at fs:0, where the entry stub put it.
-system	x64	linux	fsWord	yes
+system	x64	linux	fsWord	rdx rsi rdi	yes
 convention	x64	linux	host	rdi rsi rdx rcx r8 r9	xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7	rax	xmm0	-	-	-	0	registers	rbx r12 r13 r14 r15	rax rcx rdx rsi rdi r8 r9 r10 r11 xmm0 xmm1 xmm2 xmm3 xmm4 xmm5 xmm6 xmm7 xmm8 xmm9 xmm10 xmm11 xmm12 xmm13 xmm14 xmm15	System V, the convention of a shared library's functions
 # The kernel keeps every register but rcx and r11, which syscall overwrites, and rax, the result. The table has the call lose
 # its argument registers too, as a call of every other convention does, so that the allocator treats a system call as it
@@ -76,6 +79,9 @@ convention	x64	linux	syscall	rdi rsi rdx r10 r8 r9	-	rax	-	-	-	rax	0	registers	r
 # either system so that one code generator serves both, x29 the frame pointer and x30 the link register. sp is the 31 of an
 # operand that names the stack, which is the zero register where an operand names no stack. The host conventions are
 # AAPCS64: Apple's passes every variadic argument on the stack, and Linux's kernel a program calls itself.
+# The word results of each follow the result and the second word of a String, clear of the error flag, of what the give of an
+# area writes before the return (areaGiveWrites), and of the registers that the code a stop leads a return through works in
+# (rt.returnPreempt).
 target	arm64	yes	16	sp	x29	x30	x15 x16 x17 x18 x28 x29 x30 sp
 registers	arm64	general	x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 x16 x17 x18 x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 x30 sp
 registers	arm64	vector	d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31
@@ -87,17 +93,17 @@ list	arm64	calleeSaved	x19 x20 x21 x22 x23 x24 x25 x26 x27 d8 d9 d10 d11 d12 d13
 list	arm64	callerSaved	x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 d0 d1 d2 d3 d4 d5 d6 d7 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31
 convention	arm64	-	internal	@args	@floatArgs	x0	d0	x1	x9	-	0	registers	@calleeSaved	@callerSaved	the convention between the compiler's own functions, maxon's
 # A thread's context is the value of tpidr_el0, which the entry stub sets.
-system	arm64	linux	threadRegister	yes
+system	arm64	linux	threadRegister	x2 x3 x4	yes
 convention	arm64	linux	host	@args	@floatArgs	x0	d0	-	-	-	0	registers	@calleeSaved	@callerSaved	AAPCS64, the convention of a shared library's functions
 # The kernel keeps every register but x0, the result. The table has the call lose its argument registers and the number
 # too, as a call of every other convention loses its own, so that the allocator treats a system call as it does any call.
 convention	arm64	linux	syscall	x0 x1 x2 x3 x4 x5	-	x0	-	-	-	x8	0	registers	x6 x7 x9 x10 x11 x12 x13 x14 x19 x20 x21 x22 x23 x24 x25 x26 x27 d0 d1 d2 d3 d4 d5 d6 d7 d8 d9 d10 d11 d12 d13 d14 d15 d16 d17 d18 d19 d20 d21 d22 d23 d24 d25 d26 d27 d28 d29 d30 d31	x0 x1 x2 x3 x4 x5 x8	a system call: the number in x8 and up to six words, the result in x0, or -errno
 # A thread's context is in a slot of the thread's TSD array, which tpidrro_el0 points at, at the key that the entry stub
 # keeps, as Windows' is in a TLS slot of the TEB.
-system	arm64	macos	tlsSlot	yes
+system	arm64	macos	tlsSlot	x2 x3 x4	yes
 convention	arm64	macos	host	@args	@floatArgs	x0	d0	-	-	-	0	stack	@calleeSaved	@callerSaved	Apple's AAPCS64, the convention of libSystem's functions, which passes every variadic argument on the stack
 
 # WebAssembly on WASI: a stack machine with no register file, whose code is written by the emitter of its own. A program reaches
 # WASI through the imports of the interfaces of its component, which no table of the backend's register conventions holds.
 target	wasm32	yes	-	-	-	-	-
-system	wasm32	wasi	-	yes
+system	wasm32	wasi	-	3	yes

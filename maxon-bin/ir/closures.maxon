@@ -55,12 +55,31 @@ function liesInFrame(l Lowerer, p ast.Project, e ast.NodeID) returns bool
 end 'liesInFrame'
 
 // functionValue makes a closure of a function named as a value, which captures nothing.
-function functionValue(mutates l Lowerer, fn ast.FuncID) returns Reg
+function functionValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns Reg
 	let d = newReg(l, kind: IrKind.kindManaged)
-	let instr = l.b.funcValueInstr(d, fn: fn)
+	let called = codeByAddress(l, p: p, ms: ms, fn: fn)
+	let instr = l.b.funcValueInstr(d, fn: called)
 	emit(l, i: instr)
 	return d
 end 'functionValue'
+
+// codeByAddress is the function whose code a call that knows no declaration of fn runs: fn, or its stub where it gives words back
+// in registers, since such a call passes the address of each place. The search for the module's instances reads no name of a
+// function, so the stub joins them here (lowerModule).
+function codeByAddress(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID) returns ast.FuncID
+	if not givesWords(p, ms: ms, f: fn) then return fn
+	let stub = ast.addressStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, target: fn)
+	needStub(l, stub: stub)
+	return stub
+end 'codeByAddress'
+
+// needStub has the module lower the stub, once.
+function needStub(mutates l Lowerer, stub ast.FuncID)
+	match l.instances 'held'
+		some(mutates set) then _ = set.addOnce(stub)
+		none then panic("ir: the module's instances are read where another lowerer has them")
+	end 'held'
+end 'needStub'
 
 // captureRead is the word a closure's body reads of what the closure captured: a borrow of the value the closure holds,
 // which it keeps for every call, or the address of a variable that a mutating closure may change.

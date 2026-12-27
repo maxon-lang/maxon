@@ -1,9 +1,10 @@
 // The runtime's AES entries leave nothing of a key behind: once one returns, neither the stack its calls took below its
-// caller's nor the vector registers that the internal convention lets a call change hold a 32-bit word of the schedule, of
-// the hash subkey and its table, or of the key stream. Each work function, called without the wipe, leaves some, which the
-// scan finds.
+// caller's nor the registers that the internal convention lets a call change, those in which a function gives words back beside its
+// result among them, hold a 32-bit word of the schedule, of the hash subkey and its table, of a counter block, of the key stream or of
+// GHASH's accumulator. Each work function, called without the wipe, leaves some, which the scan finds, as it does two words given back.
 // with: runtime/residue
 // model-gap: residue
+//> words given back unwiped, words found 1
 //> aesExpandSchedule unwiped, words found 1
 //> aesCryptBlock unwiped, words found 1
 //> aesCtrStream unwiped, words found 1
@@ -18,6 +19,8 @@
 //> aesGcmOpenSpans left 0
 //> aesGcmSealRangeSpans left 0
 //> aesGcmOpenRangeSpans left 0
+//> aesGcmOpenSpans refusing left 0
+//> aesGcmOpenRangeSpans refusing left 0
 
 let testKeyBytes = 16 as Count
 
@@ -64,7 +67,7 @@ let testSealedOffset = 104 as Count
 
 let testContextBytes = 112 as Count
 
-// The schedule's words, the table's, the hash subkey's and the key stream's.
+// The schedule's words, the table's, the hash subkey's and the key stream's, whose first block is the mask of a tag.
 let testScheduleWords = 44 as Count
 
 let testTableWords = 32 as Count
@@ -72,6 +75,9 @@ let testTableWords = 32 as Count
 let testSubkeyWords = 2 as Count
 
 let testStreamWords = 64 as Count
+
+// The words of a value of GHASH and of a counter block's nonce, each as its bytes lie and in the other order.
+let testReversedWords = 4 as Count
 
 // The entries testEnter calls: the work functions, unwiped, and the entries.
 let testExpandWork = 0 as Count
@@ -102,6 +108,12 @@ let testSealRange = 12 as Count
 
 let testOpenRange = 13 as Count
 
+let testRefused = 14 as Count
+
+let testRefusedRange = 15 as Count
+
+let testLent = 16 as Count
+
 function main() returns ExitCode
 	// A program that waits has the scheduler, so main runs on a green thread, whose stack grows (ResidueScan.control).
 	sleepMs(0)
@@ -124,7 +136,7 @@ function main() returns ExitCode
 	let text = residueHeld(context, offset: testTextOffset, box: residueBox(testTextBytes, seed: 0))
 	let sealed = residueHeld(context, offset: testSealedOffset, box: residueBox(testTextBytes + aesGcmTagBytes, seed: 0))
 	aesGcmSealSpans(sealed, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
-	let secretWords = testScheduleWords + testTableWords + testSubkeyWords + testStreamWords
+	let secretWords = testScheduleWords + testTableWords + testSubkeyWords + testStreamWords + testReversedWords + testReversedWords
 	let secrets = alloc(secretWords * wordBytes)
 	copyForward(collectionData(schedule), target: secrets, count: testScheduleWords * wordBytes)
 	var at = __Raw.wrappingAdd(secrets, right: testScheduleWords * wordBytes)
@@ -137,7 +149,13 @@ function main() returns ExitCode
 	let stream = residueBox(testStreamBytes, seed: 0)
 	aesCtrXor(stream, bufferAt: 0, schedule: schedule, counterBlock: counterBlock, counterOffset: 0, blocks: testStreamBytes / aesBlockBytes)
 	copyForward(collectionData(stream), target: at, count: testStreamWords * wordBytes)
+	at = __Raw.wrappingAdd(at, right: testStreamWords * wordBytes)
+	let tag = __Raw.wrappingAdd(collectionData(sealed), right: testTextBytes)
+	testBothOrders(at, low: __Raw.loadWord(tag, offset: 0) xor __Raw.loadWord(collectionData(stream), offset: 0), high: __Raw.loadWord(tag, offset: wordBytes) xor __Raw.loadWord(collectionData(stream), offset: wordBytes))
+	at = __Raw.wrappingAdd(at, right: testReversedWords * wordBytes)
+	testBothOrders(at, low: __Raw.loadWord(collectionData(nonce), offset: 0), high: __Raw.loadWord32(collectionData(nonce), offset: wordBytes) as Count)
 	let scan = ResidueScan.make(__Raw.codeAddress("testEnter"), context: context, secrets: secrets, secretWords: secretWords)
+	scan.control("words given back", which: testLent)
 	scan.control("aesExpandSchedule", which: testExpandWork)
 	scan.control("aesCryptBlock", which: testCryptWork)
 	scan.control("aesCtrStream", which: testStreamWork)
@@ -152,6 +170,8 @@ function main() returns ExitCode
 	scan.report("aesGcmOpenSpans", which: testOpen)
 	scan.report("aesGcmSealRangeSpans", which: testSealRange)
 	scan.report("aesGcmOpenRangeSpans", which: testOpenRange)
+	scan.report("aesGcmOpenSpans refusing", which: testRefused)
+	scan.report("aesGcmOpenRangeSpans refusing", which: testRefusedRange)
 	scan.dropped()
 	free(stream)
 	free(subkey)
@@ -162,6 +182,22 @@ function main() returns ExitCode
 	free(context)
 	return 0
 end 'main'
+
+// testBothOrders writes a block of two words at at, and after it the block of its bytes in the other order.
+function testBothOrders(at Count, low Count, high Count)
+	__Raw.storeWord(at, offset: 0, value: low)
+	__Raw.storeWord(at, offset: wordBytes, value: high)
+	__Raw.storeWord(at, offset: wordBytes * 2, value: testReversed(high))
+	__Raw.storeWord(at, offset: wordBytes * 3, value: testReversed(low))
+end 'testBothOrders'
+
+function testReversed(word Count) returns Count
+	return ((swapBytes32(word and testHalfMask) and testHalfMask) shl testHalfBits) or (swapBytes32(word shr testHalfBits) and testHalfMask)
+end 'testReversed'
+
+let testHalfMask = 0xFFFFFFFF as Count
+
+let testHalfBits = 32 as Count
 
 function testEnter(context Count) returns Count
 	let which = __Raw.loadWord(context, offset: residueWhichOffset)
@@ -175,7 +211,11 @@ function testEnter(context Count) returns Count
 	let additional = __Raw.loadWord(context, offset: testAdditionalOffset)
 	let text = __Raw.loadWord(context, offset: testTextOffset)
 	let sealed = __Raw.loadWord(context, offset: testSealedOffset)
-	if which == testExpandWork 'expandWork'
+	if which == testLent 'lent'
+		var low = 0 as Count
+		var high = 0 as Count
+		residueLent(__Raw.loadWord(schedule, offset: arrayDataOffset), depth: 1, low: low, high: high)
+	end 'lent' else if which == testExpandWork 'expandWork'
 		aesExpandSchedule(collectionData(__Raw.loadWord(context, offset: testNewScheduleOffset)), key: collectionData(__Raw.loadWord(context, offset: testKeyOffset)), keyWords: aesShortKeyWords, rounds: aesShortRounds)
 	end 'expandWork' else if which == testCryptWork 'cryptWork'
 		aesCryptBlock(output, outputAt: 0, schedule: schedule, input: block, inputAt: 0, decrypting: false)
@@ -198,12 +238,21 @@ function testEnter(context Count) returns Count
 	end 'init' else if which == testSeal 'seal'
 		aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, plaintext: text, plaintextAt: 0, plaintextCount: testTextBytes)
 	end 'seal' else if which == testOpen 'open'
-		_ = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + aesGcmTagBytes)
+		let right = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + aesGcmTagBytes)
+		if not right then runtimeFatal("testEnter: a seal does not open")
 	end 'open' else if which == testSealRange 'sealRange'
 		aesGcmSealRangeSpans(data, from: 0, until: testTextBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
 	end 'sealRange' else if which == testOpenRange 'openRange'
-		_ = aesGcmOpenRangeSpans(sealed, from: 0, until: testTextBytes + aesGcmTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
-	end 'openRange' else 'unknown'
+		aesGcmSealRangeSpans(data, from: 0, until: testTextBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+		let right = aesGcmOpenRangeSpans(data, from: 0, until: testTextBytes + aesGcmTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes)
+		if not right then runtimeFatal("testEnter: a sealed range does not open")
+	end 'openRange' else if which == testRefused 'refused'
+		let right = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes - 1, sealed: sealed, sealedAt: 0, sealedCount: testTextBytes + aesGcmTagBytes)
+		if right then runtimeFatal("testEnter: a seal opens with other additional data")
+	end 'refused' else if which == testRefusedRange 'refusedRange'
+		let right = aesGcmOpenRangeSpans(data, from: 0, until: testTextBytes + aesGcmTagBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: additional, additionalAt: 0, additionalCount: testAdditionalBytes - 1)
+		if right then runtimeFatal("testEnter: a sealed range opens with other additional data")
+	end 'refusedRange' else 'unknown'
 		runtimeFatal("testEnter: no such entry")
 	end 'unknown'
 	return 0

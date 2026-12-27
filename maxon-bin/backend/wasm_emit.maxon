@@ -5,8 +5,8 @@
 // that instruction selection makes (lowered.maxon), so the meaning of an operation is stated once.
 //
 // Every word is an i64 and a float is its bits, so a function's type is how many words it takes and whether it throws
-// (WasmSignature). A function gives two words, the third being the error of one that throws, so that every call says its callee's
-// type from its own operands. An address is an i64 whose upper half is 0, wrapped at each load and store; memory keeps the words
+// (WasmSignature). A function gives two words, the third being the error of one that throws, then the words that come back beside
+// its result (ir.WordPlan), so that a call says its callee's type from its own operands and the callee's declaration. An address is an i64 whose upper half is 0, wrapped at each load and store; memory keeps the words
 // of the layout every target has. A function that has slots, frame boxes or areas keeps them in a frame on the shadow stack, in
 // linear memory, whose pointer is a mutable global; its address is taken off it, and given back at each return.
 //
@@ -74,6 +74,8 @@ type WasmFn
 	var localTypes as WasmTypeList
 	var paramWords as Count
 	var throwing as bool
+	// given are the words that the function gives back beside its result.
+	var given as ir.WordPlan
 	// regLocal is the local of each register of the IR: its first word's, a String's second following.
 	var regLocal as WasmCounts
 	// paramAt is the first parameter word of each parameter of the IR.
@@ -92,7 +94,7 @@ type WasmFn
 	var block as Count
 
 	static function make(throwing bool) returns WasmFn
-		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
+		return WasmFn{body: WasmBody.make(), symbolRefs: SymbolFixupList.create(0), dataRefs: DataFixupList.create(0), indirects: WasmIndirectList.create(0), localTypes: WasmTypeList.create(0), paramWords: 0, throwing: throwing, given: ir.WordPlan.new(), regLocal: WasmCounts.create(0), paramAt: WasmCounts.create(0), pcLocal: 0, fpLocal: 0, frameBytes: 0, slotBytes: 0, boxesAt: 0, tempA: 0, tempB: 0, tempC: 0, tempFloat: 0, blockCount: 1, block: 0}
 	end 'make'
 
 	// newLocal is a new local of a type, past those it has.
@@ -361,17 +363,28 @@ function wasmRet(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 		e.word(0)
 	end 'rest'
 	if e.throwing then e.word(0)
+	wasmPushGiven(e, f: f)
 	e.body.returnOp()
 end 'wasmRet'
 
 // wasmThrow returns an error, with the result words cleared.
-function wasmThrow(mutates e WasmFn, t ir.Term)
+function wasmThrow(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 	wasmEpilogue(e)
 	e.word(0)
 	e.word(0)
 	e.get(ir.throwErr(t))
+	wasmPushGiven(e, f: f)
 	e.body.returnOp()
 end 'wasmThrow'
+
+// wasmPushGiven pushes, last of the results, the words that the givewords at the end of the block give back.
+function wasmPushGiven(mutates e WasmFn, f ir.IrFunction)
+	let first = ir.firstGiven(f, b: e.block)
+	if f.blockAt(e.block).endAt != target.sum(first, b: e.given.count()) then panic("wasm: {ir.panicName(f)} does not give back the words of its declaration")
+	for k in first upto f.blockAt(e.block).endAt 'words'
+		e.get(ir.giveWordSrc(f.instrAt(k)))
+	end 'words'
+end 'wasmPushGiven'
 
 function wasmBranch(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 	e.get(ir.branchCond(t))
@@ -407,7 +420,7 @@ function wasmTerm(mutates e WasmFn, f ir.IrFunction, t ir.Term)
 		termSwitch then wasmSwitch(e, f: f, t: t)
 		termRet then wasmRet(e, f: f, t: t)
 		termTrap then e.body.unreachable()
-		termThrow then wasmThrow(e, t: t)
+		termThrow then wasmThrow(e, f: f, t: t)
 	end 'kind'
 end 'wasmTerm'
 
@@ -417,9 +430,11 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	wasmPrepare(u, m: m, p: p, ms: ms, f: f)
 	let defs = definitionsOf(f)
 	var e = WasmFn.make(throwing)
+	e.given.findOwn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
 	var word = 0 as Count
 	for k in 0 upto f.paramCount 'params'
 		e.paramAt.push(word)
+		if e.given.passesNothing(k) then continue 'params'
 		word = target.sum(word, b: wasmKindWords(ir.IrKind.kindString if table.hasArg(f.stringParams, place: k, wide: f.wideArgs) else ir.IrKind.kindScalar))
 	end 'params'
 	e.paramWords = word
@@ -470,7 +485,7 @@ function wasmFunction(mutates u CodeUnit, mutates m WasmModule, p ast.Project, m
 	u.beginSection(SectionKind.compiled)
 	u.defineFunction(symbol, instance: instance)
 	if instance then u.noteLowered(f)
-	u.beginWasmFunction(WasmSignature.make(e.paramWords, throwing: throwing))
+	u.beginWasmFunction(WasmSignature.giving(e.paramWords, throwing: throwing, given: e.given.count()))
 	let base = u.asm.pos()
 	u.asm.code.append(e.body.bytes())
 	for ref in e.symbolRefs 'symbols'

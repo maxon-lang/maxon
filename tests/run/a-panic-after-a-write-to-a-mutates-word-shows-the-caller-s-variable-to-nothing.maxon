@@ -1,0 +1,47 @@
+// A panic ends the program where it stands: the function that panicked reads what it wrote to its `mutates` word, what the caller
+// saw before the call stays written, and no code of the caller, a destructor's or a coroutine's that waits runs after it, so nothing
+// tells whether the write reached the caller's variable.
+// expect-exit: 2
+// expect-stderr: the count is 8 after 7
+//> before 5
+//> kept 6
+// unsupported-targets: wasm32-wasi
+
+typealias Tally = int(0 to 1000)
+
+type Watch
+	var text as String
+
+	static function make(consumes text String) returns Self
+		return Self{text: text}
+	end 'make'
+
+	function close(destructs self)
+		print("{text}\n")
+	end 'close'
+end 'Watch'
+
+function advance(mutates count Tally, limit Tally)
+	let was = count
+	count = try count + 1 otherwise 0
+	if count > limit then panic("the count is {count} after {was}")
+end 'advance'
+
+function later(count Tally) returns Tally
+	print("a coroutine saw {count}\n")
+	return count
+end 'later'
+
+function main() returns ExitCode
+	var count = 5 as Tally
+	let watch = Watch.make("a destructor ran")
+	print("before {count}\n")
+	advance(count, limit: 7)
+	print("kept {count}\n")
+	let waits = async later(count)
+	advance(count, limit: 7)
+	advance(count, limit: 7)
+	print("after {count} {await waits}\n")
+	watch.close()
+	return 0
+end 'main'

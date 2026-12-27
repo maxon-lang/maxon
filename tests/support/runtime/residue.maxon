@@ -1,7 +1,8 @@
 // A scan for what a runtime entry leaves of secrets. A test makes a ResidueScan of the secrets' words and of the code of a
 // function of its own, which takes the context, calls the entry that the context's first word names and reads no secret
-// itself. The scan reads the stack below its caller's, the area above its caller's room, the vector registers and the registers that
-// rt.moreStack last kept in the thread's block, as the stack grew. The general registers that a call may
+// itself. The scan reads the stack below its caller's, the area above its caller's room, the vector registers, the registers in which a
+// function gives words back beside its result, where the target has any, and the registers that
+// rt.moreStack last kept in the thread's block, as the stack grew. The other general registers that a call may
 // change are not read, since no code of a program can read them as a call left them: that rt.stackWipe zeroes them is held
 // by the backend's tests of it (stackdepth.maxtest).
 
@@ -10,10 +11,9 @@
 	// How far below the scanning frame the scan reads: more than the calls of any entry take.
 	let residueScanBytes = 16384 as Count
 
-	// Room for every vector register of either back end, sixteen bytes each.
+	// Room for the vector registers that a call may change, sixteen bytes each, and after them the registers of the word results
+	// (rt.vectorRegistersStore).
 	let residueRegistersBytes = 512 as Count
-
-	let residueRegisterBytes = 16 as Count
 
 	let residueScratchBytes = residueScanBytes + residueRegistersBytes + threadBlockArgumentsBytes
 
@@ -34,7 +34,7 @@
 			return ResidueScan{entry: entry, context: context, secrets: secrets, secretWords: secretWords, scratch: alloc(residueScratchBytes)}
 		end 'make'
 
-		// found is how many 32-bit words of the stack below this call, of the area above its room and of the vector registers are a half
+		// found is how many 32-bit words of the stack below this call, of the area above its room and of the registers are a half
 		// of a word of the secrets once testEnter has run the entry that which names, on a stack and an area that were zero. A zero
 		// half is none.
 		function found(which Count) returns Count
@@ -110,7 +110,7 @@
 		var marker = 0 as Count
 		__Raw.wipeStack(residueScanBytes)
 		_ = __Raw.callCode1(entry, arg1: context)
-		let registers = __Raw.storeVectorRegisters(__Raw.wrappingAdd(scratch, right: residueScanBytes))
+		_ = __Raw.storeVectorRegisters(__Raw.wrappingAdd(scratch, right: residueScanBytes))
 		// The call may have moved the stack, and a small one ends before the scan would.
 		let bottom = __Raw.wrappingSub(__Raw.addressOf(marker), right: residueScanBytes)
 		let low = __Raw.loadWord(__Raw.runningStackRecord(), offset: switchStackLowOffset)
@@ -126,13 +126,21 @@
 			__Raw.storeWord(kept, offset: keptBytes, value: __Raw.loadWord(__Raw.wrappingAdd(block, right: threadBlockArgumentsOffset), offset: keptBytes))
 			keptBytes = __Raw.wrappingAdd(keptBytes, right: wordBytes)
 		end 'kept'
-		let registerBytes = try registers * residueRegisterBytes otherwise panic("more vector registers than memory holds")
 		let secretBytes = try secretWords * wordBytes otherwise panic("more secrets than memory holds")
 		let record = __Raw.runningStackRecord()
 		let inArea = __Raw.wrappingAdd(residueInArea(record, kept: false, secrets: secrets, secretBytes: secretBytes), right: residueInArea(record, kept: true, secrets: secrets, secretBytes: secretBytes))
 		let inBlock = residueCount(kept, bytes: keptBytes, secrets: secrets, secretBytes: secretBytes)
-		return __Raw.wrappingAdd(__Raw.wrappingAdd(inArea, right: inBlock), right: residueCount(scratch, bytes: __Raw.wrappingAdd(residueScanBytes, right: registerBytes), secrets: secrets, secretBytes: secretBytes))
+		return __Raw.wrappingAdd(__Raw.wrappingAdd(inArea, right: inBlock), right: residueCount(scratch, bytes: residueScanBytes + residueRegistersBytes, secrets: secrets, secretBytes: secretBytes))
 	end 'residueScan'
+
+	// residueLent gives the first two words of the secrets back through its parameters, which on a target with registers for them leaves
+	// them there and nowhere else: a scan that finds nothing after it does not read those registers. It calls itself, down from depth, so
+	// that no copy of it stands in a caller.
+	function residueLent(secrets Count, depth Count, mutates low Count, mutates high Count)
+		if depth > 0 then residueLent(secrets, depth: depth - 1, low: low, high: high)
+		low = __Raw.loadWord(secrets, offset: 0)
+		high = __Raw.loadWord(secrets, offset: wordBytes)
+	end 'residueLent'
 
 	function residueCount(words Count, bytes Count, secrets Count, secretBytes Count) returns Count
 		var found = 0 as Count

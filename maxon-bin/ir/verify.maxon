@@ -42,6 +42,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	end 'lazy'
 	v.run(f)
 	if v.problems.count() == 0 then v.checkFloats(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+	if v.problems.count() == 0 then v.checkWords(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
 	let lends = match f.ownDecl() 'declared'
 		some(decl) gives ast.funcEntry(ft, funcReads: funcReads, f: decl).result == ast.ResultConv.resultBorrowed
 		none gives f.lendsResult
@@ -302,6 +303,8 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opLoadSlot or
 		opSlotAddr or
 		opLoadParam or
+		opGiveWord or
+		opTakeWord or
 		opLazyArg or
 		opLazyRead or
 		opLazyRelease or
@@ -473,7 +476,7 @@ type Verifier
 				self.problem("debug value {i} still names slot {entry.slot}")
 			end 'transientSlot'
 			if entry.kind == DebugKind.debugHeld then self.checkHeld(f, i: i)
-			if entry.released and (entry.kind != DebugKind.debugEnd or entry.binding >= f.debug.count() or f.debugAt(entry.binding).kind != DebugKind.debugHeld) 'release'
+			if entry.released and entry.kind != DebugKind.debugLent and (entry.kind != DebugKind.debugEnd or entry.binding >= f.debug.count() or f.debugAt(entry.binding).kind != DebugKind.debugHeld) 'release'
 				self.problem("debug entry {i} releases no held word")
 			end 'release'
 			if entry.lost and not entry.holdsRegister() then self.problem("debug entry {i} loses no register's value")
@@ -924,6 +927,59 @@ type Verifier
 			self.problem("instruction {k} takes its result as a {floatOrWord(callReturnsFloat(f.instrAt(k)))}, which {of} gives as a {floatOrWord(result)}")
 		end 'result'
 	end 'expectFloats'
+
+	// checkWords holds f and its calls to the words that come back in registers (WordPlan): the words of a call are taken right
+	// behind it, those of f are given right before each way out of it, each in the order of the plan, and only a call by its
+	// name runs a function that gives any.
+	function checkWords(mutates self, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction)
+		var own = WordPlan.new()
+		own.findOwn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f)
+		let nothing = WordPlan.new()
+		var plan = WordPlan.new()
+		for parted in partedWords(f) 'parted'
+			self.problem(parted.clone())
+		end 'parted'
+		for b in 0 upto f.blocks.count() 'blocks'
+			let given = firstGiven(f, b: b)
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				let x = f.instrAt(k)
+				if x.op == Opcode.opAsync then self.expectAddresses(plan, p: p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, called: asyncCallee(f, x: x), by: "the async call {k}")
+				if x.op == Opcode.opFuncValue then self.expectAddresses(plan, p: p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, called: funcValueCallee(f, x: x), by: "the function value {k}")
+				if x.op == Opcode.opCodeAddress then self.expectAddresses(plan, p: p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, called: codeAddressCallee(f, x: x), by: "the code address {k}")
+				if x.op != Opcode.opCall then continue 'instrs'
+				plan.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: callCallee(f, x: x))
+				self.expectWords(f, first: table.successor(k), count: takenAfter(f, k: k), plan: plan, what: "the call {k} takes back")
+			end 'instrs'
+			let kind = f.blockAt(b).term.kind
+			let leaves = kind == TermKind.termRet or kind == TermKind.termThrow
+			let count = try f.blockAt(b).endAt - given otherwise panic("ir: a block that ends before it starts")
+			let ends = "the end of b{b} gives back"
+			if leaves then self.expectWords(f, first: given, count: count, plan: own, what: ends)
+			if not leaves then self.expectWords(f, first: given, count: count, plan: nothing, what: ends)
+		end 'blocks'
+		for t in f.tables 'tables'
+			for method in t.methods 'methods'
+				self.expectAddresses(plan, p: p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, called: method, by: "the table {t.symbol}")
+			end 'methods'
+		end 'tables'
+	end 'checkWords'
+
+	// expectAddresses holds that the function called, which by calls otherwise than by its name, gives no word back in a register.
+	function expectAddresses(mutates self, mutates plan WordPlan, p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, called ast.FuncID, by String)
+		plan.find(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: called)
+		if plan.count() > 0 then self.problem("{by} runs a function that gives words back in registers, which only a call by its name takes")
+	end 'expectAddresses'
+
+	// expectWords holds the count takewords or givewords of f from first to the words of plan, in order.
+	function expectWords(mutates self, f IrFunction, first Count, count Count, plan WordPlan, what String)
+		var fits = count == plan.count()
+		for i in 0 upto count 'words'
+			if not fits then break 'words'
+			let x = f.instrAt(try first + i otherwise panic("ir: a function with more instructions than memory"))
+			fits = plan.placeAt(i) == (takeWordParam(x) if x.op == Opcode.opTakeWord else giveWordParam(x))
+		end 'words'
+		if not fits then self.problem("{what} {count} words, which are not the {plan.count()} of the declaration, in their order")
+	end 'expectWords'
 
 	// checkShape checks that every block, register and argument that the function names is there and that every edge
 	// passes what its target takes; the analyses after it index by them.

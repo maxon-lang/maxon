@@ -74,7 +74,7 @@ function emitArm64GreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64AsyncPreempt(u, system: system)
 	emitArm64ReturnPreempt(u, system: system)
 	emitArm64StackWipe(u, system: system)
-	emitArm64VectorRegistersStore(u)
+	emitArm64VectorRegistersStore(u, system: system)
 	emitArm64RunningStackRecord(u)
 	emitArm64SetStackLimit(u)
 	emitArm64UseStackRecord(u)
@@ -202,14 +202,17 @@ end 'emitArm64StackWipe'
 
 // emitArm64VectorRegistersStore writes rt.vectorRegistersStore: given an address, it stores the vector registers the
 // internal convention lets a call change there, sixteen bytes each in the order of their numbers, and gives how many it
-// stored. Only a test that a wipe leaves those registers zero names it.
-function emitArm64VectorRegistersStore(mutates u CodeUnit)
+// stored, and after them the registers of the word results, a word each (emitVectorRegistersStore). Only a test that a wipe leaves those registers zero names it.
+function emitArm64VectorRegistersStore(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
 	let changed = changedVectors(ast.TargetArch.arm64)
 	for (i, n) in changed.enumerated() 'vectors'
 		encodeArm64StrQOff(u.asm.code, src: target.arm64RegisterOf(n), base: arm64ArgWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")))
 	end 'vectors'
+	for i in 0 upto wordResultCount(ast.TargetArch.arm64, system: system) 'words'
+		u.asm.arm64Store(arm64ArgWord(), disp: storedWordAt(changed.count(), index: i) as FullRangeInt, src: arm64WordResult(system, index: i))
+	end 'words'
 	u.asm.arm64MovImm(arm64ResultWord(), value: changed.count() as FullRangeInt)
 	u.asm.arm64Ret()
 	u.setSectionStack(0)

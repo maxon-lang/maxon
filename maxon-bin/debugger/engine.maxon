@@ -1431,11 +1431,30 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		if chosen.depth == 1 and isCompilerCode(reader, offset: lookupOffset(chosen.frame, textBase: frameWalk.textBase)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
 		if chosen.depth > 0 and not chosen.called.isSome() then return self.walk(WalkMode.out, framesOut: frame)
 		if chosen.depth > 0 then return self.walkOutOf(chosen)
-		if not self.isProgramFrame(chosen.caller) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
-		let back = self.returnPointFrom(chosen.frame)
+		let outer = self.throughStubs(chosen.frame)
+		if not self.isProgramFrame(self.callerOf(outer)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
+		let back = self.returnPointFrom(outer)
 		if not back.isSome() then return Option.some(DebugReply.failed("the return of frame {frame} cannot be found"))
 		return self.runTo(RunTo.make(project.CountList.create(0), views: StopViews.create(0), back: back.clone()))
 	end 'finish'
+
+	function callerOf(frame PhysicalFrame) returns Option with PhysicalFrame
+		var trail = threadTrail(self, thread: thread)
+		trail.at = Option.some(frame.clone())
+		frameWalk.goOn(host, code: self, trail: trail)
+		return trail.at.clone()
+	end 'callerOf'
+
+	// throughStubs is the frame that returns where a frame of the stopped thread's walk does for the program: that of the outermost stub
+	// (isStubAt) of those that called it one after the other, and the frame itself where none did.
+	function throughStubs(frame PhysicalFrame) returns PhysicalFrame
+		var outer = frame.clone()
+		while true 'stubs'
+			let caller = self.callerOf(outer)
+			if not caller.isSome() or not isStubAt(reader, offset: lookupOffset(caller.clone().unwrap(), textBase: frameWalk.textBase)) then return outer
+			outer = caller.unwrap()
+		end 'stubs'
+	end 'throughStubs'
 
 	// walkOutOf begins the finish of a body inlined into an outer physical frame: a walk out of that body that
 	// first runs at full speed to the return into that frame of the one that it called.
@@ -1467,11 +1486,11 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// returnOfInnermost is where the stopped thread's innermost frame returns to in the program's own code, none where the program did not
 	// call it or its return cannot be found.
 	function returnOfInnermost() returns Option with ReturnPoint
-		var trail = threadTrail(self, thread: thread)
-		let innermost = trail.at.clone()
-		frameWalk.goOn(host, code: self, trail: trail)
-		if not self.isProgramFrame(trail.at) then return Option.none
-		return self.returnPointFrom(innermost.unwrap())
+		let innermost = threadTrail(self, thread: thread).at.clone()
+		if not innermost.isSome() then return Option.none
+		let outer = self.throughStubs(innermost.unwrap())
+		if not self.isProgramFrame(self.callerOf(outer)) then return Option.none
+		return self.returnPointFrom(outer)
 	end 'returnOfInnermost'
 
 	function liftRunTargets(mutates self, offsets project.CountList)
@@ -1514,7 +1533,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			if walkEnds(walkMode, here: own.position, start: start.position, left: false, entry: own.entry, depth: own.depth, startDepth: minus(start.depth, by: framesOut)) then return self.began(Motion.expose(entries))
 		end 'atPlace'
 		var frameReturn = Option.none as Option with ReturnPoint
-		if innermost.isSome() then frameReturn = self.returnPointFrom(innermost.clone().unwrap())
+		if innermost.isSome() then frameReturn = self.returnPointFrom(self.throughStubs(innermost.clone().unwrap()))
 		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), startOffset: startOffset, frameReturn: frameReturn)
 		match consumes self.nextInstruction(w) 'first'
 			goOn(motion) then return self.began(motion)
@@ -1557,7 +1576,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			let found = reader.functionAt(offset)
 			let known = found.isSome()
 			let f = found.unwrap() if known else 0
-			if not (w.mode == WalkMode.into and known and isAuthored(reader, f: f)) then return self.runOver(w, call: call.unwrap())
+			// What a stub calls in its place, or holds a copy of, is what the step is to go into.
+			if not (w.mode == WalkMode.into and known and (isAuthored(reader, f: f) or isStubAt(reader, offset: offset))) then return self.runOver(w, call: call.unwrap())
 			w.entering = true
 			w.callee = f
 		end 'called'
@@ -1614,6 +1634,13 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		if self.returningFrom(thread).isSome() then return self.nextInstruction(w)
 		let pc = self.programCounter(thread)
 		let offset = minus(pc, by: frameWalk.textBase)
+		if w.entering and isStubAt(reader, offset: reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeStart) as Count) 'stub'
+			let copied = siteDepth(reader, offset: offset) > 0
+			let begun = callEntriesAt(reader, offset: offset)
+			w.entering = reader.functionAt(offset).holds(w.callee)
+			if w.entering and copied then return self.landedIn(w, hides: 0 if begun == 0 else begun - 1)
+			if w.entering then return self.nextInstruction(w)
+		end 'stub'
 		if w.entering 'entering'
 			let inBody = offset >= bodyStart(reader, f: w.callee) and offset < reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeEnd) as Count
 			if inBody then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
@@ -1631,6 +1658,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'returned'
 		let depth = siteDepth(reader, offset: offset)
 		let entries = callEntriesAt(reader, offset: offset)
+		// A stub's own code is no place of the source.
+		if depth == 0 and isStubAt(reader, offset: offset) then return self.nextInstruction(w)
 		let shared = sharedDepth(reader, one: offset, other: w.startOffset)
 		// Out of every copy it started in, a step is not to go into what the compiler's code calls, as at the end of a test.
 		let mode = WalkMode.over if w.mode == WalkMode.into and shared == 0 and isCompilerCode(reader, offset: offset) else w.mode

@@ -212,7 +212,9 @@ export let MxdbgTypeFlagSigned = 1 as MxdbgIndex
 // (the general ones, then the vector ones), nowhere over its code, a value the figure is (or the constant data at the
 // figure is, MxdbgLocalFlagConstantWords), or the constant address (MxdbgConstantBase) of the data at the figure. This compiler's are
 // also a displacement into the function's area, whose address the frame keeps (MxdbgFuncAreaBase), and an address itself: the one at a
-// displacement from the frame pointer or into the area, that of an object there which no register has to keep.
+// displacement from the frame pointer or into the area, that of an object there which no register has to keep. A lent one's value is
+// what the function that the frame has called holds for the parameter it gives back as the word of that number (mxdbgGivenWordOf): the
+// call has the value, and the frame takes it back when it returns.
 export enum MxdbgLocKind
 	stackSlot
 	areaSlot
@@ -222,6 +224,7 @@ export enum MxdbgLocKind
 	optimizedOut
 	constant
 	constantAddress
+	lent
 end 'MxdbgLocKind'
 
 // mxdbgLocKindWord is the word a location kind is written as.
@@ -235,6 +238,7 @@ export function mxdbgLocKindWord(kind MxdbgLocKind) returns MxdbgIndex
 		areaSlot gives 6
 		frameAddress gives 7
 		areaAddress gives 8
+		lent gives 9
 	end 'kind'
 end 'mxdbgLocKindWord'
 
@@ -257,6 +261,7 @@ export function mxdbgLocKindName(kind MxdbgLocKind) returns String
 		areaSlot gives "area"
 		frameAddress gives "frame-address"
 		areaAddress gives "area-address"
+		lent gives "lent"
 	end 'kind'
 end 'mxdbgLocKindName'
 
@@ -274,6 +279,35 @@ export let MxdbgLocalFlagByRef = 4 as MxdbgIndex
 // constantWords, this compiler's, says that a Constant's value is past its figure, which is then the offset of the two constant
 // words that hold it.
 export let MxdbgLocalFlagConstantWords = 8 as MxdbgIndex
+
+// A parameter whose word the function gives back in a register has its number among those words, from 1, in two bits of its flags.
+let MxdbgLocalFlagGivenUnit = 16 as MxdbgIndex
+
+let givenWordNumbers = 4 as MxdbgIndex
+
+export typealias MxdbgGivenNumber = int(1 to 3)
+
+// mxdbgGivenWordFlags are the flags of a parameter that its function gives back as the word of the number of those in registers.
+export function mxdbgGivenWordFlags(number MxdbgGivenNumber) returns MxdbgIndex
+	return (number as MxdbgIndex) * MxdbgLocalFlagGivenUnit
+end 'mxdbgGivenWordFlags'
+
+// mxdbgGivenWordOf is which of the words that its function gives back in registers a local of the flags is, from 0, or none.
+export function mxdbgGivenWordOf(flags MxdbgIndex) returns Option with Count
+	let number = (flags / MxdbgLocalFlagGivenUnit mod givenWordNumbers) as Count
+	return Option.none if number == 0 else Option.some(number - 1)
+end 'mxdbgGivenWordOf'
+
+// mxdbgCopiedWord is the number of a lent word that a call changes in a copy of the frame's own, the nth of the call's: no function called
+// gives a word of that number, which has no value until the call has returned.
+export function mxdbgCopiedWord(n Count) returns Count
+	return try (givenWordNumbers as Count) + n otherwise panic("mxdbg: more copies than memory")
+end 'mxdbgCopiedWord'
+
+// mxdbgIsCopiedWord is whether the number of a lent word is one of mxdbgCopiedWord.
+export function mxdbgIsCopiedWord(number MxdbgRecordFigure) returns bool
+	return number >= givenWordNumbers as MxdbgRecordFigure
+end 'mxdbgIsCopiedWord'
 
 let machineWordBytes = 8 as Count
 
@@ -307,7 +341,8 @@ function mxdbgHoldsWord(kindWord MxdbgIndex) returns bool
 			register gives true
 			optimizedOut or
 			constant or
-			constantAddress gives false
+			constantAddress or
+			lent gives false
 		end 'place'
 		none gives false
 	end 'kind'
@@ -344,7 +379,8 @@ function mxdbgHeldBaseKindOf(word MxdbgIndex) returns Option with MxdbgLocKind
 			register or
 			optimizedOut gives Option.some(kind)
 			constant or
-			constantAddress gives Option.none
+			constantAddress or
+			lent gives Option.none
 		end 'held'
 		none gives Option.none
 	end 'kind'
@@ -361,7 +397,8 @@ function mxdbgHeldElementKindOf(word MxdbgIndex) returns Option with MxdbgLocKin
 			areaAddress or
 			register or
 			constant or
-			optimizedOut gives Option.some(kind)
+			optimizedOut or
+			lent gives Option.some(kind)
 			constantAddress gives Option.none
 		end 'held'
 		none gives Option.none
@@ -426,7 +463,7 @@ end 'MxdbgContractFigure'
 export typealias MxdbgContractFigures = Array with MxdbgContractFigure
 
 // MxdbgOrigin is where a function or an inlined body came from, maxon's: the program's own source, a test, source the compiler
-// wrote, the standard library, the runtime, or code with no source.
+// wrote, the standard library, the runtime, code with no source, or a function that the compiler makes to call another in its place.
 export enum MxdbgOrigin
 	authored
 	test
@@ -434,6 +471,7 @@ export enum MxdbgOrigin
 	library
 	runtime
 	synthesized
+	stub
 end 'MxdbgOrigin'
 
 // mxdbgOriginWord is the word an origin is written as.
@@ -445,6 +483,7 @@ function mxdbgOriginWord(origin MxdbgOrigin) returns MxdbgIndex
 		library gives MxdbgOriginLibrary
 		runtime gives MxdbgOriginRuntime
 		synthesized gives MxdbgOriginSynthesized
+		stub gives MxdbgOriginStub
 	end 'which'
 end 'mxdbgOriginWord'
 

@@ -3,19 +3,6 @@
 // is made to resume in, which keeps every register (docs/COMPILER.md, "Green threads"). Each is a section of its own, so an
 // executable has it only when the runtime's code that names it is linked.
 
-// switchedStackRegisters are the general registers a switch record holds, in the order of its slots from
-// switchRbxOffset: those the internal convention keeps, which the code that calls the switch expects back as from any
-// call, and the frame pointer.
-export function switchedStackRegister(slot Count) returns target.X64Register
-	if slot == 0 then return target.X64Register.rbx
-	if slot == 1 then return target.X64Register.rbp
-	if slot == 2 then return target.X64Register.r12
-	if slot == 3 then return target.X64Register.r13
-	if slot == 4 then return target.X64Register.r14
-	if slot == 5 then return target.X64Register.r15
-	panic("backend: a switch record has no slot {slot} for a general register")
-end 'switchedStackRegister'
-
 // switchSlotOffset is where a switch record holds the general register of a slot.
 export function switchSlotOffset(slot Count) returns Imm32
 	return imm32Of(try switchRbxOffset + slot * wordBytes otherwise panic("backend: a switch record past 2 GiB"))
@@ -30,11 +17,11 @@ function requireSwitchLayout()
 	let kept = x64InternalCalleeSaved()
 	let gprs = maskCount(kept and classMask(x64Arch, class: RegClass.gpr))
 	let xmms = maskCount(kept and classMask(x64Arch, class: RegClass.xmm))
-	if table.successor(gprs) != switchKeptGprs or xmms != switchKeptXmms 'counts'
+	if table.successor(gprs) != switchKeptGprs or target.switchedStackRegisters != switchKeptGprs or xmms != switchKeptXmms 'counts'
 		panic("backend: the switch record does not hold the registers the internal convention keeps")
 	end 'counts'
 	for slot in 0 upto switchKeptGprs 'slots'
-		let r = switchedStackRegister(slot)
+		let r = target.switchedStackRegister(slot)
 		if r != target.X64Register.rbp and not maskHas(kept, number: regNumOf(r)) 'unkept'
 			panic("backend: the switch record holds a register the internal convention does not keep")
 		end 'unkept'
@@ -69,7 +56,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.load(switchFrom, base: argWord(), disp: 0)
 	u.asm.load(switchTo, base: argWord(), disp: imm32Of(wordBytes))
 	for slot in 0 upto switchKeptGprs 'saveGprs'
-		u.asm.store(switchFrom, disp: switchSlotOffset(slot), src: switchedStackRegister(slot))
+		u.asm.store(switchFrom, disp: switchSlotOffset(slot), src: target.switchedStackRegister(slot))
 	end 'saveGprs'
 	emitSwitchVectors(u, record: switchFrom, saves: true)
 	u.asm.store(switchFrom, disp: imm32Of(switchSpOffset), src: target.X64Register.rsp)
@@ -77,7 +64,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	emitX64SetStackWord(u, system: system, record: switchTo, limit: argWord(), scratch: switchScratch)
 	emitSwitchVectors(u, record: switchTo, saves: false)
 	for slot in 0 upto switchKeptGprs 'loadGprs'
-		u.asm.load(switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
+		u.asm.load(target.switchedStackRegister(slot), base: switchTo, disp: switchSlotOffset(slot))
 	end 'loadGprs'
 	u.asm.mov(resultWord(), src: switchFrom)
 	// The return is to the code of the other stack.
@@ -292,19 +279,27 @@ function emitWipeWord(mutates u CodeUnit, wiped LabelID)
 end 'emitWipeWord'
 
 // emitVectorRegistersStore writes rt.vectorRegistersStore: given an address, it stores the xmm registers the internal
-// convention lets a call change there, sixteen bytes each in the order of their numbers, and gives how many it stored.
-// Only a test that a wipe leaves those registers zero names it.
-function emitVectorRegistersStore(mutates u CodeUnit)
+// convention lets a call change there, sixteen bytes each in the order of their numbers, and gives how many it stored; after them it
+// stores the registers of the word results (wordResult), a word each. Only a test that a wipe leaves those registers zero names it.
+function emitVectorRegistersStore(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
 	let changed = changedVectors(ast.TargetArch.x64)
 	for (i, n) in changed.enumerated() 'vectors'
 		encodeMovupsBaseDispReg(u.asm.code, base: argWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")), src: target.x64RegisterOf(n))
 	end 'vectors'
+	for i in 0 upto wordResultCount(ast.TargetArch.x64, system: system) 'words'
+		u.asm.store(argWord(), disp: storedWordAt(changed.count(), index: i), src: x64WordResult(system, index: i))
+	end 'words'
 	u.asm.movImm(resultWord(), imm: changed.count() as FullRangeInt)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
 end 'emitVectorRegistersStore'
+
+// storedWordAt is where rt.vectorRegistersStore stores the word result at index, after vectors of the vector registers.
+function storedWordAt(vectors Count, index Count) returns Imm32
+	return imm32Of(try vectors * vectorBytes + index * wordBytes otherwise panic("backend: a register past memory"))
+end 'storedWordAt'
 
 // vectorRegisters is how many xmm registers there are, all of which rt.asyncPreempt saves.
 export let vectorRegisters = 16

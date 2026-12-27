@@ -25,15 +25,17 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	if declaration != 0 'declared'
 		positionAt(l, p: p, offset: declared)
 	end 'declared' else if l.b.keepsSpans 'made'
-		l.b.pos = ownSpan(l.b.f.origins, module: l.module, anchor: ast.moduleTextAnchor, delta: 0)
+		l.b.pos = undeclaredSpan(l.b.f.origins, module: l.module)
 	end 'made'
 	let owned = declaredOwned(l, p: p, ms: ms, fn: fn, places: paramCount)
 	l.b.f.ownedParams = owned
 	l.selfByAddress = l.enclosingSelfByAddress or takesSelfByAddress(p, ms: ms, f: fn)
 	let locals = functionLocals(l, p: p, ms: ms)
 	declareSlots(l, p: p, ms: ms, ids: locals)
-	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
+	l.words.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn)
+	if l.words.count() > 0 then holdWords(l)
+	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 end 'begin'
 
 // givesResult says how the function being lowered gives its result, of the type given by the convention result.
@@ -64,8 +66,13 @@ function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns as
 	return ast.LocalIDList.create(0)
 end 'functionLocals'
 
-// slotOf is the slot of a local that is not a parameter, which the checker numbered from 0.
+// slotOf is the slot of a local that is not a parameter, which the checker numbered from 0, or is one whose word the function gives
+// back in a register (isWord).
 function slotOf(l Lowerer, e ast.LocalEntry) returns Count
+	if e.isParam 'param'
+		var word as Count
+		if l.words.holds(e.paramIndex, at: word) then return wordSlot(l, i: word)
+	end 'param'
 	return try l.slotBase + slotIndexOf(e) otherwise panic("lower: a local past the slots of a function")
 end 'slotOf'
 
@@ -146,13 +153,19 @@ function declareBindings(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		let ty = applyType(l, p: p, ms: ms, t: loc.ty)
 		if loc.isParam 'param'
 			let binding = l.b.f.debug.count()
-			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: noBinding, byRef: isByRef(l, local: loc), body: ownBody))
+			var word as Count
+			let given = l.words.holds(loc.paramIndex, at: word)
+			var local = DebugEntry.local(loc.name.clone(), ty: ty, param: loc.paramIndex, slot: wordSlot(l, i: word) if given else noBinding, byRef: isByRef(l, local: loc), body: ownBody)
+			if given then local.given = table.successor(word)
+			l.b.f.debug.push(local)
 			if initialises(loc) then l.b.f.debug.push(DebugEntry.awaited(binding, block: 0, offset: 0))
+			if given and not initialises(loc) then l.b.f.debug.push(DebugEntry.entered(binding, reg: heldFirst(l, i: word), param: loc.paramIndex))
 		end 'param' else if loc.slot != ast.noSlot 'slotted'
 			l.b.f.debug.push(DebugEntry.local(loc.name.clone(), ty: ty, param: noBinding, slot: slotOf(l, e: loc), byRef: false, body: ownBody))
 		end 'slotted'
 	end 'each'
 	slotNames(l.b.f, names: l.slotBindings)
+	l.heldCopies.clear()
 end 'declareBindings'
 
 // lowerBody lowers the statements of the function that begin started, up to the return that ends it.
@@ -168,6 +181,7 @@ function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	popScope(l, p: p, ms: ms)
 	if not l.b.terminated(l.cur) 'open'
 		let zero = konst(l, value: 0 as Word)
+		giveBack(l, throws: false)
 		l.b.terminate(l.cur, t: newRet(zero))
 	end 'open'
 end 'lowerBody'
@@ -1637,6 +1651,8 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	var wide = table.WideArgs.none
 	if not funcSignature(p, ms: ms, fid: fid, wide: wide).passesWordsOnly() then return ast.noFunc
+	// Another module's call of the entry names its symbol alone, so no caller could take the words back.
+	if givesWords(p, ms: ms, f: fid) then panic("lower: the runtime's entry {link} has a sets or mutates parameter whose word comes back in a register (ir.WordPlan)")
 	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return ast.noFunc
 	return fid
 end 'ownEntryFunction'
@@ -1704,18 +1720,28 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: lent, inRuntime: inRuntime))
 		end 'plain'
 	end 'functions'
-	let found = heldSet(lent).list.clone()
-	for i in 0 upto found.count() 'instances'
-		if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded then lowered.push(lowerFunction(p, ms: ms, fn: found.get(i), instances: lent, inRuntime: inRuntime))
-	end 'instances'
+	let instanced = lowerListed(p, ms: ms, from: 0, instances: lent, inRuntime: inRuntime, lowered: lowered)
 	let expanded = heldSet(lent).expanded.clone()
 	for i in 0 upto expanded.count() 'expanded'
 		copies.push(lowerFunction(p, ms: ms, fn: expanded.get(i), instances: lent, inRuntime: inRuntime))
 	end 'expanded'
+	_ = lowerListed(p, ms: ms, from: instanced, instances: lent, inRuntime: inRuntime, lowered: lowered)
 	var done = lent.unwrap()
 	calls = exchange(done.calls, value: CallRecord.new())
 	return lowered
 end 'lowerModule'
+
+// lowerListed lowers into lowered the functions that instances lists from the place from on, those that the lowering of one adds
+// (needStub) among them, and gives how many are listed.
+function lowerListed(p ast.Project, mutates ms ast.ModuleState, from Count, mutates instances LoweringSet, inRuntime bool, mutates lowered IrFunctionList) returns Count
+	var at = from
+	while at < heldSet(instances).list.count() 'listed'
+		let fn = table.itemAt(heldSet(instances).list, at: at)
+		if ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded then lowered.push(lowerFunction(p, ms: ms, fn: fn, instances: instances, inRuntime: inRuntime))
+		at = at + 1
+	end 'listed'
+	return at
+end 'lowerListed'
 
 // moduleIrText is the text of the IR of a module's functions, as --emit-ir writes it.
 export function moduleIrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, functions IrFunctionList) returns String

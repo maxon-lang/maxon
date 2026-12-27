@@ -22,7 +22,8 @@ export let noPiece = 4294967295 as Count
 // declaration or a parameter's entry) and the register that holds the value it gives, or noReg for a binding that stays in
 // its slot, or the end of the scopes of bindings or of what is known of one's value (endValue): past it the binding has none
 // until a definition. A statement is the place where control reaches one of the source, whatever is left of its code, so that
-// a breakpoint on its line has where to stand (backend's StatementPlaces).
+// a breakpoint on its line has where to stand (backend's StatementPlaces). A lent word is the place behind a call that takes back
+// the word of a binding (WordPlan): while the call runs, the callee has the binding's value and what holds it here is old.
 // A definition, an end and a statement are anchored where the source puts them, as a place
 // among the instructions of a block, which no pass moves with an instruction (AnchorMoves).
 export enum DebugKind
@@ -33,6 +34,7 @@ export enum DebugKind
 	debugHeldElsewhere
 	debugHeld
 	debugStatement
+	debugLent
 end 'DebugKind'
 
 // DebugEntry is an entry of the list: for debugSite, the callee, its link name where the callee stands for another (opt.nameSites), and the span of the call, whose origin's site is the site the
@@ -44,7 +46,8 @@ end 'DebugKind'
 // binding, the register and the anchor (block, and offset: how many of the block's instructions come before it, and edge: the
 // slot among the edges of block's terminator, in the order visitTerm gives them, of the one edge it happens on alone, or
 // noAnchor where it happens before the terminator; even a jump has a slot for what happens after it), and whether it only names the parameter of block that
-// takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value, and whether a pass left
+// takes, on every edge into it, what the binding holds there already (joined), rather than giving the binding a value, whether it is what the
+// function was passed at param, before its first instruction (entered), and whether a pass left
 // the register undefined while code goes on reading the value, made again at each reader (lost), so that the binding has it and
 // nothing holds it; for debugEnd, the binding and the anchor, where the binding's value is one that nothing names from there on, and whether it holds
 // none yet, being declared with no value or taken by sets (awaiting), or, for the end of scopes (noBinding), the anchor, depth and body: every local of
@@ -55,10 +58,13 @@ end 'DebugKind'
 // which the loop's chunk holds and names, and in the chunk, the locals of the function around it that the chunk neither
 // reads nor stores. debugHeld is a word of the program that something else holds than its memory, which the debugger shows
 // as it is held: the address of an array's buffer (piece noPiece), or an element of it piece bytes past it, of the buffer's
-// entry (binding), in the slot it is held in until SSA construction. It is defined and ended as a local is, and its memory
+// entry (binding), in the slot it is held in until SSA construction, and so a word of any place that a call has (holdLent). It is defined and ended as a local is, and its memory
 // is not current from its first definition or end until it is released (a debugEnd with released), whatever its definitions
 // say in between. For debugStatement, the span of the statement (call), the anchor, and whether the anchor is on a way that
-// goes past a block that ran the statement (bypassed), which needs a place though another way has the statement's code.
+// goes past a block that ran the statement (bypassed), which needs a place though another way has the statement's code; for debugLent, the binding, the anchor and
+// which of the words that the callee gives back is the binding's (param), and byRef where the call passes the address of the binding's
+// slot, so that only a stub (ast.addressStub) has the word apart from it. A debugLocal's given is, from 1, which of the words that the
+// function gives back the local is, or 0.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -81,15 +87,30 @@ export type DebugEntry
 	export var released as bool
 	export var lost as bool
 	export var bypassed as bool
+	export var given as Count
 
 	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
 	static function unset(kind DebugKind) returns DebugEntry
-		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false, bypassed: false}
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody, block: noAnchor, offset: 0, edge: noAnchor, depth: noBinding, piece: noPiece, joined: false, awaiting: false, released: false, lost: false, bypassed: false, given: 0}
 	end 'unset'
 
 	export function anchored() returns bool
-		return self.changesBinding() or kind == DebugKind.debugStatement
+		return self.changesBinding() or self.marksPlace()
 	end 'anchored'
+
+	// marksPlace is whether the entry only says that control passes its anchor, which changes no binding.
+	function marksPlace() returns bool
+		return match kind 'kind'
+			debugStatement or
+			debugLent gives true
+			debugSite or
+			debugLocal or
+			debugValue or
+			debugEnd or
+			debugHeldElsewhere or
+			debugHeld gives false
+		end 'kind'
+	end 'marksPlace'
 
 	// changesBinding is whether the entry says something of what a binding holds from its anchor on: a definition or an end.
 	export function changesBinding() returns bool
@@ -162,6 +183,14 @@ export type DebugEntry
 		return entry
 	end 'value'
 
+	// entered is the definition of binding, a parameter that the function holds in a slot, by what it is passed at param, in reg, before
+	// any code of the function.
+	export static function entered(binding Count, reg Reg, param Count) returns DebugEntry
+		var entry = DebugEntry.value(binding, reg: reg, block: 0, offset: 0)
+		entry.param = param
+		return entry
+	end 'entered'
+
 	export static function valueEnd(binding Count, block Count, offset Count) returns DebugEntry
 		var entry = DebugEntry.unset(DebugKind.debugEnd)
 		entry.binding = binding
@@ -178,6 +207,24 @@ export type DebugEntry
 		entry.offset = offset
 		return entry
 	end 'statement'
+
+	// lent is the place behind a call that takes back the word of binding as the one at word of those that the callee gives.
+	export static function lent(binding Count, word Count, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.unset(DebugKind.debugLent)
+		entry.binding = binding
+		entry.param = word
+		entry.block = block
+		entry.offset = offset
+		return entry
+	end 'lent'
+
+	// returned is the place behind the store of the word that a call gave binding back, as the one at word of those that the callee gives: from
+	// the return of the call up to there the register of that word has it.
+	export static function returned(binding Count, word Count, block Count, offset Count) returns DebugEntry
+		var entry = DebugEntry.lent(binding, word: word, block: block, offset: offset)
+		entry.released = true
+		return entry
+	end 'returned'
 
 	// release is the place past which the memory of the word that binding holds is current again.
 	export static function release(binding Count, block Count, offset Count) returns DebugEntry
@@ -1068,18 +1115,19 @@ export type PastAnchors
 	// carry anchors at offset of block, on the edge in slot edge alone or on every path (noAnchor), a copy of entry i, whose
 	// definition gives reg there. exact is whether every path the copy is on ran the definition; where some did not, the copy
 	// of a register's definition ends the binding's value instead, which none of those may take, and that of a slot holds,
-	// since the slot is where the binding lives on every path. joined is DebugEntry.joined. A statement goes only where every
-	// path ran it.
+	// since the slot is where the binding lives on every path. joined is DebugEntry.joined. An entry that only marks a place goes
+	// only where every path ran it.
 	export function carry(mutates self, mutates f IrFunction, i Count, block Count, offset Count, edge Count, exact bool, reg Reg, joined bool)
-		if f.debugAt(i).kind == DebugKind.debugStatement 'statement'
+		if f.debugAt(i).marksPlace() 'place'
 			if not exact then return
-			var reached = DebugEntry.statement(f.debugAt(i).call, block: block, offset: offset)
+			var reached = f.debugAt(i).clone()
+			reached.block = block
+			reached.offset = offset
 			reached.edge = edge
-			reached.bypassed = f.debugAt(i).bypassed
 			pushDebug(f, entry: reached)
 			self.index(f, i: table.predecessor(f.debug.count()))
 			return
-		end 'statement'
+		end 'place'
 		let binding = f.debugAt(i).binding
 		var carried = DebugEntry.valueEnd(binding, block: block, offset: offset)
 		if f.debugAt(i).endsScopes() 'scopes'
@@ -1103,7 +1151,7 @@ function bypass(mutates f IrFunction, i Count)
 end 'bypass'
 
 // dropEntry says that the anchored entry i of f's debug list never happens.
-function dropEntry(mutates f IrFunction, i Count)
+export function dropEntry(mutates f IrFunction, i Count)
 	if i >= f.debug.count() then panic("ir: an anchored entry past the debug list")
 	f.debug.get(i).block = noAnchor
 	f.debug.get(i).edge = noAnchor
@@ -1292,8 +1340,8 @@ export function remapEdges(mutates f IrFunction, b Count, old Term, new Term)
 		let target = before.outAt(slot)
 		let into = entering(after, target: target, upTo: after.out.count())
 		let was = entering(before, target: target, upTo: before.out.count())
-		// A statement that a merged edge takes is one that only some of its paths run.
-		if into == 0 or (into < was and f.debugAt(i).kind == DebugKind.debugStatement) 'gone'
+		// A place that a merged edge passes is one that only some of its paths pass.
+		if into == 0 or (into < was and f.debugAt(i).marksPlace()) 'gone'
 			dropEntry(f, i: i)
 		end 'gone' else if into < was 'merged'
 			// The edge now also takes paths that never took the old one: what it defined is known on none of them, and what it
@@ -1600,13 +1648,26 @@ end 'bodiesAround'
 // carried it into f, or noBinding for an entry that is no local.
 typealias CarriedBindings = Array with Count
 
+// LentWord is a binding of f whose word a call lends to a function that gives it back, as its parameter at place.
+export type LentWord
+	export var place as Count
+	export var binding as Count
+
+	export static function make(place Count, binding Count) returns LentWord
+		return LentWord{place: place, binding: binding}
+	end 'make'
+end 'LentWord'
+
+export typealias LentWords = Array with LentWord
+
 // carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
 // is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and
 // holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its value at the copy's
 // entry is the argument the call passes for it (arguments, by parameter), whether the callee reads it or not, but for one that
 // callee takes by sets, which has none there (DebugEntry.awaited). places is where
-// the copy laid each instruction and block of callee, which its anchors move to.
-export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, mutates places AnchorMoves)
+// the copy laid each instruction and block of callee, which its anchors move to. A binding that the call lent (lent) has within the
+// copy what the parameter has: the copy changes a register of its own, which the call took back only at its end.
+export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy, arguments RegList, lent LentWords, mutates places AnchorMoves)
 	var carried = CarriedBindings.create(0)
 	var awaits = Array.create(callee.debug.count()) as Array with bool
 	for i in 0 upto callee.debug.count() 'locals'
@@ -1641,6 +1702,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		end 'statement' else 'binding'
 			if entry.awaiting then table.setItemAt(awaits, at: entry.binding, value: true)
 			entry.binding = carriedBinding(carried, binding: entry.binding)
+			if entry.kind == DebugKind.debugValue then entry.param = noBinding
 		end 'binding'
 		entry.reg = renamedHeld(at.names, r: entry.reg)
 		if entry.slot != noBinding then entry.slot = try at.slots + entry.slot otherwise panic("ir: a slot past memory")
@@ -1648,6 +1710,7 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 			if entry.block >= callee.blocks.count() then panic("ir: a callee's anchor in block b{entry.block} of {callee.blocks.count()}")
 			places.move(entry)
 		end 'copied'
+		if entry.binding != noBinding and not entry.awaiting and not entry.byRef then shareWithLender(f, lent: lent, param: callee.debugAt(callee.debugAt(i).binding).param, entry: entry)
 		pushDebug(f, entry: entry)
 	end 'anchored'
 	// The definitions carried name these as they name registers of the copy's own instructions.
@@ -1665,6 +1728,22 @@ export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocati
 		holdIn(f, binding: carriedBinding(carried, binding: i), r: argument, block: entryBlock, offset: 0)
 	end 'params'
 end 'carryLocals'
+
+// shareWithLender says entry, of the parameter at param of a function copied into f, of each binding that the call lent it too. A
+// parameter that stays in a slot has it there, which is not the binding's.
+function shareWithLender(mutates f IrFunction, lent LentWords, param Count, entry DebugEntry)
+	if param == noBinding then return
+	for word in lent 'lent'
+		if word.place != param then continue 'lent'
+		var shared = entry.clone()
+		if entry.kind == DebugKind.debugValue and entry.reg == noReg 'slotted'
+			shared = DebugEntry.valueEnd(word.binding, block: entry.block, offset: entry.offset)
+			shared.edge = entry.edge
+		end 'slotted'
+		shared.binding = word.binding
+		pushDebug(f, entry: shared)
+	end 'lent'
+end 'shareWithLender'
 
 function carriedBinding(carried CarriedBindings, binding Count) returns Count
 	let moved = try carried.get(binding) otherwise panic("ir: a debug value of a binding past the callee's list")

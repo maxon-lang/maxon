@@ -349,3 +349,98 @@ test 'a tested shift and a proven one of the same operands are one, tested unles
 		end 'second'
 	end 'first'
 end 'a tested shift and a proven one of the same operands are one, tested unless both are proven, in the copy that took the kept one s place too'
+
+// Interposed is what stands between the read of a place and the store of the word read there.
+enum Interposed
+	nothing
+	arithmetic
+	read
+	storeThere
+	storeElsewhere
+	storeOfElement
+	rawStore
+	releaseStore
+	atomicExchange
+	call
+	safepoint
+	allocation
+	sharedRead
+end 'Interposed'
+
+// StoredBy is the operation that stores the word back.
+enum StoredBy
+	plain
+	raw
+	release
+	atomic
+end 'StoredBy'
+
+// interposed is the instruction that between names, in s, which has read the word first; it gives made, or stores
+// at the element whose address made is.
+function interposed(mutates s TwoWords, first ir.Reg, made ir.Reg, between Interposed) returns ir.Instr
+	return match between 'between'
+		nothing gives panic("an instruction that stands for nothing")
+		arithmetic gives ir.newBin(made, op: ir.BinOp.binAdd, left: first, right: s.y, unsigned: true, fail: ir.noBlock)
+		read gives ir.newLoadAt(made, addr: s.y, filled: false)
+		storeThere gives ir.newStoreAt(s.x, src: s.y)
+		storeElsewhere gives ir.newStoreAt(s.y, src: s.x)
+		storeOfElement gives ir.newStoreAt(made, src: s.y)
+		rawStore gives ir.newStoreRaw(s.y, src: s.x, width: ir.RawWidth.width64)
+		releaseStore gives ir.newStoreRelease(s.y, src: s.x)
+		atomicExchange gives ir.newAtomicExchange(made, addr: s.y, src: s.x)
+		call gives s.b.b.call(made, target: 1 as ast.FuncID, args: ir.regs1(s.y), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+		safepoint gives ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtPreemptionPoint, argsStart: ir.regOf(0), argsCount: ir.regOf(0), routine: ir.noRoutine, proven: false, ownedResult: false)
+		allocation gives ir.newAlloc(made, bytes: 8, ty: 0, drop: 0)
+		sharedRead gives ir.newLoadRaw(made, addr: s.y, width: ir.RawWidth.width64)
+	end 'between'
+end 'interposed'
+
+// readPlace is the word at the place of the address, read at the end of what s has.
+function readPlace(mutates s TwoWords, address ir.Reg) returns ir.Reg
+	let word = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	s.b.b.emit(s.entry, i: ir.newLoadAt(word, addr: address, filled: false))
+	return word
+end 'readPlace'
+
+// storeGoes is whether the pass drops the store of a function that reads the place its first parameter is the address of, does what
+// between says, stores back what it read as by says, and gives a second read of the place, which goes with the store.
+function storeGoes(mutates p ast.Project, between Interposed, by StoredBy) returns bool
+	var s = TwoWords.start(p)
+	let place = s.x
+	let first = readPlace(s, address: place)
+	if between != Interposed.nothing 'between'
+		let made = s.b.b.f.newReg(ir.IrKind.kindScalar)
+		if between == Interposed.storeOfElement then s.b.b.emit(s.entry, i: ir.newElemAddrAt(made, data: s.y, index: first, shift: 3, disp: ir.noDisplacement))
+		let other = interposed(s, first: first, made: made, between: between)
+		s.b.b.emit(s.entry, i: other)
+	end 'between'
+	let held = s.b.b.f.newReg(ir.IrKind.kindScalar)
+	let store = match by 'by'
+		plain gives ir.newStoreAt(s.x, src: first)
+		raw gives ir.newStoreRaw(s.x, src: first, width: ir.RawWidth.width64)
+		release gives ir.newStoreRelease(s.x, src: first)
+		atomic gives ir.newAtomicExchange(held, addr: s.x, src: first)
+	end 'by'
+	s.b.b.emit(s.entry, i: store)
+	let second = readPlace(s, address: place)
+	s.b.b.terminate(s.entry, t: ir.newRet(second))
+	var f = s.b.b.finish()
+	let before = f.instrs.count()
+	_ = eliminated(f)
+	return f.instrs.count() + 2 == before
+end 'storeGoes'
+
+test 'a store of the word just read from its place goes, and stays with a store, a call, a safepoint or an atomic operation between them'
+	var p = ir.irProject()
+	for between in Interposed.allCases 'between'
+		let goes = between == Interposed.nothing or between == Interposed.arithmetic or between == Interposed.read
+		if storeGoes(p, between: between, by: StoredBy.plain) != goes then panic("{between.name}: the store {"stays" if goes else "goes"}")
+	end 'between'
+end 'a store of the word just read from its place goes, and stays with a store, a call, a safepoint or an atomic operation between them'
+
+test 'an atomic, a release and a raw store of the word just read from its place stay'
+	var p = ir.irProject()
+	for by in [StoredBy.raw, StoredBy.release, StoredBy.atomic] 'by'
+		if storeGoes(p, between: Interposed.nothing, by: by) then panic("{by.name}: the store goes")
+	end 'by'
+end 'an atomic, a release and a raw store of the word just read from its place stay'

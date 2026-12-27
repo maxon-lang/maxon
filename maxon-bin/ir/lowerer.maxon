@@ -410,8 +410,8 @@ union WriteBack
 	// The tagged word at address, of the case caseIndex, is taken apart into its payload, which the slot holds for the call,
 	// given is the slot's address (fillPlaces), and made of what the slot then holds.
 	retag(address Reg, slot Count, given Reg, caseIndex Count)
-	// The variable at place among the lent places is lent what its place holds again (lend).
-	relend(place Count)
+	// The variable at place among the lent places, whose place the call was given as given, is lent what its place holds again (lend).
+	relend(place Count, given Reg)
 end 'WriteBack'
 
 typealias WriteBackList = Array with WriteBack
@@ -573,6 +573,8 @@ type Lowerer
 	var operators as OperatorFrameList
 	// writeBacks are what the places that the calls being lowered take by address are owed when they return.
 	var writeBacks as WriteBackList
+	// heldCopies are the slots that stand for places elsewhere over the calls being made, for the debug info (holdCopied).
+	var heldCopies as HeldCopies
 	// startsOwed are, by async call, what the places that its call was given are owed once its coroutine has ended (keepOwed).
 	var startsOwed as table.IntMap with WriteBackList
 	// lentPlaces are the variables lent a place to change around the code being lowered, innermost last.
@@ -623,6 +625,11 @@ type Lowerer
 	// wipes are the frame buffers of the function that __Raw.frameBufferWiped made, each written with zeros wherever the
 	// function is left (unwind, exitTerminal).
 	var wipes as WipeList
+	// words are the words that the function gives back in registers (WordPlan), whose slots start at firstWordSlot, and callWords
+	// those of the call being emitted.
+	var words as WordPlan
+	var firstWordSlot as Count
+	var callWords as WordPlan
 	// setPlaces are the sets parameters of a function that throws whose values own something, which a failure that leaves the
 	// function drops (throwTerminal): the caller finds the place empty then, as it lent it.
 	var setPlaces as SetPlaces
@@ -653,7 +660,7 @@ type Lowerer
 	// their bounds: the function's own when it is an instance of a generic function, and those of the function around it for
 	// a body inside that one.
 	static function new(consumes instances LoweringSet, consumes bindParams ast.TypeIDList, consumes bindArgs ast.TypeIDList, consumes bindWitnesses ast.WitnessList) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotLocals: ast.LocalIDList.create(0), slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), heldCopies: HeldCopies.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), words: WordPlan.new(), firstWordSlot: 0 as Count, callWords: WordPlan.new(), setPlaces: SetPlaces.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none, crossingBoxes: CrossingBoxes.of(ExprRefList.create(0))}
 	end 'new'
 
 	// targetReads and callRecord are the parts of the module's set that lowering writes.
@@ -1053,8 +1060,12 @@ function strReg(mutates l Lowerer, value String) returns Reg
 	return d
 end 'strReg'
 
+// paramReg is what the function being lowered is given for its parameter at index: of one whose word it gives back in a register
+// (WordPlan), the address of the slot that holds it, as of one that is passed by address the caller's place.
 function paramReg(mutates l Lowerer, index Count, kind IrKind) returns Reg
 	if l.chunk.active then return chunkParam(l, index: index, kind: kind)
+	var word as Count
+	if l.words.holds(index, at: word) then return slotAddr(l, slot: wordSlot(l, i: word))
 	let d = newReg(l, kind: kind)
 	emit(l, i: newLoadParam(d, param: index))
 	return d
@@ -1163,7 +1174,7 @@ end 'emitStr'
 
 // emitCall calls the function target, by the float signature of its declaration, which the function's own is; it throws
 // into err unless that is noReg. A function that takes the area of its result (ast.takesResultArea) is given a frame area of
-// the call's own after the arguments.
+// the call's own after the arguments. args have the address of the place of each word that comes back in a register (WordPlan).
 function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
 	let callee = settledTarget(p, ms: ms, target: target)
 	var area = noReg
@@ -1173,8 +1184,18 @@ function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg,
 	end 'area'
 	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
-	let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: sig)
+	l.callWords.findIn(entry, p: p, tt: ms.types, reads: p.types)
+	if l.callWords.count() == 0 'addresses'
+		let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: sig)
+		emit(l, i: instr)
+		markCopies(l)
+		return
+	end 'addresses'
+	let passed = wordArgs(l, args: args)
+	let held = holdLent(l, p: p, ms: ms, args: args, passed: passed)
+	let instr = l.b.call(dst, target: callee, args: passed, area: area, err: err, sig: sig)
 	emit(l, i: instr)
+	takeWordsBack(l, args: args, held: held, mayFail: err != noReg)
 end 'emitCall'
 
 // lendsInArea is whether a call of the function callee lends its result in the area of the call's site, whose words nothing

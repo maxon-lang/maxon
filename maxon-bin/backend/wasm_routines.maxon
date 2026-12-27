@@ -11,10 +11,12 @@ type WasmPlan
 	var values as table.StringMap with Count
 	// signatures hold the type of each symbol of code, as words twice and one more where it throws.
 	var signatures as table.StringMap with Count
+	// givens hold, by the same symbol, how many words the function gives back beside its result.
+	var givens as table.StringMap with Count
 	var module as WasmModuleBuilder
 
 	static function new(consumes module WasmModuleBuilder) returns WasmPlan
-		return WasmPlan{values: table.StringMap.new(), signatures: table.StringMap.new(), module: module}
+		return WasmPlan{values: table.StringMap.new(), signatures: table.StringMap.new(), givens: table.StringMap.new(), module: module}
 	end 'new'
 
 	function valueOf(symbol String) returns Count
@@ -27,12 +29,15 @@ type WasmPlan
 		var slot as Count
 		if not self.signatures.find(symbol, slot: slot) then panic("link: a routine calls {symbol}, which the link keeps no code of")
 		let packed = self.signatures.valueAt(slot)
-		return WasmSignature.make(packed / 2, throwing: packed mod 2 == 1)
+		var at as Count
+		if not self.givens.find(symbol, slot: at) then panic("link: a routine calls {symbol}, which the link keeps no code of")
+		return WasmSignature.giving(packed / 2, throwing: packed mod 2 == 1, given: self.givens.valueAt(at))
 	end 'signatureOf'
 
 	function keepCode(mutates self, symbol String, index Count, signature WasmSignature)
 		self.values.insert(symbol.clone(), value: index)
 		self.signatures.insert(symbol.clone(), value: target.sum(try signature.words * 2 otherwise panic("link: a function of more words than memory"), b: 1 if signature.throwing else 0))
+		self.givens.insert(symbol.clone(), value: signature.given)
 	end 'keepCode'
 
 	// typeOf is the index in the module's types of the type of a signature.
@@ -49,9 +54,10 @@ type WasmPlan
 	end 'typeOf'
 end 'WasmPlan'
 
-// wasmResultWords is how many words a function of a signature gives: its value's, and its error where it throws.
+// wasmResultWords is how many words a function of a signature gives: its value's, its error where it throws, and those it gives back.
 function wasmResultWords(signature WasmSignature) returns Count
-	return target.sum(wasmValueResultWords, b: 1) if signature.throwing else wasmValueResultWords
+	let value = target.sum(wasmValueResultWords, b: 1) if signature.throwing else wasmValueResultWords
+	return target.sum(value, b: signature.given)
 end 'wasmResultWords'
 
 // RoutineLocals is where the registers of a routine are among the locals of its function.
@@ -252,6 +258,8 @@ end 'pushArguments'
 
 function stepCall(mutates b RoutineBody, plan WasmPlan, symbol String)
 	let callee = plan.signatureOf(symbol)
+	// A routine reaches a function that gives words back only through its stub.
+	if callee.given > 0 then panic("link: a routine calls {symbol}, which gives words back")
 	pushArguments(b, words: callee.words)
 	b.body.call(plan.valueOf(symbol))
 	callReturned(b, callee: callee)

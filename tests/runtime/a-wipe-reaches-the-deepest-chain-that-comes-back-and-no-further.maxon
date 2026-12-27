@@ -25,19 +25,19 @@ let testDiesFrameBytes = 4096 as Count
 function main() returns ExitCode
 	report("left", ok: testBelow(false, dies: false) == testSecret)
 	report("wiped", ok: testBelow(true, dies: false) == 0)
-	var planted as Count
-	testPlant(testSecret, at: planted)
-	report("beyond left", ok: testBeyond(planted, dies: false) == testSecret)
+	var planted = Kept.none()
+	testPlant(testSecret, kept: planted)
+	report("beyond left", ok: testBeyond(planted.at, dies: false) == testSecret)
 	return 0
 end 'main'
 
 // testBelow is the word the deepest of a chain of calls left below the stack, after a wipe where wiping says so.
 function testBelow(wiping bool, dies bool) returns Count
 	if dies then testDies()
-	var at as Count
-	testOuter(testSecret, at: at)
+	var kept = Kept.none()
+	testOuter(testSecret, kept: kept)
 	if wiping then __Raw.wipeStack(__Raw.calleeStackDepth())
-	return __Raw.loadWord(at, offset: 0)
+	return __Raw.loadWord(kept.at, offset: 0)
 end 'testBelow'
 
 // testBeyond is what the last word of a planted object has once a wipe has run.
@@ -48,32 +48,32 @@ function testBeyond(at Count, dies bool) returns Count
 end 'testBeyond'
 
 // Each function below stores its own frame record, which keeps it a call with a frame of its own.
-function testOuter(value Count, sets at Count)
+function testOuter(value Count, mutates kept Kept)
 	let area = __Raw.frameBuffer(64)
 	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
-	testMiddle(value, at: at)
+	testMiddle(value, kept: kept)
 end 'testOuter'
 
-function testMiddle(value Count, sets at Count)
+function testMiddle(value Count, mutates kept Kept)
 	let area = __Raw.frameBuffer(64)
 	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
-	testInner(value, at: at)
+	testInner(value, kept: kept)
 end 'testMiddle'
 
-// testInner keeps a word in its frame and sets where it is.
-function testInner(value Count, sets at Count)
+// testInner keeps a word in its frame and says where it is.
+function testInner(value Count, mutates kept Kept)
 	let area = __Raw.frameBuffer(64)
 	__Raw.storeWord(area, offset: 0, value: value)
 	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
-	at = area
+	kept.at = area
 end 'testInner'
 
-// testPlant keeps a word at the end of a large object and sets where it is.
-function testPlant(value Count, sets at Count)
+// testPlant keeps a word at the end of a large object and says where it is.
+function testPlant(value Count, mutates kept Kept)
 	let area = __Raw.frameBuffer(testPlantFrameBytes)
 	__Raw.storeWord(area, offset: testPlantEnd, value: value)
 	__Raw.storeWord(area, offset: wordBytes, value: callersFrame())
-	at = area
+	kept.at = area
 end 'testPlant'
 
 function testDies()

@@ -75,7 +75,8 @@ A method's receiver is `self` (read-only), `mutates self`, `consumes self` or `d
 before every path has assigned it is **E3902**.
 
 A function that throws may have a `sets` parameter. Where the call returns, its argument has a value. Where the call
-fails, its argument has none: reading it in the handler is **E3902**, and the handler may give it one. A failure that
+fails, its argument has none: reading it in the handler is **E3902**, and the handler may give it one. A `mutates` argument
+has after a failure what the function last gave it. A failure that
 leaves the function drops what the parameter was given, so giving it a value that cannot be dropped before something that
 can fail is **E3919**: keep the value in a variable until then, and end it where the function fails.
 

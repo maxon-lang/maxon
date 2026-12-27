@@ -578,6 +578,33 @@ The four earliest rows predate the automated log; their numbers are reconstructe
 git, so they are accurate but were not written by the tool. They also predate the exponent table,
 which is why it starts empty.
 
+**2026-12-27 — ONE-WORD RESULTS OF `sets` AND `mutates` PARAMETERS COME BACK IN REGISTERS (#1062).** x64-linux, instructions
+counted by callgrind, one thread, a pinned hash seed; each compiler built by itself and given the same source. "Own code" leaves out
+the maps and the runtime, whose totals move by a few tenths of a percent between runs of one binary. No time was measured that
+separates the two.
+
+| workload | before | after | |
+|---|---:|---:|---:|
+| run of `bench/crypto/aes-gcm` | 40,084 M | 38,351 M | **-4.32%** |
+| run of `bench/aes` (1 100) | 14.66 M | 14.14 M | **-3.54%** |
+| run of `bench/crypto/x25519-dudect` | 30,228 M | 30,277 M | +0.16% |
+| self compile, total | 337,568 M | 336,537 M | -0.31% |
+| self compile, own code | 268,634 M | 268,554 M | -0.03% |
+| compile of `aes-gcm`, own code | 11,563.0 M | 11,597.8 M | +0.30% |
+| takes of an area, self compile | 151.5 M | 105.9 M | -30% |
+| takes of an area, run of `aes-gcm` | 70.5 M | 30.2 M | -57% |
+
+- **The gain is a word that no longer lives in memory**: no area taken for it, no store and load at the call. In `aes-gcm` the words are
+  the two halves of a block that the AES functions change, and an earlier form of the change showed more than half of the gain in
+  `rt.stackWipe`, which has less room to clear. No other program of `examples/` or `bench/` that was counted moved by 0.1% then.
+- **The compile of a small program pays +0.36%** against the parent with one cleanup of this change alone (`funcSignatureIn` reads a
+  declaration once). The largest part that has a name is debug info: a variable whose word a call has is recorded as lent, so that
+  a debugger never shows the value from before the call (`LocalHarvest.lendWords`, and more records to order and sweep).
+- **`X25519` pays +0.16%**, all of it in `feSquareTimes`: a variable that calls change is a register now, and the loop has more values than
+  registers. The relief that keeps E5001 from refusing such a loop spills it at more loads and stores than the slot had.
+- **Three functions of the compiler are dearer for the same reason**, as the allocator does not weigh a word that is rarely written against
+  one that is hot: `syntax::longestMatch` +64 M, `opt::measure` +65 M, `opt::passedCheck` +3 M in the self compile.
+
 **2026-09-17 — LAND C: `checkUnusedExports` AND `semanticCheck` STOPPED REPEATING WORK WHOSE ANSWER CANNOT
 CHANGE.** Host x64-windows, 8 cores / 16 logical. The control is the Land B compiler
 (`temp/landc-before/maxon.exe`, which reproduces itself byte for byte apart from its commit stamp); both

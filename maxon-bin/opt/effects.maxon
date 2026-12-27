@@ -798,6 +798,52 @@ end 'areaArgs'
 
 typealias StoreCounts = Array with Count
 
+// WordHolders are, by slot of a function, the parameter whose word the slot holds until the function gives it back in a register
+// (ir.WordPlan), if any. The facts say of it what they say of the caller's place, which it stands for: its address is one that the
+// function was given, so a write through it is a write of the parameter.
+typealias WordHolders = Array with Option with Count
+
+function wordHolders(f ir.IrFunction, defs Definitions) returns WordHolders
+	var holders = WordHolders.filled(f.slots.count(), value: Option.none)
+	for x in f.instrs 'instrs'
+		if x.op != ir.Opcode.opGiveWord then continue 'instrs'
+		let def = table.itemAt(defs, at: ir.regIndex(ir.giveWordSrc(x))).clone()
+		if not def.isSome() then continue 'instrs'
+		let held = f.instrAt(def.unwrap())
+		if held.op == ir.Opcode.opLoadSlot then table.setItemAt(holders, at: ir.loadSlotSlot(held), value: Option.some(ir.giveWordParam(x)))
+	end 'instrs'
+	return holders
+end 'wordHolders'
+
+// heldParam is the parameter whose holder the instruction x gives the address of, if any.
+function heldParam(x ir.Instr, holders WordHolders) returns Option with Count
+	if x.op != ir.Opcode.opSlotAddr then return Option.none
+	return table.itemAt(holders, at: ir.slotAddrSlot(x)).clone()
+end 'heldParam'
+
+// placeOfArg is the address of the place that the call k of f, as lowering left it, puts the word of its argument at place back in
+// (ir.takeWordsBack), or the argument itself where no word comes back for it. The address of a variable was made before the call.
+function placeOfArg(f ir.IrFunction, k Count, place Count) returns ir.Reg
+	let words = ir.takenAfter(f, k: k)
+	for i in 0 upto words 'words'
+		let taken = try k + 1 + i otherwise panic("opt: instructions past memory")
+		if ir.takeWordParam(f.instrAt(taken)) != place then continue 'words'
+		let store = f.instrAt(try taken + words otherwise panic("opt: instructions past memory"))
+		return ir.storeAtAddr(store) if store.op == ir.Opcode.opStoreAt else addressBefore(f, k: k, slot: ir.storeSlotSlot(store))
+	end 'words'
+	return f.argAt(try ir.callArgsStart(f.instrAt(k)) + place otherwise panic("opt: arguments past memory"))
+end 'placeOfArg'
+
+// addressBefore is the register of the last address of slot that f makes before its instruction k.
+function addressBefore(f ir.IrFunction, k Count, slot Count) returns ir.Reg
+	var at = k
+	while at > 0 'back'
+		at = at - 1
+		if f.instrAt(at).op == ir.Opcode.opSlotAddr and ir.slotAddrSlot(f.instrAt(at)) == slot then return f.instrAt(at).dst
+	end 'back'
+	panic("opt: a word put back in a slot whose address no instruction makes")
+end 'addressBefore'
+
 typealias ContentsAt = Array with Count
 
 // Reaches are what each register and each slot of a function may hold the address of (ReachRows), and what each record the
@@ -820,6 +866,7 @@ type Reaches
 	var anyHeld as ReachRows
 	var roots as Roots
 	var stores as SlotStores
+	var holders as WordHolders
 	var callPlaces as CallPlaces
 	var areas as AreaArgs
 	var resultArea as Option with Count
@@ -844,7 +891,8 @@ type Reaches
 			if f.instrAt(k).op == ir.Opcode.opCall then calls = try calls + 1 otherwise panic("opt: calls past memory")
 		end 'instrs'
 		let stores = slotStores(f)
-		let roots = rootsOf(f, defs: defs, stores: stores)
+		let holders = wordHolders(f, defs: defs)
+		let roots = rootsOf(f, defs: defs, stores: stores, holders: holders)
 		var contentsAt = ContentsAt.create(0)
 		contentsAt.resize(f.instrs.count())
 		var rooted = Marks.create(0)
@@ -859,7 +907,7 @@ type Reaches
 			rootRows = try rootRows + ReachDepths otherwise panic("opt: rows past memory")
 		end 'roots'
 		let paramWords = maskWords(f.paramCount)
-		var made = Reaches{regs: ReachRows.of(f.regs.count(), paramWords: paramWords), slots: ReachRows.of(f.slots.count(), paramWords: paramWords), contents: ReachRows.of(rootRows, paramWords: paramWords), contentsAt: contentsAt, stray: ReachRows.of(1, paramWords: paramWords), anyHeld: ReachRows.of(1, paramWords: paramWords), roots: roots, stores: stores, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask.clone(), held: ReachRows.of(ReachDepths, paramWords: paramWords), gathered: ReachRows.of(ReachDepths, paramWords: paramWords), given: ReachRows.of(1, paramWords: paramWords), stepA: ReachRows.of(1, paramWords: paramWords), stepB: ReachRows.of(1, paramWords: paramWords)}
+		var made = Reaches{regs: ReachRows.of(f.regs.count(), paramWords: paramWords), slots: ReachRows.of(f.slots.count(), paramWords: paramWords), contents: ReachRows.of(rootRows, paramWords: paramWords), contentsAt: contentsAt, stray: ReachRows.of(1, paramWords: paramWords), anyHeld: ReachRows.of(1, paramWords: paramWords), roots: roots, stores: stores, holders: holders, callPlaces: callPlaces, areas: areas, resultArea: resultArea, numbers: mask.clone(), held: ReachRows.of(ReachDepths, paramWords: paramWords), gathered: ReachRows.of(ReachDepths, paramWords: paramWords), given: ReachRows.of(1, paramWords: paramWords), stepA: ReachRows.of(1, paramWords: paramWords), stepB: ReachRows.of(1, paramWords: paramWords)}
 		for r in f.blockParams 'params'
 			if numberAt(mask, r: r) then continue 'params'
 			made.regs.markOther(ir.regIndex(r))
@@ -1025,6 +1073,11 @@ type Reaches
 	// which the call's facts in the join say more of, and another call a value that may be lent from what it was given.
 	function computeGiven(mutates self, f ir.IrFunction, k Count, x ir.Instr, mutates reads ir.RegList)
 		self.given.clearRows(0, count: 1)
+		let lent = heldParam(x, holders: holders)
+		if lent.isSome() 'lent'
+			self.given.markParam(0, index: lent.unwrap())
+			return
+		end 'lent'
 		if ir.makesOwn(x) 'own'
 			self.given.markMade(0)
 			return
@@ -1150,26 +1203,27 @@ end 'slotStores'
 
 // rootsOf are the instruction that made the record that each register of f addresses, where one instruction of f made it
 // and the register is it, an address into it, or a slot's one value that is.
-function rootsOf(f ir.IrFunction, defs Definitions, stores SlotStores) returns Roots
+function rootsOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders) returns Roots
 	var roots = Roots.create(0)
 	for r in 0 upto f.regs.count() 'regs'
-		roots.push(rootOf(f, defs: defs, stores: stores, r: ir.regOf(r)))
+		roots.push(rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.regOf(r)))
 	end 'regs'
 	return roots
 end 'rootsOf'
 
-function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, r ir.Reg) returns Option with Count
+function rootOf(f ir.IrFunction, defs Definitions, stores SlotStores, holders WordHolders, r ir.Reg) returns Option with Count
 	let def = try defs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 	if not def.isSome() then return Option.none
 	let k = def.clone().unwrap()
 	let x = f.instrAt(k)
+	if heldParam(x, holders: holders).isSome() then return Option.none
 	if ir.makesOwn(x) then return Option.some(k)
-	if x.op == ir.Opcode.opFieldAddr then return rootOf(f, defs: defs, stores: stores, r: ir.fieldAddrObj(x))
-	if ir.makesOwned(x) then return rootOf(f, defs: defs, stores: stores, r: ir.ownedArray(x))
+	if x.op == ir.Opcode.opFieldAddr then return rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.fieldAddrObj(x))
+	if ir.makesOwned(x) then return rootOf(f, defs: defs, stores: stores, holders: holders, r: ir.ownedArray(x))
 	if x.op == ir.Opcode.opLoadSlot or x.op == ir.Opcode.opMoveSlot 'slot'
 		let slot = ir.loadSlotSlot(x) if x.op == ir.Opcode.opLoadSlot else ir.moveSlotSlot(x)
 		let stored = try stores.get(slot) otherwise panic("opt: a slot past the function's")
-		if stored.isSome() then return rootOf(f, defs: defs, stores: stores, r: stored.clone().unwrap())
+		if stored.isSome() then return rootOf(f, defs: defs, stores: stores, holders: holders, r: stored.clone().unwrap())
 	end 'slot'
 	return Option.none
 end 'rootOf'
@@ -1195,8 +1249,7 @@ function functionEffects(p ast.Project, mutates ms ast.ModuleState, f ir.IrFunct
 	// A call of a C function runs code the compiler never sees.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f.decl).foreignMember().isSome() then facts.effect = true
 	for k in 0 upto f.instrs.count() 'instrs'
-		let x = f.instrAt(k)
-		noteInstr(p, ms: ms, facts: facts, f: f, x: x, reaches: reaches, defs: defs, refs: refs)
+		noteInstr(p, ms: ms, facts: facts, f: f, k: k, reaches: reaches, defs: defs, refs: refs)
 	end 'instrs'
 	for body in f.bodies 'bodies'
 		facts.bodies.push(functionEffects(p, ms: ms, f: body, calls: calls, refs: refs))
@@ -1235,8 +1288,16 @@ function definitions(f ir.IrFunction) returns Definitions
 	return defs
 end 'definitions'
 
-// noteInstr adds to facts what x, an instruction of f, does.
-function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts FunctionEffects, f ir.IrFunction, x ir.Instr, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs)
+// noteInstr adds to facts what the instruction k of f does. What puts a word that a call gave back in its place writes nothing of its
+// own: the facts of the callee say whether it writes there.
+function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts FunctionEffects, f ir.IrFunction, k Count, mutates reaches Reaches, defs Definitions, mutates refs EffectRefs)
+	let x = f.instrAt(k)
+	if x.op == ir.Opcode.opStoreAt and isTaken(f, r: ir.storeAtSrc(x), defs: defs) then return
+	if x.op == ir.Opcode.opStoreSlot 'held'
+		let param = table.itemAt(reaches.holders, at: ir.storeSlotSlot(x)).clone()
+		if param.isSome() and not isGiven(f, r: ir.storeSlotSrc(x), param: param.clone().unwrap(), defs: defs) then facts.writes.markParam(0, index: param.unwrap())
+		return
+	end 'held'
 	let effect = ir.opEffectOf(x)
 	if ir.instrCanFail(x) or effect == ir.OpEffect.aborts then facts.fails = true
 	if effect == ir.OpEffect.effect then facts.effect = true
@@ -1248,8 +1309,8 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 	end 'operands'
 	if effect == ir.OpEffect.call 'call'
 		var args = ArgBindings.create(0)
-		for i in ir.callArgsStart(x) upto (try ir.callArgsStart(x) + ir.callArgsCount(x) otherwise panic("opt: arguments past memory")) 'args'
-			args.push(bindingOf(f, r: f.argAt(i), reaches: reaches, defs: defs, refs: refs))
+		for place in 0 upto ir.callArgsCount(x) 'args'
+			args.push(bindingOf(f, r: placeOfArg(f, k: k, place: place), reaches: reaches, defs: defs, refs: refs))
 		end 'args'
 		facts.calls.push(EffectCall.make(refs.funcRef(ir.callCallee(f, x: x)), args: args))
 	end 'call'
@@ -1265,6 +1326,21 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 		if not facts.drops.contains(t) then facts.drops.push(t)
 	end 'drop'
 end 'noteInstr'
+
+// isTaken is whether a call gave the word r back, and isGiven whether it did or the function was passed it for its
+// parameter param.
+function isTaken(f ir.IrFunction, r ir.Reg, defs Definitions) returns bool
+	let def = table.itemAt(defs, at: ir.regIndex(r)).clone()
+	return def.isSome() and f.instrAt(def.unwrap()).op == ir.Opcode.opTakeWord
+end 'isTaken'
+
+function isGiven(f ir.IrFunction, r ir.Reg, param Count, defs Definitions) returns bool
+	if isTaken(f, r: r, defs: defs) then return true
+	let def = table.itemAt(defs, at: ir.regIndex(r)).clone()
+	if not def.isSome() then return false
+	let x = f.instrAt(def.unwrap())
+	return x.op == ir.Opcode.opLoadParam and ir.loadParamParam(x) == param
+end 'isGiven'
 
 // bindingOf is what the register r of f, an argument of a call, is bound to: the closure or the named function that the
 // instruction giving it makes, through a slot that one store alone gives a value, or else what it reaches.

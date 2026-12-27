@@ -709,7 +709,9 @@ end 'heldDump'
 
 function heldElementText(reader mxdbg.MxdbgReader, i Count, arch ast.TargetArch) returns String
 	let kind = reader.heldElementKind(i)
-	if kind != mxdbg.MxdbgLocKind.constant then return placeText(kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue), arch: arch)
+	let value = reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue)
+	if kind == mxdbg.MxdbgLocKind.lent then return "{mxdbg.mxdbgLocKindName(kind)} word {value}"
+	if kind != mxdbg.MxdbgLocKind.constant then return placeText(kind, value: value, arch: arch)
 	return match consumes reader.heldConstant(i) 'value'
 		some(word) gives "{mxdbg.mxdbgLocKindName(kind)} {debugger.signedText(word)}"
 		none gives "{mxdbg.mxdbgLocKindName(kind)} <past the constant words>"
@@ -809,8 +811,8 @@ function layoutDump(reader mxdbg.MxdbgReader) returns String
 end 'layoutDump'
 
 // localLine is a local of a function as maxon's dump has it: its name, the code it holds over, where it is, and its type; a
-// register by its name, a slot by its displacement from the frame pointer, an indirect value marked * and a parameter that the
-// caller's place holds marked by reference.
+// register by its name, a slot by its displacement from the frame pointer, an indirect value marked *, a parameter that the
+// caller's place holds marked by reference and one whose word the function gives back in a register marked with its number.
 function localLine(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) returns String
 	let place = localPlace(reader, k: k, arch: arch)
 	var marks = ""
@@ -818,6 +820,10 @@ function localLine(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retur
 	if (flags and mxdbg.MxdbgLocalFlagIndirect) != 0 then marks = " *"
 	if (flags and mxdbg.MxdbgLocalFlagSecondWord) != 0 then marks = "{marks} (second word)"
 	if (flags and mxdbg.MxdbgLocalFlagByRef) != 0 then marks = "{marks} (by reference)"
+	match consumes mxdbg.mxdbgGivenWordOf(flags) 'given'
+		some(word) then marks = "{marks} (word {word})"
+		none then break
+	end 'given'
 	let piece = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalPieceOffset)
 	if piece != mxdbg.MxdbgWholeLocal then marks = "{marks} +{hexOffset(piece as Count)}"
 	marks = "{marks}{siteMark(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalSite))}"
@@ -848,6 +854,7 @@ function localPlace(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retu
 		optimizedOut gives placeText(kind, value: value, arch: arch)
 		constant gives "{name} {constantText(reader, k: k)}{words}"
 		constantAddress gives "{name} +{hexOffset(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue) as Count)}"
+		lent gives "{name} word {value}"
 	end 'kind'
 end 'localPlace'
 
@@ -861,7 +868,8 @@ function placeText(kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, arch 
 		register gives backend.registerName(arch, number: try value as Count otherwise panic("debug: a register below 0"))
 		optimizedOut gives mxdbg.mxdbgLocKindName(kind)
 		constant or
-		constantAddress gives panic("debug: a constant has no place to name")
+		constantAddress or
+		lent gives panic("debug: a constant and a lent word have no place to name")
 	end 'kind'
 end 'placeText'
 

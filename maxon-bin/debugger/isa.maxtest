@@ -271,6 +271,107 @@ end 'expectStands'
 // otherLink is what a frame's link register holds once its function called on: no return of the frame.
 let otherLink = 0x9999 as Count
 
+// expectPreempted holds where the register of a number of preempted code is to wanted bytes above the bottom of the stub's frame, none for one that
+// the frame does not keep.
+function expectPreempted(arch ast.TargetArch, bytes Count, number Count, wanted Option with Count)
+	let bottom = 0x4000 as Count
+	let got = match consumes preemptedPlace(arch, sp: plus(bottom, by: bytes), number: number) 'place'
+		some(at) gives "{minus(at, by: bottom)}"
+		none gives "nowhere"
+	end 'place'
+	let want = "{wanted.clone().unwrap()}" if wanted.isSome() else "nowhere"
+	if got != want then panic("register {number} of preempted {ast.archName(arch)} code is at {got}, want {want}")
+end 'expectPreempted'
+
+test 'the registers of preempted code are in the frame of rt.asyncPreempt'
+	for (number, wanted) in [(3, Option.some(24 as Count)), (4, Option.none), (12, Option.some(80 as Count)), (22, Option.some(208 as Count))] 'x64'
+		expectPreempted(ast.TargetArch.x64, bytes: target.asyncPreemptX64FrameBytes, number: number as Count, wanted: wanted)
+	end 'x64'
+	for (number, wanted) in [(19, Option.some(152 as Count)), (28, Option.none), (40, Option.none)] 'arm64'
+		expectPreempted(ast.TargetArch.arm64, bytes: target.asyncPreemptArm64FrameBytes, number: number as Count, wanted: wanted)
+	end 'arm64'
+end 'the registers of preempted code are in the frame of rt.asyncPreempt'
+
+// expectSaves holds each register that saves say to its place: the number, the offset behind the store, and the place as a signed number, or
+// nowhere.
+function expectSaves(saves RegisterSaves, wanted String, what String)
+	var got = StringArray.create(0)
+	for save in saves 'saves'
+		let place = signedText(save.place.clone().unwrap()) if save.place.isSome() else "nowhere"
+		got.push("{save.number}@{save.past}:{place}")
+	end 'saves'
+	if got.joined(separator: " ") != wanted then panic("{what} saves {got.joined(separator: " ")}, want {wanted}")
+end 'expectSaves'
+
+test 'an arm64 prologue says where it saves each register that calls preserve'
+	// stp x29, x30, [sp, #-64]!; mov x29, sp; str x19, [x29, #24]; str x20, [x16]; str q9, [x29, #64]; ldr x19, [x29, #24]; str x21, [x9, #80]
+	expectSaves(arm64RegisterSaves(hexCode("fd7bbca9fd030091b30f00f9140200f9a913803db30f40f9352900f9"), prologue: 20), wanted: "19@12:24 20@16:nowhere 41@20:64", what: "a frame")
+	// stp x29, x30, [sp, #-16]!; mov x29, sp; sub sp, sp, #32; str x20, [sp, #8], a door's, whose prologue ends before its store
+	expectSaves(arm64RegisterSaves(hexCode("fd7bbfa9fd030091ff8300d1f40700f9e90308aa"), prologue: 12), wanted: "20@16:-24", what: "a door")
+	// stp x29, x30, [sp, #-16]!; mov x29, sp; add x17, x29, #8, lsl #12; add x17, x17, #16; str q8, [x17]
+	expectSaves(arm64RegisterSaves(hexCode("fd7bbfa9fd030091b1234091314200912802803d"), prologue: 20), wanted: "40@20:32784", what: "a frame past the reach of an offset")
+end 'an arm64 prologue says where it saves each register that calls preserve'
+
+test 'an arm64 register is in the frame between its save and the load of the frame record'
+	// stp x29, x30, [sp, #-64]!; mov x29, sp; str x19, [x29, #24]; nop; ldr x19, [x29, #24]; ldp x29, x30, [sp], #64; ret
+	let code = hexCode("fd7bbca9fd030091b30f00f91f2003d5b30f40f9fd7bc4a8c0035fd6")
+	let saves = arm64RegisterSaves(code, prologue: 12)
+	for (at, top, number, wanted) in [(0, false, 19, "0x1018"), (0, false, 21, "in the register"), (8, true, 19, "in the register"), (12, true, 19, "0x1018"), (20, true, 19, "0x1018"), (24, true, 19, "in the register")] 'stands'
+		let frame = PhysicalFrame.make(0, sp: 0x1000, fp: 0x1000, link: Option.none, top: top)
+		expectKept(savedRegister(arm64Arch, frame: frame, saves: saves, code: code, at: at as Count, callerSp: 0x1040, record: 0x1000, number: number as Count), wanted: wanted, what: "x{number} at {at}")
+	end 'stands'
+end 'an arm64 register is in the frame between its save and the load of the frame record'
+
+function expectKept(saved SavedRegister, wanted String, what String)
+	let got = match saved 'saved'
+		kept(address) gives hexWord(address)
+		inRegister gives "in the register"
+		unknown gives "unknown"
+	end 'saved'
+	if got != wanted then panic("{what} is {got}, want {wanted}")
+end 'expectKept'
+
+test 'an x64 prologue says where it saves each register that calls preserve'
+	// push rbp; mov rbp, rsp; sub rsp, 4096; mov [rsp], rax; sub rsp, 24; push rbx; push r12; mov rbx, rdi; push r13
+	let framed = "554889e54881ec00100000488904244883ec185341544889fb4155"
+	expectSaves(x64RegisterSaves(hexCode(framed), prologue: 27), wanted: "5@1:16 3@20:4144 12@22:4152", what: "a frame")
+	expectSaves(x64RegisterSaves(hexCode(framed), prologue: 20), wanted: "5@1:16 3@20:4144", what: "a shorter prologue")
+	expectSaves(x64RegisterSaves(hexCode("534157c3"), prologue: 3), wanted: "3@1:16 15@3:24", what: "a leaf")
+	// push rbp; mov rbp, rsp; sub rsp, 32; push rbx; movups [rbp-0x20], xmm6; movups [rbp-0x130], xmm12; vmovups [rbp-0x40], xmm7;
+	// vmovups [rbp-0x50], xmm9; mov [rbp-8], r12
+	let vectors = "554889e54883ec20530f1175e0440f11a5d0feffffc5f8117dc0c578114db04c8965f8"
+	expectSaves(x64RegisterSaves(hexCode(vectors), prologue: 9), wanted: "5@1:16 3@9:56 22@13:48 28@21:320 23@26:80 25@31:96", what: "a frame with vectors")
+end 'an x64 prologue says where it saves each register that calls preserve'
+
+test 'an x64 vector register is in its register until its save, and in the frame from there on'
+	// push rbp; mov rbp, rsp; sub rsp, 32; movups [rbp-0x20], xmm6; nop
+	let code = hexCode("554889e54883ec200f1175e090")
+	let saves = x64RegisterSaves(code, prologue: 12)
+	for (at, wanted) in [(8, "in the register"), (12, "0xfd0")] 'stands'
+		let frame = PhysicalFrame.make(0, sp: 0xfd0, fp: 0xff0, link: Option.none, top: true)
+		expectKept(savedRegister(ast.TargetArch.x64, frame: frame, saves: saves, code: code, at: at as Count, callerSp: 0x1000, record: 0xff0, number: 22), wanted: wanted, what: "xmm6 at {at}")
+	end 'stands'
+end 'an x64 vector register is in its register until its save, and in the frame from there on'
+
+test 'the code of a switch of stacks says where its record has each register that calls preserve'
+	// mov rax, [rcx]; mov r11, [rcx+8]; mov [rax+0x38], rbx; mov [rax+0x48], r12; movups [rax+0x110], xmm15; mov rsp, [r11+0x30]; mov [rax+0x38], rbx
+	expectSaves(x64SwitchSaves(hexCode("488b014c8b5908488958384c896048440f11b810010000498b633048895838")), wanted: "3@11:56 12@15:72 31@23:272", what: "x64's switch")
+	// ldr x9, [x0]; str x21, [x9, #80]; str d9, [x9, #96]; str x11, [x9, #48]
+	expectSaves(arm64SwitchSaves(hexCode("090040f9352900f9293100fd2b1900f9")), wanted: "21@8:80 41@12:96", what: "arm64's switch")
+end 'the code of a switch of stacks says where its record has each register that calls preserve'
+
+test 'the function that a call names lies as far from where it returns as the call says'
+	// call -16 behind a nop, and call through rax; bl #-8 behind a nop, and blr x9
+	for (arch, code, at, wanted) in [(ast.TargetArch.x64, "90e8f0ffffff", 6, Option.some(-16)), (ast.TargetArch.x64, "90909090ffd0", 6, Option.none), (arm64Arch, "1f2003d5feffff97", 8, Option.some(-12)), (arm64Arch, "1f2003d520013fd6", 8, Option.none)] 'calls'
+		let got = match consumes calledBefore(arch, code: hexCode(code), at: at as Count) 'called'
+			some(distance) gives signedText(distance)
+			none gives "none"
+		end 'called'
+		let want = "{wanted.clone().unwrap()}" if wanted.isSome() else "none"
+		if got != want then panic("the call of {code} is {got}, want {want}")
+	end 'calls'
+end 'the function that a call names lies as far from where it returns as the call says'
+
 test 'an arm64 frameless leaf returns to its link register'
 	expectStands(Arm64Function.of([addX0One, arm64Ret], prologue: 0, frameSize: 0, recordAbove: 0), stands: [Stand.make(4, fallen: 0, framed: false, linked: true, what: "a leaf")])
 end 'an arm64 frameless leaf returns to its link register'
@@ -295,6 +396,8 @@ test 'an arm64 frame returns to its link register until its frame record is set 
 	expectStands(pair, stands: [Stand.make(0, fallen: 0, framed: false, linked: true, what: "before the stp"), Stand.make(4, fallen: 32, framed: false, linked: true, what: "after the stp"), Stand.make(8, fallen: 32, framed: true, linked: false, what: "in the body"), Stand.make(16, fallen: 0, framed: false, linked: true, what: "at the ret")])
 	let room = Arm64Function.of([subSp48, addX16Sp16, stpFrameAtX16, movFpX16, arm64Nop, ldpFrameAtFp, addSp48, arm64Ret], prologue: 16, frameSize: 48, recordAbove: 16)
 	expectStands(room, stands: [Stand.make(4, fallen: 48, framed: false, linked: true, what: "after the sub"), Stand.make(16, fallen: 48, framed: true, linked: false, what: "in the body past outgoing arguments"), Stand.make(24, fallen: 48, framed: false, linked: true, what: "after the ldp")])
+	let taking = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, arm64Nop, ldpFrame32, arm64Ret], prologue: 16, frameSize: 32, recordAbove: 0)
+	expectStands(taking, stands: [Stand.make(4, fallen: 32, framed: false, linked: true, what: "before the frame pointer is set"), Stand.make(12, fallen: 32, framed: true, linked: false, what: "in a prologue behind a call")])
 	let caller = PhysicalFrame.make(0x3014, sp: room.bottom(), fp: room.record(), link: Option.none, top: false)
 	expectReturn(callerFrameReturn(arm64Arch, memory: room.memory(), frame: caller, frameSize: Option.some(48 as Count)), address: linkAddress, sp: callerSp, fp: callerFp, what: "a caller's frame")
 end 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'

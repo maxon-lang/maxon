@@ -21,8 +21,10 @@ export union CheckError implements Error
 	secondResult(target String, prefix String)
 	errorFlag(target String, prefix String)
 	noThreadContext(target String, system String)
+	wordResult(target String, system String, name String)
 	registerCells(target String)
 	registerlessCells(target String)
+	wordCells(target String, system String)
 
 	export function text() returns String
 		return match self 'error'
@@ -39,8 +41,10 @@ export union CheckError implements Error
 			secondResult(target, prefix) gives "{target} {prefix}: the second word of a String result shares a register with the result or the error flag"
 			errorFlag(target, prefix) gives "{target} {prefix}: the error flag shares a register with a value"
 			noThreadContext(target, system) gives "{target} on {system}: no ThreadContext"
+			wordResult(target, system, name) gives "{target} on {system}: the word result {name} is no register of its own that a call may leave holding anything"
 			registerCells(target) gives "{target}: a target with registers has a stack alignment, a stack register and a frame register"
 			registerlessCells(target) gives "{target}: a target with no registers has no stack alignment, stack, frame, link or reserved register: write {tsv.noneCell}"
+			wordCells(target, system) gives "{target} on {system}: a target with registers names those of its word results, and one with none says how many there are"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -128,6 +132,9 @@ function checkTarget(t Target) throws CheckError
 		if r.vector then vectorSeen = true
 	end 'order'
 	if t.registers.count() > maskBits then throw CheckError.pastMask(t.name.clone())
+	for s in t.systems 'words'
+		if s.wordRegisters.count() != (s.wordCount if t.hasRegisterFile() else 0) then throw CheckError.wordCells(t.name.clone(), system: s.os.display.clone())
+	end 'words'
 	for s in t.systems 'systems'
 		if (s.os.reach == SystemReach.syscalls) != hasConvention(t, role: Role.syscall, system: s.os.name) then throw CheckError.syscallReach(t.name.clone(), system: s.os.display.clone())
 	end 'systems'
@@ -135,8 +142,24 @@ function checkTarget(t Target) throws CheckError
 	let all = not (0 as RegBits) if t.registers.count() == maskBits else bit(t.registers.count()) - 1
 	for c in t.conventions 'conventions'
 		try checkConvention(t, c: c, reserved: reserved, all: all)
+		if c.role == Role.internal then try checkWordResults(t, internal: c)
 	end 'conventions'
 end 'checkTarget'
+
+// checkWordResults refuses a word result that is no general register the internal convention may lose, or that the result, the second
+// word of a String, the error flag or another word result is in.
+function checkWordResults(t Target, internal Convention) throws CheckError
+	for s in t.systems 'systems'
+		var taken = StringArray.create(0)
+		taken.push(internal.result.clone())
+		pushHeld(taken, o: internal.secondResult)
+		pushHeld(taken, o: internal.error)
+		for name in s.wordRegisters 'words'
+			if (try isVector(t, name: name)) or not internal.callerSaved.contains(name) or taken.contains(name) then throw CheckError.wordResult(t.name.clone(), system: s.os.display.clone(), name: name.clone())
+			taken.push(name.clone())
+		end 'words'
+	end 'systems'
+end 'checkWordResults'
 
 // checkConvention refuses a convention of a target that contradicts itself or the target's reserved registers.
 function checkConvention(t Target, c Convention, reserved RegBits, all RegBits) throws CheckError

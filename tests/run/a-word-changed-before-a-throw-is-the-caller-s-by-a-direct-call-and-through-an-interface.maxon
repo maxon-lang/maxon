@@ -1,0 +1,125 @@
+// What a function wrote to a `mutates` parameter of one word before it throws is the caller's, alike by a direct call, through a
+// type parameter's bound, an interface value and a coroutine, where the failure is passed on through another function, and for a
+// word past those that come back in registers.
+//> direct 5 5 9 true third
+//> direct failed 17 10 9 false first
+//> passed on 27 20 10 false first
+//> bound 32 25 1 true third
+//> bound failed 44 37 1 false first
+//> value 49 42 2 true third
+//> value failed 61 54 2 false first
+//> awaited 73 66 2 false first
+// unsupported-targets: wasm32-wasi
+
+typealias Tally = int(0 to 1000000)
+
+enum Fault implements Error
+	odd
+	even
+end 'Fault'
+
+enum Stage
+	first
+	second
+	third
+end 'Stage'
+
+interface Counter
+	function add(n Tally, mutates total Tally, mutates most Tally, mutates calls Tally, mutates fits bool, mutates stage Stage) throws Fault
+end 'Counter'
+
+type Plain implements Counter
+	export let limit as Tally
+
+	static function make(limit Tally) returns Self
+		return Self{limit: limit}
+	end 'make'
+
+	function add(n Tally, mutates total Tally, mutates most Tally, mutates calls Tally, mutates fits bool, mutates stage Stage) throws Fault
+		total = try total + n otherwise 0
+		most = try most + n otherwise 0
+		fits = n <= limit
+		stage = Stage.first
+		if n > limit then throw Fault.odd if n mod 2 == 1 else Fault.even
+		stage = Stage.third
+		calls = try calls + 1 otherwise 0
+	end 'add'
+end 'Plain'
+
+type Sums
+	export var total as Tally
+	export var most as Tally
+	export var calls as Tally
+	export var fits as bool
+	export var stage as Stage
+
+	static function make() returns Self
+		return Self{total: 0, most: 0, calls: 8, fits: false, stage: Stage.second}
+	end 'make'
+
+	export function show(what String)
+		print("{what} {total} {most} {calls} {fits} {stage.name}\n")
+	end 'show'
+end 'Sums'
+
+// passOn has the changes of a call that failed, and changes a word of its own once more on the way out.
+function passOn(counter Plain, n Tally, mutates total Tally, mutates most Tally, mutates calls Tally, mutates fits bool, mutates stage Stage) throws Fault
+	try counter.add(n, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise (error) 'failed'
+		calls = try calls + 1 otherwise 0
+		throw error
+	end 'failed'
+end 'passOn'
+
+function byBound(counter T, n Tally, mutates total Tally, mutates most Tally, mutates calls Tally, mutates fits bool, mutates stage Stage) uses T throws Fault where T implements Counter
+	try counter.add(n, total: total, most: most, calls: calls, fits: fits, stage: stage)
+end 'byBound'
+
+function byValue(counter Counter, n Tally, mutates sums Sums) throws Fault
+	try counter.add(n, total: sums.total, most: sums.most, calls: sums.calls, fits: sums.fits, stage: sums.stage)
+end 'byValue'
+
+function main() returns ExitCode
+	let plain = Plain.make(9)
+	var sums = Sums.make()
+	var total = 0 as Tally
+	var most = 0 as Tally
+	var calls = 8 as Tally
+	var fits = false
+	var stage = Stage.second
+	try plain.add(5, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise panic("five fits")
+	print("direct {total} {most} {calls} {fits} {stage.name}\n")
+	most = 0
+	total = 7
+	try plain.add(10, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise 'failed'
+		print("direct failed ")
+	end 'failed'
+	print("{total} {most} {calls} {fits} {stage.name}\n")
+	try passOn(plain, n: 10, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise 'failed'
+		print("passed on ")
+	end 'failed'
+	print("{total} {most} {calls} {fits} {stage.name}\n")
+	calls = 0
+	try byBound(plain, n: 5, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise panic("five fits")
+	print("bound {total} {most} {calls} {fits} {stage.name}\n")
+	try byBound(plain, n: 12, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise 'failed'
+		print("bound failed ")
+	end 'failed'
+	print("{total} {most} {calls} {fits} {stage.name}\n")
+	sums.total = total
+	sums.most = most
+	sums.calls = calls
+	try byValue(Plain.make(9) as Counter, n: 5, sums: sums) otherwise panic("five fits")
+	sums.show("value")
+	try byValue(Plain.make(9) as Counter, n: 12, sums: sums) otherwise 'failed'
+		print("value failed")
+	end 'failed'
+	sums.show("")
+	total = sums.total
+	most = sums.most
+	calls = sums.calls
+	try await async plain.add(12, total: total, most: most, calls: calls, fits: fits, stage: stage) otherwise 'failed'
+		print("awaited ")
+	end 'failed'
+	print("{total} {most} {calls} {fits} {stage.name}\n")
+	return 0
+end 'main'

@@ -17,8 +17,8 @@ let notLiveHereReason = "not-live-here"
 
 let readFailedReason = "read-failed"
 
-// inRegisterReason is why a register local of a frame whose registers no OS thread holds has no value: a frame below the top of
-// its walk, or a parked green thread's, whose registers were saved where the sidecar does not say.
+// inRegisterReason is why a register local of a frame that no OS thread stands in has no value: a register that the frame's call may have
+// changed, or one that nothing tells (FrameWalk.registerOf).
 let inRegisterReason = "in-register"
 
 let layoutNotDescribedReason = "layout-not-described"
@@ -87,13 +87,15 @@ end 'SplitBox'
 // HeldElements is what a thread's view holds out of memory at its stop, by the sidecar's held elements: the words of the
 // program's buffers that something else holds, each by its address, and, where the view cannot read a buffer's address,
 // the offsets in a buffer of the words that are held, any buffer's. An innermost frame's words come before an outer one's.
+// lost is whether a call has a word whose address no frame can tell (hidesNumber).
 type HeldElements
 	var addresses as project.CountList
 	var words as Array with ProgramWord
 	var hiddenOffsets as project.CountList
+	var lost as bool
 
 	static function none() returns HeldElements
-		return HeldElements{addresses: project.CountList.create(0), words: Array.create(0), hiddenOffsets: project.CountList.create(0)}
+		return HeldElements{addresses: project.CountList.create(0), words: Array.create(0), hiddenOffsets: project.CountList.create(0), lost: false}
 	end 'none'
 
 	function add(mutates self, address Count, consumes word ProgramWord)
@@ -110,6 +112,12 @@ type HeldElements
 	function hides(offset Count) returns bool
 		return hiddenOffsets.contains(offset)
 	end 'hides'
+
+	// hidesNumber is whether the word at an address, of a number, a bool or an enum, may be the one that is lost: only of those does a call
+	// take a word back.
+	function hidesNumber(address Count) returns bool
+		return lost and not addresses.contains(address) and not mxdbg.mxdbgConstantOffset(address).isSome()
+	end 'hidesNumber'
 
 	// overlapping are the places in words of those over some byte of the count bytes at an address.
 	function overlapping(address Count, count Count) returns project.CountList
@@ -263,38 +271,69 @@ function recordedWord(host M, reader mxdbg.MxdbgReader, held HeldElements, addre
 	end 'read'
 end 'recordedWord'
 
+// KeptRegister is what a register holds for a frame that no OS thread stands in (FrameWalk.registerOf).
+type KeptRegister
+	var number as Count
+	var word as Count
+
+	static function make(number Count, word Count) returns KeptRegister
+		return KeptRegister{number: number, word: word}
+	end 'make'
+end 'KeptRegister'
+
 // Reading is what a value is read with: the stopped frame's registers and frame pointer, why a register local has no
-// value where the registers are not there, and what the thread's view holds out of memory.
+// value where the registers are not there, what the thread's view holds out of memory, and the words of the parameters that the function
+// it has called gives back, by their number (wordsGivenAt): none for a frame that stands in no such call. kept are the registers of such a
+// frame that can be told.
 type Reading
 	var registers as Option with RegisterFile
 	var fp as Count
 	var unreadRegister as String
 	var held as HeldElements
+	var lent as Array with ProgramWord
+	var kept as Array with KeptRegister
 
 	static function make(consumes registers Option with RegisterFile, fp Count) returns Reading
-		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone(), held: HeldElements.none()}
+		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0)}
 	end 'make'
 
 	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
 	static function framed(fp Count) returns Reading
-		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone(), held: HeldElements.none()}
+		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone(), held: HeldElements.none(), lent: Array.create(0), kept: Array.create(0)}
 	end 'framed'
 
-	// hold adds to what the view holds the held elements at the code offset of the frame this reading is of, which stands
-	// there interrupted rather than in a call it made: each word at its buffer's address, or, where that cannot be read,
-	// at its offset in any buffer.
-	function hold(host M, reader mxdbg.MxdbgReader, offset Count, mutates view HeldElements) uses M where M implements ProgramMemory
+	// lentWord is the word that the function called has of the parameter it gives back as the word of the number.
+	function lentWord(word mxdbg.MxdbgRecordFigure) returns ProgramWord
+		let number = displacementWord(word)
+		for i in 0 upto lent.count() 'words'
+			if i == number then return lent.get(i).clone()
+		end 'words'
+		return ProgramWord.unread(optimizedOutReason.clone())
+	end 'lentWord'
+
+	// hold adds to what the view holds the held elements at the code offset of the frame this reading is of: each word at its
+	// buffer's address, or, where that cannot be read and it hides, as a frame does that stands there interrupted, at its offset in any
+	// buffer. A word that a call has, or has given back and that is not stored yet, may be any number where its place cannot be told.
+	function hold(host M, reader mxdbg.MxdbgReader, offset Count, hides bool, mutates view HeldElements) uses M where M implements ProgramMemory
 		let found = reader.functionAt(offset)
 		if not found.isSome() then return
 		let func = found.unwrap()
+		var hidden = project.CountList.create(0)
 		for i in reader.heldAt(func, offset: offset) 'records'
 			let past = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset) as Count
 			let base = self.heldPlace(host, reader: reader, func: func, kind: reader.heldBaseKind(i), value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue))
+			let isLent = isLentRecord(reader, i: i)
+			let number = reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue)
+			// The function called has the word in place, or has not begun: the memory has it.
+			if isLent and lent.count() <= displacementWord(number) and not mxdbg.mxdbgIsCopiedWord(number) then continue 'records'
 			match base 'base'
 				known(address) then view.add(plus(address, by: past), word: self.heldValue(host, reader: reader, func: func, i: i))
-				unread(_) then view.hide(past)
+				unread(_) then missPlace(past, isLent: isLent or isBehindCall(reader, func: func, i: i), hides: hides, hidden: hidden, view: view)
 			end 'base'
 		end 'records'
+		for past in hidden 'hidden'
+			view.hide(past)
+		end 'hidden'
 	end 'hold'
 
 	function heldValue(host M, reader mxdbg.MxdbgReader, func Count, i Count) uses M returns ProgramWord where M implements ProgramMemory
@@ -305,6 +344,7 @@ type Reading
 				none gives ProgramWord.unread(readFailedReason.clone())
 			end 'word'
 		end 'constant'
+		if kind == mxdbg.MxdbgLocKind.lent then return self.lentWord(reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue))
 		return self.heldPlace(host, reader: reader, func: func, kind: kind, value: reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue))
 	end 'heldValue'
 
@@ -318,10 +358,40 @@ type Reading
 			areaAddress gives areaAddress(host, reader: reader, fp: fp, func: func, value: value)
 			optimizedOut gives ProgramWord.unread(optimizedOutReason.clone())
 			constant or
-			constantAddress gives panic("debugger: a held element's buffer is at a constant, which the sidecar's reader refuses")
+			constantAddress or
+			lent gives panic("debugger: a held element's buffer is at a constant or lent, which the sidecar's reader refuses")
 		end 'kind'
 	end 'heldPlace'
 end 'Reading'
+
+// missPlace notes a held word at the offset past of a buffer whose address the frame does not tell.
+function missPlace(past Count, isLent bool, hides bool, mutates hidden project.CountList, mutates view HeldElements)
+	if isLent then view.lost = true
+	if hides then hidden.push(past)
+end 'missPlace'
+
+// isBehindCall is whether the record i of a held element in func goes on from one that a call has: the call has given the word back, and it is
+// not stored yet.
+function isBehindCall(reader mxdbg.MxdbgReader, func Count, i Count) returns bool
+	let past = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldOffset)
+	var start = reader.word(reader.held, i: i, field: mxdbg.MxdbgHeldCodeStart) as Count
+	while start > 0 'back'
+		var before = start
+		for j in reader.heldAt(func, offset: table.predecessor(start)) 'records'
+			if reader.word(reader.held, i: j, field: mxdbg.MxdbgHeldOffset) != past or reader.word(reader.held, i: j, field: mxdbg.MxdbgHeldCodeEnd) as Count != start then continue 'records'
+			if isLentRecord(reader, i: j) then return true
+			before = min(before, reader.word(reader.held, i: j, field: mxdbg.MxdbgHeldCodeStart) as Count)
+		end 'records'
+		if before == start then return false
+		start = before
+	end 'back'
+	return false
+end 'isBehindCall'
+
+// isLentRecord is whether the record i of a held element says that a call has the word.
+function isLentRecord(reader mxdbg.MxdbgReader, i Count) returns bool
+	return reader.heldElementKind(i) == mxdbg.MxdbgLocKind.lent
+end 'isLentRecord'
 
 // readingOf is what a thread's values are read with, from its registers: none where they cannot be read, so that a value a
 // register or a frame slot holds cannot be read either.
@@ -338,7 +408,7 @@ end 'readingOf'
 function interruptedAt(host M, reader mxdbg.MxdbgReader, consumes registers Option with RegisterFile, offset Count) uses M returns Reading where M implements ProgramMemory
 	var reading = readingOf(registers)
 	var held = HeldElements.none()
-	reading.hold(host, reader: reader, offset: offset, view: held)
+	reading.hold(host, reader: reader, offset: offset, hides: true, view: held)
 	reading.held = held
 	return reading
 end 'interruptedAt'
@@ -441,7 +511,7 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	for k in window.first upto window.stop 'locals'
 		if reader.nameOf(reader.locals, i: k) != name or not scope.declares(reader, k: k) then continue 'locals'
 		if not records.held.isSome() and records.pieces.count() == 0 and not records.optimizedOut then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
-		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= scope.offset and scope.offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
+		if holdsAt(reader, k: k, offset: scope.offset) 'live'
 			if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
 				records.optimizedOut = true
 				if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
@@ -458,6 +528,29 @@ function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) r
 	end 'locals'
 	return records
 end 'localRecords'
+
+// holdsAt is whether the record k of a local holds at the code offset.
+function holdsAt(reader mxdbg.MxdbgReader, k Count, offset Count) returns bool
+	return reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= offset and offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count
+end 'holdsAt'
+
+// wordsGivenAt are, by the number of each word, what the parameters that a function gives back in registers hold where its frame
+// stands: a word that nothing there holds is optimized out.
+function wordsGivenAt(host M, reader mxdbg.MxdbgReader, func Count, offset Count, reading Reading) uses M returns Array with ProgramWord where M implements ProgramMemory
+	var words = Array.create(0) as Array with ProgramWord
+	let window = reader.windowOf(reader.funcs, i: func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+	for k in window.first upto window.stop 'locals'
+		let given = mxdbg.mxdbgGivenWordOf(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags))
+		if not given.isSome() then continue 'locals'
+		let word = given.unwrap()
+		while words.count() <= word 'grow'
+			words.push(ProgramWord.unread(optimizedOutReason.clone()))
+		end 'grow'
+		if not holdsAt(reader, k: k, offset: offset) or reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut then continue 'locals'
+		words.set(word, value: recordWord(host, record: k, reader: reader, reading: reading))
+	end 'locals'
+	return words
+end 'wordsGivenAt'
 
 // byReference is whether a local's record is of a parameter whose value the caller's place holds.
 function byReference(reader mxdbg.MxdbgReader, record Count) returns bool
@@ -485,6 +578,7 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	let record = records.held.unwrap()
 	let byRef = byReference(reader, record: record)
 	let stringWords = not byRef and mxdbg.mxdbgTypeKindIsStringWords(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
+	if not byRef and isGivenKind(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)) and mayBeLost(reading.held, source: slotSource(host, reader: reader, reading: reading, record: record)) then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())
 	var held = [record]
 	if stringWords and records.second.isSome() then held.push(records.second.unwrap())
 	var words = Array.create(0) as Array with Count
@@ -504,8 +598,20 @@ function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading 
 	return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: words.get(1))))
 end 'localPlace'
 
-// splitPlace resolves each live piece record individually so spilled fields stay readable in outer frames where register
-// fields cannot be read.
+// slotSource is the slot of the frame or its area that a local's record names, and nowhere for one that names none.
+function slotSource(host M, reader mxdbg.MxdbgReader, reading Reading, record Count) uses M returns Source where M implements ProgramMemory
+	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
+	let kind = reader.localKind(record)
+	if kind == mxdbg.MxdbgLocKind.stackSlot then return Source.memory(plus(reading.fp, by: displacementWord(value)))
+	if kind != mxdbg.MxdbgLocKind.areaSlot then return Source.unavailable(notLiveHereReason.clone())
+	return match areaAddress(host, reader: reader, fp: reading.fp, func: reader.functionOfLocal(record), value: value) 'area'
+		known(address) gives Source.memory(address)
+		unread(reason) gives Source.unavailable(reason.clone())
+	end 'area'
+end 'slotSource'
+
+// splitPlace resolves each live piece record individually so spilled fields stay readable in outer frames where a register
+// field cannot be told.
 function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Count, pieces project.CountList) uses M returns LocalPlace where M implements ProgramMemory
 	var box = SplitBox.new()
 	for k in pieces 'pieces'
@@ -517,7 +623,7 @@ function splitPlace(host M, reader mxdbg.MxdbgReader, reading Reading, typeId Co
 end 'splitPlace'
 
 // recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
-// or the constant it is.
+// the constant it is, or a word that the function called has.
 function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Reading) uses M returns ProgramWord where M implements ProgramMemory
 	let value = reader.figureAt(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue)
 	return match reader.localKind(record) 'kind'
@@ -528,6 +634,7 @@ function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 		areaAddress gives areaAddress(host, reader: reader, fp: reading.fp, func: reader.functionOfLocal(record), value: value)
 		constant gives constantProgramWord(reader.constantValue(record))
 		constantAddress gives ProgramWord.known(reader.constantAddress(record))
+		lent gives reading.lentWord(value)
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'recordWord'
@@ -565,6 +672,9 @@ end 'displacementWord'
 // registers that could not be read.
 function registerWord(reading Reading, value mxdbg.MxdbgRecordFigure) returns ProgramWord
 	if value < 0 then return ProgramWord.unread(reading.unreadRegister.clone())
+	for register in reading.kept 'kept'
+		if register.number == value as Count then return ProgramWord.known(register.word)
+	end 'kept'
 	let read = match reading.registers 'read'
 		some(r) gives r.register(value as Count)
 		none gives Option.none as Option with Count
@@ -627,6 +737,21 @@ function byteWord(consumes read RecordedBytes) returns ProgramWord
 	end 'read'
 end 'byteWord'
 
+// isGivenKind is whether a value of the kind of type is a word that a call can take back in a register (ir.WordPlan).
+function isGivenKind(kindWord mxdbg.MxdbgIndex) returns bool
+	return kindWord == mxdbg.MxdbgTypeKindPrimitive or kindWord == mxdbg.MxdbgTypeKindIntRanged or kindWord == mxdbg.MxdbgTypeKindEnum
+end 'isGivenKind'
+
+function mayBeLost(held HeldElements, source Source) returns bool
+	return match source 'source'
+		memory(address) gives held.hidesNumber(address)
+		byte(address) gives held.hidesNumber(address)
+		words or
+		split or
+		unavailable gives false
+	end 'source'
+end 'mayBeLost'
+
 // renderTyped renders a value of a type from where it is.
 function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, held HeldElements, name String, typeId Count, source Source, depth Count) uses M returns Count where M implements ProgramMemory
 	let typeName = reader.nameOf(reader.types, i: typeId)
@@ -641,6 +766,7 @@ function renderTyped(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, h
 	if mxdbg.mxdbgTypeKindIsInPlace(kindWord) 'inPlace'
 		return renderInPlace(tree, host: host, reader: reader, held: held, name: name, typeId: typeId, source: source, depth: depth)
 	end 'inPlace'
+	if isGivenKind(kindWord) and mayBeLost(held, source: source) then return missing(tree, name: name, typeName: typeName, kind: kind, reason: notLiveHereReason)
 	var raw as Count
 	match firstWord(host, reader: reader, held: held, source: source) 'read'
 		known(w) then raw = w

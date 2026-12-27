@@ -152,6 +152,165 @@ function filled(whole Count, sets share Count, depth Count)
 	share = share mod 64 + 1
 end 'filled'
 
+// weighed is a call of its own, which a function takes back what it changed from in registers where the target has any for it.
+function weighed(mutates level Count, sets rest Count, depth Count)
+	if depth > 0 'deeper'
+		weighed(level, rest: rest, depth: depth - 1)
+		print("passed back\n")
+		return
+	end 'deeper'
+	print("weighing\n")
+	level = level mod 64 + 5
+	rest = level mod 7
+	print("weighed\n")
+	level = level mod 64 + rest mod 7
+	rest = rest mod 7 + 1
+end 'weighed'
+
+typealias Changer = function(mutates Count, Count) returns Count
+
+function halved(mutates level Count, by Count) returns Count
+	print("halving\n")
+	level = level mod 512 / 2 + by mod 2
+	print("halved\n")
+	return level
+end 'halved'
+
+function applied(change Changer, start Count) returns Count
+	var held = start
+	let given = change(held, 3)
+	print("applied\n")
+	return held mod 100 + given mod 100
+end 'applied'
+
+function lent(seed Count)
+	var load = seed
+	var left as Count
+	print("lending\n")
+	weighed(load, rest: left, depth: 1)
+	print("load {load} {left}\n")
+	var gear = Gear.make(seed, teeth: 9)
+	var over as Count
+	weighed(gear.teeth, rest: over, depth: 0)
+	print("teeth {gear.turns} {gear.teeth} {over}\n")
+end 'lent'
+
+typealias Counts = Array with Count
+
+typealias Bumper = function(Count) returns Count mutates captures
+
+type Crate
+	export var gear as Gear
+	export var counts as Counts
+	export var loud as bool
+
+	static function make(turns Count) returns Crate
+		return Crate{gear: Gear.make(turns, teeth: 11), counts: Counts from [turns, 12, 13], loud: false}
+	end 'make'
+end 'Crate'
+
+function geared(mutates crate Crate, depth Count)
+	if depth > 0 'deeper'
+		geared(crate, depth: depth - 1)
+		print("geared {crate.loud}\n")
+		return
+	end 'deeper'
+	var rest as Count
+	weighed(crate.gear.teeth, rest: rest, depth: 0)
+	print("rest {rest}\n")
+end 'geared'
+
+function flipped(mutates flag bool, depth Count)
+	if depth > 0 'deeper'
+		flipped(flag, depth: depth - 1)
+		print("passed back\n")
+		return
+	end 'deeper'
+	flag = not flag
+	print("flipped {flag}\n")
+end 'flipped'
+
+function nudged(mutates level Count, by Count, depth Count) returns Count
+	if depth > 0 'deeper'
+		let given = nudged(level, by: by, depth: depth - 1)
+		return given mod 100 + depth mod 2
+	end 'deeper'
+	level = level mod 512 / 2 + by mod 2
+	print("nudged\n")
+	return level
+end 'nudged'
+
+function turnedBy(mutates bumper Bumper)
+	print("{bumper(3)}\n")
+	print("turned by {bumper(4)}\n")
+end 'turnedBy'
+
+// lentPlaces lends places whose address only registers hold that the call preserves: a field of a box in a box, an element, both of
+// them through a function value, a bool, which the call changes in a slot of the frame's own, and a variable that a closure borrows.
+function lentPlaces(change Changer, seed Count)
+	var crate = Crate.make(seed)
+	var rest as Count
+	weighed(crate.gear.turns, rest: rest, depth: 0)
+	print("nested {rest}\n")
+	var other as Count
+	weighed(try crate.counts.get(1) otherwise return, rest: other, depth: 0)
+	print("element {other}\n")
+	geared(crate, depth: 1)
+	flipped(crate.loud, depth: 1)
+	print("{change(crate.gear.teeth, 3)}\n")
+	print("{change(try crate.counts.get(2) otherwise return, 3)}\n")
+	var held = seed
+	var bumper = (function(by Count) gives nudged(held, by: by, depth: 1)) as Bumper
+	turnedBy(bumper)
+	print("{crate.loud} {crate.gear.turns} {crate.gear.teeth} {crate.counts.count()}\n")
+end 'lentPlaces'
+
+function strained(mutates level Count, depth Count) throws Refusal
+	if depth > 0 'deeper'
+		try strained(level, depth: depth - 1)
+		return
+	end 'deeper'
+	print("straining\n")
+	level = level mod 512 + 5
+	if level > 52 then throw Refusal.refused
+end 'strained'
+
+// strains reads what a call has just given back, once after it returned and once after it failed.
+function strains(seed Count)
+	var load = seed
+	for _ in 0 upto 2 'times'
+		try strained(load, depth: seed / 1000) otherwise 'failed'
+			print("refused {load}\n")
+			break 'times'
+		end 'failed'
+		print("strained {load}\n")
+	end 'times'
+	print("{load}\n")
+end 'strains'
+
+// lentLater is a coroutine that lends on a field, an element and a word of the places that awaiting lent it.
+function lentLater(mutates crate Crate, mutates level Count) returns Count
+	var one as Count
+	weighed(crate.gear.turns, rest: one, depth: 0)
+	var two as Count
+	weighed(try crate.counts.get(1) otherwise return 0, rest: two, depth: 0)
+	var three as Count
+	weighed(level, rest: three, depth: 0)
+	return one mod 64 + two mod 64 + three mod 64
+end 'lentLater'
+
+function awaiting(seed Count)
+	var crate = Crate.make(seed)
+	var level = seed
+	#if arch(wasm32)
+		print("awaited {lentLater(crate, level: level)}\n")
+	#else
+		let later = async lentLater(crate, level: level)
+		print("awaited {await later}\n")
+	#endif
+	print("{crate.loud} {crate.gear.turns} {crate.counts.count()} {level}\n")
+end 'awaiting'
+
 function changedInPlace(seed Count)
 	print("changing {seed}\n")
 	var total = seed
@@ -201,5 +360,10 @@ function main() returns ExitCode
 	print("{stop}\n")
 	print("{spanOf(src, file: 3, line: 1, column: 2, from: stop, to: 9, width: 4, depth: 2, label: "params", spare: 5)}\n")
 	changedInPlace(try 40 + stop otherwise 0)
+	lent(try 40 + stop otherwise 0)
+	lentPlaces(halved, seed: try 40 + stop otherwise 0)
+	strains(try 40 + stop otherwise 0)
+	print("{applied(halved, start: 40)}\n")
+	awaiting(try 40 + stop otherwise 0)
 	return 0
 end 'main'

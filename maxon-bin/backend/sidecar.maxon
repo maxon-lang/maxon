@@ -94,11 +94,14 @@ type FunctionShare
 				r = r + 1
 			end 'before'
 			var origin = mxdbg.MxdbgOrigin.synthesized
-			if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
+			for row in r upto lines.rowOffsets.count() 'rows'
+				if lines.rowOffsets.get(row) >= lines.endAt(f) then break 'rows'
 				// A copy's span is in its callee's text, so the function's module is that of the call it stands for.
-				let own = ir.outermostSpan(lines.origins, calls: lines.siteCalls, s: lines.rowSpanAt(r))
+				let own = ir.outermostSpan(lines.origins, calls: lines.siteCalls, s: lines.rowSpanAt(row))
 				origin = sidecarOriginOf(p, origins: lines.origins, span: own)
-			end 'placed'
+				// Only one with no code of a declaration is a stub: the code of a value has its place, behind an entry that has none.
+				if origin != mxdbg.MxdbgOrigin.stub then break 'rows'
+			end 'rows'
 			let name = table.itemAt(lines.functions, at: f)
 			w.addFunction(name, displayName: shown.nameOf(name), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params), areaBase: lines.frameAt(f).areaBase)
 			while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
@@ -173,6 +176,7 @@ function writeLocal(mutates w mxdbg.MxdbgWriter, types UnitDebugTypes, ids proje
 	if local.byRef then flags = flags or mxdbg.MxdbgLocalFlagByRef
 	if local.second then flags = flags or mxdbg.MxdbgLocalFlagSecondWord
 	if local.kind == mxdbg.MxdbgLocKind.constant and local.inData then flags = flags or mxdbg.MxdbgLocalFlagConstantWords
+	if local.given > 0 then flags = flags or mxdbg.mxdbgGivenWordFlags(try local.given as mxdbg.MxdbgGivenNumber otherwise panic("backend: more words given back than a local's flags number"))
 	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: idOf(ids, at: local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: sidecarSite(local.body), pieceOffset: piece)
 end 'writeLocal'
 
@@ -198,6 +202,7 @@ function isPlaced(kind mxdbg.MxdbgLocKind) returns bool
 		register or
 		constantAddress gives true
 		optimizedOut or
+		lent or
 		constant gives false
 	end 'kind'
 end 'isPlaced'
@@ -634,9 +639,11 @@ function noteSiteSpan(mutates spans ir.SpanList, origins ir.SpanOrigins, span ir
 	end 'first'
 end 'noteSiteSpan'
 
-// sidecarOriginOf is the origin of the code that span is of: synthesized where it is none or the compiler wrote its source, and
-// otherwise its module's.
+// sidecarOriginOf is the origin of the code that span is of: synthesized where it is none or the compiler wrote its source, a stub's
+// where it stands for no declaration, as that of a function that the compiler makes does (ast.FuncEntry.isStub), and otherwise its
+// module's.
 function sidecarOriginOf(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns mxdbg.MxdbgOrigin
+	if span != ir.noSpan and ir.isUndeclaredSpan(origins, s: span) then return mxdbg.MxdbgOrigin.stub
 	if span == ir.noSpan or isCompilerWritten(p, origins: origins, span: span) then return mxdbg.MxdbgOrigin.synthesized
 	return originOf(p, module: ir.spanModule(origins, s: span))
 end 'sidecarOriginOf'

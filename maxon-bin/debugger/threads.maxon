@@ -6,6 +6,9 @@
 // mostListedGreens bounds the green threads `threads` lists, maxon's.
 let mostListedGreens = 1024 as Count
 
+// mostWalkedGreens bounds the green threads whose calls are read for the words they have (readingAtStop), far past what a program has at once.
+let mostWalkedGreens = 1048576 as Count
+
 let mainContextGlobal = "g.mainContext"
 
 let tlsOffsetGlobal = "g.tlsOffset"
@@ -203,13 +206,13 @@ type ProgramThreads
 end 'ProgramThreads'
 
 // programThreads reads the stopped program's threads, none for a sidecar that carries no contract.
-function programThreads(engine DebugEngine with H) uses H returns Option with ProgramThreads where H implements DebugHost
+function programThreads(engine DebugEngine with H, most Count = mostListedGreens) uses H returns Option with ProgramThreads where H implements DebugHost
 	let read = GreenLayout.read(engine.reader)
 	if not read.isSome() then return Option.none
 	let layout = read.unwrap()
 	let scheduler = schedulerRecord(engine, layout: layout)
 	let os = osGreens(engine, layout: layout)
-	let greens = liveGreens(engine, layout: layout, scheduler: scheduler)
+	let greens = liveGreens(engine, layout: layout, scheduler: scheduler, most: most)
 	return Option.some(ProgramThreads.make(layout, scheduler: scheduler, os: os, greens: greens))
 end 'programThreads'
 
@@ -280,13 +283,13 @@ function stackKeyAt(engine DebugEngine with H, thread Count, sp Count) uses H re
 	return engine.frameWalk.placeOf(engine.host, base: engine.host.threadBase(thread), thread: thread, sp: sp).stack.key()
 end 'stackKeyAt'
 
-// liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past what
-// `threads` lists: a record that never held one has no id, and a finished one, a free one among them, is dead.
-function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Count) uses H returns GreenRecords where H implements DebugHost
+// liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past
+// most: a record that never held one has no id, and a finished one, a free one among them, is dead.
+function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Count, most Count) uses H returns GreenRecords where H implements DebugHost
 	var greens = GreenRecords.create(0)
 	if scheduler == 0 then return greens
 	var at = engine.host.knownWord(plus(scheduler, by: layout.allGreens))
-	while at != 0 and greens.count() <= mostListedGreens 'records'
+	while at != 0 and greens.count() <= most 'records'
 		let bytes = match consumes engine.host.readMemory(at, count: layout.recordBytes) 'read'
 			some(b) gives b
 			none gives ByteArray.create(0)
@@ -311,7 +314,8 @@ function greenTrail(engine DebugEngine with H, threads ProgramThreads, record Gr
 	let parked = Option.some(record.address)
 	let back = originalReturn(read.unwrap(), changed: engine.frameWalk.changedReturn(engine.host, base: Option.none as Option with Count, parked: parked))
 	if not back.isSome() then return StackTrail.none()
-	return engine.frameWalk.trail(engine.host, code: engine, seed: engine.frameWalk.resumedAt(engine, address: back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp), base: Option.none as Option with Count, parked: parked)
+	let seed = engine.frameWalk.resumedAt(engine, address: back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.frameWalk.arch)), fp: record.fp, behind: Behind.switched(plus(record.address, by: threads.layout.switchRecord)))
+	return engine.frameWalk.trail(engine.host, code: engine, seed: seed, base: Option.none as Option with Count, parked: parked)
 end 'greenTrail'
 
 // threadTrail is the walk of an OS thread from its registers, with no frame where they cannot be read.
@@ -413,31 +417,106 @@ function walkGreen(engine DebugEngine with H, id Count, span FrameSpan) uses H r
 	end 'lookup'
 end 'walkGreen'
 
-// frameReading is what the values of a physical frame of a walk are read with: the walk's registers at its top frame where
-// an OS thread holds them, and else its frame pointer alone.
-function frameReading(frame PhysicalFrame, physical Count, registers Option with RegisterFile) returns Reading
-	if physical == 0 and frame.top and registers.isSome() then return readingOf(registers.clone())
-	return Reading.framed(frame.fp)
-end 'frameReading'
-
-// heldAtStop is what a thread holds out of memory, by its walk: the held elements over the place of each frame the thread
-// was interrupted in, rather than left by a call, each read as that frame's values are. A loop that keeps elements out of
-// memory makes no call, so only such a frame stands in one, and its words hold for every frame's values.
-function heldAtStop(engine DebugEngine with H, walk FocusWalk) uses H returns HeldElements where H implements DebugHost
+// readingAtStop is what the values of the physical frame of the number are read with: its registers, what the function that it called holds of
+// the words that it gives back (wordsGivenAt), and what the thread holds out of memory, by its walk: the held elements over the place of each
+// of its frames, each read as that frame's values are, and the words that the calls of every other green thread have, which may be of places
+// that this one lent a coroutine.
+function readingAtStop(engine DebugEngine with H, walk FocusWalk, physical Count) uses H returns Reading where H implements DebugHost
 	var held = HeldElements.none()
+	var reading = Reading.framed(0)
+	var kept = FrameHolds.new()
 	var trail = walk.trail.clone()
-	var physical = 0 as Count
+	var next = 0 as Count
 	while trail.at.isSome() 'frames'
+		if next == physical then reading = kept.reading(engine, frame: trail.at.clone().unwrap(), locals: LocalsRead.every)
+		kept.hold(engine, trail: trail, own: true, view: held)
+		next = table.successor(next)
+	end 'frames'
+	match consumes programThreads(engine, most: mostWalkedGreens) 'threads'
+		some(threads) then holdGreens(engine, threads: threads, view: held)
+		none then break
+	end 'threads'
+	reading.held = held
+	return reading
+end 'readingAtStop'
+
+function holdGreens(engine DebugEngine with H, threads ProgramThreads, mutates view HeldElements) uses H where H implements DebugHost
+	for record in threads.greens 'greens'
+		var other = FrameHolds.new()
+		var on = greenTrail(engine, threads: threads, record: record)
+		while on.at.isSome() 'frames'
+			other.hold(engine, trail: on, own: false, view: view)
+		end 'frames'
+	end 'greens'
+end 'holdGreens'
+
+// LocalsRead is which locals of a frame a reading is for: every one, or the parameters alone that the function gives back in registers.
+enum LocalsRead
+	every
+	given
+end 'LocalsRead'
+
+// FrameHolds is how far a walk of a thread's frames has come: the frames behind it, the innermost first, what the function of the last
+// holds of the words that it gives back, and where the functions met save the registers of their callers.
+type FrameHolds
+	var inner as PhysicalFrames
+	var lent as Array with ProgramWord
+	var saves as KnownSaves
+
+	static function new() returns FrameHolds
+		return FrameHolds{inner: PhysicalFrames.create(0), lent: Array.create(0), saves: KnownSaves.new()}
+	end 'new'
+
+	// hold adds to what the view holds what the frame of trail does, and takes trail to the next. Of another thread's (not own), what it holds
+	// at a place that cannot be told counts only where it is of a call: its loops hide nothing of this thread's.
+	function hold(mutates self, engine DebugEngine with H, mutates trail StackTrail, own bool, mutates view HeldElements) uses H where H implements DebugHost
 		let frame = trail.at.clone().unwrap()
 		engine.frameWalk.goOn(engine.host, code: engine, trail: trail)
-		let at = physical
-		physical = table.successor(physical)
-		if not frame.top then continue 'frames'
-		let reading = frameReading(frame, physical: at, registers: walk.registers)
-		reading.hold(engine.host, reader: engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), view: held)
-	end 'frames'
-	return held
-end 'heldAtStop'
+		let offset = lookupOffset(frame, textBase: engine.frameWalk.textBase)
+		let reading = self.reading(engine, frame: frame, locals: LocalsRead.given)
+		reading.hold(engine.host, reader: engine.reader, offset: offset, hides: own and frame.top, view: view)
+		lent = wordsGivenIn(engine, offset: offset, reading: reading)
+		inner.push(frame)
+	end 'hold'
+
+	// reading is what the values of the frame that called the last are read with: the registers of a thread that stands in it, and else each
+	// register that a record of its place names, as far as it can be told (FrameWalk.registerOf).
+	function reading(mutates self, engine DebugEngine with H, frame PhysicalFrame, locals LocalsRead) uses H returns Reading where H implements DebugHost
+		let stands = frame.top and frame.registers.isSome()
+		var reading = readingOf(frame.registers.clone()) if stands else Reading.framed(frame.fp)
+		reading.lent = lent.clone()
+		if stands then return reading
+		for number in registersNamedAt(engine.reader, offset: lookupOffset(frame, textBase: engine.frameWalk.textBase), locals: locals) 'registers'
+			match consumes engine.frameWalk.registerOf(engine.host, code: engine, frame: frame, inner: inner, number: number, saves: saves) 'word'
+				some(word) then reading.kept.push(KeptRegister.make(number, word: word))
+				none then continue 'registers'
+			end 'word'
+		end 'registers'
+		return reading
+	end 'reading'
+end 'FrameHolds'
+
+// registersNamedAt are the registers, by their numbers, that the records of a code offset name: of its held elements, and of its locals.
+function registersNamedAt(reader mxdbg.MxdbgReader, offset Count, locals LocalsRead) returns project.CountList
+	var numbers = project.CountList.create(0)
+	let found = reader.functionAt(offset)
+	if not found.isSome() then return numbers
+	let f = found.unwrap()
+	for i in reader.heldAt(f, offset: offset) 'held'
+		if reader.heldBaseKind(i) == mxdbg.MxdbgLocKind.register then noteRegister(reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldBaseValue), numbers: numbers)
+		if reader.heldElementKind(i) == mxdbg.MxdbgLocKind.register then noteRegister(reader.figureAt(reader.held, i: i, field: mxdbg.MxdbgHeldElementValue), numbers: numbers)
+	end 'held'
+	let window = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+	for k in window.first upto window.stop 'locals'
+		if locals == LocalsRead.given and not mxdbg.mxdbgGivenWordOf(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags)).isSome() then continue 'locals'
+		if reader.localKind(k) == mxdbg.MxdbgLocKind.register and holdsAt(reader, k: k, offset: offset) then noteRegister(reader.figureAt(reader.locals, i: k, field: mxdbg.MxdbgLocalLocValue), numbers: numbers)
+	end 'locals'
+	return numbers
+end 'registersNamedAt'
+
+function noteRegister(value mxdbg.MxdbgRecordFigure, mutates numbers project.CountList)
+	if value >= 0 and not numbers.contains(value as Count) then numbers.push(value as Count)
+end 'noteRegister'
 
 // FrameFocus is the frame print and locals read values at: the locals it reads, the name a backtrace gives it, and what its
 // values are read with.
@@ -451,26 +530,24 @@ type FrameFocus
 	end 'make'
 end 'FrameFocus'
 
-// FocusWalk is the walk `frame` numbers and print and locals read in: its trail, the registers of its top frame where
-// an OS thread holds them, and the logical frame read where `frame` selected none.
+// FocusWalk is the walk `frame` numbers and print and locals read in: its trail, and the logical frame read where `frame` selected none.
 type FocusWalk
 	var trail as StackTrail
-	var registers as Option with RegisterFile
 	var unselected as FrameChoice
 	var view as StopView
 
-	static function make(consumes trail StackTrail, consumes registers Option with RegisterFile, consumes unselected FrameChoice, consumes view StopView) returns FocusWalk
-		return FocusWalk{trail: trail, registers: registers, unselected: unselected, view: view}
+	static function make(consumes trail StackTrail, consumes unselected FrameChoice, consumes view StopView) returns FocusWalk
+		return FocusWalk{trail: trail, unselected: unselected, view: view}
 	end 'make'
 
 	static function empty() returns FocusWalk
-		return FocusWalk.make(StackTrail.none(), registers: Option.none, unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
+		return FocusWalk.make(StackTrail.none(), unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
 	end 'empty'
 end 'FocusWalk'
 
 // stoppedWalk is the stopped thread's walk, read at its top frame where `frame` selected none.
 function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk where H implements DebugHost
-	return FocusWalk.make(threadTrail(engine, thread: engine.thread), registers: engine.registers(), unselected: FrameChoice.numbered(0), view: engine.view.clone())
+	return FocusWalk.make(threadTrail(engine, thread: engine.thread), unselected: FrameChoice.numbered(0), view: engine.view.clone())
 end 'stoppedWalk'
 
 // greenWalk is a green thread's walk, read where `frame` selected none at its innermost frame in the program's own code; one
@@ -483,11 +560,7 @@ function greenWalk(engine DebugEngine with H, id Count) uses H returns FocusWalk
 end 'greenWalk'
 
 function walkOf(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns FocusWalk where H implements DebugHost
-	let runner = threads.runner(record.address)
-	var registers as Option with RegisterFile
-	registers = Option.none
-	if runner.isSome() then registers = engine.host.registers(runner.unwrap())
-	return FocusWalk.make(greenTrail(engine, threads: threads, record: record), registers: registers, unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
+	return FocusWalk.make(greenTrail(engine, threads: threads, record: record), unselected: FrameChoice.ofProgram, view: StopView.hiding(0))
 end 'walkOf'
 
 // frameIn is the logical frame of a walk that a choice names.
@@ -495,14 +568,21 @@ function frameIn(engine DebugEngine with H, walk FocusWalk, choice FrameChoice) 
 	return chosenFrame(engine.frameWalk, memory: engine.host, code: engine, trail: walk.trail.clone(), view: walk.view, choice: choice)
 end 'frameIn'
 
+// wordsGivenIn is wordsGivenAt of the function that holds the offset, and none outside every function.
+function wordsGivenIn(engine DebugEngine with H, offset Count, reading Reading) uses H returns Array with ProgramWord where H implements DebugHost
+	return match engine.reader.functionAt(offset) 'func'
+		some(f) gives wordsGivenAt(engine.host, reader: engine.reader, func: f, offset: offset, reading: reading)
+		none gives Array.create(0)
+	end 'func'
+end 'wordsGivenIn'
+
 // frameFocus is the focus of a walk's logical frame. An inlined frame shares its physical
-// frame's reading: the walk's registers at its top frame where an OS thread holds them, and else its frame pointer alone.
+// frame's reading.
 function frameFocus(engine DebugEngine with H, walk FocusWalk, chosen ChosenFrame) uses H returns FrameFocus where H implements DebugHost
 	let logical = chosen.logical.clone()
 	let offset = lookupOffset(chosen.frame, textBase: engine.frameWalk.textBase)
 	let f = engine.reader.functionAt(offset).unwrap()
-	var reading = frameReading(chosen.frame, physical: logical.physical, registers: walk.registers)
-	reading.held = heldAtStop(engine, walk: walk)
+	let reading = readingAtStop(engine, walk: walk, physical: logical.physical)
 	let place = walk.view.place.clone() if logical.physical == 0 else Option.none as Option with Count
 	return FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone(), place: place), functionName: logical.frame.functionName.clone(), reading: reading)
 end 'frameFocus'

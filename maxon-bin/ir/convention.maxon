@@ -92,20 +92,21 @@ end 'funcSignature'
 
 // funcSignatureIn is funcSignature read through a module's slots of the tables.
 function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, fid ast.FuncID, mutates wide table.WideArgs) returns FloatSignature
+	let entry = ast.funcEntry(ft, funcReads: funcReads, f: fid)
 	var args = table.noArgs
 	var strings = table.noArgs
-	let first = ast.leadingParams(ast.funcEntry(ft, funcReads: funcReads, f: fid))
-	let places = try first + ast.funcEntry(ft, funcReads: funcReads, f: fid).params.count() otherwise panic("ir: too many parameters")
-	if ast.funcEntry(ft, funcReads: funcReads, f: fid).hasReceiver 'receiver'
+	let first = ast.leadingParams(entry)
+	let places = try first + entry.params.count() otherwise panic("ir: too many parameters")
+	if entry.hasReceiver 'receiver'
 		// A receiver is never a float to the convention: a call through an interface value passes the value its box holds
 		// as a word, not knowing its type, so every call of a method passes a float receiver as one.
-		let owner = ast.funcEntry(ft, funcReads: funcReads, f: fid).ownerTy
+		let owner = entry.ownerTy
 		let byAddress = takesSelfByAddressOf(tt, reads: reads, b: p.builtins, ft: ft, funcReads: funcReads, f: fid)
 		if not byAddress and ast.heldAsString(tt, reads: reads, t: owner) then strings = table.withArg(strings, place: 0, places: places, wide: wide)
 	end 'receiver'
-	for i in 0 upto ast.funcEntry(ft, funcReads: funcReads, f: fid).params.count() 'params'
-		let conv = ast.funcEntry(ft, funcReads: funcReads, f: fid).paramAt(i).conv
-		let ty = ast.funcEntry(ft, funcReads: funcReads, f: fid).paramTypeAt(i)
+	for i in 0 upto entry.params.count() 'params'
+		let conv = entry.paramAt(i).conv
+		let ty = entry.paramTypeAt(i)
 		if passesFloatIn(tt, reads: reads, conv: conv, t: ty) 'float'
 			args = table.withArg(args, place: try first + i otherwise panic("ir: too many parameters"), places: places, wide: wide)
 		end 'float'
@@ -113,8 +114,8 @@ function funcSignatureIn(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft
 			strings = table.withArg(strings, place: try first + i otherwise panic("ir: too many parameters"), places: places, wide: wide)
 		end 'string'
 	end 'params'
-	let lends = ast.funcEntry(ft, funcReads: funcReads, f: fid).result == ast.ResultConv.resultBorrowed
-	let retTy = ast.funcEntry(ft, funcReads: funcReads, f: fid).retTy
+	let lends = entry.result == ast.ResultConv.resultBorrowed
+	let retTy = entry.retTy
 	// A place lent to be changed is the address of its word, whatever it holds.
 	let address = lendsByAddressOf(p, ft: ft, funcReads: funcReads, f: fid)
 	return FloatSignature.make(args, result: not lends and ast.isFloatType(tt, reads: reads, t: retTy)).withStrings(strings, givesString: not address and ast.heldAsString(tt, reads: reads, t: retTy))

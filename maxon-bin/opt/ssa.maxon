@@ -67,6 +67,11 @@ export type Ssa
 	var ownedInstr as Array with Count
 	var ownedBlock as Array with Count
 	var ownedSlot as Array with Count
+	// Whether the function takes a word that a call gives back, and then, by register, which are those words, and by slot,
+	// whether one is stored to it.
+	var takesWords as bool
+	var takenWord as Array with bool
+	var lent as Array with bool
 	var stack as Array with Count
 	var cursor as Array with Count
 	var heights as Array with Count
@@ -114,7 +119,7 @@ export type Ssa
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), joined: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
+		return Ssa{ownedInstr: Array.create(0), ownedBlock: Array.create(0), ownedSlot: Array.create(0), takesWords: false, takenWord: Array.create(0), lent: Array.create(0), analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), pinned: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: table.Csr.new(), defSegs: table.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: table.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeros: ir.RegList.create(0), retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), partSlots: Array.create(0), splitJoins: SplitJoins.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0), asked: Array.create(0), joined: Array.create(0), staleBlock: Array.create(0), staleSlot: Array.create(0), staleByBlock: table.Csr.new(), namesakes: Namesakes.new(), unassigned: Unassigned.new()}
 	end 'new'
 
 	function keepPart(mutates self, slot Count)
@@ -174,9 +179,33 @@ export type Ssa
 		namesakes.begin(f, names: names, promotable: promotable)
 		unassigned.begin(f, names: names, promotable: promotable, definitions: definitions, flow: analysis.flow, namesakes: namesakes, paramBlock: paramBlock, paramSlot: paramSlot)
 		self.rename(f)
+		if takesWords then self.lengthenLent(f)
 		if f.keepsSpans then self.nameValues(f, promotes: true, swept: swept)
 		self.compact(f)
 	end 'constructOne'
+
+	// lengthenLent records as lengthened every value of a promoted slot that takes a word a call gives back: the program as
+	// written had that variable in memory across the call, so a hot loop with no room for it reloads it before E5001 is
+	// decided (ir.IrFunction.lengthened). It reads the stores that renaming removed, so it runs before compaction.
+	function lengthenLent(mutates self, mutates f ir.IrFunction)
+		ir.flagDefined(f, op: ir.Opcode.opTakeWord, flags: takenWord)
+		ir.resetFlags(lent, n: f.slots.count())
+		for k in 0 upto f.instrs.count() 'taking'
+			let x = f.instrAt(k)
+			if x.op != ir.Opcode.opStoreSlot then continue 'taking'
+			let src = ir.storeSlotSrc(x)
+			if src != ir.noReg and table.itemAt(takenWord, at: ir.regIndex(src)) then table.setItemAt(lent, at: ir.storeSlotSlot(x), value: true)
+		end 'taking'
+		for k in 0 upto f.instrs.count() 'stored'
+			let x = f.instrAt(k)
+			if x.op != ir.Opcode.opStoreSlot or table.itemAt(keep, at: k) then continue 'stored'
+			let src = ir.storeSlotSrc(x)
+			if src != ir.noReg and table.itemAt(lent, at: ir.storeSlotSlot(x)) then f.lengthen(src)
+		end 'stored'
+		for k in 0 upto paramReg.count() 'params'
+			if table.itemAt(lent, at: table.itemAt(paramSlot, at: k)) then f.lengthen(paramReg.get(k))
+		end 'params'
+	end 'lengthenLent'
 
 	// nameValues gives each binding of the source its values, once renaming has read every store through the values it
 	// stores: the value each store to its promoted slot stores (the stores renaming removed, which keep the slot's first
@@ -257,12 +286,14 @@ export type Ssa
 	// classify finds the slots that are promoted, numbers the others from 0, and says whether any is promoted.
 	function classify(mutates self, f ir.IrFunction) returns bool
 		let n = f.slots.count()
+		takesWords = false
 		ir.resetFlags(promotable, n: n)
 		for v in 0 upto n 'all'
 			try promotable.set(v, value: true) otherwise panic("promotable: index out of range")
 		end 'all'
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opTakeWord then takesWords = true
 			if not ir.instrNamesSlot(x) then continue 'instrs'
 			let v = ir.instrSlot(x)
 			// slotInstr replaces the instruction of a promoted slot outright, so each of its registers becomes the slot's value.
@@ -700,6 +731,8 @@ export type Ssa
 			opStr or
 			opDatum or
 			opLoadParam or
+			opGiveWord or
+			opTakeWord or
 			opLazyArg or
 			opLazyRead or
 			opLazyRelease or

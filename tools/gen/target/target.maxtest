@@ -6,7 +6,7 @@ let smallTarget = "target\ttoy\tyes\t16\tsp\tc\t-\tsp\nregisters\ttoy\tgeneral\t
 
 let smallInternal = "convention\ttoy\t-\tinternal\ta\tv0\tb\tv0\t-\t-\t-\t0\tregisters\t@kept\ta b v0\tthe toy's own\n"
 
-let smallSystem = "system\ttoy\tlinux\tfsWord\tyes\n"
+let smallSystem = "system\ttoy\tlinux\tfsWord\t-\tyes\n"
 
 let smallHost = "convention\ttoy\tlinux\thost\ta\t-\tb\t-\t-\t-\t-\t0\tregisters\tc v1\ta b v0\tthe toy's host\n"
 
@@ -22,7 +22,7 @@ let bareOs = "os\tbox\tBox\twasm\tcomponents\t.wasm\tTMPDIR\tHOME\t-\t255\n"
 
 let bareTarget = "target\tbare\tyes\t-\t-\t-\t-\t-\n"
 
-let bareSystem = "system\tbare\tbox\t-\tyes\n"
+let bareSystem = "system\tbare\tbox\t-\t-\tyes\n"
 
 // bareTable is the small table with a compiled target that has no register file, on a system of its own.
 function bareTable() returns String
@@ -62,11 +62,25 @@ test 'a small table generates its target model and its declarations'
 	if not regs.contains("\t\tlinux gives toyLinuxSyscallNumber\n") then panic("the system call's number by system: {regs}")
 	if regs.contains("toyInternalShadowBytes") or regs.contains("toyHostArg(") then panic("a helper no row asks for: {regs}")
 	if not regs.contains("\t\tlinux gives ToyThreadContext.fsWord\n") then panic("the thread's context: {regs}")
+	if not model.contains("function wordResultsOf(target Target) returns Count\n\treturn 0\n") then panic("a system of no word results: {model}")
 end 'a small table generates its target model and its declarations'
+
+test 'the word results of a system are counted for the model and named for the backend'
+	let outs = try generate(smallTable().replace("\tfsWord\t-\t", with: "\tfsWord\ta\t"), helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+		panic("the small table: {error.text()}")
+	end 'refused'
+	let model = fixture.outputCode(outs, path: "maxon-bin/ast/targets_gen.maxon")
+	if not model.contains("\tif target.arch == TargetArch.toy and target.system == TargetSystem.linux then return 1\n\treturn 0\n") then panic("the count: {model}")
+	let regs = fixture.outputCode(outs, path: "maxon-bin/backend/regs_toy_gen.maxon")
+	if not regs.contains("\t\t0 gives target.ToyRegister.a\n\t\tdefault panic") or not regs.contains("\t\tlinux gives toyLinuxWordResult(index)\n") then panic("the register: {regs}")
+	for name in ["b", "c", "v0"] 'names'
+		Expect.contains(tableProblem(smallTable().replace("\tfsWord\t-\t", with: "\tfsWord\t{name}\t")), needle: "the word result {name} is no register of its own", message: "a register that a result is in, one that a call keeps and a vector one")
+	end 'names'
+end 'the word results of a system are counted for the model and named for the backend'
 
 test 'a row the table cannot read is refused at its line'
 	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":10: \"frob\" is none of its column's words", message: "an unknown kind")
-	Expect.contains(tableProblem("{smallTable()}system\ttoy\tlinux\n"), needle: "a system row has 5 tab-separated columns, found 3", message: "a short row")
+	Expect.contains(tableProblem("{smallTable()}system\ttoy\tlinux\n"), needle: "a system row has 6 tab-separated columns, found 3", message: "a short row")
 	Expect.contains(tableProblem("{smallTable()}registers\tnone\tgeneral\tx\n"), needle: "none is no target", message: "a row of no target")
 	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallInternal}{smallHost}"), needle: "toy has no system row of linux", message: "a convention of a system the target does not run")
 	Expect.contains(tableProblem("{smallOs}{smallTarget}{smallSystem}{smallHost}{smallSyscall}"), needle: "toy has no internal convention", message: "no internal convention")
@@ -85,7 +99,7 @@ test 'a row the table cannot read is refused at its line'
 		panic("a hex number: {error.text()}")
 	end 'refused'
 	if hex.count() == 0 then panic("a hex number makes no file")
-	Expect.contains(tableProblem(smallTable().replace("\tfsWord\tyes\n", with: "\tfsWord\tsure\n")), needle: ":7: \"sure\" is none of its column's words: write yes or no", message: "a choice of neither word")
+	Expect.contains(tableProblem(smallTable().replace("\tfsWord\t-\tyes\n", with: "\tfsWord\t-\tsure\n")), needle: ":7: \"sure\" is none of its column's words: write yes or no", message: "a choice of neither word")
 	Expect.contains(tableProblem(smallTable().replace("\tgeneral\t", with: "\tspecial\t")), needle: ":3: \"special\" is none of its column's words: write general or vector", message: "a register file of neither word")
 end 'a row the table cannot read is refused at its line'
 
@@ -95,6 +109,8 @@ test 'a target whose table contradicts itself is refused in the words of the gen
 	Expect.contains(tableProblem(smallTable().replace("\tfsWord\t", with: "\t-\t")), needle: "toy on Linux: no ThreadContext", message: "no thread context")
 	Expect.contains(tableProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\tz")), needle: "toy: z is no register", message: "an unknown register")
 	Expect.contains(tableProblem(smallTable().replace("internal\ta\tv0\tb", with: "internal\ta\tv0\t-")), needle: "toy: - is no register", message: "no result register")
+	let cells = "a target with registers names those of its word results, and one with none says how many there are"
+	Expect.contains(tableProblem(smallTable().replace("\tfsWord\t-\t", with: "\tfsWord\t2\t")), needle: "toy on Linux: {cells}", message: "a count of a target with registers")
 end 'a target whose table contradicts itself is refused in the words of the generator'
 
 test 'a target with no register file writes no declarations and a panic where the register files are read'
@@ -115,6 +131,17 @@ test 'a target with no register file writes no declarations and a panic where th
 	let regs = fixture.outputCode(outs, path: "maxon-bin/backend/regs_toy_gen.maxon")
 	if not regs.contains("\t\tbox gives panic(\"backend: toy runs no Box\")\n") then panic("a system the other target does not run: {regs}")
 end 'a target with no register file writes no declarations and a panic where the register files are read'
+
+test 'a target with no register file says how many word results it has'
+	let counted = bareTable().replace("system\tbare\tbox\t-\t-", with: "system\tbare\tbox\t-\t2")
+	let outs = try generate(counted, helpers: fixture.helpers(smallHelperRows)) otherwise (error) 'refused'
+		panic("the table with counted words: {error.text()}")
+	end 'refused'
+	let model = fixture.outputCode(outs, path: "maxon-bin/ast/targets_gen.maxon")
+	if not model.contains("\tif target.arch == TargetArch.bare and target.system == TargetSystem.box then return 2\n") then panic("the count: {model}")
+	let named = tableProblem(bareTable().replace("system\tbare\tbox\t-\t-", with: "system\tbare\tbox\t-\ta"))
+	Expect.contains(named, needle: "bare on Box: a target with registers names those of its word results", message: "a register of a target with none")
+end 'a target with no register file says how many word results it has'
 
 test 'a target with no register file is refused where it names registers or conventions'
 	Expect.contains(tableProblem(bareTable().replace("target\tbare\tyes\t-\t-", with: "target\tbare\tyes\t16\t-")), needle: "bare: a target with no registers has no stack alignment, stack, frame, link or reserved register", message: "an alignment")

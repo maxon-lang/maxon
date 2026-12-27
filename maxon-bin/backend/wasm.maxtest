@@ -304,6 +304,31 @@ test 'wasm a function that throws returns its error as a third word, and the cal
 	expectWasmHex(calling.asm.code, expected: "034002400240024020080e03000102020b42042100200010808080800021011a210220014200520440410121080c0305410221080c030b0b200242000f0b42012103200342000f0b00", label: "main")
 end 'wasm a function that throws returns its error as a third word, and the call of it takes the word'
 
+// These options have the test below emit, in a second process of this executable, a function that is refused, which ends that process.
+let keepsWordOption = "keeps-the-word-of-its-parameter"
+
+let leavesWordOption = "leaves-the-word-that-a-call-gives-back"
+
+// emitWithoutWord emits a function that changes one word and does not give it back, or, where calls says so, one that calls it and does not
+// take the word back.
+function emitWithoutWord(calls bool)
+	var p = wasmProject()
+	let keeper = ir.interpFunction(p, name: "keeper", convs: ir.ConvList from [ast.Convention.convMutates])
+	if not calls 'keeps'
+		_ = unitOf(p, f: addOneFunction(keeper))
+		return
+	end 'keeps'
+	let caller = addFunction(p, name: "caller", errTy: ast.noType)
+	_ = unitOf(p, f: callerFunction(caller, callee: keeper))
+end 'emitWithoutWord'
+
+test 'wasm a word that its function does not give back, or that the caller does not take, ends the compile'
+	if table.startedWith(keepsWordOption) then emitWithoutWord(false)
+	if table.startedWith(leavesWordOption) then emitWithoutWord(true)
+	table.expectPanicOfSecondRun(keepsWordOption, expected: "does not give back the words of its declaration")
+	table.expectPanicOfSecondRun(leavesWordOption, expected: "does not take back the words that a call of it gives")
+end 'wasm a word that its function does not give back, or that the caller does not take, ends the compile'
+
 // linkedComponent is the image of a program of one function, main, which returns 42 by way of arithmetic, linked as the driver
 // links it for WebAssembly, with a runtime of stand-ins.
 function linkedComponent() returns ByteArray

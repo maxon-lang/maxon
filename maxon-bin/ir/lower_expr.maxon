@@ -823,14 +823,14 @@ function visitNameExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		let code = ast.constantCode(p, ms: ms, typing: p.typingAt(l.mi), site: e, ref: name.decl)
 		return valueIn(l, p: p, ms: ms, site: Option.some(e), code: code)
 	end 'const'
-	if name.kind == ast.NameKind.nameFunc then return functionValue(l, fn: name.func)
+	if name.kind == ast.NameKind.nameFunc then return functionValue(l, p: p, ms: ms, fn: name.func)
 	panic("lower: unresolved name '{ast.nameExprName(p.moduleAt(l.mi).tree, id: e)}'")
 end 'visitNameExpr'
 
 // localRead is the value of the local id that the expression e reads.
 function localRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, id ast.LocalID, e ast.NodeID) returns Reg
 	let loc = localEntry(p, module: l.fnModule, id: id)
-	if not loc.isParam then return ownedRead(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: e)
+	if not loc.isParam or isWord(l, local: loc) then return ownedRead(l, p: p, ms: ms, slot: slotOf(l, e: loc), e: e)
 	if loc.isLazy then return lazyRead(l, p: p, ms: ms, loc: loc)
 	if loc.isCapture and not isByRef(l, local: loc) then return captureRead(l, p: p, ms: ms, loc: loc)
 	if not isByRef(l, local: loc) 'byValue'
@@ -1256,6 +1256,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 	let err = errorRegOf(l, p: p, ms: ms, errTy: errTy)
 	fillPlaces(l, mark: places)
 	emitCallOf(l, p: p, ms: ms, c: c, iface: iface, dst: dst, target: target, args: argsSince(l, base: base), err: err)
+	if iface != ast.noType then markAddressed(l, p: p, ms: ms, c: c)
 	// What the callee wrote to an element before it failed stays written, as it would through the element's own address.
 	writeBack(l, p: p, ms: ms, mark: places)
 	if err != noReg 'throwing'
@@ -1264,7 +1265,7 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		continueUnlessThrown(l, p: p, ms: ms, err: err, t: errTy, at: c.node)
 	end 'throwing'
 	// Only a call that returned gave its sets arguments their values.
-	defineSetArguments(l, p: p, c: c)
+	defineSetArguments(l, p: p, c: c, base: base, stores: iface == ast.noType and err == noReg)
 	popArgs(l, n: base)
 	if loads then return lentValueAt(l, p: p, ms: ms, addr: dst, t: exprType(p, module: l.module, node: node))
 	if dst == noReg then return konst(l, value: 0 as Word)
@@ -1395,7 +1396,8 @@ function visitCallExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		pushResultArea(l, p: p, ms: ms, args: args, t: result)
 		fillPlaces(l, mark: places)
 		emitValueCall(l, p: p, ms: ms, dst: dst, target: closure, t: fnTy, args: args)
-		defineSetArguments(l, p: p, c: c)
+		markAddressed(l, p: p, ms: ms, c: c)
+		defineSetArguments(l, p: p, c: c, base: base, stores: false)
 		popArgs(l, n: base)
 		writeBack(l, p: p, ms: ms, mark: places)
 		if dst == noReg then return konst(l, value: 0 as Word)

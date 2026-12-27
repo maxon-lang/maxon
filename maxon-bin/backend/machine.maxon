@@ -445,15 +445,38 @@ function implicitUses(x MInstr, fn MirFunction) returns RegMask
 	end 'kind'
 end 'implicitUses'
 
-// returnUses are the registers a return of fn reads: its result's (both of a String's words), and its error's when it
-// throws.
+// returnUses are the registers a return of fn reads: its result's (both of a String's words), those of the words it gives back
+// beside it, and its error's when it throws.
 function returnUses(x MInstr, fn MirFunction) returns RegMask
 	if not isReturn(x.form) then return 0
-	var result = regBit(internalResult(fn.arch, float: fn.floatResult))
+	var result = regBit(internalResult(fn.arch, float: fn.floatResult)) or fn.wordResults
 	if fn.stringResult then result = result or regBit(internalSecondResultOf(fn.arch))
 	if fn.canThrow then return result or regBit(internalErrorOf(fn.arch))
 	return result
 end 'returnUses'
+
+// wordResult is the register of the word at index of those that a function gives back beside its result (ir.WordPlan).
+export function wordResult(arch ast.TargetArch, system ast.TargetSystem, index Count) returns target.RegNum
+	return match arch 'arch'
+		x64 gives regNumOf(x64WordResult(system, index: index))
+		arm64 gives arm64RegNumOf(arm64WordResult(system, index: index))
+		wasm32 gives panic("backend: wasm32 has no registers")
+	end 'arch'
+end 'wordResult'
+
+// wordResultCount is how many there are at most.
+function wordResultCount(arch ast.TargetArch, system ast.TargetSystem) returns Count
+	return ast.wordResultsOf(ast.Target.make(arch, system: system))
+end 'wordResultCount'
+
+// wordResultRegs are the registers of the first count of them.
+function wordResultRegs(arch ast.TargetArch, system ast.TargetSystem, count Count) returns RegMask
+	var registers = 0 as RegMask
+	for i in 0 upto count 'words'
+		registers = registers or regBit(wordResult(arch, system: system, index: i))
+	end 'words'
+	return registers
+end 'wordResultRegs'
 
 // implicitDefs are the registers an instruction writes that no operand names: a form's fixed results and clobbers,
 // and what a call's convention does not keep. A value live across the instruction may not be in one of them.

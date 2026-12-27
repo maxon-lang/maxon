@@ -21,12 +21,13 @@ type Splicer
 	var headSpans as ir.SpanList
 	var tailSpans as ir.SpanList
 	// moves carries the anchors of the function's own blocks (ir.AnchorMoves): owning is whether the instructions pushed are
-	// the own block ownBlock's, the next at ownOffset, until its last block ends, and copying whether a copy is being made,
+	// the own block ownBlock's, which start at ownFirst, the next at ownOffset, until its last block ends, and copying whether a copy is being made,
 	// from open to startResume, whose instructions are not.
 	var moves as ir.AnchorMoves
 	var owning as bool
 	var copying as bool
 	var ownBlock as Count
+	var ownFirst as Count
 	var ownOffset as Count
 	// copied carries the anchors of the callee being copied, from relocate to startResume, and copiedBlock is the block of
 	// the callee being copied.
@@ -34,19 +35,24 @@ type Splicer
 	var copiedBlock as Count
 	var edge as ir.RegList
 	// The copy being made (open, enterCopy): where its origins start among the function's and its inline site, the call's
-	// result and error registers, the zeros its throws and returns pass for the one of them that is not there, and the block
-	// its exits go to.
+	// result and error registers, the registers of the words that the call takes back (takes), the zeros its throws and returns pass
+	// for the one of the first two that is not there, and the block its exits go to.
 	var copy as ir.InlineCopy
 	// The arguments of the call being copied, by parameter, where the function keeps spans.
 	var arguments as ir.RegList
 	var dst as ir.Reg
 	var err as ir.Reg
+	var taken as ir.RegList
+	// lent are the variables of the source whose words the call takes back, by the entries (ir.DebugEntry.lent) that lentAt lists of
+	// the function's own.
+	var lent as ir.LentWords
+	var lentAt as project.CountList
 	var noValue as ir.Reg
 	var noError as ir.Reg
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownFirst: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, taken: ir.RegList.create(0), lent: ir.LentWords.create(0), lentAt: project.CountList.create(0), noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -60,7 +66,13 @@ type Splicer
 		tailSpans.clear()
 		owning = false
 		copying = false
-		if keepsSpans then moves.begin(f)
+		lent.clear()
+		lentAt.clear()
+		if not keepsSpans then return
+		moves.begin(f)
+		for i in 0 upto f.debug.count() 'lent'
+			if f.debugAt(i).kind == ir.DebugKind.debugLent and not f.debugAt(i).byRef and f.debugAt(i).block != ir.noAnchor then lentAt.push(i)
+		end 'lent'
 	end 'begin'
 
 	// startOwn makes the own block b of f the block being written.
@@ -71,6 +83,7 @@ type Splicer
 		writingFirst = head.count()
 		owning = true
 		ownBlock = b
+		ownFirst = f.blockAt(b).first
 		ownOffset = 0
 	end 'startOwn'
 
@@ -139,6 +152,32 @@ type Splicer
 	function nextBlock() returns Count
 		return try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
 	end 'nextBlock'
+
+	// takes has the block after the copy of the call at k of f, which is opened next, take the words that the call takes back as
+	// parameters. The driver passes over their instructions once the copy is made (skipTaken).
+	function takes(mutates self, mutates f ir.IrFunction, k Count)
+		if taken.count() > 0 then taken.clear()
+		if lent.count() > 0 then lent.clear()
+		let count = ir.takenAfter(f, k: k)
+		if count == 0 then return
+		for i in 0 upto count 'words'
+			taken.push(f.instrAt(try k + 1 + i otherwise panic("opt: a function with more instructions than memory")).dst)
+		end 'words'
+		let behind = try k + 1 + count - ownFirst otherwise panic("opt: a call before its block")
+		for i in lentAt 'lent'
+			if f.debugAt(i).block != ownBlock or f.debugAt(i).offset < behind or takesWord(f, first: ownFirst, from: behind, to: f.debugAt(i).offset) then continue 'lent'
+			if not f.debugAt(i).released then lent.push(ir.LentWord.make(ir.takeWordParam(f.instrAt(try k + 1 + f.debugAt(i).param otherwise panic("opt: a word past memory"))), binding: f.debugAt(i).binding))
+			ir.dropEntry(f, i: i)
+		end 'lent'
+	end 'takes'
+
+	// skipTaken passes over the takewords of the call at k, which was copied, and gives the last instruction passed.
+	function skipTaken(mutates self, k Count) returns Count
+		for _ in 0 upto taken.count() 'words'
+			self.skipOwn()
+		end 'words'
+		return try k + taken.count() otherwise panic("opt: a function with more instructions than memory")
+	end 'skipTaken'
 
 	// open starts the copy of callee in place of call, whose span is span, and gives the names in f of the registers of
 	// callee that read its parameters (paramNames).
@@ -224,10 +263,11 @@ type Splicer
 		self.push(x, span: ir.movedSpan(ir.spanAt(callee, k: k), base: copy.origins))
 	end 'copyInstr'
 
-	// copyBlock puts copies of the instructions of callee's block j but its reads of parameters, relocated by at, at the end of
-	// the block being written.
+	// copyBlock puts copies of the instructions of callee's block j but its reads of parameters and the words it gives back,
+	// relocated by at, at the end of the block being written.
 	function copyBlock(mutates self, callee ir.IrFunction, j Count, at ir.Relocation)
-		for k in callee.blockAt(j).first upto callee.blockAt(j).endAt 'instrs'
+		let stop = callee.blockAt(j).endAt if taken.count() == 0 else ir.firstGiven(callee, b: j)
+		for k in callee.blockAt(j).first upto stop 'instrs'
 			if callee.instrAt(k).op != ir.Opcode.opLoadParam then self.copyInstr(callee, k: k, at: at)
 		end 'instrs'
 	end 'copyBlock'
@@ -238,33 +278,48 @@ type Splicer
 		var t = callee.blockAt(j).term.clone()
 		ir.relocateTerm(t, at: at)
 		if t.kind == ir.TermKind.termRet 'ret'
-			t = self.resumeEdge(f, value: ir.retValue(t), error: noError)
+			t = self.resumeEdge(f, value: ir.retValue(t), error: noError, callee: callee, j: j, at: at)
 		end 'ret' else if t.kind == ir.TermKind.termThrow 'throw'
-			t = self.resumeEdge(f, value: noValue, error: ir.throwErr(t))
+			t = self.resumeEdge(f, value: noValue, error: ir.throwErr(t), callee: callee, j: j, at: at)
 		end 'throw'
 		if keepsSpans then copied.close(j, block: self.writingBlock(), to: self.writingOffset())
 		self.endBlock(f, t: ir.withSpan(t, span: ir.movedSpan(ir.termSpanAt(callee, b: j), base: copy.origins)))
 	end 'endCopied'
 
-	// resumeEdge is the jump from a copy's exit to the block after it, which passes value to the call's result and error to
-	// its error, each where the call has one.
-	function resumeEdge(mutates self, mutates f ir.IrFunction, value ir.Reg, error ir.Reg) returns ir.Term
+	// resumeEdge is the jump from the copy of callee's exit j, relocated by at, to the block after the copy, which passes value to
+	// the call's result and error to its error, each where the call has one, and the words that callee gives back there.
+	function resumeEdge(mutates self, mutates f ir.IrFunction, value ir.Reg, error ir.Reg, callee ir.IrFunction, j Count, at ir.Relocation) returns ir.Term
 		edge.clear()
 		if dst != ir.noReg then edge.push(value)
 		if err != ir.noReg then edge.push(error)
+		if taken.count() > 0 then self.passWords(callee, j: j, at: at)
 		let start = f.args.count()
 		f.args.append(edge.clone())
 		return ir.newJumpWith(ir.blockOf(resume), argsStart: ir.indexOf(start), argsCount: ir.indexOf(edge.count()))
 	end 'resumeEdge'
 
-	// startResume ends the copy of callee, relocated by at: it makes the block after the copy, which takes the call's result
-	// and error, the block being written. Where f keeps spans, callee's locals go with the copy, declared by its inline site.
+	// passWords adds to edge the words that the copy of callee's exit j, relocated by at, gives the call.
+	function passWords(mutates self, callee ir.IrFunction, j Count, at ir.Relocation)
+		var words = 0 as Count
+		for k in ir.firstGiven(callee, b: j) upto callee.blockAt(j).endAt 'words'
+			edge.push(ir.renamedReg(at.names, r: ir.giveWordSrc(callee.instrAt(k))))
+			words = words + 1
+		end 'words'
+		if words != taken.count() then panic("opt: a call takes {taken.count()} words back from a function that gives {words}")
+	end 'passWords'
+
+	// startResume ends the copy of callee, relocated by at: it makes the block after the copy, which takes the call's result,
+	// its error and its words, the block being written. Where f keeps spans, callee's locals go with the copy, declared by its
+	// inline site.
 	function startResume(mutates self, mutates f ir.IrFunction, callee ir.IrFunction, at ir.Relocation)
-		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, places: copied)
+		if keepsSpans then ir.carryLocals(f, callee: callee, at: at, copy: copy, arguments: arguments, lent: lent, places: copied)
 		copying = false
 		let params = f.blockParams.count()
 		if dst != ir.noReg then f.blockParams.push(dst)
 		if err != ir.noReg then f.blockParams.push(err)
+		for r in taken 'words'
+			f.blockParams.push(r)
+		end 'words'
 		self.startAdded(try resume - ownBlocks otherwise panic("opt: a block before the function's own"), params: params, count: f.blockParams.count() - params)
 	end 'startResume'
 
@@ -286,6 +341,14 @@ type Splicer
 		end 'spans'
 	end 'finish'
 end 'Splicer'
+
+// takesWord is whether a call takes a word back between the offsets from and to of the block of f that starts at first.
+function takesWord(f ir.IrFunction, first Count, from Count, to Count) returns bool
+	for offset in from upto to 'instrs'
+		if f.instrAt(try first + offset otherwise panic("opt: an instruction past memory")).op == ir.Opcode.opTakeWord then return true
+	end 'instrs'
+	return false
+end 'takesWord'
 
 // paramNames are the names in f of the registers of callee that read its parameters, the arguments that call passes,
 // and noReg for every other register.

@@ -154,7 +154,8 @@ export type Optimizer
 	end 'lap'
 
 	// checked ends the phase, which changed f: it charges its time, and stops the compile where it left an owned value of f, or
-	// of a body in it, lost or taken twice, or a definition of debug that strays (ir.strayDefinitions).
+	// of a body in it, lost or taken twice, a word that a call or a way out passes parted from it (ir.partedWords), or a definition
+	// of debug that strays (ir.strayDefinitions).
 	function checked(mutates self, f ir.IrFunction, phase OptPhase)
 		self.lap(phase)
 		if not verifies then return
@@ -162,6 +163,8 @@ export type Optimizer
 			some(text) then panic("opt: {text}")
 			none then break
 		end 'fault'
+		let parted = ir.partedWords(f)
+		if parted.count() > 0 then panic("opt: {ownership.nameOf(f)} after the phase {phase.name}:\n  {parted.joined(separator: "\n  ")}")
 		let strayed = ir.strayDefinitions(f, flow: debugFlow)
 		if strayed.count() > 0 then panic("opt: {ownership.nameOf(f)} after the phase {phase.name}:\n  {strayed.joined(separator: "\n  ")}")
 		self.lap(OptPhase.ownership)
@@ -244,13 +247,21 @@ end 'inShares'
 // has to be last: a pass that changed the blocks past it, before the source form ends, would have the two forms of a
 // function number them apart.
 function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
-	// The copies of expanded functions that mutate a local reach it through its address, as the inliner's copies do, and
-	// SSA construction leaves a slot whose address is taken in the frame.
-	if o.addrs.promote(f) then o.checked(f, phase: OptPhase.slotAddresses)
+	// The copies of expanded functions that mutate a local, and a call that takes its word back, reach it through its address, as
+	// the inliner's copies do, and SSA construction leaves a slot whose address is taken in the frame.
+	promoteSlots(o, f: f)
 	construct(o, f: f)
 	threadAndFold(o, f: f, raises: false)
 	ir.markOrigins(f)
 end 'optimizeFunction'
+
+// promoteSlots is SlotAddrs.promote of f and of the bodies of its closures and behaviours.
+function promoteSlots(mutates o Optimizer, mutates f ir.IrFunction)
+	for i in 0 upto f.bodies.count() 'bodies'
+		promoteSlots(o, f: f.bodies.get(i))
+	end 'bodies'
+	if o.addrs.promote(f) then o.checked(f, phase: OptPhase.slotAddresses)
+end 'promoteSlots'
 
 // construct puts f in SSA form again, after a pass left slots that it may keep in registers.
 function construct(mutates o Optimizer, mutates f ir.IrFunction)

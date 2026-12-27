@@ -1,7 +1,9 @@
 // The edits that a pass makes to a function (loop rotation, loop-invariant code motion, common subexpression elimination
 // and the sinking of comparisons among them), collected while the analyses it decides on still describe it, then applied
-// in one copy: instructions removed or replaced by others, instructions appended to the end of a block, blocks added
-// before another one, and the edges of a terminator changed.
+// in one copy: instructions removed or replaced by others, instructions appended to the end of a block or put behind one, blocks
+// added before another one, and the edges of a terminator changed. It is the door that keeps what stands with the way out of a
+// block (ir.firstGiven) or with a call (ir.lastOfCall) there: what is appended to a block or put in front of a word it gives
+// back is laid before all of those words, and what is put behind a call behind all that takes its words.
 // The copy lays the blocks out again, each added block right before the block it was added for, so a loop's preheader
 // falls into its header, and leaves out the blocks that nothing reaches any more, such as the failure block of a check
 // that was removed.
@@ -49,6 +51,12 @@ function chainAppend(mutates head Array with Count, mutates tail Array with Coun
 	end 'more'
 	try tail.set(at, value: link) otherwise panic("opt: a chain past its list")
 end 'chainAppend'
+
+// ChainPart is what of a chain of added instructions is laid: the words that stand with the way out, or what goes ahead of them.
+enum ChainPart
+	ahead
+	words
+end 'ChainPart'
 
 export type Editor
 	// By instruction: whether it goes, and the first and last of what replaces it. By appended instruction: the next one
@@ -147,9 +155,9 @@ export type Editor
 		return try removed.get(k) otherwise panic("removed: index out of range")
 	end 'isRemoved'
 
-	// append puts x at the end of block b, after its instructions and what was appended to it before. span is the span of
-	// the instruction x is a copy of or moves (ir.spanAt), whose origin x has; an x with none is code of the block's
-	// terminator.
+	// append puts x at the end of block b, before its way out (ir.firstGiven) and after what was appended to it before. span is
+	// the span of the instruction x is a copy of or moves (ir.spanAt), whose origin x has; an x with none is code of the
+	// block's terminator.
 	export function append(mutates self, b Count, consumes x ir.Instr, span ir.Word)
 		let link = self.extra(x)
 		extraSpans.push(span)
@@ -242,6 +250,14 @@ export type Editor
 		extraSpans.push(ir.noSpan)
 		chainAppend(insteadHead, tail: insteadTail, next: extraNext, at: k, link: link)
 	end 'replace'
+
+	// follow puts x behind instruction k, which stays, after what was put behind it before: past the words that a call takes back
+	// (ir.lastOfCall). What was put in the place of k or of the last of those words before holds it.
+	export function follow(mutates self, f ir.IrFunction, k Count, consumes x ir.Instr)
+		let last = ir.lastOfCall(f, k: k)
+		if table.itemAt(insteadHead, at: last) == noChain then self.replace(last, x: f.instrAt(last).clone())
+		self.replace(last, x: x)
+	end 'follow'
 
 	// extra keeps x as an instruction the edits add and gives its link.
 	function extra(mutates self, consumes x ir.Instr) returns Count
@@ -624,21 +640,32 @@ export type Editor
 		for i in 0 upto layout.count() 'blocks'
 			let b = try layout.get(i) otherwise panic("layout: index out of range")
 			let first = order.count()
+			let stop = f.blockAt(b).endAt
+			let given = ir.firstGiven(f, b: b) if b < original else stop
 			if b < original 'own'
-				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				for k in f.blockAt(b).first upto given 'instrs'
 					if anchored then moves.reachAt(b, k: k, block: i, to: try order.count() - first otherwise panic("opt: an instruction before its block"))
 					if not (try removed.get(k) otherwise panic("removed: index out of range")) 'kept'
 						order.push(k)
 						ir.keepSpan(laidSpans, f: f, k: k)
 					end 'kept'
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
-					self.orderChain(f, head: instead, own: own, replaces: true, k: k, b: b)
+					if instead != noChain then _ = self.orderChain(f, head: instead, own: own, replaces: true, k: k, b: b, laying: ChainPart.ahead)
 				end 'instrs'
+				for k in given upto stop 'ahead'
+					_ = self.orderChain(f, head: table.itemAt(insteadHead, at: k), own: own, replaces: true, k: k, b: b, laying: ChainPart.ahead)
+				end 'ahead'
 			end 'own'
-			if anchored and b < original then moves.close(b, block: i, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
-			if anchored and b >= original then moves.lay(b, block: i)
+			var past = order.count()
 			let appended = try extraHead.get(b) otherwise panic("extraHead: index out of range")
-			self.orderChain(f, head: appended, own: own, replaces: false, k: 0, b: b)
+			let passed = self.orderChain(f, head: appended, own: own, replaces: false, k: 0, b: b, laying: ChainPart.ahead)
+			for k in given upto stop 'words'
+				self.orderGiven(f, k: k, own: own, b: b, block: i, first: first)
+			end 'words'
+			if passed then _ = self.orderChain(f, head: appended, own: own, replaces: false, k: 0, b: b, laying: ChainPart.words)
+			if given < stop then past = order.count()
+			if anchored and b < original then moves.close(b, block: i, to: try past - first otherwise panic("opt: a block that ends before it starts"))
+			if anchored and b >= original then moves.lay(b, block: i)
 			let firstParam = blockParams.count()
 			for j in 0 upto f.blockAt(b).paramCount 'params'
 				blockParams.push(f.blockParam(b, i: j))
@@ -659,15 +686,31 @@ export type Editor
 		blocks = oldBlocks
 	end 'write'
 
-	// orderChain puts the instructions of a chain of added ones, own + their index in f, next in order, each with its span
-	// and origin: what replaces instruction k of block b has the span of k, and what is appended to b its own. One made here,
-	// which has no origin, takes that of k where it replaces k and of b's terminator where it is appended; a copy or a moved
-	// instruction keeps its own.
-	function orderChain(mutates self, mutates f ir.IrFunction, head Count, own Count, replaces bool, k Count, b Count)
+	// orderGiven puts the giveword k of the block b, whose instructions are laid as block from first of the order on, next in
+	// order, or the one that replaces it.
+	function orderGiven(mutates self, mutates f ir.IrFunction, k Count, own Count, b Count, block Count, first Count)
+		if f.keepsSpans then moves.reachAt(b, k: k, block: block, to: try order.count() - first otherwise panic("opt: an instruction before its block"))
+		_ = self.orderChain(f, head: table.itemAt(insteadHead, at: k), own: own, replaces: true, k: k, b: b, laying: ChainPart.words)
+		if self.isRemoved(k) then return
+		order.push(k)
+		ir.keepSpan(laidSpans, f: f, k: k)
+	end 'orderGiven'
+
+	// orderChain puts the instructions of a chain of added ones, own + their index in f, next in order, but for those of the part
+	// not being laid, and gives whether it passed over any. Each is laid with its span and origin: what replaces instruction k of
+	// block b has the span of k, and what is appended to b its own. One made here, which has no origin, takes that of k where it
+	// replaces k and of b's terminator where it is appended; a copy or a moved instruction keeps its own.
+	function orderChain(mutates self, mutates f ir.IrFunction, head Count, own Count, replaces bool, k Count, b Count, laying ChainPart) returns bool
 		var link = head
+		var passed = false
 		while link != noChain 'extras'
 			let e = link - 1
+			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 			let added = sum(own, b: e)
+			if ir.standsWithExit(f.instrAt(added).op) != (laying == ChainPart.words) 'other'
+				passed = true
+				continue 'extras'
+			end 'other'
 			order.push(added)
 			if replaces 'replaced'
 				ir.keepSpan(laidSpans, f: f, k: k)
@@ -676,8 +719,8 @@ export type Editor
 			end 'appended'
 			let origin = f.instrAt(k).origin() if replaces else f.blockAt(b).origin
 			if f.instrAt(added).origin() == ir.originUnmarked then f.instrAt(added).setOrigin(origin)
-			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
+		return passed
 	end 'orderChain'
 
 	// permute puts the instructions of f in order: the instruction at place p is the one order[p] names, and the rest go.

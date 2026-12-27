@@ -22,7 +22,8 @@
 // displacement from the frame pointer, a constant, or an offset into CodeUnit.debugData, which inData says), whether it is
 // the second word of a String, whether it is a parameter the caller's place holds (byRef), and the body that declares it:
 // ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the executable once the link has
-// placed it.
+// placed it; and, of a parameter whose word the function gives back in a register (ir.WordPlan), which of those words it is, from 1,
+// and 0 of any other local.
 export type DebugLocal
 	export var name as String
 	export var ty as Count
@@ -35,9 +36,10 @@ export type DebugLocal
 	export var byRef as bool
 	export var body as Count
 	export var piece as Count
+	export var given as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, inData bool, start Count, stop Count, second bool, byRef bool, body Count, piece Count, given Count = 0) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, inData: inData, start: start, stop: stop, second: second, byRef: byRef, body: body, piece: piece, given: given}
 	end 'make'
 end 'DebugLocal'
 
@@ -51,7 +53,7 @@ function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count,
 		if second then piece = try piece + wordBytes otherwise panic("backend: a split piece offset past memory")
 		isSecond = false
 	end 'splitPiece'
-	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece))
+	u.debugLocals.push(DebugLocal.make(entry.name.clone(), ty: ty, kind: held.kind, value: held.value, inData: held.inData, start: start, stop: stop, second: isSecond, byRef: entry.byRef, body: body, piece: piece, given: entry.given))
 end 'pushLocal'
 
 // pushReach adds to u a record of f's binding that names the binding and def: an optimized-out stretch from start up to stop
@@ -157,7 +159,8 @@ function namedValues(sel Selector, f ir.IrFunction) returns MNamedList
 			debugHeld then nameLocal(named, sel: sel, f: f, binding: i)
 			debugValue then nameValue(named, sel: sel, f: f, entry: f.debug.get(i))
 			debugEnd or
-			debugStatement then continue 'entries'
+			debugStatement or
+			debugLent or
 			debugHeldElsewhere then continue 'entries'
 		end 'kind'
 	end 'entries'
@@ -201,6 +204,10 @@ function nameParam(mutates named MNamedList, sel Selector, f ir.IrFunction, bind
 	if place == ir.noBinding or place >= sel.paramWordAt.count() then return
 	let w = sel.paramWordAt.get(place)
 	let value = paramValue(f, place: place)
+	if sel.ownWords.passesNothing(place) 'given'
+		named.push(MNamed.inFrame(binding, disp: nowherePlace, word: firstWord, value: value))
+		return
+	end 'given'
 	nameParamWord(named, sel: sel, binding: binding, w: w, word: firstWord, value: value)
 	if table.hasArg(f.stringParams, place: place, wide: f.wideArgs) 'string'
 		nameParamWord(named, sel: sel, binding: binding, w: table.successor(w), word: secondWord, value: value)
@@ -238,6 +245,7 @@ end 'followCopies'
 function nameHomes(mutates named MNamedList, homes FrameHomes, fn MirFunction)
 	for i in 0 upto named.count() 'named'
 		let word = named.get(i).clone()
+		if word.reg == noMReg and word.disp == nowherePlace then continue 'named'
 		if word.reg == noMReg 'framed'
 			let moved = areaPlaceOf(fn.areaObjects, disp: try word.disp as FrameOffset otherwise panic("backend: a local past the frame"))
 			if moved.isSome() then named.get(i).disp = placeAs(mxdbg.MxdbgLocKind.areaSlot, disp: try moved.unwrap() as FullRangeInt otherwise panic("backend: an area past memory"))
@@ -265,7 +273,8 @@ function placeAs(kind mxdbg.MxdbgLocKind, disp FullRangeInt) returns FullRangeIn
 		optimizedOut gives 4
 		register or
 		constant or
-		constantAddress gives panic("backend: a place outside the frame and the area")
+		constantAddress or
+		lent gives panic("backend: a place outside the frame and the area")
 	end 'kind'
 	return try kinds * placesApart + disp otherwise panic("backend: a place past the frame's")
 end 'placeAs'
@@ -658,9 +667,10 @@ type LocalHarvest
 		return word.reg != noMReg and word.value < f.regs.count() and f.debugAt(word.binding).kind == ir.DebugKind.debugLocal and places.describedAs(s, r: word.reg) == noValue
 	end 'hasNoPlace'
 
-	// framedKey is the key of a word at the place disp: that of a value that is nowhere, and, for a slot of the frame, one below any value's.
+	// framedKey is the key of a word at the place disp: that of a value that is nowhere, and, for a slot of the frame and a parameter
+	// that the function is passed nothing for, one below any value's.
 	function framedKey(value Count, disp FullRangeInt) returns Count
-		return table.itemAt(nowhereKey, at: value) if disp == nowherePlace else 0
+		return table.itemAt(nowhereKey, at: value) if disp == nowherePlace and value < nowhereKey.count() else 0
 	end 'framedKey'
 
 	// groupWords numbers the names of f's locals (nameOf) and lists the named words by name and word: the words of the bindings
@@ -729,7 +739,7 @@ type LocalHarvest
 
 	// finish gives the unit the frame of fn, which f was selected into and the encoder has just written as lay says, and the
 	// records of its locals at their places in the code: a binding with none is optimized out over the whole function.
-	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
+	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem)
 		if nameOf.count() != f.debug.count() then panic("backend: the locals of a function that harvest did not name")
 		let functionEnd = u.asm.pos()
 		u.debugFrames.push(DebugFrame.make(lay.codeStart, size: debugFrameSize(fn, framed: lay.framed), params: f.paramCount, prologue: try prologueEndOf(fn, lay: lay) - lay.codeStart otherwise panic("backend: a prologue that ends before its function"), areaBase: areaBaseFigure(fn)))
@@ -785,10 +795,97 @@ type LocalHarvest
 			let ty = u.debugTypeOf(f.debug.get(i).ty)
 			pushLocal(u, f: f, binding: i, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, inData: false), start: lay.codeStart, stop: functionEnd, second: false)
 		end 'optimizedOut'
+		self.lendWords(u, f: f, fn: fn, lay: lay, convs: convs, system: system, firstRecord: firstRecord)
 		if reportsReach then self.reportReach(u, f: f, constants: constants, start: lay.codeStart, stop: functionEnd)
 		heldHarvest.finish(u, f: f, fn: fn, lay: lay)
 		self.spareConstants = constants
 	end 'finish'
+
+	// lendWords says of each variable whose word a call takes back (ir.DebugKind.debugLent) that the function called has it from the
+	// call's start on until it returns: a frame that stands in the call reads it there, and one that stands at the call, which has
+	// not run, where the records from firstRecord on have it.
+	function lendWords(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, firstRecord Count)
+		for i in 0 upto f.debug.count() 'lent'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if f.debugAt(i).kind != ir.DebugKind.debugLent or b == ir.noAnchor or lay.codeEndAt(b) == notPlaced then continue 'lent'
+			let at = try fn.blockFirst(b) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			let call = callBefore(fn, b: b, at: at)
+			let byAddress = f.debugAt(i).byRef
+			if not call.isSome() and not byAddress then panic("backend: a word taken back in {fn.symbol} behind no call")
+			// A call by address that was copied is none any more.
+			if not call.isSome() then continue 'lent'
+			let k = call.unwrap()
+			if f.debugAt(i).released 'returned'
+				self.returnWord(u, f: f, fn: fn, lay: lay, convs: convs, system: system, entry: f.debugAt(i).clone(), b: b, call: k, stored: at, firstRecord: firstRecord)
+				continue 'lent'
+			end 'returned'
+			let start = table.successor(lay.codeAtAt(k))
+			let stop = codeFrom(fn, lay: lay, b: b, k: table.successor(k))
+			let binding = f.debugAt(i).binding
+			let held = LocalFold.make(mxdbg.MxdbgLocKind.lent, value: figureOf(f.debugAt(i).param), inData: false)
+			if f.debugAt(binding).kind == ir.DebugKind.debugHeld 'place'
+				heldHarvest.lend(binding, held: held, start: start, stop: stop)
+				continue 'lent'
+			end 'place'
+			if byAddress and not mxdbg.mxdbgIsCopiedWord(held.value) 'address'
+				self.lendSlots(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
+				continue 'lent'
+			end 'address'
+			self.sayHeld(u, f: f, binding: binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
+		end 'lent'
+		dropEmpty(u, firstRecord: firstRecord)
+	end 'lendWords'
+
+	// sayHeld says that held has f's binding, a variable, over the code from start up to stop, whatever its records from firstRecord on say.
+	function sayHeld(mutates self, mutates u CodeUnit, f ir.IrFunction, binding Count, held LocalFold, firstRecord Count, start Count, stop Count)
+		for r in firstRecord upto u.debugLocals.count() 'records'
+			if isRecordOf(u, r: r, f: f, binding: binding) then takeOut(u, r: r, start: start, stop: stop)
+		end 'records'
+		self.pendWithinBody(binding, def: noValue, kind: held.kind, value: 0, body: f.debugAt(binding).body, start: start, stop: stop)
+		let ty = u.debugTypeOf(f.debugAt(binding).ty)
+		for p in 0 upto pendingStart.count() 'pending'
+			pushLocal(u, f: f, binding: binding, ty: ty, held: held, start: table.itemAt(pendingStart, at: p), stop: table.itemAt(pendingStop, at: p), second: false)
+		end 'pending'
+		self.clearPending()
+	end 'sayHeld'
+
+	// returnWord says of the binding of entry (ir.DebugEntry.returned) that the register of the word that the instruction call gave back has it
+	// from the return on until the word is in its place, at the instruction stored, or the register is written. A word that nothing is to
+	// read, and so nothing stores, is said for the one instruction at the return, where a step out of the function called stops.
+	function returnWord(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout, convs Conventions, system ast.TargetSystem, entry ir.DebugEntry, b Count, call Count, stored Count, firstRecord Count)
+		let number = wordResult(fn.arch, system: system, index: entry.param)
+		let start = codeFrom(fn, lay: lay, b: b, k: table.successor(call))
+		let back = codeFrom(fn, lay: lay, b: b, k: stored)
+		var stop = start
+		for j in table.successor(call) upto fn.blockEnd(b) 'behind'
+			if j >= stored and stop > start then break 'behind'
+			stop = codeFrom(fn, lay: lay, b: b, k: table.successor(j))
+			if writesRegister(fn.instrAt(j), fn: fn, convs: convs, number: number) then break 'behind'
+		end 'behind'
+		let held = LocalFold.make(mxdbg.MxdbgLocKind.register, value: number as mxdbg.MxdbgRecordFigure, inData: false)
+		if f.debugAt(entry.binding).kind == ir.DebugKind.debugHeld 'place'
+			heldHarvest.lend(entry.binding, held: held, start: start, stop: min(stop, back))
+			return
+		end 'place'
+		// The slot of the variable has what the call was passed until the word is stored.
+		for r in firstRecord upto u.debugLocals.count() 'slots'
+			if isRecordOf(u, r: r, f: f, binding: entry.binding) and not isInRegister(u, r: r) then takeOut(u, r: r, start: start, stop: back)
+		end 'slots'
+		self.sayHeld(u, f: f, binding: entry.binding, held: held, firstRecord: firstRecord, start: start, stop: stop)
+	end 'returnWord'
+
+	// lendSlots says of the slot that f's binding is in over the code from start up to stop that the function called has its word, held,
+	// where it has it apart.
+	function lendSlots(mutates self, u CodeUnit, f ir.IrFunction, binding Count, held LocalFold, firstRecord Count, start Count, stop Count)
+		for r in firstRecord upto u.debugLocals.count() 'records'
+			let record = table.itemAt(u.debugLocals, at: r)
+			if record.start > start or record.stop < stop or not isRecordOf(u, r: r, f: f, binding: binding) then continue 'records'
+			let slotted = record.kind == mxdbg.MxdbgLocKind.stackSlot
+			if not slotted and record.kind != mxdbg.MxdbgLocKind.areaSlot then continue 'records'
+			let base = LocalFold.make(mxdbg.MxdbgLocKind.frameAddress if slotted else mxdbg.MxdbgLocKind.areaAddress, value: record.value, inData: false)
+			heldHarvest.placed.push(DebugHeld.make(start, stop: stop, offset: 0, base: base, element: held.clone()))
+		end 'records'
+	end 'lendSlots'
 
 	// reportReach adds, for each local of f, a record named `<local>#<value>` over each stretch of the code that the
 	// definition of that value reaches (`<local>#<value>c` where the value is a constant), and `<local>#all` from start to
@@ -1021,6 +1118,55 @@ type LocalHarvest
 		end 'locals'
 	end 'countLocals'
 end 'LocalHarvest'
+
+// callBefore is the call of block b of fn that comes last before the instruction at, or none.
+function callBefore(fn MirFunction, b Count, at Count) returns Option with Count
+	var k = at
+	while k > fn.blockFirst(b) 'back'
+		k = table.predecessor(k)
+		if isCallInstr(fn.instrAt(k)) then return Option.some(k)
+	end 'back'
+	return Option.none
+end 'callBefore'
+
+// isRecordOf is whether the record r of u is of f's binding, or of another of its name in its body.
+function isRecordOf(u CodeUnit, r Count, f ir.IrFunction, binding Count) returns bool
+	let record = table.itemAt(u.debugLocals, at: r)
+	return record.body == u.unitBody(f.debugAt(binding).body) and record.name == f.debugAt(binding).name
+end 'isRecordOf'
+
+function isInRegister(u CodeUnit, r Count) returns bool
+	return table.itemAt(u.debugLocals, at: r).kind == mxdbg.MxdbgLocKind.register
+end 'isInRegister'
+
+// takeOut takes the code from start up to stop out of the record r of u, which becomes two where it goes on past it.
+function takeOut(mutates u CodeUnit, r Count, start Count, stop Count)
+	let was = table.itemAt(u.debugLocals, at: r).clone()
+	if was.stop <= start or was.start >= stop then return
+	if was.stop > stop and was.start < start 'both'
+		var rest = was.clone()
+		rest.start = stop
+		u.debugLocals.push(rest)
+	end 'both'
+	if was.start < start 'before'
+		(try u.debugLocals.get(r) otherwise panic("debugLocals: index out of range")).stop = start
+	end 'before' else 'after'
+		(try u.debugLocals.get(r) otherwise panic("debugLocals: index out of range")).start = min(stop, was.stop)
+	end 'after'
+end 'takeOut'
+
+// dropEmpty takes the records from firstRecord on that are over no code out of u.
+function dropEmpty(mutates u CodeUnit, firstRecord Count)
+	var kept = firstRecord
+	for r in firstRecord upto u.debugLocals.count() 'records'
+		if table.itemAt(u.debugLocals, at: r).start >= table.itemAt(u.debugLocals, at: r).stop then continue 'records'
+		if kept != r then table.setItemAt(u.debugLocals, at: kept, value: table.itemAt(u.debugLocals, at: r).clone())
+		kept = table.successor(kept)
+	end 'records'
+	while u.debugLocals.count() > kept 'emptied'
+		_ = u.debugLocals.pop()
+	end 'emptied'
+end 'dropEmpty'
 
 // countPlacedBy counts, by groupOf (with count groups), the locals of f that have a place.
 function countPlacedBy(mutates counts project.CountList, f ir.IrFunction, placed BoolList, groupOf project.CountList, count Count)

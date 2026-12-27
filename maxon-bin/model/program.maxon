@@ -11,6 +11,10 @@ typealias Flags = Array with bool
 
 typealias Symbols = table.IntMap with String
 
+typealias WordPlanList = Array with ir.WordPlan
+
+typealias CalleeWords = table.IntMap with ir.WordPlan
+
 typealias LabelSteps = table.IntMap with Count
 
 // CodeKind is what a live part of the image came from, as the executor runs it: the IR of a function of the index, the
@@ -156,7 +160,7 @@ typealias Routines = Array with Routine
 
 // ProgramIndex is the program's code as the executor reaches it: the lowered functions, each by the path of its place (its
 // module, its place among the module's functions, and the bodies down to it), its link name, whether it is the body of a
-// closure, which takes its closure last, and whether it throws; the live parts of the image in the order of their
+// closure, which takes its closure last, whether it throws, and the words it gives back in registers; the live parts of the image in the order of their
 // addresses; the link names of the functions that the IR names by a handle, in a call or at an inline site; which types it drops as a
 // String's two words; and where the statements of its functions are in the source.
 export type ProgramIndex
@@ -170,12 +174,14 @@ export type ProgramIndex
 	var parts as CodeParts
 	var routines as Routines
 	var callees as Symbols
+	var ownWords as WordPlanList
+	var calleeWords as CalleeWords
 	var stringDrops as table.IntMap with bool
 	var sanitized as bool
 	var places as ir.SourcePlaces
 
 	export static function of(p ast.Project, lowered opt.LoweredLists, linked backend.Linked) returns ProgramIndex
-		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
+		var index = ProgramIndex{paths: FunctionPaths.create(0), symbols: ast.StringList.create(0), closures: Flags.create(0), throwing: Flags.create(0), definitions: backend.DefAtLists.create(0), byName: table.StringMap.new(), starts: Words.create(0), parts: CodeParts.create(0), routines: Routines.create(0), callees: Symbols.new(), ownWords: WordPlanList.create(0), calleeWords: CalleeWords.new(), stringDrops: table.IntMap.new(), sanitized: p.switches.sanitizes, places: ir.SourcePlaces.of(p)}
 		let ms = ast.ModuleState.ofProject()
 		for m in 0 upto lowered.count() 'modules'
 			let functions = lowered.get(m)
@@ -203,6 +209,9 @@ export type ProgramIndex
 		closures.push(closure)
 		throwing.push(backend.throwsError(p, ms: ms, f: f))
 		definitions.push(backend.definitionsOf(f))
+		var own = ir.WordPlan.new()
+		own.findOwn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
+		ownWords.push(own)
 		self.nameHandles(p, ms: ms, f: f)
 		for i in 0 upto f.bodies.count() 'bodies'
 			var inner = path.clone()
@@ -215,10 +224,10 @@ export type ProgramIndex
 	// two words.
 	function nameHandles(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 		for callee in f.callees 'callees'
-			self.nameCallee(p, callee: callee)
+			self.nameCallee(p, ms: ms, callee: callee)
 		end 'callees'
 		for site in ir.sitesOf(f) 'copies'
-			self.nameCallee(p, callee: site.callee)
+			self.nameCallee(p, ms: ms, callee: site.callee)
 		end 'copies'
 		for x in f.instrs 'instrs'
 			if x.op != ir.Opcode.opDrop and x.op != ir.Opcode.opDropSlot and x.op != ir.Opcode.opDropAt then continue 'instrs'
@@ -227,8 +236,12 @@ export type ProgramIndex
 		end 'instrs'
 	end 'nameHandles'
 
-	function nameCallee(mutates self, p ast.Project, callee ast.FuncID)
-		if not callees.has(callee as Count) then callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
+	function nameCallee(mutates self, p ast.Project, ms ast.ModuleState, callee ast.FuncID)
+		if callees.has(callee as Count) then return
+		callees.insert(callee as Count, value: ast.funcLinkName(p, fid: callee))
+		var plan = ir.WordPlan.new()
+		plan.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee)
+		calleeWords.insert(callee as Count, value: plan)
 	end 'nameCallee'
 
 	function kindOf(mutates self, source backend.SectionSource) returns CodeKind
@@ -301,6 +314,17 @@ export type ProgramIndex
 	function calleeSymbol(fid ast.FuncID) returns borrowed String
 		return callees.expect(fid as Count, what: "model: a callee the index did not name")
 	end 'calleeSymbol'
+
+	function wordsOf(at Count) returns borrowed ir.WordPlan
+		return try ownWords.get(at) otherwise panic("model: a function past the index")
+	end 'wordsOf'
+
+	// passesNothing is whether a call of fid passes nothing for its parameter word at place.
+	function passesNothing(fid ast.FuncID, place Count) returns bool
+		var slot as Count
+		if not calleeWords.find(fid as Count, slot: slot) then panic("model: a callee the index did not name")
+		return calleeWords.valueAt(slot).passesNothing(place)
+	end 'passesNothing'
 
 	function dropsString(ty ast.TypeID) returns bool
 		return stringDrops.expect(ty as Count, what: "model: a dropped type the index did not name")

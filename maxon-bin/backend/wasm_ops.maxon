@@ -1467,9 +1467,22 @@ function wasmWordTag(mutates e WasmFn, x ir.Instr)
 end 'wasmWordTag'
 
 // wasmCall calls a function of the program with the words of its arguments and takes what it gives.
-function wasmCall(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFunction, x ir.Instr)
-	_ = wasmPushArgs(e, f: f, start: ir.callArgsStart(x), count: ir.callArgsCount(x), from: 0)
-	e.callSymbol(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: ir.callCallee(f, x: x)))
+function wasmCall(mutates e WasmFn, p ast.Project, ms ast.ModuleState, f ir.IrFunction, k Count)
+	let x = f.instrAt(k)
+	let callee = ir.callCallee(f, x: x)
+	var words = ir.WordPlan.new()
+	words.find(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee)
+	for i in 0 upto ir.callArgsCount(x) 'arguments'
+		if not words.passesNothing(i) then wasmPushValue(e, f: f, r: f.argAt(target.sum(ir.callArgsStart(x), b: i)))
+	end 'arguments'
+	e.callSymbol(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: callee))
+	// The words given back lie over the value and the error, so the takewords behind the call pop first, the last first.
+	var taken = ir.takenAfter(f, k: k)
+	if taken != words.count() then panic("wasm: {ir.panicName(f)} does not take back the words that a call of it gives")
+	while taken > 0 'words'
+		taken = taken - 1
+		e.set(f.instrAt(target.sum(k, b: taken + 1)).dst)
+	end 'words'
 	wasmTakeResults(e, f: f, dst: x.dst, throwing: ir.callHasErrReg(x), err: wasmErrorOf(ir.callErrReg(x)))
 end 'wasmCall'
 
@@ -1994,6 +2007,9 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opStoreSlot then wasmStoreSlot(e, f: f, x: x)
 		opSlotAddr then wasmSlotAddr(e, x: x)
 		opLoadParam then wasmLoadParam(e, f: f, x: x)
+		// The way out and the call write them (wasmPushGiven, wasmCall).
+		opGiveWord or
+		opTakeWord then return
 		opLazyArg or
 		opLazyRead or
 		opLazyRelease then panic("backend: {ir.panicName(f)} holds a {x.op.name} that the expansion of lazy calls left")
@@ -2091,7 +2107,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opUntagWord then wasmUntagWord(e, x: x)
 		opWordTag then wasmWordTag(e, x: x)
 		opAlloc then wasmAlloc(e, u: u, p: p, f: f, x: x)
-		opCall then wasmCall(e, p: p, ms: ms, f: f, x: x)
+		opCall then wasmCall(e, p: p, ms: ms, f: f, k: k)
 		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, owned: ownedBefore(f, defs: defs, first: f.blockAt(b).first, at: k))
 		opClosure then wasmClosure(e, u: u, p: p, f: f, x: x, symbol: symbol)
 		opFuncValue then wasmFuncValue(e, u: u, p: p, ms: ms, f: f, x: x)

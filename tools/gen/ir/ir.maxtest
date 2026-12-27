@@ -107,6 +107,16 @@ test 'a row the table cannot read is refused at its line'
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "cases Op words\tdrops\tcmp.", new: "cases Op words f\tdrops\tcmp.")), expected: "maxon-bin/ir/ops.tsv:28: \"cases Op words f\" is no way to compute")
 end 'a row the table cannot read is refused at its line'
 
+// askedCode is the code that the table src gives where the compiler reads the helpers asked.
+function askedCode(src String, asked StringArray) returns String
+	var rows = ""
+	for name in asked 'rows'
+		rows = "{rows}{maxonFile}\t{name}\n"
+	end 'rows'
+	let outs = try generate(src, helpers: fixture.helpers(rows)) otherwise panic("a good table was refused: {tableProblem(src)}")
+	return fixture.outputCode(outs, path: maxonFile)
+end 'askedCode'
+
 test 'an instruction says what becomes of it where nothing reads its value, and goes only where it does nothing but read'
 	let load = "instr\tLoadRaw\tvalue\tReads\t"
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "{load}goes", new: "{load}-")), expected: "maxon-bin/ir/ops.tsv:33: LoadRaw does not say what becomes of it where nothing reads its value: write goes for an instruction that is there for its value and its check alone, and stays for one that a later stage takes more from")
@@ -114,11 +124,22 @@ test 'an instruction says what becomes of it where nothing reads its value, and 
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "{load}goes", new: "{load}maybe")), expected: "maxon-bin/ir/ops.tsv:33: \"maybe\" is none of its column's words: write goes or stays")
 	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: "Reads Writes Calls\tstays", new: "Reads Writes Calls\tgoes")), expected: "maxon-bin/ir/ops.tsv:38: Call goes where nothing reads its value, though it has the effect Writes: write stays")
 	let stays = fixture.replacedOnce(smallTable(), old: "{load}goes", new: "{load}stays")
-	let outs = try generate(stays, helpers: fixture.helpers("maxon-bin/ir/ir_gen.maxon\tgoesUnread\n")) otherwise panic("a good table was refused: {tableProblem(stays)}")
-	let code = fixture.outputCode(outs, path: maxonFile)
+	let code = askedCode(stays, asked: ["goesUnread"])
 	Expect.contains(code, needle: "function goesUnread(op Opcode) returns bool\n\tif op == Opcode.opConst then return true\n")
 	Expect.contains(code, needle: "\tif op == Opcode.opLoadRaw then return false\n")
 end 'an instruction says what becomes of it where nothing reads its value, and goes only where it does nothing but read'
+
+test 'an instruction that stays may say what it is not parted from'
+	let call = "Reads Writes Calls\tstays"
+	let stands = fixture.replacedOnce(smallTable(), old: call, new: "{call} withExit")
+	let code = askedCode(stands, asked: ["standsWithExit", "standsWithCall"])
+	Expect.contains(code, needle: "function standsWithExit(op Opcode) returns bool\n\tif op == Opcode.opCall then return true\n\treturn false\n")
+	Expect.contains(code, needle: "function standsWithCall(op Opcode) returns bool\n\treturn false\n")
+	let refusal = "is not goes or stays, or stays and then withExit or withCall, what the instruction may not be parted from"
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: call, new: "{call} alone")), expected: "maxon-bin/ir/ops.tsv:38: \"stays alone\" {refusal}")
+	let load = "instr\tLoadRaw\tvalue\tReads\tgoes"
+	Expect.equal(tableProblem(fixture.replacedOnce(smallTable(), old: load, new: "{load} withCall")), expected: "maxon-bin/ir/ops.tsv:33: \"goes withCall\" {refusal}")
+end 'an instruction that stays may say what it is not parted from'
 
 test 'a function of a case may take a constant argument'
 	let doubles = "enum\tFUnaryOp\tFUnary\tFUnaryOp is the operation of an FUnary.\ncase\tFUnaryOp\tRound\tround\tdouble roundOf mode M.nearest\ncase\tFUnaryOp\tSqrt\tsqrt\tdouble sqrtOf\ninstr\tFUnary\tvalue\t-\tgoes\tcases Op doubles\tdrops\tf\{Op\} \{Src\}\tFUnary is Op of a double.\noperand\tFUnary\tOp\tenum\tsub\t-\tFUnaryOp\t-\t-\noperand\tFUnary\tSrc\treg\ta\t-\t-\t-\t-\n"

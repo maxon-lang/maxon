@@ -1,0 +1,78 @@
+// The program whose outer frames the debug info step reads: what a caller goes on with after its call is in registers that calls preserve, and
+// so in what a frame below saved of them. Each function calls itself, so it is no copy, and reads after the call what it holds over it.
+// unsupported-targets: wasm32-wasi
+typealias Depth = int(0 to 1000)
+
+typealias Ratio = float(f64.min to f64.max)
+
+type Span
+	export var first as Depth
+	export var last as Depth
+
+	static function make(first Depth, last Depth) returns Span
+		return Span{first: first, last: last}
+	end 'make'
+end 'Span'
+
+// sunk lends kept to the call, which gives it back in a register, and reads above behind it.
+function sunk(mutates above Depth, depth Depth)
+	if depth == 0 'bottom'
+		print("bottom\n")
+		return
+	end 'bottom'
+	var kept = depth
+	let own = depth * 2
+	sunk(kept, depth: depth - 1)
+	above = (above + kept + own) mod 7
+end 'sunk'
+
+// overwritten never reads above, so nothing reads what kept holds over the call, and no register keeps it.
+function overwritten(mutates above Depth, depth Depth)
+	if depth == 0 'bottom'
+		print("overwritten\n")
+		return
+	end 'bottom'
+	var kept = depth
+	overwritten(kept, depth: depth - 1)
+	above = depth mod 5
+end 'overwritten'
+
+function named(label String, ratio Ratio, depth Depth) returns Depth
+	if depth == 0 'bottom'
+		print("named\n")
+		return 0
+	end 'bottom'
+	let own = "{label}{depth}"
+	let weight = ratio * 0.5
+	var span = Span.make(depth, last: depth mod 50 + 5)
+	let below = named(own, ratio: weight, depth: depth - 1)
+	span.first = (span.first + below) mod 50
+	print("{own} {weight} {span.first} {span.last}\n")
+	return span.last mod 9
+end 'named'
+
+// waited is run by a green thread that is parked in its sleep.
+function waited(depth Depth, ratio Ratio) returns Depth
+	if depth == 0 'bottom'
+		sleep(300)
+		return 0
+	end 'bottom'
+	let own = depth * 3
+	let weight = ratio * 0.25
+	let below = waited(depth - 1, ratio: weight)
+	print("{own} {weight}\n")
+	return (own + below) mod 11
+end 'waited'
+
+function main() returns ExitCode
+	var deepest = 0 as Depth
+	sunk(deepest, depth: 4)
+	overwritten(deepest, depth: 4)
+	print("{deepest}\n")
+	print("{named("n", ratio: 8.0, depth: 3)}\n")
+	let later = async waited(3, ratio: 64.0)
+	sleep(20)
+	print("waiting\n")
+	print("{await later}\n")
+	return 0
+end 'main'

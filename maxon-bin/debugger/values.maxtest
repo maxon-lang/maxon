@@ -720,14 +720,20 @@ function heldMemory() returns WordMemory
 	return WordMemory.of(heldBox, words: [3, 3, heldBuffer, 10, 20, 30, 3, 3, heldSecondBuffer, 40, 50, 60])
 end 'heldMemory'
 
-// heldSidecar is the sidecar of main with the arrays a and b of Count and p, a Count whose caller's place is the second
-// element of a, whose records hold over the offsets 4 to 8 that element, its buffer's address in register 1, as
-// elementKind and elementValue say.
-function heldSidecar(elementKind mxdbg.MxdbgLocKind, elementValue mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgReader
+// heldArrays is a writer of main's sidecar with the arrays a and b of Count.
+function heldArrays() returns mxdbg.MxdbgWriter
 	var w = mainSidecarWriter()
 	w.addType("Array with Count", kind: mxdbg.MxdbgTypeKindArray, size: 8, align: 8, elementTypeId: 0, flags: 0)
 	addOverMain(w, name: "a", kind: mxdbg.MxdbgLocKind.constant, value: heldBox as mxdbg.MxdbgIndex, typeId: 1, flags: 0)
 	addOverMain(w, name: "b", kind: mxdbg.MxdbgLocKind.constant, value: heldSecondBox as mxdbg.MxdbgIndex, typeId: 1, flags: 0)
+	return w
+end 'heldArrays'
+
+// heldSidecar is the sidecar of main with the arrays a and b of Count and p, a Count whose caller's place is the second
+// element of a, whose records hold over the offsets 4 to 8 that element, its buffer's address in register 1, as
+// elementKind and elementValue say.
+function heldSidecar(elementKind mxdbg.MxdbgLocKind, elementValue mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgReader
+	var w = heldArrays()
 	addOverMain(w, name: "p", kind: mxdbg.MxdbgLocKind.constant, value: (heldBuffer + 8) as mxdbg.MxdbgIndex, typeId: 0, flags: mxdbg.MxdbgLocalFlagByRef)
 	w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.register, baseValue: 1, offset: 8, elementKind: elementKind, elementValue: elementValue, elementFlags: 0)
 	return readSidecar(w)
@@ -782,15 +788,46 @@ test 'a held element holds only over its code'
 	end 'outside'
 end 'a held element holds only over its code'
 
+// expectHeld holds what the arrays of heldSidecar show in the frame of reading at the offset 4, which hides what it cannot place where it was
+// interrupted there.
+function expectHeld(reader mxdbg.MxdbgReader, consumes reading Reading, hides bool, a String, b String)
+	var view = reading
+	var held = HeldElements.none()
+	view.hold(heldMemory(), reader: reader, offset: 4, hides: hides, view: held)
+	view.held = held
+	expectElements(elementsOf(heldMemory(), reader: reader, reading: view, name: "a"), wanted: a, what: "the held buffer")
+	expectElements(elementsOf(heldMemory(), reader: reader, reading: view, name: "b"), wanted: b, what: "another buffer")
+end 'expectHeld'
+
 test 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
 	let reader = heldSidecar(mxdbg.MxdbgLocKind.register, elementValue: 2)
-	var reading = Reading.framed(heldFramePointer)
-	var held = HeldElements.none()
-	reading.hold(heldMemory(), reader: reader, offset: 4, view: held)
-	reading.held = held
-	expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "a"), wanted: "10 {optimizedOutReason} 30", what: "the held buffer")
-	expectElements(elementsOf(heldMemory(), reader: reader, reading: reading, name: "b"), wanted: "40 {optimizedOutReason} 60", what: "another buffer")
+	expectHeld(reader, reading: Reading.framed(heldFramePointer), hides: true, a: "10 {optimizedOutReason} 30", b: "40 {optimizedOutReason} 60")
 end 'a held element of a buffer whose address the view cannot read hides the word at its offset of every buffer'
+
+// expectLent holds what the arrays of reader show at the offset 4, whose held word a call has or has just given back: any number may be it where
+// the frame does not tell its buffer, and it alone is it, shown as word, where the frame keeps the register that does.
+function expectLent(reader mxdbg.MxdbgReader, consumes kept Array with KeptRegister, word String)
+	var reading = Reading.framed(heldFramePointer)
+	reading.lent.push(ProgramWord.known(99))
+	let unread = "{notLiveHereReason} {notLiveHereReason} {notLiveHereReason}"
+	expectHeld(reader, reading: reading.clone(), hides: false, a: unread, b: unread)
+	reading.kept = kept
+	reading.kept.push(KeptRegister.make(1, word: heldBuffer))
+	expectHeld(reader, reading: reading, hides: false, a: "10 {word} 30", b: "40 50 60")
+end 'expectLent'
+
+test 'a word that a call has is what the call holds where its address is known, and any number where it is not'
+	expectLent(heldSidecar(mxdbg.MxdbgLocKind.lent, elementValue: 0), kept: Array.create(0), word: "99")
+end 'a word that a call has is what the call holds where its address is known, and any number where it is not'
+
+test 'a word that a call has given back and that is not stored yet is in its register, and any number where its place is not told'
+	var w = heldArrays()
+	w.addHeld(1, codeEnd: 4, baseKind: mxdbg.MxdbgLocKind.register, baseValue: 1, offset: 8, elementKind: mxdbg.MxdbgLocKind.lent, elementValue: 0, elementFlags: 0)
+	w.addHeld(4, codeEnd: 8, baseKind: mxdbg.MxdbgLocKind.register, baseValue: 1, offset: 8, elementKind: mxdbg.MxdbgLocKind.register, elementValue: 2, elementFlags: 0)
+	let reader = readSidecar(w)
+	expectLent(reader, kept: Array.create(0), word: inRegisterReason)
+	expectLent(reader, kept: [KeptRegister.make(2, word: 98)], word: "98")
+end 'a word that a call has given back and that is not stored yet is in its register, and any number where its place is not told'
 
 function expectWord(consumes read ProgramWord, wanted String, what String)
 	let got = match read 'read'

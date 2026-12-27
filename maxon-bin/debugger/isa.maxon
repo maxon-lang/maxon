@@ -366,6 +366,416 @@ function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, p
 	return returnAt(memory, sp: frame.sp, pushes: pushes, fp: frame.fp)
 end 'x64TopReturn'
 
+// SavedRegister is where the word of a register that calls preserve is, which a function's caller had in it: at an address that the function
+// saved it at, in the register, as the function leaves it alone, has not saved it yet or has given it back, or nowhere that the code says.
+union SavedRegister
+	kept(address Count)
+	inRegister
+	unknown
+end 'SavedRegister'
+
+// RegisterSave is where the code of a function saves a register that calls preserve: past is the offset in the code behind the store, and place
+// how far the word lies below the caller's stack pointer on x64 and above the frame pointer on arm64, or in a switch record for the code that
+// writes one. There is no place where the code does not tell it.
+type RegisterSave
+	var number as Count
+	var past as Count
+	var place as Option with Count
+
+	static function make(number Count, past Count, consumes place Option with Count) returns RegisterSave
+		return RegisterSave{number: number, past: past, place: place}
+	end 'make'
+end 'RegisterSave'
+
+typealias RegisterSaves = Array with RegisterSave
+
+// The first and the last of the registers that calls preserve on arm64, x19 to x27 and d8 to d15, by their numbers in their class.
+let arm64FirstPreserved = 19 as Count
+
+let arm64LastPreserved = 27 as Count
+
+let arm64FirstPreservedVector = 8 as Count
+
+let arm64LastPreservedVector = 15 as Count
+
+let x64FirstPreservedVector = 6 as Count
+
+// isPreserved is whether the internal convention has a call keep the register of a number, the frame pointer aside: no other register of a
+// frame that stands in a call holds what it did.
+function isPreserved(arch ast.TargetArch, number Count) returns bool
+	let first = target.firstVectorOf(arch)
+	return match arch 'arch'
+		x64 gives number >= plus(first, by: x64FirstPreservedVector) or [target.X64Register.rbx.rawValue as Count, target.X64Register.r12.rawValue as Count, target.X64Register.r13.rawValue as Count, target.X64Register.r14.rawValue as Count, target.X64Register.r15.rawValue as Count].contains(number)
+		arm64 gives (number >= arm64FirstPreserved and number <= arm64LastPreserved) or (number >= plus(first, by: arm64FirstPreservedVector) and number <= plus(first, by: arm64LastPreservedVector))
+		wasm32 gives panic("debugger: wasm32 has no isPreserved")
+	end 'arch'
+end 'isPreserved'
+
+// registerSaves are the saves of a function's code, whose prologue ends at the offset prologue. A door's go on behind it, so stores right
+// behind a prologue count: no code has written the register yet, so it is the caller's word that they store.
+function registerSaves(arch ast.TargetArch, code ByteArray, prologue Count) returns RegisterSaves
+	return match arch 'arch'
+		x64 gives x64RegisterSaves(code, prologue: prologue)
+		arm64 gives arm64RegisterSaves(code, prologue: prologue)
+		wasm32 gives panic("debugger: wasm32 has no registerSaves")
+	end 'arch'
+end 'registerSaves'
+
+// savedRegister is where a function with those saves has the register of a number that its caller had, whose stack pointer is callerSp. frame
+// stands in the function, in a call where it is not a top one, with its frame record at record.
+function savedRegister(arch ast.TargetArch, frame PhysicalFrame, saves RegisterSaves, code ByteArray, at Count, callerSp Count, record Count, number Count) returns SavedRegister
+	for save in saves 'saves'
+		if save.number != number then continue 'saves'
+		if frame.top and at < save.past then return SavedRegister.inRegister
+		if not save.place.isSome() then return SavedRegister.unknown
+		let place = save.place.clone().unwrap()
+		return match arch 'arch'
+			// What lies between the stack pointer and the caller's has been taken back. A door runs on another stack.
+			x64 gives SavedRegister.inRegister if frame.top and minus(callerSp, by: frame.sp) < place else SavedRegister.kept(minus(callerSp, by: place))
+			arm64 gives SavedRegister.inRegister if frame.top and arm64HasLeftFrame(code, at: at) else SavedRegister.kept(plus(record, by: place))
+			wasm32 gives panic("debugger: wasm32 has no savedRegister")
+		end 'arch'
+	end 'saves'
+	return SavedRegister.inRegister
+end 'savedRegister'
+
+// X64Store is a move of a whole register to or from memory at a base and a displacement, as x64 code writes it: `mov` of a general register,
+// or `movups` or `vmovups` of a vector one.
+type X64Store
+	var number as Count
+	var base as Count
+	var disp as Count
+	var length as Count
+	var stores as bool
+
+	// at is the move that starts at an offset of the code, none for any other instruction, and for a base that takes a byte of its own.
+	static function at(code ByteArray, start Count) returns Option with X64Store
+		let first = word(code, at: start, width: 1)
+		var high = false
+		var vector = false
+		var opcodeAt = plus(start, by: 1)
+		var highBase = false
+		if first == vexTwoBytes 'vex'
+			let low = word(code, at: opcodeAt, width: 1)
+			if low != vexLowVector and low != vexHighVector then return Option.none
+			high = low == vexHighVector
+			vector = true
+			opcodeAt = plus(opcodeAt, by: 1)
+		end 'vex' else 'legacy'
+			let hasRex = first >= firstRex and first <= lastRex
+			if hasRex 'rex'
+				high = (first and rexReg) != 0
+				highBase = (first and rexBase) != 0
+			end 'rex' else 'none'
+				opcodeAt = start
+			end 'none'
+			vector = word(code, at: opcodeAt, width: 1) == twoByteEscape
+			if vector then opcodeAt = plus(opcodeAt, by: 1)
+			if not vector and (not hasRex or (first and rexWide) == 0) then return Option.none
+		end 'legacy'
+		let opcode = word(code, at: opcodeAt, width: 1)
+		let stores = opcode == (vectorStoreOpcode if vector else wordStoreOpcode)
+		if not stores and opcode != (vectorLoadOpcode if vector else wordLoadOpcode) then return Option.none
+		let modrm = word(code, at: plus(opcodeAt, by: 1), width: 1)
+		let mode = modrm / modRmModUnit
+		let low = modrm mod highRegisters
+		if mode == modRmRegisterMod or low == sibRm or (mode == 0 and low == noBaseRm) then return Option.none
+		let dispAt = plus(opcodeAt, by: 2)
+		let past = dispAt if mode == 0 else plus(dispAt, by: 1 if mode == modRmByteMod else wideRoomBytes)
+		var number = modrm / modRmRegUnit mod highRegisters
+		if high then number = plus(number, by: highRegisters)
+		if vector then number = plus(number, by: target.x64FirstVector)
+		return Option.some(X64Store{number: number, base: plus(low, by: highRegisters) if highBase else low, disp: signedWord(code, from: dispAt, to: past), length: minus(past, by: start), stores: stores})
+	end 'at'
+end 'X64Store'
+
+// The bits of REX that name a high register, the two-byte VEX of 128 bits that names a low vector register or a high one, the opcodes, and the
+// mode of ModRM with one byte of displacement.
+let rexReg = 0x04 as Count
+
+let rexBase = 0x01 as Count
+
+let vexLowVector = 0xF8 as Count
+
+let vexHighVector = 0x78 as Count
+
+let wordStoreOpcode = 0x89 as Count
+
+let wordLoadOpcode = 0x8B as Count
+
+let vectorStoreOpcode = 0x11 as Count
+
+let vectorLoadOpcode = 0x10 as Count
+
+let modRmByteMod = 1 as Count
+
+// signedWord is the signed number that the code has between two offsets, 0 for none, as the word that plus adds.
+function signedWord(code ByteArray, from Count, to Count) returns Count
+	let width = minus(to, by: from)
+	if width == 0 then return 0
+	return signExtended(word(code, at: from, width: width), bits: target.product(width, b: bitsPerByte))
+end 'signedWord'
+
+// The instructions of an x64 prologue beside its stores, as little-endian words: `mov rbp, rsp`, `sub rsp` of a byte and of four bytes, and
+// the store of rax at the stack pointer that touches a page.
+let setRbpFromRsp = 0xE58948 as Count
+
+let subRspByte = 0xEC8348 as Count
+
+let subRspWide = 0xEC8148 as Count
+
+let touchPage = 0x24048948 as Count
+
+let plainPrologueBytes = 3 as Count
+
+let wideRoomBytes = 4 as Count
+
+let highRegisters = 8 as Count
+
+// x64RegisterSaves reads the pushes of the prologue, and the stores of vector registers below the frame pointer behind them.
+function x64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
+	var saves = RegisterSaves.create(0)
+	var at = x64EntryCheckBytes(code)
+	var below = wordBytes
+	var recordBelow = Option.none as Option with Count
+	while at < code.count() 'instructions'
+		if at < prologue and isPushAt(code, at: at) 'push'
+			let length = instructionPushLength(code, at: at)
+			let low = minus(word(code, at: minus(plus(at, by: length), by: 1), width: 1), by: firstPush as Count)
+			below = plus(below, by: wordBytes)
+			at = plus(at, by: length)
+			saves.push(RegisterSave.make(plus(low, by: highRegisters) if length > 1 else low, past: at, place: Option.some(below)))
+			continue 'instructions'
+		end 'push'
+		let form = word(code, at: at, width: plainPrologueBytes)
+		let operandAt = plus(at, by: plainPrologueBytes)
+		if at < prologue and form == subRspByte 'room'
+			below = plus(below, by: word(code, at: operandAt, width: 1))
+			at = plus(operandAt, by: 1)
+		end 'room' else if at < prologue and form == subRspWide 'wideRoom'
+			below = plus(below, by: word(code, at: operandAt, width: wideRoomBytes))
+			at = plus(operandAt, by: wideRoomBytes)
+		end 'wideRoom' else if at < prologue and word(code, at: at, width: wideRoomBytes) == touchPage 'touch'
+			at = plus(at, by: wideRoomBytes)
+		end 'touch' else if at < prologue and form == setRbpFromRsp 'record'
+			recordBelow = Option.some(below)
+			at = operandAt
+		end 'record' else 'store'
+			let read = X64Store.at(code, start: at)
+			if not read.isSome() or not recordBelow.isSome() then return saves
+			let store = read.unwrap()
+			if not store.stores or store.number < target.x64FirstVector or store.base != target.framePointerNumber(ast.TargetArch.x64) then return saves
+			at = plus(at, by: store.length)
+			saves.push(RegisterSave.make(store.number, past: at, place: Option.some(minus(recordBelow.clone().unwrap(), by: store.disp))))
+		end 'store'
+	end 'instructions'
+	return saves
+end 'x64RegisterSaves'
+
+// Arm64Store is `str` of a whole register to memory at a base and an offset, above the base: an x, a d or a q register.
+type Arm64Store
+	var number as Count
+	var base as Count
+	var disp as Count
+
+	static function of(instruction Count) returns Option with Arm64Store
+		let forms = [arm64StoreWord, arm64StoreDouble, arm64StoreQuad] as project.CountList
+		let form = instruction and arm64StoreMask
+		if not forms.contains(form) then return Option.none
+		let low = instruction and arm64RegisterMask
+		let bytes = target.product(wordBytes, b: 2) if form == arm64StoreQuad else wordBytes
+		return Option.some(Arm64Store{number: low if form == arm64StoreWord else plus(low, by: target.arm64FirstVector), base: (instruction shr arm64BaseShift) and arm64RegisterMask, disp: target.product((instruction shr arm64Imm12Shift) and arm64Imm12Mask, b: bytes)})
+	end 'of'
+end 'Arm64Store'
+
+// The words of those stores with their fields 0, and the bits that fix them.
+let arm64StoreWord = 0xF9000000 as Count
+
+let arm64StoreDouble = 0xFD000000 as Count
+
+let arm64StoreQuad = 0x3D800000 as Count
+
+let arm64StoreMask = 0xFFC00000 as Count
+
+let arm64BaseShift = 5 as Count
+
+// An add or a sub of an immediate, which its shift bit may scale: the bits that fix each.
+let arm64AddImmediate = 0x91000000 as Count
+
+let arm64SubImmediate = 0xD1000000 as Count
+
+let arm64ImmediateMask = 0xFF800000 as Count
+
+let arm64StackNumber = 31 as Count
+
+// Arm64Places are the two registers that a prologue addresses its saves by beside the frame pointer, as distances from it: the stack
+// pointer, and the scratch register through which a save goes that no offset reaches.
+type Arm64Places
+	var stack as Option with Count
+	var scratch as Option with Count
+	var scratchNumber as Count
+
+	static function none() returns Arm64Places
+		return Arm64Places{stack: Option.none, scratch: Option.none, scratchNumber: 0}
+	end 'none'
+
+	function of(number Count) returns Option with Count
+		if number == target.framePointerNumber(ast.TargetArch.arm64) then return Option.some(0 as Count)
+		if number == arm64StackNumber then return stack.clone()
+		return scratch.clone() if number == scratchNumber else Option.none
+	end 'of'
+
+	// take has the places know of an instruction, and gives whether it is one of a prologue's that moves them.
+	function take(mutates self, instruction Count) returns bool
+		let form = instruction and arm64ImmediateMask
+		let source = (instruction shr arm64BaseShift) and arm64RegisterMask
+		let into = instruction and arm64RegisterMask
+		if arm64SetsFramePointer(instruction) 'record'
+			scratch = Option.none
+			stack = Option.some(0 as Count) if source == arm64StackNumber and form == arm64AddImmediate else Option.none
+			return true
+		end 'record'
+		if form != arm64AddImmediate and form != arm64SubImmediate then return false
+		let from = self.of(source)
+		let to = Option.none as Option with Count if not from.isSome() else Option.some(plus(from.clone().unwrap(), by: arm64Imm12(instruction)) if form == arm64AddImmediate else minus(from.clone().unwrap(), by: arm64Imm12(instruction)))
+		if into == arm64StackNumber 'stack'
+			stack = to
+			return true
+		end 'stack'
+		scratch = to
+		scratchNumber = into
+		return true
+	end 'take'
+end 'Arm64Places'
+
+// arm64RegisterSaves reads the stores by the frame pointer, by the stack pointer under it, and by a register that is told from the frame pointer.
+function arm64RegisterSaves(code ByteArray, prologue Count) returns RegisterSaves
+	var saves = RegisterSaves.create(0)
+	var places = Arm64Places.none()
+	var at = arm64EntryCheckBytes(code)
+	while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
+		let instruction = arm64InstructionAt(code, at: at)
+		at = plus(at, by: arm64InstructionBytes)
+		let read = Arm64Store.of(instruction)
+		if read.isSome() 'store'
+			let store = read.unwrap()
+			let base = places.of(store.base)
+			if isPreserved(ast.TargetArch.arm64, number: store.number) then saves.push(RegisterSave.make(store.number, past: at, place: Option.some(plus(base.unwrap(), by: store.disp)) if base.isSome() else Option.none))
+			continue 'instructions'
+		end 'store'
+		if not places.take(instruction) and saves.count() > 0 or at > prologue then return saves
+	end 'instructions'
+	return saves
+end 'arm64RegisterSaves'
+
+// arm64HasLeftFrame is whether the code from an offset on only raises the stack pointer and returns: its frame record is loaded back.
+function arm64HasLeftFrame(code ByteArray, at Count) returns bool
+	var i = at
+	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
+		let instruction = arm64InstructionAt(code, at: i)
+		if arm64Is(instruction, form: Arm64Form.ret) then return true
+		if not arm64Is(instruction, form: Arm64Form.addStack) then return false
+		i = plus(i, by: arm64InstructionBytes)
+	end 'epilogue'
+	return false
+end 'arm64HasLeftFrame'
+
+// switchSaves are the registers that calls preserve as rt.stackSwitch's code stores them in the record of the stack that it leaves.
+function switchSaves(arch ast.TargetArch, code ByteArray) returns RegisterSaves
+	return match arch 'arch'
+		x64 gives x64SwitchSaves(code)
+		arm64 gives arm64SwitchSaves(code)
+		wasm32 gives panic("debugger: wasm32 has no switchSaves")
+	end 'arch'
+end 'switchSaves'
+
+function x64SwitchSaves(code ByteArray) returns RegisterSaves
+	var saves = RegisterSaves.create(0)
+	var at = 0 as Count
+	while at < code.count() 'moves'
+		let read = X64Store.at(code, start: at)
+		if not read.isSome() then return saves
+		let store = read.unwrap()
+		at = plus(at, by: store.length)
+		if store.stores 'save'
+			saves.push(RegisterSave.make(store.number, past: at, place: Option.some(store.disp)))
+		end 'save' else if saves.count() > 0 'loads'
+			return saves
+		end 'loads'
+	end 'moves'
+	return saves
+end 'x64SwitchSaves'
+
+function arm64SwitchSaves(code ByteArray) returns RegisterSaves
+	var saves = RegisterSaves.create(0)
+	var at = 0 as Count
+	while plus(at, by: arm64InstructionBytes) <= code.count() 'instructions'
+		let read = Arm64Store.of(arm64InstructionAt(code, at: at))
+		at = plus(at, by: arm64InstructionBytes)
+		if not read.isSome() then continue 'instructions'
+		let store = read.unwrap()
+		if isPreserved(ast.TargetArch.arm64, number: store.number) then saves.push(RegisterSave.make(store.number, past: at, place: Option.some(store.disp)))
+	end 'instructions'
+	return saves
+end 'arm64SwitchSaves'
+
+// calledBefore is how far from an offset of the code, at which a direct call returns, the function lies that it called: none where no such call
+// ends there.
+function calledBefore(arch ast.TargetArch, code ByteArray, at Count) returns Option with Count
+	return match arch 'arch'
+		x64 gives x64CalledBefore(code, at: at)
+		arm64 gives arm64CalledBefore(code, at: at)
+		wasm32 gives panic("debugger: wasm32 has no calledBefore")
+	end 'arch'
+end 'calledBefore'
+
+function x64CalledBefore(code ByteArray, at Count) returns Option with Count
+	if at < growCallBytes or word(code, at: minus(at, by: growCallBytes), width: 1) != callOpcode as Count then return Option.none
+	return Option.some(signedWord(code, from: minus(at, by: table.predecessor(growCallBytes)), to: at))
+end 'x64CalledBefore'
+
+function arm64CalledBefore(code ByteArray, at Count) returns Option with Count
+	if at < arm64InstructionBytes then return Option.none
+	let instruction = arm64InstructionAt(code, at: minus(at, by: arm64InstructionBytes))
+	if not arm64Is(instruction, form: Arm64Form.branchLink) then return Option.none
+	return Option.some(minus(((signExtended(instruction and arm64BranchDistanceMask, bits: arm64BranchBits) as Word) shl arm64InstructionShift) as Count, by: arm64InstructionBytes))
+end 'arm64CalledBefore'
+
+// How many bits the distance of a branch has, and by how many it is shifted to bytes.
+let arm64BranchBits = 26 as Count
+
+let arm64InstructionShift = 2
+
+// preemptedPlace is where the frame of rt.asyncPreempt keeps the register of a number of the code that it stopped, whose stack pointer was sp
+// (the backend's emitAsyncPreempt): on x64 each but the stack pointer and the frame pointer, in their order from the frame's bottom, and on
+// arm64 each general one by its number. None for one that it does not keep: arm64's vectors lie in the thread's block.
+function preemptedPlace(arch ast.TargetArch, sp Count, number Count) returns Option with Count
+	let first = target.firstVectorOf(arch)
+	if number == target.stackPointerNumber(arch) or number == target.framePointerNumber(arch) then return Option.none
+	return match arch 'arch'
+		x64 gives x64PreemptedPlace(minus(sp, by: target.asyncPreemptX64FrameBytes), number: number)
+		arm64 gives Option.none if number >= first or arm64Unkept().contains(number) else Option.some(plus(minus(sp, by: target.asyncPreemptArm64FrameBytes), by: target.product(number, b: wordBytes)))
+		wasm32 gives panic("debugger: wasm32 has no preemptedPlace")
+	end 'arch'
+end 'preemptedPlace'
+
+function arm64Unkept() returns project.CountList
+	return [target.Arm64Register.x15.rawValue as Count, target.Arm64Register.x18.rawValue as Count, target.Arm64Register.x28.rawValue as Count]
+end 'arm64Unkept'
+
+// x64UnkeptGenerals are the stack pointer and the frame pointer, over which the frame's general registers close up.
+let x64UnkeptGenerals = 2 as Count
+
+function x64PreemptedPlace(bottom Count, number Count) returns Option with Count
+	let first = target.x64FirstVector as Count
+	if number >= first 'vector'
+		let vectors = plus(bottom, by: target.product(minus(first, by: x64UnkeptGenerals), b: wordBytes))
+		return Option.some(plus(vectors, by: target.product(minus(number, by: first), b: vectorRegisterBytes)))
+	end 'vector'
+	let slot = number if number < target.stackPointerNumber(ast.TargetArch.x64) else minus(number, by: x64UnkeptGenerals)
+	return Option.some(plus(bottom, by: target.product(slot, b: wordBytes)))
+end 'x64PreemptedPlace'
+
 // isPushAt is whether a push of a general register starts at an offset: the pushes open a leaf's prologue, whose parameters'
 // copies after them push nothing.
 function isPushAt(code ByteArray, at Count) returns bool
@@ -500,8 +910,8 @@ function arm64InstructionAt(code ByteArray, at Count) returns Count
 end 'arm64InstructionAt'
 
 // arm64TopReturn: a call leaves the return address in the link register, which a frame's prologue stores in its frame record
-// and its epilogue loads back. A leaf with no frame (a frame of no bytes) keeps it there; so does a frame in its prologue, whose
-// stack pointer has fallen by what the prologue's instructions before it moved it, and a frame at its epilogue's last
+// and its epilogue loads back. A leaf with no frame (a frame of no bytes) keeps it there; so does a frame in its prologue before its frame
+// pointer is set, whose stack pointer has fallen by what the prologue's instructions before it moved it, and a frame at its epilogue's last
 // instructions, the frame record loaded back, whose stack pointer is still to rise by what they add. At the load of the record the
 // stack pointer is at it, and rises by what the load adds. Anywhere else the frame
 // pointer is set and the frame record holds the return.
@@ -520,13 +930,9 @@ function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count,
 			if arm64SetsFramePointer(instruction) then framed = true
 			i = plus(i, by: arm64InstructionBytes)
 		end 'instructions'
-		var fp = frame.fp
-		if framed 'saved'
-			let saved = memory.readWord(frame.fp)
-			if not saved.isSome() then return Option.none
-			fp = saved.unwrap()
-		end 'saved'
-		return Option.some(Return.make(link, sp: plus(frame.sp, by: fell), fp: fp))
+		// The take of an area, behind the record, may have called.
+		if framed then return callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: fell))
+		return Option.some(Return.make(link, sp: plus(frame.sp, by: fell), fp: frame.fp))
 	end 'prologue'
 	let loads = arm64RecordRise(arm64InstructionAt(code, at: at))
 	if loads.isSome() then return callerReturn(memory, fp: frame.sp, sp: plus(frame.sp, by: loads.unwrap()))

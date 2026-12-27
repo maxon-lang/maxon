@@ -114,7 +114,7 @@ test 'carryLocals preserves piece and remaps body depth reg slot and block'
 	places.begin(callee)
 	places.reach(0, offset: 1, block: 5, to: 0)
 	places.close(0, block: 5, to: 1)
-	carryLocals(caller, callee: callee, at: rel, copy: copy, arguments: RegList.create(0), places: places)
+	carryLocals(caller, callee: callee, at: rel, copy: copy, arguments: RegList.create(0), lent: LentWords.create(0), places: places)
 	let carriedLocal = caller.debugAt(before)
 	if carriedLocal.kind != DebugKind.debugLocal then panic("carried local has wrong kind")
 	if carriedLocal.piece != wordBytes then panic("carried piece is {carriedLocal.piece}, not {wordBytes}")
@@ -144,7 +144,7 @@ test 'carryLocals gives the second name of a parameter by reference the copy s f
 	let rel = Relocation.make(RegList.create(0), blocks: BlockIDList.create(0), args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0))
 	let first = caller.debug.count()
 	var places = AnchorMoves.new()
-	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), places: places)
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: RegList.create(0), lent: LentWords.create(0), places: places)
 	let second = caller.debugAt(table.successor(first))
 	if second.binding != first or second.piece != wordBytes or not second.byRef then panic("the second name is of entry {second.binding}, {second.piece} bytes past, not of {first}")
 end 'carryLocals gives the second name of a parameter by reference the copy s first one'
@@ -163,7 +163,7 @@ test 'carryLocals gives a parameter the argument at the copy s entry, but for on
 	var places = AnchorMoves.new()
 	places.begin(callee)
 	places.close(0, block: 0, to: 0)
-	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(4), b: regOf(5)), places: places)
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(4), b: regOf(5)), lent: LentWords.create(0), places: places)
 	var text = ""
 	for i in 0 upto caller.debug.count() 'entries'
 		let e = caller.debugAt(i)
@@ -171,3 +171,30 @@ test 'carryLocals gives a parameter the argument at the copy s entry, but for on
 	end 'entries'
 	if text != "given awaits;changed %4;" then panic("the copy's entry says '{text}'")
 end 'carryLocals gives a parameter the argument at the copy s entry, but for one that awaits its value'
+
+// A variable whose word the call lends has what the copy gives its parameter, which is no value where the parameter is in the copy's slot.
+test 'carryLocals gives a lent variable each value of the parameter it is lent for'
+	var callee = keptFunction(3)
+	callee.blocks.push(Block.make(0, endAt: 0, params: 0, paramCount: 0, term: newRet(noReg), origin: originOfBlock(0)))
+	for name in ["changed", "given"] 'params'
+		callee.debug.push(DebugEntry.local(name.clone(), ty: ast.noType, param: callee.debug.count(), slot: noBinding, byRef: false, body: ownBody))
+	end 'params'
+	callee.debug.push(DebugEntry.awaited(1, block: 0, offset: 0))
+	callee.debug.push(DebugEntry.value(0, reg: regOf(0), block: 0, offset: 0))
+	callee.debug.push(DebugEntry.value(1, reg: noReg, block: 0, offset: 0))
+	callee.debug.push(DebugEntry.lent(0, word: 0, block: 0, offset: 0))
+	var caller = keptFunction(4)
+	let level = declaredLocal(caller, name: "level", slot: noBinding)
+	let rest = declaredLocal(caller, name: "rest", slot: noBinding)
+	let rel = Relocation.make(regs2(regOf(3), b: regOf(2)), blocks: BlockIDList from [blockOf(0)], args: 0, cases: 0, slots: 0, bodies: 0, frameBoxes: 0, strings: 0, types: 0, callees: 0, datums: Array.create(0), tables: Array.create(0))
+	var places = AnchorMoves.new()
+	places.begin(callee)
+	places.close(0, block: 0, to: 0)
+	carryLocals(caller, callee: callee, at: rel, copy: InlineCopy.make(0, site: 1), arguments: regs2(regOf(1), b: regOf(1)), lent: LentWords from [LentWord.make(0, binding: level), LentWord.make(1, binding: rest)], places: places)
+	var text = ""
+	for i in 0 upto caller.debug.count() 'entries'
+		let e = caller.debugAt(i)
+		if e.anchored() and (e.binding == level or e.binding == rest) then text = "{text}{caller.debugAt(e.binding).name} {e.kind} %{e.reg};"
+	end 'entries'
+	if text != "level debugValue %3;rest debugEnd %{noReg};level debugLent %{noReg};" then panic("the lent variables are said '{text}'")
+end 'carryLocals gives a lent variable each value of the parameter it is lent for'

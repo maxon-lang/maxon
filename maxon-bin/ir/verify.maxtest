@@ -288,7 +288,7 @@ end 'datumMain'
 function frozenCall(mutates p ast.Project, conv ast.Convention) returns IrFunction
 	var convs = ConvList.create(0)
 	convs.push(conv)
-	let callee = interpFunction(p, name: "callee", convs: convs)
+	let callee = arrayFunction(p, name: "callee", convs: convs)
 	var fb = datumMain(p)
 	_ = fb.call(callee, args: regs1(0 as Reg), errReg: noReg)
 	let zero = fb.constant(0)
@@ -370,7 +370,7 @@ test 'a datum that a block passes on and a call changes is refused'
 	var p = irProject()
 	var convs = ConvList.create(0)
 	convs.push(ast.Convention.convMutates)
-	let callee = interpFunction(p, name: "callee", convs: convs)
+	let callee = arrayFunction(p, name: "callee", convs: convs)
 	var b = BpFn.new(p)
 	let entry = b.block()
 	let target = b.block()
@@ -699,3 +699,108 @@ test 'a load of the hash seed is refused in a function of the runtime and kept i
 	p.moduleToChange(ast.modIndex(0 as diag.ModuleID)).tier.isRuntime = true
 	bpRefused("in the runtime", p: p, f: reader, fragment: "the runtime loads g.hashState, which the start writes once")
 end 'a load of the hash seed is refused in a function of the runtime and kept in any other'
+
+// wordCall builds main, which calls a function of two parameters of the conventions first and second and takes back the words of
+// those in taken.
+function wordCall(mutates p ast.Project, first ast.Convention, second ast.Convention, taken Array with Count) returns IrFunction
+	var convs = ConvList.create(0)
+	convs.push(first)
+	convs.push(second)
+	let callee = interpFunction(p, name: "callee", convs: convs)
+	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+	let zero = fb.constant(0)
+	_ = fb.call(callee, args: regs2(zero, b: zero), errReg: noReg)
+	for param in taken 'words'
+		let word = fb.reg()
+		fb.emit(newTakeWord(word, param: param))
+	end 'words'
+	fb.finish(newRet(zero))
+	return fb.f
+end 'wordCall'
+
+test 'a call that does not take back each word its function gives, in order, is refused'
+	var p = irProject(ast.Target.linuxX64())
+	let what = "words, which are not the 2 of the declaration, in their order"
+	let none = wordCall(p, first: ast.Convention.convMutates, second: ast.Convention.convSets, taken: Array.create(0))
+	let one = wordCall(p, first: ast.Convention.convMutates, second: ast.Convention.convSets, taken: [0])
+	let swapped = wordCall(p, first: ast.Convention.convMutates, second: ast.Convention.convSets, taken: [1, 0])
+	let each = wordCall(p, first: ast.Convention.convMutates, second: ast.Convention.convSets, taken: [0, 1])
+	bpRefused("none", p: p, f: none, fragment: "takes back 0 {what}")
+	bpRefused("one", p: p, f: one, fragment: "takes back 1 {what}")
+	bpRefused("out of order", p: p, f: swapped, fragment: "takes back 2 {what}")
+	expectVerified("each", p: p, f: each, optimized: false)
+	// Parameters passed by value give no word back.
+	let taking = wordCall(p, first: ast.Convention.convLet, second: ast.Convention.convLet, taken: [0, 1])
+	let passing = wordCall(p, first: ast.Convention.convLet, second: ast.Convention.convLet, taken: Array.create(0))
+	bpRefused("by value", p: p, f: taking, fragment: "takes back 2 words, which are not the 0 of the declaration")
+	expectVerified("by value", p: p, f: passing, optimized: false)
+end 'a call that does not take back each word its function gives, in order, is refused'
+
+// wordGiver builds the function giver, which returns without giving the word of its one parameter back, or gives it back too early.
+function wordGiver(giver ast.FuncID, early bool) returns IrFunction
+	var fb = FnBuilder.new(giver, name: "giver", paramCount: 1 as Count)
+	let word = fb.loadedParam(0)
+	if early then fb.emit(newGiveWord(0, src: word))
+	let result = fb.constant(0)
+	fb.finish(newRet(result))
+	return fb.f
+end 'wordGiver'
+
+test 'a word that its function does not give back at its way out is refused'
+	var p = irProject(ast.Target.linuxX64())
+	let giver = interpFunction(p, name: "giver", convs: ConvList from [ast.Convention.convMutates])
+	bpRefused("kept", p: p, f: wordGiver(giver, early: false), fragment: "the end of b0 gives back 0 words, which are not the 1 of the declaration")
+	bpRefused("early", p: p, f: wordGiver(giver, early: true), fragment: "gives a word back that no way out of the function comes right after")
+end 'a word that its function does not give back at its way out is refused'
+
+// partingWords is a function of two words that it changes, and passes on where calls says so, with a constant between those that it
+// gives back or, where calls says so, between those that it takes back.
+function partingWords(own ast.FuncID, calls bool) returns IrFunction
+	var fb = FnBuilder.new(own, name: "parted", paramCount: 2 as Count)
+	var words = RegList.create(0)
+	for place in 0 upto 2 'held'
+		let held = fb.loadedParam(place)
+		words.push(held)
+	end 'held'
+	let result = fb.constant(0)
+	if calls 'taken'
+		_ = fb.call(own, args: words, errReg: noReg)
+		for place in 0 upto 2 'words'
+			let word = fb.reg()
+			fb.emit(newTakeWord(word, param: place))
+			if place == 0 then _ = fb.constant(1)
+		end 'words'
+	end 'taken'
+	for (place, word) in words.enumerated() 'given'
+		fb.emit(newGiveWord(place as Count, src: word))
+		if place == 0 and not calls then _ = fb.constant(1)
+	end 'given'
+	fb.finish(newRet(result))
+	return fb.f
+end 'partingWords'
+
+test 'an instruction between the words that a call takes back, or that a way out gives, is refused'
+	var p = irProject(ast.Target.linuxX64())
+	let parted = interpFunction(p, name: "parted", convs: ConvList from [ast.Convention.convMutates, ast.Convention.convMutates])
+	bpRefused("given", p: p, f: partingWords(parted, calls: false), fragment: "gives a word back that no way out of the function comes right after")
+	bpRefused("taken", p: p, f: partingWords(parted, calls: true), fragment: "takes a word back that no call comes right before")
+end 'an instruction between the words that a call takes back, or that a way out gives, is refused'
+
+test 'a word taken back away from a call, and a function value of a function that gives one, are refused'
+	var p = irProject(ast.Target.linuxX64())
+	let giver = interpFunction(p, name: "giver", convs: ConvList from [ast.Convention.convMutates])
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let zero = b.konst(entry, value: 0)
+	let stray = b.b.f.newReg(IrKind.kindScalar)
+	b.b.emit(entry, i: newTakeWord(stray, param: 0))
+	b.b.terminate(entry, t: newRet(zero))
+	bpRefused("stray", p: p, f: b.b.finish(), fragment: "takes a word back that no call comes right before")
+	var fb = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+	let none = fb.constant(0)
+	let closure = fb.regOf(IrKind.kindManaged)
+	let callee = fb.calleeIndex(giver)
+	fb.emit(newFuncValue(closure, callee: callee))
+	fb.finish(newRet(none))
+	bpRefused("value", p: p, f: fb.f, fragment: "runs a function that gives words back in registers, which only a call by its name takes")
+end 'a word taken back away from a call, and a function value of a function that gives one, are refused'

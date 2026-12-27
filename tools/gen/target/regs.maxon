@@ -205,5 +205,35 @@ function emitBySystem(consumes b String, target Target, oses Oses, asked Asked) 
 			none then out = "{out}\t\t{o.name} gives panic(\"backend: {target.name} runs no {o.display}\")\n"
 		end 'run'
 	end 'oses'
-	return "{out}\tend 'system'\nend '{name}'\n"
+	out = "{out}\tend 'system'\nend '{name}'\n\n"
+	return try emitWordResults(out, target: target, oses: oses)
 end 'emitBySystem'
+
+// emitWordResults is b with the registers of the words that a function gives back beside its result, by system.
+function emitWordResults(consumes b String, target Target, oses Oses) returns String throws CheckError
+	let name = "{target.name}WordResult"
+	var out = b
+	var arms = ""
+	for o in oses 'oses'
+		var registers = StringArray.create(0)
+		match systemOf(target, name: o.name) 'run'
+			some(s) then registers = s.wordRegisters.clone()
+			none then break
+		end 'run'
+		if registers.count() == 0 'none'
+			arms = "{arms}\t\t{o.name} gives panic(\"backend: a function gives no word back in a register of {target.name} on {o.display}\")\n"
+			continue 'oses'
+		end 'none'
+		let own = "{target.name}{o.display}WordResult"
+		arms = "{arms}\t\t{o.name} gives {own}(index)\n"
+		out = "{out}// {own} is the register of a word that a function gives back beside its result on {o.display}, by its place among them.\n"
+		out = "{out}function {own}(index Count) returns {registerType(target)}\n\treturn match index 'index'\n"
+		for (i, r) in registers.enumerated() 'registers'
+			let register = try generalRegister(target, name: r)
+			out = "{out}\t\t{i} gives {register}\n"
+		end 'registers'
+		out = "{out}\t\tdefault panic(\"backend: a word past those that come back in registers on {o.display}\")\n\tend 'index'\nend '{own}'\n\n"
+	end 'oses'
+	out = "{out}// {name} is the register of a word that a function gives back beside its result on a system.\n"
+	return "{out}function {name}(system ast.TargetSystem, index Count) returns {registerType(target)}\n\treturn match system 'system'\n{arms}\tend 'system'\nend '{name}'\n"
+end 'emitWordResults'

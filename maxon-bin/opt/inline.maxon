@@ -544,8 +544,9 @@ enum InstrShape
 	// ownFrame means the frame of the function it is in: the depth of the stack its calls take, or its frame record, read by
 	// the function itself or handed by rt.onWorkerStack to the function that it runs, which a copy would make its caller's.
 	ownFrame
-	// free adds nothing to a copy: a parameter's read, which becomes the call's argument, a counter (ir.isCounter), or what
-	// makes an array its own (ir.makesOwned), which the push after it does where it has no room.
+	// free adds nothing to a copy: a parameter's read, which becomes the call's argument, a word given or taken back in a register
+	// (ir.WordPlan), which becomes the caller's own, a counter (ir.isCounter), or what makes an array its own (ir.makesOwned), which
+	// the push after it does where it has no room.
 	free
 	// callsProgram calls code of the program, which a copy would call from each caller, an allocation among it: a factory is
 	// copied only where its caller makes slots of its box (unboxesResult).
@@ -566,9 +567,12 @@ function shapeOf(x ir.Instr) returns InstrShape
 		if x.op == ir.Opcode.opDrop or x.op == ir.Opcode.opDropAt or x.op == ir.Opcode.opEndClosure or x.op == ir.Opcode.opCopy then return InstrShape.plain
 		return InstrShape.callsProgram
 	end 'calls'
-	if x.op == ir.Opcode.opCalleeStackDepth or x.op == ir.Opcode.opFramePointer then return InstrShape.ownFrame
-	if x.op == ir.Opcode.opLoadParam or ir.addsToCounter(effects) then return InstrShape.free
-	return InstrShape.plain
+	if effects == 0 'computes'
+		if x.op == ir.Opcode.opLoadParam then return InstrShape.free
+		return InstrShape.ownFrame if x.op == ir.Opcode.opFramePointer else InstrShape.plain
+	end 'computes'
+	if x.op == ir.Opcode.opGiveWord or x.op == ir.Opcode.opTakeWord or ir.addsToCounter(effects) then return InstrShape.free
+	return InstrShape.ownFrame if x.op == ir.Opcode.opCalleeStackDepth else InstrShape.plain
 end 'shapeOf'
 
 // measure sets hot and cold to the size of f's hot path and of its cold blocks, each block's instructions and terminator as
@@ -679,7 +683,7 @@ function isEmptyBody(f ir.IrFunction) returns bool
 	if f.blocks.count() != 1 or f.blockAt(0).term.kind != ir.TermKind.termRet then return false
 	for k in f.blocks.get(0).first upto f.blocks.get(0).endAt 'instrs'
 		let op = f.instrAt(k).op
-		if op != ir.Opcode.opLoadParam and op != ir.Opcode.opConst then return false
+		if op != ir.Opcode.opLoadParam and op != ir.Opcode.opConst and op != ir.Opcode.opGiveWord then return false
 	end 'instrs'
 	return true
 end 'isEmptyBody'
@@ -729,7 +733,8 @@ export type Inliner
 			// A splice ends the block with a jump to the copy, and the block after the copy ends as this one did.
 			let term = f.blockAt(b).term.clone()
 			splicer.startOwn(f, b: b)
-			for k in start upto stop 'instrs'
+			var k = start
+			while k < stop 'instrs'
 				if (try copies.get(k) otherwise panic("InlinePlan.copies: an index past the end")) 'copy'
 					let call = f.instrAt(k).clone()
 					let span = ir.spanAt(f, k: k)
@@ -737,11 +742,14 @@ export type Inliner
 					var place as Count
 					_ = findInlinee(f.instrAt(k), f: f, own: own, named: named, looks: looks, list: list, place: place)
 					looks.noteCopy(ir.callCallee(f, x: call))
+					splicer.takes(f, k: k)
 					self.splice(f, call: call, callee: inlineeOf(ownFns, named: named, list: list, place: place), span: span)
 					sites = table.successor(sites)
+					k = splicer.skipTaken(k)
 				end 'copy' else 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
 				end 'kept'
+				k = try k + 1 otherwise panic("opt: a function with more instructions than memory")
 			end 'instrs'
 			splicer.endBlock(f, t: term)
 		end 'blocks'

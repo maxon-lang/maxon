@@ -54,6 +54,75 @@ Stack trace:
   in export::main
 ```
 
+<!-- test: a-function-that-changes-what-its-caller-lends-is-named-alone-however-it-is-called -->
+Nothing that the compiler puts between a call through a function value, or through an interface, and the function that it runs is
+named.
+```maxon
+typealias Amount = int(0 to 1000)
+
+typealias Changer = function(mutates Amount, sets Amount)
+
+interface Changes
+	function change(mutates held Amount, sets rest Amount)
+end 'Changes'
+
+type Halver implements Changes
+	var least as Amount
+
+	static function make(least Amount) returns Self
+		return Self{least: least}
+	end 'make'
+
+	function change(mutates held Amount, sets rest Amount)
+		rest = held mod 2
+		held = held / 2
+		if held < least then panic("{held} is below {least}")
+	end 'change'
+end 'Halver'
+
+function thirds(mutates held Amount, sets rest Amount)
+	let halver = Halver.make(6)
+	rest = held mod 3
+	held = held / 3
+	apply(halver, held: held)
+end 'thirds'
+
+function apply(changes Changes, mutates held Amount)
+	var rest as Amount
+	changes.change(held, rest: rest)
+	print("{held} {rest}\n")
+end 'apply'
+
+function through(change Changer, held Amount) returns Amount
+	var kept = held
+	var rest as Amount
+	change(kept, rest)
+	return kept
+end 'through'
+
+function main() returns ExitCode
+	print("{through(thirds, held: 50)}\n")
+	print("{through(thirds, held: 30)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+2
+```
+```stdout
+8 0
+8
+```
+```stderr
+panic at a-function-that-changes-what-its-caller-lends-is-named-alone-however-it-is-called.test:20: 5 is below 6
+Stack trace:
+  in export::Halver.change
+  in export::apply
+  in export::thirds
+  in export::through
+  in export::main
+```
+
 <!-- test: an-interface-method-called-through-an-interface-value-is-named-by-its-type -->
 A method reached through a value of an interface type is named by the type that implements it, never by the interface.
 ```maxon

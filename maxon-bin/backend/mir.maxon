@@ -415,6 +415,8 @@ type MirFunction
 	// stringResult is whether the function's result is a String, whose second word a return reads from the convention's
 	// second result register.
 	var stringResult as bool
+	// wordResults are the registers of the words that the function gives back beside its result, which a return reads.
+	var wordResults as RegMask
 	// level is the CPU level of the function (docs/COMPILER.md, "CPU levels"), which instruction selection took its instructions at and
 	// the encoder writes the code that no machine instruction stands for at: the copies, spills and reloads of vectors, and the
 	// saves of the prologue.
@@ -467,7 +469,7 @@ type MirFunction
 	var areaBases as MRegList
 
 	static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaBase: Array.create(0), areaBases: MRegList.create(0)}
+		return MirFunction{symbol: symbol.clone(), origin: ir.originUnmarked, arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, wordResults: 0, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, readsContext: false, callsRegister: false, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), anchorRank: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false, areaBytes: 0, areaObjects: AreaObjects.create(0), takesInBody: false, takePlace: AreaTakePlace.prologue, asksForCallees: false, areaBase: Array.create(0), areaBases: MRegList.create(0)}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -1034,7 +1036,11 @@ type MirPlaces
 				fn.anchorRank.push(try offset + firstPlaceRank otherwise panic("backend: a rank past memory"))
 			end 'inPlace'
 			let k = try f.blockAt(b).first + offset otherwise panic("backend: an anchor past memory")
-			if edge != ir.noAnchor 'edge'
+			if f.debugAt(i).kind == ir.DebugKind.debugValue and f.debugAt(i).param != ir.noBinding 'entered'
+				// The prologue, which takes the parameters out of where they are passed, is a block of its own, the first.
+				fn.anchorBlock.push(fn.orderAt(0) as Count)
+				fn.anchorOffset.push(0)
+			end 'entered' else if edge != ir.noAnchor 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
 				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
 			end 'edge' else if jumps and (onEdge or self.endsAfterJump(f, i: i)) 'jumped'

@@ -1,0 +1,713 @@
+// The program of functions that take scalars by mutates and by sets, the parameters whose words come back in registers
+// (docs/COMPILER.md, "Words that come back in registers"), which stands beside a seed's main program, is written to be
+// accepted and draws from a stream of its own. The functions leave early on a word that the path knows, throw before and after
+// a write and may call themselves to a depth that is not constant, and each is called directly, through a function value,
+// through an interface value and through a type parameter's bound, on a variable, a field or an array's element. Each has a
+// twin with the same body over the fields of a record, whose address is all a call of it passes, and the program panics where
+// the two differ.
+
+let givenBackSeedOffset = 715225741 as Count
+
+// givenBackBodies is how many streams the statements of a function are drawn from.
+let givenBackBodies = 1000000 as Count
+
+// givenBackSeedsIn is how many seeds take one such code.
+let givenBackSeedsIn = 3 as Count
+
+let givenBackFunctionsExtra = 2 as Count
+
+// The most words of a function, and the most plain parameters it takes beside them.
+let givenBackWordsExtra = 6 as Count
+
+let givenBackInputsExtra = 3 as Count
+
+let givenBackStatementsLeast = 1 as Count
+
+let givenBackStatementsExtra = 5 as Count
+
+// givenBackRuns is how many numbers from 0 each walk is run with, which the words and the depth of the recursion turn on.
+let givenBackRuns = 6 as Count
+
+let givenBackThrowsPercent = 50 as Count
+
+let givenBackReturnsPercent = 50 as Count
+
+let givenBackSetsPercent = 30 as Count
+
+// A function that does not call itself can be inlined into what calls it.
+let givenBackRecursesPercent = 50 as Count
+
+// BackKind is the type of a word: two int ranges of which one is a byte wide, a bool and an enum with no payload.
+enum BackKind
+	number = "BackNum"
+	byte = "BackByte"
+	flag = "bool"
+	hue = "BackHue"
+end 'BackKind'
+
+// BackPlace is what a walk passes as a word's argument. A sets parameter takes a variable only.
+enum BackPlace
+	variable
+	field
+	element
+end 'BackPlace'
+
+// BackRoute is how a walk calls a function.
+enum BackRoute
+	direct
+	value
+	existential
+	bound
+end 'BackRoute'
+
+// backArrayType is the name the program gives the array of a kind's words.
+function backArrayType(kind BackKind) returns String
+	return "BackArrayOf{kind.name}"
+end 'backArrayType'
+
+// backShown is the expression that prints the word at src.
+function backShown(kind BackKind, src String) returns String
+	return match kind 'kind'
+		number or
+		byte or
+		flag gives src.clone()
+		hue gives "{src}.name"
+	end 'kind'
+end 'backShown'
+
+type BackParam
+	var name as String
+	var kind as BackKind
+	// word is whether it is passed by mutates or by sets; a plain parameter is neither.
+	var word as bool
+	var given as bool
+
+	static function make(consumes name String, kind BackKind, word bool, given bool) returns BackParam
+		return BackParam{name: name, kind: kind, word: word, given: given}
+	end 'make'
+
+	function declared() returns String
+		var convention = ""
+		if word then convention = "{kwSets} " if given else "{kwMutates} "
+		return "{convention}{name} {kind.rawValue}"
+	end 'declared'
+end 'BackParam'
+
+typealias BackParams = Array with BackParam
+
+typealias BackKinds = Array with BackKind
+
+// BackSignature is a function: its parameters before its depth, what it returns where it does, and whether it throws.
+type BackSignature
+	var index as Count
+	var params as BackParams
+	var result as Option with BackKind
+	var throwing as bool
+	var recursive as bool
+
+	static function make(index Count, consumes params BackParams, consumes result Option with BackKind, throwing bool, recursive bool) returns BackSignature
+		return BackSignature{index: index, params: params, result: result, throwing: throwing, recursive: recursive}
+	end 'make'
+
+	function name() returns String
+		return "backStep{index}"
+	end 'name'
+
+	function twin() returns String
+		return "backTwin{index}"
+	end 'twin'
+
+	function hasSets() returns bool
+		for p in params 'each'
+			if p.given then return true
+		end 'each'
+		return false
+	end 'hasSets'
+
+	// ending is what follows the parameters in a header.
+	function ending() returns String
+		var text = ""
+		if result.isSome() then text = " {kwReturns} {result.clone().unwrap().rawValue}"
+		if throwing then text = "{text} {kwThrows} BackFault"
+		return text
+	end 'ending'
+
+	function declaredParams() returns String
+		var parts = StringList.create(0)
+		for p in params 'each'
+			parts.push(p.declared())
+		end 'each'
+		parts.push("depth BackDepth")
+		return parts.joined(separator: ", ")
+	end 'declaredParams'
+end 'BackSignature'
+
+// backCalled is a call of callee with the arguments, the first by position unless named says it is not the first, the rest by
+// the names.
+function backCalled(callee String, names StringList, arguments StringList) returns String
+	var parts = StringList.create(0)
+	for i in 0 upto arguments.count() 'each'
+		let argument = arguments.get(i)
+		if i == 0 'first'
+			parts.push(argument.clone())
+		end 'first' else 'labelled'
+			parts.push("{try names.get(i) otherwise panic("fuzz: a parameter past the last")}: {argument}")
+		end 'labelled'
+	end 'each'
+	return "{callee}({parts.joined(separator: ", ")})"
+end 'backCalled'
+
+function backTried(call String, throwing bool) returns String
+	return "{kwTry} {call}" if throwing else call.clone()
+end 'backTried'
+
+// BackBody draws the statements of one function. A word is written `$i` there, i its place among the parameters, which each
+// copy of the body replaces by what holds the word in it.
+type BackBody
+	var rng as Rand
+	var signature as BackSignature
+	var labels as Count
+
+	static function make(consumes rng Rand, consumes signature BackSignature) returns BackBody
+		return BackBody{rng: rng, signature: signature, labels: 0}
+	end 'make'
+
+	// held is a parameter of the kind, a word or a plain one, where there is one.
+	function held(mutates self, kind BackKind) returns Option with String
+		var found = StringList.create(0)
+		for (i, p) in signature.params.enumerated() 'each'
+			if p.kind == kind then found.push("${i}" if p.word else p.name.clone())
+		end 'each'
+		if found.count() == 0 then return Option.none
+		return Option.some(chosen(rng, from: found))
+	end 'held'
+
+	// numeric is a number that the function holds, or a literal.
+	function numeric(mutates self) returns String
+		let found = self.held(BackKind.number if rng.chance(70) else BackKind.byte)
+		if found.isSome() then return found.unwrap()
+		return "{rng.pick(100)}"
+	end 'numeric'
+
+	function expression(mutates self, kind BackKind) returns String
+		let copied = self.held(kind)
+		if copied.isSome() and rng.chance(25) then return copied.unwrap()
+		return match kind 'kind'
+			number or
+			byte gives "{self.numeric()} {kwMod} 100 + {rng.pick(50)}"
+			flag gives self.condition()
+			hue gives "BackHue.{chosen(rng, from: ["red", "green", "blue"])}" if rng.chance(40) else "backHueOf({self.numeric()} {kwMod} 100)"
+		end 'kind'
+	end 'expression'
+
+	// condition is a test of one parameter, on whose way taken the parameter's value is mostly known.
+	function condition(mutates self) returns String
+		let flag = self.held(BackKind.flag)
+		if flag.isSome() and rng.chance(60) then return "{kwNot} {flag.unwrap()}" if rng.chance(50) else flag.unwrap()
+		let hue = self.held(BackKind.hue)
+		if hue.isSome() and rng.chance(50) then return "{hue.unwrap()} == BackHue.{chosen(rng, from: ["red", "green", "blue"])}"
+		let number = self.held(BackKind.number if rng.chance(60) else BackKind.byte)
+		if not number.isSome() then return "depth == {rng.pick(3)}"
+		let tested = number.unwrap()
+		let above = rng.pick(40)
+		let below = rng.pick(3)
+		return chosen(rng, from: ["{tested} {kwMod} 3 == 0", "{tested} > {above}", "{tested} < {below}"])
+	end 'condition'
+
+	function written(mutates self) returns String
+		var words = StringList.create(0)
+		var kinds = BackKinds.create(0)
+		for (i, p) in signature.params.enumerated() 'each'
+			if not p.word then continue 'each'
+			words.push("${i}")
+			kinds.push(p.kind)
+		end 'each'
+		if words.count() == 0 then return printedText("back")
+		let at = rng.pick(words.count())
+		let kind = try kinds.get(at) otherwise panic("fuzz: a word past the last")
+		return "{try words.get(at) otherwise panic("fuzz: a word past the last")} = {self.expression(kind)}"
+	end 'written'
+
+	function returning(mutates self) returns String
+		if not signature.result.isSome() then return kwReturn.clone()
+		let kind = signature.result.clone().unwrap()
+		return "{kwReturn} {self.expression(kind)}"
+	end 'returning'
+
+	// left is a way out on a condition: an early return, which may give back the value the condition tests, or a throw.
+	function left(mutates self) returns StringList
+		if signature.throwing and rng.chance(40) then return ["{kwIf} {self.condition()} {kwThen} {kwThrow} BackFault.bad"]
+		let condition = self.condition()
+		var way = self.returning()
+		if signature.result.isSome() and rng.chance(50) 'tested'
+			let kind = signature.result.clone().unwrap()
+			let tested = condition.startsWith("{kwNot} ")
+			let bare = condition.sliceBytes(4, endPos: condition.byteLength()).clone() if tested else condition.clone()
+			if kind == BackKind.flag then way = "{kwReturn} {bare}"
+		end 'tested'
+		return ["{kwIf} {condition} {kwThen} {way}"]
+	end 'left'
+
+	function label(mutates self) returns String
+		labels = table.successor(labels)
+		return "back{labels}"
+	end 'label'
+
+	function statement(mutates self) returns StringList
+		let n = rng.pick(10)
+		if n < 4 then return [self.written()]
+		if n < 7 then return self.left()
+		let inner = joined([self.written()], after: self.left())
+		if n < 8 then return labelled("{kwFor} r{labels} {kwIn} 0 {kwUpto} {rng.atLeast(2, extra: 3)}", label: self.label(), body: inner)
+		let condition = self.condition()
+		return labelled("{kwIf} {condition}", label: self.label(), body: inner)
+	end 'statement'
+
+	function lines(mutates self) returns StringList
+		var out = StringList.create(0)
+		for _ in 0 upto rng.atLeast(givenBackStatementsLeast, extra: givenBackStatementsExtra) 'statements'
+			out.append(self.statement())
+		end 'statements'
+		out.append(self.left())
+		out.push(self.written())
+		if signature.result.isSome() then out.push("{self.returning()}")
+		return out
+	end 'lines'
+
+	// start gives each sets parameter its value: by a call of callee with one less depth, or else here. held is what holds
+	// each word in this copy.
+	function recursion(callee String, held StringList, twin bool) returns StringList
+		var names = StringList.create(0)
+		var arguments = StringList.create(0)
+		if twin 'record'
+			names.push("c")
+			arguments.push("c")
+		end 'record'
+		for (i, p) in signature.params.enumerated() 'each'
+			if twin and p.word then continue 'each'
+			names.push(p.name.clone())
+			arguments.push((try held.get(i) otherwise panic("fuzz: a parameter past the last")).clone())
+		end 'each'
+		names.push("depth")
+		arguments.push("depth - 1")
+		var call = backTried(backCalled(callee, names: names, arguments: arguments), throwing: signature.throwing)
+		if signature.result.isSome() then call = "deeper = {call}"
+		return [call]
+	end 'recursion'
+end 'BackBody'
+
+// backRenamed is the lines with each `$i` replaced by what holds word i.
+function backRenamed(lines StringList, held StringList) returns StringList
+	var out = StringList.create(0)
+	for line in lines 'lines'
+		var text = line.clone()
+		for (i, name) in held.enumerated() 'words'
+			text = text.split("${i}").joined(separator: name)
+		end 'words'
+		out.push(text)
+	end 'lines'
+	return out
+end 'backRenamed'
+
+// backFunctionBody is the body of one copy of a function: the statements, after the first values of its sets parameters, which a
+// function that calls itself gets by that call where it has a depth left, and then the use of what the call gave.
+function backFunctionBody(body BackBody, signature BackSignature, lines StringList, callee String, twin bool) returns StringList
+	var held = StringList.create(0)
+	for p in signature.params 'each'
+		held.push("c.{p.name}" if twin and p.word else p.name.clone())
+	end 'each'
+	var out = StringList.create(0)
+	let kept = signature.recursive and signature.result.isSome()
+	if kept then out.push("{kwVar} deeper = {backDefault(signature.result.clone().unwrap())}")
+	var floor = StringList.create(0)
+	for (i, p) in signature.params.enumerated() 'each'
+		if p.given then floor.push("{try held.get(i) otherwise panic("fuzz: a parameter past the last")} = {backDefault(p.kind)}")
+	end 'each'
+	if not signature.recursive 'flat'
+		out.append(floor)
+	end 'flat' else 'recursing'
+		out.push("{kwIf} depth > 0 'deep'")
+		out.append(indented(body.recursion(callee, held: held, twin: twin)))
+		if floor.count() == 0 'alone'
+			out.push("{kwEnd} 'deep'")
+		end 'alone' else 'otherwise'
+			out.push("{kwEnd} 'deep' {kwElse} 'floor'")
+			out.append(indented(floor))
+			out.push("{kwEnd} 'floor'")
+		end 'otherwise'
+	end 'recursing'
+	out.append(backRenamed(lines, held: held))
+	if kept 'result'
+		// The last line of lines returns; what the call gave is read before it.
+		let last = try out.pop() otherwise panic("fuzz: a body of no line")
+		out.push("{kwIf} depth == 2 {kwThen} {kwReturn} deeper")
+		out.push(last)
+	end 'result'
+	return out
+end 'backFunctionBody'
+
+function backDefault(kind BackKind) returns String
+	return match kind 'kind'
+		number gives "7 {kwAs} BackNum"
+		byte gives "9 {kwAs} BackByte"
+		flag gives kwFalse.clone()
+		hue gives "BackHue.green"
+	end 'kind'
+end 'backDefault'
+
+// drawBackSignature draws the parameters of a function, in any order, so that a word that the path knows stands among others.
+function drawBackSignature(mutates rng Rand, index Count) returns BackSignature
+	var params = BackParams.create(0)
+	let words = rng.pick(givenBackWordsExtra)
+	for i in 0 upto words 'words'
+		let kind = chosen(rng, from: [BackKind.number, BackKind.number, BackKind.byte, BackKind.flag, BackKind.flag, BackKind.hue])
+		params.push(BackParam.make("w{i}", kind: kind, word: true, given: rng.chance(givenBackSetsPercent)))
+	end 'words'
+	for i in 0 upto rng.pick(givenBackInputsExtra) 'inputs'
+		let at = rng.pick(table.successor(params.count()))
+		params.insert(at, value: BackParam.make("i{i}", kind: chosen(rng, from: BackKind.allCases), word: false, given: false))
+	end 'inputs'
+	var result = Option.none as Option with BackKind
+	if rng.chance(givenBackReturnsPercent) then result = Option.some(chosen(rng, from: BackKind.allCases))
+	let throwing = rng.chance(givenBackThrowsPercent)
+	return BackSignature.make(index, params: params, result: result, throwing: throwing, recursive: rng.chance(givenBackRecursesPercent))
+end 'drawBackSignature'
+
+// backDeclarations are the types that every function of the code shares.
+function backDeclarations() returns StringList
+	var out = ["{kwTypealias} BackNum = int(0 {kwTo} 1000)", "{kwTypealias} BackByte = int(0 {kwTo} 200)", "{kwTypealias} BackDepth = int(0 {kwTo} 8)", ""] as StringList
+	for kind in BackKind.allCases 'arrays'
+		out.push("{kwTypealias} {backArrayType(kind)} = Array {kwWith} {kind.rawValue}")
+	end 'arrays'
+	out.push("")
+	eitherDeclared(out, lines: block("{kwEnum} BackHue", label: "BackHue", body: ["red", "green", "blue"]))
+	eitherDeclared(out, lines: block("{kwEnum} BackFault {kwImplements} Error", label: "BackFault", body: ["bad"]))
+	eitherDeclared(out, lines: block("{kwFunction} backHueOf(n BackNum) {kwReturns} BackHue", label: "backHueOf", body: ["{kwIf} n {kwMod} 3 == 0 {kwThen} {kwReturn} BackHue.red", "{kwIf} n {kwMod} 3 == 1 {kwThen} {kwReturn} BackHue.green", "{kwReturn} BackHue.blue"]))
+	eitherDeclared(out, lines: block("{kwFunction} backNextHue(h BackHue) {kwReturns} BackHue", label: "backNextHue", body: ["{kwIf} h == BackHue.red {kwThen} {kwReturn} BackHue.green", "{kwIf} h == BackHue.green {kwThen} {kwReturn} BackHue.blue", "{kwReturn} BackHue.red"]))
+	for kind in BackKind.allCases 'kinds'
+		let t = kind.rawValue.clone()
+		let array = backArrayType(kind)
+		eitherDeclared(out, lines: block("{kwFunction} backGet{t}(a {array}, at ElementIndex) {kwReturns} {t}", label: "backGet{t}", body: ["{kwReturn} {kwTry} a.get(at) {kwOtherwise} panic({quoted("no element")})"]))
+		eitherDeclared(out, lines: block("{kwFunction} backSet{t}({kwMutates} a {array}, at ElementIndex, value {t})", label: "backSet{t}", body: ["{kwTry} a.set(at, value: value) {kwOtherwise} panic({quoted("no element")})"]))
+	end 'kinds'
+	return out
+end 'backDeclarations'
+
+// backRecord is a record of the fields, each a var, with its factory.
+function backRecord(name String, fields StringList, types StringList) returns StringList
+	var members = StringList.create(0)
+	var parameters = StringList.create(0)
+	var stored = StringList.create(0)
+	for (i, field) in fields.enumerated() 'each'
+		let t = try types.get(i) otherwise panic("fuzz: a field of no type")
+		members.push("{kwVar} {field} {kwAs} {t}")
+		parameters.push("{field} {t}")
+		stored.push("{field}: {field}")
+	end 'each'
+	return factoryRecord(name, fields: members, parameters: parameters.joined(separator: ", "), stored: stored)
+end 'backRecord'
+
+// backFunctions are a function, its twin and what runs the twin, the record of the twin's words, and the interface, the type
+// that conforms to it and the bound through which the function is also called.
+function backFunctions(mutates rng Rand, mutates body BackBody, signature BackSignature) returns StringList
+	var out = StringList.create(0)
+	let index = signature.index
+	let lines = body.lines()
+	let header = "({signature.declaredParams()}){signature.ending()}"
+	eitherDeclared(out, lines: block("{kwFunction} {signature.name()}{header}", label: signature.name(), body: backFunctionBody(body, signature: signature, lines: lines, callee: signature.name(), twin: false)))
+	var fields = StringList.create(0)
+	var types = StringList.create(0)
+	var twinParams = ["{kwMutates} c BackState{index}"] as StringList
+	var names = StringList.create(0)
+	var plain = ["c"] as StringList
+	names.push("c")
+	for p in signature.params 'each'
+		if p.word 'word'
+			fields.push(p.name.clone())
+			types.push(p.kind.rawValue.clone())
+		end 'word' else 'input'
+			twinParams.push(p.declared())
+			names.push(p.name.clone())
+			plain.push(p.name.clone())
+		end 'input'
+	end 'each'
+	let got = signature.result.clone().unwrap() if signature.result.isSome() else BackKind.number
+	fields.push("got")
+	types.push(got.rawValue.clone())
+	twinParams.push("depth BackDepth")
+	names.push("depth")
+	plain.push("depth")
+	eitherDeclared(out, lines: backRecord("BackState{index}", fields: fields, types: types))
+	eitherDeclared(out, lines: block("{kwFunction} {signature.twin()}({twinParams.joined(separator: ", ")}){signature.ending()}", label: signature.twin(), body: backFunctionBody(body, signature: signature, lines: lines, callee: signature.twin(), twin: true)))
+	var call = backCalled(signature.twin(), names: names, arguments: plain)
+	if signature.throwing 'throwing'
+		call = "{kwTry} {call}"
+		if signature.result.isSome() then call = "{kwLet} got = {call}"
+		call = "{call} {kwOtherwise} {kwReturn} {kwTrue}"
+	end 'throwing' else if signature.result.isSome() 'returns'
+		call = "{kwLet} got = {call}"
+	end 'returns'
+	var reference = [call] as StringList
+	if signature.result.isSome() then reference.push("c.got = got")
+	reference.push("{kwReturn} {kwFalse}")
+	eitherDeclared(out, lines: block("{kwFunction} backReference{index}({twinParams.joined(separator: ", ")}) {kwReturns} bool", label: "backReference{index}", body: reference))
+	eitherDeclared(out, lines: block("{kwInterface} BackShape{index}", label: "BackShape{index}", body: ["{kwFunction} step{header}"]))
+	// The method either holds the function's body itself or passes its parameters on, sets parameters among them.
+	var method = backFunctionBody(body, signature: signature, lines: lines, callee: signature.name(), twin: false)
+	var forwarded = StringList.create(0)
+	var forwardedNames = StringList.create(0)
+	for p in signature.params 'each'
+		forwarded.push(p.name.clone())
+		forwardedNames.push(p.name.clone())
+	end 'each'
+	forwarded.push("depth")
+	forwardedNames.push("depth")
+	var onward = backTried(backCalled(signature.name(), names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
+	if signature.result.isSome() then onward = "{kwReturn} {onward}"
+	if rng.chance(50) then method = [onward.clone()]
+	var members = ["{kwVar} calls {kwAs} BackNum", ""] as StringList
+	members.append(block("{kwStatic} {kwFunction} make() {kwReturns} BackImpl{index}", label: "make", body: ["{kwReturn} BackImpl{index}{openBrace}calls: 0{closeBrace}"]))
+	members.push("")
+	members.append(block("{kwFunction} step{header}", label: "step", body: method))
+	eitherDeclared(out, lines: block("{kwType} BackImpl{index} {kwImplements} BackShape{index}", label: "BackImpl{index}", body: members))
+	var through = backTried(backCalled("by.step", names: forwardedNames, arguments: forwarded), throwing: signature.throwing)
+	if signature.result.isSome() then through = "{kwReturn} {through}"
+	eitherDeclared(out, lines: block("{kwFunction} backBound{index}(by T, {signature.declaredParams()}) {kwUses} T{signature.ending()} {kwWhere} T {kwImplements} BackShape{index}", label: "backBound{index}", body: [through]))
+	return out
+end 'backFunctions'
+
+// backInitial is the first value of a parameter in a walk, which turns on the walk's number.
+function backInitial(mutates rng Rand, kind BackKind) returns String
+	return match kind 'kind'
+		number gives "n {kwMod} 8 * {rng.atLeast(1, extra: 9)} + {rng.pick(3)}" if rng.chance(30) else "{rng.pick(40)} {kwAs} BackNum"
+		byte gives "n {kwMod} 8 * {rng.atLeast(1, extra: 9)} + {rng.pick(3)}" if rng.chance(50) else "{rng.pick(40)} {kwAs} BackByte"
+		flag gives chosen(rng, from: ["n {kwMod} 2 == 0", "n > 2", kwTrue.clone()])
+		hue gives "backHueOf(n {kwMod} 8 + {rng.pick(3)})"
+	end 'kind'
+end 'backInitial'
+
+// BackWord is a word of a walk: its parameter, the place passed for it and what reads that place.
+type BackWord
+	var name as String
+	var kind as BackKind
+	var given as bool
+	var place as BackPlace
+	var at as Count
+
+	static function make(consumes name String, kind BackKind, given bool, place BackPlace, at Count) returns BackWord
+		return BackWord{name: name, kind: kind, given: given, place: place, at: at}
+	end 'make'
+
+	function reading() returns String
+		return match place 'place'
+			variable gives "v{at}"
+			field gives "box.{name}"
+			element gives "backGet{kind.rawValue}(a{at}, at: at)"
+		end 'place'
+	end 'reading'
+
+	function argument() returns String
+		if place == BackPlace.element then return "{kwTry} a{at}.get(at) {kwOtherwise} panic({quoted("no element")})"
+		return self.reading()
+	end 'argument'
+
+	function writing(value String) returns String
+		if place == BackPlace.element then return "backSet{kind.rawValue}(a{at}, at: at, value: {value})"
+		return "{self.reading()} = {value}"
+	end 'writing'
+end 'BackWord'
+
+typealias BackWords = Array with BackWord
+
+// backDiffers ends the program, which says what of which walk differs from the twin.
+function backDiffers(what String, about String) returns String
+	return "panic({quoted("given back differs: {what} {about}")})"
+end 'backDiffers'
+
+// backChecked ends the program where the word's place does not hold what the twin's field does.
+function backChecked(word BackWord, what String) returns String
+	return "{kwIf} {word.reading()} != c.{word.name} {kwThen} {backDiffers(what, about: word.name)}"
+end 'backChecked'
+
+// backShownWords prints what and the words.
+function backShownWords(words BackWords, what String, all bool) returns String
+	var parts = [what.clone()] as StringList
+	for word in words 'each'
+		if all or not word.given then parts.push(braced(backShown(word.kind, src: word.reading())))
+	end 'each'
+	return printedText(parts.joined(separator: " "))
+end 'backShownWords'
+
+// backWalk is a function that calls one of the functions by one route, holds it to the twin and uses what it gave. Where the
+// call fails, the handler reads and writes what was passed by mutates.
+function backWalk(mutates rng Rand, signature BackSignature, route BackRoute) returns StringList
+	let index = signature.index
+	let what = "{index}.{route.name}"
+	var body = StringList.create(0)
+	var words = BackWords.create(0)
+	var arguments = StringList.create(0)
+	var names = StringList.create(0)
+	var twinArguments = ["c"] as StringList
+	var twinNames = ["c"] as StringList
+	var boxFields = StringList.create(0)
+	var boxTypes = StringList.create(0)
+	var boxArguments = StringList.create(0)
+	var stateArguments = StringList.create(0)
+	for (i, p) in signature.params.enumerated() 'each'
+		let first = backInitial(rng, kind: p.kind)
+		if not p.word 'input'
+			body.push("{kwLet} {p.name} = {first}")
+			arguments.push(p.name.clone())
+			names.push(p.name.clone())
+			twinArguments.push(p.name.clone())
+			twinNames.push(p.name.clone())
+			continue 'each'
+		end 'input'
+		var place = chosen(rng, from: BackPlace.allCases)
+		if p.given then place = BackPlace.variable
+		let word = BackWord.make(p.name.clone(), kind: p.kind, given: p.given, place: place, at: i as Count)
+		body.push("{kwLet} s{i} = {backDefault(p.kind) if p.given else first}")
+		stateArguments.push("{p.name}: s{i}")
+		if place == BackPlace.variable then body.push("{kwVar} v{i} {kwAs} {p.kind.rawValue}")
+		if place == BackPlace.element 'listed'
+			body.push("{kwVar} a{i} = {backArrayType(p.kind)}.create(0)")
+			body.append(labelled("{kwFor} e{i} {kwIn} 0 {kwUpto} 2", label: "fill{i}", body: ["a{i}.push(s{i})"]))
+		end 'listed'
+		if place == BackPlace.variable and not p.given then body.push("v{i} = s{i}")
+		if place == BackPlace.field 'boxed'
+			boxFields.push(p.name.clone())
+			boxTypes.push(p.kind.rawValue.clone())
+			boxArguments.push("{p.name}: s{i}")
+		end 'boxed'
+		arguments.push(word.argument())
+		names.push(p.name.clone())
+		words.push(word)
+	end 'each'
+	if boxArguments.count() > 0 then body.push("{kwVar} box = BackBox{index}{route.name}.make({backUnlabelledFirst(boxArguments)})")
+	stateArguments.push("got: {backDefault(signature.result.clone().unwrap() if signature.result.isSome() else BackKind.number)}")
+	body.push("{kwVar} c = BackState{index}.make({backUnlabelledFirst(stateArguments)})")
+	body.push("{kwLet} deep = n {kwMod} {rng.atLeast(3, extra: 3)}")
+	arguments.push("deep {kwAs} BackDepth")
+	names.push("depth")
+	twinArguments.push("deep {kwAs} BackDepth")
+	twinNames.push("depth")
+	body.push("{kwLet} failed = {backCalled("backReference{index}", names: twinNames, arguments: twinArguments)}")
+	var call = backRouted(body, signature: signature, route: route, names: names, arguments: arguments)
+	call = backTried(call, throwing: signature.throwing)
+	var differs = StringList.create(0)
+	if signature.result.isSome() 'gives'
+		let kind = signature.result.clone().unwrap()
+		body.push("{kwVar} got = {backDefault(kind)}")
+		call = "got = {call}"
+		differs.push("{kwIf} got != c.got {kwThen} {backDiffers(what, about: "result")}")
+		differs.push(printedText("got {braced(backShown(kind, src: "got"))}"))
+	end 'gives'
+	for word in words 'each'
+		differs.push(backChecked(word, what: what))
+	end 'each'
+	differs.push(backShownWords(words, what: what, all: true))
+	var after = ["{kwIf} failed {kwThen} {backDiffers(what, about: "did not fail")}"] as StringList
+	after.append(differs)
+	if not signature.throwing 'sure'
+		// A call that gives no sets parameter a value may stand in a loop, where what it gives is carried round.
+		if not signature.hasSets() and rng.chance(40) 'repeated'
+			let again = ["failedAgain = {backCalled("backReference{index}", names: twinNames, arguments: twinArguments)}", call.clone()] as StringList
+			body.push("{kwVar} failedAgain = {kwFalse}")
+			body.push(call)
+			body.append(labelled("{kwFor} r {kwIn} 0 {kwUpto} 3", label: "again", body: again))
+			body.push("{kwIf} failedAgain {kwThen} {backDiffers(what, about: "twin failed")}")
+		end 'repeated' else 'once'
+			body.push(call)
+		end 'once'
+		body.append(after)
+	end 'sure' else 'fails'
+		var handler = ["{kwIf} {kwNot} failed {kwThen} {backDiffers(what, about: "failed")}"] as StringList
+		var mutated = BackWords.create(0)
+		for word in words 'each'
+			if word.given then continue 'each'
+			handler.push(backChecked(word, what: what))
+			mutated.push(word.clone())
+		end 'each'
+		handler.push(backShownWords(mutated, what: "{what} failed", all: false))
+		for word in mutated 'written'
+			handler.push(word.writing(backRewritten(word)))
+		end 'written'
+		handler.push(backShownWords(mutated, what: "{what} rewritten", all: false))
+		if signature.hasSets() then handler.push(kwReturn.clone())
+		body.append(block("{kwTry} 'call'", label: "call", body: [call]))
+		let last = try body.pop() otherwise panic("fuzz: a block of no line")
+		body.push("{last} {kwOtherwise} 'failure'")
+		body.append(indented(handler))
+		body.push("{kwEnd} 'failure'")
+		if signature.hasSets() 'returned'
+			body.append(after)
+		end 'returned' else 'met'
+			body.append(labelled("{kwIf} {kwNot} failed", label: "came", body: after))
+		end 'met'
+	end 'fails'
+	var out = StringList.create(0)
+	if boxFields.count() > 0 then eitherDeclared(out, lines: backRecord("BackBox{index}{route.name}", fields: boxFields, types: boxTypes))
+	let name = "backWalk{index}{route.name}"
+	eitherDeclared(out, lines: block("{kwFunction} {name}(n BackNum, at ElementIndex)", label: name, body: body))
+	return out
+end 'backWalk'
+
+// backRouted is the call of the route, after what the route needs, which it adds to body.
+function backRouted(mutates body StringList, signature BackSignature, route BackRoute, names StringList, arguments StringList) returns String
+	let index = signature.index
+	if route == BackRoute.direct then return backCalled(signature.name(), names: names, arguments: arguments)
+	if route == BackRoute.value 'value'
+		body.push("{kwLet} g = {signature.name()}")
+		return "g({arguments.joined(separator: ", ")})"
+	end 'value'
+	if route == BackRoute.existential 'existential'
+		body.push("{kwLet} by = BackImpl{index}.make() {kwAs} BackShape{index}")
+		return backCalled("by.step", names: names, arguments: arguments)
+	end 'existential'
+	var boundNames = ["by"] as StringList
+	boundNames.append(names.clone())
+	var boundArguments = ["BackImpl{index}.make()"] as StringList
+	boundArguments.append(arguments.clone())
+	return backCalled("backBound{index}", names: boundNames, arguments: boundArguments)
+end 'backRouted'
+
+// backUnlabelledFirst joins labelled arguments, the first without its label.
+function backUnlabelledFirst(arguments StringList) returns String
+	var parts = arguments.clone()
+	let first = try parts.get(0) otherwise panic("fuzz: a factory of no parameter")
+	let at = textPosition(first, needle: ": ").unwrap()
+	try parts.set(0, value: first.sliceBytes(try at + 2 otherwise panic("fuzz: a label past memory"), endPos: first.byteLength()).clone()) otherwise panic("fuzz: a factory of no parameter")
+	return parts.joined(separator: ", ")
+end 'backUnlabelledFirst'
+
+// backRewritten is what a handler writes to a word it was passed, made of what it reads there.
+function backRewritten(word BackWord) returns String
+	return match word.kind 'kind'
+		number or
+		byte gives "{word.reading()} {kwMod} 50 + 3"
+		flag gives "{kwNot} {word.reading()}"
+		hue gives "backNextHue({word.reading()})"
+	end 'kind'
+end 'backRewritten'
+
+// generateGivenBack is the program of a seed, on the seeds that take one.
+export function generateGivenBack(seed Count) returns Option with GeneratedProgram
+	var rng = Rand.new((seed mod maxWord) + givenBackSeedOffset)
+	if rng.pick(givenBackSeedsIn) != 0 then return Option.none
+	var out = backDeclarations()
+	var runs = StringList.create(0)
+	for index in 0 upto rng.atLeast(1, extra: givenBackFunctionsExtra) 'functions'
+		let signature = drawBackSignature(rng, index: index)
+		var body = BackBody.make(Rand.new(rng.pick(givenBackBodies)), signature: signature.clone())
+		out.append(backFunctions(rng, body: body, signature: signature))
+		for route in BackRoute.allCases 'routes'
+			// No function type says that its function throws.
+			if route == BackRoute.value and signature.throwing then continue 'routes'
+			out.append(backWalk(rng, signature: signature, route: route))
+			runs.push("backWalk{index}{route.name}(n, at: n {kwMod} 2)")
+		end 'routes'
+	end 'functions'
+	let loop = labelled("{kwFor} n {kwIn} 0 {kwUpto} {givenBackRuns}", label: "runs", body: runs)
+	eitherDeclared(out, lines: block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: joined(loop, after: ["{kwReturn} 0"])))
+	return Option.some(GeneratedProgram.oneFile("{out.joined(separator: "\n")}\n"))
+end 'generateGivenBack'

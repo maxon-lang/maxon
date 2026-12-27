@@ -49,9 +49,11 @@ type HeldHarvest
 	var entered as project.CountList
 	var work as project.CountList
 	var mark as Count
+	// placed are the records of words of the frame that a call by address holds (LocalHarvest.lendSlots), at their places in the code.
+	var placed as DebugHeldList
 
 	static function new() returns HeldHarvest
-		return HeldHarvest{stretchBinding: project.CountList.create(0), stretchBlock: project.CountList.create(0), stretchLo: project.CountList.create(0), stretchHi: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceStart: project.CountList.create(0), pieceStop: project.CountList.create(0), pieceFold: HeldFolds.create(0), inStamp: project.CountList.create(0), ownStamp: project.CountList.create(0), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), entered: project.CountList.create(0), work: project.CountList.create(0), mark: 0}
+		return HeldHarvest{stretchBinding: project.CountList.create(0), stretchBlock: project.CountList.create(0), stretchLo: project.CountList.create(0), stretchHi: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceStart: project.CountList.create(0), pieceStop: project.CountList.create(0), pieceFold: HeldFolds.create(0), inStamp: project.CountList.create(0), ownStamp: project.CountList.create(0), ownFirst: project.CountList.create(0), ownPast: project.CountList.create(0), entered: project.CountList.create(0), work: project.CountList.create(0), mark: 0, placed: DebugHeldList.create(0)}
 	end 'new'
 
 	// add keeps a record of where the held binding is over the code from start up to stop.
@@ -61,6 +63,19 @@ type HeldHarvest
 		pieceStop.push(stop)
 		pieceFold.push(held)
 	end 'add'
+
+	// lend says of the held binding that the function called has it (held) over the code from start up to stop, whatever the records
+	// added before say.
+	function lend(mutates self, binding Count, consumes held LocalFold, start Count, stop Count)
+		for p in 0 upto pieceStart.count() 'pieces'
+			let from = table.itemAt(pieceStart, at: p)
+			let to = table.itemAt(pieceStop, at: p)
+			if table.itemAt(pieceBinding, at: p) != binding or from >= stop or to <= start then continue 'pieces'
+			table.setItemAt(pieceStop, at: p, value: max(from, start))
+			if to > stop then self.add(binding, held: (try pieceFold.get(p) otherwise panic("backend: a held piece past the list")).clone(), start: stop, stop: to)
+		end 'pieces'
+		self.add(binding, held: held, start: start, stop: stop)
+	end 'lend'
 
 	// findStretches finds, for each element f's list holds, the stretches of fn's blocks where its memory is not current:
 	// forward from each of its entries that is no release to the next release, along every successor. events lists each
@@ -74,6 +89,7 @@ type HeldHarvest
 		pieceStart.clear()
 		pieceStop.clear()
 		pieceFold.clear()
+		placed.clear()
 		let blockCount = fn.blocks.count()
 		while inStamp.count() < blockCount 'grow'
 			inStamp.push(0)
@@ -162,7 +178,7 @@ type HeldHarvest
 
 	// finish adds to u the records of f's held elements over the code as lay placed it, in the order of the code.
 	function finish(mutates self, mutates u CodeUnit, f ir.IrFunction, fn MirFunction, lay BlockLayout)
-		if stretchBinding.count() == 0 then return
+		if stretchBinding.count() == 0 and placed.count() == 0 then return
 		let nodes = f.debug.count()
 		// The nops that align a loop's head run on the way into it: what holds from the head holds over them.
 		let padded = paddedStarts(fn, lay: lay)
@@ -190,7 +206,7 @@ type HeldHarvest
 		var earlier = project.CountList.filled(nodes, value: noElement)
 		var spans = Array.create(0) as Array with HeldSpans
 		var spanOf = project.CountList.filled(nodes, value: noElement)
-		var records = DebugHeldList.create(0)
+		var records = exchange(placed, value: DebugHeldList.create(0))
 		for h in 0 upto nodes 'elements'
 			if not isHeldElement(f, i: h) then continue 'elements'
 			var own = HeldSpans.merged(stretches, row: h, starts: placedStart, stops: placedStop)
