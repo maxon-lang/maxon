@@ -477,6 +477,83 @@
 		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryDoor()
 	end 'the word for the running stack names the stack that a thread stands on at every instruction of rt.hostCall, but beside a change of the stack pointer'
 
+	// nestingTest is a test of the runtime whose nestingFunction, which a door runs on the worker's stack, uses the door again.
+	let nestingTest = "a-call-that-leaves-the-green-thread-s-stack-runs-on-the-worker-s-and-keeps-the-green-one-to-walk-from.maxon"
+
+	let nestingFunction = "testInside"
+
+	// nestedDoorOf takes the thread to the first instruction of a door that the function nestingFunction uses.
+	function nestedDoorOf(mutates engine DebugEngine with PtraceHost, entry Count, door Count)
+		requireReached(reachFrom(engine, entry: entry, offset: door, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack)))
+		for _ in 0 upto mostDoorStops 'stops'
+			if engineWalk(engine).names.contains(nestingFunction) then return
+			requireReached(stopOnceAt(engine, offset: door, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack)))
+		end 'stops'
+		panic("{nestingFunction} uses no door")
+	end 'nestedDoorOf'
+
+	// NestedDoors is the list of nested doors as the debugger's stopped thread has it: the word of its context, and the one that the frame of
+	// the door, whose frame record is at a given address, keeps.
+	type NestedDoors
+		var innermost as Count
+		var next as Count
+
+		static function of(engine DebugEngine with PtraceHost, frameAt Count) returns NestedDoors
+			let place = engine.frameWalk.record.clone().unwrap()
+			let context = engine.frameWalk.contextOf(engine.host, base: engine.host.threadBase(engine.thread))
+			return NestedDoors{innermost: engine.host.knownWord(plus(context, by: place.nested)), next: engine.host.knownWord(minus(frameAt, by: place.linkBelow))}
+		end 'of'
+	end 'NestedDoors'
+
+	// stepNestedDoor takes the thread through a door used in another's call, from its first instruction. At each the walk is that of the first,
+	// and the list is empty or has the door alone, whose frame then says so; it has the door while the door's function runs, and is empty
+	// again behind it.
+	function stepNestedDoor(mutates engine DebugEngine with PtraceHost)
+		let door = ir.rtSymbol(ir.Rt.rtOnWorkerStack)
+		let first = engineWalk(engine)
+		let entered = engine.host.registers(engine.thread).unwrap().stackPointer()
+		let frameAt = minus(entered, by: wordBytes if ast.Target.host().arch == ast.TargetArch.x64 else frameRecordBytes)
+		if NestedDoors.of(engine, frameAt: frameAt).innermost != 0 then panic("a thread that uses no nested door has one on its list")
+		var called = false
+		for _ in 0 upto mostStubSteps 'steps'
+			let registers = engine.host.registers(engine.thread).unwrap()
+			let inside = functionNameAt(engine.reader, offset: minus(registers.pc, by: engine.frameWalk.textBase)) == door
+			let listed = NestedDoors.of(engine, frameAt: frameAt)
+			let place = "{hexWord(registers.pc)}, where the thread names the nested door at {hexWord(listed.innermost)} and the frame at {hexWord(frameAt)} the one at {hexWord(listed.next)}"
+			if not inside and registers.stackPointer() >= entered 'returned'
+				if not called or listed.innermost != 0 then panic("{door} is back at {place}{"" if called else ", and called nothing"}")
+				return
+			end 'returned'
+			if listed.innermost != 0 and (listed.innermost != frameAt or listed.next != 0) then panic("{place}: no list of the one nested door")
+			if not inside 'called'
+				if listed.innermost != frameAt then panic("the function of {door} runs at {place}")
+				called = true
+				passCall(engine)
+				continue 'steps'
+			end 'called'
+			let found = engineWalk(engine)
+			if found.names != first.names or not found.identity.same(first.identity) then panic("{place}: the walk is {found.text()}, not {first.text()}")
+			stepOne(engine.host.trace, thread: engine.thread as DebuggeeThreadId)
+		end 'steps'
+		panic("{door} did not return")
+	end 'stepNestedDoor'
+
+	function stepEveryNestedDoor()
+		let built = BuiltProgram.ofRuntimeTest("nested-doors", name: nestingTest)
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		let entry = codeEntryOf(built.exe.path, textRva: FrameWalk.textRvaOf(built.code.reader)).unwrap()
+		var engine = launchedEngine(singleProcessor(built), reader: built.reader())
+		nestedDoorOf(engine, entry: entry, door: deliveryTarget(built.code, name: ir.rtSymbol(ir.Rt.rtOnWorkerStack)))
+		stepNestedDoor(engine)
+		engine.terminate()
+		Scheduler.unpinFromMachine()
+		built.discard()
+	end 'stepEveryNestedDoor'
+
+	test 'a thread at every instruction of a door used in another\'s call is walked to the callers it had at the first, by a list of nested doors that is true at each'
+		if ast.Target.host().system == ast.TargetSystem.linux then stepEveryNestedDoor()
+	end 'a thread at every instruction of a door used in another\'s call is walked to the callers it had at the first, by a list of nested doors that is true at each'
+
 	// The memory of the arm64 case, among the words of placeWalkWord: the two switch records, and the words that the two stacks go on at.
 	let threadRecordAt = 0x2200 as Count
 

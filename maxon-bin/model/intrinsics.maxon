@@ -323,7 +323,9 @@ function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, star
 		if m.halted() then return
 		m.thread.going = StackGoing.staying
 		let context = m.peekWord(m.thread.threadPointer)
-		m.thread.goingAt = ir.wrapAdd(context, b: contextSystemRecordOffset + systemRecordPcOffset)
+		m.thread.goingAt = ir.wrapAdd(context, b: contextSystemRecordOffset + systemRecordSpOffset)
+		let green = m.runningGreen()
+		m.thread.goingStackAt = ir.wrapAdd(green, b: greenStackOffset)
 		doorCallsWithWord(m, second: lowestInUse(m.thread.regs.of(backend.doorFrame)), start: start)
 		return
 	end 'start'
@@ -331,6 +333,7 @@ function moveStack(mutates m Machine, lowered opt.LoweredLists, step Count, star
 		stackWent(m, lowered: lowered, distance: m.thread.regs.word(resultNumber(false)))
 		m.thread.going = StackGoing.none
 		m.thread.goingAt = 0
+		m.thread.goingStackAt = 0
 		if not m.halted() then doorBack(m)
 		return
 	end 'returned'
@@ -420,6 +423,7 @@ function doorOut(mutates m Machine)
 	end 'saves'
 	let found = m.stackWord()
 	m.push(found)
+	m.thread.regs.setSp(ir.wrapSub(frame, b: backend.x64DoorBelow(0)))
 	let context = m.threadContext()
 	let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
 	let writes = context != 0 and m.loadWord(ir.wrapAdd(record, b: systemRecordSpOffset)) == 0
@@ -428,7 +432,13 @@ function doorOut(mutates m Machine)
 		m.storeWord(ir.wrapAdd(record, b: systemRecordFpOffset), value: m.thread.regs.fp())
 		let returned = m.loadWord(called)
 		m.storeWord(ir.wrapAdd(record, b: systemRecordPcOffset), value: returned)
-	end 'record'
+		let stale = m.loadWord(ir.wrapAdd(context, b: contextNestedDoorOffset))
+		if stale != 0 then m.found(interp.Oracle.runtimeState, what: "the thread uses a door in no other's call, and its list of nested doors has the frame at {stale:x}, which is back or never comes back")
+	end 'record' else if context != 0 'nested'
+		let outer = m.loadWord(ir.wrapAdd(context, b: contextNestedDoorOffset))
+		m.storeWord(ir.wrapSub(frame, b: nestedDoorBelowX64), value: outer)
+		m.storeWord(ir.wrapAdd(context, b: contextNestedDoorOffset), value: frame)
+	end 'nested'
 	m.thread.regs.set(backend.doorContext, value: context if writes else 0)
 	m.thread.regs.set(backend.doorFrame, value: frame)
 	m.thread.regs.setFp(frame)
@@ -480,7 +490,7 @@ let callAlignment = 16 as Count
 // doorLeaves goes on the worker's stack where a door's frame is on the stack of the green thread that the context names.
 function doorLeaves(mutates m Machine, context Count, frame Count)
 	let green = m.loadWord(ir.wrapAdd(context, b: contextGreenOffset))
-	if m.halted() or green == 0 or not onStackByDoorBounds(m, green: green, frame: frame) then return
+	if m.halted() or green == 0 or not isOnStackByDoor(m, green: green, frame: frame) then return
 	let worker = ir.wrapAdd(context, b: contextSwitchOffset)
 	let kept = m.loadWord(ir.wrapAdd(worker, b: switchSpOffset))
 	let workerFp = m.loadWord(ir.wrapAdd(worker, b: switchRbpOffset))
@@ -491,20 +501,17 @@ function doorLeaves(mutates m Machine, context Count, frame Count)
 	m.thread.regs.setFp(m.thread.regs.sp())
 end 'doorLeaves'
 
-// onStackByDoorBounds is whether a door's frame is on the stack of a green thread, by the words and the test of the backend's DoorBounds.
-function onStackByDoorBounds(mutates m Machine, green Count, frame Count) returns bool
-	let stack = match backend.doorBounds() 'bounds'
-		span(at) gives stackOfDoorSpan(m, address: ir.wrapAdd(green, b: at))
-		ends(low, high) gives StackSpan.make(doorWord(m, address: ir.wrapAdd(green, b: low)), high: doorWord(m, address: ir.wrapAdd(green, b: high)))
-	end 'bounds'
+// isOnStackByDoor is whether a door's frame is on the stack of a green thread, by the word and the test of the backend's doorSpanOffset.
+function isOnStackByDoor(mutates m Machine, green Count, frame Count) returns bool
+	let stack = stackByDoor(m, green: green)
 	return not m.halted() and ir.wrapSub(ir.wrapSub(stack.high, b: frame), b: 1) < ir.wrapSub(stack.high, b: stack.low)
-end 'onStackByDoorBounds'
+end 'isOnStackByDoor'
 
-// stackOfDoorSpan is stackOf of the span that a door reads at address, a word of the stack record that the address lies in.
-function stackOfDoorSpan(mutates m Machine, address Count) returns StackSpan
+function stackByDoor(mutates m Machine, green Count) returns StackSpan
+	let address = ir.wrapAdd(green, b: backend.doorSpanOffset())
 	let span = doorWord(m, address: address)
 	return m.stackOf(span, record: ir.wrapSub(address, b: stackRecordSpanOffset))
-end 'stackOfDoorSpan'
+end 'stackByDoor'
 
 // doorWord is a word of a green thread's record that a door reads. Another thread may have the green thread go over to another stack
 // meanwhile: the word is that of one stack or the other.
@@ -523,7 +530,9 @@ function doorBack(mutates m Machine)
 		let record = ir.wrapAdd(context, b: contextSystemRecordOffset)
 		m.storeWord(ir.wrapAdd(record, b: systemRecordPcOffset), value: 0)
 		m.storeWord(ir.wrapAdd(record, b: systemRecordSpOffset), value: 0)
-	end 'cleared'
+	end 'cleared' else 'unrecorded'
+		nestedDoorBack(m, frame: frame)
+	end 'unrecorded'
 	for (i, r) in backend.doorSaves().enumerated() 'restores'
 		let held = m.loadWord(ir.wrapSub(frame, b: ir.wrapMul(ir.wrapAdd(i as Count, b: 1), b: bytesPerWord)))
 		m.thread.regs.set(r, value: held)
@@ -533,6 +542,16 @@ function doorBack(mutates m Machine)
 	m.thread.regs.setSp(wordsPast(frame, words: 1))
 	m.returnFrom()
 end 'doorBack'
+
+// nestedDoorBack takes the frame of a door that wrote no system record off the thread's list of nested doors, where it is on it.
+function nestedDoorBack(mutates m Machine, frame Count)
+	let context = m.threadContext()
+	if context == 0 then return
+	let named = ir.wrapAdd(context, b: contextNestedDoorOffset)
+	if m.loadWord(named) != frame then return
+	let outer = m.loadWord(ir.wrapSub(frame, b: nestedDoorBelowX64))
+	m.storeWord(named, value: outer)
+end 'nestedDoorBack'
 
 // The steps of rt.greenStart: its start, and the return of the code it calls, which is its trap.
 let greenCodeReturned = 1 as Count

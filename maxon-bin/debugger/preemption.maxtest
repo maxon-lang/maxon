@@ -146,13 +146,32 @@
 		var code as ImageCode
 
 		static function build(label String, source String, options StringArray) returns BuiltProgram
+			let dir = BuiltProgram.directory(label)
+			let file = dir.join("motion.maxon")
+			try File.writeText(file.clone(), content: source.clone()) otherwise panic("cannot write {file.path}")
+			return BuiltProgram.ofFile(label, dir: dir, file: file, options: options)
+		end 'build'
+
+		// ofRuntimeTest builds a test of the runtime, which the compiler lets call the raw floor only where the checkout has it.
+		static function ofRuntimeTest(label String, name String) returns BuiltProgram
+			let tests = match consumes project.findHome().tests.clone() 'tests'
+				some(found) gives found
+				none gives panic("no tests of the runtime for {label}")
+			end 'tests'
+			let file = try FilePath.from("{tests}/runtime/{name}") otherwise panic("no path of {name}")
+			return BuiltProgram.ofFile(label, dir: BuiltProgram.directory(label), file: file, options: StringArray.create(0))
+		end 'ofRuntimeTest'
+
+		static function directory(label String) returns FilePath
 			let scratch = try TestScratch.outsideCheckout() otherwise panic("no scratch for {label}")
 			let dir = scratch.join(label)
 			try Directory.createAll(dir.clone()) otherwise panic("cannot create {dir.path}")
-			let file = dir.join("motion.maxon")
+			return dir
+		end 'directory'
+
+		static function ofFile(label String, consumes dir FilePath, file FilePath, options StringArray) returns BuiltProgram
 			let name = "motion{ast.executableSuffix(ast.Target.host().system)}"
 			let exe = dir.join(name.clone())
-			try File.writeText(file.clone(), content: source.clone()) otherwise panic("cannot write {file.path}")
 			let compiler = try TestCompiler.path() otherwise panic("no compiler for {label}")
 			var arguments = ["build", file.path.clone(), "--output={exe.path}"]
 			for option in options 'options'
@@ -170,7 +189,7 @@
 			let at = imagePlacesOf(image).unwrap().fileOffsetOf(FrameWalk.textRvaOf(reader), count: bytes).unwrap()
 			let text = (try image.slice(at, endIndex: plus(at, by: bytes)) otherwise panic("the code lies past the file")).toArray()
 			return BuiltProgram{dir: dir, exe: exe, code: ImageCode.of(reader, text: text)}
-		end 'build'
+		end 'ofFile'
 
 		function reader() returns mxdbg.MxdbgReader
 			return code.reader.clone()

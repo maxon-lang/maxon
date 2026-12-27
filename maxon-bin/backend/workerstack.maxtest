@@ -12,6 +12,45 @@ function doorSteps(machine ast.Target, door ir.Rt) returns ByteArrays
 	end 'arch'
 end 'doorSteps'
 
+// nestedDoorSteps is, for a door of a target that finds the system record taken, the code of each step whose order holds: the frame keeps
+// the older word before the context names the frame, and the context has the older word back from the frame.
+function nestedDoorSteps(machine ast.Target) returns ByteArrays
+	var steps = ByteArrays.create(0)
+	for nth in 0 upto 4 'steps'
+		var a = Asm.new()
+		match machine.arch 'arch'
+			x64 then x64NestedDoorStep(a, nth: nth)
+			arm64 then arm64NestedDoorStep(a, nth: nth)
+			wasm32 then panic("wasm32 has no worker's stack")
+		end 'arch'
+		steps.push(a.code.clone())
+	end 'steps'
+	return steps
+end 'nestedDoorSteps'
+
+function x64NestedDoorStep(mutates a Asm, nth Count)
+	let named = imm32Of(contextNestedDoorOffset)
+	match nth 'step'
+		0 then a.store(rbp, disp: -nestedDoorBelowX64, src: doorWorker)
+		1 then a.store(doorScratch, disp: named, src: rbp)
+		2 then a.load(doorWorker, base: rbp, disp: -nestedDoorBelowX64)
+		3 then a.store(doorScratch, disp: named, src: doorWorker)
+		default then panic("no step {nth}")
+	end 'step'
+end 'x64NestedDoorStep'
+
+function arm64NestedDoorStep(mutates a Asm, nth Count)
+	let named = arm64Disp(contextNestedDoorOffset)
+	let kept = arm64Negated(arm64Disp(nestedDoorBelowArm64))
+	match nth 'step'
+		0 then a.arm64Store(arm64FramePointer, disp: kept, src: arm64DoorWord)
+		1 then a.arm64Store(arm64DoorThread, disp: named, src: arm64FramePointer)
+		2 then a.arm64Load(arm64DoorWord, base: arm64FramePointer, disp: kept)
+		3 then a.arm64Store(arm64DoorThread, disp: named, src: arm64DoorWord)
+		default then panic("no step {nth}")
+	end 'step'
+end 'arm64NestedDoorStep'
+
 // pushSystemStores adds the step of each field of the thread's system record that the door stores src in.
 function pushSystemStores(mutates steps ByteArrays, fields project.CountList, src target.X64Register)
 	for field in fields 'fields'
@@ -101,19 +140,31 @@ test 'a door writes the system record before it leaves the stack and clears it o
 				arm64 then emitArm64DoorAlone(u, door: door, system: machine.system)
 				wasm32 then panic("wasm32 has no worker's stack")
 			end 'arch'
-			var last = 0 as Count
-			for (nth, step) in doorSteps(machine, door: door).enumerated() 'steps'
-				var found = false
-				for at in stepsAt(u.asm.code, step: step) 'places'
-					if found or (at <= last and nth > 0) then continue 'places'
-					found = true
-					last = at
-				end 'places'
-				if not found then panic("{machine.name()}: {ir.rtSymbol(door)} has no step {nth} after the one it follows")
-			end 'steps'
+			expectInOrder(u.asm.code, steps: doorSteps(machine, door: door), what: "{machine.name()}: {ir.rtSymbol(door)}")
+			expectInOrder(u.asm.code, steps: nestedDoorSteps(machine), what: "{machine.name()}: {ir.rtSymbol(door)} in another's call")
 		end 'doors'
 	end 'targets'
 end 'a door writes the system record before it leaves the stack and clears it once it is back, and the word for the running stack follows the stack pointer out and goes ahead of it back'
+
+// expectInOrder holds code to having each step somewhere past the one it follows.
+function expectInOrder(code ByteArray, steps ByteArrays, what String)
+	var last = 0 as Count
+	for (nth, step) in steps.enumerated() 'steps'
+		var found = false
+		for at in stepsAt(code, step: step) 'places'
+			if found or (at <= last and nth > 0) then continue 'places'
+			found = true
+			last = at
+		end 'places'
+		if not found then panic("{what} has no step {nth} after the one it follows")
+	end 'steps'
+end 'expectInOrder'
+
+test 'the word that a nested door keeps is one of the frame that a door makes, below the registers that it saves'
+	Expect.equal(nestedDoorBelowX64, expected: target.sum(x64DoorWordBelow(), b: wordBytes))
+	Expect.equal(x64DoorBelow(0), expected: nestedDoorBelowX64)
+	Expect.equal(target.sum(nestedDoorBelowArm64, b: arm64DoorWordDisp + wordBytes), expected: arm64DoorSavedBytes)
+end 'the word that a nested door keeps is one of the frame that a door makes, below the registers that it saves'
 
 function emitX64DoorAlone(mutates u CodeUnit, door ir.Rt, system ast.TargetSystem)
 	if door == ir.Rt.rtHostCall 'host'
@@ -331,8 +382,8 @@ function hostCallProgram() returns CodeUnit
 		emitHeldCheck(u, held: rax, word: heldInVector(n), fail: fail)
 	end 'kept'
 	u.asm.leaSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	for field in [systemRecordSpOffset, systemRecordPcOffset] as project.CountList 'cleared'
-		u.asm.load(rax, base: rcx, disp: systemRecordDisp(field))
+	for word in [contextSystemRecordOffset + systemRecordSpOffset, contextSystemRecordOffset + systemRecordPcOffset, contextNestedDoorOffset] as project.CountList 'cleared'
+		u.asm.load(rax, base: rcx, disp: imm32Of(word))
 		emitHeldCheck(u, held: rax, word: 0, fail: fail)
 	end 'cleared'
 	endStubProgram(u, fail: fail)
@@ -446,8 +497,8 @@ function arm64HostCallProgram() returns CodeUnit
 		arm64Expect(u, held: r, word: heldAcross, fail: fail)
 	end 'kept'
 	u.asm.arm64Address(x11, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	for field in [systemRecordSpOffset, systemRecordPcOffset] as project.CountList 'cleared'
-		u.asm.arm64Load(x12, base: x11, disp: arm64SystemRecordDisp(field))
+	for word in [contextSystemRecordOffset + systemRecordSpOffset, contextSystemRecordOffset + systemRecordPcOffset, contextNestedDoorOffset] as project.CountList 'cleared'
+		u.asm.arm64Load(x12, base: x11, disp: arm64Disp(word))
 		arm64Expect(u, held: x12, word: 0, fail: fail)
 	end 'cleared'
 	arm64EndStubProgram(u, fail: fail)

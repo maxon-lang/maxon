@@ -88,7 +88,7 @@ end 'keyed'
 
 // SystemRecord is where a thread's context holds the words of its system record, and by which words the frame is found that a door which
 // left a green thread's stack runs with on the worker's: the stack pointer that the thread's switch to the green thread kept, at
-// workerSp, and how far below it the frame lies.
+// workerSp, and how far below it the frame lies. moving is where the context says that a move of the green thread's stack goes on.
 type SystemRecord
 	var at as Count
 	var sp as Count
@@ -96,30 +96,58 @@ type SystemRecord
 	var pc as Count
 	var workerSp as Count
 	var frameBelow as Count
+	var moving as Count
+	// nested is where the context names the innermost door used in another call, and linkBelow how far below its frame record such a door keeps
+	// the one before it.
+	var nested as Count
+	var linkBelow as Count
 
 	static function read(reader mxdbg.MxdbgReader) returns Option with SystemRecord
 		var lacks = false
-		let below = match programTarget(reader).arch 'arch'
-			x64 gives mxdbg.WorkerFrameBelowX64FigureName
-			arm64 gives mxdbg.WorkerFrameBelowArm64FigureName
+		let (below, link) = match programTarget(reader).arch 'arch'
+			x64 gives (mxdbg.WorkerFrameBelowX64FigureName, mxdbg.NestedDoorBelowX64FigureName)
+			arm64 gives (mxdbg.WorkerFrameBelowArm64FigureName, mxdbg.NestedDoorBelowArm64FigureName)
 			wasm32 gives panic("debugger: wasm32 has no read")
 		end 'arch'
 		let worker = figureOf(reader, name: mxdbg.ContextSwitchOffsetFigureName, lacks: lacks)
-		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), workerSp: plus(worker, by: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks)), frameBelow: figureOf(reader, name: below, lacks: lacks)}
+		let record = SystemRecord{at: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), sp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), fp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), pc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), workerSp: plus(worker, by: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks)), frameBelow: figureOf(reader, name: below, lacks: lacks), moving: figureOf(reader, name: mxdbg.ContextMovingOffsetFigureName, lacks: lacks), nested: figureOf(reader, name: mxdbg.ContextNestedDoorOffsetFigureName, lacks: lacks), linkBelow: figureOf(reader, name: link, lacks: lacks)}
 		if lacks then return Option.none
 		return Option.some(record)
 	end 'read'
 
-	// isOfDoor is whether the record of a context is of the call of a door whose frame record is at frameAt: one that left the stack it was
-	// called on for the worker's, or one whose frame lies where the record says that the call was made, before it leaves or once it is back.
-	// A door used in another's call leaves no stack, and the record there is of the outer one.
-	function isOfDoor(memory M, context Count, frameAt Count) uses M returns bool where M implements ProgramMemory
-		let kept = memory.knownWord(plus(context, by: workerSp))
-		if kept >= frameBelow and minus(kept, by: frameBelow) == frameAt then return true
-		let calledAt = memory.knownWord(plus(context, by: plus(at, by: sp)))
-		return calledAt >= frameRecordBytes and minus(calledAt, by: frameRecordBytes) == frameAt
-	end 'isOfDoor'
+	// calledAt is the frame record of the door that the record of a context is of, on the stack that the door was called on: right under the
+	// record's stack pointer. It is whole from before the door writes that word until after it clears it, on either stack while the green
+	// thread's moves. It is none where the word is 0, for a thread in no door.
+	function calledAt(memory M, context Count) uses M returns Option with Count where M implements ProgramMemory
+		let called = memory.knownWord(plus(context, by: plus(at, by: sp)))
+		if called < frameRecordBytes then return Option.none
+		return Option.some(minus(called, by: frameRecordBytes))
+	end 'calledAt'
 end 'SystemRecord'
+
+// mostNestedDoors is far past the doors that a thread uses in one another: a function on the worker's stack and a signal's handler over it
+// each call the system's code.
+let mostNestedDoors = 64 as Count
+
+// DoorOver is which door's call a frame of a thread is in, by the thread's records (FrameWalk.doorOver).
+union DoorOver
+	// recorded is the outermost door, which the system record is of, or none where that is no record.
+	recorded
+	// nested is one used in another's call, by where its frame record lies, which holds the return to its caller.
+	nested(frameAt Count)
+	// torn is a list of doors that cannot be one: a word of it that cannot be read, a frame on no stack of the thread, or one that does not
+	// lie above the one before it.
+	torn
+end 'DoorOver'
+
+// DoorLeft is what a frame of a door leads to.
+union DoorLeft
+	// itsFrame is the frame's own return, as any other's.
+	itsFrame
+	// through is the caller on the stack that the door left.
+	through(caller PhysicalFrame)
+	torn
+end 'DoorLeft'
 
 // SwitchedStack is where a thread's context names the switch record of the stack that rt.stackSwitch goes on, and where that
 // record holds the stack's pointers, and how far into arm64's rt.stackSwitch its return address is pushed.
@@ -511,19 +539,60 @@ type FrameWalk
 		end 'original'
 	end 'returnedThrough'
 
-	// A seed outside the program's code is in a call into the system's: its system record names the call, as it does for a seed in a door
-	// that the record is of (leftThrough), and without one (a call
+	// A seed outside the program's code is in a call into the system's, by the door that doorOver gives: one nested in another's by its own
+	// frame, and the outermost by the system record, as for a seed in the door that the record is of (leftThrough). Without a record (a call
 	// the stub makes with no record, such as the macOS trampoline's __sigreturn) an arm64 link register that returns into the
-	// program's code names it, or else the first of the system's frame records that does.
+	// program's code names it, or else the first of the system's frame records that does. A torn list leads nowhere.
 	function programEntry(memory M, code C, seed PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
 		if seed.top and self.standsInReturnStub(seed.pc) then return self.returnedThrough(seed.pc, sp: seed.sp, fp: seed.fp, changed: changed)
-		let left = self.leftThrough(memory, code: code, frame: seed, base: base)
-		if left.isSome() then return left
+		match consumes self.leftThrough(memory, code: code, frame: seed, base: base) 'left'
+			through(caller) then return Option.some(caller)
+			torn then return Option.none
+			itsFrame then break
+		end 'left'
 		if self.inProgramCode(code, frame: seed) then return Option.some(self.onOneStack(memory, code: code, seed: seed, base: base))
+		match self.doorOver(memory, context: self.contextOf(memory, base: base), sp: seed.sp) 'door'
+			nested(frameAt) then return calledFrom(memory, frameAt: frameAt)
+			torn then return Option.none
+			recorded then break
+		end 'door'
 		let recorded = self.systemEntry(memory, base: base)
 		if recorded.isSome() then return recorded
 		return self.linkEntry(memory, code: code, seed: seed, changed: changed)
 	end 'programEntry'
+
+	// doorOver is the innermost door in whose call the code at a stack pointer of a context's thread is. The thread's list of nested doors
+	// (contextNestedDoorOffset) begins with the innermost of all, which may be used later than that code: by a signal's handler over it, on
+	// the signal stack, or on the code's own stack below it. The first that is neither is the code's, and where all are, the outermost door.
+	function doorOver(memory M, context Count, sp Count) uses M returns DoorOver where M implements ProgramMemory
+		if context == 0 or not record.isSome() then return DoorOver.recorded
+		let place = record.clone().unwrap()
+		var read = memory.readWord(plus(context, by: place.nested))
+		var inner = Option.none as Option with StackPlace
+		for _ in 0 upto mostNestedDoors 'doors'
+			if not read.isSome() then return DoorOver.torn
+			let at = read.clone().unwrap()
+			if at == 0 then return DoorOver.recorded
+			let stands = self.stackPlaceIn(memory, context: context, sp: at)
+			if not leadsOut(inner, to: stands) then return DoorOver.torn
+			match doorStands(stands, code: self.stackPlaceIn(memory, context: context, sp: sp)) 'stands'
+				around then return DoorOver.nested(at)
+				apart then return DoorOver.torn
+				later then break
+			end 'stands'
+			inner = Option.some(stands)
+			read = memory.readWord(minus(at, by: place.linkBelow))
+		end 'doors'
+		return DoorOver.torn
+	end 'doorOver'
+
+	// stackPlaceIn is placeOf by the context, whose thread needs no name.
+	function stackPlaceIn(memory M, context Count, sp Count) uses M returns StackPlace where M implements ProgramMemory
+		return match stacks 'records'
+			some(r) gives StackPlace.of(r.endsHolding(memory, context: context, thread: 0, sp: sp), sp: sp)
+			none gives StackPlace.of(StackEnds.unrecorded(), sp: sp)
+		end 'records'
+	end 'stackPlaceIn'
 
 	// onOneStack is the seed with the registers of the one stack it stands on. rt.stackSwitch loads the stack pointer of the stack
 	// it goes on before that stack's frame pointer and, on arm64, its return address, so a thread held between them has registers of
@@ -624,8 +693,9 @@ type FrameWalk
 	// stack returns to what the thread did before it ran the green thread.
 	function returnOf(memory M, code C, frame PhysicalFrame, base Option with Count, changed Option with ChangedReturn) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
 		let read = match consumes self.leftThrough(memory, code: code, frame: frame, base: base) 'left'
-			some(caller) gives Option.some(Return.make(caller.pc, sp: caller.sp, fp: caller.fp))
-			none gives self.returnWordOf(memory, code: code, frame: frame)
+			through(caller) gives Option.some(Return.make(caller.pc, sp: caller.sp, fp: caller.fp))
+			itsFrame gives self.returnWordOf(memory, code: code, frame: frame)
+			torn gives Option.none as Option with Return
 		end 'left'
 		if not read.isSome() then return Option.none
 		var back = read.unwrap()
@@ -733,23 +803,53 @@ type FrameWalk
 		if not back.isSome() then return Option.none
 		let r = back.unwrap()
 		// A door that left a stack goes back to another one, which may lie below.
-		if not walksOn(arch, frame: frame, back: r) and not self.leftThrough(memory, code: code, frame: frame, base: base).isSome() then return Option.none
+		if not walksOn(arch, frame: frame, back: r) and not self.leavesStack(memory, code: code, frame: frame, base: base) then return Option.none
 		let name = self.functionNameOf(code, frame: frame)
 		if ir.growsStack(name) then return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.askedLink(memory, code: code, frame: frame), top: true))
 		if name != ir.rtSymbol(ir.Rt.rtAsyncPreempt) then return Option.some(self.resumedAt(code, address: r.address, sp: r.sp, fp: r.fp))
 		return Option.some(PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: self.preemptedLink(memory, code: code, frame: frame), top: true))
 	end 'callerOf'
 
-	// leftThrough is the code that called a door through which a thread leaves a green thread's stack (the backend's workerstack.maxon),
-	// where the thread's system record says, for a frame of the door that the record is of. None for every other frame: a door that wrote no
+	// leftThrough is the code that called a door through which a thread leaves a green thread's stack (the backend's workerstack.maxon), for
+	// a frame of the door that the thread's system record is of. It goes by where the record says that the door was called, and not by the
+	// record's pc, which is 0 for a while as the stack moves (runtime's stackMoved). Every other frame leads on by itself: a door that wrote no
 	// record, or that has not yet, has its frame on the stack it was called on, whose record leads to its caller.
-	function leftThrough(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns Option with PhysicalFrame where M implements ProgramMemory, C implements CodeSource
-		if not record.isSome() or not ir.isWorkerStackDoor(self.functionNameOf(code, frame: frame)) then return Option.none
+	function leftThrough(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns DoorLeft where M implements ProgramMemory, C implements CodeSource
+		if not record.isSome() or not ir.isWorkerStackDoor(self.functionNameOf(code, frame: frame)) then return DoorLeft.itsFrame
 		let place = record.clone().unwrap()
 		let context = self.contextOf(memory, base: base)
-		if context == 0 or not place.isOfDoor(memory, context: context, frameAt: frame.fp) then return Option.none
-		return self.recordedEntry(memory, context: context, place: place)
+		if context == 0 then return DoorLeft.itsFrame
+		let read = place.calledAt(memory, context: context)
+		if not read.isSome() then return DoorLeft.itsFrame
+		let calledAt = read.unwrap()
+		if frame.fp != calledAt and not self.isWorkerFrame(memory, context: context, place: place, frameAt: frame.fp, calledAt: calledAt) then return DoorLeft.itsFrame
+		return match self.doorOver(memory, context: context, sp: frame.fp) 'door'
+			recorded gives match consumes calledFrom(memory, frameAt: calledAt) 'caller'
+				some(caller) gives DoorLeft.through(caller)
+				none gives DoorLeft.torn
+			end 'caller'
+			nested gives DoorLeft.itsFrame
+			torn gives DoorLeft.torn
+		end 'door'
 	end 'leftThrough'
+
+	// isWorkerFrame is whether the frame record at frameAt is the one that the door which was called at calledAt runs with on the worker's
+	// stack. The stack pointer that a switch kept of that stack tells it for a door that left a green thread's alone: once the thread is back
+	// on its own, the word is of a switch long past, and any frame there may lie where it says. The green thread's stack is known by its
+	// bounds, but while it moves.
+	function isWorkerFrame(memory M, context Count, place SystemRecord, frameAt Count, calledAt Count) uses M returns bool where M implements ProgramMemory
+		let kept = memory.knownWord(plus(context, by: place.workerSp))
+		if kept < place.frameBelow or minus(kept, by: place.frameBelow) != frameAt then return false
+		return memory.knownWord(plus(context, by: place.moving)) != 0 or kindOfStack(self.stackPlaceIn(memory, context: context, sp: calledAt).stack) == StackKind.green
+	end 'isWorkerFrame'
+
+	function leavesStack(memory M, code C, frame PhysicalFrame, base Option with Count) uses M, C returns bool where M implements ProgramMemory, C implements CodeSource
+		return match self.leftThrough(memory, code: code, frame: frame, base: base) 'left'
+			through gives true
+			itsFrame or
+			torn gives false
+		end 'left'
+	end 'leavesStack'
 
 	// The stopped code may be a leaf that keeps its return in the link register, so the stub's saved copy is its caller's way
 	// back. None on x64, whose call pushes the return.
@@ -982,7 +1082,7 @@ type FrameWalk
 
 	// snapshotStackBase records the runtime words a walk reads outside the stack window and returns the active stack pointer and
 	// kept-return address to snapshot before the thread resumes.
-	function snapshotStackBase(mutates self, mutates recorder R, code C, pc Count, sp Count, base Option with Count) uses R, C returns StackSnapshotBase where R implements WordRecorder, C implements CodeSource
+	function snapshotStackBase(mutates self, mutates recorder R, code C, pc Count, sp Count, base Option with Count) uses R, C returns StackSnapshotBase where R implements WordRecorder and ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()
 		let fn = reader.functionAt(minus(pc, by: textBase))
 		let inside = fn.isSome()
@@ -1017,16 +1117,23 @@ type FrameWalk
 		if needSystem 'system'
 			let r = record.clone().unwrap()
 			let at = plus(context, by: r.at)
-			if recorder.recordWord(plus(at, by: r.pc)) != 0 'recorded'
-				let recSp = recorder.recordWord(plus(at, by: r.sp))
+			let called = recorder.recordWord(plus(at, by: r.sp))
+			let calls = recorder.recordWord(plus(at, by: r.pc)) != 0
+			if called >= frameRecordBytes 'recorded'
+				recordedSp = Option.some(called)
 				_ = recorder.recordWord(plus(at, by: r.fp))
 				_ = recorder.recordWord(plus(context, by: r.workerSp))
-				if inside 'program'
-					recordedSp = Option.some(recSp)
-				end 'program' else 'outside'
-					activeSp = recSp
-				end 'outside'
+				_ = recorder.recordWord(plus(context, by: r.moving))
+				recordFrame(recorder, at: minus(called, by: frameRecordBytes))
 			end 'recorded'
+			recordNestedDoors(recorder, context: context, place: r)
+			if not inside 'outside'
+				activeSp = match self.doorOver(recorder, context: context, sp: sp) 'door'
+					recorded gives called if calls else sp
+					nested(frameAt) gives frameAt
+					torn gives sp
+				end 'door'
+			end 'outside'
 		end 'system'
 		if needSwitched 'switched'
 			let place = switched.clone().unwrap()
@@ -1062,6 +1169,31 @@ type FrameWalk
 	end 'recordedSlot'
 end 'FrameWalk'
 
+// recordFrame records the frame record of a door, which leads on from it on a stack that no copy holds yet.
+function recordFrame(mutates recorder R, at Count) uses R where R implements WordRecorder
+	_ = recorder.recordWord(at)
+	_ = recorder.recordWord(plus(at, by: wordBytes))
+end 'recordFrame'
+
+// recordNestedDoors records the thread's list of nested doors, which doorOver reads, as far as it leads, and the frame record of each.
+function recordNestedDoors(mutates recorder R, context Count, place SystemRecord) uses R where R implements WordRecorder
+	var at = recorder.recordWord(plus(context, by: place.nested))
+	for _ in 0 upto mostNestedDoors 'doors'
+		if at == 0 then return
+		recordFrame(recorder, at: at)
+		at = recorder.recordWord(minus(at, by: place.linkBelow))
+	end 'doors'
+end 'recordNestedDoors'
+
+// calledFrom is the caller of a function whose frame record is at frameAt, on the stack that the function was called on.
+function calledFrom(memory M, frameAt Count) uses M returns Option with PhysicalFrame where M implements ProgramMemory
+	let back = memory.readWord(plus(frameAt, by: wordBytes))
+	let fp = memory.readWord(frameAt)
+	if not back.isSome() or not fp.isSome() then return Option.none
+	return Option.some(PhysicalFrame.make(back.unwrap(), sp: plus(frameAt, by: frameRecordBytes), fp: fp.unwrap(), link: Option.none, top: false))
+end 'calledFrom'
+
+// WordRecorder keeps the words that a capture reads. It is itself the memory of those words.
 interface WordRecorder
 	function recordWord(mutates self, address Count) returns Count
 end 'WordRecorder'

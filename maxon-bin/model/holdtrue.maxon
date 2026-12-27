@@ -191,13 +191,13 @@ function isUnmade(m Machine, part Count, pc Count) returns bool
 end 'isUnmade'
 
 // Stand is a thread where it stands: its id, the record of the green thread whose stack its frames are on, 0 for none, what a walk of it
-// has to find, and, at a moment that a reader is excused at, the moment with what it may find in place of that.
+// has to find, and, at the moment of a move of its stack that a reader is excused at (HoldMoment.stackMoves), the place that it may give the
+// outermost frame in place of the noted one.
 type Stand
 	var tid as Count
 	var green as Count
 	var walk as TrueWalk
-	var moment as Option with HoldMoment
-	var other as TrueWalk
+	var unbound as Option with SeenPlace
 
 	static function of(m Machine, index ThreadIndex) returns Stand
 		let t = threadAt(m.thread, slots: m.threads, current: m.current, index: index)
@@ -205,11 +205,17 @@ type Stand
 		let walk = walkOf(m, t: t, pc: standingPc(m, index: index))
 		return match t.going 'going'
 			none or
-			staying gives Stand{tid: t.tid, green: green, walk: walk, moment: Option.none, other: TrueWalk.none()}
-			changing gives Stand{tid: t.tid, green: green, walk: walk.clone(), moment: Option.some(HoldMoment.stackMoves), other: leftForMove(m, tid: t.tid, walk: walk)}
-			gone(distance) gives Stand{tid: t.tid, green: green, walk: walk.gone(distance), moment: Option.none, other: TrueWalk.none()}
+			staying gives Stand{tid: t.tid, green: green, walk: walk, unbound: Option.none}
+			changing gives Stand{unbound: Option.some(SeenPlace.make(StackOwner.unrecorded, below: ir.wrapSub(0, b: walk.note.clone().unwrap().sp))), tid: t.tid, green: green, walk: walk}
+			gone(distance) gives Stand{tid: t.tid, green: green, walk: walk.gone(distance), unbound: Option.none}
 		end 'going'
 	end 'of'
+
+	// isUnbound is whether a reader gives the outermost frame the place that it is excused for.
+	function isUnbound(place Option with SeenPlace) returns bool
+		if not place.isSome() or not unbound.isSome() then return false
+		return place.clone().unwrap().text() == unbound.clone().unwrap().text()
+	end 'isUnbound'
 end 'Stand'
 
 // walkOf is what a walk of a thread that stands at pc has to find. rt.returnPreempt is no code that the thread called: one that stands there
@@ -222,20 +228,6 @@ function walkOf(m Machine, t ModelThread, pc Count) returns TrueWalk
 	table.setItemAt(walk.frames, at: 0, value: frame)
 	return walk
 end 'walkOf'
-
-// leftForMove is what a walk finds of a thread in the move of a green thread's stack that it runs on its own: the frames on its own stack
-// alone, those of the move and those that the thread left there for the green thread, none where it left none.
-function leftForMove(m Machine, tid Count, walk TrueWalk) returns TrueWalk
-	var frames = TrueFrames.create(0)
-	for frame in walk.frames 'moves'
-		if not walk.note.clone().unwrap().holds(frame.sp) then frames.push(frame.clone())
-	end 'moves'
-	let left = m.parked.on(0, number: tid)
-	if not left.isSome() then return TrueWalk.make(frames, note: Option.none)
-	let own = TrueWalk.of(m, chain: m.parked.chainAt(left.unwrap()), standing: Option.none)
-	frames.append(own.frames)
-	return TrueWalk.make(frames, note: own.note.clone())
-end 'leftForMove'
 
 // walkFault is what is wrong with the frames that a reader saw of a stack, none where they are its frames: as many, in order, each at its
 // address and with its stack pointer, and with its frame pointer where that is known.
@@ -289,17 +281,16 @@ end 'isFullSample'
 // threadFault is what is wrong with what a reader says of a thread that stands as stand says, none where it is right or excused.
 function threadFault(mutates m Machine, stand Stand, seen SeenThread) returns Option with String
 	if seen.runs.isSome() and not seen.runs.holds(stand.green) then return Option.some("that it runs the green thread {seen.runs.clone().unwrap():x}, where it runs {stand.green:x}")
-	if isFullSample(m, seen: seen, walk: stand.walk) or isFullSample(m, seen: seen, walk: stand.other) 'full'
+	if isFullSample(m, seen: seen, walk: stand.walk) 'full'
 		m.holding.tally.met(HoldMoment.sampleFull)
 		return Option.none
 	end 'full'
 	var fault = walkFault(m, seen: seen.frames, walk: stand.walk)
-	if not fault.isSome() then fault = placeFault(seen.place, walk: stand.walk)
+	let unbound = stand.isUnbound(seen.place)
+	if not fault.isSome() and not unbound then fault = placeFault(seen.place, walk: stand.walk)
 	if not fault.isSome() and seen.missed then fault = Option.some("that it missed a frame, where it has them all")
-	if not fault.isSome() or not stand.moment.isSome() then return fault
-	if walkFault(m, seen: seen.frames, walk: stand.other).isSome() or placeFault(seen.place, walk: stand.other).isSome() then return fault
-	m.holding.tally.met(stand.moment.clone().unwrap())
-	return Option.none
+	if not fault.isSome() and unbound then m.holding.tally.met(HoldMoment.stackMoves)
+	return fault
 end 'threadFault'
 
 // greenFault is what is wrong with what a reader says of a green thread, none where it is right or excused. The frames of one that a thread

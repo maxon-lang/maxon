@@ -88,8 +88,11 @@ frame pointer and return address its last call into the system wrote, which the 
 that a backtrace, `pause` and `threads` place it by the program frame that made the call. So does one stopped in `rt.hostCall` or
 `rt.onWorkerStack`, which may have left the green thread's stack for the thread's own, or in a function that the latter runs, once the call's
 record is made. The record's stack pointer is its
-owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk uses a record
-whose return address is not 0. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
+owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk from the system's code uses a record
+whose return address is not 0, and one from a door goes by the stack pointer alone, under which the door's own frame record lies, also while
+the green thread's stack moves. The record is of the outermost door. Where the system's code was called by a door used in another's call, as a wait in a
+function on the worker's stack is, the walk goes on from that door's frame, which the thread's list of nested doors names, so that such a
+function is in the backtrace. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
 kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted
 frame pointer. The walk finds the return to `rt.sigreturn` above the handler's stack space. On arm64 the interrupt handler
 reserves temporary storage while waking the hub, so the walk recovers its caller's stack pointer from the frame record.

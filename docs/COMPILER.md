@@ -4824,10 +4824,18 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     the frame below arm64's stub carries the stopped code's link register, which the stub saved `asyncPreemptArm64LinkBelowRecordBytes`
     below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A thread stopped in
     `rt.stackSwitch` is walked by the rule that the runtime's trace shares ("Stack traces"; `onOneStack`). One in the system's code
-    is walked on from the thread's system record, and so is a frame of a door to the worker's stack where the record is of that
-    door (`leftThrough`): its frame record is the one that the door put where the thread's switch had left the worker's stack
-    (`workerFrameBelowX64`, `workerFrameBelowArm64`). A door called on the worker's stack writes no record and is walked by its
-    frame, as any function. A routine that an entry check calls for a longer stack (`rt.moreStack`, `rt.moreStackBig`) returns into
+    is walked on from the call of the innermost door that it is in, which one function says (`doorOver`): the first door on the thread's list of
+    nested doors ("The worker's stack") that the code can be in the call of, by the stack that each lies on and how far below its high end; and
+    where it is in none of them, the door of the thread's system record. A door that a signal's handler used later, or one
+    further down the code's own stack, is passed over. A list that cannot be one (a word that cannot be read, a frame on no stack of the thread, one
+    that does not lie further out than the one before it) ends the walk there, with no guess.
+    A frame of a door is walked by its own frame record, as any function, but for the door of the system record, which may have left its
+    stack (`leftThrough`): its frame record on the worker's stack is the one that the door put where the thread's switch had left that stack
+    (`workerFrameBelowX64`, `workerFrameBelowArm64`), if the record says that the door was called on the green thread's (`isWorkerFrame`), and the
+    walk goes on from the frame record right under the record's stack pointer, on the stack that the door left. That word and what it leads to
+    are whole at every instant of a move of the stack, so a thread that moves one is walked through the move to the program's calls. Between the
+    store of the green thread's new stack and that of the record's stack pointer, which follow each other in `stackMoved`, no word has the bounds of the stack that those frames lie on: they are listed, and their stack is one of no record.
+    A routine that an entry check calls for a longer stack (`rt.moreStack`, `rt.moreStackBig`) returns into
     the check of a function that has no frame yet, which is walked as a top frame, at every instruction of the two (`askedReturn`). A return address at the first
     instruction of `rt.greenStart`, which the runtime placed on a stack that has not run, is a top frame there (`resumedAt`). A
     frame in the signal
@@ -8756,14 +8764,15 @@ same routines and the same image.
   and no other. A reader that sees nothing, or that says of every hold that it missed, is found at its first.
 
   While a thread moves a green thread's stack (`rt.moveStack`), the machine knows which of the two stacks the thread goes on on by
-  what `stackMoved` has stored in the system record: the old one until its pc is 0, and the new one, by the distance that the move goes,
-  from the store of the new pc on.
+  what `stackMoved` has stored in the system record: the old one until the store of the new stack pointer, and the new one, by the distance
+  that the move goes, from then on.
 
   **Where a reader is excused** is a closed set (`HoldMoment`) of five places. A reader is excused only where it says exactly what the
   place has it say, and not what the machine has. The lane prints how often each was met.
 
-  - In `stackMoved`, between the two: no word of the program leads to the green thread's frames there. The debugger lists the frames of
-    the thread's own stack alone, while it still names the green thread that the thread runs.
+  - In `stackMoved`, between the store of the green thread's new stack and that of the system record's new stack pointer: no word of the
+    program has the bounds of the stack that the frames lie on. A reader is held to every frame, and may say that the outermost one is on a
+    stack of no record.
   - In `newGreen`, before it returns: the debugger lists a green thread that is being made.
   - A green thread's stack before its first switch: the debugger shows the start of `rt.greenStart`, which the switch goes to, for one
     that has run nothing.
@@ -9796,8 +9805,16 @@ The door writes the thread's system record around the call (Go's `m.libcallsp` a
 context's words at `contextSystemRecordOffset`, the stack pointer of the code that calls the door, its frame pointer and then the address
 the door returns to, and after it, once the thread is back on the stack it left, a 0 in the address and then in the stack
 pointer; the frame pointer is never cleared. sp is the record's owner flag (set first, cleared last), and pc is its validity flag
-(set last, cleared first): a reader tests only pc, so a record whose pc is 0 is no record, whatever the other two words hold. A door
-that finds the sp not 0 leaves the outer call's record in place. So a thread is off the stack of the green thread it runs only
+(set last, cleared first): a reader in the program tests only pc, so a record whose pc is 0 is no record for it, whatever the other two words hold. A door
+that finds the sp not 0 leaves the outer call's record in place.
+Such a nested door names itself in one more word of the context, `contextNestedDoorOffset`: the address of its frame record. Its frame keeps
+the word that it found there (`nestedDoorBelowX64`, `nestedDoorBelowArm64`), so the nested doors are a list from the innermost out, which
+ends with 0. The frame has the older word before the context names the frame, and the context has the older word again before the frame goes, so
+the list is true between any two instructions, for a handler's own doors too, and it is 0 as an outermost door begins, which the machine model checks. The
+debugger and the profiler alone read it: the system's code keeps no frame pointer that a walk may follow, and the list is what leads from
+it to the function that called it. The code for it lies past the return of each door, so an outermost door runs none of it; a nested one takes 16
+instructions more on arm64.
+So a thread is off the stack of the green thread it runs only
 inside the switch or while it has a record, and whoever finds it there goes on from the record: a stop ("A stop at a return"), the runtime's
 traces and samples of the heap (`nextFrameRecord`, `runtime/trace.maxon`) and the debugger and the profiler (`FrameWalk`). The
 way back gives the frame pointer back before the stack pointer, since a trace of the green thread's stack goes by the frame pointer
@@ -9876,7 +9893,7 @@ preemption signal calls, the processor it is handed, the idle list's link, and t
 system record (`contextSystemRecordOffset`, which `rt.hostCall` and `rt.onWorkerStack` write), and whether it runs an
 explicit scavenge (`contextScavengingOffset`, set by `heapScavenge`, during which its takes and frees of pages decide no release).
 It holds too whether the thread ends (`contextEndOffset`), from when a green thread finished pinned to it until the thread is gone and the
-next one made takes the context. `contextBytes` is 74 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+next one made takes the context. The entry reserves `contextBytes` for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has routines for them (and the doors of "The worker's stack"), each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 

@@ -156,30 +156,43 @@ test 'a reader tells of each green thread that is made and not over once and of 
 	expectListFault(run, records: [madeGreen, overGreen, table.successor(overGreen)], what: "of the green thread 2 at ")
 end 'a reader tells of each green thread that is made and not over once and of no other, and is excused for one that is being made or that is over and still named'
 
-test 'a move of a stack is by the distance that the place in the system record went, by none while that is as it was, and by no distance between'
+test 'a move of a stack is by the distance that the place in the system record went, by none while the green thread names its old stack, and by no distance between'
 	Expect.isTrue(StackGoing.staying.isBy(0) and not StackGoing.staying.isBy(moverDistance))
 	Expect.isTrue(StackGoing.gone(moverDistance).isBy(moverDistance) and not StackGoing.gone(moverDistance).isBy(0))
 	Expect.isFalse(StackGoing.changing.isBy(0) or StackGoing.changing.isBy(moverDistance) or StackGoing.none.isBy(0))
-end 'a move of a stack is by the distance that the place in the system record went, by none while that is as it was, and by no distance between'
+end 'a move of a stack is by the distance that the place in the system record went, by none while the green thread names its old stack, and by no distance between'
 
-test 'a thread that moves a stack is told on the old one until the place in its system record goes, on its own alone while that is 0, and on the new one after'
+// wholeStand is where the running thread stands at a point of a move, whose frames are those of standing there.
+function wholeStand(mutates run OneFunction, consumes going StackGoing, standing SeenThread) returns Stand
+	run.m.thread.going = going
+	let stand = Stand.of(run.m, index: run.m.current)
+	if walkFault(run.m, seen: standing.frames, walk: stand.walk).isSome() then panic("a move holds a reader to other frames before the thread has gone")
+	return stand
+end 'wholeStand'
+
+test 'a thread that moves a stack is told on the old one until the place in its system record goes and on the new one after, and a reader that names no stack is excused as the two change alone'
 	var run = Mover.idle()
 	let index = run.m.current
 	let standing = trueThread(run)
 	let sp = run.m.thread.regs.sp()
 	run.m.thread.frames.note = Option.some(StackNote.make(madeGreen, number: 0, span: StackSpan.make(ir.wrapSub(sp, b: 0x1000), high: ir.wrapAdd(sp, b: 0x1000)), sp: sp))
-	run.m.thread.going = StackGoing.staying
-	Expect.isFalse(walkFault(run.m, seen: standing.frames, walk: Stand.of(run.m, index: index).walk).isSome())
-	run.m.thread.going = StackGoing.changing
-	let between = Stand.of(run.m, index: index)
-	Expect.isTrue(between.moment.isSome() and between.other.frames.isEmpty())
+	let unnamed = SeenThread.make(standing.tid, frames: standing.frames.clone(), place: Option.some(SeenPlace.make(StackOwner.unrecorded, below: ir.wrapSub(0, b: sp))), runs: Option.some(madeGreen), missed: false)
+	let before = wholeStand(run, going: StackGoing.staying, standing: standing)
+	Expect.isTrue(threadFault(run.m, stand: before, seen: unnamed).isSome(), message: "a reader is excused before the green thread names its new stack")
+	let between = wholeStand(run, going: StackGoing.changing, standing: standing)
+	Expect.equal(run.m.holding.tally.metAt(HoldMoment.stackMoves), expected: 0)
+	Expect.isFalse(threadFault(run.m, stand: between, seen: unnamed).isSome())
+	Expect.equal(run.m.holding.tally.metAt(HoldMoment.stackMoves), expected: 1)
+	var short = unnamed.clone()
+	short.frames = SeenFrames.create(0)
+	Expect.isTrue(threadFault(run.m, stand: between, seen: short).isSome(), message: "a reader is excused for the frames that it leaves out")
 	run.m.thread.going = StackGoing.gone(moverDistance)
 	let gone = Stand.of(run.m, index: index)
-	Expect.isFalse(gone.moment.isSome())
+	Expect.isTrue(threadFault(run.m, stand: gone, seen: unnamed).isSome(), message: "a reader is excused once the thread has gone")
 	Expect.isTrue(walkFault(run.m, seen: standing.frames, walk: gone.walk).isSome(), message: "the old stack is told of once the thread has gone")
 	Expect.equal(gone.walk.frames.get(0).sp, expected: sp + moverDistance)
 	Expect.equal(gone.walk.frames.get(0).fp.clone().unwrap(), expected: run.m.thread.frames.base() + moverDistance)
-end 'a thread that moves a stack is told on the old one until the place in its system record goes, on its own alone while that is 0, and on the new one after'
+end 'a thread that moves a stack is told on the old one until the place in its system record goes and on the new one after, and a reader that names no stack is excused as the two change alone'
 
 test 'a return is dropped as it is taken, stays as the place of rt.asyncPreempt where the runtime changed it, and one from another place is a gap'
 	var run = Mover.idle()

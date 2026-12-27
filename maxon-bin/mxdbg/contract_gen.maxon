@@ -42,7 +42,7 @@ export let ReturnPreemptX64EndingBytesFigureName = "returnPreemptX64EndingBytes"
 // ContextStackGuardOffsetFigureName names the figure of contextStackGuardOffset, which is where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
 export let ContextStackGuardOffsetFigureName = "contextStackGuardOffset"
 
-// ContextSystemRecordOffsetFigureName names the figure of contextSystemRecordOffset, which is where a thread's context holds the record of where the thread's code called the system's code that it is in, or left its green thread's stack for the worker's (Go's m.libcallsp and m.libcallpc), a system record, which rt.hostCall and rt.onWorkerStack write before the call where the record's sp is 0 and clear after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A thread whose green thread runs is off that green thread's stack only while the record is held, but for the switch itself. A call that finds the sp not 0, one made in a callback from the system or in a function that runs on the worker's stack, leaves the outer call's record.
+// ContextSystemRecordOffsetFigureName names the figure of contextSystemRecordOffset, which is where a thread's context holds the record of where the thread's code called the system's code that it is in, or left its green thread's stack for the worker's (Go's m.libcallsp and m.libcallpc), a system record, which rt.hostCall and rt.onWorkerStack write before the call where the record's sp is 0 and clear after it (Go's libcCall). sp is the record's owner flag (set first, cleared last), and pc is its validity flag (set last, cleared first): a pc of 0 while the thread is in no such call, whatever its stack and frame pointers hold. A thread whose green thread runs is off that green thread's stack only while the record is held, but for the switch itself. A call that finds the sp not 0, one made in a callback from the system or in a function that runs on the worker's stack, leaves the outer call's record and names its own frame at contextNestedDoorOffset.
 export let ContextSystemRecordOffsetFigureName = "contextSystemRecordOffset"
 
 // ContextSuspenderOffsetFigureName names the figure of contextSuspenderOffset, which is where a thread's context on Windows holds the context of the thread suspending it for preemption, or 0. Linux and macOS use this word for contextSignalledOffset.
@@ -60,6 +60,12 @@ export let ContextSavedFlagsOffsetFigureName = "contextSavedFlagsOffset"
 // ContextSwitchOffsetFigureName names the figure of contextSwitchOffset, which is where a thread's context holds the switch record of the thread's own stack, on which its scheduler runs (Go's g0) and which a green thread switches back to. Its stack record is the one in use while the thread runs on that stack, from the thread's start on, with a scheduler or without one.
 export let ContextSwitchOffsetFigureName = "contextSwitchOffset"
 
+// ContextMovingOffsetFigureName names the figure of contextMovingOffset, which is where a thread's context holds how far a move of its green thread's stack is (stackGrown): stackStays, 0, for none, stackCopied while the words are copied and the old stack is still the green thread's, and stackChanges while the records go over to the new one.
+export let ContextMovingOffsetFigureName = "contextMovingOffset"
+
+// ContextNestedDoorOffsetFigureName names the figure of contextNestedDoorOffset, which is where a thread's context holds the address of the frame record of the innermost door (rt.hostCall, rt.onWorkerStack, rt.moveStack) that is used in another's call, 0 for none: the one whose caller the system record does not name. Each such door's frame holds the word that it found here (nestedDoorBelowX64), so the doors make a list from the innermost out, and the word is 0 again before the outermost door is back. The frame holds the older word before this one names the frame, and this one holds the older word again before the frame goes, so the list is true between any two instructions.
+export let ContextNestedDoorOffsetFigureName = "contextNestedDoorOffset"
+
 // SystemRecordSpOffsetFigureName names the figure of systemRecordSpOffset, which is where a system record holds the stack pointer of the code that made the call, the record's owner flag: set first, cleared last, and 0 while no call holds the record.
 export let SystemRecordSpOffsetFigureName = "systemRecordSpOffset"
 
@@ -68,6 +74,12 @@ export let SystemRecordFpOffsetFigureName = "systemRecordFpOffset"
 
 // SystemRecordPcOffsetFigureName names the figure of systemRecordPcOffset, which is where a system record holds the address the call returns to, the record's validity flag: set last, cleared first, and 0 while the thread is in no such call.
 export let SystemRecordPcOffsetFigureName = "systemRecordPcOffset"
+
+// NestedDoorBelowX64FigureName names the figure of nestedDoorBelowX64, which is how far below its frame record a door on x64 that is used in another's call keeps the word that it found at contextNestedDoorOffset.
+export let NestedDoorBelowX64FigureName = "nestedDoorBelowX64"
+
+// NestedDoorBelowArm64FigureName names the figure of nestedDoorBelowArm64, which is nestedDoorBelowX64 on arm64.
+export let NestedDoorBelowArm64FigureName = "nestedDoorBelowArm64"
 
 // WorkerFrameBelowX64FigureName names the figure of workerFrameBelowX64, which is how far below the stack pointer that a worker's switch record holds the frame record lies that rt.hostCall and rt.onWorkerStack run on the worker's stack with on x64: its return address is the word that the switch pushed.
 export let WorkerFrameBelowX64FigureName = "workerFrameBelowX64"
@@ -359,9 +371,13 @@ export function contractFigures() returns MxdbgContractFigures
 	figures.push(MxdbgContractFigure.make(ContextSignalStackOffsetFigureName.clone(), figure: 232))
 	figures.push(MxdbgContractFigure.make(ContextSavedFlagsOffsetFigureName.clone(), figure: 232))
 	figures.push(MxdbgContractFigure.make(ContextSwitchOffsetFigureName.clone(), figure: 256))
+	figures.push(MxdbgContractFigure.make(ContextMovingOffsetFigureName.clone(), figure: 592))
+	figures.push(MxdbgContractFigure.make(ContextNestedDoorOffsetFigureName.clone(), figure: 728))
 	figures.push(MxdbgContractFigure.make(SystemRecordSpOffsetFigureName.clone(), figure: 0))
 	figures.push(MxdbgContractFigure.make(SystemRecordFpOffsetFigureName.clone(), figure: 8))
 	figures.push(MxdbgContractFigure.make(SystemRecordPcOffsetFigureName.clone(), figure: 16))
+	figures.push(MxdbgContractFigure.make(NestedDoorBelowX64FigureName.clone(), figure: 56))
+	figures.push(MxdbgContractFigure.make(NestedDoorBelowArm64FigureName.clone(), figure: 8))
 	figures.push(MxdbgContractFigure.make(WorkerFrameBelowX64FigureName.clone(), figure: 8))
 	figures.push(MxdbgContractFigure.make(WorkerFrameBelowArm64FigureName.clone(), figure: 16))
 	figures.push(MxdbgContractFigure.make(StackClassUnitFigureName.clone(), figure: 2048))

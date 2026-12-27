@@ -1,0 +1,62 @@
+let NestedCallCaseLabel = "dap-a-pause-in-a-system-call-on-the-worker-stack"
+
+let NestedCallProgram = "tests/runtime/a-function-on-the-worker-s-stack-that-waits-in-the-system-comes-back-to-the-green-one.maxon"
+
+let NestedCallEnv = "\{\"HELD_NAPS\":\"on\"\}"
+
+let NestedCallLine = "napping"
+
+let NestedCallFunction = "testNaps"
+
+let NestedCallThreadId = 1
+
+// NestedCallMostPauses is far past the pauses that can land before the program is in its naps, which it never leaves.
+let NestedCallMostPauses = 20
+
+type NestedCallSession implements DapSession
+	let executable as FilePath
+	export var paused as StringArray
+
+	static function create(executable FilePath) returns NestedCallSession
+		return Self{executable: executable.clone(), paused: StringArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArgumentsWithEnv(self.executable, envJson: NestedCallEnv))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		_ = try client.awaitOutputContaining(NestedCallLine)
+		for _ in 0 upto NestedCallMostPauses 'untilItNaps'
+			_ = try client.request(PauseCommand, argumentsJson: dapThreadArguments(NestedCallThreadId))
+			_ = try client.awaitEvent(StoppedEvent)
+			self.paused = dapStackFrameNames(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(NestedCallThreadId)))
+			if frameNaming(self.paused, name: NestedCallFunction).isSome() then break 'untilItNaps'
+			_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(NestedCallThreadId))
+		end 'untilItNaps'
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'NestedCallSession'
+
+// frameNaming is where the first frame of a function lies whose name ends in name, none for no such frame.
+function frameNaming(frames StringArray, name String) returns Option with Count
+	for (at, frame) in frames.enumerated() 'frames'
+		if frame.endsWith(name) then return Option.some(at as Count)
+	end 'frames'
+	return Option.none
+end 'frameNaming'
+
+// A thread in the system's code on Windows and macOS has a call of its own there that is not the one its system record names.
+test 'a pause in a system call that a function on the worker stack makes shows that function and its callers'
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.freshCaseDir(NestedCallCaseLabel)
+	var session = NestedCallSession.create(harness.buildStagedSource(harness.checkoutFile(NestedCallProgram), staged: staged))
+	try dapRunSession(session, completing: "complete the pause in the nested call")
+	let stood = harness.joined(session.paused, separator: harness.Space)
+	let napping = frameNaming(session.paused, name: NestedCallFunction)
+	try Expect.isTrue(napping.isSome(), message: "a pause in the system call lists the function that makes it; it stood in {stood}")
+	let door = frameNaming(session.paused, name: "rt.onWorkerStack")
+	let left = frameNaming(session.paused, name: harness.MainFrameFunctionName)
+	try Expect.isTrue(door.isSome() and left.isSome() and napping.clone().unwrap() < door.clone().unwrap() and door.unwrap() < left.unwrap(), message: "below that function stand the door that left the green thread's stack and main, which used it; it stood in {stood}")
+	harness.discardStagedDir(staged)
+end 'a pause in a system call that a function on the worker stack makes shows that function and its callers'

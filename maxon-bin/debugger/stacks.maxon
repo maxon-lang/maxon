@@ -83,6 +83,51 @@ export type StackPlace
 	end 'key'
 end 'StackPlace'
 
+// StackKind is what a stack is to the doors of a thread: the one that a door leaves, the thread's own, the one of its signals' handlers, or
+// none of the thread's.
+enum StackKind
+	green
+	own
+	signal
+	unrecorded
+end 'StackKind'
+
+function kindOfStack(stack StackName) returns StackKind
+	return match stack 'stack'
+		green gives StackKind.green
+		own gives StackKind.own
+		signal gives StackKind.signal
+		unrecorded gives StackKind.unrecorded
+	end 'stack'
+end 'kindOfStack'
+
+// leadsOut is whether the door whose frame is at to may be the next outward from the one at from, none for the innermost: nearer the high
+// end of the same stack, or on the stack that a signal's handler interrupted.
+function leadsOut(from Option with StackPlace, to StackPlace) returns bool
+	if kindOfStack(to.stack) == StackKind.unrecorded then return false
+	if not from.isSome() then return true
+	let inner = from.clone().unwrap()
+	if inner.isOnStackOf(to) then return to.below < inner.below
+	return kindOfStack(inner.stack) == StackKind.signal
+end 'leadsOut'
+
+// DoorStands is where a door on the list stands to code of the same thread.
+enum DoorStands
+	// later is a door used after the code came to stand where it does: below it on its own stack, or by a signal's handler over it.
+	later
+	// around is a door in whose call the code is.
+	around
+	// apart is a door and code of which neither can be in the other's call.
+	apart
+end 'DoorStands'
+
+function doorStands(door StackPlace, code StackPlace) returns DoorStands
+	if door.isOnStackOf(code) then return DoorStands.later if door.below > code.below else DoorStands.around
+	if kindOfStack(code.stack) == StackKind.unrecorded then return DoorStands.apart
+	if kindOfStack(door.stack) == StackKind.signal then return DoorStands.later
+	return DoorStands.around if kindOfStack(code.stack) == StackKind.signal else DoorStands.apart
+end 'doorStands'
+
 // StackRecords are the figures by which the ends of a thread's stacks are found in the program's records: a green thread's in
 // the one word of its record that has both, and the thread's own and its signals' in its context.
 type StackRecords
