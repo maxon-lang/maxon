@@ -623,12 +623,16 @@ type PtraceHost implements DebugHost
 	end 'runThread'
 
 	// resumed lets a stopped thread run with the signal it takes, and as one step where it has one to make. Every run of a thread is made
-	// here, so that no stop which the host takes for itself loses either. A thread that a kill has taken from its stop is no refusal: its
-	// end is still to come.
+	// here, so that no stop which the host takes for itself loses either. A thread that a kill has taken from its stop, or that is gone,
+	// answers ESRCH, which is no refusal: the trace reports what became of it, or has. The library
+	// says as much only of a thread whose end is still to come, so the host looks for itself: a thread that the system has at a stop of
+	// its tracer's and will not let run is refused indeed.
 	function resumed(mutates self, i Count)
 		var t = self.threadAt(i)
 		if not trace.resume(t.id as DebuggeeThreadId, signal: signalWord(t.delivers), stepping: t.steps) 'refused'
-			panic("debugger: the kernel refused to let thread {t.id} run on, which the host has as stopped")
+			let state = trace.threadState(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId)
+			let request = "step" if t.steps else "continue"
+			if state.isIn(TraceProcessState.traceStopped) then panic("debugger: the system refused to {request} thread {t.id} with signal {t.delivers}, though it has the thread at a stop of its tracer's")
 		end 'refused'
 		t.stopped = false
 		t.delivers = 0
@@ -776,7 +780,7 @@ type PtraceHost implements DebugHost
 		let id = t.id
 		match self.trapTaken(signal, stop: stop) 'trap'
 			breakIn then return self.reportedStop(HostEvent.paused, collecting: collecting)
-			raised then return self.reportedStop(self.raisedTrap(i), collecting: collecting)
+			raised then return self.raisedTrap(i, collecting: collecting)
 			spare then return self.passedOver(i, collecting: collecting)
 			noTrap or
 			sent then break
@@ -798,15 +802,22 @@ type PtraceHost implements DebugHost
 		return self.passedOver(i, collecting: collecting)
 	end 'signalled'
 
-	// raisedTrap is the event of a trap that the kernel raised: the end of the thread's step where it has one to make, or a breakpoint.
-	function raisedTrap(mutates self, i Count) returns HostEvent
+	// raisedTrap reports a trap that the kernel raised: the end of the thread's step where it has one to make, or a breakpoint. None
+	// where the thread's registers are gone, which a kill since the look at its signal brings about: the trap went with the stop.
+	function raisedTrap(mutates self, i Count, collecting bool) returns Option with HostEvent
 		var t = self.threadAt(i)
-		let pc = self.programCounter(t.id)
-		if not t.steps then return HostEvent.breakpoint(t.id, address: trapAddressOf(arch, pc: pc))
+		let registers = self.registers(t.id)
+		if not registers.isSome() 'gone'
+			t.stopped = false
+			self.setThread(i, thread: t)
+			return Option.none
+		end 'gone'
+		let pc = registers.unwrap().pc
+		if not t.steps then return self.reportedStop(HostEvent.breakpoint(t.id, address: trapAddressOf(arch, pc: pc)), collecting: collecting)
 		t.steps = false
 		let id = t.id
 		self.setThread(i, thread: t)
-		return HostEvent.singleStep(id, address: pc)
+		return self.reportedStop(HostEvent.singleStep(id, address: pc), collecting: collecting)
 	end 'raisedTrap'
 
 	// trapTaken settles what a stop at a signal is as a trap, and counts a break-in's as arrived. A SIGTRAP that another process sent while
@@ -1025,7 +1036,8 @@ type PtraceHost implements DebugHost
 	end 'owedRefusal'
 
 	// releasedThread detaches a thread, made again within groupStopBudgetMs, sends it the signals it stepped past and forgets it; a
-	// thread that has ended meanwhile is released. One that cannot be detached stands at no stop, and stays the host's.
+	// thread that has ended meanwhile is released, its end taken: the program ends only once its tracer has taken it, and nobody need
+	// be waiting for the reports by then. One that cannot be detached stands at no stop, and stays the host's.
 	function releasedThread(mutates self, id Count, started InstantMs) returns bool
 		let at = self.indexOf(id)
 		if not at.isSome() then panic("debugger: a release of thread {id}, which the host does not trace")
@@ -1046,7 +1058,9 @@ type PtraceHost implements DebugHost
 			for deferred in t.deferred 'deferred'
 				_ = trace.signalThread(processId as DebuggeeProcessId, thread: t.id as DebuggeeThreadId, signal: signalWord(deferred))
 			end 'deferred'
-		end 'sent'
+		end 'sent' else 'ended'
+			_ = trace.wait(0, target: TraceWaitTarget.thread(t.id as DebuggeeThreadId))
+		end 'ended'
 		_ = try threads.remove(i) otherwise panic("{threadPastList}")
 		return true
 	end 'releasedThread'

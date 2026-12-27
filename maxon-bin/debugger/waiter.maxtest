@@ -107,6 +107,53 @@
 		built.discard()
 	end 'killedAtWayOut'
 
+	// goneBehindTheHost ends a thread that the host has as stopped with no word to the host: the program is killed, and the thread
+	// let go from its stop on the way out, as the wait for a run lets one go, its reports taken until its end.
+	function goneBehindTheHost(mutates engine DebugEngine with PtraceHost, id Count)
+		let thread = id as DebuggeeThreadId
+		let itsReports = TraceWaitTarget.thread(thread)
+		_ = engine.host.child.signalled(Signal.kill)
+		let wayOut = engine.host.trace.wait(waiterReportMs, target: itsReports)
+		if not wayOut.arrived() then panic("the killed thread did not stop on its way out")
+		if not engine.host.trace.resume(thread, signal: signalWord(0), stepping: false) then panic("the killed thread cannot be let end")
+		if not engine.host.trace.wait(waiterReportMs, target: itsReports).arrived() then panic("the killed thread did not end")
+	end 'goneBehindTheHost'
+
+	function endedWithAThreadGone() throws TestFailure
+		let built = BuiltProgram.build("waiter-gone", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		goneBehindTheHost(engine, id: anotherOf(engine.host))
+		engine.terminate()
+		try Expect.isTrue(engine.host.ended(), message: "the session ends the program though a thread it had as stopped is gone")
+		built.discard()
+	end 'endedWithAThreadGone'
+
+	function trappedAndGone() throws TestFailure
+		let built = BuiltProgram.build("waiter-trap-gone", source: deliverySource, options: StringArray.create(0))
+		var engine = spinningEngine(built)
+		let gone = anotherOf(engine.host)
+		goneBehindTheHost(engine, id: gone)
+		let at = engine.host.indexOf(gone).unwrap()
+		try Expect.isFalse(engine.host.raisedTrap(at, collecting: false).isSome(), message: "a trap of a thread that is gone is no stop")
+		try Expect.equal(engine.host.queued.count(), expected: 0, message: "no trap of a thread that is gone is kept to report")
+		engine.terminate()
+		built.discard()
+	end 'trappedAndGone'
+
+	test 'a session ends a stopped Linux program one of whose threads is gone'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try endedWithAThreadGone()
+		Scheduler.unpinFromMachine()
+	end 'a session ends a stopped Linux program one of whose threads is gone'
+
+	test 'a trap whose thread a kill has taken since its report is no stop of a Linux program'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
+		try trappedAndGone()
+		Scheduler.unpinFromMachine()
+	end 'a trap whose thread a kill has taken since its report is no stop of a Linux program'
+
 	test 'the first thread of a Linux program leaves alone, and the write, the pause and the end of the session do without it'
 		if ast.Target.host().system != ast.TargetSystem.linux then return
 		if not Scheduler.pinToMachine() then panic("no machine for the debugger")
