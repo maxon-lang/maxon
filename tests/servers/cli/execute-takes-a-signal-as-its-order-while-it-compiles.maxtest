@@ -1,12 +1,17 @@
-// The compile is held at one of the program's files: a pipe that the test holds open and writes nothing to. The pipe's writer opens it
-// once the compiler has it open to read, and says so.
+// The compile is held at the program's file: a pipe that the test holds open and writes nothing to, which `execute` is given by its path, since a
+// walk of a directory leaves a pipe out. The pipe's writer opens it once the compiler has it open to read, and says so.
 
 #if not os(Windows)
 	let CompilingCaseDirName = "cli-execute-ordered-while-it-compiles"
 
+	let HeldProgramName = "held"
+
 	let HeldFileName = "held.maxon"
 
-	let PipeWriterScript = "exec 3>\"$1\"; echo open; exec sleep 600"
+	// The writer ends, having said nothing, once its first argument of seconds has gone by with no reader of the pipe.
+	let PipeWriterScript = "$| = 1; alarm shift; open(my $pipe, q(>), shift) or die $!; alarm 0; print qq(open\\n); sleep 600"
+
+	let PipeOpenedWithinSeconds = 30
 
 	let PipeOpenLine = "open"
 
@@ -23,14 +28,14 @@
 	// it made cannot be removed, which it names, and leaves.
 	function orderedWhileItCompiles(caseDirName String, holds bool) throws TestFailure
 		let what = "`maxon execute` interrupted while it compiled"
-		let staged = harness.CommandCase.stagedProgram(caseDirName, program: harness.helloProgram())
+		let staged = harness.CommandCase.stagedIn(caseDirName, files: harness.TreeFileArray.create(0))
 		let held = staged.tree.join(HeldFileName)
 		_ = harness.runSystemTool("mkfifo", arguments: ["{held.path}"], what: "mkfifo")
 		var started = harness.watchedToStart([Signal.interrupt])
-		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: [harness.ExecuteCommandName, "{staged.tree.path}"], environment: staged.environment(), what: what)
+		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: [harness.ExecuteCommandName, "{held.path}"], environment: staged.environment(), what: what)
 		_ = started.cancel()
 		let pid = try compiler.processId() otherwise panic("{what} has no process id")
-		var writer = harness.spawnServer(try FilePath.from("/bin/sh") otherwise panic("a path with no NUL"), arguments: ["-c", PipeWriterScript, "writer", "{held.path}"], environment: Environment.inherit, what: "the writer of the held file")
+		var writer = harness.spawnServer(try FilePath.from("/usr/bin/perl") otherwise panic("a path with no NUL"), arguments: ["-e", PipeWriterScript, "{PipeOpenedWithinSeconds}", "{held.path}"], environment: Environment.inherit, what: "the writer of the held file")
 		var said = harness.serverOutput(writer, what: "the writer of the held file")
 		let line = match try said.readLine() otherwise panic("the writer of the held file could not be heard") 'line'
 			line(text) gives text.clone()
@@ -38,7 +43,7 @@
 		end 'line'
 		try Expect.equal(line, expected: PipeOpenLine, message: "{what} never opened {held.path}")
 		// What a build would have placed by now: the case can hold no build between its first file and its program's start.
-		let executable = harness.temporaryEntryOf(staged.temporaryArea, prefix: ExecutablePrefix, pid: pid, tail: "-{staged.tree.filename()}")
+		let executable = harness.temporaryEntryOf(staged.temporaryArea, prefix: ExecutablePrefix, pid: pid, tail: "-{HeldProgramName}")
 		harness.writeStagedFile(executable, content: "an executable")
 		let entry = harness.stagingEntryOf(executable, pid: pid)
 		try Directory.createAll(entry) otherwise panic("could not make {entry.path}")
