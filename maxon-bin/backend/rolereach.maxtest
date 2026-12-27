@@ -243,6 +243,13 @@ test 'compiled code says that it reads the context or calls through a register o
 	end 'targets'
 end 'compiled code says that it reads the context or calls through a register on each target, and so does the cache of its unit'
 
+test 'a read of the context on x64 Linux names its place, with no register that holds 0'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	let reading = addFunction(p, name: "context", errTy: ast.noType)
+	let code = unitOf(p, f: contextFunction(reading)).asm.code.clone()
+	if not holdsX64ContextRead(code, first: 0, past: code.count(), system: ast.TargetSystem.linux) then panic("a read of the context is not the one move from fs:0")
+end 'a read of the context on x64 Linux names its place, with no register that holds 0'
+
 test 'a read of the context and a call through a register that a selection writes without its helper are found'
 	for machine in nativeTargets 'targets'
 		var fn = MirFunction.new("silent", canThrow: false, arch: machine.arch)
@@ -260,7 +267,7 @@ end 'a read of the context and a call through a register that a selection writes
 
 function writeSilentX64(mutates fn MirFunction)
 	let r = x64PhysReg(target.X64Register.rax)
-	fn.emit(newX64Target(X64Form.loadRegFsBaseDisp, a: r, b: r, c: noMReg, aux: 0, imm: 0))
+	fn.emit(newX64Target(X64Form.loadRegFsDisp, a: r, b: noMReg, c: noMReg, aux: 0, imm: 0))
 	fn.emit(newCall(X64Form.callReg, a: r, ref: MRef.none, aux: 0, argRegs: 0))
 end 'writeSilentX64'
 
@@ -291,11 +298,13 @@ let x64RexMask = 0xF8 as Count
 
 let x64SegmentDispAt = 4 as Count
 
-// The ModRM byte of a read at fs with no register in its address, as the words of the running stack are read, which lie below fs. The
-// context is read at a register that holds its place.
-let x64AbsoluteRm = 4 as Count
+// The SIB byte of a read at fs with no register in its address, which its displacement follows: 0 for the context, and below 0 for the
+// words of the running stack.
+let x64AbsoluteSib = 0x25 as Count
 
-let x64RmMask = 7 as Count
+let x64AbsoluteDispAt = 5 as Count
+
+let x64ContextDispBytes = 4 as Count
 
 let arm64ReadRegisterMask = 0xFFFFFFE0 as Count
 
@@ -310,13 +319,16 @@ let arm64CallRegisterBits = 0xD63F0000 as Count
 let arm64JumpRegisterBits = 0xD61F0000 as Count
 
 function holdsX64ContextRead(code ByteArray, first Count, past Count, system ast.TargetSystem) returns bool
-	let prefix = x64FsPrefix if system == ast.TargetSystem.linux else x64GsPrefix
+	let linux = system == ast.TargetSystem.linux
+	let prefix = x64FsPrefix if linux else x64GsPrefix
+	let dispAt = x64AbsoluteDispAt if linux else x64SegmentDispAt
+	let place = 0 as Count if linux else target.tebTlsSlotsOffset
 	for at in first upto past 'bytes'
-		if target.sum(at, b: x64SegmentDispAt + 4) > past then return false
+		if target.sum(at, b: dispAt + x64ContextDispBytes) > past then return false
 		if codeByte(code, at: at) != prefix or (codeByte(code, at: target.sum(at, b: 1)) and x64RexMask) != x64RexWide or codeByte(code, at: target.sum(at, b: 2)) != x64LoadOpcode then continue 'bytes'
 		// Windows' stack switch reads the bounds of the stack from the TEB, past which its slots lie.
-		let reads = (codeByte(code, at: target.sum(at, b: 3)) and x64RmMask) != x64AbsoluteRm if system == ast.TargetSystem.linux else target.readLittle(code, at: target.sum(at, b: x64SegmentDispAt), width: 4) == target.tebTlsSlotsOffset
-		if reads then return true
+		if linux and codeByte(code, at: target.sum(at, b: x64SegmentDispAt)) != x64AbsoluteSib then continue 'bytes'
+		if target.readLittle(code, at: target.sum(at, b: dispAt), width: x64ContextDispBytes) == place then return true
 	end 'bytes'
 	return false
 end 'holdsX64ContextRead'
