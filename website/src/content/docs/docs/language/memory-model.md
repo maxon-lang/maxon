@@ -107,8 +107,8 @@ union with an absent case, such as the library's `Option`.
 
 Each green thread has a stack of its own: each coroutine that `async` starts, each part of a parallel loop that another
 processor takes, each message that a service handles, and `main` itself where the program starts any of these or waits
-for something. A stack starts small, grows as the calls need, up to 256 MiB, and shrinks again as a green thread waits
-with most of it unused. What a call lends from its frame lies beside the stack and never moves, so a stack that moves
+for something. A stack starts small, or on up to 64 KiB where the green threads before needed that, grows as the calls
+need, up to 256 MiB, and shrinks again as a green thread waits with most of it unused. What a call lends from its frame lies beside the stack and never moves, so a stack that moves
 changes nothing that the program computes. A waiting green thread costs a few kilobytes, so memory alone bounds how many
 there are: hundreds of thousands can wait at once. Nothing is to be set.
 

@@ -1,8 +1,8 @@
 // The memory of green threads' stacks, Go's stackalloc and stackfree (runtime/stack.go): runs of the page heap, cut into pieces for the stacks
 // smaller than a page, with no mapping and no guard of their own, so that the number of stacks is bound by memory alone.
 //
-// A processor caches the free stacks of the size that a green thread starts with and of the next three (stackCaches), up to
-// 32 KiB of each, and what it takes and gives there takes no lock. Where its cache is empty it takes half of one, and where it is
+// A processor caches the free stacks of the first size and of each larger one up to largestStartClass, up to 32 KiB of each and at
+// least one, and what it takes and gives there takes no lock. Where its cache is empty it takes half of one, and where it is
 // full it gives half away: stacks smaller than a page of the page heap to the scheduler's lists, under a lock of their own, and larger
 // ones to the page heap. A page whose pieces are all free leaves the lists and goes back to the page heap, which gives it back to the
 // system in its own time. So no list holds memory for a burst of green threads that is over.
@@ -31,8 +31,8 @@ let noStack = 0 as Count
 	// noStackCache is the cache of a thread that has no processor to itself, and of a size that none caches.
 	let noStackCache = 0 as Count
 
-	// firstStackClass is the class of the stack that a green thread starts with: startStackClass, and on Windows as much more as its frame of
-	// an exception needs (hostStackDoublings). A test may have it start with a larger one (g.stackDoublings).
+	// firstStackClass is the class of the smallest stack that a green thread starts with: startStackClass, and on Windows as much more as its
+	// frame of an exception needs (hostStackDoublings). A test may have it start with a larger one (g.stackDoublings).
 	function firstStackClass() returns Count
 		#if os(Windows)
 			return __Raw.wrappingAdd(startStackClass, right: __Raw.wrappingAdd(hostStackDoublings(), right: stackDoublings()))
@@ -44,6 +44,83 @@ let noStack = 0 as Count
 	function stackDoublings() returns Count
 		return __Raw.loadWord(__Raw.stackDoublingsAddress(), offset: 0)
 	end 'stackDoublings'
+
+	// A processor starts green threads on a stack as large as the ones before them needed, from the first size up to largestStartClass, as
+	// Go's initialStackSize (runtime/stack.go) does by an average of the stacks that a collection scans. Nothing scans the stacks here, and the
+	// size that one ends with does not say how much of it was needed. So a green thread that starts above the first size has its limit at the
+	// middle of its stack (startLimit), and passing that says that it needed the size.
+	//
+	// The count (procStartCountOffset) goes one down for a start above the first size, two up for a passed middle, no higher than
+	// startCountMiddle, and three up for a growth past the size. At 0 the size halves and at startCountTop it doubles. So it falls where fewer
+	// than half of the green threads need it, stays where half do, and rises only where some need more.
+
+	// largestStartClass is the class of 64 KiB.
+	let largestStartClass = 5 as Count
+
+	let startCountMiddle = 16 as Count
+
+	let startCountTop = 32 as Count
+
+	let countOfMiddlePassed = 2 as Count
+
+	let countOfSizePassed = 3 as Count
+
+	// startingClass is the class of the stack that a processor starts green threads on.
+	function startingClass(proc Count) returns Count
+		return __Raw.wrappingAdd(firstStackClass(), right: __Raw.loadWord(proc, offset: procStartDoublingsOffset))
+	end 'startingClass'
+
+	// countStart counts a start above the first size: at the start and not at the end, so that green threads that start and do not end bring
+	// the size down too.
+	function countStart(proc Count)
+		startCountIs(proc, count: __Raw.wrappingSub(__Raw.loadWord(proc, offset: procStartCountOffset), right: 1))
+	end 'countStart'
+
+	// middlePassed counts a green thread that passed the middle of the stack of a class that it started on. A thread in a blocking call has no
+	// processor to count for. A processor that starts larger ones by now learns nothing of its size.
+	function middlePassed(context Count, class Count)
+		let proc = ownedProc(context)
+		if proc == noProc or class < startingClass(proc) then return
+		let count = __Raw.loadWord(proc, offset: procStartCountOffset)
+		let raised = __Raw.wrappingAdd(count, right: countOfMiddlePassed)
+		if count < startCountMiddle then startCountIs(proc, count: raised if raised < startCountMiddle else startCountMiddle)
+	end 'middlePassed'
+
+	// sizePassed counts a green thread whose stack grew from one class to another, where that takes it past the size that the processor starts
+	// green threads on.
+	function sizePassed(context Count, from Count, to Count)
+		let proc = ownedProc(context)
+		if proc == noProc then return
+		let class = startingClass(proc)
+		if class >= largestStartClass or from > class or to <= class then return
+		startCountIs(proc, count: __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procStartCountOffset), right: countOfSizePassed))
+	end 'sizePassed'
+
+	// startCountIs sets the count, and the size where the count comes to an end.
+	function startCountIs(proc Count, count Count)
+		if count != 0 and count < startCountTop 'within'
+			__Raw.storeWord(proc, offset: procStartCountOffset, value: count)
+			return
+		end 'within'
+		_ = addWord(proc, offset: procStartDoublingsOffset, change: stepDown if count == 0 else 1)
+		__Raw.storeWord(proc, offset: procStartCountOffset, value: startCountMiddle)
+	end 'startCountIs'
+
+	// startStack gives the span of the stack that a green thread starts on where the processor's cache of the first size does not. The first
+	// park of one that starts on a larger stack looks whether it may shrink. With MAXON_MOVE_STACKS each starts on the first size.
+	function startStack(context Count, scheduler Count, g Count) returns Count
+		if stackMoves(scheduler) != 0 'moves'
+			__Raw.storeWord(g, offset: greenAskerOffset, value: noAsker)
+			return takeStack(context, scheduler: scheduler, class: firstStackClass())
+		end 'moves'
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		let class = startingClass(proc)
+		if class != firstStackClass() 'larger'
+			countStart(proc)
+			mayShrink(g)
+		end 'larger'
+		return takeStack(context, scheduler: scheduler, class: class)
+	end 'startStack'
 
 	// takeStack gives a thread the span of a free stack of a class. With MAXON_MOVE_STACKS each stack is a mapping of its own, and no cache
 	// has any.
@@ -94,17 +171,19 @@ let noStack = 0 as Count
 		end 'runs'
 	end 'shareStack'
 
-	// stackCache is the cache of the free stacks of a class that a thread's processor has.
+	// stackCache is the cache of the free stacks of a class that a thread's processor has: of the first size, and of each up to largestStartClass.
 	function stackCache(context Count, class Count) returns Count
 		let place = __Raw.wrappingSub(class, right: firstStackClass())
 		let proc = ownedProc(context)
-		if place >= stackCaches or proc == noProc then return noStackCache
+		if place >= stackCaches or proc == noProc or (place != 0 and class > largestStartClass) then return noStackCache
 		return __Raw.wrappingAdd(__Raw.wrappingAdd(proc, right: procStacksOffset), right: place * stackCacheBytes)
 	end 'stackCache'
 
-	// stackCacheRoom is how many stacks of a class a processor caches: startStacksCached of the first size, half as many of the next.
+	// stackCacheRoom is how many stacks of a class a processor caches: startStacksCached of the first size, half as many of the next, and at
+	// least one, so that a green thread which starts on a large stack takes no lock for it.
 	function stackCacheRoom(class Count) returns Count
-		return startStacksCached shr __Raw.wrappingSub(class, right: firstStackClass())
+		let room = startStacksCached shr __Raw.wrappingSub(class, right: firstStackClass())
+		return 1 if room == 0 else room
 	end 'stackCacheRoom'
 
 	function keepStack(cache Count, span Count)

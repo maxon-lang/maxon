@@ -1,0 +1,125 @@
+// A processor starts green threads on a stack as large as those that it started before needed. Once it has started some deep ones, one that goes
+// as deep has its stack moved no time. Once it has started some shallow ones, a new one starts on the first size again, whether the shallow
+// ones have ended or wait, and so it does after ones that go deep only once they have parked: a park would have shrunk a larger stack. Where every other one goes deep, the size settles where the deep ones need no move. Each green thread tells of the
+// processor that started it, so another processor may steal any of them.
+// with: runtime/startsizes
+// with: runtime/looks
+// with: runtime/lots
+// unsupported-targets: wasm32-wasi
+// move-gap: measures-stacks: the mode starts each green thread on the first size and moves its stack at any check
+//> after deep ones: 64 KiB to start on, and no stack moved
+//> after shallow ones that ended: the first size
+//> after ones that went deep past a park: the first size
+//> with every other one deep: 64 KiB to start on, and no stack moved
+//> after shallow ones that wait: the first size
+
+// testSettles is more green threads of one kind than have a processor's size go from one end to the other, and testJudged how many more a
+// processor starts then.
+let testSettles = 200 as Count
+
+let testJudged = 100 as Count
+
+// The words of the record: what the green threads do, and for each processor how many it has started since that was said.
+let testKindOffset = 0 as Count
+
+let testStartsOffset = 8 as Count
+
+let testAllDeep = 1 as Count
+
+let testAllShallow = 2 as Count
+
+let testByTurns = 3 as Count
+
+let testDeepPastPark = 4 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		// A program that waits has the scheduler, so main runs on a green thread.
+		sleepMs(0)
+		let shared = alloc(testRecordBytes())
+		testRun(shared, kind: testAllDeep)
+		print("after deep ones: 64 KiB to start on, and no stack moved\n")
+		testRun(shared, kind: testAllShallow)
+		print("after shallow ones that ended: the first size\n")
+		testRun(shared, kind: testAllDeep)
+		testRun(shared, kind: testDeepPastPark)
+		print("after ones that went deep past a park: the first size\n")
+		testRun(shared, kind: testByTurns)
+		print("with every other one deep: 64 KiB to start on, and no stack moved\n")
+		testRun(shared, kind: testAllDeep)
+		testWaiters(shared)
+		print("after shallow ones that wait: the first size\n")
+		free(shared)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function testRecordBytes() returns Count
+		return __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(procCount(schedulerOfThread())))
+	end 'testRecordBytes'
+
+	// testRun starts green threads of a kind, one after the other, until a processor has judged testJudged of them.
+	function testRun(shared Count, kind Count)
+		fillWords(shared, bytes: testRecordBytes(), word: 0)
+		__Raw.storeWord(shared, offset: testKindOffset, value: kind)
+		var most = 0 as Count
+		while most < testSettles + testJudged 'starts'
+			let g = greenSpawn(__Raw.codeAddress("testOne"))
+			greenSetArgument(g, index: 0, value: shared)
+			greenReady(g)
+			if kind == testDeepPastPark 'parks'
+				startsParked(g)
+				greenReady(g)
+			end 'parks'
+			let starts = greenAwait(g)
+			if starts > most then most = starts
+		end 'starts'
+	end 'testRun'
+
+	// testCounted counts a start for the processor that started the running green thread, and gives how many that one has started.
+	function testCounted(shared Count) returns Count
+		let place = __Raw.wrappingAdd(testStartsOffset, right: frameWordsBytes(__Raw.loadWord(startsProc(), offset: procIdOffset)))
+		return addWord(shared, offset: place, change: 1)
+	end 'testCounted'
+
+	function testOne(g Count) returns Count
+		let shared = greenArgument(g, index: 0)
+		let span = switchedStackSpan(g)
+		let starts = testCounted(shared)
+		let kind = __Raw.loadWord(shared, offset: testKindOffset)
+		let past = kind == testDeepPastPark
+		let deep = kind == testAllDeep or past or (kind == testByTurns and starts mod 2 == 0)
+		if starts > testSettles 'settled'
+			let wanted = firstStackClass() if kind == testAllShallow or past else largestStartClass
+			if stackClass(span) != wanted then panic("start {starts} of a processor, of kind {kind}, is on a stack of {spanBytes(span)} bytes")
+		end 'settled'
+		if past then greenPark(awaitsWaitReason, subject: noParkSubject)
+		let levels = startsDeep if deep else 0
+		if startsDown(levels) != levels then panic("a level is lost")
+		if starts > testSettles and not past and switchedStackSpan(g) != span then panic("start {starts} of a processor, of kind {kind}, had its stack moved")
+		return starts
+	end 'testOne'
+
+	// testWaiters starts so many green threads that wait that a processor starts more than testSettles of them, before any of them ends.
+	function testWaiters(shared Count)
+		fillWords(shared, bytes: testRecordBytes(), word: 0)
+		let count = try (procCount(schedulerOfThread()) + 1) * testSettles otherwise panic("too many processors")
+		let lot = lotStarted(__Raw.codeAddress("testWaits"), argument: shared, count: count)
+		for i in 0 upto count 'waiters'
+			startsParked(lotMember(lot, index: i))
+		end 'waiters'
+		for i in 0 upto count 'ready'
+			greenReady(lotMember(lot, index: i))
+		end 'ready'
+		if lotAwaited(lot, count: count) != count then panic("a green thread that waits started on a stack of another size than the first")
+	end 'testWaiters'
+
+	// testWaits gives 0 where it started on the size that it should.
+	function testWaits(g Count) returns Count
+		let class = stackClass(switchedStackSpan(g))
+		let starts = testCounted(greenArgument(g, index: lotArgument))
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		return 0 if starts <= testSettles or class == firstStackClass() else 1
+	end 'testWaits'
+#endif

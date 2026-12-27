@@ -1,0 +1,101 @@
+// A park shrinks a stack that its green thread has gone deep on, unless one before it did so a short while ago. A first park that gives up a
+// large stack which the green thread started on and never needed is none of these, and neither is what the green thread that had the record
+// before did. The scheduler's clock stands meanwhile, so a while that began would not be over.
+// with: runtime/startsizes
+// with: runtime/looks
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// move-gap: measures-stacks: the mode starts each green thread on the first size and moves its stack at any check
+//> after a first park that gave up a large stack: a small one
+//> on the record of one that shrank its stack: a small one
+//> on the record of one that went deep and never parked: a small one
+
+let testGreens = 200 as Count
+
+// testKept is what a green thread gives that waited on a large stack, and testElsewhere what one gives that did not start on the size that
+// the test is about.
+let testKept = 1 as Count
+
+let testElsewhere = 2 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		let list = alloc(testGreens * wordBytes)
+		for i in 0 upto testGreens 'large'
+			testStep(list, index: i, class: largestStartClass, parks: 2)
+		end 'large'
+		testJudge(list, name: "after a first park that gave up a large stack")
+		for i in 0 upto testGreens 'shrink'
+			testStep(list, index: i, class: firstStackClass(), parks: 1)
+		end 'shrink'
+		// Their records say when they may shrink again, and the next ones have those.
+		testJudge(list, name: "")
+		for i in 0 upto testGreens 'again'
+			testStep(list, index: i, class: firstStackClass(), parks: 1)
+		end 'again'
+		testJudge(list, name: "on the record of one that shrank its stack")
+		for i in 0 upto testGreens 'unparked'
+			let before = greenSpawn(__Raw.codeAddress("testNeverParks"))
+			greenReady(before)
+			_ = greenAwait(before)
+			testStep(list, index: i, class: firstStackClass(), parks: 2)
+		end 'unparked'
+		testJudge(list, name: "on the record of one that went deep and never parked")
+		free(list)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testStep starts a green thread on a stack of a class and leaves it in the last of its parks. It goes deep before that one.
+	function testStep(list Count, index Count, class Count, parks Count)
+		startsAreOn(class)
+		let g = greenSpawn(__Raw.codeAddress("testOne"))
+		greenSetArgument(g, index: 0, value: class)
+		greenSetArgument(g, index: 1, value: parks)
+		__Raw.storeWord(list, offset: frameWordsBytes(index), value: g)
+		greenReady(g)
+		startsParked(g)
+		for _ in 1 upto parks 'parks'
+			greenReady(g)
+			startsParked(g)
+		end 'parks'
+	end 'testStep'
+
+	// testJudge ends the green threads. Most have to be of the size that the test is about: a processor that is made meanwhile starts some on another.
+	function testJudge(list Count, name String)
+		var kept = 0 as Count
+		var elsewhere = 0 as Count
+		for i in 0 upto testGreens 'ends'
+			let g = __Raw.loadWord(list, offset: frameWordsBytes(i))
+			greenReady(g)
+			let given = greenAwait(g)
+			if given == testKept then kept = __Raw.wrappingAdd(kept, right: 1)
+			if given == testElsewhere then elsewhere = __Raw.wrappingAdd(elsewhere, right: 1)
+		end 'ends'
+		if elsewhere > testGreens / 2 then panic("{elsewhere} green threads started on another size")
+		if name != "" then print("{name}: {"a small one" if kept == 0 else "{kept} of {testGreens} wait on a large one"}\n")
+	end 'testJudge'
+
+	function testNeverParks(g Count) returns Count
+		return 0 if startsDown(startsDeep) == startsDeep and g != noGreen else 1
+	end 'testNeverParks'
+
+	function testOne(g Count) returns Count
+		let elsewhere = stackClass(switchedStackSpan(g)) != greenArgument(g, index: 0)
+		for _ in 1 upto greenArgument(g, index: 1) 'parks'
+			greenPark(awaitsWaitReason, subject: noParkSubject)
+		end 'parks'
+		if startsDown(startsDeep) != startsDeep then panic("a level is lost")
+		if stackClass(switchedStackSpan(g)) < largestStartClass then panic("a deep green thread stands on a small stack")
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		if elsewhere then return testElsewhere
+		return testKept if stackClass(switchedStackSpan(g)) >= largestStartClass else 0
+	end 'testOne'
+#endif

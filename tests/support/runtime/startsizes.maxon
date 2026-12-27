@@ -1,0 +1,75 @@
+// What the tests of the size that a green thread's stack starts with share: a descent that needs a stack of 64 KiB, a processor's words of the
+// size, and green threads that start on a stack of a size that the test names. A function of the runtime is never preempted, so a green thread
+// that reads its processor first of all reads the one that started it, and tells of that one whatever other processors have stolen.
+// with: runtime/looks
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// startsDeep is how many levels of startsDown pass the middle of a stack of 64 KiB and stay above its limit, and startsShallow how many
+	// stay above the middle.
+	export let startsDeep = 40 as Count
+
+	export let startsShallow = 10 as Count
+
+	let startsRoom = 1024 as Count
+
+	let startsParkNanos = 8000 * nanosPerMilli
+
+	// startsDown takes startsRoom of the stack for each of its levels.
+	export function startsDown(levels Count) returns Count
+		if levels == 0 then return 0
+		// The room is read and written here alone, so it lies in the frame.
+		let room = __Raw.frameBuffer(startsRoom)
+		__Raw.storeWord(room, offset: 0, value: levels)
+		let below = startsDown(__Raw.wrappingSub(levels, right: 1))
+		if __Raw.loadWord(room, offset: 0) != levels then panic("a level's frame was written over")
+		return __Raw.wrappingAdd(below, right: 1)
+	end 'startsDown'
+
+	export function startsProc() returns Count
+		return __Raw.loadWord(__Raw.threadContext(), offset: contextProcOffset)
+	end 'startsProc'
+
+	// startsLimited is whether the limit of the running green thread's stack is still at the middle.
+	export function startsLimited(g Count) returns bool
+		return limitedAtMiddle(greenArea(g), span: switchedStackSpan(g))
+	end 'startsLimited'
+
+	// startsParked waits until a green thread waits in a park, and lets the others run meanwhile: the monitor may be held. The yield is all that it
+	// takes where the green thread runs on this processor.
+	export function startsParked(g Count)
+		greenYield()
+		if not lookUntil(UnsignalledState.parkedUnderHeldMonitor(g), withinNanos: startsParkNanos) then panic("a green thread never parked")
+	end 'startsParked'
+
+	// startsAreOn has each processor that there is start its next green thread on a stack of a class.
+	export function startsAreOn(class Count)
+		let scheduler = schedulerOfThread()
+		for i in 0 upto madeProcs(scheduler) 'processors'
+			let proc = procAt(scheduler, index: i)
+			__Raw.storeWord(proc, offset: procStartDoublingsOffset, value: __Raw.wrappingSub(class, right: firstStackClass()))
+			__Raw.storeWord(proc, offset: procStartCountOffset, value: startCountMiddle)
+		end 'processors'
+	end 'startsAreOn'
+
+	// startedOn runs a function of the test, given its green thread, on a green thread that starts on a stack of a class, and gives what it
+	// gives. A processor that is made meanwhile may start it on another size: it ends at once then, and another one is started.
+	export function startedOn(class Count, code Count) returns Count
+		while true 'starts'
+			startsAreOn(class)
+			let g = greenSpawn(__Raw.codeAddress("startsOnClass"))
+			greenSetArgument(g, index: 0, value: code)
+			greenSetArgument(g, index: 1, value: class)
+			greenReady(g)
+			let given = greenAwait(g)
+			if given != startedOnOther then return given
+		end 'starts'
+	end 'startedOn'
+
+	// startedOnOther is what a green thread gives that started on a stack of another size.
+	let startedOnOther = 0xFFFFFFFFFFFFFFFF as Count
+
+	function startsOnClass(g Count) returns Count
+		if stackClass(switchedStackSpan(g)) != greenArgument(g, index: 1) then return startedOnOther
+		return __Raw.callCode1(greenArgument(g, index: 0), arg1: g)
+	end 'startsOnClass'
+#endif

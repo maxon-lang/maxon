@@ -10472,26 +10472,37 @@ machine model's compile of a harness that says `moves` does.
 `newstack` and `copystack`) and goes on in the function's body there. The limit of a stack lies 928 bytes above the lowest address that code
 may write (`stackUnderLimitBytes`): the 128 that a function which passed its check may take under the limit, and the 800 of the runtime's
 functions and the hand-written code there. On Windows 4,608 more hold the system's dispatch of an exception (`dispatchRoom`),
-some 2,600 bytes with AVX2 and 4,200 with AVX-512. A green thread starts with 2 KiB,
+some 2,600 bytes with AVX2 and 4,200 with AVX-512. The first size of a green thread's stack is 2 KiB,
 or 8 KiB on Windows (`firstStackClass`), of which 2,656 lie above the limit. Where Windows saves more for every process, its first stacks are larger:
 the program asks once at its start how long the context of a thread is (`savedContextBytes`, `InitializeContext`), and doubles the first stack
 until that and what a dispatch writes beside it fit under the same 2,656 (`stackDoublingsFor`, `g.hostStackDoublings`). With the tile registers of AMX the system
-writes some 12,500 bytes, and a green thread starts with 16 KiB, 12,800 of them for the dispatch. The check at a function's entry is the same,
+writes some 12,500 bytes, and the first size is 16 KiB, 12,800 of them for the dispatch. The check at a function's entry is the same,
 since it compares with the limit that the stack's record holds. Each growth at least doubles a stack, up to 256 MiB (`stackReserveBytes`): a recursion without
 end comes to the limit of the largest, and ends in `panic: stack overflow` there (`stackOverflowed`). The program meets no fault, so the
 debugger keeps a trap at the start of that function, which the inliner never copies (`ir.ToolFunction`), and a stop there is the
 fault that a full stack of a thread's own ends in (`watchOverflow`, `maxon-bin/debugger/engine.maxon`).
 
+- **A green thread starts on a stack as large as the ones before it needed** (`startStack`, `runtime/stackpool.maxon`), from the first size
+  up to 64 KiB, as Go's does by `initialStackSize`. Go takes the average of the stacks that a collection scans. Nothing scans the stacks
+  here, so each processor keeps a size and a count for it, and the stack tells whether it was needed. On a stack above the first size
+  the limit lies at the middle (`startLimit`), and the check that finds too little room above it comes to `stackGrown` once: it puts the limit in its
+  place, counts the pass and looks again, and the stack moves only where it has no room then either. The count starts at 16. A start above
+  the first size takes one from it, a passed middle gives two, up to 16, and the growth of a stack past the size gives three. At 0 the size
+  halves and at 32 it doubles. So the size stays where half of the green threads need it, falls where fewer do, and
+  goes up and down again where some of those that start below it still outgrow the smaller one. Starts are counted and not
+  ends, so green threads that wait bring it down too. A growth after a park counts nothing, since the park would have shrunk a larger stack, and
+  nor does what happens in a blocking call, in which the green thread has no processor.
 - **A park shrinks the stack** (`shrinkStack`), as Go's collection does. The green thread runs `stackShrunk` through `rt.moveStack` before it
   switches to its thread's scheduler: a stack that it uses less than a quarter of, with the room under the limit, is halved until it uses
-  more, in one move, and the block that its area keeps goes back. Its status says all the while that it runs, so a ready that comes is the
+  more, in one move, and the block that its area keeps goes back. A stack above the first size whose middle was not passed was never needed, and
+  goes back to the first size at once where that has the room. Its status says all the while that it runs, so a ready that comes is the
   permit of the park. After that no park shrinks it again before 64 ns for each byte of the stack that it left have passed
-  (`shrinkRestShift`), which holds the copies of one that goes deep between any two parks near a hundredth of its time. A green
-  thread that has nothing to give up pays one compare a park (`greenShrinkAtOffset`): only a growth, or a block linked to its area,
-  has its parks look. 10,000 green threads that each went 64 KiB deep once hold 52 MB as they wait, where their large stacks would be 637 MB.
+  (`shrinkRestShift`), which holds the copies of one that goes deep between any two parks near a hundredth of its time. The shrink of a stack that was never needed copies next to nothing and starts no such time. A green
+  thread that has nothing to give up pays one compare a park (`greenShrinkAtOffset`): only a start above the first size, a growth, or a block
+  linked to its area, has its parks look. 10,000 green threads that each went 64 KiB deep once hold 52 MB as they wait, where their large stacks would be 637 MB.
 - **Where stacks come from** (`runtime/stackpool.maxon`, Go's `stackalloc`). A stack is memory of the page heap with no mapping and no guard of
-  its own, so memory alone bounds how many green threads there are. A processor caches the free stacks of the first size and the
-  next three, 32 KiB of each, with no lock. Under that the stacks smaller than a page of the page heap, 8 KiB, come from the scheduler's lists,
+  its own, so memory alone bounds how many green threads there are. A processor caches the free stacks of the first size and of
+  each larger one up to 64 KiB, 32 KiB of each and at least one, with no lock. Under that the stacks smaller than a page of the page heap, 8 KiB, come from the scheduler's lists,
   and a page whose pieces are all free goes back to the page heap; the larger ones are runs of the page heap. The pages of stacks
   and of the blocks of areas are counted apart (`pagesStacksOffset`), so that the free pages which a release leaves are a tenth of what
   the program's boxes take. After a burst of green threads the release passes give the memory of the stacks back within two periods. What

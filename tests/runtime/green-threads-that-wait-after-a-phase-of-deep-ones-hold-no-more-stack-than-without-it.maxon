@@ -1,0 +1,117 @@
+// After a phase of deep green threads the processors start new ones on large stacks. Those that wait hold no more for it: the first park of one
+// that has not needed its stack gives it the first size, also where the record that it has was of a deep one, whose stack was not to shrink
+// for a while. The scheduler's clock stands meanwhile, which that time goes by.
+// with: runtime/startsizes
+// with: runtime/looks
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// move-gap: measures-stacks: the mode gives each stack a mapping of its own, so no page of the heap's holds a stack and there is none to count
+//> 2000 green threads that wait hold as many bytes of stacks after the deep ones as before
+//> the pages of stacks are no more, but for what the processors cache
+
+let testGreens = 2000 as Count
+
+// testDeepOnes is how many deep green threads the phase has at least, and testMostDeepOnes how many at most.
+let testDeepOnes = 2000 as Count
+
+let testMostDeepOnes = 20000 as Count
+
+// testOtherPages is more than main's stack grows by, the runtime's own green threads have and the pages have that several stacks share, and far
+// less than the green threads take on stacks of twice the size.
+let testOtherPages = 64 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		let list = alloc(testGreens * wordBytes)
+		testStart(list)
+		let bytes = testBytes(list)
+		let before = testPages(scheduler)
+		testEnd(list)
+		testDeepPhase()
+		testStart(list)
+		let after = testBytes(list)
+		let held = testPages(scheduler)
+		print("{testGreens} green threads that wait hold {"as many bytes of stacks after the deep ones as before" if after == bytes else "{after} bytes of stacks for {bytes}"}\n")
+		print("the pages of stacks are {"no more, but for what the processors cache" if held <= __Raw.wrappingAdd(before, right: testOtherPages) else "{held} for {before}"}\n")
+		testEnd(list)
+		free(list)
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// testStart has the green threads start and waits until each is parked.
+	function testStart(list Count)
+		for i in 0 upto testGreens 'start'
+			let g = greenSpawn(__Raw.codeAddress("testParks"))
+			__Raw.storeWord(list, offset: i * wordBytes, value: g)
+			greenReady(g)
+		end 'start'
+		for i in 0 upto testGreens 'parks'
+			startsParked(__Raw.loadWord(list, offset: i * wordBytes))
+		end 'parks'
+	end 'testStart'
+
+	function testParks(g Count) returns Count
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		return 0
+	end 'testParks'
+
+	// testPages is how many pages the stacks have but for the ones that the processors cache.
+	function testPages(scheduler Count) returns Count
+		var cached = 0 as Count
+		for i in 0 upto madeProcs(scheduler) 'processors'
+			let caches = __Raw.wrappingAdd(procAt(scheduler, index: i), right: procStacksOffset)
+			for size in 0 upto stackCaches 'sizes'
+				let count = __Raw.loadAcquire(__Raw.wrappingAdd(caches, right: size * stackCacheBytes), offset: stackCacheCountOffset)
+				cached = __Raw.wrappingAdd(cached, right: shiftedUp(count, bits: __Raw.wrappingAdd(stackClassShift, right: __Raw.wrappingAdd(firstStackClass(), right: size))))
+			end 'sizes'
+		end 'processors'
+		return __Raw.wrappingSub(__Raw.loadAcquire(runningPages(), offset: pagesStacksOffset), right: cached shr pageShift)
+	end 'testPages'
+
+	// testBytes is the size of all their stacks.
+	function testBytes(list Count) returns Count
+		var sum = 0 as Count
+		for i in 0 upto testGreens 'stacks'
+			sum = __Raw.wrappingAdd(sum, right: spanBytes(switchedStackSpan(__Raw.loadWord(list, offset: i * wordBytes))))
+		end 'stacks'
+		return sum
+	end 'testBytes'
+
+	function testEnd(list Count)
+		for i in 0 upto testGreens 'ends'
+			let g = __Raw.loadWord(list, offset: i * wordBytes)
+			greenReady(g)
+			_ = greenAwait(g)
+		end 'ends'
+	end 'testEnd'
+
+	// testDeepPhase has deep green threads run until the size that the last of them started on is the largest: a processor that has started few
+	// may start any of them on a smaller one. Each parks as it has gone deep, so its record says that its stack is not to shrink for a while.
+	function testDeepPhase()
+		var class = 0 as Count
+		for i in 0 upto testMostDeepOnes 'deep'
+			if i >= testDeepOnes and class == largestStartClass then return
+			let g = greenSpawn(__Raw.codeAddress("testGoesDeep"))
+			greenReady(g)
+			startsParked(g)
+			greenReady(g)
+			class = greenAwait(g)
+		end 'deep'
+		panic("the deep green threads start on stacks of class {class}")
+	end 'testDeepPhase'
+
+	function testGoesDeep(g Count) returns Count
+		let class = stackClass(switchedStackSpan(g))
+		if startsDown(startsDeep) != startsDeep then panic("a level is lost")
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		return class
+	end 'testGoesDeep'
+#endif

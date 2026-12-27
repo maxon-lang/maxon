@@ -1,0 +1,188 @@
+// A green thread that starts on a stack above the first size has its limit at the middle. One that stays above the middle never comes to the
+// runtime for its stack, so the limit stays there. One that passes the middle comes once: the limit goes to its place, the stack stays where
+// it is, and the processor counts the pass, but not in a blocking call, in which the green thread has none, nor where the processor starts
+// green threads on larger stacks by now. A function that asks for its whole
+// depth, and one with a large frame, may find too little room above the middle and enough above the limit, or too little above either: the
+// stack grows in that same visit then.
+// with: runtime/startsizes
+// with: runtime/looks
+// with: runtime/frames
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// move-gap: measures-stacks: the mode starts each green thread on the first size and moves its stack at any check
+//> shallow: the stack stayed, the limit is at the middle, counted 0
+//> deep: the stack stayed, the limit is in its place, counted 2
+//> deep in a blocking call: the stack stayed, the limit is in its place, counted 0
+//> deep where larger stacks are started on by now: the stack stayed, the limit is in its place, counted 0
+//> a whole depth asked for: the stack stayed, the limit is in its place, counted 2
+//> a large frame: the stack stayed, the limit is in its place, counted 2
+//> a frame larger than the stack: the stack grew, the limit is in its place, counted 5
+//> a first park: the first size, a park after the middle was passed: the first size no, smaller yes
+
+// testBuffer is a frame that passes the middle from where testNear calls. Three of them pass the limit of a stack of twice the first size.
+let testBuffer = 4096 as Count
+
+let testLeftBytes = 2048 as Count
+
+let testStep = 512 as Count
+
+// testCountBefore is what the count is set to, so that no pass brings it to its middle.
+let testCountBefore = 4 as Count
+
+// testKeptLevels is how many levels of startsDown the green thread stands in as it parks: more than a first stack holds.
+let testKeptLevels = 6 as Count
+
+function main() returns ExitCode
+	#if os(Windows) or os(Linux) or os(macOS)
+		sleepMs(0)
+		// Nothing takes the processor of the blocking call then, so its count may be read after it.
+		let scheduler = schedulerOfThread()
+		enterBlocking()
+		holdMonitor(scheduler)
+		exitBlocking()
+		testSay("shallow", code: __Raw.codeAddress("testShallow"))
+		testSay("deep", code: __Raw.codeAddress("testDeep"))
+		testSay("deep in a blocking call", code: __Raw.codeAddress("testBlocking"))
+		testSay("deep where larger stacks are started on by now", code: __Raw.codeAddress("testOutgrown"), class: __Raw.wrappingSub(largestStartClass, right: 1))
+		testSay("a whole depth asked for", code: __Raw.codeAddress("testAsks"))
+		testSay("a large frame", code: __Raw.codeAddress("testLarge"))
+		testSay("a frame larger than the stack", code: __Raw.codeAddress("testHuge"), class: __Raw.wrappingAdd(firstStackClass(), right: 1))
+		let first = startedOn(largestStartClass, code: __Raw.codeAddress("testParksAtOnce"))
+		let later = startedOn(largestStartClass, code: __Raw.codeAddress("testParksAfter"))
+		print("a first park: {"the first size" if first == firstStackClass() else "class {first}"}, ")
+		print("a park after the middle was passed: the first size {"yes" if later == firstStackClass() else "no"}, smaller {"yes" if later < largestStartClass else "no"}\n")
+		releaseMonitor(scheduler)
+	#endif
+	return 0
+end 'main'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	// What testSeen makes one word of: whether the stack grew and whether the limit is at the middle, and over them how much was counted.
+	let testGrew = 1 as Count
+
+	let testAtMiddle = 2 as Count
+
+	let testCountShift = 2 as Count
+
+	function testSay(name String, code Count, class Count = largestStartClass)
+		let seen = startedOn(class, code: code)
+		print("{name}: the stack {"grew" if (seen and testGrew) != 0 else "stayed"}, the limit is {"at the middle" if (seen and testAtMiddle) != 0 else "in its place"}, counted {seen shr testCountShift}\n")
+	end 'testSay'
+
+	// testSeen is what a call of levels, or of another function of one word, left of the running green thread's stack.
+	function testSeen(g Count, code Count, word Count) returns Count
+		let span = switchedStackSpan(g)
+		if not startsLimited(g) then panic("the limit of a large first stack is not at the middle")
+		let proc = startsProc()
+		__Raw.storeWord(proc, offset: procStartCountOffset, value: testCountBefore)
+		if __Raw.callCode1(code, arg1: word) != word then panic("a function on a large first stack is wrong")
+		let counted = __Raw.wrappingSub(__Raw.loadWord(proc, offset: procStartCountOffset), right: testCountBefore)
+		let after = switchedStackSpan(g)
+		if after != span and stackClass(after) <= stackClass(span) then panic("a stack moved and did not grow")
+		return __Raw.wrappingAdd(shiftedUp(counted, bits: testCountShift), right: (0 as Count if after == span else testGrew) or (testAtMiddle if startsLimited(g) else 0 as Count))
+	end 'testSeen'
+
+	function testShallow(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("startsDown"), word: startsShallow)
+	end 'testShallow'
+
+	function testDeep(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("startsDown"), word: startsDeep)
+	end 'testDeep'
+
+	function testBlocking(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("testBlocks"), word: startsDeep)
+	end 'testBlocking'
+
+	function testOutgrown(g Count) returns Count
+		__Raw.storeWord(startsProc(), offset: procStartDoublingsOffset, value: __Raw.wrappingSub(largestStartClass, right: firstStackClass()))
+		return testSeen(g, code: __Raw.codeAddress("startsDown"), word: startsDeep / 2)
+	end 'testOutgrown'
+
+	function testBlocks(levels Count) returns Count
+		enterBlocking()
+		let came = startsDown(levels)
+		exitBlocking()
+		return came
+	end 'testBlocks'
+
+	function testAsks(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("testNear"), word: __Raw.codeAddress("testAskWhole"))
+	end 'testAsks'
+
+	// testNear calls itself until no more than testLeftBytes are left above the middle, and calls the function of an address there, with the
+	// address, which that one gives back.
+	function testNear(code Count) returns Count
+		let room = __Raw.frameBuffer(testStep)
+		__Raw.storeWord(room, offset: 0, value: code)
+		let left = __Raw.wrappingSub(callersFrame(), right: middleLimit(switchedStackSpan(greenCurrent())))
+		let given = __Raw.callCode1(code, arg1: code) if left <= testLeftBytes else testNear(code)
+		return given if __Raw.loadWord(room, offset: 0) == code else 0
+	end 'testNear'
+
+	// testAskWhole has its whole depth from its entry on, so the frame under it comes to no visit.
+	function testAskWhole(word Count) returns Count
+		__Raw.askWholeStack()
+		if startsLimited(greenCurrent()) then panic("a function that asks for its whole depth runs under the limit at the middle")
+		return testLargeRoom(word)
+	end 'testAskWhole'
+
+	function testLarge(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("testNear"), word: __Raw.codeAddress("testLargeRoom"))
+	end 'testLarge'
+
+	function testLargeRoom(word Count) returns Count
+		let room = __Raw.frameBuffer(testBuffer)
+		__Raw.storeWord(room, offset: 0, value: word)
+		return __Raw.loadWord(room, offset: 0)
+	end 'testLargeRoom'
+
+	function testHuge(g Count) returns Count
+		return testSeen(g, code: __Raw.codeAddress("testHugeRoom"), word: 1)
+	end 'testHuge'
+
+	function testHugeRoom(word Count) returns Count
+		let room = __Raw.frameBuffer(testBuffer)
+		let second = __Raw.frameBuffer(testBuffer)
+		let third = __Raw.frameBuffer(testBuffer)
+		__Raw.storeWord(room, offset: 0, value: word)
+		__Raw.storeWord(second, offset: 0, value: __Raw.loadWord(room, offset: 0))
+		__Raw.storeWord(third, offset: 0, value: __Raw.loadWord(second, offset: 0))
+		return __Raw.loadWord(third, offset: 0)
+	end 'testHugeRoom'
+
+	// testParksAtOnce parks, with a green thread that readies it, and gives the class of the stack that the park left it.
+	function testParksAtOnce(g Count) returns Count
+		testPark(g)
+		return stackClass(switchedStackSpan(g))
+	end 'testParksAtOnce'
+
+	function testParksAfter(g Count) returns Count
+		if startsDown(startsDeep) != startsDeep then panic("a level is lost")
+		return testParksBelow(g, levels: testKeptLevels)
+	end 'testParksAfter'
+
+	function testParksBelow(g Count, levels Count) returns Count
+		if levels == 0 'deepest'
+			testPark(g)
+			return stackClass(switchedStackSpan(g))
+		end 'deepest'
+		let below = testParksBelow(g, levels: __Raw.wrappingSub(levels, right: 1))
+		return below
+	end 'testParksBelow'
+
+	function testPark(g Count)
+		let other = greenSpawn(__Raw.codeAddress("testReadies"))
+		greenSetArgument(other, index: 0, value: g)
+		greenReady(other)
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		_ = greenAwait(other)
+	end 'testPark'
+
+	function testReadies(g Count) returns Count
+		let parked = greenArgument(g, index: 0)
+		startsParked(parked)
+		greenReady(parked)
+		return 0
+	end 'testReadies'
+#endif

@@ -1022,15 +1022,17 @@
   out only where it proves that what runs without one fits under the limit of the stack, and keeps one in every recursion.
   The interpreter schedules behaviours too, and fails a program that leaks a value. A native program that is not built with `--count-allocations` cannot
   tell that it leaked, and a program that panics or traps does not free what it holds.
-- **A green thread's stack against Go's.** The same: one contiguous block, 2 KiB at first and 8 KiB on Windows (16 KiB, unlike
+- **A green thread's stack against Go's.** The same: one contiguous block, whose smallest size is 2 KiB and 8 KiB on Windows (16 KiB, unlike
   Go, where Windows saves the tile registers of AMX at an exception, which take more than Go's room), with no guard page;
   a check at a function's entry, left out where the calls below it fit in the room under the limit; a copy to
   a stack of twice the size, or more times that, when a function finds too little room, made on the thread's own stack;
+  a start on a larger stack, up to 64 KiB, where the green threads before needed one;
   a shrink while less than a quarter is used; a library's code on the thread's own stack. Not the same: there are no
   stack maps. An object whose address leaves its function lies in a second stack beside the first, a chain of blocks that
   never move (COMPILER.md, "The area of a stack"), where Go keeps it in the frame where its escape analysis can, and finds
   each pointer to it by maps as it copies; so a copy changes only the chain of frame records and the runtime's own words.
-  A stack shrinks as its green thread parks, where Go shrinks it at a collection, and the most it grows to is 256 MiB,
+  The size to start on comes from a count that each processor keeps of the green threads that needed it, where Go takes the average of
+  the stacks that a collection scans. A stack shrinks as its green thread parks, where Go shrinks it at a collection, and the most it grows to is 256 MiB,
   with as much for the second stack, where Go's default is 1,000,000,000 bytes. maxon's old compiler grows to 1 GiB.
 - Errors (see "Errors of the program" in SUBSET.md): a `try` block's handler names
   one error, not the combined error of several (refused with `E3991`), with one exception, as maxon's: the handler of a

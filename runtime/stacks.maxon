@@ -1,6 +1,6 @@
 // The stacks of green threads: how large one is, where its limit lies, its growth, and its shrinking as the green thread parks
 // (shrinkStack). A green thread starts on a small stack
-// (firstStackClass). A function that has too little room above the limit of the stack in use comes here from its entry check
+// (firstStackClass), or on a larger one where those before it needed one (startStack). A function that has too little room above the limit of the stack in use comes here from its entry check
 // (backend/stackcheck.maxon), on the thread's own stack. The green thread then goes over to a stack twice as large, or as many times as the
 // function needs, as Go's newstack does (runtime/stack.go), up to stackReserveBytes: the words from the stack pointer up are copied, and
 // the few of them that hold an address of the stack get the one that they have in the new stack: the
@@ -150,9 +150,29 @@ let stackChanges = 2 as Count
 
 	let retiredRingBytes = (64 + 2) * wordBytes
 
+	// middleLimit is the limit of a stack half as large as that of a span, with the same end. A green thread that starts on a stack above the
+	// first size has it, so that the first function which that smaller stack would have had no room for comes to stackGrown.
+	function middleLimit(span Count) returns Count
+		return stackLimit(__Raw.wrappingSub(span, right: 1))
+	end 'middleLimit'
+
+	// limitedAtMiddle is whether the limit in the record of a green thread's stack, of a span, is still the one at the middle: nothing has needed
+	// a stack of that size.
+	function limitedAtMiddle(record Count, span Count) returns bool
+		return stackClass(span) != firstStackClass() and __Raw.loadWord(record, offset: stackRecordLimitOffset) == middleLimit(span)
+	end 'limitedAtMiddle'
+
+	// startLimit is the limit of the stack of a span that a green thread starts on.
+	function startLimit(scheduler Count, span Count) returns Count
+		return movedLimit(scheduler, span: span) if stackClass(span) == firstStackClass() else middleLimit(span)
+	end 'startLimit'
+
 	// stackGrown gives the running green thread a stack with room for a function whose check found too little, by rt.moreStack: wanted is the
 	// place that has to lie above the limit, and lowest the lowest address of the stack that holds anything. It gives how far the stack has
 	// moved, 0 where it stays. With MAXON_MOVE_STACKS every check comes here, and one in so many moves the stack whether it has the room or not.
+	//
+	// A check under the limit at the middle of a stack puts the limit in its place and looks again. The stack may have the room then, for a
+	// function that asks for its whole depth or has a large frame too, or may not, and the stack grows in the same visit.
 	function stackGrown(wanted Count, lowest Count) returns Count
 		let context = __Raw.threadContext()
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -161,7 +181,13 @@ let stackChanges = 2 as Count
 		let span = switchedStackSpan(g)
 		let moves = stackMoves(scheduler)
 		let below = moves != 0 and noteAsker(context, g: g, wanted: wanted, lowest: lowest, top: spanEnd(span))
-		if hasRoom(span, wanted: wanted, top: spanEnd(span)) 'fits'
+		let fits = hasRoom(span, wanted: wanted, top: spanEnd(span))
+		if limitedAtMiddle(greenArea(g), span: span) 'middle'
+			limitStack(greenArea(g), limit: movedLimit(scheduler, span: span))
+			middlePassed(context, class: stackClass(span))
+			if fits then return 0
+		end 'middle'
+		if fits 'fits'
 			if moves == 0 then runtimeFatal(checkFailed)
 			// A signal comes as a call into the system returns, which most of a move is, and no stop is taken in one: a green thread that moved at
 			// every check would hardly ever be stopped. So one that is asked to stop stays where it is, until the ask has changed a return of it.
@@ -172,7 +198,10 @@ let stackChanges = 2 as Count
 		end 'fits'
 		__Raw.storeWord(context, offset: contextMoveChecksOffset, value: 0)
 		mayShrink(g)
-		return goneOver(context, scheduler: scheduler, g: g, class: grownClass(span, wanted: wanted), lowest: lowest)
+		let class = grownClass(span, wanted: wanted)
+		// A larger start is of no use to a growth after a park, which would have shrunk the stack.
+		if moves == 0 and __Raw.loadWord(g, offset: greenParkReasonOffset) == noWaitReason then sizePassed(context, from: stackClass(span), to: class)
+		return goneOver(context, scheduler: scheduler, g: g, class: class, lowest: lowest)
 	end 'stackGrown'
 
 	// goneOver has the running green thread's stack go over to one of a class and gives up the stack that it leaves. It gives how far the two are
@@ -200,8 +229,16 @@ let stackChanges = 2 as Count
 	// neverShrinks is a time that no clock comes to, so that a park of a green thread with nothing to give up asks one word.
 	let neverShrinks = 0xFFFFFFFFFFFFFFFF as Count
 
-	// mayShrink has the parks of a green thread look for memory to give up from when its stack may shrink again. It has just grown, or its area was
-	// linked a block.
+	// neverParked has a green thread that starts be one that has not parked and has nothing to give up, whatever the last run of its record
+	// left: a rest of that one's would have it wait on a stack that it needs no more.
+	function neverParked(g Count)
+		__Raw.storeWord(g, offset: greenParkReasonOffset, value: noWaitReason)
+		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
+		__Raw.storeWord(g, offset: greenShrinkRestOffset, value: 0)
+	end 'neverParked'
+
+	// mayShrink has the parks of a green thread look for memory to give up from when its stack may shrink again. It has just grown or started on
+	// a stack above the first size, or its area was linked a block.
 	function mayShrink(g Count)
 		__Raw.storeWord(g, offset: greenShrinkAtOffset, value: __Raw.loadWord(g, offset: greenShrinkRestOffset))
 	end 'mayShrink'
@@ -221,7 +258,10 @@ let stackChanges = 2 as Count
 		let words = __Raw.frameBuffer(callWordsBytes)
 		freeSpare(greenArea(g), own: false, words: words)
 		let span = switchedStackSpan(g)
-		let class = shrunkClass(span, lowest: lowest)
+		let unneeded = limitedAtMiddle(greenArea(g), span: span)
+		let class = shrunkClass(span, lowest: lowest, unneeded: unneeded)
+		// Next to nothing of a stack that was never needed is copied, and no growth went before.
+		if unneeded and class != stackClass(span) then __Raw.storeWord(g, offset: greenShrinkRestOffset, value: 0)
 		if class == firstStackClass() and not linkedArea(g) 'least'
 			__Raw.storeWord(g, offset: greenShrinkAtOffset, value: neverShrinks)
 		end 'least' else 'more'
@@ -232,10 +272,12 @@ let stackChanges = 2 as Count
 	end 'stackShrunk'
 
 	// shrunkClass is the class of the smallest stack that a green thread with a stack of a span may go over to: half the size, and half of
-	// that, while a quarter of it holds all from lowest up with the room under a stack's limit, but none smaller than a first one.
-	function shrunkClass(span Count, lowest Count) returns Count
+	// that, while a quarter of it holds all from lowest up with the room under a stack's limit, but none smaller than a first one. A green thread
+	// that has not needed the larger stack that it started on goes back to a first one that has the room, as if it had started there.
+	function shrunkClass(span Count, lowest Count, unneeded bool) returns Count
 		let used = __Raw.wrappingAdd(__Raw.wrappingSub(spanEnd(span), right: lowest), right: __Raw.wrappingSub(stackLimit(span), right: spanLow(span)))
 		let first = firstStackClass()
+		if unneeded and hasRoom(stackReserveBytes or first, wanted: lowest, top: spanEnd(span)) then return first
 		var class = stackClass(span)
 		while class > first and used < stackClassBytes(class) / 4 'halves'
 			class = __Raw.wrappingSub(class, right: 1)
