@@ -1886,6 +1886,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 03:04:47 | b6bb3aa3 | maxon mcp streams a long HTTP call, ends one whose client has gone, and reports progress | 500667 | 9011 | 8493 | 8404 | 25002468 | 1885.0 | 1980.4 | eric-pc x64-windows | Lint +17.2% since 96e129da | 5025 | 119481 | 2.7 | 2.8 | 0.3 | 25334 | — | 245245329309 (index 95.843995, 7622cd76) |
 | 2026-12-27 03:05:56 | 0636c37b | The test of a comparison's paths states what each host's lookup asks for, and macOS's search is held on every host | 500667 | 9064 | 8797 | 8765 | 25002468 | 1888.8 | 1981.8 | eric-pc x64-windows | Lint +16.4% since 96e129da | 4998 | 119481 | 4.7 | 1.8 | 2.6 | 25161 | — | 245794749133 (index 95.863672, b6bb3aa3) |
 | 2026-12-27 03:14:44 | cc8f2e75 | A routine passes a word of its frame to the runtime with no stop in the work register | 500665 | 9015 | 8836 | 8343 | 24970788 | 1892.1 | 1982.0 | eric-pc x64-windows | Lint +17.0% since 96e129da | 5061 | 119481 | 1.3 | 1.3 | 0.3 | 25291 | — | 245249912479 (index 95.640398, 0636c37b) |
+| 2026-12-27 03:16:54 | 3d188c78 | The machine model lays out frames as native code has them | 501427 | 9279 | 8389 | 8608 | 25001444 | 1891.2 | 1980.5 | eric-pc x64-windows | Lint +16.5% since 96e129da | 5021 | 119481 | 3.8 | 2.4 | 0.8 | 25196 | — | 245829888317 (index 95.692311, cc8f2e75) |
 
 ## Accepted rises
 
@@ -2931,6 +2932,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 03:04:47 | b6bb3aa3 | eric-pc x64-windows | 6 | 49681041 | 10942.5 | 15421 | 1135.6 | 1.998 | 2.00 | 1.79 | — | 32105395 | 2.000 |
 | 2026-12-27 03:05:56 | 0636c37b | eric-pc x64-windows | 6 | 49681041 | 10942.5 | 14781 | 1141.9 | 1.998 | 1.97 | 1.78 | — | 32105395 | 2.000 |
 | 2026-12-27 03:14:44 | cc8f2e75 | eric-pc x64-windows | 6 | 49680408 | 10942.5 | 14609 | 1132.2 | 1.998 | 2.14 | 1.80 | — | 32105395 | 2.000 |
+| 2026-12-27 03:16:54 | 3d188c78 | eric-pc x64-windows | 6 | 49682488 | 10943.5 | 14796 | 1132.4 | 1.998 | 2.14 | 1.79 | — | 32105395 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
