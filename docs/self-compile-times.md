@@ -1968,6 +1968,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-27 13:07:22 | 3a0b4091 | The case of macOS's sleep marks awaits its last green thread where main's thread took it | 515939 | 9285 | 9253 | 9078 | 25689728 | 1948.3 | 2051.3 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5113 | 119661 | 1.9 | 0.4 | 0.2 | 29147 | — | 258556606123 (index 97.033474, 9534f488) |
 | 2026-12-27 13:15:41 | e66a4a6c | The harness of a hold asked while a thread gives a stack is left out of the move mode and searched by the scheduler lane | 515941 | 9302 | 9223 | 8862 | 25689792 | 1946.7 | 2050.6 | eric-pc x64-windows | Lint +31.6% since 04ea43cf | 5147 | 119661 | 0.6 | 1.5 | 1.5 | 29153 | — | 258574051293 (index 97.012195, 3a0b4091) |
 | 2026-12-27 13:22:38 | bff4a335 | The arms of a branch whose types clash are refused for that, whatever another arm has wrong | 515946 | 9287 | 9054 | 8888 | 25689856 | 1950.3 | 2051.8 | eric-pc x64-windows | Lint +31.8% since 04ea43cf | 5101 | 119661 | 2.1 | 2.0 | 0.2 | 29193 | — | 258478665546 (index 97.049401, e66a4a6c) |
+| 2026-12-27 13:28:30 | 163c25ba | The profiler's cases that the move mode broke hold their thread's stack and area | 515946 | 9239 | 8967 | 8887 | 25689856 | 1963.3 | 2062.0 | eric-pc x64-windows | Lint +31.9% since 04ea43cf | 5106 | 119661 | 0.5 | 2.5 | 1.6 | 29214 | — | 258533755196 (index 97.079347, bff4a335) |
 
 ## Accepted rises
 
@@ -3095,6 +3096,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-27 13:07:22 | 3a0b4091 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15359 | 1138.5 | 1.998 | 2.12 | 1.82 | — | 31524435 | 2.000 |
 | 2026-12-27 13:15:41 | e66a4a6c | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 16218 | 1130.9 | 1.998 | 2.25 | 1.82 | — | 31524435 | 2.000 |
 | 2026-12-27 13:22:38 | bff4a335 | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15421 | 1135.2 | 1.998 | 2.03 | 1.81 | — | 31524435 | 2.000 |
+| 2026-12-27 13:28:30 | 163c25ba | eric-pc x64-windows | 6 | 49353737 | 11031.8 | 15515 | 1136.2 | 1.998 | 2.20 | 1.85 | — | 31524435 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
