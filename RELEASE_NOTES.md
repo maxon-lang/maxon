@@ -1491,6 +1491,11 @@ release's version as its heading when the release is cut.
   gave the empty path.
   Fix: a program that relies on `false` for a prefix that ends in a separator compares the two paths'
   `comparisonSpelling()`.
+- On x64, a call that passes arguments on the stack could give, in place of its result, another value that its caller held,
+  with no error: a wrong number, or a `String` that printed as empty. An argument goes on the stack past the sixth that is
+  not a float (a method's receiver is one of them, a `String` is two) or past the sixth float. The call had to be on a path
+  that runs straight into a `panic`, or into a call of a function that never returns, with no branch between, and its
+  caller had to hold values over it. 0.7.0 has the fault; arm64 does not.
 
 ## 0.7.0 — 2026-12-23
 

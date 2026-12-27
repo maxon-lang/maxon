@@ -2267,24 +2267,19 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 end 'makeRoom'
 
 // bracketClose is where the restore of a bracket about the instruction at k of block b goes, the end of the block where
-// that is past it. A restore writes the value's register, which colouring counts free for the bracket's length, so it
-// stands after what k leaves in its fixed registers has been taken (a call's results). In a cold block that comes back it
-// stands where no physical register holds a value still to be read at all: the block goes on to code that holds the value
-// in that register, which may be one that a later argument of its call is set in.
+// that is past it. A restore writes the value's register, which colouring counts free for the bracket's length, whatever
+// it holds where the restore stands. So it stands past every read of what k leaves in its fixed registers (a call's
+// results), whatever comes between: a call takes its stacked arguments off before they are read. In a cold block that
+// comes back it stands where no physical register holds a value still to be read at all: the block goes on to code that
+// holds the value in that register, which may be one that a later argument of its call is set in.
 function bracketClose(fn MirFunction, s Spiller, b Count, k Count) returns Count
 	let first = fn.blockAt(b).first
 	let until = fn.blockAt(b).endAt
+	let waited = not (0 as RegMask) if s.graph.comesBackAt(b) else implicitDefs(fn.instrAt(k), convs: s.convs)
 	var at = table.successor(k)
-	if s.graph.comesBackAt(b) 'back'
-		while at < until and s.scan.physBeforeAt(try at - first otherwise panic("backend: a point before its block")) != 0 'fixed'
-			at = table.successor(at)
-		end 'fixed'
-		return at
-	end 'back'
-	let left = implicitDefs(fn.instrAt(k), convs: s.convs)
-	while at < until and fn.instrAt(at).kind == MKind.copy and isPhysical(fn.instrAt(at).b) and maskHas(left, number: physicalNumber(fn.instrAt(at).b)) 'results'
-		at = at + 1
-	end 'results'
+	while at < until and (s.scan.physBeforeAt(try at - first otherwise panic("backend: a point before its block")) and waited) != 0 'read'
+		at = table.successor(at)
+	end 'read'
 	return at
 end 'bracketClose'
 
