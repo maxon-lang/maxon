@@ -140,7 +140,8 @@ end 'pageStart'
 // Memory is the address space: the mapped ranges, each holding its protection, and the pages that have been touched, each a page of
 // the arena. The writes that a page's protection allows are held besides to the addresses from writesFrom up to writesTo, which are
 // every address but while a probe runs (confineWrites). Every access of the process goes through touch, which tells the race oracle
-// of it (races), and the calls that take a page's memory through wipe; one of the model's own is a peek, which does neither.
+// of it (races), and the calls that take a page's memory through wipe; one of the model's own is a peek, which does neither. What the
+// arena has of a word that a store is held to is what its thread sees (stores), which a peek reads.
 export type Memory
 	var mapped as Spans
 	var slots as table.IntMap with Count
@@ -154,9 +155,10 @@ export type Memory
 	var writesFrom as Count
 	var writesTo as Count
 	var races as Races
+	var stores as StoreBuffers
 
 	export static function new() returns Memory
-		return Memory{mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress, races: Races.new()}
+		return Memory{mapped: Spans.new(), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0, writesFrom: 0, writesTo: highestAddress, races: Races.new(), stores: StoreBuffers.none()}
 	end 'new'
 
 	// mapProbeStack maps the stack of the probes, past the end of the process's space, so that no call of the process finds it in its
@@ -285,6 +287,10 @@ export type Memory
 
 	function loadWordAs(mutates self, address Count, width ir.RawWidth, how AccessClass) returns Count throws Fault
 		let count = ir.rawWidthBytes(width)
+		if how.isAtomic() and not stores.held.isEmpty() 'held'
+			let seen = try self.loadsHeld(address, count: count, how: how)
+			if seen.isSome() then return seen.unwrap()
+		end 'held'
 		try self.touch(address, count: count, access: Access.read, how: how)
 		return try self.wordAt(address, count: count)
 	end 'loadWordAs'
@@ -315,6 +321,7 @@ export type Memory
 
 	function storeWordAs(mutates self, address Count, value Count, width ir.RawWidth, how AccessClass) throws Fault
 		let count = ir.rawWidthBytes(width)
+		if stores.on and how.isAtomic() and try self.storesHeld(address, value: value, count: count, how: how) then return
 		try self.touch(address, count: count, access: Access.write, how: how)
 		var rest = value as Word64
 		for k in 0 upto count 'bytes'
@@ -449,8 +456,11 @@ export type Memory
 	end 'unmap'
 
 	// replace takes the memory of a span, which is then mapped anew or not at all. The kernel orders that before a later mapping of
-	// the address, so what was done with the span has no history past it.
+	// the address, so what was done with the span has no history past it. No processor reaches the span any more
+	// when the kernel gives the memory away (its TLB flush), so the stores to it that any thread holds go out first, as they do where a
+	// span is protected or discarded.
 	function replace(mutates self, address Count, length Count, protection Option with Count)
+		self.drainsWithin(address, length: length)
 		self.wipe(address, length: length)
 		self.place(address, length: length, protection: protection)
 		self.drop(address, length: length)
@@ -459,6 +469,7 @@ export type Memory
 
 	// protect gives a range that is mapped a protection, which its pages keep what they hold under.
 	function protect(mutates self, address Count, length Count, protection Count)
+		self.drainsWithin(address, length: length)
 		if not self.isMapped(address, length: length) then panic("model: a protection of a range that is not mapped")
 		self.place(address, length: length, protection: Option.some(protection))
 	end 'protect'
@@ -466,6 +477,7 @@ export type Memory
 	// discard makes the pages of a range that is mapped zero again, as MADV_DONTNEED does: each is made at its next touch. It stands
 	// as the last write of the range.
 	function discard(mutates self, address Count, length Count)
+		self.drainsWithin(address, length: length)
 		if not self.isMapped(address, length: length) then panic("model: a discard of a range that is not mapped")
 		self.wipe(address, length: length)
 		self.drop(address, length: length)

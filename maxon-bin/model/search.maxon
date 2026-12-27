@@ -1,9 +1,10 @@
 // The search of a program's schedules. A seed draws a strategy, which decides the thread that runs at each switch point: PCT
 // (Burckhardt et al., "A Randomized Scheduler with Probabilistic Guarantees of Finding Bugs") of a depth, or random preemption
 // at a rate; and the knobs, each on by a fair coin of its own as swarm testing turns a run's features on, which decide whether
-// a wait ends early, the clock jumps, a signal waits for its thread, and whether the strategy preempts at all. Each purpose
-// draws from a stream of its own, apart from one another and from the kernel's (randomStream, auxRandomStream), so that a draw
-// of one never moves another's: turning a knob on leaves every pick of the schedule where it was.
+// a wait ends early, the clock jumps, a signal waits for its thread, and whether the strategy preempts at all. A coin more says
+// whether the store buffers hold the release stores (storebuffer.maxon). Each purpose draws from a stream of its own, apart from one
+// another and from the kernel's (randomStream, auxRandomStream), so that a draw of one never moves another's: turning a knob on leaves
+// every pick of the schedule where it was.
 
 let strategyStream = 0x6a09e667f3bcc908 as Count
 
@@ -512,6 +513,12 @@ function othersThan(runnable ThreadIndexes, running ThreadIndex) returns ThreadI
 	return others
 end 'othersThan'
 
+// searchText is the search of a seed in a line, with how its run holds the stores.
+function searchText(seed ir.Word, calibrated Count, processors ProcessorChoices) returns String
+	let search = Search.drawn(seed, calibrated: calibrated, processors: processors)
+	return "{search.describe()}{StoreBuffers.drawn(seed, processors: search.processors()).note()}"
+end 'searchText'
+
 // Schedule is how a run decides which thread runs: round robin, as a calibration run does, round robin with each thread that ends left at
 // its exit for as long as another can run, or the search a seed draws over the program's calibrated count of switch points.
 export union Schedule
@@ -523,7 +530,7 @@ export union Schedule
 		return match self 'schedule'
 			roundRobin gives "round robin"
 			lingering gives "round robin, with a thread's exit last"
-			searched(calibrated, processors) gives Search.drawn(seed, calibrated: calibrated, processors: processors).describe()
+			searched(calibrated, processors) gives searchText(seed, calibrated: calibrated, processors: processors)
 		end 'schedule'
 	end 'text'
 
@@ -534,6 +541,15 @@ export union Schedule
 			searched(calibrated, processors) then return Search.drawn(seed, calibrated: calibrated, processors: processors)
 		end 'schedule'
 	end 'scheduler'
+
+	// stores are the store buffers of a run of seed on a number of processors, which hold nothing in a round robin.
+	function stores(seed ir.Word, processors ProcessorCount) returns StoreBuffers
+		return match self 'schedule'
+			roundRobin or
+			lingering gives StoreBuffers.none()
+			searched gives StoreBuffers.drawn(seed, processors: processors)
+		end 'schedule'
+	end 'stores'
 
 	// holds are the holds of a run of seed, which a round robin has none of: they are drawn over the switch points that it counts.
 	function holds(consumes holding Holding, seed ir.Word) returns Holds

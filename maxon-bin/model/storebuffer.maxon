@@ -1,0 +1,442 @@
+// The store buffers of the model's x64: x86-TSO (Owens, Sarkar and Sewell, "A better x86 memory model: x86-TSO"). A release store is a
+// plain MOV there, which the other processors see only once it leaves its processor's buffer, so the thread that made it may load
+// another word first.
+//
+// Only a release store is held. A plain one is seen at once, which no thread can tell from one that is held: another's access of it is a
+// race (races.maxon) unless its storer's clock came to it, and a clock goes out by a release, which leaves the buffer after what was
+// stored before it, by a read-modify-write or by a system call that hands over, both of which empty the buffer. So a run that lists its
+// races and goes on is a run of x64's only up to the first of them.
+//
+// Memory has each held store at once, as it would be if every buffer emptied in the order of the stores, so that a thread's own plain
+// loads need no look at its buffer. What is kept here is what the other threads still see of the word: its value, and in the race oracle
+// its clock, as the last store that has gone out left them. All of them see that one value, which is x64's one order of all stores.
+//
+// A reader from outside, a debugger or a profiler that holds a thread, empties no buffer, though the stop that it makes does natively: a
+// hold changes neither the steps of a run nor its draws. It reads memory as it is with every buffer empty.
+
+let storeStream = 0x3c6ef372fe94f82b as Count
+
+// mostHeld is how many stores a buffer holds, a Skylake core's.
+let mostHeld = 56 as Count
+
+// The bounds of the most steps of the run that a seed lets a store be held: those of a few loads after it, up to a spinner's whole wait.
+let shortestAge = 256 as LogBound
+
+let longestAge = 65536 as LogBound
+
+// HeldStore is a release store that has not gone out: its thread, its word and value, what it hands over once it does, and the step by
+// which it does.
+type HeldStore
+	var thread as Count
+	var address as Count
+	var value as Count
+	var hands as table.Known
+	var due as Count
+
+	static function make(thread Count, address Count, value Count, consumes hands table.Known, due Count) returns HeldStore
+		return HeldStore{thread: thread, address: address, value: value, hands: hands, due: due}
+	end 'make'
+end 'HeldStore'
+
+typealias HeldStores = Array with HeldStore
+
+// HeldWord is a word that a store is held to: the value that the threads with none of their own see, and whether several threads have held
+// one to it at a time.
+type HeldWord
+	var address as Count
+	var seen as Count
+	var contended as bool
+
+	static function make(address Count, seen Count) returns HeldWord
+		return HeldWord{address: address, seen: seen, contended: false}
+	end 'make'
+end 'HeldWord'
+
+typealias HeldWords = Array with HeldWord
+
+// StoreBuffers are the buffers of every thread, in one list in the order of the stores, so that those of one thread are in the order that
+// they go out in. A store goes out as its thread empties its buffer, as another thread reads its word, one time in outRate, and at the
+// latest once the run has taken longest steps from it, without which a thread that waits for it might wait for good.
+type StoreBuffers
+	var on as bool
+	var draws as interp.Rng
+	var outRate as OneIn
+	var longest as Count
+	var step as Count
+	var due as Count
+	var held as HeldStores
+	var words as HeldWords
+
+	static function none() returns StoreBuffers
+		return StoreBuffers{on: false, draws: interp.Rng.stream(calibrationSeed, lo: storeStream), outRate: fairOneIn, longest: 0, step: 0, due: highestAddress, held: HeldStores.create(0), words: HeldWords.create(0)}
+	end 'none'
+
+	// drawn is the buffers of a searched run, which hold stores by a fair coin of the seed's. The threads of a process that has one
+	// processor share its buffer, and see every store of one another at once.
+	static function drawn(seed ir.Word, processors ProcessorCount) returns StoreBuffers
+		var draws = interp.Rng.stream(seed, lo: storeStream)
+		if not coin(draws, oneIn: fairOneIn) or processors == oneProcessor then return StoreBuffers.none()
+		return StoreBuffers.holding(draws)
+	end 'drawn'
+
+	// holding is buffers that hold stores, for as long as draws say.
+	static function holding(consumes draws interp.Rng) returns StoreBuffers
+		var buffers = StoreBuffers.none()
+		buffers.on = true
+		buffers.draws = draws
+		buffers.outRate = rateOf(buffers.draws)
+		buffers.longest = logUniform(buffers.draws, least: shortestAge, most: longestAge)
+		return buffers
+	end 'holding'
+
+	// note is what the line that describes a search says of the buffers, after its knobs.
+	function note() returns String
+		if not on then return ""
+		return ", release stores held for up to {longest} steps, 1 in {outRate} let out by a load of their word"
+	end 'note'
+
+	function wordOf(address Count) returns Option with Count
+		for at in 0 upto words.count() 'words'
+			if table.itemAt(words, at: at).address == address then return Option.some(at)
+		end 'words'
+		return Option.none
+	end 'wordOf'
+
+	// ownOf is the value of the last store that a thread holds to a word.
+	function ownOf(thread Count, address Count) returns Option with Count
+		var found = Option.none as Option with Count
+		for store in held 'stores'
+			if store.thread == thread and store.address == address then found = Option.some(store.value)
+		end 'stores'
+		return found
+	end 'ownOf'
+
+	// firstsOf are the places of the first store that each thread holds to a word.
+	function firstsOf(address Count) returns Counts
+		var firsts = Counts.create(0)
+		var holders = Counts.create(0)
+		for at in 0 upto held.count() 'stores'
+			let holder = table.itemAt(held, at: at).thread
+			if table.itemAt(held, at: at).address != address or holders.contains(holder) then continue 'stores'
+			holders.push(holder)
+			firsts.push(at)
+		end 'stores'
+		return firsts
+	end 'firstsOf'
+
+	function holdsOf(thread Count) returns bool
+		return not self.placesOf(thread).isEmpty()
+	end 'holdsOf'
+
+	// placesOf are the places of the stores that a thread holds.
+	function placesOf(thread Count) returns Counts
+		var places = Counts.create(0)
+		for (at, store) in held.enumerated() 'stores'
+			if store.thread == thread then places.push(at as Count)
+		end 'stores'
+		return places
+	end 'placesOf'
+
+	function dueMoved(mutates self)
+		due = highestAddress
+		for store in held 'stores'
+			if store.due < due then due = store.due
+		end 'stores'
+	end 'dueMoved'
+end 'StoreBuffers'
+
+function wordStart(address Count) returns Count
+	return address and not table.predecessor(bytesPerWord)
+end 'wordStart'
+
+function inOneWord(address Count, count Count) returns bool
+	return ir.wrapAdd(address mod bytesPerWord, b: count) <= bytesPerWord
+end 'inOneWord'
+
+extension Memory
+	// storesStepped is a step of the run, at which the stores that have come to their age go out.
+	function storesStepped(mutates self)
+		stores.step = table.successor(stores.step)
+		while stores.step >= stores.due 'aged'
+			for at in 0 upto stores.held.count() 'stores'
+				if table.itemAt(stores.held, at: at).due > stores.step then continue 'stores'
+				self.letOut(at)
+				break 'stores'
+			end 'stores'
+		end 'aged'
+	end 'storesStepped'
+
+	// drains has every store that a thread holds go out.
+	function drains(mutates self, thread Count)
+		if stores.held.isEmpty() then return
+		let mine = stores.placesOf(thread)
+		if not mine.isEmpty() then self.letOut(table.itemAt(mine, at: table.predecessor(mine.count())))
+	end 'drains'
+
+	// drainsWithin has the stores to the words of a span go out, whoever holds them, each after those before it.
+	function drainsWithin(mutates self, address Count, length Count)
+		var at = stores.held.count()
+		while at > 0 'stores'
+			at = at - 1
+			let word = table.itemAt(stores.held, at: at).address
+			if ir.wrapSub(word, b: address) >= length and ir.wrapSub(address, b: word) >= bytesPerWord then continue 'stores'
+			self.letOut(at)
+			at = stores.held.count()
+		end 'stores'
+	end 'drainsWithin'
+
+	// endRaces ends the race oracle for good. Nothing is held from there on, since only a run that is held to have no race is one of x64's
+	// with its plain stores seen at once.
+	function endRaces(mutates self)
+		while not stores.held.isEmpty() 'threads'
+			self.drains(table.itemAt(stores.held, at: 0).thread)
+		end 'threads'
+		stores.on = false
+		races.stop()
+	end 'endRaces'
+
+	// letOut has the store at a place go out, after every one that its thread holds from before it.
+	function letOut(mutates self, at Count)
+		let thread = table.itemAt(stores.held, at: at).thread
+		var left = table.successor(at)
+		var place = 0 as Count
+		while left > 0 'stores'
+			left = left - 1
+			if table.itemAt(stores.held, at: place).thread == thread 'own'
+				self.goesOut(place)
+			end 'own' else 'other'
+				place = table.successor(place)
+			end 'other'
+		end 'stores'
+		stores.dueMoved()
+	end 'letOut'
+
+	function goesOut(mutates self, place Count)
+		let store = try stores.held.remove(place) otherwise panic("model: a held store past the list")
+		let at = stores.wordOf(store.address).unwrap()
+		let index = self.heldIndex(store.address)
+		races.handsOver(index, clock: store.hands)
+		let firsts = stores.firstsOf(store.address)
+		if firsts.isEmpty() 'last'
+			_ = try stores.words.remove(at) otherwise panic("model: a held word past the list")
+			return
+		end 'last'
+		var word = table.itemAt(stores.words, at: at).clone()
+		word.seen = store.value
+		if word.contended 'contended'
+			// The one that went out may be the last made, which memory holds, and those of the other threads go over it.
+			var newest = store.value
+			for other in stores.held 'stores'
+				if other.address == store.address then newest = other.value
+			end 'stores'
+			self.setHeldWord(store.address, value: newest)
+			word.contended = firsts.count() > 1
+		end 'contended'
+		table.setItemAt(stores.words, at: at, value: word)
+	end 'goesOut'
+
+	// heldIndex is where a word that a store is held to is in the arena. Its page can be written: a call that takes the page, or its
+	// protection, has the store go out first (drainsWithin).
+	function heldIndex(mutates self, address Count) returns Count
+		return try self.byteIndex(address, access: Access.write) otherwise panic("model: a held store to memory that is gone")
+	end 'heldIndex'
+
+	function setHeldWord(mutates self, address Count, value Count)
+		let at = self.heldIndex(address)
+		try arena.writeWord64(at, value: value as Word64) otherwise panic("model: a word past the arena")
+	end 'setHeldWord'
+
+	// storesHeld makes an atomic store where the buffers are on, and is whether it did: a release store of a word is held, and any other
+	// store is left to the caller unless another thread holds one to its word.
+	function storesHeld(mutates self, address Count, value Count, count Count, how AccessClass) returns bool throws Fault
+		if not inOneWord(address, count: count) or count != bytesPerWord 'part'
+			// Only whole words are held: it goes out at once, after what comes before it.
+			self.drains(races.thread)
+			self.drainsWithin(address, length: count)
+			return false
+		end 'part'
+		if how == AccessClass.release and races.severalThreads() 'held'
+			try self.holdsRelease(address, value: value)
+			return true
+		end 'held'
+		self.drains(races.thread)
+		let found = stores.wordOf(address)
+		if not found.isSome() then return false
+		let at = found.unwrap()
+		// What others hold goes over it as it goes out, and in memory has gone over it already.
+		try self.touch(address, count: count, access: Access.write, how: how)
+		var word = table.itemAt(stores.words, at: at).clone()
+		word.seen = value
+		table.setItemAt(stores.words, at: at, value: word)
+		return true
+	end 'storesHeld'
+
+	// holdsRelease makes a release store that the running thread's buffer holds.
+	function holdsRelease(mutates self, address Count, value Count) throws Fault
+		try self.reach(address, count: bytesPerWord, access: Access.write)
+		let thread = races.thread
+		let mine = stores.placesOf(thread)
+		if mine.count() >= mostHeld then self.letOut(table.itemAt(mine, at: 0))
+		let index = self.heldIndex(address)
+		let handed = races.handedAt(index)
+		try self.touch(address, count: bytesPerWord, access: Access.write, how: AccessClass.release)
+		let hands = races.handedAt(index)
+		races.handsOver(index, clock: handed)
+		match stores.wordOf(address) 'word'
+			some(at) then self.contends(at, thread: thread)
+			none then stores.words.push(HeldWord.make(address, seen: (try arena.readWord64(index) otherwise panic("model: a word past the arena")) as Count))
+		end 'word'
+		self.setHeldWord(address, value: value)
+		let due = ir.wrapAdd(stores.step, b: table.successor(stores.draws.intN(stores.longest)))
+		stores.held.push(HeldStore.make(thread, address: address, value: value, hands: hands, due: due))
+		if due < stores.due then stores.due = due
+	end 'holdsRelease'
+
+	// contends notes that a thread is to hold a store to the held word at a place, where another holds one.
+	function contends(mutates self, at Count, thread Count)
+		var word = table.itemAt(stores.words, at: at).clone()
+		for first in stores.firstsOf(word.address) 'holders'
+			if table.itemAt(stores.held, at: first).thread != thread then word.contended = true
+		end 'holders'
+		table.setItemAt(stores.words, at: at, value: word)
+	end 'contends'
+
+	// loadsHeld is what an atomic load sees where a store is held to its word, none where it is to be read from memory: the last of its
+	// thread's own, or else what has gone out, once the seed has said which go out first.
+	function loadsHeld(mutates self, address Count, count Count, how AccessClass) returns Option with Count throws Fault
+		if not inOneWord(address, count: count) 'part'
+			self.drainsWithin(address, length: count)
+			return Option.none
+		end 'part'
+		let word = wordStart(address)
+		let own = stores.ownOf(races.thread, address: word)
+		if own.isSome() 'own'
+			// What another handed over by the word it does not read, and has nothing of.
+			try self.touch(address, count: count, access: Access.read, how: AccessClass.relaxed)
+			return Option.some(partOfWord(own.unwrap(), address: address, count: count))
+		end 'own'
+		while stores.wordOf(word).isSome() and coin(stores.draws, oneIn: stores.outRate) 'out'
+			let firsts = stores.firstsOf(word)
+			self.letOut(table.itemAt(firsts, at: stores.draws.intN(firsts.count())))
+		end 'out'
+		let left = stores.wordOf(word)
+		if not left.isSome() then return Option.none
+		try self.touch(address, count: count, access: Access.read, how: how)
+		return Option.some(partOfWord(table.itemAt(stores.words, at: left.unwrap()).seen, address: address, count: count))
+	end 'loadsHeld'
+end 'Memory'
+
+// partOfWord is count bytes from an address, of the word that holds them.
+function partOfWord(word Count, address Count, count Count) returns Count
+	if count == bytesPerWord then return word
+	let from = ir.wrapMul(address mod bytesPerWord, b: bitsPerByte)
+	let past = try (1 as Count) shl ir.wrapMul(count, b: bitsPerByte) otherwise panic("model: a part past its word")
+	return (word shr from) and table.predecessor(past)
+end 'partOfWord'
+
+extension Races
+	// severalThreads is whether the process has started a second thread, before which nothing is held: nobody could tell.
+	function severalThreads() returns bool
+		return known.count() > 1
+	end 'severalThreads'
+
+	// clockNow is the clock of the acting thread, which moves as it hands over what it did (giveInto).
+	function clockNow() returns Count
+		return table.itemAt(clocks, at: thread)
+	end 'clockNow'
+
+	// handedAt is what the word at a place of the arena hands over.
+	function handedAt(at Count) returns table.Known
+		if not started then return table.Known.none()
+		let cell = table.itemAt(writes, at: at / bytesPerWord)
+		if stampThread(cell) != sharedThread then return table.Known.none()
+		return table.itemAt(shared, at: stampClock(cell)).clock.clone()
+	end 'handedAt'
+
+	// handsOver has the word at a place of the arena hand over clock and nothing else, unless a plain store, which hands over nothing, has
+	// taken it.
+	function handsOver(mutates self, at Count, clock table.Known)
+		if not started then return
+		let cell = table.itemAt(writes, at: at / bytesPerWord)
+		if stampThread(cell) != sharedThread then return
+		let named = stampClock(cell)
+		if named >= shared.count() then panic("model: a cell names no shared word")
+		shared.get(named).clock = clock.clone()
+		self.counted(named)
+	end 'handsOver'
+end 'Races'
+
+// callEmpties is whether a system call that ended so has emptied the store buffer of its thread: only where the kernel is certain to have
+// run a locked instruction or an exchange on its way (a lock taken, a reference counted, a state set before a wait), since a locked
+// instruction empties the buffer and neither SYSCALL nor SYSRET does (Intel SDM, volume 3, on memory ordering and on serializing
+// instructions). What the entry adds against a processor's flaws depends on the processor and counts for nothing. Where it is not
+// certain the buffer keeps its stores, which hides no reordering. Every call by which the race oracle orders two threads is to empty it
+// (Machine.kernelAnswer).
+function callEmpties(number Count, args Words, outcome SyscallOutcome) returns bool
+	return match outcome 'outcome'
+		returned(value) gives answerEmpties(number, args: args, errno: errnoOf(value))
+		blocked or
+		exited or
+		threadEnded or
+		signalled gives true
+		// rt_sigreturn takes no lock where the frame's mask is the thread's.
+		restored or
+		gap gives false
+	end 'outcome'
+end 'callEmpties'
+
+// answerEmpties is callEmpties of a call that returned, with the errno that it failed with. A call that it does not name empties nothing.
+function answerEmpties(number Count, args Words, errno Option with Count) returns bool
+	return match callName(number) 'call'
+		// The lock is taken before anything is looked at.
+		"close" or
+		"exit" or
+		"exit_group" or
+		"munmap" or
+		"sched_yield" or
+		"uname" gives true
+		// A call of an fd counts a reference to its file, since the threads share the table of the fds, and a futex call takes the lock of its
+		// bucket, or passes a full barrier, before it finds the word changed or nobody waiting.
+		"epoll_wait" or
+		"fcntl" or
+		"fstat" or
+		"futex" or
+		"read" or
+		"write" gives not errno.isSome() or errno.holds(linuxEagain)
+		// These refuse with no lock.
+		"clone" or
+		"epoll_create1" or
+		"epoll_ctl" or
+		"eventfd2" or
+		"mmap" or
+		"nanosleep" or
+		"openat" or
+		"prlimit64" or
+		"readlinkat" or
+		"rt_sigaction" or
+		"sched_getaffinity" or
+		"setitimer" or
+		"timer_create" or
+		"timer_delete" or
+		"timer_gettime" or
+		"timer_settime" or
+		"timerfd_create" or
+		"timerfd_settime" gives not errno.isSome()
+		"madvise" or
+		"mprotect" gives not errno.isSome() and argumentAt(args, at: 1) != 0
+		"kill" gives not errno.isSome() and argumentAt(args, at: 1) != noSignal
+		"tgkill" gives not errno.isSome() and argumentAt(args, at: 2) != noSignal
+		// These read the state of the thread, the process or the processor, set what only the thread reads, or return at once where what
+		// they set is set already.
+		"arch_prctl" or
+		"clock_gettime" or
+		"getpid" or
+		"getpriority" or
+		"getrandom" or
+		"gettid" or
+		"rt_sigprocmask" or
+		"setpriority" or
+		"sigaltstack" gives false
+		default gives false
+	end 'call'
+end 'answerEmpties'

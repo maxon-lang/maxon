@@ -1,0 +1,263 @@
+// An op of a litmus test: a release store, an exchange or an acquiring load of a word.
+enum LitmusKind
+	stores
+	exchanges
+	loads
+end 'LitmusKind'
+
+type LitmusOp
+	var kind as LitmusKind
+	var word as Count
+	var value as Count
+
+	static function make(kind LitmusKind, word Count, value Count = 0) returns LitmusOp
+		return LitmusOp{kind: kind, word: word, value: value}
+	end 'make'
+end 'LitmusOp'
+
+typealias LitmusOps = Array with LitmusOp
+
+typealias LitmusThreads = Array with LitmusOps
+
+typealias SeenLists = Array with Counts
+
+let litmusX = base + 0x40
+
+let litmusY = base + 0x80
+
+let litmusSeeds = 4000 as Count
+
+// heldMemory is a memory whose threads hold their release stores, with the main thread and count more.
+function heldMemory(seed ir.Word, count Count = 2) returns Memory
+	var memory = mappedMemory(3)
+	memory.stores = StoreBuffers.holding(interp.Rng.stream(seed, lo: storeStream))
+	memory.races.ask(RaceMode.ends)
+	for thread in 1 to count 'threads'
+		memory.startRacer(placeOf(thread))
+	end 'threads'
+	return memory
+end 'heldMemory'
+
+function storesOp(word Count, value Count) returns LitmusOp
+	return LitmusOp.make(LitmusKind.stores, word: word, value: value)
+end 'storesOp'
+
+function exchangesOp(word Count, value Count) returns LitmusOp
+	return LitmusOp.make(LitmusKind.exchanges, word: word, value: value)
+end 'exchangesOp'
+
+function loadsOp(word Count) returns LitmusOp
+	return LitmusOp.make(LitmusKind.loads, word: word)
+end 'loadsOp'
+
+function litmusStep(mutates memory Memory, thread ThreadIndex, op LitmusOp, mutates seen Counts)
+	memory.races.runs(thread)
+	memory.storesStepped()
+	match op.kind 'kind'
+		stores then litmusStore(memory, op: op, how: AccessClass.release)
+		exchanges then litmusExchange(memory, thread: thread, op: op)
+		loads then seen.push(litmusLoad(memory, word: op.word))
+	end 'kind'
+	expectHeldUnknown(memory)
+end 'litmusStep'
+
+function litmusStore(mutates memory Memory, op LitmusOp, how AccessClass)
+	try memory.storeWordAs(op.word, value: op.value, width: ir.RawWidth.width64, how: how) otherwise panic("a store to a mapped page faulted")
+end 'litmusStore'
+
+function litmusLoad(mutates memory Memory, word Count) returns Count
+	return try memory.loadWordAs(word, width: ir.RawWidth.width64, how: AccessClass.acquire) otherwise panic("a load of a mapped page faulted")
+end 'litmusLoad'
+
+function litmusExchange(mutates memory Memory, thread ThreadIndex, op LitmusOp)
+	memory.drains(thread as Count)
+	_ = litmusLoad(memory, word: op.word)
+	litmusStore(memory, op: op, how: AccessClass.readModifyWrite)
+end 'litmusExchange'
+
+// expectHeldUnknown holds the rule by which plain stores are seen at once: no thread comes after a store that another still holds.
+function expectHeldUnknown(memory Memory)
+	for store in memory.stores.held 'stores'
+		for (index, has) in memory.races.known.enumerated() 'threads'
+			if index as Count != store.thread and has.of(store.thread) >= store.hands.of(store.thread) then panic("thread {index} comes after the store of thread {store.thread} to {store.address:x}, which is still held")
+		end 'threads'
+	end 'stores'
+end 'expectHeldUnknown'
+
+// litmusLeft are the threads with an op left to run.
+function litmusLeft(threads LitmusThreads, at Counts) returns Counts
+	var left = Counts.create(0)
+	for (thread, ops) in threads.enumerated() 'threads'
+		if table.itemAt(at, at: thread as Count) < ops.count() then left.push(thread as Count)
+	end 'threads'
+	return left
+end 'litmusLeft'
+
+// litmusRun runs the threads one op at a time in an order that the seed draws, and gives what each load saw, a thread after another,
+// and then what x and y hold once every store has gone out.
+function litmusRun(threads LitmusThreads, seed Count) returns Counts
+	let bits = interp.seedOf(seed)
+	var memory = heldMemory(bits, count: threads.count())
+	var order = interp.Rng.stream(bits, lo: scheduleStream)
+	var seen = SeenLists.create(0)
+	for _ in threads 'threads'
+		seen.push(Counts.create(0))
+	end 'threads'
+	var at = Counts.filled(threads.count(), value: 0)
+	var left = litmusLeft(threads, at: at)
+	while not left.isEmpty() 'ops'
+		let pick = table.itemAt(left, at: order.intN(left.count()))
+		var its = table.itemAt(seen, at: pick).clone()
+		litmusStep(memory, thread: placeOf(table.successor(pick)), op: table.itemAt(table.itemAt(threads, at: pick), at: table.itemAt(at, at: pick)), seen: its)
+		table.setItemAt(seen, at: pick, value: its)
+		table.countUp(at, at: pick)
+		left = litmusLeft(threads, at: at)
+	end 'ops'
+	while not memory.stores.held.isEmpty() 'out'
+		memory.drains(table.successor(order.intN(threads.count())))
+	end 'out'
+	var result = Counts.create(0)
+	for its in seen 'seen'
+		result.append(its.clone())
+	end 'seen'
+	for word in [litmusX, litmusY] as Counts 'last'
+		result.push(litmusLoad(memory, word: word))
+	end 'last'
+	if not memory.races.found.isEmpty() then panic("a litmus test of ordered accesses raced")
+	return result
+end 'litmusRun'
+
+// expectSeen holds how many of the seeds end with the outcome to be some, where x64 allows it, and none where it does not.
+function expectSeen(threads LitmusThreads, outcome Counts, allowed bool, what String) throws TestFailure
+	var count = 0 as Count
+	for seed in 1 to litmusSeeds 'seeds'
+		if litmusRun(threads, seed: seed) == outcome then count = table.successor(count)
+	end 'seeds'
+	try Expect.isTrue((count > 0) == allowed, message: "{what}: {count} of {litmusSeeds} seeds")
+end 'expectSeen'
+
+test 'two threads that publish by a release store and then look may both see nothing, and by an exchange never'
+	let stored = [[storesOp(litmusX, value: 1), loadsOp(litmusY)], [storesOp(litmusY, value: 1), loadsOp(litmusX)]] as LitmusThreads
+	expectSeen(stored, outcome: [0, 0, 1, 1] as Counts, allowed: true, what: "both saw nothing after a release store")
+	let exchanged = [[exchangesOp(litmusX, value: 1), loadsOp(litmusY)], [exchangesOp(litmusY, value: 1), loadsOp(litmusX)]] as LitmusThreads
+	expectSeen(exchanged, outcome: [0, 0, 1, 1] as Counts, allowed: false, what: "both saw nothing after an exchange")
+end 'two threads that publish by a release store and then look may both see nothing, and by an exchange never'
+
+test 'a thread that sees the second store of another sees the first'
+	let passing = [[storesOp(litmusX, value: 1), storesOp(litmusY, value: 1)], [loadsOp(litmusY), loadsOp(litmusX)]] as LitmusThreads
+	expectSeen(passing, outcome: [1, 0, 1, 1] as Counts, allowed: false, what: "the second store without the first")
+	expectSeen(passing, outcome: [0, 1, 1, 1] as Counts, allowed: true, what: "the first store alone")
+end 'a thread that sees the second store of another sees the first'
+
+// The test IRIW of the literature: independent reads of independent writes.
+test 'two threads see the stores of two others in one order'
+	let independent = [[storesOp(litmusX, value: 1)], [storesOp(litmusY, value: 1)], [loadsOp(litmusX), loadsOp(litmusY)], [loadsOp(litmusY), loadsOp(litmusX)]] as LitmusThreads
+	expectSeen(independent, outcome: [1, 0, 1, 0, 1, 1] as Counts, allowed: false, what: "each store seen first by one")
+	expectSeen(independent, outcome: [1, 0, 0, 1, 1, 1] as Counts, allowed: true, what: "the store to x seen first by both")
+end 'two threads see the stores of two others in one order'
+
+// The test 2+2W of the literature.
+test 'two threads that store to two words in turn leave no word with the first store of each'
+	let crossed = [[storesOp(litmusX, value: 1), storesOp(litmusY, value: 2)], [storesOp(litmusY, value: 1), storesOp(litmusX, value: 2)]] as LitmusThreads
+	expectSeen(crossed, outcome: [1, 1] as Counts, allowed: false, what: "each word left with its first store")
+	expectSeen(crossed, outcome: [2, 2] as Counts, allowed: true, what: "each word left with its second store")
+end 'two threads that store to two words in turn leave no word with the first store of each'
+
+// The outcomes n6 and n5 of Owens, Sarkar and Sewell, "A better x86 memory model: x86-TSO".
+test 'a thread sees its own store before it goes out, over one that another thread holds'
+	let forwarded = [[storesOp(litmusX, value: 1), loadsOp(litmusX), loadsOp(litmusY)], [storesOp(litmusY, value: 2), storesOp(litmusX, value: 2)]] as LitmusThreads
+	expectSeen(forwarded, outcome: [1, 0, 1, 2] as Counts, allowed: true, what: "n6")
+	let swapped = [[storesOp(litmusX, value: 1), loadsOp(litmusX)], [storesOp(litmusX, value: 2), loadsOp(litmusX)]] as LitmusThreads
+	expectSeen(swapped, outcome: [2, 1, 1, 0] as Counts, allowed: false, what: "n5, x left 1")
+	expectSeen(swapped, outcome: [2, 1, 2, 0] as Counts, allowed: false, what: "n5, x left 2")
+	expectSeen(swapped, outcome: [1, 2, 1, 0] as Counts, allowed: true, what: "each its own, the first left")
+end 'a thread sees its own store before it goes out, over one that another thread holds'
+
+test 'an update that goes before a held store is overwritten by it'
+	let updated = [[storesOp(litmusX, value: 1), loadsOp(litmusY)], [exchangesOp(litmusY, value: 1), exchangesOp(litmusX, value: 2)]] as LitmusThreads
+	expectSeen(updated, outcome: [0, 1, 1] as Counts, allowed: true, what: "the held store over the update")
+	expectSeen(updated, outcome: [0, 2, 1] as Counts, allowed: true, what: "the update over the store")
+end 'an update that goes before a held store is overwritten by it'
+
+// storedBy is a memory of which the worker holds a store of 1 to each word.
+function storedBy(words Counts) returns Memory
+	var memory = heldMemory(interp.seedOf(1))
+	memory.races.runs(worker)
+	for word in words 'words'
+		litmusStore(memory, op: storesOp(word, value: 1), how: AccessClass.release)
+	end 'words'
+	return memory
+end 'storedBy'
+
+test 'a store goes out by its age alone'
+	var memory = storedBy([litmusX] as Counts)
+	Expect.equal(memory.stores.held.count(), expected: 1)
+	for _ in 0 upto longestAge as Count 'steps'
+		memory.storesStepped()
+	end 'steps'
+	Expect.isTrue(memory.stores.held.isEmpty())
+end 'a store goes out by its age alone'
+
+test 'the store that a full buffer has no room for has the oldest go out'
+	var words = Counts.create(0)
+	for at in 0 to mostHeld 'words'
+		words.push(wordsPast(base, words: at as Count))
+	end 'words'
+	let memory = storedBy(words)
+	Expect.equal(memory.stores.held.count(), expected: mostHeld)
+	Expect.isFalse(memory.stores.wordOf(base).isSome())
+end 'the store that a full buffer has no room for has the oldest go out'
+
+test 'memory that is unmapped, protected or discarded has the stores to it go out first, with those before them and no other'
+	let elsewhere = base + linuxPageBytes
+	for taken in 0 upto 3 'takes'
+		var memory = storedBy([elsewhere, litmusX, elsewhere + bytesPerWord] as Counts)
+		_ = memory.races.pause()
+		if taken == 0 then memory.unmap(base, length: linuxPageBytes)
+		if taken == 1 then memory.protect(base, length: linuxPageBytes, protection: linuxProtRead)
+		if taken == 2 then memory.discard(base, length: linuxPageBytes)
+		Expect.equal(memory.stores.held.count(), expected: 1)
+		Expect.isTrue(memory.stores.wordOf(elsewhere + bytesPerWord).isSome())
+	end 'takes'
+end 'memory that is unmapped, protected or discarded has the stores to it go out first, with those before them and no other'
+
+test 'an atomic access of no whole word has the stores to the words it takes go out'
+	var across = storedBy([litmusX, litmusX + bytesPerWord] as Counts)
+	across.races.runs(other)
+	Expect.equal(litmusLoad(across, word: litmusX + 4), expected: 0x100000000)
+	var part = storedBy([litmusX] as Counts)
+	try part.storeWordAs(litmusX + 4, value: 2, width: ir.RawWidth.width32, how: AccessClass.release) otherwise panic("a store to a mapped page faulted")
+	Expect.isTrue(part.stores.held.isEmpty())
+	part.races.runs(other)
+	Expect.equal(litmusLoad(part, word: litmusX), expected: 0x200000001)
+end 'an atomic access of no whole word has the stores to the words it takes go out'
+
+test 'a seed holds stores by a coin, and none on one processor or in a run in turn'
+	let searched = Schedule.searched(fakePoints, processors: ProcessorChoices.every())
+	var holding = 0 as Count
+	for seed in 0 upto 64 'seeds'
+		if searched.stores(interp.seedOf(seed), processors: 2).on then holding = table.successor(holding)
+		Expect.isFalse(searched.stores(interp.seedOf(seed), processors: oneProcessor).on)
+		Expect.isFalse(Schedule.roundRobin.stores(interp.seedOf(seed), processors: 2).on)
+	end 'seeds'
+	Expect.isTrue(holding > 16 and holding < 48, message: "{holding} of 64 seeds")
+end 'a seed holds stores by a coin, and none on one processor or in a run in turn'
+
+test 'a system call empties the buffer only where it is certain to take a lock'
+	let none = Words.create(0)
+	let ok = SyscallOutcome.returned(0)
+	for number in [linuxSysFutex, linuxSysRead, linuxSysWrite, linuxSysClone, linuxSysRtSigaction, linuxSysTimerfdSettime, linuxSysEpollCtl] as Counts 'locks'
+		Expect.isTrue(callEmpties(number, args: none, outcome: ok), message: "{callName(number)}")
+		Expect.isFalse(callEmpties(number, args: none, outcome: failure(linuxEinval)), message: "{callName(number)}, refused")
+	end 'locks'
+	Expect.isTrue(callEmpties(linuxSysFutex, args: none, outcome: failure(linuxEagain)))
+	Expect.isTrue(callEmpties(linuxSysMunmap, args: none, outcome: failure(linuxEinval)))
+	Expect.isTrue(callEmpties(linuxSysExit, args: none, outcome: SyscallOutcome.threadEnded))
+	for number in [linuxSysClockGettime, linuxSysGettid, linuxSysGetpid, linuxSysGetrandom, linuxSysRtSigprocmask, linuxSysSetpriority, linuxSysSigaltstack] as Counts 'reads'
+		Expect.isFalse(callEmpties(number, args: none, outcome: ok), message: "{callName(number)}")
+	end 'reads'
+	for signal in [noSignal, target.linuxSignalNumber("SIGURG")] as Counts 'signals'
+		Expect.equal(callEmpties(linuxSysKill, args: [modelProcessId, signal] as Words, outcome: ok), expected: signal != noSignal)
+		Expect.equal(callEmpties(linuxSysTgkill, args: [modelProcessId, modelProcessId, signal] as Words, outcome: ok), expected: signal != noSignal)
+	end 'signals'
+end 'a system call empties the buffer only where it is certain to take a lock'

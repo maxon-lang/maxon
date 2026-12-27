@@ -8515,8 +8515,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     4,000,000,000 steps of the flat bound.
   - **A failed seed** prints the seed, the harness, whether it was a failure or a gap and how the run ended (for what an oracle
     found, the whole report: see "The machine model", the oracles), the search the seed drew (its strategy, `pct d=N` or
-    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `maxon --hash-seed=<seed> --hash-env interp
-    --model=x64-linux --seed=N <harness>`, with `--hash-tier=<tier>` after the seed where the run was named a tier
+    `random p=1/N`, its processors, the knobs it turns on and, where its store buffers hold stores, for how long) and the replay
+    line, `maxon --hash-seed=<seed> --hash-env interp --model=x64-linux --seed=N <harness>`, with `--hash-tier=<tier>` after the seed where the run was named a tier
     (`modelReplayCommand`, which also writes the `rerun:` line of a
     failed corpus job, without the seed): that run has the same pins, which the line sets, and, all from one `ModelPlan`, the same
     arguments, standard input, calibration, processors and step limit, so the same schedule and the same end, to the step.
@@ -8666,9 +8666,9 @@ same routines and the same image.
   would hold a second worker and the monitor off for seconds of the model's time while one thread runs. The corpus runs the
   threads in turn; `interp --model`'s seed draws a search (`search.maxon`) over the
   switch points other than the tick that a run in turn counts: a strategy (PCT of depth 1 to 3, or random preemption), the knobs it turns on (clock
-  jumps, spurious futex and event queue wakes, signal delay, preemption) and its processors, 1 to 4 or one of the counts of the
-  test's `// model-harness:` line, each from a stream of its own. `rt.threadStart` makes a thread by `clone` with
-  the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
+  jumps, spurious futex and event queue wakes, signal delay, preemption), its processors, 1 to 4 or one of the counts of the
+  test's `// model-harness:` line, and whether its store buffers hold stores, each from a stream of its own. `rt.threadStart` makes a
+  thread by `clone` with the worker's flags, and before its `exit` stores by release that the thread is off its stack, which another may take from then on; any other flags are a gap of `processes`. A futex's wait compares its 32-bit word as it begins, fails with
   EAGAIN where the word differs and ends at a wake or its timeout, and a wake wakes the first to wait first; `exit` ends the
   calling thread, and the process with the last one, and `exit_group` the process; `nanosleep` waits. The clock is the process's
   one: each step of the IR that any thread takes moves it 100 ns (`stepNanos`, `clock.maxon`), a thread's CPU clock reads its own
@@ -8694,6 +8694,38 @@ same routines and the same image.
   the stack it leaves at the stack pointer it saved: a switch resumes the frames parked at the stack pointer of the record it
   goes to, or starts with none a stack whose next return is to `rt.greenStart`; a switch to any other stack, or the start of a
   stack that a thread runs on, ends the run as the oracle `runTwice`.
+- **The store buffers** (`storebuffer.maxon`). The model's x64 is x86-TSO: a store sits in the buffer of its processor before the other
+  processors see it, so a thread may store a word, load another and see the old value there while the thread that stored that one sees
+  the old value of the first. A `__Raw.storeRelease` is a plain `mov` on x64 and is what the model holds so; what publishes a word and then
+  looks at one that another thread publishes before it looks takes `storeSequential`, an exchange. A searched run holds stores by a fair
+  coin of its seed, unless the seed draws one processor, whose threads share a buffer. A run in turn holds none, so the corpus never does.
+  No flag chooses it: the seed replays it.
+
+  **What is seen.** The thread sees its own store at once. The others see the last store to the word that has gone out, all of them the
+  same one, so all of them see the stores of a run in one order; what goes out of one thread goes out in the order it was made; and a
+  read-modify-write of a word that others hold stores to goes before those. `storebuffer.maxtest` holds all of it to the litmus tests of
+  the literature: store buffering, message passing, IRIW, 2+2W, n5 and n6.
+
+  **Plain stores are not held**, and no run can tell: another thread's access of what a plain store wrote is a race unless the storer's
+  clock came to that thread first (see "The race oracle"), and a clock leaves a thread with a release store, which goes out after what
+  was stored before it, with a read-modify-write or with a system call that hands over, which both empty the buffer. The model ends with
+  a panic where a call hands over past a held store. So under `--list-races` a run is one of x64's up to its first race alone, and goes on
+  from there with plain stores that others may see too early.
+
+  **What empties a thread's buffer** is a read-modify-write, a tally and a compare-exchange that fails among them; a signal's delivery;
+  the thread's end; a wait in the kernel; and a system call whose way through Linux is certain to run a locked instruction or an exchange
+  (`callEmpties`, read from Linux 6.18's x86-64 source). `syscall` and `sysret` empty nothing by themselves, so a call that only reads or
+  returns early does not count: `clock_gettime`, `getpid`, `gettid`, `getpriority`, `getrandom`, `rt_sigprocmask`, `sigaltstack`,
+  `setpriority`, `arch_prctl`, `rt_sigreturn`, `kill` and `tgkill` with the signal 0, and most calls that fail. `munmap`, `mprotect`, a
+  fixed `mmap` and `MADV_DONTNEED` have the stores to their pages go out, whichever thread holds them. A store goes out besides by the
+  seed's draw where another thread loads its word, once its buffer is full, and at the latest after a number of steps that the seed draws,
+  so that a thread that spins on the word goes on.
+
+  **What it does not say.** A switch between threads empties nothing: each thread stands for a processor, so more threads than the
+  process has processors may hold stores at a time, which no machine shows of such a process. arm64 is not modelled: there a release
+  store and a later acquiring load stay in order. What follows a finding (the dump that the report asks for) holds none, and neither does
+  a probe, which finds every thread waiting and so every buffer empty. A hold by a debugger or a profiler empties none, though the stop
+  that it makes does natively, since a hold changes nothing of the run; its reads find memory as it is with every buffer empty.
 - **Signals.** `rt_sigaction`, `rt_sigprocmask` and `sigaltstack` keep each thread's mask and alternate stack and the process's
   actions (`signals.maxon`). `kill` of the process's own id sends a signal to the process, which the main thread takes unless it
   blocks it, else the first thread that does not; `kill` of another process is a gap of `processes`; `tgkill` sends it to the
