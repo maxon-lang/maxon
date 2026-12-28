@@ -64,6 +64,7 @@ type TestRun implements SupervisedRun
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag, commandline.shardFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
 		tally.moveCountFile = options.moveCountFile.clone()
+		tally.aloneChecks = AloneChecks.make(options.comparesAlone)
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: settings, rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0), mintable: project.SourceFileList.create(0), progress: Option.none}
 	end 'corpus'
 
@@ -129,7 +130,7 @@ type TestRun implements SupervisedRun
 
 	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
 		var result = try parsedResult(fields) otherwise return false
-		if result.ranProgram then result.detail = "{result.detail}\n{self.specRerunLineOf(serial)}"
+		if result.namesRerun then result.detail = "{result.detail}\n{self.specRerunLineOf(serial)}"
 		ledger.store(serial, result: result)
 		ledger.takeReady(jobs)
 		testsSettled(progress, tests: 1)
@@ -288,7 +289,8 @@ function resultFields(result TestResult) returns StringArray
 	fields.count(result.modelNanos)
 	fields.flag(result.startsHostProcess)
 	fields.flag(result.forRunOrHost)
-	fields.flag(result.ranProgram)
+	fields.flag(result.namesRerun)
+	fields.text("{result.aloneCheck}")
 	fields.text(result.detail)
 	fields.text(result.report)
 	fields.edits(result.mint)
@@ -296,9 +298,11 @@ function resultFields(result TestResult) returns StringArray
 end 'resultFields'
 
 function parsedResult(mutates fields FieldReader) returns TestResult throws FieldFault
-	let outcome = try outcomeNamed(try fields.word())
+	let outcomeName = try fields.word()
+	let outcome = try TestOutcome.fromName(outcomeName) otherwise throw FieldFault.unread
+	let failedRunName = try fields.word()
 	var result = TestResult.of(outcome)
-	result.failedRun = try failedRunNamed(try fields.word())
+	result.failedRun = try FailedRun.fromName(failedRunName) otherwise throw FieldFault.unread
 	result.runNanos = try fields.count()
 	result.runs = try fields.count()
 	result.interpretedNanos = try fields.count()
@@ -306,26 +310,14 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.modelNanos = try fields.count()
 	result.startsHostProcess = try fields.flag()
 	result.forRunOrHost = try fields.flag()
-	result.ranProgram = try fields.flag()
+	result.namesRerun = try fields.flag()
+	let aloneCheckName = try fields.word()
+	result.aloneCheck = try AloneCheck.fromName(aloneCheckName) otherwise throw FieldFault.unread
 	result.detail = try fields.text()
 	result.report = try fields.text()
 	result.mint = try fields.edits()
 	return result
 end 'parsedResult'
-
-function outcomeNamed(name String) returns TestOutcome throws FieldFault
-	for outcome in TestOutcome.allCases 'outcomes'
-		if name == "{outcome}" then return outcome
-	end 'outcomes'
-	throw FieldFault.unread
-end 'outcomeNamed'
-
-function failedRunNamed(name String) returns FailedRun throws FieldFault
-	for run in FailedRun.allCases 'runs'
-		if name == "{run}" then return run
-	end 'runs'
-	throw FieldFault.unread
-end 'failedRunNamed'
 
 let corpusChanged = "the corpus changed while the run went on: run it again"
 

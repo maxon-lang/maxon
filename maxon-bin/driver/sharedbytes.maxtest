@@ -1,0 +1,195 @@
+// A program compiled on a run's shared library is byte for byte the program compiled alone.
+
+// measuringSource holds a leaf that programs inline (clamped) and a generic (tally) whose copies of one instance differ by where
+// they are called from, which the inliner reads, so that which copy the link keeps shows in the bytes.
+let measuringSource = "public function clamped(n Count, limit Count) returns Count\n\tif n > limit then return limit\n\treturn n\nend 'clamped'\n\nfunction small(n Count, k Count) returns Count\n\tvar total = n\n\tif n > 10 then total = 10\n\tif n > k then total = total / 2\n\tif n > 700 then total = total / 3\n\tif n mod 7 == 3 then total = total / 5\n\tif n mod 11 == 3 then total = total / 6\n\tif n mod 13 == 3 then total = total / 7\n\tif n mod 17 == 3 then total = total / 9\n\treturn total\nend 'small'\n\npublic function tally(xs Array with T, n Count) uses T returns Count\n\tif xs.count() == 3 then return small(n, k: 5) / 2\n\treturn small(n, k: 5)\nend 'tally'\n\nexport function internal(n Count) returns Count\n\treturn small(n, k: 3)\nend 'internal'\n"
+
+let loopedSource = "public function looped(n Count) returns Count\n\tvar total = 0 as Count\n\tfor _ in 0 upto n 'rounds'\n\t\ttotal = measuring.tally([\"a\", \"b\"], n: n)\n\tend 'rounds'\n\treturn total\nend 'looped'\n"
+
+// strayedSource is of a module that makes an instance of tally too, apart from looped's, whose path comes first in the library; a program
+// that does not name it gets no copy of its.
+let strayedSource = "public function strayed(n Count) returns Count\n\treturn measuring.tally([\"a\", \"b\"], n: n)\nend 'strayed'\n"
+
+// apartSource adds a static member to a type of another module, which any `Self.create` of a program may mean to the resolve; no
+// program here reaches the module.
+let apartSource = "extension String\n\tpublic static function create(n Count) returns Count\n\t\treturn n\n\tend 'create'\nend 'String'\n"
+
+function sharedBytesLibrary(made TestDirectory) returns String
+	let library = madeLibrary(made.path)
+	_ = writtenBelow(madeIn(library, name: "measuring"), name: "Measuring.maxon", text: measuringSource)
+	_ = writtenBelow(madeIn(library, name: "looping"), name: "Looping.maxon", text: loopedSource)
+	_ = writtenBelow(madeIn(library, name: "aside"), name: "Aside.maxon", text: strayedSource)
+	_ = writtenBelow(madeIn(library, name: "apart"), name: "Apart.maxon", text: apartSource)
+	return library
+end 'sharedBytesLibrary'
+
+// sharedBytesRuntime is a runtime with debug info that shares the library; its own code is in the build cache of the tests from the
+// first of them on, since its compile is most of what one of them costs.
+function sharedBytesRuntime(made TestDirectory) returns SharedRuntime
+	var given = made.process.options(homeOfLibrary(sharedBytesLibrary(made)), cache: TestCache.run)
+	given.debugInfo = true
+	let options = cachedRuntimeOptions(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: true, verifies: false, tier: diag.CodeTier.build, switches: ast.RuntimeSwitches.none(), given: given)
+	let shared = compiledRuntime(options)
+	if not shared.library.isSome() then panic("sharedbytes: the library does not compile")
+	return shared
+end 'sharedBytesRuntime'
+
+// sharedBuild is the plain build of the library that shared holds.
+function sharedBuild(shared SharedRuntime) returns LibraryBuild
+	return match consumes shared.library.clone() 'library'
+		some(build) gives build
+		none panic("sharedbytes: the runtime shares no library")
+	end 'library'
+end 'sharedBuild'
+
+// SharedProgram is a program of these tests: its one source, or the files of its project, and the library module that it is
+// staged in, if any.
+type SharedProgram
+	var source as String
+	var files as project.SourceFileList
+	var stagedIn as Option with String
+
+	static function of(source String) returns SharedProgram
+		return SharedProgram{source: source.clone(), files: project.SourceFileList.create(0), stagedIn: Option.none}
+	end 'of'
+
+	// builtTo is the bytes of the executable at exe and of its sidecar, compiled on shared's library or alone.
+	function builtTo(exe String, shared SharedRuntime, onLibrary bool) returns (ByteArray, ByteArray)
+		var options = testOptions(shared.blankOptions())
+		options.debugInfo = true
+		options.sharesLibrary = onLibrary
+		options.stagesInLibrary = stagedIn.isSome()
+		if stagedIn.isSome() then options.stagedModule = stagedIn.clone().unwrap()
+		var errs = diag.ErrorList.create(0)
+		if files.isEmpty() 'single'
+			_ = compileSourceWith(shared, path: "program.maxon", text: source, output: exe, options: options, errs: errs)
+		end 'single' else 'project'
+			_ = compileFilesWith(shared, path: "program", files: project.SourceFiles.whole(files.clone()), output: exe, options: options, errs: errs)
+		end 'project'
+		requireClean(errs, what: "sharedbytes")
+		return (fileBytes(exe), fileBytes(mxdbg.sidecarPathOf(exe)))
+	end 'builtTo'
+end 'SharedProgram'
+
+typealias SharedPrograms = Array with SharedProgram
+
+// requireSharedAlike holds each of programs to the same executable and the same sidecar on a shared library and alone.
+function requireSharedAlike(of String, programs SharedPrograms)
+	var made = TestDirectory.make("shared-bytes", of: of)
+	let shared = sharedBytesRuntime(made)
+	let exe = stagedExecutable(made.path, name: of, target: hostTarget())
+	for (at, program) in programs.enumerated() 'programs'
+		let (alone, aloneInfo) = program.builtTo(exe, shared: shared, onLibrary: false)
+		let (onLibrary, onLibraryInfo) = program.builtTo(exe, shared: shared, onLibrary: true)
+		let executables = differingOffset(alone, other: onLibrary)
+		if executables.isSome() then panic("sharedbytes: the executables of program {at}, of {alone.count()} bytes alone and {onLibrary.count()} shared, differ at {executables.unwrap()}")
+		let sidecars = differingOffset(aloneInfo, other: onLibraryInfo)
+		if sidecars.isSome() then panic("sharedbytes: the sidecars of program {at}, of {aloneInfo.count()} bytes alone and {onLibraryInfo.count()} shared, differ at {sidecars.unwrap()}")
+	end 'programs'
+	made.ended()
+end 'requireSharedAlike'
+
+let loopedProgramSource = "function main() returns ExitCode\n\tif looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n"
+
+// moduleNamed is the index of the library's module name in build.
+function moduleNamed(build LibraryBuild, name String) returns Count
+	return ast.modIndex(ast.libraryModuleNamed(build.p, name: name).unwrap())
+end 'moduleNamed'
+
+// This test comes first, since its second run runs those before it again.
+let unreachedOption = "names-a-module-out-of-reach"
+
+test 'a program that names a module of the shared library that its reach leaves out faults and names the module'
+	if table.startedWith(unreachedOption) 'child'
+		var made = TestDirectory.make("shared-bytes", of: "unreached")
+		var shared = sharedBytesRuntime(made)
+		var build = sharedBuild(shared)
+		var ready = thaw(build.ready)
+		let looping = moduleNamed(build, name: "looping")
+		var product = thaw(ready.productAt(looping))
+		product.named = project.CountList.create(0)
+		try ready.products.set(looping, value: freeze(product)) otherwise panic("sharedbytes: a module past the products")
+		build.ready = freeze(ready)
+		shared.library = Option.some(build)
+		_ = SharedProgram.of(loopedProgramSource).builtTo(stagedExecutable(made.path, name: "unreached", target: hostTarget()), shared: shared, onLibrary: true)
+		made.ended()
+		return
+	end 'child'
+	table.expectPanicOfSecondRun(unreachedOption, expected: "names the library module measuring, which the reach of the program's words leaves out")
+end 'a program that names a module of the shared library that its reach leaves out faults and names the module'
+
+test 'a program that inlines a function of the library is the same on a shared library and alone'
+	requireSharedAlike("inlines", programs: [SharedProgram.of("function main() returns ExitCode\n\tif clamped(one(), limit: 3) != 1 then return 1\n\treturn 0\nend 'main'\n")])
+end 'a program that inlines a function of the library is the same on a shared library and alone'
+
+test 'a program that makes an instance that the library makes too is the same on a shared library and alone'
+	// The second makes none itself: which module's copy it gets is what strayedSource tells apart. The third writes the name of a
+	// module's function for a value of its own, so that it reaches the module and names it nowhere.
+	requireSharedAlike("instances", programs: [SharedProgram.of("function main() returns ExitCode\n\tif tally([\"a\", \"b\"], n: 9) != 5 then return 1\n\tif looped(9) != 5 then return 2\n\treturn 0\nend 'main'\n"), SharedProgram.of(loopedProgramSource), SharedProgram.of("function main() returns ExitCode\n\tlet strayed = looped(9)\n\tif strayed != 5 then return 1\n\treturn 0\nend 'main'\n")])
+end 'a program that makes an instance that the library makes too is the same on a shared library and alone'
+
+test 'a program staged in a module of the library is the same on a shared library and alone'
+	var program = SharedProgram.of("function main() returns ExitCode\n\tif internal(9) != 5 or looped(9) != 5 then return 1\n\treturn 0\nend 'main'\n")
+	program.stagedIn = Option.some("stdlib.measuring")
+	requireSharedAlike("staged", programs: [program])
+end 'a program staged in a module of the library is the same on a shared library and alone'
+
+test 'a program of several files is the same on a shared library and alone'
+	var program = SharedProgram.of("")
+	program.files.push(project.SourceFile.make("program/main.maxon", text: "function main() returns ExitCode\n\tif zeta.both(9) != alpha.both(9) or alpha.Pair.make(9).n != 9 then return 1\n\treturn 0\nend 'main'\n"))
+	program.files.push(project.SourceFile.make("program/zeta/Zeta.maxon", text: "export function both(n Count) returns Count\n\treturn tally([\"a\", \"b\"], n: n)\nend 'both'\n"))
+	program.files.push(project.SourceFile.make("program/alpha/Alpha.maxon", text: "export type Pair\n\texport var n as Count\n\n\tstatic function create(n Count) returns Pair\n\t\treturn Pair\{n: n\}\n\tend 'create'\n\n\texport static function make(n Count) returns Pair\n\t\treturn Self.create(n)\n\tend 'make'\nend 'Pair'\n\nexport function both(n Count) returns Count\n\treturn looped(n)\nend 'both'\n"))
+	requireSharedAlike("files", programs: [program])
+end 'a program of several files is the same on a shared library and alone'
+
+// comparedCase stages the program of job on shared as a run given --compare-alone does.
+function comparedCase(made TestDirectory, shared SharedRuntime, job CorpusJob, options CorpusOptions) returns Staged
+	return stageProgram(sharingRuntimes(made, shared: shared.clone()), job: job, index: 0, exe: stagedExecutable(made.path, name: "looped", target: hostTarget()), options: options)
+end 'comparedCase'
+
+function pendingCheck(pending PendingRun) returns AloneCheck
+	return match pending 'pending'
+		corpus(value) gives value.aloneCheck
+		spec(value) gives value.aloneCheck
+	end 'pending'
+end 'pendingCheck'
+
+test 'a run that compares fails its one case where the shared build is laid out otherwise than the build alone'
+	var made = TestDirectory.make("shared-bytes", of: "compared")
+	var options = CorpusOptions.new(made.process.options(homeOfLibrary(sharedBytesLibrary(made)), cache: TestCache.run))
+	options.comparesAlone = true
+	let file = writtenHere(made, name: "looped.maxon", text: "function main() returns ExitCode\n\tif looped(9) != strayed(9) then return 1\n\treturn 0\nend 'main'\n")
+	let job = CorpusJob.make(file, name: "looped", expect: Expectation.new(), leftOut: false, byHand: false, copying: Copies.single(0))
+	var errs = diag.ErrorList.create(0)
+	var shared = comparingRuntime(options, jobs: [Job.corpus(job.clone())], describes: false, errs: errs)
+	requireClean(errs, what: "the runtime of the run")
+	let check = match consumes comparedCase(made, shared: shared, job: job, options: options) 'plain'
+		done(result) gives panic("sharedbytes: a case that is the same both ways ends as it is staged: {result.detail}")
+		needsRun(pending) gives pendingCheck(pending)
+	end 'plain'
+	if check != AloneCheck.compared then panic("sharedbytes: a run that compares compares nothing of its one case")
+	var build = sharedBuild(shared)
+	var ready = thaw(build.ready)
+	var units = thaw(ready.units)
+	units.swap(moduleNamed(build, name: "looping"), j: moduleNamed(build, name: "aside"))
+	ready.units = backend.freezeUnits(units)
+	build.ready = freeze(ready)
+	shared.library = Option.some(build)
+	let failed = match consumes comparedCase(made, shared: shared, job: job, options: options) 'planted'
+		done(result) gives result
+		needsRun(_) gives panic("sharedbytes: a case passes the comparison on a library whose units are laid out in another order")
+	end 'planted'
+	made.ended()
+	table.assertEqStr(failed.detail, expected: "the shared build differs from the build alone: the executable", label: "what the comparison says")
+	if failed.outcome != TestOutcome.testFailed or failed.aloneCheck != AloneCheck.compared then panic("sharedbytes: a case that differs does not fail as one that was compared")
+end 'a run that compares fails its one case where the shared build is laid out otherwise than the build alone'
+
+test 'a run that compares says how many shared builds it compared, and that it compared none'
+	var checks = AloneChecks.make(true)
+	table.assertEqStr(checks.line(), expected: "0 shared builds compared with the build alone, 0 compiled alone only\n", label: "the line of a run that compared nothing")
+	for check in [AloneCheck.compared, AloneCheck.unmade, AloneCheck.unshared, AloneCheck.unshared] 'checks'
+		checks.note(check)
+	end 'checks'
+	table.assertEqStr(checks.line(), expected: "1 shared build compared with the build alone, 2 compiled alone only\n", label: "the line of a run")
+	table.assertEqStr(AloneChecks.make(false).line(), expected: "", label: "the line of a run that was not asked")
+end 'a run that compares says how many shared builds it compared, and that it compared none'

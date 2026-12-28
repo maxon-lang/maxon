@@ -6,13 +6,15 @@
 // compilerStamp is the compiler a sidecar says wrote it.
 let compilerStamp = "maxon"
 
-// sidecarBytes is the sidecar of the executable whose code lines describes, the files of whose shells shells holds.
-function sidecarBytes(p ast.Project, shells ShellSources, consumes lines CodeLines, mutates shares table.Shares) returns ByteArray
+// sidecarBytes is the sidecar of the executable whose code lines describes, the files of whose shells shells holds, and that lists the
+// files of modules (RuntimeOptions.parsedModules).
+function sidecarBytes(p ast.Project, modules ast.ModuleIndexes, shells ShellSources, consumes lines CodeLines, mutates shares table.Shares) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
 	let places = sourcePlacesOf(p)
 	// The files are numbered in output order, and firstFile is by module.
 	var firstFile = project.CountList.filled(p.moduleCount(), value: 0)
-	for m in ast.modulesInOutputOrder(p) 'modules'
+	let listed = ast.modulesInOutputOrder(p) if modules.isEmpty() else modules.clone()
+	for m in listed 'modules'
 		try firstFile.set(m, value: w.fileCount()) otherwise panic("firstFile: a module past the project's")
 		match shells.slotOf(m) 'shell'
 			some(slot) then addFiles(w, places: places, p: p, m: m, files: shells.filesAt(slot))
@@ -64,7 +66,7 @@ end 'sidecarBytes'
 // a compile that reads all of its source has none.
 export function linkedSidecar(p ast.Project, linked Linked) returns ByteArray
 	var shares = table.Shares.make(Option.none)
-	return sidecarBytes(p, shells: ShellSources.none(), lines: linked.lines.clone(), shares: shares)
+	return sidecarBytes(p, modules: ast.ModuleIndexes.create(0), shells: ShellSources.none(), lines: linked.lines.clone(), shares: shares)
 end 'linkedSidecar'
 
 // leastShareRecords is how many functions and locals, or spans to place, a share holds at least: about a millisecond of work.

@@ -81,8 +81,10 @@ end 'KeptParse'
 typealias HeldParse = Option with frozen with KeptParse
 
 // Compile is what every task of one compile reads and none writes: how far it goes and how, the modules it compiles
-// (compiled), and what it reads of the work that ran before it (base).
-type Compile
+// (compiled), and what it reads of the work that ran before it (base, ready). As a fence it passes the modules of the program whose
+// product is known (productOf): those it compiles, which the build cache may restore, and those of the library that ready holds. A
+// ready runtime stays outside: no leaf of the runtime's source is copied into a module whose functions the monitor may stop.
+type Compile implements ast.ReachFence
 	var goal as Goal
 	var compiled as ast.CompiledSet
 	// begun is how many segments of each module it compiles are complete when the compile begins: none, or the parse's for a
@@ -117,10 +119,34 @@ type Compile
 	// stagedInLibrary is whether the program's modules are staged in the library tier (ast.ModuleTier.stagedInLibrary), whose
 	// text may then reach the library's exports to the library alone (writesAny).
 	var stagedInLibrary as bool
+	// ready is what the compiles before this one left it, and readyLibrary, by module, whether the module is one of the library
+	// that they compiled.
+	var ready as frozen with Ready
+	var readyLibrary as Placed
 
-	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cuts Array with frozen with ast.CompileBase, consumes cache CacheSetup, consumes taker EndTaker, consumes keeping Keeping, consumes tasked Placed, consumes libraryLater Placed, consumes heads frozen with project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool) returns Compile
-		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary}
+	static function make(goal Goal, consumes compiled ast.CompiledSet, begun Count, makesProgram bool, consumes options Options, consumes output String, consumes base frozen with ast.CompileBase, consumes cuts Array with frozen with ast.CompileBase, consumes cache CacheSetup, consumes taker EndTaker, consumes keeping Keeping, consumes tasked Placed, consumes libraryLater Placed, consumes heads frozen with project.LibraryHeads, consumes libraryFiles LibraryFiles, consumes indexSetup IndexSetup, consumes index LibraryIndex, stagedInLibrary bool, consumes ready frozen with Ready, consumes readyLibrary Placed) returns Compile
+		return Compile{goal: goal, compiled: compiled, begun: begun, makesProgram: makesProgram, options: options, output: output, base: base, cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: heads, libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagedInLibrary, ready: ready, readyLibrary: readyLibrary}
 	end 'make'
+
+	export function passes(m Count) returns bool
+		return compiled.compiles(m) or self.isReady(m)
+	end 'passes'
+
+	// isReady is whether module m is the library's in a program's compile on a library compiled before it.
+	function isReady(m Count) returns bool
+		return try readyLibrary.get(m) otherwise panic("driver: module {m} is past the compile's")
+	end 'isReady'
+
+	// onLibrary is whether the compile is a program's on a library compiled before it.
+	function onLibrary() returns bool
+		return readyLibrary.contains(true)
+	end 'onLibrary'
+
+	// ofLibrary is whether module m, whose product is known, is the library's in a program's compile, which it reaches or not
+	// (reachedLibrary).
+	function ofLibrary(m Count) returns bool
+		return self.isReady(m) or (compiled.compiles(m) and self.laterOf(m))
+	end 'ofLibrary'
 
 	// baseFor is the base of the views of the tasks of stage.
 	function baseFor(stage Stage) returns frozen with ast.CompileBase
@@ -503,7 +529,55 @@ type Product
 	function segments() returns Count
 		return model.segments
 	end 'segments'
+
+	// unmade is the product of the module at id where nothing of it but its unit is known.
+	static function unmade(id diag.ModuleID) returns Product
+		var product = thaw(ModuleWork.make(ast.ModuleHome.empty(id)).product(0))
+		product.restored = true
+		return product
+	end 'unmade'
+
+	// readied is this, of the module at id, as a compile after the one that made it holds it (Ready.products): with its code where
+	// keepsCode, and otherwise as the build cache restores a module. Its model is in the project that the later compile starts from.
+	function readied(id diag.ModuleID, keepsCode bool) returns Product
+		var ready = Product.unmade(id)
+		ready.leaves = share(leaves)
+		ready.verdicts = share(verdicts)
+		ready.restored = not keepsCode
+		ready.inlineSource = share(inlineSource) if keepsCode else freeze(copiedBodies(inlineSource, leaves: leaves))
+		ready.code = share(code) if keepsCode else share(ready.inlineSource)
+		return ready
+	end 'readied'
+
+	// takeScan makes this, of a module of the library, one whose files scan read.
+	function takeScan(mutates self, consumes scan ColdScanItem)
+		var read = scan
+		words = exchange(read.words, value: ast.StringList.create(0))
+		named = exchange(read.named, value: project.CountList.create(0))
+		qualifiers = exchange(read.qualifiers, value: ast.StringList.create(0))
+		statics = exchange(read.statics, value: ast.StringList.create(0))
+		namesRead = read.namesRead
+		if read.namesRead then digests.words = read.wordsHash.clone()
+	end 'takeScan'
 end 'Product'
+
+// productOf is what the compile c knows of module m of its program, the one place that every reader of the program's modules asks:
+// the product known holds of a module that it compiles, and of one compiled before it the one that was ready.
+function productOf(c Compile, known Known, m Count) returns borrowed frozen with Product
+	if c.compiled.compiles(m) then return known.at(c.compiled.slotOf(m))
+	return c.ready.productAt(m)
+end 'productOf'
+
+// copiedBodies are the functions of code that another module may copy the bodies of (leaves), and for every other an empty function
+// that holds its place, by which the leaves name the functions.
+function copiedBodies(code ir.IrFunctionList, leaves opt.Leaves) returns ir.IrFunctionList
+	var bodies = ir.IrFunctionList.create(0)
+	for i in 0 upto code.count() 'functions'
+		let decl = code.get(i).decl
+		bodies.push(code.get(i).clone() if leaves.isCopied(decl) else ir.IrFunction.standIn(decl))
+	end 'functions'
+	return bodies
+end 'copiedBodies'
 
 // judgeLint gives the findings of the lint's rules that read the whole program, in a compile that checks their codes. The
 // verdicts on discarded results judge the modules that LintScope judges, by the effect facts of every module
@@ -1051,7 +1125,6 @@ end 'takeParse'
 
 // ColdScanItem holds the files and cold-scan outputs for one deferred library module.
 type ColdScanItem
-	var slot as Count
 	var module as LibraryModuleFiles
 	var words as ast.StringList
 	var named as project.CountList
@@ -1061,8 +1134,8 @@ type ColdScanItem
 	var texts as project.SourceFileList
 	var namesRead as bool
 
-	static function make(slot Count, consumes module LibraryModuleFiles) returns ColdScanItem
-		return ColdScanItem{slot: slot, module: module, words: ast.StringList.create(0), named: project.CountList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), wordsHash: table.Digest.none(), texts: project.SourceFileList.create(0), namesRead: false}
+	static function make(consumes module LibraryModuleFiles) returns ColdScanItem
+		return ColdScanItem{module: module, words: ast.StringList.create(0), named: project.CountList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), wordsHash: table.Digest.none(), texts: project.SourceFileList.create(0), namesRead: false}
 	end 'make'
 end 'ColdScanItem'
 
@@ -1081,10 +1154,11 @@ function scanColdItem(mutates item ColdScanItem, heads project.LibraryHeads, mem
 	item.namesRead = true
 end 'scanColdItem'
 
-function scannedProduct(existing frozen with Product, consumes words ast.StringList, consumes named project.CountList, consumes qualifiers ast.StringList, consumes statics ast.StringList, namesRead bool, consumes wordsHash table.Digest) returns frozen with Product
-	var digests = existing.digests.clone()
-	if namesRead then digests.words = wordsHash
-	return freeze(Product.make(share(existing.model), inlineSource: share(existing.inlineSource), code: share(existing.code), restored: existing.restored, leaves: share(existing.leaves), verdicts: share(existing.verdicts), effects: share(existing.effects), references: share(existing.references), runtimeFacts: share(existing.runtimeFacts), entry: existing.entry, tests: existing.tests.clone(), digests: digests, functions: share(existing.functions), doneAgain: existing.doneAgain, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: existing.claims.clone(), parse: existing.parse.clone(), inactive: share(existing.inactive), moved: existing.moved, remade: existing.remade, remadeReason: existing.remadeReason.clone()))
+// scannedProduct is existing with what scan read of the files of its module.
+function scannedProduct(existing frozen with Product, consumes scan ColdScanItem) returns frozen with Product
+	var product = thaw(existing)
+	product.takeScan(scan)
+	return freeze(product)
 end 'scannedProduct'
 
 // scanProjectTask scans every deferred library module once (from the library names index if present, else from its files in
@@ -1099,29 +1173,25 @@ function scanProjectTask(c Compile, memory frozen with project.SourceFiles, muta
 		for slot in 0 upto c.compiled.count() 'modules'
 			if not c.laterAt(slot) then continue 'modules'
 			let m = c.compiled.moduleAt(slot)
-			var words = ast.StringList.create(0)
-			var named = project.CountList.create(0)
-			var namesRead = false
-			var wordsHash = table.Digest.none()
+			var item = ColdScanItem.make(LibraryModuleFiles.make(m, files: ast.StringList.create(0)))
 			let ordinal = libraryOrdinal(c, m: m)
 			if ordinal < c.index.modules.count() 'found'
 				let entry = c.index.modules.get(ordinal)
-				words = entry.words.clone()
+				item.words = entry.words.clone()
 				for n in entry.named 'named'
-					named.push(libraryModuleAt(c, ordinal: n))
+					item.named.push(libraryModuleAt(c, ordinal: n))
 				end 'named'
-				wordsHash = wordsDigest(words)
-				namesRead = true
+				item.wordsHash = wordsDigest(item.words)
+				item.namesRead = true
 			end 'found'
-			let product = scannedProduct(known.at(slot), words: words, named: named, qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), namesRead: namesRead, wordsHash: wordsHash)
-			known.put(slot, given: Option.some(product), stamps: stamps)
+			known.put(slot, given: Option.some(scannedProduct(known.at(slot), scan: item)), stamps: stamps)
 		end 'modules'
 		return
 	end 'indexed'
 	var items as Array with ColdScanItem
 	items = Array.create(0)
 	for module in c.libraryFiles 'collect'
-		if c.compiled.compiles(module.place) then items.push(ColdScanItem.make(c.compiled.slotOf(module.place), module: module.clone()))
+		if c.compiled.compiles(module.place) then items.push(ColdScanItem.make(module.clone()))
 	end 'collect'
 	if timing.shares.apart(table.SharedWork.scanning, count: items.count()) 'apart'
 		let heads = share(c.heads)
@@ -1133,35 +1203,39 @@ function scanProjectTask(c Compile, memory frozen with project.SourceFiles, muta
 			scanColdItem(item, heads: c.heads, memory: memory)
 		end 'each'
 	end 'alone'
-	commitColdScans(items, known: known, stamps: stamps, scannedTexts: scannedTexts)
+	commitColdScans(c, items: items, known: known, stamps: stamps, scannedTexts: scannedTexts)
 end 'scanProjectTask'
 
-function commitColdScans(mutates items Array with ColdScanItem, mutates known Known, mutates stamps KnownStamps, mutates scannedTexts Array with project.SourceFileList)
+function commitColdScans(c Compile, mutates items Array with ColdScanItem, mutates known Known, mutates stamps KnownStamps, mutates scannedTexts Array with project.SourceFileList)
 	for item in items.drain() 'commit'
-		try scannedTexts.set(item.slot, value: item.texts) otherwise panic("scannedTexts: index out of range")
-		let product = scannedProduct(known.at(item.slot), words: item.words, named: item.named, qualifiers: item.qualifiers, statics: item.statics, namesRead: item.namesRead, wordsHash: item.wordsHash)
-		known.put(item.slot, given: Option.some(product), stamps: stamps)
+		var scan = item
+		let slot = c.compiled.slotOf(scan.module.place)
+		try scannedTexts.set(slot, value: exchange(scan.texts, value: project.SourceFileList.create(0))) otherwise panic("scannedTexts: index out of range")
+		known.put(slot, given: Option.some(scannedProduct(known.at(slot), scan: scan)), stamps: stamps)
 	end 'commit'
 end 'commitColdScans'
 
 // newlyReachedLibraryOrder computes once the library modules newly reached after program parses (excluding reachedAlways,
 // which already parsed alongside the program), including kept library modules whose parse errors replay.
 function newlyReachedLibraryOrder(c Compile, known Known) returns check.ModuleOrder
-	let reached = reachedLibrary(c, known: known)
-	let library = modulesMarked(independentOrder(c), marks: c.libraryLater, marked: true)
-	var newlyReached = check.ModuleOrder.create(0)
-	for module in library 'library'
-		let m = ast.modIndex(module)
-		if c.heads.reachedAlways().holds(m) then continue 'library'
-		if not c.compiled.compiles(m) 'kept'
-			newlyReached.push(module)
-			continue 'library'
-		end 'kept'
-		let slot = c.compiled.slotOf(m)
-		if (try reached.get(slot) otherwise panic("driver: a slot past the compile's modules")) then newlyReached.push(module)
-	end 'library'
-	return newlyReached
+	var reached = reachedLibrary(c, known: known)
+	match c.heads.reachedAlways() 'core'
+		some(core) then try reached.set(core, value: false) otherwise panic("driver: the core is no module of the compile")
+		none then break
+	end 'core'
+	return laterOrder(c, among: reached)
 end 'newlyReachedLibraryOrder'
+
+// laterOrder is, in the order of the compile's modules, those of the library that have tasks: every kept one, whose errors replay,
+// and of those that the compile compiles the ones that among marks, by module.
+function laterOrder(c Compile, among Placed) returns check.ModuleOrder
+	var order = check.ModuleOrder.create(0)
+	for module in modulesMarked(independentOrder(c), marks: c.libraryLater, marked: true) 'library'
+		let m = ast.modIndex(module)
+		if not c.compiled.compiles(m) or (try among.get(m) otherwise panic("driver: a module past the compile's")) then order.push(module)
+	end 'library'
+	return order
+end 'laterOrder'
 
 // extendReachedGraph computes the newly reached library modules once, collects their ModuleWorks (taking homes out of p and
 // attaching any cold-scanned file texts), marks them stationed in graph, and appends their parse tasks, parsed, program
@@ -1193,72 +1267,64 @@ end 'takeReachedWork'
 // modules whose resolve errors replay.
 function resolvedLibraryOrder(c Compile, known Known, stationed Placed) returns check.ModuleOrder
 	let view = taskView(c, known: known, reader: "the resolveSet", held: ast.noneSlot, stage: Stage.resolveSet)
-	let resolves = resolvedLibrarySet(c, p: view, known: known)
-	let library = modulesMarked(independentOrder(c), marks: c.libraryLater, marked: true)
-	var toResolve = check.ModuleOrder.create(0)
-	for module in library 'library'
-		let m = ast.modIndex(module)
-		if not c.compiled.compiles(m) 'kept'
-			toResolve.push(module)
-			continue 'library'
-		end 'kept'
-		if not (try resolves.get(m) otherwise panic("resolves: index out of range")) then continue 'library'
-		if not (try stationed.get(m) otherwise panic("stationed: index out of range")) then continue 'library'
-		toResolve.push(module)
-	end 'library'
-	return toResolve
+	var resolves = resolvedLibrarySet(c, p: view, known: known)
+	for (m, has) in stationed.enumerated() 'stationless'
+		if not has then try resolves.set(m as Count, value: false) otherwise panic("resolves: index out of range")
+	end 'stationless'
+	return laterOrder(c, among: resolves)
 end 'resolvedLibraryOrder'
 
-// reachedLibrary are, by slot, the library modules that the program reaches: the one reached whatever it writes
+// reachedLibrary are, by module, the library modules that the program reaches: the one reached whatever it writes
 // (project.LibraryHeads.reachedAlways), as is a module that was not scanned, each module that the kept check read, each module
 // one of whose words the program writes, each that a module of the program needs though it writes no word of it
 // (ast.UnwrittenNeed), and what those may name, to the end. This is the one rule of what a program reaches of the library,
-// whether the scans read the files or the cache's index: only what it holds has tasks, so it holds every module that a resolve
-// may name.
+// whether the scans read the files or the cache's index, and whether the compile compiles the library or runs on one compiled
+// before it: only what it holds has tasks, so it holds every module that a resolve may name (holdToReach).
 function reachedLibrary(c Compile, known Known) returns Placed
 	let written = scannedWords(c, known: known, ofLibrary: false)
-	var reached = Placed.create(0)
-	for _ in 0 upto known.count() 'none'
-		reached.push(false)
-	end 'none'
+	var reached = Placed.filled(c.compiled.moduleCount(), value: false)
 	match c.heads.reachedAlways() 'core'
-		some(core) then try reached.set(c.compiled.slotOf(core), value: true) otherwise panic("driver: the core is no module of the compile")
+		some(core) then try reached.set(core, value: true) otherwise panic("driver: the core is no module of the compile")
 		none then break
 	end 'core'
-	for forced in c.heads.modulesAt(c.options.reachesAlso) 'forced'
-		try reached.set(c.compiled.slotOf(forced), value: true) otherwise panic("driver: a module the retry reaches is no module of the compile")
-	end 'forced'
-	for read in readByKeptCheck(c) 'read'
-		try reached.set(c.compiled.slotOf(read), value: true) otherwise panic("driver: a module the kept check read is no module of the compile")
-	end 'read'
-	var slot = 0 as Count
-	for knownSlot in 0 upto known.count() 'written'
-		let product = known.at(knownSlot)
-		if c.laterAt(slot) and (not product.namesRead or writesAny(product.words, written: written, libraryTier: c.stagedInLibrary)) 'reached'
-			try reached.set(slot, value: true) otherwise panic("driver: a slot past the compile's modules")
+	_ = reachNew(reached, modules: c.heads.modulesAt(c.options.reachesAlso))
+	_ = reachNew(reached, modules: readByKeptCheck(c))
+	for m in 0 upto c.compiled.moduleCount() 'written'
+		if not c.passes(m) then continue 'written'
+		let product = productOf(c, known: known, m: m)
+		if not c.ofLibrary(m) 'program'
+			_ = reachNew(reached, modules: product.named)
+		end 'program' else if not product.namesRead or writesAny(product.words, written: written, libraryTier: c.stagedInLibrary) 'reached'
+			try reached.set(m, value: true) otherwise panic("driver: a module past the compile's")
 		end 'reached'
-		if not c.laterAt(slot) then _ = reachNew(c, reached: reached, modules: product.named)
-		slot = table.successor(slot)
 	end 'written'
 	// The qualifiers' edges are looked up only where a scan found qualifiers: a compile that read the index has them among the
-	// names already.
+	// names already, and so has a library compiled before the program (scannedLibrary).
 	let byWord = libraryWordSlots(c, known: known)
 	var grew = true
 	while grew 'closure'
 		grew = false
-		slot = 0
-		for knownSlot in 0 upto known.count() 'modules'
-			let product = known.at(knownSlot)
-			let isReached = try reached.get(slot) otherwise panic("driver: a slot past the compile's modules")
-			if isReached and c.laterAt(slot) 'reached'
-				if reachNew(c, reached: reached, modules: product.named) then grew = true
-				if not product.qualifiers.isEmpty() and byWord.count() > 0 and reachNew(c, reached: reached, modules: qualifiedModules(c, byWord: byWord, product: product, own: c.compiled.moduleAt(slot))) then grew = true
-			end 'reached'
-			slot = table.successor(slot)
+		for m in 0 upto c.compiled.moduleCount() 'modules'
+			if not (try reached.get(m) otherwise panic("driver: a module past the compile's")) or not c.ofLibrary(m) then continue 'modules'
+			let product = productOf(c, known: known, m: m)
+			if reachNew(reached, modules: product.named) then grew = true
+			if not product.qualifiers.isEmpty() and byWord.count() > 0 and reachNew(reached, modules: qualifiedModules(byWord, named: product.named, qualifiers: product.qualifiers, own: m)) then grew = true
 		end 'modules'
 	end 'closure'
 	return reached
 end 'reachedLibrary'
+
+// reachedOfReady is, by module, whether the program holds it (ast.ProjectNames.reaching), and empty where it holds every module: of a
+// library compiled before the program, whose modules are all there, it holds those that it reaches alone, which are those that a
+// compile of the library with the program has parsed when the names are made.
+function reachedOfReady(c Compile, known Known) returns Placed
+	if not c.onLibrary() then return Placed.create(0)
+	var held = reachedLibrary(c, known: known)
+	for m in 0 upto held.count() 'others'
+		if not c.isReady(m) then held.set(m, value: true)
+	end 'others'
+	return held
+end 'reachedOfReady'
 
 // readByKeptCheck are the library modules this compile compiles again that the check it keeps modules of read the text of.
 // What a kept module reaches of the library is among them, and no scan of this compile reads a kept module's words to reach
@@ -1275,13 +1341,12 @@ function readByKeptCheck(c Compile) returns project.CountList
 end 'readByKeptCheck'
 
 // reachNew marks reached each of the modules, and says whether any was not reached before.
-function reachNew(c Compile, mutates reached Placed, modules project.CountList) returns bool
+function reachNew(mutates reached Placed, modules project.CountList) returns bool
 	var grew = false
 	for named in modules 'edges'
-		let at = c.compiled.slotOf(named)
-		let seen = try reached.get(at) otherwise panic("driver: a slot past the compile's modules")
+		let seen = try reached.get(named) otherwise panic("driver: a module past the compile's")
 		if not seen 'new'
-			try reached.set(at, value: true) otherwise panic("driver: a slot past the compile's modules")
+			try reached.set(named, value: true) otherwise panic("driver: a module past the compile's")
 			grew = true
 		end 'new'
 	end 'edges'
@@ -1311,39 +1376,62 @@ typealias WordSlots = table.StringMap with project.CountList
 // static member (statics), the name a word stands for: the words that a qualifier can be.
 function libraryWordSlots(c Compile, known Known) returns WordSlots
 	var byWord = WordSlots.new()
-	var slot = 0 as Count
-	for knownSlot in 0 upto known.count() 'modules'
-		let product = known.at(knownSlot)
-		if c.laterAt(slot) 'library'
-			for word in product.statics 'words'
-				let name = project.nameOfWord(word)
-				var modules = project.CountList.create(0)
-				match consumes byWord.remove(name) 'seen'
-					some(earlier) then modules = earlier
-					none then break
-				end 'seen'
-				modules.push(c.compiled.moduleAt(slot))
-				byWord.insert(name, value: modules)
-			end 'words'
-		end 'library'
-		slot = table.successor(slot)
+	for m in 0 upto c.compiled.moduleCount() 'modules'
+		if c.ofLibrary(m) then addWordSlots(byWord, statics: productOf(c, known: known, m: m).statics, m: m)
 	end 'modules'
 	return byWord
 end 'libraryWordSlots'
 
+function addWordSlots(mutates byWord WordSlots, statics ast.StringList, m Count)
+	for word in statics 'words'
+		let name = project.nameOfWord(word)
+		var modules = project.CountList.create(0)
+		match consumes byWord.remove(name) 'seen'
+			some(earlier) then modules = earlier
+			none then break
+		end 'seen'
+		modules.push(m)
+		byWord.insert(name, value: modules)
+	end 'words'
+end 'addWordSlots'
+
 // qualifiedModules are the modules of the library that a module of it may name, own, the module itself, aside: those its source names
 // (Product.named), and those whose extensions add a static member to a type they do not declare that it writes after the
 // type's name (Product.qualifiers, project.staticWord), as maxon's library, one program, reaches them.
-function qualifiedModules(c Compile, byWord WordSlots, product Product, own Count) returns project.CountList
-	var modules = product.named.clone()
-	for qualifier in product.qualifiers 'qualifiers'
-		let named = try byWord.get(qualifier) otherwise continue 'qualifiers'
-		for m in named 'modules'
+function qualifiedModules(byWord WordSlots, named project.CountList, qualifiers ast.StringList, own Count) returns project.CountList
+	var modules = named.clone()
+	for qualifier in qualifiers 'qualifiers'
+		let adding = try byWord.get(qualifier) otherwise continue 'qualifiers'
+		for m in adding 'modules'
 			if m != own and not modules.contains(m) then modules.push(m)
 		end 'modules'
 	end 'qualifiers'
 	return modules
 end 'qualifiedModules'
+
+// scannedLibrary are the scans of the files of each module of the library that files lists, whose text memory holds, in that order,
+// each with the modules that its qualifiers reach among those it names: what the reach of a program compiled on the library reads.
+function scannedLibrary(files LibraryFiles, heads frozen with project.LibraryHeads, consumes memory frozen with project.SourceFiles) returns Array with ColdScanItem
+	var items as Array with ColdScanItem
+	items = Array.create(0)
+	for module in files 'files'
+		items.push(ColdScanItem.make(module.clone()))
+	end 'files'
+	parallel item in items 'items'
+		scanColdItem(item, heads: heads, memory: memory)
+		item.texts = project.SourceFileList.create(0)
+	end 'items'
+	var byWord = WordSlots.new()
+	for item in items 'words'
+		addWordSlots(byWord, statics: item.statics, m: item.module.place)
+	end 'words'
+	for mutates item in items 'qualified'
+		item.named = qualifiedModules(byWord, named: item.named, qualifiers: item.qualifiers, own: item.module.place)
+		item.qualifiers = ast.StringList.create(0)
+		item.statics = ast.StringList.create(0)
+	end 'qualified'
+	return items
+end 'scannedLibrary'
 
 // addQualifiedModules adds to the modules that a module of the library names those that it reaches by a static member of
 // theirs that it writes after a type's name (qualifiedModules), once the scans of every module of the library are known, so that the resolve of the
@@ -1351,14 +1439,7 @@ end 'qualifiedModules'
 function addQualifiedModules(c Compile, known Known, mutates work ModuleWork)
 	if work.qualifiers.isEmpty() then return
 	let byWord = libraryWordSlots(c, known: known)
-	for qualifier in work.qualifiers 'qualifiers'
-		var slot as Count
-		if byWord.find(qualifier, slot: slot) 'word'
-			for m in byWord.valueAt(slot) 'modules'
-				if m != ast.modIndex(work.home.module) and not work.named.contains(m) then work.named.push(m)
-			end 'modules'
-		end 'word'
-	end 'qualifiers'
+	work.named = qualifiedModules(byWord, named: work.named, qualifiers: work.qualifiers, own: ast.modIndex(work.home.module))
 end 'addQualifiedModules'
 
 // writesAny is whether one of the words is among the written ones: a word of an export to the library alone only where the
@@ -1901,8 +1982,8 @@ function keepsChecked(c Compile, work ModuleWork) returns bool
 end 'keepsChecked'
 
 // inlineModule finds the leaves of module m, whose functions fns the optimizer has run on, and replaces the calls of leaves in
-// them: of its own, and of the modules it names (in p, the task's view) that this compile lowers, whose inline its own waited
-// for, and whose code and leaves it knows.
+// them: of its own, and of the modules it names (in p, the task's view) whose code and leaves the compile knows (productOf): those
+// that it lowers, whose inline its own waited for, and those of a library compiled before it.
 function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.ModuleState, m Count, known Known, mutates fns ir.IrFunctionList, mutates optimizer opt.Optimizer, mutates timing TaskTiming)
 	let preemptible = preemptibleFunctions(p, ms: ms, m: m, fns: fns)
 	var leaves = opt.Leaves.of(ast.moduleSlot(work.home.module))
@@ -1911,20 +1992,20 @@ function inlineModule(c Compile, mutates work ModuleWork, p ast.Project, ms ast.
 	var reached = ast.ModuleIndexes.create(0)
 	var pending = ast.ModuleIndexes.create(0)
 	pending.push(m)
-	ast.closeNamed(p, fence: c.compiled, pending: pending, places: places, reached: reached)
+	ast.closeNamed(p, fence: c, pending: pending, places: places, reached: reached)
 	_ = places.remove(m)
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
 	var theirLeaves as opt.LeavesList
 	theirLeaves = Array.create(0)
 	for d in reached 'modules'
-		let slot = c.compiled.slotOf(d)
-		lowered.push(share(known.at(slot).inlineSource))
+		let product = productOf(c, known: known, m: d)
+		lowered.push(share(product.inlineSource))
 		if p.moduleAt(d).tier.isRuntimeSource() and not p.moduleAt(m).tier.isRuntimeSource() 'preemptible'
 			// No leaf of the runtime's source is copied into a module whose functions the monitor may stop (opt.Preemptible).
 			theirLeaves.push(freeze(opt.Leaves.of(ast.moduleSlot(p.moduleAt(d).id))))
 		end 'preemptible' else 'kept'
-			theirLeaves.push(share(known.at(slot).leaves))
+			theirLeaves.push(share(product.leaves))
 		end 'kept'
 	end 'modules'
 	let named = opt.NamedModules.make(lowered, leaves: theirLeaves, places: places)
@@ -2203,6 +2284,7 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 		orders.push(orderInputsOf(c, p: view, m: m, plan: plan, nameIds: exchange(try nameIds.get(m) otherwise panic("nameIds: index out of range"), value: ast.NameIds.none()), refused: try refused.get(m) otherwise panic("refused: index out of range")))
 	end 'orders'
 	let reached = reachedModules(c, p: view)
+	if c.onLibrary() and broken.isEmpty() then holdToReach(c, p: view, known: known, reached: reached)
 	var plans = planModules(c, p: view, order: order, known: known, reached: reached, orders: orders)
 	let tables = tablesReached(view)
 	var parts = OrderParts.create(0)
@@ -2231,6 +2313,31 @@ function orderedOf(c Compile, view ast.Project, graph project.Graph, known Known
 	end 'first'
 	return ordered
 end 'orderedOf'
+
+// holdToReach stops the compiler where the program of the compile c names a module of the library compiled before it, directly or
+// through others (reached), that its reach leaves out (reachMiss). A compile that compiles its library has no task of such a module,
+// so it finds the names of it undeclared or meets a later fault; here every module of the library is there to be read, and only
+// this says that the program compiled alone would not have the module.
+function holdToReach(c Compile, p ast.Project, known Known, reached Placed)
+	match consumes reachMiss(c, p: p, known: known, reached: reached) 'miss'
+		some(said) then panic("driver: {said}")
+		none then return
+	end 'miss'
+end 'holdToReach'
+
+// reachMiss names the first module of the library compiled before the program that a module of the program, or one of the library that
+// the program names (reached), names, and that the program's reach (reachedLibrary) leaves out, or is none.
+function reachMiss(c Compile, p ast.Project, known Known, reached Placed) returns Option with String
+	for m in 0 upto c.compiled.moduleCount() 'modules'
+		if not known.names.inReach(m) or not (try reached.get(m) otherwise panic("reached: index out of range")) then continue 'modules'
+		for dep in p.resolutionAt(m).deps 'deps'
+			let d = ast.modIndex(dep.module)
+			if known.names.inReach(d) then continue 'deps'
+			return Option.some("the module {p.moduleAt(m).display()} names the library module {ast.libraryPathOf(p.moduleAt(d))}, which the reach of the program's words leaves out (reachedLibrary)")
+		end 'deps'
+	end 'modules'
+	return Option.none
+end 'reachMiss'
 
 // orderView is the project as the order reads it for module: as the module's own tasks read it, or, for a kept one, as the tasks
 // of the others do.
@@ -2485,23 +2592,19 @@ end 'modulesMarked'
 // tier is held to what the table of its entries says (holdRuntimeTier). It reads the project whole, which holds the modules'
 // homes while it runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the
 // cache holds, made, verified and held so with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
-// (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write ready's reported, the runtime's
-// products, before the program's. reached is what the order decided.
-function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModules, ready Ready, failedBefore bool, mutates errs diag.ErrorList) returns String
+// (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write the runtime's too, where its compile made
+// them. reached is what the order decided.
+function holdProgram(c Compile, p ast.Project, known Known, reached ReachedModules, failedBefore bool, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
 	if not failedBefore then checkRuntimeFunctions(p, compiled: remadeModules(c, known: known), system: c.options.target.system, errs: errs)
 	let refused = failedBefore or errs.count() > mark
-	judgeLint(c, p: p, known: known, reached: reached, earlier: ready.effects, refused: refused, errs: errs)
+	judgeLint(c, p: p, known: known, reached: reached, earlier: c.ready.effects, refused: refused, errs: errs)
 	if endsAtProgram(c.goal) or refused then return ""
 	let lowered = madeCode(known.products())
 	var irText = ""
-	if c.goal == Goal.executable and freshReports(c.options) 'reports'
-		var reports = ready.reported.clone()
-		reports.append(known.products())
-		if c.options.emitIr then writeIr(p, compiled: c.compiled, leading: ready.reported.count(), lowered: madeCode(reports), path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
-		if c.options.explainsInline then explainInlining(p, known: reports)
-	end 'reports'
-	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(p, compiled: c.compiled, leading: 0, lowered: lowered)
+	if c.goal == Goal.executable and c.options.emitIr then writeIr(c, p: p, known: known, reached: reached, path: "{c.output}{irExtension}", names: c.options.irFunctions, errs: errs)
+	if c.goal == Goal.executable and c.options.explainsInline then explainInlining(c, p: p, known: known, reached: reached)
+	if c.goal == Goal.executable and c.options.keepsIrText then irText = programIrText(c, p: p, known: known, modules: reportedModules(c, p: p, reached: reached, ofRuntime: false))
 	if makesCode(c.goal) and c.options.verifyIr 'verifyIr'
 		verifyIr(p, compiled: c.compiled, lowered: lowered)
 		if p.keepsSpans then verifySpans(p, lowered: lowered)
@@ -2536,20 +2639,39 @@ function remadeModules(c Compile, known Known) returns ast.CompiledSet
 	return ast.CompiledSet.of(remadeMarks(c.compiled, products: known.products()))
 end 'remadeModules'
 
-// madeCode is the code of each module of known, in order, and nothing for a module restored from the build cache, whose unit
-// the cache holds without its code.
+// madeCode is the code of each module of known, in order (codeOfProduct).
 function madeCode(known KnownProducts) returns opt.LoweredLists
 	var lowered as opt.LoweredLists
 	lowered = Array.create(0)
-	for k in 0 upto known.count() 'modules'
-		if known.get(k).restored 'restored'
-			lowered.push(freeze(ir.IrFunctionList.create(0)))
-		end 'restored' else 'made'
-			lowered.push(share(known.get(k).code))
-		end 'made'
+	for product in known 'modules'
+		lowered.push(codeOfProduct(product))
 	end 'modules'
 	return lowered
 end 'madeCode'
+
+// codeOfProduct is the code of a module of the product product, and nothing for a module restored from the build cache, whose unit the
+// cache holds without its code.
+function codeOfProduct(product frozen with Product) returns frozen with ir.IrFunctionList
+	if product.restored then return freeze(ir.IrFunctionList.create(0))
+	return share(product.code)
+end 'codeOfProduct'
+
+// reportedModules are the modules of the program whose functions a report of them lists, in output order: those the compile compiles, those
+// that it reaches of a library compiled before it, whose compile must have kept their code, and, where ofRuntime says, a runtime
+// compiled before it that made its reports.
+function reportedModules(c Compile, p ast.Project, reached ReachedModules, ofRuntime bool) returns ast.ModuleIndexes
+	var modules = ast.ModuleIndexes.create(0)
+	for m in ast.modulesInOutputOrder(p) 'modules'
+		if c.isReady(m) 'library'
+			if not isReached(reached, m: m) then continue 'modules'
+			if c.ready.productAt(m).restored then panic("driver: a report of the functions of the program, whose library module {p.moduleAt(m).display()} was compiled before it and kept no code")
+		end 'library' else if not c.compiled.compiles(m) and not (ofRuntime and c.ready.reports(m)) 'other'
+			continue 'modules'
+		end 'other'
+		modules.push(m)
+	end 'modules'
+	return modules
+end 'reportedModules'
 
 // debugStreamNamesOf is the names of the calls of __DebugStream.nameId of every module of p, each once, in the order their
 // ids count them from 1: that of the modules that write them (ast.modulesInOutputOrder), which neither a schedule nor the
@@ -2573,7 +2695,7 @@ end 'debugStreamNamesOf'
 // name, and a source the debug info finds no longer as it was read, are errors of errs. It reads the project whole, which
 // holds the modules' homes. A compile that is done again (doneAgain) links nothing, and only the compile that is not writes
 // the executable, so one that then fails leaves the last one where it was.
-function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
+function linkUnits(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, sets delivered Option with ast.Delivery, mutates errs diag.ErrorList) returns backend.LinkFacts
 	delivered = Option.none
 	if c.goal != Goal.executable then panic("driver: a compile whose goal is {c.goal} links no executable")
 	if doneAgain(known) then return backend.LinkFacts.none()
@@ -2582,8 +2704,8 @@ function linkUnits(c Compile, mutates p ast.Project, consumes units backend.Unit
 		return backend.LinkFacts.none()
 	end 'unnamed'
 	let delivery = c.options.deliveryTo(c.output)
-	let options = linkOptionsOf(c, p: p, units: units)
-	let facts = backend.compileProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
+	let options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
+	let facts = backend.compileProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, delivery: delivery, version: c.options.productVersion)
 	delivered = Option.some(delivery)
 	pushLinkRefusals(errs, refused: facts.refused)
 	for path in facts.changedSources 'changed'
@@ -2600,7 +2722,7 @@ function pushLinkRefusals(mutates errs diag.ErrorList, refused ast.StringList)
 end 'pushLinkRefusals'
 
 // linkOptionsOf are the options of the entry and the link of the program of the compile c, of the project p and its modules' units.
-function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns backend.RuntimeOptions
+function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList, known Known, reached ReachedModules) returns backend.RuntimeOptions
 	// --sanitize reports a box still live at the end of the program as a leak, which only the entry's check at exit finds.
 	var options = backend.RuntimeOptions.make(c.options.checksLiveness())
 	options.countsInstanceCopies = c.options.timings
@@ -2609,15 +2731,37 @@ function linkOptionsOf(c Compile, p ast.Project, units backend.UnitList) returns
 	options.honoursHashEnvironment = c.options.honoursHashEnvironment
 	options.attachable = c.options.attachable
 	options.keepsEntryChecks = c.options.runtimeSwitches.keepsEntryChecks
-	options.moduleOrder = ast.modulesInOutputOrder(p)
+	let parsed = parsedModules(p, known: known)
+	options.moduleOrder = linkedModules(c, parsed: parsed, reached: reached)
+	options.parsedModules = parsed.clone()
 	if c.options.debugStream then options.debugStreamNames = ir.debugStreamNameBlob(debugStreamNamesOf(p))
-	options.servesForeign = declaresForeign(p) or testOpensForeign(p, units: units)
+	options.servesForeign = declaresForeign(p, modules: parsed) or testOpensForeign(p, units: units)
 	return options
 end 'linkOptionsOf'
 
-// declaresForeign is whether a module of the project declares a foreign type, whose worker is the program's own image.
-function declaresForeign(p ast.Project) returns bool
-	for m in 0 upto p.moduleCount() 'modules'
+// parsedModules are the modules of p that a compile which compiles its library would have parsed, in output order: every module
+// but those of a library compiled before the program that the program does not reach (reachedLibrary).
+function parsedModules(p ast.Project, known Known) returns ast.ModuleIndexes
+	var parsed = ast.ModuleIndexes.create(0)
+	for m in ast.modulesInOutputOrder(p) 'modules'
+		if known.names.inReach(m) then parsed.push(m)
+	end 'modules'
+	return parsed
+end 'parsedModules'
+
+// linkedModules are those of parsed whose units the link lays out: of a library compiled before the program, whose units are all
+// ready, those that the program names (reached), as a compile that compiles its library emits the units of those alone.
+function linkedModules(c Compile, parsed ast.ModuleIndexes, reached ReachedModules) returns ast.ModuleIndexes
+	var linked = ast.ModuleIndexes.create(0)
+	for m in parsed 'modules'
+		if not c.isReady(m) or isReached(reached, m: m) then linked.push(m)
+	end 'modules'
+	return linked
+end 'linkedModules'
+
+// declaresForeign is whether one of modules of p declares a foreign type, whose worker is the program's own image.
+function declaresForeign(p ast.Project, modules ast.ModuleIndexes) returns bool
+	for m in modules 'modules'
 		if ast.declaresForeign(p.moduleAt(m).decls, kind: ast.ForeignKind.library) then return true
 	end 'modules'
 	return false
@@ -2635,17 +2779,24 @@ function testOpensForeign(p ast.Project, units backend.UnitList) returns bool
 end 'testOpensForeign'
 
 // linkImage links the modules' units with the ready ones in memory, as the machine model runs the program, beside the code that
-// each module's unit was made of (madeCode), or none, with the errors in errs, of a program that the link refuses. A module that the build
+// each module's unit was made of (productOf), in module order, or none, with the errors in errs, of a program that the link refuses. A module that the build
 // cache restored has none, so the compile uses no cache.
-function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, ready frozen with backend.UnitList, known Known, mutates errs diag.ErrorList) returns Option with ModelImage
+function linkImage(c Compile, mutates p ast.Project, consumes units backend.UnitList, known Known, reached ReachedModules, mutates errs diag.ErrorList) returns Option with ModelImage
 	if c.goal != Goal.image then panic("driver: a compile whose goal is {c.goal} links no image for the model")
 	if c.cache.enabled() then panic("driver: an image for the model is linked by a compile that uses the build cache, whose restored modules hold no code")
-	var options = linkOptionsOf(c, p: p, units: units)
+	var options = linkOptionsOf(c, p: p, units: units, known: known, reached: reached)
 	options.forModel = true
-	let linked = backend.linkProgram(p, modules: units, ready: ready, entry: entryOf(known), options: options, mapsSymbols: false, describes: true)
+	let linked = backend.linkProgram(p, modules: units, ready: c.ready.units, entry: entryOf(known), options: options, mapsSymbols: false, describes: true)
 	pushLinkRefusals(errs, refused: linked.refused)
 	if linked.refused.count() > 0 then return Option.none
-	return Option.some(ModelImage.make(linked, lowered: madeCode(known.products())))
+	var lowered as opt.LoweredLists
+	lowered = Array.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		let product = productOf(c, known: known, m: m)
+		if product.restored then panic("driver: an image for the model of a program whose module {p.moduleAt(m).display()} was compiled before it and kept no code")
+		lowered.push(share(product.code))
+	end 'modules'
+	return Option.some(ModelImage.make(linked, lowered: lowered))
 end 'linkImage'
 
 // placeLinked places the files that linkUnits made, which the compile's caller does once the compile's measurements have ended

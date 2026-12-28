@@ -1,0 +1,34 @@
+// By hand, since it compiles the whole standard library for a run of its own, which takes seconds.
+
+// ownBytesSource prints a number made of every byte of its own executable, so that what it prints is another where the
+// executable is.
+let ownBytesSource = "typealias Mixed = int(0 to 1000002)\n\nfunction main() returns ExitCode\n\tlet own = try Process.executablePath() otherwise return 1\n\tlet bytes = try File.readBinary(own) otherwise return 2\n\tif own.path.hash() == 0 then return 3\n\tvar mixed = 7 as Mixed\n\tfor byte in bytes 'bytes'\n\t\tmixed = (mixed * 131 + byte) mod 1000003\n\tend 'bytes'\n\tprint(\"mixed \{mixed\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'the rerun line of a case that fails on a shared library gives the failure of the run'
+	var made = TestDirectory.make("shared-bytes", of: "rerun")
+	let parsed = parsedCase("own", directives: "", source: ownBytesSource, blocks: "```exitcode\n0\n```\n```stdout\nanother\n```\n")
+	let file = writtenHere(made, name: "s.md", text: parsed.text)
+	var corpus = CorpusOptions.new(made.process.options(project.findHome()))
+	corpus.runtimeSwitches.poisonsFreed = true
+	corpus.comparesAlone = true
+	corpus.pins = HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName)
+	var errs = diag.ErrorList.create(0)
+	let shared = specRuntime(corpus, all: [Job.spec(jobOf("s.md: own", test: parsed.test))], files: [SpecFile.make(parsed.text.clone(), stem: "s", directory: ".")], cacheDir: corpus.base.cacheDir, traces: false, sanitizes: false, errs: errs)
+	requireClean(errs, what: "the shared runtime")
+	if not shared.library.isSome() then panic("sharedbytes: a run that compares makes no shared build for its one case")
+	let runtimes = sharingRuntimes(made, shared: shared)
+	let exe = stagedExecutable(made.path, name: "0", target: hostTarget())
+	let pending = match consumes stagedCase(runtimes, parsed: parsed, exe: exe, options: corpus) 'staged'
+		done(result) gives panic("sharedbytes: the case ended as it was staged: {result.detail}")
+		needsRun(run) gives run
+	end 'staged'
+	let result = match consumes pending 'pending'
+		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s", directory: "."), options: corpus, sanitizedExe: exe)
+		corpus(_) gives panic("sharedbytes: a spec test is staged as a program of the corpus")
+	end 'pending'
+	if result.outcome != TestOutcome.testFailed then panic("sharedbytes: the case passes")
+	let words = specRerunWords(jobOf("s.md: own", test: parsed.test), rerun: [commandline.specTestCommandName.clone()], file: file)
+	let again = compilerStdout(words, pins: corpus.pins)
+	made.ended()
+	if not again.contains(result.detail) then panic("sharedbytes: the case fails on the shared library with\n{result.detail}\nand its rerun prints\n{again}")
+end 'the rerun line of a case that fails on a shared library gives the failure of the run'

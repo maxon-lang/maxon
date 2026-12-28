@@ -196,11 +196,10 @@ type PausedReach
 end 'PausedReach'
 
 // ProjectStation is the service of the project, whose state is the project, with the modules' homes while a task of the project that
-// reads it whole runs, the units that the program is linked with (ready), the gates of the tasks of the project, and, by task,
+// reads it whole runs, the gates of the tasks of the project, and, by task,
 // what became of every task and the errors it found.
 service ProjectStation has stopPolicy Drain
 	var p as ast.Project
-	var ready as frozen with Ready
 	// errs are the errors found before the compile began (earlier of them), and the compile's when it ends.
 	var errs as diag.ErrorList
 	var earlier as Count
@@ -237,7 +236,7 @@ service ProjectStation has stopPolicy Drain
 	// pending are the files the link made, which finishCompile places once the compile's measurements have ended.
 	var pending as Option with backend.PendingDelivery
 
-	static function create(consumes p ast.Project, consumes ready frozen with Ready, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Signal.handle, consumes timings Timings) returns Self
+	static function create(consumes p ast.Project, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes homeOut Placed, consumes activeStations Array with Station.handle, consumes wake Signal.handle, consumes timings Timings) returns Self
 		var units = backend.UnitList.create(0)
 		for _ in 0 upto modules 'modules'
 			units.push(backend.CodeUnit.new())
@@ -247,7 +246,7 @@ service ProjectStation has stopPolicy Drain
 		scannedTexts = Array.create(0)
 		var pendingRequests as Array with StationRequest
 		pendingRequests = Array.create(0)
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: Option.none, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
+		return Self{p: p, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homeOut: homeOut, scannedTexts: scannedTexts, activeStations: activeStations, wake: wake, pendingRequests: pendingRequests, paused: Option.none, timings: timings, orderParts: OrderParts.create(0), stale: project.CountList.create(0), endedAtOrder: false, reached: Option.none, ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none, pending: Option.none}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -479,7 +478,7 @@ service ProjectStation has stopPolicy Drain
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, ready: ready, failedBefore: failedBefore, errs: found)
+			program then _ = holdProgram(ctx.compile, p: p, known: known, reached: reached, failedBefore: failedBefore, errs: found)
 			link then self.linkOrDrop(ctx.compile, known: known, found: found)
 			kept then return
 		end 's'
@@ -491,7 +490,7 @@ service ProjectStation has stopPolicy Drain
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
 		var placed as Option with ast.Delivery
-		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known, delivered: placed, errs: found)
+		var linked = linkUnits(c, p: p, units: made, known: known, reached: reached, delivered: placed, errs: found)
 		self.delivered = placed
 		self.pending = backend.takePending(linked.pending)
 		timings.addLink(linked)
@@ -501,7 +500,7 @@ service ProjectStation has stopPolicy Drain
 	// of the compile. Each is reported at once, except where the compile's end is a verdict, which takes them undelivered: then
 	// they are given, and none are where they were reported.
 	function endedTimings(mutates self, ctx frozen with Context, shown bool) returns TimingReports
-		var reports = ready.timed.clone()
+		var reports = ctx.compile.ready.timed.clone()
 		if shown and timings.enabled then reports.push(timingReportOf(exchange(timings, value: Timings.off()), options: ctx.compile.options, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
 		if ctx.compile.taker.takesVerdict() then return reports
 		reportTimings(reports, errs: errs)
@@ -777,7 +776,6 @@ type PreparedCompile
 	var homeOut as Placed
 	var known as Known
 	var memory as project.SourceFiles
-	var ready as frozen with Ready
 	var errs as diag.ErrorList
 	var trace as Trace
 	var makesProgram as bool
@@ -785,8 +783,8 @@ type PreparedCompile
 	// testsBesideSources is PathBuild's, which the discovery before the preparation tells.
 	var testsBesideSources as bool
 
-	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with Option with ModuleWork, consumes homeOut Placed, consumes known Known, consumes memory project.SourceFiles, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
-		return PreparedCompile{p: p, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false}
+	static function make(consumes p ast.Project, consumes c Compile, consumes graph TaskGraph, consumes works Array with Option with ModuleWork, consumes homeOut Placed, consumes known Known, consumes memory project.SourceFiles, consumes errs diag.ErrorList, consumes trace Trace, makesProgram bool, consumes stop Option with projectfile.StopRequest.handle) returns PreparedCompile
+		return PreparedCompile{p: p, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop, testsBesideSources: false}
 	end 'make'
 
 	// root is the root of the project the compile compiles.
@@ -824,7 +822,7 @@ type PreparedCompile
 		if c.options.measuresCompile() then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: c.options.checkedKeptBefore)
 		let modules = c.compiled.count()
 		var signal = spawn Signal.create()
-		let project = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
+		let project = spawn ProjectStation.create(p, errs: errs, makesProgram: makesProgram, modules: modules, homeOut: homeOut, activeStations: active, wake: signal.handle, timings: timings)
 		match stop 'stop'
 			some(request) then request.notifyStopped(project.handle.post(ProjectStation.Message.stopAsked))
 			none then break 'stop'
@@ -858,7 +856,7 @@ function prepareCompile(consumes p ast.Project, consumes memory project.SourceFi
 	end 'goal'
 	var held = p
 	let stop = stopOf(taker)
-	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: taker, keeping: keeping)
+	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, ready: ready, taker: taker, keeping: keeping)
 	let stationed = initialStationed(c, from: Stage.parse)
 	var graph = TaskGraph.of(c.compiled, stationed: stationed)
 	startGraph(graph, c: c, from: Stage.parse)
@@ -876,7 +874,7 @@ function prepareCompile(consumes p ast.Project, consumes memory project.SourceFi
 		end 'deferred'
 	end 'modules'
 	let known = startedKnown(c, p: held, works: works)
-	return PreparedCompile.make(held, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
+	return PreparedCompile.make(held, c: c, graph: graph, works: works, homeOut: homeOut, known: known, memory: memory, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
 end 'prepareCompile'
 
 // spawnInitialStation spawns a Station for an initially stationed module work and records its handle and owner.

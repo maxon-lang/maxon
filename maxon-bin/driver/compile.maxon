@@ -325,13 +325,18 @@ function runtimeFor(mutates p ast.Project, path String, output String, options O
 	return Ready.none()
 end 'runtimeFor'
 
-// Ready is what a compile takes from the compiles before it: the units it links with, and the runtime's products where the
-// runtime's compile made the reports of every function (freshReports), which the program's reports write first, and the
-// settled effect summaries of the modules those units were made of, where their compile checked the lint tier, which the
-// lint's verdicts on the program's discarded results read (judgeLint).
+// Ready is what a compile takes from the compiles before it, of the runtime or of the runtime and the library, whose modules are the
+// first of its project: the units it links with; the modules' products (Product.readied), which a program's compile reads
+// (productOf) as it reads those of the modules that it compiles; and the settled effect summaries of the modules those units were
+// made of, where their compile checked the lint tier, which the lint's verdicts on the program's discarded results read (judgeLint).
 type Ready
 	var units as frozen with backend.UnitList
-	var reported as KnownProducts
+	// products are by module: of a module of the library what the inline of a program that names it reads, and the words and the names
+	// that the program's reach reads, with none of its code (Product.restored); of the runtime, whose leaves no program takes, its code
+	// and verdicts where its compile made the reports of every function (freshReports). They are none where neither has any.
+	var products as KnownProducts
+	// libraryWords are the names of the words of every module of the library among products (libraryWords).
+	var libraryWords as frozen with WordSet
 	var effects as frozen with opt.SettledEffects
 	// reads are the runtime's files that its compile, or the digest of its source that found its code in the build cache, read,
 	// which a build's record holds (BuildPlan).
@@ -339,20 +344,14 @@ type Ready
 	// timed is the report of the runtime's compile's timings, which the program's compile reports before its own (reportTimings).
 	var timed as TimingReports
 
-	static function make(consumes units frozen with backend.UnitList, consumes reported KnownProducts) returns Ready
-		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0), timed: TimingReports.create(0)}
+	static function make(consumes units frozen with backend.UnitList, consumes products KnownProducts) returns Ready
+		return Ready{units: units, products: products, libraryWords: freeze(WordSet.new()), effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0), timed: TimingReports.create(0)}
 	end 'make'
 
-	// linking is what a compile that reports none of the earlier compiles' functions links with.
+	// linking is what a compile that knows nothing but the units of the earlier compiles' modules links with.
 	static function linking(consumes units frozen with backend.UnitList) returns frozen with Ready
-		return freeze(Ready.make(units, reported: KnownProducts.create(0)))
+		return freeze(Ready.make(units, products: KnownProducts.create(0)))
 	end 'linking'
-
-	// judgedBy is linking, for a compile whose lint judges its program by the settled effect summaries of the modules the units
-	// were made of.
-	static function judgedBy(consumes units frozen with backend.UnitList, consumes effects frozen with opt.SettledEffects) returns frozen with Ready
-		return freeze(Ready{units: units, reported: KnownProducts.create(0), effects: effects, reads: SourceReads.create(0), timed: TimingReports.create(0)})
-	end 'judgedBy'
 
 	// none is what a compile that links with nothing made before is given.
 	static function none() returns frozen with Ready
@@ -361,8 +360,44 @@ type Ready
 
 	// printed is this, for a compile after the one that printed timed.
 	function printed() returns frozen with Ready
-		return freeze(Ready{units: share(units), reported: reported.clone(), effects: share(effects), reads: reads.clone(), timed: TimingReports.create(0)})
+		return freeze(Ready{units: share(units), products: products.clone(), libraryWords: share(libraryWords), effects: share(effects), reads: reads.clone(), timed: TimingReports.create(0)})
 	end 'printed'
+
+	// takeLibrary makes the products, one for each module that the compile of the library made, those of every module of p, whose
+	// modules from first on are the library's and whose files' text memory holds.
+	function takeLibrary(mutates self, p ast.Project, first Count, consumes memory frozen with project.SourceFiles)
+		var ofLibrary = Placed.create(0)
+		for m in 0 upto p.moduleCount() 'modules'
+			ofLibrary.push(m >= first)
+		end 'modules'
+		var scans = scannedLibrary(libraryFilesOf(p, libraryLater: ofLibrary), heads: freeze(libraryHeads(p, ofLibrary: ofLibrary)), memory: memory)
+		var words = WordSet.new()
+		var made = KnownProducts.create(0)
+		for m in 0 upto first 'runtime'
+			made.push(freeze(Product.unmade(p.moduleAt(m).id)))
+		end 'runtime'
+		for scan in scans.drain() 'library'
+			let slot = try scan.module.place - first otherwise panic("driver: a module of the library ahead of it")
+			let compiled = try products.get(slot) otherwise panic("driver: a module of the library without its product")
+			for word in scan.words 'words'
+				addWord(words, word: project.nameOfWord(word))
+			end 'words'
+			var product = compiled.readied(p.moduleAt(scan.module.place).id, keepsCode: false)
+			product.takeScan(scan)
+			made.push(freeze(product))
+		end 'library'
+		products = made
+		libraryWords = freeze(words)
+	end 'takeLibrary'
+
+	function productAt(m Count) returns borrowed frozen with Product
+		return try products.get(m) otherwise panic("driver: module {m} is none of those compiled before the program")
+	end 'productAt'
+
+	// reports is whether the compile of module m made its reports, which its code stands beside (Product.readied).
+	function reports(m Count) returns bool
+		return m < products.count() and not self.productAt(m).restored
+	end 'reports'
 end 'Ready'
 
 // noReadyUnits are the units of a compile that links with nothing made before.
@@ -443,9 +478,9 @@ type SharedRuntime
 	end 'prepare'
 
 	// prepareFor is prepare with the builds of the library that enough of cases, the options of a run's compiles on the runtime,
-	// compile on (SharedBuilds.planned).
-	static function prepareFor(options Options, cases CaseOptions, mutates errs diag.ErrorList) returns SharedRuntime
-		let planned = SharedBuilds.planned(options, cases: cases)
+	// compile on, and where the run compares builds (compares) each that one of them does (SharedBuilds.planned).
+	static function prepareFor(options Options, cases CaseOptions, compares bool, mutates errs diag.ErrorList) returns SharedRuntime
+		let planned = SharedBuilds.planned(options, cases: cases, compares: compares)
 		return SharedRuntime.prepare(planned.options, staging: planned.staging, errs: errs)
 	end 'prepareFor'
 
@@ -523,21 +558,19 @@ type SharedRuntime
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
 	function readyFor(options Options) returns frozen with Ready
 		if not options.sharesLibrary then return Ready.linking(share(ready))
-		let build = self.sharedBuildOf(options)
-		return Ready.judgedBy(share(build.ready), effects: share(build.effects))
+		return share(self.sharedBuildOf(options).ready)
 	end 'readyFor'
 end 'SharedRuntime'
 
 // LibraryBuild is the standard library as SharedRuntime shares it: the project of the runtime and the library's modules after
 // it, compiled with the files of tests of the library module at the path module where it is not "" (project.addStagedTestFiles);
-// the code of the runtime and of those modules; their effect summaries, settled once from their facts where the options check
-// the lint tier, which a program linted on the library judges its discarded results by; the key that a program must match to
-// compile on it; and whether a module of the library writes a name of the debug stream (__DebugStream.nameId).
+// what a program compiled on it takes of the runtime and of those modules (Ready), their effect summaries settled once from their
+// facts where the options check the lint tier; the key that a program must match to compile on it; and whether a module of the
+// library writes a name of the debug stream (__DebugStream.nameId).
 type LibraryBuild
 	var module as String
 	var p as frozen with ast.Project
-	var ready as frozen with backend.UnitList
-	var effects as frozen with opt.SettledEffects
+	var ready as frozen with Ready
 	var key as SharedKey
 	var writesStreamNames as bool
 
@@ -561,17 +594,17 @@ type LibraryBuild
 		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptions, ready: Ready.linking(share(runtimeReady)), errs: errs)
 		timed.append(exchange(run.timed, value: TimingReports.create(0)))
 		if errs.count() > 0 then return Option.none
-		var ready = thaw(runtimeReady)
-		let made = exchange(run.made, value: backend.UnitList.create(0))
-		for unit in made 'units'
-			ready.push(unit.clone())
-		end 'units'
+		var units = thaw(runtimeReady)
+		units.append(exchange(run.made, value: backend.UnitList.create(0)))
+		var ready = Ready.make(backend.freezeUnits(units), products: exchange(run.products, value: KnownProducts.create(0)))
+		ready.takeLibrary(p, first: first, memory: freeze(memory))
+		ready.effects = freeze(opt.SettledEffects.of(run.effects))
 		var writesStreamNames = false
 		for m in first upto p.moduleCount() 'named'
 			if not p.resolutionAt(m).debugStreamNames.isEmpty() then writesStreamNames = true
 		end 'named'
 		ast.freezePrefix(p)
-		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: backend.freezeUnits(ready), effects: freeze(opt.SettledEffects.of(run.effects)), key: SharedKey.of(libraryOptions), writesStreamNames: writesStreamNames})
+		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), key: SharedKey.of(libraryOptions), writesStreamNames: writesStreamNames})
 	end 'prepare'
 end 'LibraryBuild'
 
@@ -627,9 +660,9 @@ type SharedKey
 		return SharedKey{inputs: CompileKeyInputs.make(library, target: library.target, runtime: KeyedRuntime.compiled), home: library.home.clone(), keepsLowered: library.keepsLowered}
 	end 'of'
 
-	// serves is whether a program compiled with program compiles on the build: the one predicate of sharing. A build holds the
-	// units of its modules alone, made with no option that no key holds and with no report: it gives no IR text, and their IR
-	// as lowered only where it kept it. A program on it links the build's runtime, which is the one its own home names where the
+	// serves is whether a program compiled with program compiles on the build: the one predicate of sharing. A build holds of its
+	// modules what a program links and inlines, made with no option that no key holds and with no report: it gives no IR text, as
+	// it keeps no code (Ready.products), and their IR as lowered only where it kept it. A program on it links the build's runtime, which is the one its own home names where the
 	// two name one runtime, and a tier copy of its own is another home.
 	function serves(program Options) returns bool
 		if refusesCache(program) or freshReports(program) or program.keepsIrText then return false
@@ -669,8 +702,11 @@ type SharedBuilds
 
 	// planned is the builds of a run that prepares its runtime with options, for the cases whose compiles are given each of
 	// cases: the plain build where at least sharedBuildFromCases of them compile on it (SharedKey.serves), and a module's where
-	// at least sharedStagedBuildFromCases do; each keeps the IR as lowered where one of them does.
-	static function planned(options Options, cases CaseOptions) returns SharedBuilds
+	// at least sharedStagedBuildFromCases do; each keeps the IR as lowered where one of them does. A run that compares builds
+	// (compares) makes each for one case: it would otherwise compare nothing of a run of few, and pass.
+	static function planned(options Options, cases CaseOptions, compares bool = false) returns SharedBuilds
+		let plainFrom = 1 as Count if compares else sharedBuildFromCases
+		let stagedFrom = 1 as Count if compares else sharedStagedBuildFromCases
 		var build = options.clone()
 		for program in cases 'keeps'
 			if program.keepsLowered then build.keepsLowered = true
@@ -703,12 +739,12 @@ type SharedBuilds
 				let counted = staged.getOr(module, fallback: 0 as Count)
 				if not holdsLibraryModule(library, path: module) or not holdsStagedTests(library, module: module) 'testless'
 					plain = offsetBy(plain, by: counted)
-				end 'testless' else if counted >= sharedStagedBuildFromCases 'enough'
+				end 'testless' else if counted >= stagedFrom 'enough'
 					staging.push(module.clone())
 				end 'enough'
 			end 'modules'
 		end 'staged'
-		build.sharesLibrary = plain >= sharedBuildFromCases
+		build.sharesLibrary = plain >= plainFrom
 		return SharedBuilds{options: build, staging: staging}
 	end 'planned'
 end 'SharedBuilds'
@@ -992,7 +1028,7 @@ function prepareRuntime(mutates p ast.Project, options Options, mutates walk pro
 	let first = p.moduleCount()
 	let refused = errs.count()
 	project.discoverRuntime(p, walk: walk, errs: errs)
-	if errs.count() > refused then return Ready.make(freeze(backend.UnitList.create(0)), reported: KnownProducts.create(0))
+	if errs.count() > refused then return Ready.make(noReadyUnits(), products: KnownProducts.create(0))
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
 		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
@@ -1034,7 +1070,7 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 	end 'unit'
 	p.moduleToChange(0).sourceDigest = digest
 	p.moduleToChange(0).anchors = freeze(ast.AnchorTable.placed(units.last().shellAnchors.clone()))
-	var ready = Ready.make(backend.freezeUnits(units), reported: KnownProducts.create(0))
+	var ready = Ready.make(backend.freezeUnits(units), products: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
 	p.moduleToChange(0).fileDigests = freeze(fileDigests)
 	return Option.some(ready)
@@ -1061,7 +1097,13 @@ end 'runtimeOptionsOf'
 function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
 	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
 	if errs.count() > 0 then locateAuthoredErrors(p, errs: errs)
-	var ready = Ready.make(backend.freezeUnits(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: KnownProducts.create(0)))
+	var products = KnownProducts.create(0)
+	if freshReports(options) 'reports'
+		for product in run.products 'modules'
+			products.push(freeze(product.readied(p.moduleAt(products.count()).id, keepsCode: true)))
+		end 'modules'
+	end 'reports'
+	var ready = Ready.make(backend.freezeUnits(exchange(run.made, value: backend.UnitList.create(0))), products: products)
 	ready.timed = exchange(run.timed, value: TimingReports.create(0))
 	for work in run.work 'modules'
 		match work 'held'
@@ -1430,64 +1472,46 @@ function verifyFunctionsIn(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, fns 
 	end 'fault'
 end 'verifyFunctionsIn'
 
-// irModules are the modules of p whose lowered functions a compile lists, in output order (ast.modulesInOutputOrder): the
-// leading modules, which a compile before made, and those that compiled holds.
-function irModules(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists) returns ast.ModuleIndexes
-	var listed = ast.ModuleIndexes.create(0)
-	for m in ast.modulesInOutputOrder(p) 'modules'
-		if m < leading or compiled.compiles(m) then listed.push(m)
-	end 'modules'
-	if listed.count() != lowered.count() then panic("driver: {lowered.count()} lists of IR for {listed.count()} modules")
-	return listed
-end 'irModules'
-
-// irListOf is the list of module m, one of irModules', among lowered, which holds those of the leading modules by their
-// index, then those of the compile's by slot.
-function irListOf(lowered opt.LoweredLists, compiled ast.CompiledSet, m Count, leading Count) returns frozen with ir.IrFunctionList
-	var place = m
-	if m >= leading then place = try leading + compiled.slotOf(m) otherwise panic("driver: more lists of IR than memory")
-	return share(try lowered.get(place) otherwise panic("driver: the list of module {m} is past the lists of IR"))
-end 'irListOf'
-
-// programIrText is the text of the IR of every module's functions, in irModules' order, as --emit-ir writes it.
-function programIrText(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists) returns String
+// programIrText is the text of the IR of the functions of each of modules, in their order, as --emit-ir writes it.
+function programIrText(c Compile, p ast.Project, known Known, modules ast.ModuleIndexes) returns String
+	let unowned = ast.TypeSlot.none()
 	var text = ByteArray.create(0)
-	for m in irModules(p, compiled: compiled, leading: leading, lowered: lowered) 'modules'
-		let functions = irListOf(lowered, compiled: compiled, m: m, leading: leading)
-		if m >= leading 'compiled'
-			text.append(ir.moduleIrText(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(compiled.slotOf(m))), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: functions).toByteArray())
-		end 'compiled' else 'project'
-			text.append(ir.moduleIrText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: functions).toByteArray())
-		end 'project'
+	for m in modules 'modules'
+		text.append(ir.moduleIrText(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, functions: codeOfProduct(productOf(c, known: known, m: m))).toByteArray())
 	end 'modules'
 	return String.from(text)
 end 'programIrText'
+
+// reportSlot is the type slot that a report of module m of p reads its types in: the module's own where the compile compiles it, and
+// unowned, of no module, where a compile before it did.
+function reportSlot(c Compile, p ast.Project, m Count, unowned ast.TypeSlot) returns borrowed ast.TypeSlot
+	if not c.compiled.compiles(m) then return unowned
+	return ast.moduleTypeSlot(p, module: p.moduleAt(m).id)
+end 'reportSlot'
 
 function namesNoIrFunction(name String) returns String
 	return "{commandline.emitIrFunctionFlag}{name} names no function of this compile's IR: a function has IR only where the compile lowered it, and one that nothing reaches or that inlining replaced at every call has none; build with {commandline.emitIrFlag} to list every function it holds"
 end 'namesNoIrFunction'
 
-// writeIr writes the IR of every module's functions, in irModules' order, as --emit-ir asks, or of the functions that names holds
+// writeIr writes the IR of every module's functions, in reportedModules' order, as --emit-ir asks, or of the functions that names holds
 // the symbols of (--emit-ir-function=). A name that no function has is an error of errs, one for each such name, and the file is not
 // written.
-function writeIr(p ast.Project, compiled ast.CompiledSet, leading Count, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
+function writeIr(c Compile, p ast.Project, known Known, reached ReachedModules, path String, names ast.StringList, mutates errs diag.ErrorList)
+	let modules = reportedModules(c, p: p, reached: reached, ofRuntime: true)
 	if names.isEmpty() 'every'
-		writeCompileOutput(path, content: programIrText(p, compiled: compiled, leading: leading, lowered: lowered), errs: errs)
+		writeCompileOutput(path, content: programIrText(c, p: p, known: known, modules: modules), errs: errs)
 		return
 	end 'every'
 	var found = Array.create(names.count()) as Array with bool
 	for _ in 0 upto names.count() 'unfound'
 		found.push(false)
 	end 'unfound'
+	let unowned = ast.TypeSlot.none()
 	var text = ByteArray.create(0)
-	for m in irModules(p, compiled: compiled, leading: leading, lowered: lowered) 'modules'
-		let functions = irListOf(lowered, compiled: compiled, m: m, leading: leading)
+	for m in modules 'modules'
+		let functions = codeOfProduct(productOf(c, known: known, m: m))
 		for i in 0 upto functions.count() 'functions'
-			if m >= leading 'compiled'
-				namedIr(p, tt: ast.moduleTypeSlot(p, module: compiled.idAt(compiled.slotOf(m))), f: functions.get(i), printed: false, names: names, found: found, out: text)
-			end 'compiled' else 'project'
-				namedIr(p, tt: ast.TypeSlot.none(), f: functions.get(i), printed: false, names: names, found: found, out: text)
-			end 'project'
+			namedIr(p, tt: reportSlot(c, p: p, m: m, unowned: unowned), f: functions.get(i), printed: false, names: names, found: found, out: text)
 		end 'functions'
 	end 'modules'
 	let mark = errs.count()
@@ -1522,13 +1546,13 @@ function namedIr(p ast.Project, tt ast.TypeSlot, f ir.IrFunction, printed bool, 
 	end 'bodies'
 end 'namedIr'
 
-// explainInlining writes on standard error a line for each function that the inline of a module of known classified, in
-// module order and the module's order, saying why it is a leaf or not, as --explain-inline asks:
+// explainInlining writes on standard error a line for each function that the inline of a module classified, in reportedModules'
+// order and the module's, saying why it is a leaf or not, as --explain-inline asks:
 // `<file>:<line>: <symbol>: <verdict>`, without the place for a function with no declaration of its own.
-function explainInlining(p ast.Project, known KnownProducts)
+function explainInlining(c Compile, p ast.Project, known Known, reached ReachedModules)
 	var text = ByteArray.create(0)
-	for k in 0 upto known.count() 'modules'
-		let product = known.get(k)
+	for m in reportedModules(c, p: p, reached: reached, ofRuntime: true) 'modules'
+		let product = productOf(c, known: known, m: m)
 		for place in 0 upto product.verdicts.byPlace.count() 'functions'
 			let fid = (try product.code.get(place) otherwise panic("driver: a verdict on a function past the module's")).decl
 			match product.verdicts.byPlace.get(place) 'verdict'

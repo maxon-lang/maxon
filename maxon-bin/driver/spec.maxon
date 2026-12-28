@@ -1116,10 +1116,11 @@ type SpecRun
 	// honours is what the run can honour of the tests' directives, whose capabilities of the host runSpecs fills in once it has
 	// selected the tests.
 	var honours as RunHonours
+	var aloneChecks as AloneChecks
 	// made is the run's directories, which finishSpecs removes, or none for a run that has made none.
 	var made as Option with RunDirectories
 
-	static function make(consumes options SpecOptions, before PassedRows, consumes listPath String, includesManual bool, slowest Count, consumes host String, consumes honours RunHonours) returns SpecRun
+	static function make(consumes options SpecOptions, before PassedRows, consumes listPath String, includesManual bool, slowest Count, consumes host String, consumes honours RunHonours, comparesAlone bool = false) returns SpecRun
 		var listed = TestSet.new()
 		var held = TestSet.new()
 		var scopes = ScopeIndex.new()
@@ -1131,7 +1132,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), mintable: project.SourceFileList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, machine: hostTarget(), scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), mintable: project.SourceFileList.create(0), minted: SpecMints.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, aloneChecks: AloneChecks.make(comparesAlone), made: Option.none}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1233,6 +1234,7 @@ type SpecRun
 	// take counts the result of the test of job and prints what the run says of it. A test of the list stays in it unless
 	// a skip line now leaves it out, which is a change of the case, never a regression.
 	function take(mutates self, job SpecJob, result TestResult)
+		aloneChecks.note(result.aloneCheck)
 		let counted = self.settled(job, result: result)
 		if options.saves() then saved.push(resultLine(job.key, result: counted))
 		let inList = listed.has(job.key)
@@ -1494,6 +1496,7 @@ function printSummary(tally SpecRun, deaths CompilerDeaths)
 	end 'byHand'
 	deaths.printNotes()
 	print("{tally.passed} passed, {tally.failed} failed, {tally.skipped} skipped{manual}{deaths.summary()}\n")
+	print(tally.aloneChecks.line())
 	if tally.skipped == 0 then return
 	var order = table.placesUpTo(tally.reasons.count())
 	for i in 1 upto order.count() 'each'
@@ -1612,7 +1615,7 @@ function surveySpecs(path String, root String, options SpecOptions, compiling Co
 			return SpecSurvey.refused(diagnosticsExitCode)
 		end 'missing'
 	end 'list'
-	let tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone())
+	let tally = SpecRun.make(options.clone(), before: before, listPath: listPath, includesManual: compiling.includesManual or compiling.compilesOnly, slowest: compiling.slowest, host: listedFor.clone(), honours: compiling.honours.clone(), comparesAlone: compiling.comparesAlone)
 	return SpecSurvey.surveyed(tally)
 end 'surveySpecs'
 
@@ -1748,7 +1751,7 @@ function specRuntime(corpus CorpusOptions, all Jobs, files SpecFiles, cacheDir S
 			end 'planned'
 		end 'jobs'
 	end 'shares'
-	return SharedRuntime.prepareFor(options, cases: cases, errs: errs)
+	return SharedRuntime.prepareFor(options, cases: cases, compares: corpus.comparesAlone, errs: errs)
 end 'specRuntime'
 
 // plannedSpecCase are the options of the compile of the case of job on a runtime prepared with options, or none where no
@@ -2276,12 +2279,20 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	end 'vectors'
 	let program = CaseProgram.of(job.test, text: file.text, declaration: declaration.clone())
 	var errs = diag.ErrorList.create(0)
-	var build as SpecBuild
-	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
-		build = compileSpecSource(runtimes.traced, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
-	end 'traced' else 'untraced'
-		build = compileSpecSource(runtimes.shared, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
-	end 'untraced'
+	let runtime = runtimes.plainOf(carriesDirective(job.test, key: asyncTraceDirective))
+	let build = compileSpecSource(runtime, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, errs: errs)
+	var check = AloneCheck.unmade
+	if options.comparesAlone and errs.count() == 0 'compared'
+		check = AloneCheck.of(build.onLibrary)
+		let change = specChange(runtime, exe: exe, test: job.test, program: program, verifies: options.verifiesIr, build: build)
+		if change.isSome() then return stagedChecked(doneBuilt(TestResult.rerunnable(change.unwrap()), exe: exe, built: true, debugInfo: buildsWithDebugInfo(job.test, target: options.target)), check: check)
+	end 'compared'
+	return stagedChecked(stageBuiltSpec(runtimes, job: job, file: file, index: index, exe: exe, program: program, build: build, declaration: declaration, errs: errs, options: options), check: check)
+end 'stageSpecTest'
+
+// stageBuiltSpec checks what the compile of the test of job gave, errs or the executable at exe that build tells of, against
+// what the test says before the executable runs.
+function stageBuiltSpec(runtimes RunRuntimes, job SpecJob, file SpecFile, index Count, exe String, program CaseProgram, consumes build SpecBuild, consumes declaration Option with String, mutates errs diag.ErrorList, options CorpusOptions) returns Staged
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: program.sections)
 	let debugInfo = buildsWithDebugInfo(job.test, target: options.target)
 	if options.compilesOnly 'compiledOnly'
@@ -2299,7 +2310,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true, debugInfo: debugInfo)
 	end 'sidecar'
 	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build, declaration: declaration)))
-end 'stageSpecTest'
+end 'stageBuiltSpec'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled, and that did not compile as its blocks say
 // (failure), comes to. A test that the host does not run has no other verdict here, so it fails: a compile for any target
@@ -2332,17 +2343,18 @@ end 'compiledOnlyFailure'
 let hostFailsReason = "does not compile as its blocks say for the host either"
 
 // SpecBuild is what a compile of a test's program says of the executable it made: whether its link starts a process of the
-// host (runDeadlineMs), and its code, which the traces it writes are held to.
+// host (runDeadlineMs), its code, which the traces it writes are held to, and whether it was compiled on the run's shared library.
 type SpecBuild
 	var startsHostProcess as bool
 	var code as LinkedCode
+	var onLibrary as bool
 
-	static function make(startsHostProcess bool, consumes code LinkedCode) returns SpecBuild
-		return SpecBuild{startsHostProcess: startsHostProcess, code: code}
+	static function make(startsHostProcess bool, consumes code LinkedCode, onLibrary bool = false) returns SpecBuild
+		return SpecBuild{startsHostProcess: startsHostProcess, code: code, onLibrary: onLibrary}
 	end 'make'
 
-	static function of(generated Generated) returns SpecBuild
-		return SpecBuild.make(generated.startsHostProcess, code: generated.code.clone())
+	static function of(generated Generated, onLibrary bool) returns SpecBuild
+		return SpecBuild.make(generated.startsHostProcess, code: generated.code.clone(), onLibrary: onLibrary)
 	end 'of'
 
 	// none is the build of a compile that made no executable.
@@ -2354,18 +2366,28 @@ end 'SpecBuild'
 // compileSpecSource compiles the program of a test as the runner does: a fragment under maxon's header line, or the files of
 // a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
-// library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
+// library or runtime of its own, staged beside exe for the length of the compile (StagedTiers). With alone it takes no shared library.
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList, alone bool = false) returns SpecBuild
 	let staged = stagedSections(program.source)
-	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, program: program, verifies: verifies, errs: errs)
+	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, program: program, verifies: verifies, errs: errs, alone: alone)
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
 	var build = SpecBuild.none()
-	if errs.count() == 0 then build = compileOnRuntime(onTiers, exe: exe, test: test, program: program, verifies: verifies, errs: errs)
+	if errs.count() == 0 then build = compileOnRuntime(onTiers, exe: exe, test: test, program: program, verifies: verifies, errs: errs, alone: alone)
 	tiers.relocateErrors(errs)
 	tiers.remove()
 	return build
 end 'compileSpecSource'
+
+// specChange is how the build of a test's program alone differs from build, the one that was made at exe on shared, or none, where
+// they are alike or build was not made on a shared build of the library.
+function specChange(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, build SpecBuild) returns Option with String
+	if not build.onLibrary then return Option.none
+	let other = OtherBuild.beside(BuildKind.alone, exe: exe, scratches: shared.scratches)
+	var errs = diag.ErrorList.create(0)
+	_ = compileSpecSource(shared, exe: other.exe, test: test, program: program, verifies: verifies, errs: errs, alone: true)
+	return other.change(exe, errs: errs)
+end 'specChange'
 
 // specCaseOptions are the options of the compile of the program of test on a runtime prepared with given.
 function specCaseOptions(given Options, test SpecTest, verifies bool) returns Options
@@ -2381,16 +2403,18 @@ function specCaseOptions(given Options, test SpecTest, verifies bool) returns Op
 	return options
 end 'specCaseOptions'
 
-// compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
+// compileOnRuntime is compileSpecSource's compile of the program on the runtime of shared, and on the build of the library there that
+// serves it (SharedRuntime.buildFor) unless alone.
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, program CaseProgram, verifies bool, mutates errs diag.ErrorList, alone bool) returns SpecBuild
 	var options = specCaseOptions(shared.blankOptions(), test: test, verifies: verifies)
-	if shared.buildFor(options).isSome() 'shared'
+	let onLibrary = not alone and shared.buildFor(options).isSome()
+	if onLibrary 'shared'
 		options.sharesLibrary = true
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
 	end 'cached'
-	if program.sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: program.source, declaration: program.declaration), output: exe, options: options, errs: errs).generated)
-	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(program.files()), output: exe, options: options, errs: errs).generated)
+	if program.sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: program.source, declaration: program.declaration), output: exe, options: options, errs: errs).generated, onLibrary: onLibrary)
+	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(program.files()), output: exe, options: options, errs: errs).generated, onLibrary: onLibrary)
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2558,12 +2582,12 @@ function checkSpecRun(test SpecTest, text String, exe String, serial Count, buil
 end 'checkSpecRun'
 
 // ranUnderPins is the result of a spec test's program that ran with the assignments of environment: a failure ends with the hash
-// pins it ran under, and is one whose test the run gives a rerun command (TestResult.ranProgram).
+// pins it ran under, and is one whose test the run gives a rerun command (TestResult.namesRerun).
 function ranUnderPins(consumes result TestResult, environment StringArray, pins HashPins) returns TestResult
 	var ran = result
 	if ran.outcome == TestOutcome.testFailed 'failed'
 		ran.detail = "{ran.detail}; {pins.under(environment).reportLine()}"
-		ran.ranProgram = true
+		ran.namesRerun = true
 	end 'failed'
 	return ran
 end 'ranUnderPins'
@@ -2578,8 +2602,17 @@ end 'runSpecProgram'
 // for each part of a `vectors:` line: it fails only as sanitizedRun says, with the hash pins it ran under.
 function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, declaration Option with String, exe String, serial Count, options CorpusOptions) returns TestResult
 	var errs = diag.ErrorList.create(0)
-	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, program: CaseProgram.of(test, text: text, declaration: declaration.clone()), verifies: false, errs: errs)
+	let program = CaseProgram.of(test, text: text, declaration: declaration.clone())
+	let shared = runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective))
+	let build = compileSpecSource(shared, exe: exe, test: test, program: program, verifies: false, errs: errs)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
+	if options.comparesAlone 'compared'
+		let change = specChange(shared, exe: exe, test: test, program: program, verifies: false, build: build)
+		if change.isSome() 'changed'
+			_ = project.deleteFile(exe)
+			return TestResult.rerunnable(change.unwrap())
+		end 'changed'
+	end 'compared'
 	let environment = environmentOf(test, options: options)
 	var hold = SanitizedHold.none()
 	hold.leaks = expectsLeakExit(test, text: text, target: options.target)

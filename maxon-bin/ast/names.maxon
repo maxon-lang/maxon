@@ -32,27 +32,44 @@ export type ProjectNames
 	var lineTellers as NameSet
 	export var members as LibraryMembers
 	var noModules as ModuleIDList
+	// reached is, by module, whether the program reaches it (inReach), and empty where every module of the project is reached.
+	var reached as Reached
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), lineTellers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0)}
+		return ProjectNames{built: false, library: ModulesByName.new(), scriptlib: ModulesByName.new(), program: ModulesByName.new(), libraryAliases: NameSet.new(), extensionHosts: ModulesByName.new(), metMembers: NameSet.new(), requirements: NameSet.new(), staticRequirements: NameSet.new(), lineTellers: NameSet.new(), members: LibraryMembers.new(), noModules: ModuleIDList.create(0), reached: Reached.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
 	// file a static member of a type that one of them names as a method too. The members of the scriptlib's packages are filed
 	// with the library's: a program reaches both by writing them (resolve.noteLibraryMember).
 	export static function of(p Project) returns ProjectNames
+		return ProjectNames.reaching(p, reached: Reached.create(0))
+	end 'of'
+
+	// reaching is of for a compile on a library whose modules were all parsed before it, of which the program reaches those that
+	// reached marks, by module. A name is looked up among every module, so that one the reach misses is found and faults; but what a
+	// module adds without being named, its members among them, counts only where it is reached, as where no other is parsed.
+	export static function reaching(p Project, consumes reached Array with bool) returns ProjectNames
 		var names = ProjectNames.unbuilt()
 		names.built = true
+		names.reached = reached
 		names.addMetMembers(p.stdlib)
 		for m in 0 upto p.moduleCount() 'declared'
-			names.addModule(p.moduleAt(m))
+			names.addNames(p.moduleAt(m))
+			if names.inReach(m) then names.addMembers(p.moduleAt(m))
 		end 'declared'
 		for m in 0 upto p.moduleCount() 'members'
+			if not names.inReach(m) then continue 'members'
 			let module = p.moduleAt(m)
 			if module.tier.isLibrary or module.tier.isScriptlib then addLibraryMembers(names.members, p: p, aliases: names.libraryAliases, module: module, m: m)
 		end 'members'
 		return names
-	end 'of'
+	end 'reaching'
+
+	// inReach is whether the program reaches module m.
+	export function inReach(m Count) returns bool
+		return reached.isEmpty() or (try reached.get(m) otherwise panic("ProjectNames: module {m} is past the project's"))
+	end 'inReach'
 
 	function addMetMembers(mutates self, module Module)
 		for decl in module.decls 'decls'
@@ -132,30 +149,37 @@ export type ProjectNames
 		return lineTellers.has(name)
 	end 'tellsLine'
 
-	function addModule(mutates self, module Module)
-		self.addMetMembers(module)
-		self.addLineTellers(module)
+	function addNames(mutates self, module Module)
 		let ofLibrary = module.tier.isLibrary
 		// Each name is filed under its own key alone, so the table's order serves.
 		for slot in module.names.inTableOrder() 'names'
 			let name = module.names.keyAt(slot)
 			if ofLibrary 'library'
 				fileUnder(library, name: name, item: module.id)
-				if module.declAt(module.names.valueAt(slot) as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(name.clone(), value: true)
 			end 'library' else if module.tier.isScriptlib 'scriptlib'
 				fileUnder(scriptlib, name: name, item: module.id)
 			end 'scriptlib' else 'program'
 				fileUnder(program, name: name, item: module.id)
 			end 'program'
 		end 'names'
-		if not ofLibrary then return
+	end 'addNames'
+
+	// addMembers adds what module gives the others without a name of its own: the members it adds and requires, the lines its
+	// functions take, and, of the library, its typealiases and the members of its extensions.
+	function addMembers(mutates self, module Module)
+		self.addMetMembers(module)
+		self.addLineTellers(module)
+		if not module.tier.isLibrary then return
+		for slot in module.names.inTableOrder() 'aliases'
+			if module.declAt(module.names.valueAt(slot) as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(module.names.keyAt(slot).clone(), value: true)
+		end 'aliases'
 		for decl in module.decls 'decls'
 			if not decl.isExtension() then continue 'decls'
 			for member in decl.memberNames() 'members'
 				fileUnder(extensionHosts, name: member, item: module.id)
 			end 'members'
 		end 'decls'
-	end 'addModule'
+	end 'addMembers'
 
 	export function isBuilt() returns bool
 		return built

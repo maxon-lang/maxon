@@ -179,6 +179,12 @@ type RunRuntimes
 		return RunRuntimes{shared: shared, host: host, traced: traced, sanitized: sanitized, sanitizedTraced: sanitizedTraced, described: described}
 	end 'make'
 
+	// plainOf is the runtime that a program marked traced or not is compiled on.
+	function plainOf(traces bool) returns borrowed SharedRuntime
+		if traces then return traced
+		return shared
+	end 'plainOf'
+
 	// sanitizedOf is the twin of the runtime that a program marked traced or not was compiled on.
 	function sanitizedOf(traces bool) returns borrowed SharedRuntime
 		if traces then return sanitizedTraced
@@ -236,6 +242,17 @@ end 'PendingRun'
 
 typealias PendingRuns = Array with PendingRun
 
+// stagedChecked is staged with check, which its result carries whether the test is done or its executable is still to run.
+function stagedChecked(consumes staged Staged, check AloneCheck) returns Staged
+	return match consumes staged 'staged'
+		done(result) gives Staged.done(result.checkedAs(check))
+		needsRun(pending) gives Staged.needsRun(match consumes pending 'pending'
+			corpus(program) gives PendingRun.corpus(program.checkedAs(check))
+			spec(test) gives PendingRun.spec(test.checkedAs(check))
+		end 'pending')
+	end 'staged'
+end 'stagedChecked'
+
 // CorpusPending is a program of the corpus that compiled: its executable is run runs times, and then, unless it says it is
 // too heavy for that or the run is of the behaviours alone, what it lowered runs under the interpreter. The executable of a
 // program that --repeat=N made N jobs of is shared by them (shared): none of them deletes it, and the board does when the
@@ -250,10 +267,18 @@ type CorpusPending
 	var interprets as bool
 	var sanitizes as bool
 	var shared as bool
+	var aloneCheck as AloneCheck
 
 	static function make(index Count, consumes exe String, consumes expect Expectation, consumes compiled CompiledProgram, runs Count, interprets bool, sanitizes bool, shared bool) returns CorpusPending
-		return CorpusPending{index: index, exe: exe, expect: expect, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: shared}
+		return CorpusPending{index: index, exe: exe, expect: expect, compiled: compiled, runs: runs, interprets: interprets, sanitizes: sanitizes, shared: shared, aloneCheck: AloneCheck.unmade}
 	end 'make'
+
+	// checkedAs is this one with check, which it carries to the result.
+	function checkedAs(consumes self, check AloneCheck) returns CorpusPending
+		var held = self
+		held.aloneCheck = check
+		return held
+	end 'checkedAs'
 end 'CorpusPending'
 
 // SharedCompile is what the compile of the first copy of a repeated program gave, which the other copies take: its result when
@@ -282,10 +307,18 @@ type SpecPending
 	var file as Count
 	var build as SpecBuild
 	var declaration as Option with String
+	var aloneCheck as AloneCheck
 
 	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild, consumes declaration Option with String) returns SpecPending
-		return SpecPending{index: index, exe: exe, test: test, file: file, build: build, declaration: declaration}
+		return SpecPending{index: index, exe: exe, test: test, file: file, build: build, declaration: declaration, aloneCheck: AloneCheck.unmade}
 	end 'make'
+
+	// checkedAs is this one with check, which it carries to the result.
+	function checkedAs(consumes self, check AloneCheck) returns SpecPending
+		var held = self
+		held.aloneCheck = check
+		return held
+	end 'checkedAs'
 end 'SpecPending'
 
 // Work is what the board gives a lane that asks: the test at index to compile, the run of a compiled test's executable,
@@ -458,9 +491,10 @@ type CorpusTally
 	// run beside each other make more than the time the run takes.
 	var modelRuns as Count
 	var modelNanos as Count
+	var aloneChecks as AloneChecks
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), moveCountFile: "", pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false, modelRuns: 0, modelNanos: 0, aloneChecks: AloneChecks.make(false)}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -489,6 +523,7 @@ type CorpusTally
 			end 'onTarget'
 		end 'unsupported'
 		print("{status}  {job.name}\n")
+		aloneChecks.note(result.aloneCheck)
 		slowest.note(job.name, result: result)
 		modelRuns = offsetBy(modelRuns, by: result.modelRuns)
 		modelNanos = offsetBy(modelNanos, by: result.modelNanos)
@@ -518,6 +553,7 @@ type CorpusTally
 		end 'skipped'
 		if forRunOrHost.count() > 0 then skipped = ", {forRunOrHost.count()} skipped for this run or host"
 		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{skipped}{manual}{deaths.summary()}\n")
+		print(aloneChecks.line())
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		if modelRuns > 0 then print("{counted(modelRuns, one: "run", many: "runs")} on the machine model, {millisText(modelNanos)} ms summed\n")
 		slowest.report()
@@ -980,7 +1016,8 @@ service Board has stopPolicy Drain
 	// copies, and starts them.
 	function shareEnded(mutates self, bench frozen with Bench, index Count, result TestResult)
 		if copiesOf(bench, index: index).copies < 2 then return
-		compiles.insert(index, value: SharedCompile.ended(result.clone()))
+		// The comparison was made once, however many copies take the result.
+		compiles.insert(index, value: SharedCompile.ended(result.clone().checkedAs(AloneCheck.unmade)))
 		self.startCopies(bench, first: index)
 	end 'shareEnded'
 
@@ -1262,7 +1299,7 @@ end 'settleJob'
 function stageJob(bench frozen with Bench, index Count) returns Staged
 	let exe = bench.scratch.executableAt(index)
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		corpus(value) gives stageProgram(bench.runtimes, job: value, index: index, exe: exe, options: bench.corpus, runScratch: bench.scratch)
+		corpus(value) gives stageProgram(bench.runtimes, job: value, index: index, exe: exe, options: bench.corpus)
 		spec(value) gives stageSpecTest(bench.runtimes, job: value, file: try bench.files.get(value.file) otherwise panic("files: index out of range"), index: index, exe: exe, options: bench.corpus)
 	end 'job'
 end 'stageJob'
@@ -1291,14 +1328,14 @@ function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPend
 		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect, pins: bench.corpus.pins)
 	end 'interpreted'
 	if not pending.shared then _ = discarded(pending.exe, debugInfo: bench.corpus.base.debugInfo)
-	settleJob(bench, index: pending.index, result: result)
+	settleJob(bench, index: pending.index, result: result.checkedAs(pending.aloneCheck))
 end 'runCompiledProgram'
 
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	let file = try bench.files.get(pending.file) otherwise panic("files: index out of range")
 	let result = ranSpecTest(bench.runtimes, pending: pending, file: file, options: bench.corpus, sanitizedExe: bench.scratch.sanitizedExecutableAt(pending.index))
 	releaseExecutable(bench)
-	settleJob(bench, index: pending.index, result: result)
+	settleJob(bench, index: pending.index, result: result.checkedAs(pending.aloneCheck))
 end 'runSpecPending'
 
 // ranSpecTest runs the staged test, and its sanitized build at sanitizedExe where the run sanitizes, and then deletes the

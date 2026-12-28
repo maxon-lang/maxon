@@ -627,9 +627,9 @@ type Run
 	var pending as Option with backend.PendingDelivery
 	// irText is the text of the IR that the program stage kept, when the options keep it (Options.keepsIrText).
 	var irText as String
-	// reported are the products of a compile whose goal is the units and whose options ask for the reports of every function
-	// (freshReports), which the program compiled after it reports first (Ready).
-	var reported as KnownProducts
+	// products are those of the modules of a compile whose goal is the units, by slot, which the programs compiled after it read of
+	// them (Ready.products).
+	var products as KnownProducts
 	// effects are the effect facts of the modules of a compile whose goal is the units and whose options check the lint tier,
 	// which the programs compiled after it judge their discarded results by (Ready.effects).
 	var effects as opt.ModuleEffectsList
@@ -647,7 +647,7 @@ type Run
 		end 'slots'
 		var scannedTexts as Array with project.SourceFileList
 		scannedTexts = Array.create(0)
-		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		return Run{compile: compile, graph: graph, work: work, homeOut: Placed.filled(slots, value: false), scannedTexts: scannedTexts, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", products: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -726,8 +726,8 @@ end 'lowersOrFinds'
 
 // compileOf is the compile of the modules of p that compiled holds, from the stage from (parse, or resolve for
 // modules parsed already) as far as goal, which it seals what ran before (ast.sealProject), and gives the tasks of the kept modules
-// of keeping what they found before.
-function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes taker EndTaker, consumes keeping Keeping) returns Compile
+// of keeping what they found before. ready is what the compiles before it left it.
+function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes taker EndTaker, consumes keeping Keeping) returns Compile
 	ast.sealProject(p, compiled: compiled)
 	var begun = 0 as Count
 	var names = freeze(ast.ProjectNames.unbuilt())
@@ -743,12 +743,19 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	let cache = cacheSetupOf(p, compiled: compiled, options: options) if makesProgram or goal == Goal.units else CacheSetup.off()
 	// A stopped compile skips tasks whose products a cache would keep as whole.
 	if taker.rechecks() and cache.enabled() then panic("driver: a compile that can be stopped uses the build cache")
+	var readyLibrary = Placed.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		readyLibrary.push(m < ready.products.count() and p.moduleAt(m).tier.isLibrary and not compiled.compiles(m))
+	end 'modules'
+	let onLibrary = readyLibrary.contains(true)
+	if onLibrary and cache.enabled() then panic("driver: a compile on a library compiled before it uses the build cache, whose keys hold nothing of that library")
 	var heads = project.LibraryHeads.none()
 	var indexSetup = IndexSetup.off()
 	var index = LibraryIndex.absent()
 	let libraryFiles = libraryFilesOf(p, libraryLater: libraryLater)
 	if from == Stage.parse 'parsing'
 		if libraryLater.contains(true) then heads = project.LibraryHeads.of(p, compiled: compiled)
+		if onLibrary then heads = libraryHeads(p, ofLibrary: readyLibrary)
 		if cache.writes 'cached'
 			indexSetup = indexSetupOf(p, files: libraryFiles, options: options, cache: cache)
 			index = readIndex(indexSetup, index: cache.index, store: cache.store)
@@ -758,7 +765,7 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 	end 'parsing'
 	let base = ast.CompileBase.of(p, compiled: compiled, names: names, mixes: mixes, settles: taker.rechecks())
 	let cuts = baseCuts(p, compiled: compiled, base: base, taker: taker)
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: freeze(heads), libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p))
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(base), cuts: cuts, cache: cache, taker: taker, keeping: keeping, tasked: tasked, libraryLater: libraryLater, heads: freeze(heads), libraryFiles: libraryFiles, indexSetup: indexSetup, index: index, stagedInLibrary: stagesInLibrary(p), ready: ready, readyLibrary: readyLibrary)
 end 'compileOf'
 
 // stagesInLibrary is whether a module of p is staged in the library tier, which only the modules of a program can be: one its
@@ -814,13 +821,13 @@ end 'startGraph'
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, taker: EndTaker.build, keeping: Keeping.none()), from: from)
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, ready: share(ready), taker: EndTaker.build, keeping: Keeping.none()), from: from)
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, p: p, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
 	if options.measuresCompile() then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount(), checkedKeptBefore: options.checkedKeptBefore)
 	startGraph(run.graph, c: run.compile, from: from)
-	execute(run, p: p, memory: memory, ready: ready, earlier: errs)
+	execute(run, p: p, memory: memory, earlier: errs)
 	putHomes(run, p: p)
 	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), options: options, p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
@@ -918,7 +925,7 @@ end 'chargeTask'
 
 // execute runs the tasks in order, the ones that a task adds as well, each when every task it waits on has run: a task is
 // skipped when its inputs say it must be (Outcome.opens). earlier are the errors found before the compile began.
-function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with Ready, earlier diag.ErrorList)
+function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, earlier diag.ErrorList)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
 		var stamps = KnownStamps.of(t)
@@ -929,7 +936,7 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		if outcome.opens(stage, refused: run.graph.taskAt(t).refused, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
 			timing.startClock()
-			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, ready: ready, earlier: earlier, errs: taskErrors)
+			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, earlier: earlier, errs: taskErrors)
 			timing.stopClock(t)
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
@@ -955,7 +962,7 @@ function outcomeBefore(run Run, task Count, mutates stamps KnownStamps) returns 
 end 'outcomeBefore'
 
 // runTask runs one task, whose inputs gave it outcome, which a task of a module adds its product to.
-function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, mutates stamps KnownStamps, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, earlier diag.ErrorList, mutates errs diag.ErrorList)
+function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, mutates stamps KnownStamps, memory project.SourceFiles, mutates timing TaskTiming, earlier diag.ErrorList, mutates errs diag.ErrorList)
 	let stage = run.graph.taskAt(task).stage
 	let m = run.graph.taskAt(task).module
 	let failedBefore = outcome.refusedEarlier(stage, refused: run.graph.taskAt(task).refused)
@@ -978,8 +985,8 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 		order then orderModules(run, known: outcome.known, earlier: earlier, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
 		endCheck then run.generates = not failedBefore
-		program then programTask(run, p: p, known: outcome.known, ready: ready, failedBefore: failedBefore, errs: errs)
-		link then linkTask(run, p: p, known: outcome.known, ready: ready, errs: errs)
+		program then programTask(run, p: p, known: outcome.known, failedBefore: failedBefore, errs: errs)
+		link then linkTask(run, p: p, known: outcome.known, errs: errs)
 		kept then return
 	end 's'
 end 'runTask'
@@ -1074,10 +1081,10 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 end 'startChecks'
 
 // programTask is holdProgram on the project, which holds the modules' homes while it runs.
-function programTask(mutates run Run, mutates p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList)
+function programTask(mutates run Run, mutates p ast.Project, known Known, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, ready: ready, failedBefore: failedBefore, errs: errs)
-	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.products()
+	run.irText = holdProgram(run.compile, p: p, known: known, reached: run.reached, failedBefore: failedBefore, errs: errs)
+	if run.compile.goal == Goal.units then run.products = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
 end 'programTask'
@@ -1092,7 +1099,7 @@ end 'keepImage'
 
 // linkTask is linkUnits on the project, which holds the modules' homes from then on, with each module's unit; a compile whose
 // goal is the units keeps them instead (made), and one whose goal is the image links them in memory (linkImage).
-function linkTask(mutates run Run, mutates p ast.Project, known Known, ready frozen with Ready, mutates errs diag.ErrorList)
+function linkTask(mutates run Run, mutates p ast.Project, known Known, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
 	var units = backend.UnitList.create(0)
 	for slot in 0 upto run.work.count() 'modules'
@@ -1106,14 +1113,14 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		return
 	end 'units'
 	if run.compile.goal == Goal.image 'image'
-		match consumes linkImage(run.compile, p: p, units: units, ready: ready.units, known: known, errs: errs) 'linked'
+		match consumes linkImage(run.compile, p: p, units: units, known: known, reached: run.reached, errs: errs) 'linked'
 			some(image) then keepImage(run, image: image)
 			none then return
 		end 'linked'
 		return
 	end 'image'
 	var delivered as Option with ast.Delivery
-	var linked = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known, delivered: delivered, errs: errs)
+	var linked = linkUnits(run.compile, p: p, units: units, known: known, reached: run.reached, delivered: delivered, errs: errs)
 	run.scheduled = linked.scheduled
 	run.startsHostProcess = linked.startsHostProcess
 	run.code = LinkedCode.make(Hex.encode(linked.buildId), bytes: linked.codeBytes)
