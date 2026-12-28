@@ -2137,6 +2137,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 19:31:33 | ce8af149 | A CPU profile charges no call for what its thread computed before the ticker came late, wherever in its work it is late | 544561 | 9904 | 9868 | 9504 | 26710080 | 2031.2 | 2131.7 | eric-pc x64-windows | Lint +1.3% since 6fdf2c30, Instructions +3.38% since 693b1a0b | 5312 | 123258 | 2.8 | 0.8 | 1.2 | 32107 | — | 268578277210 (index 97.377887, 6fdf2c30) |
 | 2026-12-28 19:35:03 | 8d248c90 | An editor's session survives a compiler that dies: it is replayed, and only the project that kills it is held | 546083 | 10099 | 10512 | 9791 | 26775296 | 2061.5 | 2165.0 | eric-pc x64-windows | Instructions +3.50% since 693b1a0b | 5383 | 123258 | 1.6 | 1.3 | 1.0 | 32061 | — | 269289492762 (index 97.487516, 6fdf2c30) |
 | 2026-12-28 19:47:41 | 6507de07 | A refused conformance is read by no handle, and a lost member gives no second error | 546141 | 10166 | 10075 | 9628 | 26777792 | 2054.4 | 2162.2 | eric-pc x64-windows | Instructions +3.47% since 693b1a0b | 5351 | 123258 | 3.3 | 0.8 | 0.5 | 32010 | — | 269282339536 (index 97.459496, 6fdf2c30) |
+| 2026-12-28 19:53:37 | ab41464d | The machine model answers flock and fstatfs, and three harnesses search a file's locks and a profile's writer | 546426 | 10017 | 10214 | 9848 | 26786304 | 2048.0 | 2161.2 | eric-pc x64-windows | Instructions +3.58% since 693b1a0b | 5337 | 123258 | 1.1 | 1.4 | 0.9 | 32116 | — | 269814538085 (index 97.563170, 6fdf2c30) |
 
 ## Accepted rises
 
@@ -3438,6 +3439,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 19:31:33 | ce8af149 | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15187 | 1207.6 | 1.998 | 2.18 | 1.80 | — | 31681509 | 2.000 |
 | 2026-12-28 19:35:03 | 8d248c90 | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15359 | 1200.8 | 1.998 | 2.31 | 1.84 | — | 31681509 | 2.000 |
 | 2026-12-28 19:47:41 | 6507de07 | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15125 | 1196.6 | 1.998 | 2.17 | 1.81 | — | 31681509 | 2.000 |
+| 2026-12-28 19:53:37 | ab41464d | eric-pc x64-windows | 6 | 51086519 | 11357.9 | 15359 | 1203.1 | 1.998 | 2.39 | 1.83 | — | 31681509 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
