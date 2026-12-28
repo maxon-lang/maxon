@@ -1,7 +1,7 @@
 // gate stdlib writes the library's one generated file again, the curves' tables (combtables.maxon), which the library's own curve
 // code computes. Every other file of stdlib/ is edited by hand: the conversion of maxon's library ended when its last file
-// graduated. With --check it fails when the file it writes differs from what is committed, and puts the file back as it was. It
-// runs with the compiler of the sources as they are.
+// graduated. With --check it writes in a scratch copy of the library, leaving the tree as it is, and fails when the file differs
+// from the tree's. It runs with the compiler of the sources as they are.
 
 let checkFlag = "--check"
 
@@ -24,24 +24,39 @@ export function run(root String, args StringArray, table hosts.Targets) returns 
 	return 0
 end 'run'
 
-// regenerate writes the curves' tables again, or with checkOnly fails when that changes them, by the compiler of the sources as
-// they are.
+// regenerate writes the curves' tables again, or with checkOnly fails when that would change them, by the compiler of the sources
+// as they are.
 export function regenerate(root String, checkOnly bool, table hosts.Targets) throws sys.Failure
 	let compiler = try compilers.Builder.make(root).current(table)
-	if not checkOnly 'write'
-		try writeCombTables(root, compiler: compiler)
+	if checkOnly 'check'
+		try ScratchRegeneration.check(root, compiler: compiler)
 		return
-	end 'write'
-	let path = combTablesFile()
-	let before = try sys.readBytes(sys.inRoot(root, path: path))
-	try writeCombTables(root, compiler: compiler) otherwise (error) 'failed'
-		try sys.writeBytes(sys.inRoot(root, path: path), data: before)
-		throw error
-	end 'failed'
-	let after = try sys.readBytes(sys.inRoot(root, path: path))
-	try sys.writeBytes(sys.inRoot(root, path: path), data: before)
-	if after != before then throw sys.fail("{path} is not what generating it gives: run ./tools/gate.ps1 stdlib (./tools/gate.sh stdlib) and commit the result")
+	end 'check'
+	try writeCombTables(root, compiler: compiler)
 end 'regenerate'
+
+// ScratchRegeneration writes the curves' tables in a copy of the library beside a copy of the compiler, which finds it there. The
+// steps that run beside this one read the tree, which the stub would change under them.
+type ScratchRegeneration implements sys.DirectoryWork
+	var repository as String
+	var compiler as String
+
+	function runIn(mutates self, root String) throws sys.Failure
+		for library in compilers.libraryTrees() 'libraries'
+			try sys.copyTree(FilePath.joinedSpelling(repository, name: library), to: FilePath.joinedSpelling(root, name: library))
+		end 'libraries'
+		let copy = FilePath.joinedSpelling(root, name: try sys.baseName(compiler))
+		try sys.copyFile(compiler, to: copy)
+		try writeCombTables(root, compiler: copy)
+		let path = combTablesFile()
+		if (try sys.readBytes(sys.inRoot(root, path: path))) != (try sys.readBytes(sys.inRoot(repository, path: path))) then throw sys.fail("{path} is not what generating it gives: run ./tools/gate.ps1 stdlib (./tools/gate.sh stdlib) and commit the result")
+	end 'runIn'
+
+	static function check(repository String, compiler String) throws sys.Failure
+		var regeneration = ScratchRegeneration{repository: repository.clone(), compiler: compiler.clone()}
+		try sys.inScratch("maxon-curves-", work: regeneration)
+	end 'check'
+end 'ScratchRegeneration'
 
 // writeCombTables writes the stub, which the build of the values compiles, then the values it prints.
 function writeCombTables(root String, compiler String) throws sys.Failure

@@ -1,11 +1,22 @@
 // Phase ordering and execution of a focused gate's step plan.
 
+// StepTurn is when a step of a plan runs.
+enum StepTurn
+	// inTurn is a step that runs in its place, once the step before it has ended.
+	inTurn
+	// beside is a step that starts once the compiler is built and runs while the steps in turn do.
+	beside
+	// afterBeside is a step that runs in its place once those beside have ended, so that a failure of theirs stops before it.
+	afterBeside
+end 'StepTurn'
+
 export type PlanStep implements suites.Phased
 	export var name as String
 	var stepPhase as suites.StepPhase
+	var turn as StepTurn
 
-	static function make(name String, phase suites.StepPhase) returns PlanStep
-		return PlanStep{name: name.clone(), stepPhase: phase}
+	static function make(name String, phase suites.StepPhase, turn StepTurn = StepTurn.inTurn) returns PlanStep
+		return PlanStep{name: name.clone(), stepPhase: phase, turn: turn}
 	end 'make'
 
 	export function phase() returns suites.StepPhase
@@ -46,7 +57,7 @@ end 'orderedByPhase'
 function planSteps(steps Candidates) returns PlanSteps
 	var out = PlanSteps.create(0)
 	for c in steps 'steps'
-		out.push(PlanStep.make(c.name, phase: c.phase()))
+		out.push(PlanStep.make(c.name, phase: c.phase(), turn: turnOf(c.name)))
 	end 'steps'
 	return out
 end 'planSteps'
@@ -111,32 +122,108 @@ function combinedFailure(failures FailedSteps) returns sys.StepVerdict
 	return sys.StepVerdict.failed("{outputs.joined(separator: "\n\n")}\n\n{summary.joined(separator: "\n")}")
 end 'combinedFailure'
 
-function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, G implements StepGuard
-	var failures = FailedSteps.create(0)
+// BesideRun is what a step that ran beside the others gives: its verdict and its time.
+type BesideRun
+	var verdict as sys.StepVerdict
+	var times as suites.Times
+
+	static function make(consumes verdict sys.StepVerdict, consumes times suites.Times) returns BesideRun
+		return BesideRun{verdict: verdict, times: times}
+	end 'make'
+end 'BesideRun'
+
+typealias BesidePromises = Array with Promise with BesideRun
+
+// ranBeside is the coroutine of one of them.
+function ranBeside(consumes runner R, consumes step PlanStep, index Count, consumes candidates Candidates) uses R returns BesideRun where R implements StepRunner, R implements Droppable
+	var own = runner
+	var times = suites.Times.beside()
+	let verdict = own.runStep(step, index: index, candidates: candidates, times: times)
+	return BesideRun.make(verdict, times: times)
+end 'ranBeside'
+
+// Besides are the steps that run beside those in turn, each a coroutine on a runner and times of its own, so that their processes
+// run while those of the steps in turn do.
+type Besides
+	var names as StringArray
+	var runs as BesidePromises
+	var started as bool
+
+	static function create() returns Besides
+		return Besides{names: StringArray.create(0), runs: BesidePromises.create(0), started: false}
+	end 'create'
+
+	// start starts them, once.
+	function start(mutates self, steps PlanSteps, candidates Candidates, runner R) uses R where R implements StepRunner, R implements Copyable, R implements Droppable
+		if started then return
+		started = true
+		for (i, step) in steps.enumerated() 'steps'
+			if step.turn != StepTurn.beside then continue 'steps'
+			names.push(step.name.clone())
+			runs.push(async ranBeside(runner.clone(), step: step.clone(), index: i as Count, candidates: candidates.clone()))
+		end 'steps'
+	end 'start'
+
+	// join waits for them in the order they started, and keeps their times and failures. The record of the machine's lock names
+	// the one that is waited for.
+	function join(mutates self, mutates failures FailedSteps, mutates times suites.Times)
+		while runs.count() > 0 'waited'
+			let name = try names.remove(0) otherwise panic("check: a step beside has no name")
+			let running = runs.remove(0)
+			sys.noteStep(Option.some(name.clone()))
+			let began = sys.now()
+			let run = await running
+			times.addBeside(run.times, waited: sys.since(began))
+			sys.noteStep(Option.none)
+			match run.verdict 'verdict'
+				passed then break
+				failed(why) then failures.push(FailedStep.forStep(name, why: why))
+			end 'verdict'
+		end 'waited'
+	end 'join'
+end 'Besides'
+
+// runInTurn runs the steps in their turns, and starts those beside them once the compiler is built. It gives the guard's refusal
+// where that stopped it.
+function runInTurn(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G, mutates besides Besides, mutates failures FailedSteps) uses R, G returns Option with FailedStep where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
 	var currentPhase = Option.none as Option with suites.StepPhase
 	for (i, step) in steps.enumerated() 'steps'
+		if step.turn == StepTurn.beside then continue 'steps'
 		let phaseChanged = match currentPhase 'phase'
 			some(prev) gives prev != step.phase()
 			none gives false
 		end 'phase'
-		if phaseChanged and failures.count() > 0 then return combinedFailure(failures)
+		if phaseChanged and failures.count() > 0 then return Option.none
 		currentPhase = Option.some(step.phase())
-		let guardVerdict = guard.beforeStep()
-		if not guardVerdict.isPassed() 'stopped'
-			if failures.count() == 0 then return guardVerdict
-			let why = match guardVerdict 'verdict'
-				passed gives ""
-				failed(reason) gives reason.clone()
-			end 'verdict'
-			failures.push(FailedStep.forGuard(step.name, why: why))
-			return combinedFailure(failures)
-		end 'stopped'
+		if step.phase().rank() >= suites.StepPhase.checksWithCompiler.rank() then besides.start(steps, candidates: candidates, runner: runner)
+		if step.turn == StepTurn.afterBeside 'after'
+			besides.join(failures, times: times)
+			if failures.count() > 0 then return Option.none
+		end 'after'
+		match guard.beforeStep() 'guard'
+			passed then break
+			failed(why) then return Option.some(FailedStep.forGuard(step.name, why: why))
+		end 'guard'
 		match runner.runStep(step, index: i as Count, candidates: candidates, times: times) 'verdict'
 			passed then continue 'steps'
 			failed(why) then failures.push(FailedStep.forStep(step.name, why: why))
 		end 'verdict'
-		if not step.phase().collectsAll() then return combinedFailure(failures)
+		if not step.phase().collectsAll() then return Option.none
 	end 'steps'
+	if failures.count() == 0 then besides.start(steps, candidates: candidates, runner: runner)
+	return Option.none
+end 'runInTurn'
+
+function runStepPlan(steps PlanSteps, candidates Candidates, mutates runner R, mutates times suites.Times, mutates guard G) uses R, G returns sys.StepVerdict where R implements StepRunner, R implements Copyable, R implements Droppable, G implements StepGuard
+	var failures = FailedSteps.create(0)
+	var besides = Besides.create()
+	let refused = runInTurn(steps, candidates: candidates, runner: runner, times: times, guard: guard, besides: besides, failures: failures)
+	besides.join(failures, times: times)
+	if refused.isSome() 'stopped'
+		let stop = refused.clone().unwrap()
+		if failures.count() == 0 then return sys.StepVerdict.failed(stop.why.clone())
+		failures.push(stop)
+	end 'stopped'
 	if failures.count() > 0 then return combinedFailure(failures)
 	return sys.StepVerdict.passed
 end 'runStepPlan'

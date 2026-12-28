@@ -11,7 +11,9 @@
 //
 // The lanes are grouped in two phases, for the table of the times, which says what a run of a phase's lanes at once would take.
 // The second holds the reruns of the programs that schedule behaviours, the one thing here that a loaded machine fails (a timer
-// that fires late reorders what such a program prints): no lane is to run beside them.
+// that fires late reorders what such a program prints): no lane is to run beside them. The focused gate does run its project-wide
+// checks beside the cases of a change, these reruns among them: what such a case prints must not turn on a few milliseconds, and a
+// bound on a wake's lateness is a manual case's.
 
 // behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
@@ -375,7 +377,8 @@ union Work
 	lintsTree(tree Tree)
 	libraryTests
 	libraryTestsCompile
-	interpRoots
+	// fileOfTests runs the one file of tests, by its path from the repository's root.
+	fileOfTests(path String)
 	cliLint
 	serverHarness
 	manualList
@@ -442,7 +445,7 @@ union Work
 			compilesTree or
 			libraryTests or
 			libraryTestsCompile or
-			interpRoots or
+			fileOfTests or
 			cliLint or
 			serverHarness or
 			manualList or
@@ -525,7 +528,7 @@ export type Step implements Phased
 			cliLint gives [Need.shell] if host.windows() else Needs.create(0)
 			libraryTests or
 			libraryTestsCompile or
-			interpRoots or
+			fileOfTests or
 			serverHarness or
 			lintsSupportFiles or
 			unwritableOutput or
@@ -602,7 +605,8 @@ export type Suite
 		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
 		// CI's run of the step above builds this program on its way to running it.
 		all.push(Step.make(libraryTestsCompileStep, lane: focusedLane, work: Work.libraryTestsCompile))
-		all.push(Step.make(interpRootsStep, lane: focusedLane, work: Work.interpRoots))
+		all.push(Step.make(interpRootsStep, lane: focusedLane, work: Work.fileOfTests(interpRootsTest.clone())))
+		all.push(Step.make(layersStep, lane: focusedLane, work: Work.fileOfTests(layersTest.clone())))
 		all.push(Step.make(cliLintStep, lane: focusedLane, work: Work.cliLint))
 		all.push(Step.make(serverHarnessStep, lane: focusedLane, work: Work.serverHarness))
 		// CI's run of the step of the tree tools/ci/ runs this file with the rest of its tests.
@@ -711,7 +715,7 @@ export type Suite
 			lintsTree(tree) then try self.lintTree(tree)
 			libraryTests then try self.testLibrary()
 			libraryTestsCompile then try self.compile(words("test {libraryUnit().root} --compile-only"))
-			interpRoots then try self.compile(words("test maxon-bin/interp --filter=roots.maxtest"))
+			fileOfTests(path) then try self.compile(testRunArguments(directoryOfFile(path), files: [path.clone()], manual: false, manualTimeoutMs: 0))
 			cliLint then try self.compile(words("test tests/servers/cli --filter=lint-of-the-library-counts-a-staged-test-of-the-library-as-a-user-of-its-module-s-test-helpers.maxtest --filter=lint-reports-a-finding-in-a-branch-only-another-target-compiles.maxtest --filter=lint-an-error-of-one-target-silences-the-unused-declaration-audits-of-another.maxtest --filter=lint-fix-keeps-the-export-words-a-fixed-program-needs.maxtest"))
 			serverHarness then try self.compile(words("test {serverTestsSource} --filter={serverTestsSource}/harness/"))
 			manualList then try self.compile(words("test {programs.ciSource} --filter={programs.ciSource}/manuallist.maxtest"))
@@ -1556,15 +1560,17 @@ type Tally
 	end 'add'
 end 'Tally'
 
-// StepTime is the time of one step, with its lane and phase.
+// StepTime is the time of one step, with its lane and phase, and what it adds to the total of the steps: its span, or, of a step
+// that ran beside others, the time that the gate waited for it.
 export type StepTime
 	export var name as String
 	export var lane as String
 	export var phase as String
 	export var span as sys.Nanos
+	export var counted as sys.Nanos
 
-	export static function of(name String, lane String, phase String, span sys.Nanos) returns StepTime
-		return StepTime{name: name.clone(), lane: lane.clone(), phase: phase.clone(), span: span}
+	export static function of(name String, lane String, phase String, span sys.Nanos, counted sys.Nanos) returns StepTime
+		return StepTime{name: name.clone(), lane: lane.clone(), phase: phase.clone(), span: span, counted: counted}
 	end 'of'
 end 'StepTime'
 
@@ -1598,30 +1604,46 @@ export type Times
 	var lanes as StringArray
 	var phases as StringArray
 	var spans as Spans
+	var counted as Spans
 	var busies as Busies
+	// notes is whether the record of the machine's lock names the step that these times are in, which is one step's to take: a
+	// step that runs beside others leaves it.
+	var notes as bool
 
 	export static function create() returns Times
-		return Times{names: StringArray.create(0), lanes: StringArray.create(0), phases: StringArray.create(0), spans: Spans.create(0), busies: Busies.create(0)}
+		return Times{names: StringArray.create(0), lanes: StringArray.create(0), phases: StringArray.create(0), spans: Spans.create(0), counted: Spans.create(0), busies: Busies.create(0), notes: true}
 	end 'create'
 
+	// beside are the times of a step that runs beside others.
+	export static function beside() returns Times
+		var times = Times.create()
+		times.notes = false
+		return times
+	end 'beside'
+
 	function add(mutates self, name String, lane String, phase String, elapsed sys.Nanos, busy quiet.CpuReading)
+		self.keep(name, lane: lane, phase: phase, elapsed: elapsed, added: elapsed, busy: busy)
+	end 'add'
+
+	function keep(mutates self, name String, lane String, phase String, elapsed sys.Nanos, added sys.Nanos, busy quiet.CpuReading)
 		names.push(name.clone())
 		lanes.push(lane.clone())
 		phases.push(phase.clone())
 		spans.push(elapsed)
+		counted.push(added)
 		busies.push(busy.clone())
-	end 'add'
+	end 'keep'
 
 	// begun marks the start of a step, which the record of the machine's lock then names.
 	export function begun(name String) returns Mark
-		sys.noteStep(Option.some(name.clone()))
+		if notes then sys.noteStep(Option.some(name.clone()))
 		return Mark.take()
 	end 'begun'
 
 	// ended keeps the time of the step that began at the mark, in its lane of its phase, and says it with its processor use, and gives its
 	// verdict with the step's name on failure.
 	export function ended(mutates self, name String, lane String, phase String, from Mark, consumes verdict sys.StepVerdict) returns sys.StepVerdict
-		sys.noteStep(Option.none)
+		if notes then sys.noteStep(Option.none)
 		let to = Mark.take()
 		let elapsed = try (to.at - from.at) as sys.Nanos otherwise panic("gate: the clock went back")
 		var busy = quiet.CpuReading.none
@@ -1637,31 +1659,41 @@ export type Times
 	// addAll keeps the times of another table's steps too.
 	export function addAll(mutates self, other Times)
 		for (i, name) in other.names.enumerated() 'steps'
-			self.add(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
+			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: try other.counted.get(i as Count) otherwise 0, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
 		end 'steps'
 	end 'addAll'
 
-	// stepTimes are the times of the steps kept so far, in the order they ran, as a landing hands them to the gate that goes on
-	// with it.
+	// addBeside keeps the time of a step that ran beside others, which adds to the total the time that the gate waited for it once
+	// it had no other step to run.
+	export function addBeside(mutates self, other Times, waited sys.Nanos)
+		var added = waited
+		for (i, name) in other.names.enumerated() 'steps'
+			self.keep(name, lane: try other.lanes.get(i as Count) otherwise "", phase: try other.phases.get(i as Count) otherwise "", elapsed: try other.spans.get(i as Count) otherwise 0, added: added, busy: try other.busies.get(i as Count) otherwise quiet.CpuReading.none)
+			added = 0
+		end 'steps'
+	end 'addBeside'
+
+	// stepTimes are the times of the steps kept so far, in the order they were kept, as a landing hands them to the gate that goes
+	// on with it.
 	export function stepTimes() returns StepTimeList
 		var all = StepTimeList.create(0)
 		for (i, name) in names.enumerated() 'steps'
-			all.push(StepTime.of(name, lane: try lanes.get(i as Count) otherwise "", phase: try phases.get(i as Count) otherwise "", span: try spans.get(i as Count) otherwise 0))
+			all.push(StepTime.of(name, lane: try lanes.get(i as Count) otherwise "", phase: try phases.get(i as Count) otherwise "", span: try spans.get(i as Count) otherwise 0, counted: try counted.get(i as Count) otherwise 0))
 		end 'steps'
 		return all
 	end 'stepTimes'
 
 	// addStepTime keeps a time that another process measured, whose processor use is not known here.
 	export function addStepTime(mutates self, step StepTime)
-		self.add(step.name, lane: step.lane, phase: step.phase, elapsed: step.span, busy: quiet.CpuReading.none)
+		self.keep(step.name, lane: step.lane, phase: step.phase, elapsed: step.span, added: step.counted, busy: quiet.CpuReading.none)
 	end 'addStepTime'
 
-	// landingText is the total of the steps and the two slowest, as the line of a landing gives them.
+	// landingText is the time that the steps took and the two slowest of them, as the line of a landing gives them.
 	export function landingText() returns String
 		if names.count() == 0 then return "run before the landing, not repeated"
 		var total = 0 as sys.Nanos
-		for span in spans 'total'
-			total = try total + span otherwise total
+		for added in counted 'total'
+			total = try total + added otherwise total
 		end 'total'
 		return "{minutesText(total)} min, slowest {self.slowestText(" and ")}"
 	end 'landingText'

@@ -77,6 +77,7 @@ function provesItself(root String, path String) returns bool
 		passedRows or
 		specFile gives true
 		libraryTest or
+		layersTest or
 		testFile or
 		plantTests or
 		noCase gives false
@@ -195,8 +196,9 @@ end 'generatorChange'
 
 // Rebased is what a landing's focused gate runs over on a tip it rebased onto a main that moved: the paths that both the landing and
 // main changed and those whose conflict a tool resolved, and the paths of either side that are a generator, one's input or a file one
-// writes, which call for the step `generators`. Of the shared paths, documentation (isDocumentation) is in documentPaths, which the
-// checks of documents read. A tip whose sides share no path and change no generator is held by the steps that always run.
+// writes, which call for the step `generators`. Of the shared paths, documentation (isDocumentation) is in documentPaths, which only
+// the steps that read documents are chosen by (Rule.readsDocuments). A tip whose sides share no path and change no generator is held
+// by the steps that always run.
 export type Rebased
 	export var paths as StringArray
 	export var documentPaths as StringArray
@@ -333,9 +335,9 @@ end 'downloadScriptsChange'
 union Rule
 	always
 	when(trigger Trigger)
-	// documentCheck is a check of documents, which also reads the documentation that both sides of a rebase changed
-	// (Focused.documentPaths).
-	documentCheck(trigger Trigger)
+	// readsDocuments is a step that reads a document, which the documentation that both sides of a rebase changed
+	// (Focused.documentPaths) calls for too.
+	readsDocuments(trigger Trigger)
 	onGeneratorChange
 	none
 end 'Rule'
@@ -381,6 +383,9 @@ function ruleOf(c Candidate) returns Rule
 	// a cycle of them among it (E2012), shows in no program of one module's tests.
 	if name == suites.libraryTestsCompileStep then return Rule.when(Trigger.under("stdlib/ maxon-bin/driver/testrun.maxon"))
 	if name == suites.interpRootsStep then return Rule.when(Trigger.within("a source below maxon-bin/interp/ or maxon-bin/cells/", prefixes: "maxon-bin/interp/ maxon-bin/cells/", suffixes: programExtension))
+	// The test reads what each source and file of tests of maxon-bin/ names, as the compiler's walk lists them, the table of
+	// layers, and the document's table of the same.
+	if name == suites.layersStep then return Rule.readsDocuments(Trigger.within("a .maxon, .maxtest or .maxonignore file under maxon-bin/", prefixes: "maxon-bin/", suffixes: ".maxon .maxtest .maxonignore").plus(Trigger.under("maxon-bin/resolve/layers.tsv docs/COMPILER.md")))
 	if name == suites.cliLintStep then return Rule.when(Trigger.within("a source below stdlib/", prefixes: "stdlib/", suffixes: programExtension))
 	// The harness's tests read every source of the server tests, so one can fail on a case that the change edits and does not run.
 	if name == suites.serverHarnessStep then return Rule.when(Trigger.within("a source below tests/servers/", prefixes: "tests/servers/", suffixes: ".maxon .maxtest"))
@@ -406,11 +411,12 @@ function ruleOf(c Candidate) returns Rule
 	if name == suites.archiveProbeStep then return Rule.when(Trigger.under("stdlib/archive/ stdlib/compress/ {programs.probesSource}/"))
 	// The site sync checks every backticked repository path in docs/ and messages.tsv against the tracked tree,
 	// so a rename or deletion in any cited top-level directory must trigger it too.
-	if name == suites.sitePagesStep then return Rule.documentCheck(Trigger.under("docs/ website/ maxon-bin/ runtime/ stdlib/ tools/ specs/ tests/ vscode-extension/ RELEASE_NOTES.md"))
+	if name == suites.sitePagesStep then return Rule.readsDocuments(Trigger.under("docs/ website/ maxon-bin/ runtime/ stdlib/ tools/ specs/ tests/ vscode-extension/ RELEASE_NOTES.md"))
 	// No other step compiles the extension's TypeScript; CI type-checks it only inside the extension's end-to-end suite.
 	if name == suites.extensionTypesStep then return Rule.when(Trigger.under("vscode-extension/"))
-	if name == suites.samplesStep then return Rule.documentCheck(Trigger.of("a checked document", kind: Match.checkedDocument))
-	if name == suites.canraSpecsStep then return Rule.when(Trigger.under(".canra/ tools/gate/suites/canraspecs.maxon"))
+	if name == suites.samplesStep then return Rule.readsDocuments(Trigger.of("a checked document", kind: Match.checkedDocument))
+	// A saved spec is a document to a rebase, and the step holds its text.
+	if name == suites.canraSpecsStep then return Rule.readsDocuments(Trigger.under(".canra/ tools/gate/suites/canraspecs.maxon"))
 	if name == debugInfoStep then return Rule.when(Trigger.of("its programs or its step", kind: Match.classedAs(PathKind.debugInfo)))
 	// The curves' tables are computed by the library's curve code, which is all the generation reads besides the gate's own.
 	if name == curveTablesStep then return Rule.when(Trigger.under("stdlib/crypto/ tools/gate/library/"))
@@ -423,7 +429,7 @@ function isLeftToCI(c Candidate) returns bool
 		none gives true
 		always or
 		when or
-		documentCheck or
+		readsDocuments or
 		onGeneratorChange gives false
 	end 'rule'
 end 'isLeftToCI'
@@ -431,6 +437,20 @@ end 'isLeftToCI'
 // debugInfoStep takes minutes. The focused gate, which stops at the first failure, runs it after every quick step, so that a
 // change finds out in seconds what a quick step refuses.
 let debugInfoStep = "debug info"
+
+// projectWideSteps are the checks of a whole tree or more that every landing runs, an earlier one too, where the change
+// touches what they read. They run beside each other and beside the steps in turn.
+function projectWideSteps() returns StringArray
+	return [suites.compilerTree().lintStep(), suites.duplicationLedgerStep.clone(), suites.layersStep.clone()]
+end 'projectWideSteps'
+
+// turnOf is when the step of the name runs. The debug info step and the chain take minutes, so a failure beside them stops the run
+// before them.
+function turnOf(name String) returns StepTurn
+	if projectWideSteps().contains(name) then return StepTurn.beside
+	if name == debugInfoStep or name == chainStep().name then return StepTurn.afterBeside
+	return StepTurn.inTurn
+end 'turnOf'
 
 // Doing is what a step of the focused gate does: a step of `gate check`, a step of the suites, or a case step.
 union Doing
@@ -478,7 +498,7 @@ export type Focused implements StepRunner
 	var selection as Selection
 	// generatorPaths are the paths of a generator change that the run is for, which call for the step `generators`.
 	var generatorPaths as StringArray
-	// documentPaths is the documentation that both sides of a rebase changed, which no rule but a check of documents reads. A run of
+	// documentPaths is the documentation that both sides of a rebase changed, which no rule but readsDocuments is matched with. A run of
 	// a branch's own changes has none: they are all in changed.
 	var documentPaths as StringArray
 	// root is the root of the repository whose change the run is for.
@@ -558,7 +578,7 @@ export type Focused implements StepRunner
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
 				when(t) then choose(c, hit: t.matching(root, changed: changed), needs: t.about, run: run, notNeeded: notNeeded)
-				documentCheck(t) then choose(c, hit: t.matching(root, changed: self.allPaths()), needs: t.about, run: run, notNeeded: notNeeded)
+				readsDocuments(t) then choose(c, hit: t.matching(root, changed: self.allPaths()), needs: t.about, run: run, notNeeded: notNeeded)
 				onGeneratorChange then choose(c, hit: generatorPaths, needs: generatorChange().about, run: run, notNeeded: notNeeded)
 			end 'rule'
 		end 'candidates'
@@ -566,12 +586,12 @@ export type Focused implements StepRunner
 	end 'plan'
 
 	// leavesToLast is whether the run leaves the step to the task's last landing: an earlier one has the compiler built from its own
-	// sources, the change's own cases run, the support files it changes linted and the server tests' harness run, and no other step
-	// that has a rule. The tests of the library and the programs of the debug info step are cases that no case step runs whole. A
-	// support file is no case, and only its own lint holds it on every target; a server test is held to the harness's rules by the
-	// harness alone.
+	// sources, the change's own cases run, the project-wide checks made (projectWideSteps), the support files it changes linted and
+	// the server tests' harness run, and no other step that has a rule. The tests of the library and the programs of the debug info
+	// step are cases that no case step runs whole. A support file is no case, and only its own lint holds it on every target; a
+	// server test is held to the harness's rules by the harness alone.
 	function leavesToLast(c Candidate) returns bool
-		if not earlier or [compilerThroughC1Step, suites.libraryTestsStep, suites.lintSupportFilesStep, suites.serverHarnessStep, debugInfoStep].contains(c.name) then return false
+		if not earlier or projectWideSteps().contains(c.name) or [compilerThroughC1Step, suites.libraryTestsStep, suites.lintSupportFilesStep, suites.serverHarnessStep, debugInfoStep].contains(c.name) then return false
 		return match c.doing 'doing'
 			cases(_) gives false
 			gate or

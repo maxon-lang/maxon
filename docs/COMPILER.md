@@ -838,7 +838,7 @@ program, and the verdict it gives one, is CI's:
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the debug info step, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), `maxon-bin/resolve/layers.maxtest` (held by `layers`) and `modelplants.manual.maxtest` (next row) | its tests (`test files`) |
 | `maxon-bin/driver/modelplants.manual.maxtest`, a plants file of a harness, a harness that has one, or a support file that such a harness names | the tests of that manual file that plant the rows which the change touches ("The plants of a harness"), in a run of their own (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four native targets (`benchmark cases`) |
 | any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | the program as a corpus case, a fix case by its `.fix` file |
@@ -847,6 +847,13 @@ program, and the verdict it gives one, is CI's:
 
 The focused gate stops at the first step that fails, so it runs the quick steps first: the steps before the suites, the suites' steps but
 `debug info`, the case steps, with `wasm cases` first, then `debug info`, and `compiler reproduces itself` last.
+
+**Three checks run beside the other steps**: `lint maxon-bin`, the duplication ledger and `layers` (`projectWideSteps` in
+`tools/gate/check/focused.maxon`), which every landing runs, an earlier one of a task too, each where the change touches what it
+reads. They start once the compiler is built, run beside each other and beside the steps that follow, and are waited for before
+`debug info` and `compiler reproduces itself`, or at the end. A failure of one stops no step that runs beside it: it is reported with
+those of the other steps, and stops the run before those two. Each prints its time when it ends, and the time of a landing's steps
+counts for it only what the gate waited for it once it had no other step to run.
 
 Each case step runs its cases in one run however many there are (`test files` in one for each directory, and a run of the corpus split
 only where its paths would pass a command line's length on Windows): `corpus cases` is `corpus <cases> --verify-ir --debug-info` on the host, then
@@ -897,6 +904,7 @@ the step `lint driver files` beside `driver files`: the root's `maxon.maxtasks` 
 | `tests/library/`, `tests/support/` | `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md) |
 | a `.maxon` or `.maxtest` file below `tests/servers/`, a deleted one too | `server harness`: `test tests/servers --filter=tests/servers/harness/`, the harness's own tests, which read every source of the server tests and hold each to their rules, and hold the short list of commands to what the compiler prints (a few seconds) |
 | a `.maxon` file below `maxon-bin/interp/` or `maxon-bin/cells/` | `interp roots`: `test maxon-bin/interp --filter=roots.maxtest` |
+| a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `maxon-bin/resolve/layers.tsv` or this document | `layers`: `maxon-bin/resolve/layers.maxtest`, which holds what each module of `maxon-bin/` names to its row of the table of layers, and that table to the one under "Packages" here |
 | a `.maxon` file below `stdlib/` | `cli lint`: the cases of `tests/servers/cli` that lint the library |
 | a `.manual.maxtest` file (added, removed or renamed too), `tools/gate/suites/suites.maxon` or `tools/ci/manualtests.tsv` | `manual tests list`: `test tools/ci --filter=tools/ci/manuallist.maxtest`, the test that holds the list of manual tests ("Manual tests") to the files git tracks and to the gate's steps |
 | a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files` |
@@ -978,9 +986,10 @@ in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`
 **A task that lands more than once** says which landing this is (`check.Part`, `tools/gate/check/part.maxon`), and only the last one
 is gated in full. `--earlier` is a landing of a task that lands again: its focused gate, and the recheck of its rounds, run the
 compiler through C1, which builds the compiler from its own sources, what runs the cases that the branch changes (the case steps,
-`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), `lint support
-files` over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs neither `layout`
-nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
+`stdlib's tests` for a changed file of tests of the library and `debug info` for a changed program of that step), the three checks
+that run beside them (`lint maxon-bin`, the duplication ledger and `layers`, each where the change touches what it reads), `lint
+support files` over the support files that the branch changes, and `server harness` for a change of the server tests' sources. It runs
+neither `layout` nor `single-line ifs`, and the plan names every other step that a rule covers as left to the task's last landing. It compares no self compile time
 (so it refuses `--accept-rise=`), its pass is recorded as none that `--gated` may stand on, and its line reads
 `Landed: <subject> at <sha> (an earlier landing of its task; gate <total>, ...)`. `--completes=<commit>,...` is the last landing, with
 every commit that the task's earlier landings put on `main`, in any order: a commit that `origin/main` does not hold stops it. Its
@@ -1153,9 +1162,9 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   when a side changed a generator. A **disjoint** rebase, which shares no path and changes no generator, so runs the steps that always
   run and no other: the compiler through C1, `layout`, `single-line ifs` (neither of the two for an earlier landing of a task) and the case steps, which run no case. **Documentation** in that
   set (a `.md` file outside `specs/` and `tests/`, or `maxon-bin/driver/releases_gen.maxon`, whose first line says it is written from
-  the release notes and which holds their text alone) is read by the checks of documents, `site pages` and `samples`: no test, lint
-  or proof runs for it, and `generators` holds what is written from the merged notes. A generated file of code or tables of the
-  compiler is a source like any other.
+  the release notes and which holds their text alone) calls for the steps that read documents alone, `site pages`, `samples`, `canra
+  specs` and `layers`, each by its own rule: no other test, no lint and no proof runs for it, and `generators` holds what is written
+  from the merged notes. A generated file of code or tables of the compiler is a source like any other.
   The round's line says which, `tier rebased
   (disjoint)` or `tier rebased (overlap: <paths>)`, with `a generator change: <paths>` after the shared paths, or in their place. What
   the recheck wrote again (a generator's file, the rows its spec cases recorded) is put into the tip's commit the same way (amended,
@@ -1217,7 +1226,7 @@ takes a fraction of `gate scale`'s time: the jobs are partitioned over four lane
   tree of those before it, the conflicts that a tool merges settled as the rebase settles them (`Repo.settlement`), through an index
   of the replay's own. A conflict stops the landing with `main's commit <hash> (<subject>) conflicts with the branch in <files>:
   rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again`, the commit being the one of main that
-  brought it; during a gate it ends the gate as a failed step does. A question whose fetch or replay fails stops nothing: the first
+  brought it; during a gate it ends the gate as a failed step does, once the checks that run beside the steps have ended. A question whose fetch or replay fails stops nothing: the first
   such failure is a `NOTE:` line, and the rebases find what a question did not. `merge-tree --write-tree` needs git 2.38: a landing
   reads `git --version` at its start, and with an older one prints one `NOTE:` and finds a conflict by the rebase alone, before the
   gate and in each round, naming main's tip and the files.
@@ -2229,7 +2238,8 @@ project's root follows it.
 The compiler is `maxon-bin/`, a project of Maxon modules, one directory each, and each a phase or a layer, so each can be
 changed and tested on its own. The table below lists them from the lowest layer up, and a module names only modules that
 stand above it. `maxon-bin/resolve/layers.tsv` is the source of its Module and Imports columns, and
-`maxon-bin/resolve/layers.maxtest` holds it (run by `selftest`, so by CI after the push;
+`maxon-bin/resolve/layers.maxtest` holds it (run by every landing whose change touches what it reads, as the step `layers`, and by
+`selftest`, so by CI after the push;
 `maxon test maxon-bin/resolve --filter=layers.maxtest` runs it alone): a module names what its row allows and nothing else,
 in a build for any target, every name of a row is one that a file of the module that such a build reads uses, and the table
 here says what the rows say. What stands under `#if bootstrap(true)` is not held, since only the seed's library has what it

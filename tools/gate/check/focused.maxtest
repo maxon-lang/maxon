@@ -104,7 +104,7 @@ end 'the focused gate always runs the build, the layout and the case steps'
 test 'a change of the compiler, its runtime or its library selects no case of the corpus'
 	expectCases("maxon-bin/ir/ops.tsv runtime/textops.maxon runtime/no-such-file.maxon stdlib/bytes/bytes.maxon stdlib/no-such-module/a.maxon stdlib/net/tls/no-such.maxtest stdlib/README.md stdlib/files.txt maxon-bin/AGENTS.md", host: "x64-windows", want: "")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
-	if got != "site pages, compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
+	if got != "site pages, compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, layers, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler, its runtime or its library selects no case of the corpus'
 
 // libraryCompiles are the steps that carry the library through code generation, one for each target of the table, in its order.
@@ -645,9 +645,9 @@ end 'expectDocumentation'
 let releaseNote = "RELEASE_NOTES.md maxon-bin/driver/releases_gen.maxon"
 
 // Each side's tests ran on its own copy of the notes, so a rebase whose sides share them checks the merged ones: the generators
-// hold their text and the checks of documents read them.
+// hold their text and the steps that read documents read them.
 test 'a rebase that both sides add a release note in checks the notes and runs no test'
-	expectDocumentation(releaseNote, words: "overlap: {releaseNote.replace(" ", with: ", ")}; a generator change: {releaseNote.replace(" ", with: ", ")}", steps: "generators, site pages, compiler through C1, layout, single-line ifs, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
+	expectDocumentation(releaseNote, words: "overlap: {releaseNote.replace(" ", with: ", ")}; a generator change: {releaseNote.replace(" ", with: ", ")}", steps: "generators, site pages, compiler through C1, layout, single-line ifs, layers, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
 	let cases = casesRebased(sharedRebase(releaseNote))
 	if cases != "" then panic("a rebase of a release note runs {cases}")
 end 'a rebase that both sides add a release note in checks the notes and runs no test'
@@ -656,7 +656,7 @@ test 'a branch that adds a release note runs the steps of a generator change and
 	let cases = casesOf(releaseNote, host: "x64-windows")
 	if cases != "" then panic("a release note runs {cases}")
 	let steps = chosen(releaseNote).joined(separator: ", ")
-	if steps != "generators, site pages, compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, generators' tests, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a release note chose {steps}")
+	if steps != "generators, site pages, compiler through C1, lint maxon-bin, layout, single-line ifs, duplication ledger, generators' tests, layers, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a release note chose {steps}")
 end 'a branch that adds a release note runs the steps of a generator change and no test'
 
 test 'a source that both sides change beside the text of the release notes is a source to the rebase, and runs no test'
@@ -680,10 +680,22 @@ test 'a generated file that is not the text of the release notes is a source to 
 	end 'generated'
 end 'a generated file that is not the text of the release notes is a source to a rebase'
 
+// expectRebaseRuns holds a rebase whose sides share the document to running the step, which reads it: the merged document is one
+// that neither side's run read.
+function expectRebaseRuns(shared String, step String)
+	let got = chosenRebased(sharedRebase(shared))
+	if not got.split(", ").contains(step) then panic("a rebase that both sides change {shared} in runs no {step}: {got}")
+end 'expectRebaseRuns'
+
+test 'a rebase that both sides change a document in runs the steps that read it'
+	expectRebaseRuns("docs/COMPILER.md", step: suites.layersStep)
+	expectRebaseRuns(".canra/specs/canra/base64/base64.spec.md", step: suites.canraSpecsStep)
+end 'a rebase that both sides change a document in runs the steps that read it'
+
 test 'a rebase that both sides change documents in runs no test'
 	let rules = "docs/WRITING_MAXON_CODE.md"
 	expectDocumentation(rules, words: "overlap: {rules}; a generator change: {rules}", steps: "generators, site pages, compiler through C1, layout, single-line ifs, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
-	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "site pages, compiler through C1, layout, single-line ifs, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
+	expectDocumentation("docs/COMPILER.md tools/gate/README.md", words: "overlap: docs/COMPILER.md, tools/gate/README.md", steps: "site pages, compiler through C1, layout, single-line ifs, layers, samples, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets")
 	for shared in [rules, "docs/COMPILER.md"] 'unread'
 		let cases = casesRebased(sharedRebase(shared))
 		if cases != "" then panic("a rebase of {shared} runs {cases}")
@@ -747,6 +759,11 @@ end 'committed'
 
 let landedSteps = "compiler through C1, wasm cases, corpus cases, benchmark cases, test files, spec cases, other targets"
 
+// landedWith are the steps of an earlier landing that runs the steps too, after the build and before the cases.
+function landedWith(steps String) returns String
+	return landedSteps.replace("{compilerThroughC1Step}, ", with: "{compilerThroughC1Step}, {steps}, ")
+end 'landedWith'
+
 // The task's first landing changes a source, a program and the row of a spec file that it leaves alone, another task's then changes a
 // program and a row, and the branch changes a document and a program of its own.
 test 'an earlier landing builds the compiler and runs its own cases, and the last one holds the whole task and no other work'
@@ -768,7 +785,7 @@ test 'an earlier landing builds the compiler and runs its own cases, and the las
 	put(root, path: "tests/run/last.maxon", text: "c\n")
 	_ = committed(root)
 	let (earlierSteps, earlierCases) = stepsOfPart(root, part: Part.earlier, since: between)
-	if earlierSteps != landedSteps then panic("an earlier landing runs {earlierSteps}")
+	if earlierSteps != landedWith(suites.duplicationLedgerStep) then panic("an earlier landing runs {earlierSteps}")
 	if earlierCases != "corpus tests/run/last.maxon; corpus tests/run/second.maxon" then panic("an earlier landing's cases are {earlierCases}")
 	let (onlySteps, onlyCases) = stepsOfPart(root, part: Part.only, since: second)
 	if onlySteps.contains(chainStep().name) or onlyCases != "corpus tests/run/last.maxon" then panic("the only landing runs {onlySteps} over {onlyCases}")
@@ -790,15 +807,73 @@ test 'a round of an earlier landing leaves out what the landing itself does'
 	let r = sharedRebase("maxon-bin/ir/ops_gen.maxon")
 	let run = try rebasedRun(repositoryRoot, r: r, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
 	let steps = plannedNames(run).joined(separator: ", ")
-	if steps != landedSteps then panic("a round of an earlier landing runs {steps}")
+	if steps != landedWith("lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}") then panic("a round of an earlier landing runs {steps}")
+	let disjoint = rebasedPaths(repositoryRoot, own: changedOf("maxon-bin/check/access.maxon"), over: changedOf("runtime/sched.maxon"), resolved: StringArray.create(0))
+	let unshared = try rebasedRun(repositoryRoot, r: disjoint, part: Part.earlier, since: since, table: hosts.fixtureTargets()) otherwise panic("no focused gate")
+	let unsharedSteps = plannedNames(unshared).joined(separator: ", ")
+	if unsharedSteps != landedSteps then panic("a disjoint round of an earlier landing runs {unsharedSteps}")
 end 'a round of an earlier landing leaves out what the landing itself does'
 
 test 'an earlier landing runs the changed tests of the library and programs of the debug info step'
 	var run = focusedOn("stdlib/net/net/LoopbackPorts.maxtest tests/check/debug-info-locals.maxon")
 	run.earlier = true
 	let steps = plannedNames(run).joined(separator: ", ")
-	if steps != "compiler through C1, {suites.libraryTestsStep}, {landedSteps.replace("compiler through C1, ", with: "")}, debug info" then panic("an earlier landing runs {steps}")
+	if steps != "{landedWith("{suites.duplicationLedgerStep}, {suites.libraryTestsStep}")}, debug info" then panic("an earlier landing runs {steps}")
 end 'an earlier landing runs the changed tests of the library and programs of the debug info step'
+
+// expectEarlier holds an earlier landing of a change of the paths to the project-wide checks of projectWide, "" for none, and its
+// plan to say of each of the others that nothing that it reads changed.
+function expectEarlier(changed String, projectWide String)
+	var run = focusedOn(changed)
+	run.earlier = true
+	let steps = plannedNames(run).joined(separator: ", ")
+	var notNeeded = StringArray.create(0)
+	var leftOut = StringArray.create(0)
+	_ = run.plan(notNeeded, leftOut: leftOut)
+	let want = landedSteps if projectWide == "" else landedWith(projectWide)
+	if steps != want then panic("an earlier landing of {changed} runs {steps}")
+	for step in projectWideSteps() 'steps'
+		if steps.contains(step) then continue 'steps'
+		var said = false
+		for line in notNeeded 'lines'
+			if line.startsWith("{step} (needs a change under ") then said = true
+		end 'lines'
+		if not said then panic("the plan of {changed} does not say why it runs no {step}: {notNeeded.joined(separator: "; ")}")
+	end 'steps'
+end 'expectEarlier'
+
+// The project-wide checks are of every landing, an earlier one too, each where the change touches what it reads.
+test 'an earlier landing runs the project-wide checks of what its change touches'
+	expectEarlier("maxon-bin/check/access.maxon", projectWide: "lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}")
+	expectEarlier("runtime/sched.maxon", projectWide: suites.duplicationLedgerStep)
+	expectEarlier("docs/COMPILER.md", projectWide: suites.layersStep)
+	expectEarlier("tests/runtime/green-timers.maxon", projectWide: "")
+	expectEarlier("README.md", projectWide: "")
+end 'an earlier landing runs the project-wide checks of what its change touches'
+
+// The test of the layers reads the compiler's sources, so a change that leaves it alone calls for it too, and its file is no case of
+// `test files`, which would run it again.
+test 'a change of what the test of the layers reads runs it once'
+	expectChosenBy(suites.layersStep, choosing: "maxon-bin/check/access.maxon maxon-bin/check/rules.maxtest maxon-bin/resolve/layers.maxtest maxon-bin/resolve/layers.tsv maxon-bin/project/library-root-file/.maxonignore docs/COMPILER.md", notChoosing: "maxon-bin/diag/codes.tsv maxon-bin/AGENTS.md runtime/sched.maxon stdlib/core/Array.maxon tools/gate/check/check.maxon tests/run/generics.maxon README.md docs/STDLIB_REFERENCE.md")
+	expectCases("{suites.layersTest} maxon-bin/check/rules.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest")
+	for file in [suites.layersTest, suites.interpRootsTest] 'files'
+		if not present(repositoryRoot, path: file) then panic("no {file} for its step to run")
+	end 'files'
+end 'a change of what the test of the layers reads runs it once'
+
+test 'the project-wide checks run beside the steps in turn, and the slow steps once they have ended'
+	var beside = StringArray.create(0)
+	var after = StringArray.create(0)
+	for step in planSteps(focusedOn("maxon-bin/check/access.maxon tests/check/debug-info-locals.maxon").candidates()) 'steps'
+		match step.turn 'turn'
+			inTurn then break
+			beside then beside.push(step.name.clone())
+			afterBeside then after.push(step.name.clone())
+		end 'turn'
+	end 'steps'
+	if beside.joined(separator: ", ") != "lint maxon-bin, {suites.duplicationLedgerStep}, {suites.layersStep}" then panic("beside run {beside.joined(separator: ", ")}")
+	if after.joined(separator: ", ") != "debug info, {chainStep().name}" then panic("after them run {after.joined(separator: ", ")}")
+end 'the project-wide checks run beside the steps in turn, and the slow steps once they have ended'
 
 // A rule of the harness can be broken by a case that the landing writes, whatever it passes, so it is not left to the last one.
 test 'an earlier landing that changes a source of the server tests runs the harness'
@@ -1122,6 +1197,107 @@ test 'a guard refusal after a cheap failure preserves both the cheap failure and
 	if not text.contains("canra specs — {onlyStepCommand("canra specs")}") then panic("missing cheap step summary: {text}")
 	if not text.contains("stopped before site pages") then panic("missing guard summary: {text}")
 end 'a guard refusal after a cheap failure preserves both the cheap failure and the guard refusal'
+
+// A step beside runs on a runner of its own, so what a MarkingStepRunner saw is in files of a directory: a step marks its start
+// and its end there, and says which marks of the step beside, "layers", it found on its way out.
+type MarkingStepRunner implements StepRunner
+	var dir as String
+	var failing as StringArray
+	var ran as StringArray
+
+	static function make(dir String, consumes failing StringArray) returns MarkingStepRunner
+		return MarkingStepRunner{dir: dir.clone(), failing: failing, ran: StringArray.create(0)}
+	end 'make'
+
+	function runStep(mutates self, step PlanStep, index Count, candidates Candidates, mutates times suites.Times) returns sys.StepVerdict
+		put(dir, path: "{step.name}.started", text: "")
+		sleep(1)
+		var seen = step.name.clone()
+		for mark in ["started", "ended"] 'marks'
+			let path = try sys.pathOf(sys.inRoot(dir, path: "{suites.layersStep}.{mark}")) otherwise panic("no path")
+			if step.name != suites.layersStep and File.exists(path) then seen = "{seen}+{mark}"
+		end 'marks'
+		ran.push(seen)
+		put(dir, path: "{step.name}.ended", text: "")
+		if failing.contains(step.name) then return sys.StepVerdict.failed("boom: {step.name}")
+		return sys.StepVerdict.passed
+	end 'runStep'
+end 'MarkingStepRunner'
+
+// buildAndBeside is a build and a step beside, the plan of a run with --only= of that step.
+function buildAndBeside() returns PlanSteps
+	var steps = PlanSteps.create(0)
+	steps.push(PlanStep.make(compilerThroughC1Step, phase: suites.StepPhase.buildsCompiler))
+	steps.push(PlanStep.make(suites.layersStep, phase: suites.StepPhase.runsPrograms, turn: StepTurn.beside))
+	return steps
+end 'buildAndBeside'
+
+// besidePlan adds a case step and a step that waits for the one beside.
+function besidePlan() returns PlanSteps
+	var steps = buildAndBeside()
+	steps.push(PlanStep.make("corpus cases", phase: suites.StepPhase.runsPrograms))
+	steps.push(PlanStep.make("debug info", phase: suites.StepPhase.runsPrograms, turn: StepTurn.afterBeside))
+	return steps
+end 'besidePlan'
+
+// MarkedRun is what a run of a plan by a MarkingStepRunner gave.
+type MarkedRun
+	// saw are the steps in turn and what each saw of the step beside.
+	export var saw as String
+	// besideEnded is whether the step beside had ended as the run returned.
+	export var besideEnded as bool
+	// failure is "" for a pass.
+	export var failure as String
+
+	static function of(steps PlanSteps, consumes failing StringArray, refusedAt Count) returns MarkedRun
+		let dir = try sys.temporaryDirectory("maxon-beside-") otherwise panic("no directory")
+		var runner = MarkingStepRunner.make(dir, failing: failing)
+		var times = suites.Times.create()
+		var guard = ScriptedStepGuard.make(refusedAt, refusal: "main moved with a conflict")
+		let verdict = runStepPlan(steps, candidates: Candidates.create(0), runner: runner, times: times, guard: guard)
+		let mark = try sys.pathOf(sys.inRoot(dir, path: "{suites.layersStep}.ended")) otherwise panic("no path")
+		let ended = File.exists(mark)
+		sys.removeTree(dir)
+		let failure = "" if verdict.isPassed() else failedText(verdict)
+		return MarkedRun{saw: runner.ran.joined(separator: ", "), besideEnded: ended, failure: failure}
+	end 'of'
+end 'MarkedRun'
+
+// noRefusal is the call of the guard that never comes.
+let noRefusal = 0 as Count
+
+// besideSummary is what ends the failure of a run whose step beside alone failed.
+function besideSummary() returns String
+	return "boom: {suites.layersStep}\n\nfailed steps:\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}"
+end 'besideSummary'
+
+test 'a step beside starts once the compiler is built, and the slow steps wait for it'
+	let run = MarkedRun.of(besidePlan(), failing: StringArray.create(0), refusedAt: noRefusal)
+	if run.saw != "{compilerThroughC1Step}, corpus cases+started, debug info+started+ended" then panic("the steps saw {run.saw}")
+	if run.failure != "" then panic("the plan failed: {run.failure}")
+end 'a step beside starts once the compiler is built, and the slow steps wait for it'
+
+test 'a step beside runs, and fails the run, where no step in turn follows the build'
+	let run = MarkedRun.of(buildAndBeside(), failing: [suites.layersStep.clone()], refusedAt: noRefusal)
+	if not run.besideEnded or not run.failure.endsWith(besideSummary()) then panic("the step beside ended: {run.besideEnded}; the failure is {run.failure}")
+end 'a step beside runs, and fails the run, where no step in turn follows the build'
+
+test 'a failure beside is reported with those of the steps in turn, and stops before the slow steps'
+	let run = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone()], refusedAt: noRefusal)
+	if run.saw != "{compilerThroughC1Step}, corpus cases+started" then panic("the steps saw {run.saw}")
+	if not run.failure.endsWith(besideSummary()) then panic("the failure is {run.failure}")
+	let both = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone(), "corpus cases"], refusedAt: noRefusal)
+	if not both.failure.endsWith("failed steps:\n  corpus cases — {onlyStepCommand("corpus cases")}\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}") then panic("the failure is {both.failure}")
+end 'a failure beside is reported with those of the steps in turn, and stops before the slow steps'
+
+// The guard's second question is the one before the case step, which the step beside runs through.
+test 'a guard that refuses while a step runs beside waits for it, and reports both'
+	let passed = MarkedRun.of(besidePlan(), failing: StringArray.create(0), refusedAt: 2)
+	if passed.saw != compilerThroughC1Step or not passed.besideEnded or passed.failure != "main moved with a conflict" then panic("the steps saw {passed.saw}; ended: {passed.besideEnded}; the failure is {passed.failure}")
+	let failed = MarkedRun.of(besidePlan(), failing: [suites.layersStep.clone()], refusedAt: 2)
+	let want = "boom: {suites.layersStep}\n\nmain moved with a conflict\n\nfailed steps:\n  {suites.layersStep} — {onlyStepCommand(suites.layersStep)}\n  stopped before corpus cases"
+	if not failed.besideEnded or failed.failure != want then panic("ended: {failed.besideEnded}; the failure is {failed.failure}")
+end 'a guard that refuses while a step runs beside waits for it, and reports both'
 
 test 'phase ordering derives order from StepPhase alone and preserves relative order within each phase'
 	var steps = PlanSteps.create(0)
