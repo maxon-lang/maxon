@@ -2106,6 +2106,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-28 11:18:58 | 31ac24c3 | The tests of the steps beside order them by events, not by who is faster | 530549 | 9519 | 9553 | 9060 | 26181376 | 2008.5 | 2111.5 | eric-pc x64-windows | Lint +3.0% since a8c64c6d, Instructions +3.35% since 693b1a0b | 5334 | 122743 | 5.5 | 2.8 | 0.7 | 31215 | — | 262895542770 (index 97.349721, a121cc42) |
 | 2026-12-28 11:26:46 | a67c26ed | The machine model answers pipes, FIFOs and ppoll, and finds a call on an fd that is closed | 531975 | 9501 | 9432 | 9136 | 26231104 | 2007.2 | 2110.7 | eric-pc x64-windows | Lint +2.1% since a8c64c6d, Instructions +3.30% since 693b1a0b | 5265 | 122757 | 3.5 | 1.0 | 0.2 | 31004 | — | 262869786721 (index 97.302911, a121cc42) |
 | 2026-12-28 11:30:19 | 98b48073 | runtime/foreign holds what a static C library of x64 Windows needs from elsewhere | 532280 | 9603 | 9518 | 9349 | 26231424 | 2012.3 | 2115.0 | eric-pc x64-windows | Lint +2.6% since a8c64c6d, Instructions +3.27% since 693b1a0b | 5227 | 122757 | 0.6 | 1.2 | 0.3 | 31178 | — | 263156144102 (index 97.270730, a121cc42) |
+| 2026-12-28 11:44:35 | fee97ec0 | The objects of a COFF x64 archive read into a model that fits every format | 533462 | 9430 | 9422 | 9453 | 26235392 | 2006.3 | 2116.6 | eric-pc x64-windows | Lint +2.1% since a8c64c6d, Instructions +3.34% since 693b1a0b | 5273 | 122757 | 2.9 | 0.6 | 1.3 | 31088 | — | 263196369299 (index 97.336273, a121cc42) |
 
 ## Accepted rises
 
@@ -3374,6 +3375,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-28 11:18:58 | 31ac24c3 | eric-pc x64-windows | 6 | 51004872 | 11349.6 | 15453 | 1197.5 | 1.998 | 1.97 | 1.75 | — | 31670545 | 2.000 |
 | 2026-12-28 11:26:46 | a67c26ed | eric-pc x64-windows | 6 | 51005738 | 11349.7 | 15703 | 1203.2 | 1.998 | 2.40 | 1.86 | — | 31670545 | 2.000 |
 | 2026-12-28 11:30:19 | 98b48073 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 15875 | 1203.3 | 1.998 | 2.13 | 1.83 | — | 31670545 | 2.000 |
+| 2026-12-28 11:44:35 | fee97ec0 | eric-pc x64-windows | 6 | 51005753 | 11349.7 | 16328 | 1191.8 | 1.998 | 2.05 | 1.83 | — | 31670545 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
