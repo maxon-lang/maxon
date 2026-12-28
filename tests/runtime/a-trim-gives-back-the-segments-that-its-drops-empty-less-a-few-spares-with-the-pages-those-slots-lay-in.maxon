@@ -1,7 +1,7 @@
 // The central record's stack of a class lies in segments of a page each. Main frees enough boxes of one class to fill several, in pages that
 // the trim gives back, so the trim drops nearly all of the slots and empties the segments they were on: each goes back to the page
 // heap but a few, which are kept for the next stack to grow. The pages in use fall by the covered ones and those segments, and by nothing
-// else.
+// else. The trim empties the segments of every class whose slots lie in such pages, those of what the program's start freed among them.
 // with: runtime/centralstacks
 //> the trim emptied segments and kept a few
 //> the pages in use fell by the covered ones and the segments
@@ -9,11 +9,6 @@
 let testBoxes = 9000 as Count
 
 let testBoxBytes = 104 as Count
-
-// testSegments is the segments of the class of key, and the spare ones.
-function testSegments(pages Count, stack Count) returns Count
-	return __Raw.wrappingAdd(segmentsOf(stack), right: spareSegments(pages))
-end 'testSegments'
 
 function main() returns ExitCode
 	let pages = runningPages()
@@ -27,13 +22,13 @@ function main() returns ExitCode
 	flushStacks(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
 	let stack = centralStack(__Raw.loadWord(pages, offset: pagesCentralOffset), key: linearKey(testBoxBytes))
 	requireMarks()
-	let segments = testSegments(pages, stack: stack)
+	let segments = recordSegments(pages)
 	let covered = __Raw.loadWord(pages, offset: pagesCoveredOffset)
 	let inUse = __Raw.loadWord(pages, offset: pagesInUseOffset)
 	if covered == 0 or segmentsOf(stack) < mostSpareSegments * 2 then panic("{covered} pages are covered by the slots of {segmentsOf(stack)} segments")
 	trimCentral(pages)
 	requireMarks()
-	let left = testSegments(pages, stack: stack)
+	let left = recordSegments(pages)
 	if spareSegments(pages) != mostSpareSegments or left >= segments then panic("{left} segments are left of {segments}, {spareSegments(pages)} of them spare")
 	print("the trim emptied segments and kept a few\n")
 	let fell = __Raw.wrappingSub(inUse, right: __Raw.loadWord(pages, offset: pagesInUseOffset))
