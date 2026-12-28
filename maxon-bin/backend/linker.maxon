@@ -21,10 +21,11 @@ enum LinkTargetKind
 	linkForeignFunctions
 	linkImportWords
 	linkForeignRoleStubs
+	linkLateFunctions
 end 'LinkTargetKind'
 
 // LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
-// map of the code, the table of wait names, that of foreign functions, that of the stubs of a foreign worker's own code, the record
+// map of the code, the table of wait names, that of foreign functions, that of the stubs of a foreign worker's own code, that of the late functions, the record
 // of the trace facts, the words of the imports, which the image's writer lays out, or the first byte of the code (rt.codeStart) or the
 // byte past its last (rt.codeEnd), whichever sections the layout puts there.
 type LinkTarget
@@ -466,7 +467,8 @@ function reaches(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, 
 		linkTraceFacts or
 		linkForeignFunctions or
 		linkImportWords or
-		linkForeignRoleStubs gives false
+		linkForeignRoleStubs or
+		linkLateFunctions gives false
 	end 'kind'
 end 'reaches'
 
@@ -568,8 +570,8 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
 	// Ids count from 1, so that 0 is no definition, and end with the map of the code, the table of wait names, the
-	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports and the table of a
-	// foreign worker's stubs.
+	// code's start and end, the record of the trace facts, the table of foreign functions, the words of the imports, the table of a
+	// foreign worker's stubs and that of the late functions.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
@@ -583,8 +585,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let foreignFunctions = table.successor(traceFacts)
 	let importWords = table.successor(foreignFunctions)
 	let foreignRoleStubs = table.successor(importWords)
+	let lateFunctions = table.successor(foreignRoleStubs)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(foreignRoleStubs), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(lateFunctions), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links, units: units, index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
@@ -600,6 +603,9 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if hasForeignRole(platform.system) 'role'
 		defineMade(symbols, defined: defined, id: foreignRoleStubs, kind: LinkTargetKind.linkForeignRoleStubs, rt: ir.Rt.rtForeignRoleStubs)
 	end 'role'
+	if ast.imageFormatOf(platform.system) == ast.ImageFormat.machO 'late'
+		defineMade(symbols, defined: defined, id: lateFunctions, kind: LinkTargetKind.linkLateFunctions, rt: ir.Rt.rtLateFunctions)
+	end 'late'
 	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
@@ -635,27 +641,33 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
 		end 'again'
 	end 'choose'
-	if scheduled 'roots'
-		// Marked once the scheduler and the options are chosen, so that a root changes nothing of what the program links but adds to it.
-		for root in choice.roots 'each'
-			markLive(links, units: units, symbols: symbols, defined: defined, start: codeTarget(symbols, defined: defined, symbol: root), refusals: refusals)
-		end 'each'
-	end 'roots'
+	// Marked once the scheduler and the options are chosen, so that a root changes nothing of what the program links but adds to it.
+	let roots = choice.roots.clone() if scheduled else ast.StringList.create(0)
+	markRoots(links, units: units, symbols: symbols, defined: defined, roots: roots, refusals: refusals)
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
 	var fitted = SavedTargetList.create(0)
 	if not scheduled and not platform.isWasm() 'areas'
 		// The slow path is judged by the code without it, which is the code that the program keeps where it is not needed.
 		fitted = substitute(defined, symbols: symbols, substitutes: choice.areasFit)
-		forgetLive(links)
-		markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
 		if not areasFit(links, units: units, symbols: symbols, defined: defined, start: start) 'grows'
 			restore(defined, saved: fitted)
 			fitted.clear()
-			forgetLive(links)
-			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+			markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
 		end 'grows'
 	end 'areas'
+	var unprofiled = Option.none as Option with NameList
+	let lateWanted = namedByLiveCode(links, id: lateFunctions)
+	if lateWanted 'late'
+		requireOneProfileGate(links, units: units, symbols: symbols, defined: defined)
+		// After every other choice, so that the two marks are of the same code but for what the door leads to.
+		let door = substitute(defined, symbols: symbols, substitutes: [Substitute.make(ir.profileDoorSymbol.clone(), alone: ir.unbracketedSymbol.clone())] as SubstituteList)
+		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
+		unprofiled = Option.some(calledNames(links, units: units))
+		restore(defined, saved: door)
+		markAgain(links, units: units, symbols: symbols, defined: defined, start: start, roots: roots, refusals: refusals)
+	end 'late'
 	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
 	if platform.isWasm() 'wasm'
 		var substituted = SavedTargetList.create(0)
@@ -678,7 +690,11 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	let map = CodeMap.of(links, wanted: namedByLiveCode(links, id: codeMap), codeBytes: sizes.code)
 	var waits = WaitNameTable.of(links, units: units, symbols: symbols, defined: defined, wanted: namedByLiveCode(links, id: waitNames))
 	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
-	let dataSize = try tableAt + map.bytes() otherwise panic("link: data past memory")
+	let imports = LinkImports.of(platform.system, called: calledNames(links, units: units), unprofiled: unprofiled, namesImportWords: namedByLiveCode(links, id: importWords), callsBack: hasCallbackSlots(links, symbols: symbols, defined: defined))
+	let late = LateFunctionTable.of(imports.late, wanted: lateWanted)
+	let mapEnd = try tableAt + map.bytes() otherwise panic("link: data past memory")
+	let lateAt = target.alignUp(mapEnd, alignment: linkDataAlignment) if lateWanted else mapEnd
+	let dataSize = try lateAt + late.bytes.count() otherwise panic("link: data past memory")
 	let waitsAt = target.alignUp(sizes.constant, alignment: linkDataAlignment)
 	let factsWanted = namedByLiveCode(links, id: traceFacts)
 	let factsAt = target.alignUp(try waitsAt + waits.bytes() otherwise panic("link: data past memory"), alignment: linkDataAlignment)
@@ -692,7 +708,6 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	if roleWanted then constSize = try roleAt + WorkerImport.allCases.count() * wordBytes otherwise panic("link: data past memory")
 	let live = livePointers(links, units: units, defined: defined)
 	let positions = dataPositions(links, live: live)
-	let imports = LinkImports.of(platform.system, links: links, units: units, namesImportWords: namedByLiveCode(links, id: importWords), callsBack: hasCallbackSlots(links, symbols: symbols, defined: defined))
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
 	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), relocated: positions.clone(), signalTrampoline: trampoline, frames: slotFrames(links, symbols: symbols, defined: defined, platform: platform, codeBytes: sizes.code)), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
@@ -703,11 +718,12 @@ function link(consumes laid LinkUnits, entry String, choice SchedulerChoice, pla
 	requireThreadEndReach(links, units: units, symbols: symbols, defined: defined)
 	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
 	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
-	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, codeSize: sizes.code)
+	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
 	map.write(parts.data, at: tableAt, codeBelow: belowTable(image.textRva, table: target.sum(image.dataRva, b: tableAt)))
+	target.copyInto(parts.data, at: lateAt, src: late.bytes)
 	waits.write(parts.constants, at: waitsAt, image: image)
 	foreigners.write(parts.constants, at: foreignAt, image: image)
 	if roleWanted 'role'
@@ -960,6 +976,19 @@ function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds
 	end 'reach'
 end 'markLive'
 
+// markAgain marks what start and the roots reach now, and nothing else.
+function markAgain(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget, roots ast.StringList, mutates refusals LinkRefusals)
+	forgetLive(links)
+	markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+	markRoots(links, units: units, symbols: symbols, defined: defined, roots: roots, refusals: refusals)
+end 'markAgain'
+
+function markRoots(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, roots ast.StringList, mutates refusals LinkRefusals)
+	for root in roots 'roots'
+		markLive(links, units: units, symbols: symbols, defined: defined, start: codeTarget(symbols, defined: defined, symbol: root), refusals: refusals)
+	end 'roots'
+end 'markRoots'
+
 typealias EntryTexts = table.StringMap with String
 
 // LinkRefusals are what the marks of a link since the last begin found that the runtime of the target cannot give the program, which the check
@@ -1052,7 +1081,8 @@ function markSection(mutates links LinkUnitList, units LinkUnits, symbols Symbol
 			linkWaitNames or
 			linkCodeStart or
 			linkCodeEnd or
-			linkImportWords then continue 'symbols'
+			linkImportWords or
+			linkLateFunctions then continue 'symbols'
 		end 'kind'
 	end 'symbols'
 end 'markSection'
@@ -1093,7 +1123,8 @@ function reachPiece(mutates links LinkUnitList, units LinkUnits, symbols SymbolI
 			linkTraceFacts or
 			linkForeignFunctions or
 			linkImportWords or
-			linkForeignRoleStubs then panic("link: a word of data holds the address of {u.data.codePointerAt(i).symbol}, which is not code")
+			linkForeignRoleStubs or
+			linkLateFunctions then panic("link: a word of data holds the address of {u.data.codePointerAt(i).symbol}, which is not code")
 		end 'kind'
 	end 'words'
 end 'reachPiece'
@@ -1631,7 +1662,7 @@ function patchLinkRel32(mutates code ByteArray, pos Count, textRva Count, target
 	patch32(code, at: pos, value: try relative as Imm32 otherwise panic("link: a reference past 2 GiB"))
 end 'patchLinkRel32'
 
-// TablePlaces are where the link puts what it lays out past the units' parts: the map of the code in the data, the
+// TablePlaces are where the link puts what it lays out past the units' parts: the map of the code and the table of the late functions in the data, the
 // table of wait names, the record of the trace facts, the table of foreign functions and that of a foreign worker's stubs in the read-only data, as offsets of them, and the code's size, which
 // rt.codeEnd is past.
 type TablePlaces
@@ -1640,10 +1671,11 @@ type TablePlaces
 	var factsAt as Count
 	var foreignAt as Count
 	var roleAt as Count
+	var lateAt as Count
 	var codeSize as Count
 
-	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, roleAt Count, codeSize Count) returns TablePlaces
-		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, codeSize: codeSize}
+	static function make(tableAt Count, waitsAt Count, factsAt Count, foreignAt Count, roleAt Count, lateAt Count, codeSize Count) returns TablePlaces
+		return TablePlaces{tableAt: tableAt, waitsAt: waitsAt, factsAt: factsAt, foreignAt: foreignAt, roleAt: roleAt, lateAt: lateAt, codeSize: codeSize}
 	end 'make'
 end 'TablePlaces'
 
@@ -1661,6 +1693,7 @@ function targetRva(links LinkUnitList, t LinkTarget, image Image, places TablePl
 		linkForeignFunctions gives target.sum(image.constRva, b: places.foreignAt)
 		linkImportWords gives image.iatRva
 		linkForeignRoleStubs gives target.sum(image.constRva, b: places.roleAt)
+		linkLateFunctions gives target.sum(image.dataRva, b: places.lateAt)
 	end 'kind'
 end 'targetRva'
 
@@ -1678,7 +1711,8 @@ function isLiveTarget(links LinkUnitList, t LinkTarget) returns bool
 		linkTraceFacts or
 		linkForeignFunctions or
 		linkImportWords or
-		linkForeignRoleStubs gives true
+		linkForeignRoleStubs or
+		linkLateFunctions gives true
 	end 'kind'
 end 'isLiveTarget'
 
@@ -1725,10 +1759,7 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		for j in begin.importFixups upto finish.importFixups 'importFixups'
 			let fixup = u.asm.importFixupAt(j).clone()
 			if fixup.pos < from or fixup.pos >= to then continue 'importFixups'
-			let index = imports.slotOf(fixup.name)
-			if index >= image.importSlots then panic("link: a call of an import that the executable has no slot for")
-			let slot = try index * importSlotBytes otherwise panic("link: an import past memory")
-			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: try image.iatRva + slot otherwise panic("link: an address past the image"))
+			linkPatch(code, kind: fixup.kind, pos: placedWithin(fixup.pos, code: begin.code, finish: to, kept: from, start: start), textRva: image.textRva, target: importRva(imports, name: fixup.name, image: image, places: places))
 		end 'importFixups'
 		for j in begin.symbolFixups upto finish.symbolFixups 'symbolFixups'
 			let fixup = u.asm.symbolFixupAt(j).clone()
@@ -1743,6 +1774,22 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 	end 'sections'
 end 'copyAndPatch'
 
+// importRva is the address, from the image's base, of the word that a call of the library function name takes the function's address from: its slot,
+// or its word in the table of the late functions.
+function importRva(imports LinkImports, name String, image Image, places TablePlaces) returns Count
+	for (slot, called) in imports.called.enumerated() 'slots'
+		if called != name then continue 'slots'
+		if slot >= image.importSlots then panic("link: a call of an import that the executable has no slot for")
+		return target.sum(image.iatRva, b: target.product(slot as Count, b: importSlotBytes))
+	end 'slots'
+	for (i, late) in imports.late.enumerated() 'late'
+		if late != name then continue 'late'
+		let index = try imports.late.count() - i otherwise panic("link: a late function past their count")
+		return target.sum(target.sum(image.dataRva, b: places.lateAt), b: target.product(index, b: wordBytes))
+	end 'late'
+	panic("link: a live call of the library function {name}, which the import table does not hold")
+end 'importRva'
+
 function copyPiece(mutates into ByteArray, base Count, l LinkUnit, p Count, src ByteArray)
 	copyRange(into, at: try base + l.dataAtAt(p) otherwise panic("link: data past memory"), src: src, begin: l.pieceAt(p), finish: l.pieceAt(table.successor(p)))
 end 'copyPiece'
@@ -1750,19 +1797,23 @@ end 'copyPiece'
 // LinkImports are the library functions an executable imports: the names its table binds, in the order of their slots, and the
 // function's name of each slot. A PE imports the DLL functions its live sections call and no other, and binds them in the
 // order of their names, by byte; a Mach-O does so with its libSystem functions, in the order of ast.HostImport's cases, under
-// their symbols, since dyld binds each slot at launch. An ELF imports what the worker of a foreign type calls, where live code
+// their symbols, but for those that a CPU profile alone calls, since dyld binds each slot at every launch: they are its late functions, in the same
+// order, which a start of a profile finds. An ELF imports what the worker of a foreign type calls, where live code
 // names the words of the imports and nothing elsewhere, and of that what only a callback calls where the image has the slots,
 // and a wasm module declares its fixed imports itself.
 type LinkImports
 	var names as NameList
 	var called as NameList
+	var late as NameList
 
-	static function of(system ast.TargetSystem, links LinkUnitList, units LinkUnits, namesImportWords bool, callsBack bool) returns LinkImports
+	// of are the imports of an image whose live code calls the functions called, and calls those of unprofiled, where that is not none, also where it
+	// never starts a CPU profile.
+	static function of(system ast.TargetSystem, consumes called NameList, consumes unprofiled Option with NameList, namesImportWords bool, callsBack bool) returns LinkImports
 		return match ast.imageFormatOf(system) 'format'
-			pe gives LinkImports.dll(calledNames(links, units: units))
+			pe gives LinkImports.dll(called)
 			elf gives LinkImports.worker(namesImportWords, callsBack: callsBack)
-			wasm gives LinkImports{names: NameList.create(0), called: NameList.create(0)}
-			machO gives LinkImports.libSystem(calledNames(links, units: units))
+			wasm gives LinkImports{names: NameList.create(0), called: NameList.create(0), late: NameList.create(0)}
+			machO gives LinkImports.libSystem(called, unprofiled: unprofiled)
 		end 'format'
 	end 'of'
 
@@ -1777,40 +1828,60 @@ type LinkImports
 				names.push(workerImportName(kind))
 			end 'kinds'
 		end 'bound'
-		return LinkImports{names: names.clone(), called: names}
+		return LinkImports{names: names.clone(), called: names, late: NameList.create(0)}
 	end 'worker'
 
 	// dll is a PE's table: each DLL function called, under its own name.
 	static function dll(consumes called NameList) returns LinkImports
 		var sorted = called
 		sorted.sort()
-		return LinkImports{names: sorted.clone(), called: sorted}
+		return LinkImports{names: sorted.clone(), called: sorted, late: NameList.create(0)}
 	end 'dll'
 
 	// libSystem is a Mach-O's table: each libSystem function called, in the order of ast.HostImport's macOS cases, under its
-	// symbol.
-	static function libSystem(called NameList) returns LinkImports
+	// symbol, or late under its name.
+	static function libSystem(called NameList, consumes unprofiled Option with NameList) returns LinkImports
+		let bound = match consumes unprofiled 'split'
+			some(names) gives names
+			none gives called.clone()
+		end 'split'
 		var symbols = NameList.create(0)
 		var ordered = NameList.create(0)
+		var late = NameList.create(0)
 		for host in ast.HostImport.allCases 'listed'
 			if ast.hostImportSystem(host) != ast.TargetSystem.macos then continue 'listed'
-			if called.contains(ast.hostImportName(host)) 'calledHere'
+			let name = ast.hostImportName(host)
+			if bound.contains(name) 'bound'
 				symbols.push(machoSymbolOf(host))
-				ordered.push(ast.hostImportName(host))
-			end 'calledHere'
+				ordered.push(name)
+			end 'bound' else if called.contains(name) 'late'
+				late.push(name)
+			end 'late'
 		end 'listed'
-		if ordered.count() != called.count() then panic("link: a live call of a library function that macOS has no import row for")
-		return LinkImports{names: symbols, called: ordered}
+		if addCounts(ordered.count(), b: late.count()) != called.count() then panic("link: a live call of a library function that macOS has no import row for")
+		return LinkImports{names: symbols, called: ordered, late: late}
 	end 'libSystem'
-
-	// slotOf is the slot of the library function that a live fixup names.
-	function slotOf(name String) returns Count
-		for i in 0 upto called.count() 'slots'
-			if called.get(i) == name then return i
-		end 'slots'
-		panic("link: a live call of the library function {name}, which the import table does not hold")
-	end 'slotOf'
 end 'LinkImports'
+
+// LateFunctionTable is the table g.lateFunctions of a Mach-O image, in the data, whose words the gate of the CPU profile fills in: how many functions are
+// still to be found, a word for the address of each, the last function's first, which is thereby at the index that the count has as it is found, and
+// their names, the first function's first, each with a zero after it.
+type LateFunctionTable
+	var bytes as ByteArray
+
+	static function of(late NameList, wanted bool) returns LateFunctionTable
+		var bytes = ByteArray.create(0)
+		if wanted 'wanted'
+			target.pushU64(bytes, v: late.count())
+			target.pushZeros(bytes, n: target.product(late.count(), b: wordBytes))
+			for name in late 'names'
+				bytes.append(name.toByteArray())
+				bytes.push(0)
+			end 'names'
+		end 'wanted'
+		return LateFunctionTable{bytes: bytes}
+	end 'of'
+end 'LateFunctionTable'
 
 // calledForCallbacksAlone is whether the worker calls a function only where C calls the program back.
 function calledForCallbacksAlone(kind WorkerImport) returns bool
@@ -1868,6 +1939,25 @@ function namedByLiveCode(links LinkUnitList, id Count) returns bool
 	end 'units'
 	return false
 end 'namedByLiveCode'
+
+// requireOneProfileGate stops the compiler where live code other than the gate of the CPU profile names its door, or data holds the door's address:
+// the code behind the door calls functions that the gate alone finds (LinkImports.late).
+function requireOneProfileGate(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
+	let door = lookupSymbol(symbols, symbol: ir.profileDoorSymbol)
+	let gate = codeTarget(symbols, defined: defined, symbol: ir.profileGateSymbol)
+	for u in 0 upto links.count() 'units'
+		let l = linkAt(links, i: u)
+		for s in 0 upto l.liveCode.count() 'sections'
+			if not l.liveCodeAt(s) or (u == gate.unit and s == gate.part) then continue 'sections'
+			for j in l.sectionAt(s).symbolFixups upto l.sectionAt(table.successor(s)).symbolFixups 'fixups'
+				if l.targetAt(j) == door then panic("link: '{referrerOf(links, u: units.at(u), unit: u, index: s)}' names the door of the CPU profile, whose gate alone finds the functions that the code behind it calls")
+			end 'fixups'
+		end 'sections'
+		for id in l.codeIds 'words'
+			if id == door then panic("link: data holds the address of the door of the CPU profile, which its gate alone names")
+		end 'words'
+	end 'units'
+end 'requireOneProfileGate'
 
 // belowTable is how far an address of the code is below a table that the link puts after it: the map of the code, or the table
 // of wait names, of foreign functions or of a foreign worker's stubs.

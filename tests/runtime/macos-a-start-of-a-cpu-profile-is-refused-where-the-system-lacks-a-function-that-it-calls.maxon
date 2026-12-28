@@ -1,0 +1,61 @@
+// A start of a CPU profile finds the functions of libSystem that only a profile calls before it makes its file. Where the system lacks one, whose
+// name the case spoils, the program's own start is refused with ENOSYS and the program runs on, and the start that MAXON_CPU_PROFILE asks for ends the
+// program with a line that names the function. Neither leaves a file. A start after a refused one looks for what is still to be found.
+// with: runtime/cpuprofiles
+// with: runtime/forks
+// with: runtime/latefunctions
+// with: runtime/looks
+// with: runtime/members
+// with: runtime/profiledalone
+// with: runtime/profiledstarts
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: none
+//> the program's own start: refused, 78
+//> it made a file: no
+//> the variable's start: code 1, and its line names the function: yes
+//> it made a file: no
+//> a start once the system has it: completed with samples
+
+let testPath = "lacking.mxcpu"
+
+let testAskedPath = "asked.mxcpu"
+
+let testAskedMode = "asked"
+
+let testOutlivedCode = 9 as Count
+
+function main() returns ExitCode
+	#if os(macOS)
+		let functions = lateFunctionsWaiting()
+		// The last, so that the start has found every other one by then.
+		let name = lateNameAt(functions, place: __Raw.wrappingSub(functions, right: 1))
+		let first = lateNameSpoilt(name)
+		if ownArgument(verbArgument) == testAskedMode then return testAsked()
+		var osError as Count
+		let started = startCpuProfile(testPath, rate: aloneRate, osError: osError)
+		print("the program's own start: {started.name}, {osError}\n")
+		reportIs("it made a file", ok: osEntryExists(testPath))
+		let ended = startedBySystem(testAskedMode)
+		let named = ended.report == "{cpuProfileLackStart}{stringOfBytes(name, length: cLength(name))}{cpuProfileLackEnd}"
+		print("the variable's start: code {ended.code}, and its line names the function: {"yes" if named else ended.report}\n")
+		reportIs("it made a file", ok: osEntryExists(testAskedPath))
+		lateNameMended(name, first: first)
+		computedProfileBegun(testPath)
+		var stopError as Count
+		if stopCpuProfile(stopError) != CpuProfileStop.completed then panic("the stop failed with {stopError}")
+		print("a start once the system has it: {sampledTold(testPath)}\n")
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	// testAsked is the variable's start as cpuProfileAtStart makes it, which has gone by before main can spoil a name.
+	function testAsked() returns ExitCode
+		var osError as Count
+		_ = profileGate(cStringOf("1:{testAskedPath}"), rate: noProfileRate, osError: osError)
+		return testOutlivedCode as ExitCode
+	end 'testAsked'
+#endif

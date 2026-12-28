@@ -17,6 +17,9 @@
 	// noFlags asks a call for nothing special.
 	let noFlags = 0 as Count
 
+	// noPollFds is the list of fds of a poll that waits for its time alone.
+	let noPollFds = 0 as Count
+
 	// atCwd is the directory fd of a path relative to the working directory, AT_FDCWD.
 	function atCwd() returns Count
 		return __Raw.wrappingSub(0, right: macosAtCwdNegated)
@@ -113,7 +116,7 @@
 			let flags = fdExecFlags(fd)
 			if not failed(flags) then continue 'fds'
 			if errnoOf(flags) != macosEbadf then panic("cannot check a standard fd")
-			if checkedInt(__Raw.callImport3("open", arg1: path, arg2: macosOpenReadWrite, arg3: 0)) != fd 'unopened'
+			if openHeld(path, flags: macosOpenReadWrite, mode: 0) != fd 'unopened'
 				panic("cannot open the null device at a standard fd that is closed")
 			end 'unopened'
 		end 'fds'
@@ -132,6 +135,11 @@
 		if (low and intSignBit) != 0 then return low or highHalf
 		return low
 	end 'intResult'
+
+	// intIsZero is whether the int that a libSystem function returned is 0, which its low half alone says.
+	function intIsZero(result Count) returns bool
+		return (result and lowHalf) == 0
+	end 'intIsZero'
 
 	// failureOf is the failure that an errno is, by the Win32 error that names the same failure on Windows.
 	function failureOf(errno Count) returns Failure
@@ -174,12 +182,15 @@
 	end 'lendsLeft'
 
 	// dieOfSignal ends the process by a signal, as Go's dieFromSignal does: the default action, the signal let through to this
-	// thread and sent to it; a process that outlives it exits with exitCode.
+	// thread and sent; a process that outlives it exits with exitCode. It is sent to the process, as Go's raiseproc sends one, so that
+	// no program binds a call for its own threads. Another thread may take it, so this one, which takes no other signal, waits out the end.
 	function dieOfSignal(signal Count, exitCode Count)
 		lastActs(schedulerOfThread())
 		_ = setAction(signal, handler: signalDefault, flags: noFlags)
-		_ = unblockSignals(signalSetBit(signal))
-		_ = __Raw.callImport2("pthread_kill", arg1: __Raw.callImport0("pthread_self"), arg2: signal)
+		let others = not signalSetBit(signal)
+		_ = changeSignalMask(signalMaskBecomes, set: others)
+		_ = __Raw.callImport2("kill", arg1: __Raw.callImport0("getpid"), arg2: signal)
+		_ = __Raw.callImport3("poll", arg1: noPollFds, arg2: 0, arg3: endingWaitMillis)
 		exitProcess(exitCode)
 	end 'dieOfSignal'
 
@@ -444,14 +455,14 @@
 	function signalsBlockedWith(set Count) returns Count
 		var signals = set
 		var before = 0 as Count
-		if intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(signals), arg3: __Raw.addressOf(before))) != 0 then panic("cannot block the signals of a thread")
+		if not intIsZero(__Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: __Raw.addressOf(signals), arg3: __Raw.addressOf(before))) then panic("cannot block the signals of a thread")
 		return before
 	end 'signalsBlockedWith'
 
 	// signalsBlocked is the set of the signals that the running thread blocks.
 	function signalsBlocked() returns Count
 		var signals = 0 as Count
-		if intResult(__Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: 0, arg3: __Raw.addressOf(signals))) != 0 then panic("the signals that a thread blocks were not read")
+		if not intIsZero(__Raw.callImport3("pthread_sigmask", arg1: macosSigBlock, arg2: 0, arg3: __Raw.addressOf(signals))) then panic("the signals that a thread blocks were not read")
 		return signals
 	end 'signalsBlocked'
 
@@ -462,7 +473,7 @@
 
 	function changeSignalMask(how Count, set Count) returns bool
 		var signals = set
-		return intResult(__Raw.callImport3("pthread_sigmask", arg1: how, arg2: __Raw.addressOf(signals), arg3: noOldMask)) == 0
+		return intIsZero(__Raw.callImport3("pthread_sigmask", arg1: how, arg2: __Raw.addressOf(signals), arg3: noOldMask))
 	end 'changeSignalMask'
 
 	// signalActionTaken makes a handler, with flags, the action of a signal for every thread, through the struct __sigaction at
@@ -475,7 +486,7 @@
 		__Raw.storeWord(action, offset: macosTrampolineActionTrampolineOffset, value: __Raw.signalReturnAddress())
 		__Raw.storeWord32(action, offset: macosTrampolineActionMaskOffset, value: blocked)
 		__Raw.storeWord32(action, offset: macosTrampolineActionFlagsOffset, value: flags)
-		return intResult(__Raw.callImport3("__sigaction", arg1: signal, arg2: action, arg3: found)) == 0
+		return intIsZero(__Raw.callImport3("__sigaction", arg1: signal, arg2: action, arg3: found))
 	end 'signalActionTaken'
 
 	// signalActionReadResult fills the struct sigaction at found with the action of a signal, and gives 0 or -errno.
@@ -759,28 +770,36 @@
 		return mapPages(block, bytes: bytes)
 	end 'unusedPages'
 
-	// The sysctl names of the page size: CTL_HW and HW_PAGESIZE, a 32-bit value, as Go's getPageSize (os_darwin.go) asks.
+	// The sysctl names of what the hardware is: CTL_HW, with HW_PAGESIZE for the page size, or HW_AVAILCPU for the processors online.
 	let ctlHw = 6 as Count
 
 	let hwPagesize = 7 as Count
 
+	let hwAvailableCpus = 25 as Count
+
 	let mibWordBytes = 4 as Count
 
-	let pageSizeMibWords = 2 as Count
+	let hardwareMibWords = 2 as Count
 
-	let pageSizeMibBytes = pageSizeMibWords * mibWordBytes
+	let hardwareMibBytes = hardwareMibWords * mibWordBytes
 
-	// physPageSize is the system's page size, which sysctl gives as hw.pagesize, 0 where it does not.
+	// physPageSize is the system's page size, or 0 where the system does not say.
 	function physPageSize() returns Count
-		let mib = __Raw.frameBuffer(pageSizeMibBytes)
+		return hardwareValue(hwPagesize)
+	end 'physPageSize'
+
+	// hardwareValue is the 32-bit value of a name of CTL_HW, 0 where sysctl does not give it, asked as Go's getPageSize asks
+	// (os_darwin.go).
+	function hardwareValue(name Count) returns Count
+		let mib = __Raw.frameBuffer(hardwareMibBytes)
 		__Raw.storeWord32(mib, offset: 0, value: ctlHw)
-		__Raw.storeWord32(mib, offset: mibWordBytes, value: hwPagesize)
+		__Raw.storeWord32(mib, offset: mibWordBytes, value: name)
 		let value = __Raw.frameBuffer(wordBytes)
 		__Raw.storeWord(value, offset: 0, value: 0)
 		var size = mibWordBytes
-		if intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: pageSizeMibWords, arg3: value, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) != 0 then return 0
+		if not intIsZero(__Raw.callImport6("sysctl", arg1: mib, arg2: hardwareMibWords, arg3: value, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) then return 0
 		return __Raw.loadWord32(value, offset: 0)
-	end 'physPageSize'
+	end 'hardwareValue'
 
 	// systemOutOfMemory is whether an errno of a map says the system has no more memory, Go's sysMapOS test.
 	function systemOutOfMemory(errno Count) returns bool
@@ -923,7 +942,7 @@
 	// and gives 0, or 1 where it refuses it for want of privilege (EPERM, EACCES: a nice below the process's own needs root), or
 	// 2 where it refuses it otherwise, as Linux's osSetPriority does.
 	function osSetPriority(nice Count) returns Count
-		if intResult(__Raw.callImport3("setpriority", arg1: darwinPrioProcess, arg2: 0, arg3: nice)) == 0 then return 0
+		if intIsZero(__Raw.callImport3("setpriority", arg1: darwinPrioProcess, arg2: 0, arg3: nice)) then return 0
 		let failure = errno()
 		if failure == macosEperm or failure == macosEacces then return 1
 		return 2
@@ -1066,10 +1085,10 @@
 	// newSemaOf makes the mutex and condition of a thread's sema in its block (Go's os_darwin.go semacreate), kept until the process
 	// ends.
 	function newSemaOf(block Count)
-		if intResult(__Raw.callImport2("pthread_mutex_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset), arg2: noAttributes)) != 0 'mutex'
+		if not intIsZero(__Raw.callImport2("pthread_mutex_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset), arg2: noAttributes)) 'mutex'
 			panic("cannot make a thread's mutex")
 		end 'mutex'
-		if intResult(__Raw.callImport2("pthread_cond_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: noAttributes)) != 0 'cond'
+		if not intIsZero(__Raw.callImport2("pthread_cond_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: noAttributes)) 'cond'
 			panic("cannot make a thread's condition")
 		end 'cond'
 	end 'newSemaOf'
@@ -1082,13 +1101,13 @@
 	function startThread(context Count, bytes Count = stackReserveBytes)
 		let attributes = __Raw.frameBuffer(macosPthreadAttrBytes + wordBytes)
 		__Raw.storeWord(attributes, offset: macosPthreadAttrBytes, value: context)
-		if intResult(__Raw.callImport1("pthread_attr_init", arg1: attributes)) != 0 'attributes'
+		if not intIsZero(__Raw.callImport1("pthread_attr_init", arg1: attributes)) 'attributes'
 			panic("cannot make a worker thread's attributes")
 		end 'attributes'
-		if intResult(__Raw.callImport2("pthread_attr_setstacksize", arg1: attributes, arg2: bytes)) != 0 'stack'
+		if not intIsZero(__Raw.callImport2("pthread_attr_setstacksize", arg1: attributes, arg2: bytes)) 'stack'
 			panic("cannot give a worker thread its stack")
 		end 'stack'
-		if intResult(__Raw.callImport2("pthread_attr_setdetachstate", arg1: attributes, arg2: macosPthreadCreateDetached)) != 0 'detached'
+		if not intIsZero(__Raw.callImport2("pthread_attr_setdetachstate", arg1: attributes, arg2: macosPthreadCreateDetached)) 'detached'
 			panic("cannot make a worker thread detached")
 		end 'detached'
 		startRetried(attributes)
@@ -1102,11 +1121,10 @@
 		return intResult(__Raw.callImport4("pthread_create", arg1: __Raw.addressOf(thread), arg2: attributes, arg3: __Raw.threadStartAddress(), arg4: context))
 	end 'makeWorker'
 
-	// onlineProcessors is how many processors are online, as maxon's runtime counts them; 0 when libSystem does not say.
+	// onlineProcessors is how many processors are online, 0 where the system does not say. sysconf asks the same sysctl, and would be one
+	// more name for the loader to bind.
 	function onlineProcessors() returns Count
-		let count = __Raw.callImport1("sysconf", arg1: macosScNprocessorsOnln)
-		if count == failedCall then return 0
-		return count
+		return hardwareValue(hwAvailableCpus)
 	end 'onlineProcessors'
 
 	// processorsAllowed is the processors online, which are all a process may run on: macOS has no affinity mask and no CPU quota.
@@ -1124,7 +1142,7 @@
 		while filled < count 'fill'
 			var request = __Raw.wrappingSub(count, right: filled)
 			if request > entropyRequestBytes then request = entropyRequestBytes
-			if intResult(__Raw.callImport2("getentropy", arg1: __Raw.wrappingAdd(at, right: filled), arg2: request)) != 0 then return false
+			if not intIsZero(__Raw.callImport2("getentropy", arg1: __Raw.wrappingAdd(at, right: filled), arg2: request)) then return false
 			filled = __Raw.wrappingAdd(filled, right: request)
 		end 'fill'
 		return true
@@ -1135,9 +1153,9 @@
 		let terminated = cStringOf(name)
 		var value = 0 as Count
 		var length = intBytes
-		let result = checkedInt(__Raw.callImport5("sysctlbyname", arg1: terminated, arg2: __Raw.addressOf(value), arg3: __Raw.addressOf(length), arg4: 0, arg5: 0))
+		let read = intIsZero(__Raw.callImport5("sysctlbyname", arg1: terminated, arg2: __Raw.addressOf(value), arg3: __Raw.addressOf(length), arg4: 0, arg5: 0))
 		freeUncounted(terminated)
-		if failed(result) then return fallback
+		if not read then return fallback
 		return value and lowHalfMask
 	end 'sysctlInt'
 #endif

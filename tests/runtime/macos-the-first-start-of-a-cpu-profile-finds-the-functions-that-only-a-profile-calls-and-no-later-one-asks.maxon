@@ -1,0 +1,46 @@
+// The functions of libSystem that only a CPU profile calls are bound to nothing as the program starts. The first start of a profile finds every one of
+// them, and a profile that starts after its stop goes by the same addresses: the names are spoilt between the two, so that a start which asked
+// for one again would be refused.
+// with: runtime/cpuprofiles
+// with: runtime/latefunctions
+// with: runtime/looks
+// with: runtime/profiledalone
+// with: runtime/signals
+// with: runtime/threads
+// with: runtime/watches
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// expect-scheduler: none
+//> functions to be found before the first start: yes
+//> found before it: 0
+//> the first profile: completed with samples
+//> each is found: yes
+//> functions to be found after it: 0
+//> the second profile: completed with samples
+//> the addresses are the first start's: yes
+
+let testPath = "late.mxcpu"
+
+function main() returns ExitCode
+	#if os(macOS)
+		let functions = lateFunctionsWaiting()
+		reportIs("functions to be found before the first start", ok: functions != 0)
+		print("found before it: {lateFunctionsFound(functions)}\n")
+		print("the first profile: {testProfile()}\n")
+		reportIs("each is found", ok: lateFunctionsFound(functions) == functions)
+		print("functions to be found after it: {lateFunctionsWaiting()}\n")
+		let first = lateFunctionsSum(functions)
+		lateNamesSpoilt(functions)
+		print("the second profile: {testProfile()}\n")
+		reportIs("the addresses are the first start's", ok: lateFunctionsSum(functions) == first)
+	#endif
+	return 0
+end 'main'
+
+#if os(macOS)
+	function testProfile() returns String
+		computedProfileBegun(testPath)
+		var osError as Count
+		if stopCpuProfile(osError) != CpuProfileStop.completed then return "the stop failed with {osError}"
+		return sampledTold(testPath)
+	end 'testProfile'
+#endif

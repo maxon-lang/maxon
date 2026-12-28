@@ -1,0 +1,148 @@
+// The libSystem functions that a program for macOS has its loader bind, each of which costs every start of the program: those that it calls
+// without a CPU profile, and no other. Those that a profile alone calls stand in the table of the late functions (g.lateFunctions), which a start
+// of a profile fills in. The images are linked and read on every host, and never run.
+
+// The commands and the fields of the table of the loader's fixups, as <mach-o/fixup-chains.h> has them.
+let chainedFixupsCommand = 0x80000034 as Count
+
+let fixupsImportsField = 8 as Count
+
+let fixupsSymbolsField = 12 as Count
+
+let fixupsCountField = 16 as Count
+
+let fixupsImportBytes = 4 as Count
+
+let fixupsNameShift = 9 as Count
+
+let printsSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\treturn 0\nend 'main'\n"
+
+// yieldsSource is printsSource with the scheduler.
+let yieldsSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\tschedYield()\n\treturn 0\nend 'main'\n"
+
+// profilesSource is printsSource with a start of a CPU profile, and none of what a stop calls.
+let profilesSource = "function main() returns ExitCode\n\tprint(\"hi\\n\")\n\tvar error as Count\n\t_ = startCpuProfile(\"p.mxcpu\", rate: 100, osError: error)\n\treturn 0\nend 'main'\n"
+
+let printsBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "mprotect", "getpid", "clock_gettime_nsec_np", "__error", "pthread_key_create", "pthread_setspecific", "pthread_sigmask", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "poll", "kill", "proc_pidinfo", "sysctlbyname", "dlsym"]
+
+let printsLate = ["unlinkat", "close", "munmap", "issetugid", "nanosleep", "sched_yield", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_self", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "pthread_mach_thread_np", "mach_timebase_info", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait_relative_np", "pthread_cond_signal", "getrlimit", "ftruncate", "thread_info", "thread_policy_set"]
+
+let yieldsBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "munmap", "mprotect", "getpid", "clock_gettime_nsec_np", "nanosleep", "__error", "sched_yield", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_key_create", "pthread_setspecific", "pthread_self", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "pthread_sigmask", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait_relative_np", "pthread_cond_signal", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "kqueue", "kevent", "poll", "waitpid", "kill", "getrlimit", "setrlimit", "sysctl", "proc_pidinfo", "sysctlbyname", "dlsym"]
+
+let yieldsLate = ["unlinkat", "close", "issetugid", "pthread_mach_thread_np", "mach_timebase_info", "ftruncate", "thread_info", "thread_policy_set"]
+
+let profilesBound = ["_exit", "write", "pread", "openat", "fcntl", "mmap", "munmap", "mprotect", "getpid", "clock_gettime_nsec_np", "__error", "pthread_key_create", "pthread_setspecific", "pthread_sigmask", "sigaltstack", "sigpending", "__sigaction", "__sigreturn", "poll", "kill", "proc_pidinfo", "sysctlbyname", "dlsym"]
+
+let profilesLate = ["unlinkat", "close", "issetugid", "nanosleep", "sched_yield", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_attr_setdetachstate", "pthread_attr_destroy", "pthread_create", "pthread_self", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_kill", "pthread_mach_thread_np", "mach_timebase_info", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_cond_init", "pthread_cond_wait", "pthread_cond_timedwait_relative_np", "pthread_cond_signal", "getrlimit", "ftruncate", "thread_info", "thread_policy_set"]
+
+// boundNames are the libSystem functions that the loader binds as it loads the Mach-O image, in the order of their slots.
+function boundNames(image ByteArray) returns StringArray
+	let command = target.machoCommandOfKind(target.machoCommandsOf(image), kind: chainedFixupsCommand)
+	let fixups = fixupsWord(image, at: target.sum(command.start, b: target.lcDataOffsetField))
+	let imports = target.sum(fixups, b: fixupsWord(image, at: target.sum(fixups, b: fixupsImportsField)))
+	let symbols = target.sum(fixups, b: fixupsWord(image, at: target.sum(fixups, b: fixupsSymbolsField)))
+	var names = StringArray.create(0)
+	for i in 0 upto fixupsWord(image, at: target.sum(fixups, b: fixupsCountField)) 'imports'
+		let word = fixupsWord(image, at: target.sum(imports, b: target.product(i, b: fixupsImportBytes)))
+		let symbol = terminatedText(image, at: target.sum(symbols, b: word shr fixupsNameShift))
+		names.push((try symbol.cutPrefix("_") otherwise panic("late imports: the loader binds {symbol}, which is no name of C's")).clone())
+	end 'imports'
+	return names
+end 'boundNames'
+
+function fixupsWord(image ByteArray, at Count) returns Count
+	return target.readLittle(image, at: at, width: target.machoU32Bytes)
+end 'fixupsWord'
+
+function terminatedText(image ByteArray, at Count) returns String
+	var text = ByteArray.create(0)
+	for i in at upto image.count() 'bytes'
+		if image.get(i) == 0 then return String.from(text)
+		text.push(image.get(i))
+	end 'bytes'
+	panic("late imports: a name runs past the end of the image")
+end 'terminatedText'
+
+// lateTable is the table of the late functions as the image of a program holds it before it runs: how many are still to be found, a word for the
+// address of each, and their names.
+function lateTable(names StringArray) returns ByteArray
+	var bytes = ByteArray.create(0)
+	target.pushU64(bytes, v: names.count())
+	for _ in names 'words'
+		target.pushU64(bytes, v: 0)
+	end 'words'
+	for name in names 'names'
+		bytes.append(name.toByteArray())
+		bytes.push(0)
+	end 'names'
+	return bytes
+end 'lateTable'
+
+function requireImports(image LinkedImage, bound StringArray, late StringArray, what String)
+	table.assertEqStr(boundNames(image.bytes).joined(separator: " "), expected: bound.joined(separator: " "), label: "what the loader binds of {what}")
+	if not String.from(image.bytes.clone()).contains(String.from(lateTable(late))) then panic("late imports: {what} has no table of the late functions that lists {late.joined(separator: " ")}")
+end 'requireImports'
+
+test 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, and with a start of a profile'
+	var made = TestDirectory.make("late-imports", of: "hellos")
+	let platform = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	requireImports(runtimeTestImage(made, platform: platform, name: "prints", source: printsSource), bound: printsBound, late: printsLate, what: "a program that prints")
+	requireImports(runtimeTestImage(made, platform: platform, name: "yields", source: yieldsSource), bound: yieldsBound, late: yieldsLate, what: "a program that prints and yields")
+	requireImports(runtimeTestImage(made, platform: platform, name: "profiles", source: profilesSource), bound: profilesBound, late: profilesLate, what: "a program that starts a profile")
+	made.ended()
+end 'the loader binds no function of libSystem that only a CPU profile calls, in a program without the scheduler, with it, and with a start of a profile'
+
+// The instructions by which a call of a libSystem function takes its address from a word of the data: adrp of the word's page, and ldr of the word.
+let adrpMask = 0x9F000000 as Count
+
+let adrpBits = 0x90000000 as Count
+
+let loadWordMask = 0xFFC00000 as Count
+
+let loadWordBits = 0xF9400000 as Count
+
+let instructionBytes = 4 as Count
+
+let codePageShift = 12 as Count
+
+let codePageBytes = 4096 as Count
+
+let registerCount = 32 as Count
+
+// wordsLoaded are the addresses of the words that the image's code loads by the page that a register was given last, each once.
+function wordsLoaded(linked backend.Linked) returns project.CountList
+	var words = project.CountList.create(0)
+	let start = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+	let codeEnd = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd))
+	let code = linked.fileBytes(start, count: past(start, address: codeEnd))
+	// pages are the page that each register was given last, 0 for none: one adrp may serve several loads.
+	var pages = project.CountList.filled(registerCount, value: 0)
+	var at = 0 as Count
+	while target.sum(at, b: instructionBytes) <= code.count() 'code'
+		let word = target.readLittle(code, at: at, width: instructionBytes)
+		if (word and adrpMask) == adrpBits 'page'
+			// Every word lies past the code, so the count of pages is positive.
+			let ahead = (((word shr 5) and 0x7FFFF) shl 2) or ((word shr 29) and 3)
+			try pages.set(word and 31, value: target.product(target.sum(target.sum(start, b: at) shr codePageShift, b: ahead), b: codePageBytes)) otherwise panic("a register past the last")
+		end 'page'
+		if (word and loadWordMask) == loadWordBits 'load'
+			let register = (word shr 5) and 31
+			let page = try pages.get(register) otherwise panic("a register past the last")
+			let loaded = target.sum(page, b: target.product((word shr 10) and 0xFFF, b: ast.wordBytes))
+			if page != 0 and not words.contains(loaded) then words.push(loaded)
+		end 'load'
+		at = target.sum(at, b: instructionBytes)
+	end 'code'
+	return words
+end 'wordsLoaded'
+
+test 'each word of the table of the late functions is read by a call'
+	let linked = linkedImageOf(printsSource, machine: ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos), label: "late")
+	let functions = resolved(linked, symbol: ir.rtSymbol(ir.Rt.rtLateFunctions))
+	let words = wordsLoaded(linked)
+	let late = target.readLittle(linked.fileBytes(functions, count: ast.wordBytes), at: 0, width: ast.wordBytes)
+	if late == 0 then panic("late imports: a program that prints has no late function")
+	for i in 1 to late 'late'
+		if not words.contains(target.sum(functions, b: target.product(i, b: ast.wordBytes))) then panic("late imports: no call reads word {i} of the table of the late functions")
+	end 'late'
+end 'each word of the table of the late functions is read by a call'

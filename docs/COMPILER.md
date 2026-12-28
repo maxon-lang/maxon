@@ -11706,6 +11706,15 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
   switch of green threads looks at nothing, where Go's `execute` compares `m.profilehz` with `prof.hz`. Every program links the profile, since
   `MAXON_CPU_PROFILE` may ask any for one. That is 11 to 14 KB of code with the scheduler and 16 to 22 KB without, by the target, in files that are cold
   (`isColdRuntimeFile`), and a look for the variable in the environment at the start.
+- **The functions that only a profile calls, on macOS.** dyld binds each function of libSystem that an executable names at every launch, which
+  costs about 70,000 instructions a name, so the loader is given none that a program without a profile has no use for. The link marks the live code a
+  second time with the profile's one door cut off (`profileDoor`): what is called with it and not without it is late (`LinkImports.late`), in the order of the rows of
+  `abi.tsv`, and a call of a late function reads its address from a word of the table `g.lateFunctions` in the data, not from a slot of `__got`. Behind the words stand the functions'
+  names. Both starts, the program's own and the variable's, come through `profileGate`, and the link stops where anything else names the door. The first start of the
+  process finds each name by `dlsym` and stores its address, on the thread that starts, before the profile's file is made, so no handler and no holder of a thread ever looks a
+  name up; a later start finds the table filled. Where the system lacks a function, a start is refused with `ENOSYS`, and the variable's ends the program with exit code 1 and a line that
+  names the function. What a program calls outside the door too, as `stopCpuProfile` does where the program calls it, the loader binds. `maxon-bin/driver/lateimports.maxtest` holds the two
+  lists of names of a program that prints, of one that yields too and of one that starts a profile.
 - **The start that `MAXON_CPU_PROFILE` asks for** (`cpuProfileAtStart`) is the runtime's last act before the program's code, on the thread that runs
   main: the end of `aloneAtStart` without the scheduler, and with it the beginning of `mainBody`, main's green thread. Nothing of the program's runs
   before it, and a process that serves a role (a reaper, an anchor, a launcher, a foreign library's worker) never comes there, so it takes no profile
@@ -11734,10 +11743,12 @@ writes the ring to a `.mxcpu` file (the `mxcpu` rows of `maxon-bin/backend/abi.t
 - **How a thread meets a profile** (`profileMet`). The thread that starts or stops one goes over the scheduler's list of threads and gives each
   the mark, and on Linux the timer, or takes them away (`everyThreadMeets`), so a thread that computes without a switch is sampled from
   the start on, and one that is idle at the stop keeps nothing. The start or the stop stores the threads' mark first and goes over the list
-  after; a thread that is born joins the list, opens its word, and reads the threads' mark after. Each stores before it loads, by exchanges in one
+  after; a thread that is born joins the list, opens its word, and reads the threads' mark after (on macOS the address below, and the mark behind it). Each stores before it loads, by exchanges in one
   order for all, so at least one of the two sees the other. Where both do, each change is one compare-exchange, and the one that loses deletes
   the timer that it made. Whoever has changed a thread looks at the threads' mark once more, and goes round where another start or stop has
-  come meanwhile. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for what a thread does, which may
+  come meanwhile. On macOS a thread's birth and end reach the profile's code by its address alone (`partInProfiles`), so that a program in which no profile starts reaches
+  none of the functions that only a profile calls. A start stores the address by a release (`storePartCode`) before it counts itself and before it stores the threads' mark, and nothing takes it back; a thread changes its own word by an
+  exchange and loads the address after. So a thread that finds none has no mark of any start, and the walk of a start that comes meanwhile finds its word. A thread that ends closes its word before it lets its timer go, and none is given to it after. Nobody waits for what a thread does, which may
   be stopped, asleep or in a handler: only for its hold (below), which each holder has for a few calls that do not wait.
 - **The account of a thread** (`useaccount.maxon`). All that the system says a thread has used of a processor is told, as samples or as lost ones, however short
   the thread lives. Its account begins as it meets the profile (`useMet`), at its birth or in the walk of the start, so nothing that it used before is told. It ends

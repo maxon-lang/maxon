@@ -1,0 +1,77 @@
+// A program that dies of a signal (dieOfSignal) ends by it, as its parent sees, and nothing after the call runs: where the thread that calls has
+// blocked the signal, and where other threads compute, to any of which the system may give it instead. Each run is this program again.
+// with: runtime/calls
+// with: runtime/lots
+// with: runtime/members
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+// expect-scheduler: used
+//> a thread that blocked the signal: every run ended by it
+//> beside threads that compute: every run ended by it
+
+let testBlocked = "a thread that blocked the signal"
+
+let testBusy = "beside threads that compute"
+
+let testSignal = 2 as Count
+
+// testOutlivedCode is the code of a run that outlives the signal, which no shell gives for one that a signal ended.
+let testOutlivedCode = 9 as Count
+
+let testRounds = 10 as Count
+
+let testWorkers = 6 as Count
+
+let testDeadline = 30000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let mode = ownArgument(verbArgument)
+		if mode != "" then testDies(mode)
+		testTold(testBlocked)
+		testTold(testBusy)
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testDies(mode String)
+		if mode == testBlocked 'blocked'
+			_ = signalsBlockedWith(signalSetBit(testSignal))
+		end 'blocked' else 'busy'
+			testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+			let begun = newWord()
+			_ = lotStarted(__Raw.codeAddress("testComputes"), argument: begun, count: testWorkers)
+			// One at least has a thread of its own then, since each computes without an end.
+			watchUntil(__Raw.codeAddress("wordIsSet"), argument: begun)
+		end 'busy'
+		dieOfSignal(testSignal, exitCode: testOutlivedCode)
+		print("went on")
+	end 'testDies'
+
+	function testComputes(g Count) returns Count
+		__Raw.storeRelease(greenArgument(g, index: lotArgument), offset: 0, value: 1)
+		testStateChanged(schedulerOfThread())
+		while true 'computes'
+			__Raw.spinPause()
+		end 'computes'
+		return 0
+	end 'testComputes'
+
+	function testTold(mode String)
+		let own = try FilePath.from(ownPath()) otherwise panic("this program's path is none")
+		for round in 0 upto testRounds 'rounds'
+			let ran = try MxSubprocess.run(Executable.path(own.clone()), arguments: [mode.clone()], deadline: testDeadline) otherwise (e) 'unrun'
+				panic("a run could not be made: {e.displayReason()}")
+			end 'unrun'
+			let ended = match ran.status 'status'
+				signalled(number) gives "ended by the signal {number}"
+				exited(code) gives "exited {code}"
+			end 'status'
+			if ended == "ended by the signal {testSignal}" and ran.stdout == "" then continue 'rounds'
+			print("{mode}: run {round} {ended}, {ran.stdout}\n")
+			return
+		end 'rounds'
+		print("{mode}: every run ended by it\n")
+	end 'testTold'
+#endif

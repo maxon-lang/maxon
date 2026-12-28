@@ -42,8 +42,7 @@ line across processor counts. The worker count can vary.
 On Windows the compiler reads `GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)` rather than
 `GetSystemInfo().dwNumberOfProcessors`. The two agree on every machine with a single processor group (at most 64
 logical processors); `dwNumberOfProcessors` reports the CALLING THREAD's group, so on a 128-processor host it
-answers 64 while the count of the machine is 128. The clamp to at least 1 turns a failed read (0 on Windows, -1
-from `sysconf`) into 1.
+answers 64 while the count of the machine is 128. The clamp to at least 1 turns a failed read (0) into 1.
 
 ### The count is MACHINE-specific, so the cases assert PROPERTIES
 
@@ -96,8 +95,8 @@ end 'main'
 Windows can report at most 64 processor groups of 64 logical processors each, so `[1, 4096]` is the
 whole space of answers the API has. A capture of the wrong register, a sign-extension of a `DWORD`
 or a high half left over from an earlier call lands outside it; a real count cannot. ⚠ The BOUND is
-Windows-derived and the CASE is not: `sysconf(_SC_NPROCESSORS_ONLN)` answers a small positive `long`
-on Darwin and its failure answer is `-1`, which the clamp turns into 1 — so every honest answer on
+Windows-derived and the CASE is not: the sysctl `HW_AVAILCPU` answers a small positive `int`
+on Darwin and its failure is read as 0, which the clamp turns into 1 — so every honest answer on
 that lane sits inside the same window, and the register-capture defects this case exists to catch
 (a clobbered x0, an unpatched GOT slot, a high half left over) land outside it there too. The local
 `windowsCeiling` names where the number came from, not which lane may run the case.
@@ -148,7 +147,7 @@ end 'main'
 **THE ONE DISCRIMINATOR AGAINST A CONSTANT.** Ask a child process for the processor count and read what
 the host answers it — a second reading of the same fact through a mechanism that shares no code with the
 intrinsic: `cmd /c echo %NUMBER_OF_PROCESSORS%` on Windows, `nproc` on Linux (which reads the same affinity mask
-the runtime does) and `getconf _NPROCESSORS_ONLN` on macOS (the `sysconf` the runtime calls). On Windows `echo` appends
+the runtime does) and `getconf _NPROCESSORS_ONLN` on macOS (whose `sysconf` asks the sysctl that the runtime asks). On Windows `echo` appends
 `\r\n`, so a child that reports a single-digit `1` prints exactly three bytes (two elsewhere, where the line ends
 in `\n`); anything else is a count above 9, a multi-digit count, or (on a multi-group host) one group's share of a
 bigger machine. Either way the two readings must AGREE about whether this machine has one processor, which a

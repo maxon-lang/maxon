@@ -21,6 +21,9 @@
 // - A program that ends while its profile runs ends the profile first (profileEndedAtExit). Go loses the profile at any end that does not stop it;
 //   a profile here may be of a program that knows nothing of it.
 //
+// On macOS the loader binds none of libSystem's functions that this code alone calls. Every start goes through profileGate, which finds them, and a
+// thread's birth and end come here by an address that a start stores (storePartCode).
+//
 // Every program carries this file's start, since MAXON_CPU_PROFILE may ask any for a profile (cpuProfileAtStart). One that takes none runs that look, the
 // looks of a thread's birth and end, and the one of its own end alone.
 
@@ -138,6 +141,10 @@
 	// cpuProfileCyclesOffset is on Windows how many cycles a thread that runs is counted in cycleSpanNanos, 0 until a start has measured it (measureCycles).
 	let cpuProfileCyclesOffset = 296 as Count
 
+	// cpuProfilePartCodeOffset is the address of what a thread does as it joins or leaves the profiles (profilePart), 0 until the first profile and
+	// never again.
+	let cpuProfilePartCodeOffset = 304 as Count
+
 	let noProfileRate = 0 as Count
 
 	// A mark holds the rate in its low bits, and above them the number of the profile, so that no two profiles of a process share one.
@@ -201,10 +208,70 @@
 		#else
 			if length != 0 then copyBytes(bytes, target: room, count: length)
 		#endif
-		let started = startProfileInto(room, rate: rate, osError: osError)
+		#if os(macOS)
+			let started = profileGate(room, rate: rate, osError: osError)
+		#else
+			let started = startProfileInto(room, rate: rate, osError: osError)
+		#endif
 		pagesRelease(room, bytes: profilePathBytes)
 		return started
 	end 'startCpuProfile'
+
+	#if os(macOS)
+		// What the refusal of MAXON_CPU_PROFILE says of a function that this system lacks, before its name and after it.
+		let cpuProfileLackStart = "MAXON_CPU_PROFILE: this system has no function "
+
+		let cpuProfileLackEnd = ", which a CPU profile calls; the system's error is 78\n"
+
+		// profileGate is the one way to profileDoor. The first start stores the address of each function of g.lateFunctions in its word, as macosTrustVerify
+		// finds those of Security.framework; two at once store the same ones. The count is cleared last, by a release that the next start's look meets.
+		// A word is called from behind the door alone, or by an address that code behind it stored. Where the system lacks a function, a start that
+		// MAXON_CPU_PROFILE asks for (noProfileRate) ends the program, and any other is refused with ENOSYS.
+		function profileGate(from Count, rate Count, sets osError Count) returns CpuProfileStart
+			let functions = __Raw.lateFunctionsAddress()
+			var left = __Raw.loadAcquire(functions, offset: 0)
+			var name = __Raw.wrappingAdd(lateWordAt(functions, index: left), right: wordBytes)
+			enterBlocking()
+			while left != 0 'functions'
+				let address = __Raw.callImport2("dlsym", arg1: macosRtldDefault, arg2: name)
+				if address == 0 then break 'functions'
+				__Raw.storeWord(lateWordAt(functions, index: left), offset: 0, value: address)
+				left = __Raw.wrappingSub(left, right: 1)
+				name = __Raw.wrappingAdd(name, right: __Raw.wrappingAdd(cLength(name), right: 1))
+			end 'functions'
+			exitBlocking()
+			var started as CpuProfileStart
+			if left == 0 'whole'
+				__Raw.storeRelease(functions, offset: 0, value: 0)
+				started = profileDoor(from, rate: rate, osError: osError)
+			end 'whole' else 'lacking'
+				if rate == noProfileRate 'asked'
+					let slot = standardError()
+					writeText(slot, text: cpuProfileLackStart)
+					_ = writeSlot(slot, data: name, length: cLength(name))
+					writeText(slot, text: cpuProfileLackEnd)
+					exitProgram(refusalExitCode, ending: ProgramEnd.aborted)
+				end 'asked'
+				osError = macosEnosys
+				started = CpuProfileStart.refused
+			end 'lacking'
+			return started
+		end 'profileGate'
+
+		// lateWordAt is the address of the word at an index of the words at an address.
+		function lateWordAt(words Count, index Count) returns Count
+			return __Raw.wrappingAdd(words, right: frameWordsBytes(index))
+		end 'lateWordAt'
+
+		// profileDoor is what the link cuts off to tell which functions of libSystem only a profile calls (LinkImports): the start that
+		// MAXON_CPU_PROFILE asks for in the value at from, where rate is noProfileRate, or one of the program's into the path there.
+		function profileDoor(from Count, rate Count, sets osError Count) returns CpuProfileStart
+			if rate != noProfileRate then return startProfileInto(from, rate: rate, osError: osError)
+			osError = 0
+			profileAsked(from, length: cLength(from))
+			return CpuProfileStart.started
+		end 'profileDoor'
+	#endif
 
 	// startProfileInto is startCpuProfile at a rate that a profile may have and with a path as the system reads one, zero-terminated: UTF-16 on
 	// Windows, and bytes elsewhere. The file stays off the writers' list as a log's does (openLogFile), since no program is run from it, so the
@@ -312,8 +379,15 @@
 		#else
 			let value = takeVariableAtStart(cpuProfileVariable)
 			if value == noBox then return
-			let length = cLength(value)
-			if length != 0 then profileAsked(value, length: length)
+			#if os(macOS)
+				if profileCharacter(value) == 0 then return
+				var refused as Count
+				_ = profileGate(value, rate: noProfileRate, osError: refused)
+			#else
+				let length = cLength(value)
+				if length == 0 then return
+				profileAsked(value, length: length)
+			#endif
 		#endif
 	end 'cpuProfileAtStart'
 
@@ -366,7 +440,7 @@
 			return auxiliaryValue(linuxAtSecure) != 0
 		#endif
 		#if os(macOS)
-			return intResult(__Raw.callImport0("issetugid")) != 0
+			return not intIsZero(__Raw.callImport0("issetugid"))
 		#endif
 		#if os(Windows)
 			return false
@@ -553,6 +627,9 @@
 		#if os(Linux) or os(macOS)
 			let blocked = asynchronousSignalsBlocked()
 		#endif
+		#if os(macOS)
+			storePartCode(profile)
+		#endif
 		let mark = profileMark(profile, rate: rate)
 		lockSamples(profile)
 		setProcessSource(rate)
@@ -593,6 +670,26 @@
 		openProfileWords(main)
 		return main
 	end 'profileThreadsAlone'
+
+	#if os(macOS)
+		// storePartCode has the threads that are born and end from here on do their part in the profiles (partInProfiles). It comes before any mark, so that
+		// a thread that finds no address has none, and the walk that follows the threads' mark meets it, as it meets one that finds no mark
+		// (everyThreadMeets). A program without the scheduler has no such thread, and the link leaves it out there.
+		function storePartCode(profile Count)
+			__Raw.storeRelease(profile, offset: cpuProfilePartCodeOffset, value: __Raw.codeAddress("profilePart"))
+		end 'storePartCode'
+
+		// profilePart is what a thread does at its birth and at its end once a profile has started, which its own word tells apart: openProfileWords has
+		// opened it, or leaveProfiles closed it.
+		function profilePart(context Count) returns Count
+			if __Raw.loadAcquire(context, offset: contextProfileMarkOffset) == noProfileMark 'ends'
+				profilesLeft(context)
+			end 'ends' else if __Raw.loadAcquire(__Raw.cpuProfileAddress(), offset: cpuProfileThreadsMarkOffset) != noProfileMark 'joins'
+				profileMet(context, walks: false)
+			end 'joins'
+			return 0
+		end 'profilePart'
+	#endif
 
 	// profileMark is the mark of the next profile of a rate, which it counts, or noProfileMark for noProfileRate.
 	function profileMark(profile Count, rate Count) returns Count
