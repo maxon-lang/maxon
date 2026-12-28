@@ -396,16 +396,68 @@ end 'armedWordOf'
 
 	// socketConnect is a socket connected to an address and a port, registered with the event queue, parking while the
 	// connection is made until ms milliseconds (0 for none) have passed; or 0 with the error word set to timedOut or
-	// connectFailed, the fd closed. It fails at once where the running green thread is cancelled, before it opens a socket, as
-	// Go's dialSerial does where the context is done; a cancel during the wait ends it the same way (eventTaken). A datagram
-	// socket's connect ends at once and sets none of a TCP socket's options.
+	// connectFailed, the fd closed. The system picks the socket's own port, and may pick the one that is dialled, which connects the
+	// socket to itself, or find none (EADDRNOTAVAIL): such a dial is made again, as Go's doDialTCPProto makes it, mostDials in all.
+	// Go gives the last one back even where it is connected to itself; here it is refused, since nobody listens there. A datagram
+	// socket's connect sets none of a TCP socket's options.
 	function socketConnect(address Count, port Count, ms Count, datagram bool, errorAddress Count) returns Count
+		let deadline = deadlineAfter(ms)
+		for _ in 0 upto mostDials 'dials'
+			var errno = 0 as Count
+			let socket = socketDialled(address, port: port, deadline: deadline, datagram: datagram, errnoAddress: __Raw.addressOf(errno), errorAddress: errorAddress)
+			if datagram then return socket
+			if socket == 0 'refused'
+				if errno != eaddrnotavail then return 0
+				continue 'dials'
+			end 'refused'
+			let fd = __Raw.loadWord(socket, offset: socketFdOffset)
+			if not connectedToItself(fd, port: port) 'connected'
+				connectedOptions(fd)
+				return socket
+			end 'connected'
+			var unclosed = 0 as Count
+			socketClose(socket, errorAddress: __Raw.addressOf(unclosed))
+			failWith(errorAddress, errorCase: socketConnectFailed)
+		end 'dials'
+		return 0
+	end 'socketConnect'
+
+	// mostDials is how often a dial is made where the system's choice of the socket's own port was to blame.
+	let mostDials = 3 as Count
+
+	// connectedToItself is Go's selfConnect for a socket that dialled a port: whether its own address is its peer's, or either is
+	// not to be had though the ports are the same. The peer is asked for only there, so another connect costs one call.
+	function connectedToItself(fd Count, port Count) returns bool
+		let own = allocUncounted(sockaddrRoomBytes)
+		var length = sockaddrRoomBytes
+		let named = not failed(socketName(fd, name: own, lengthAddress: __Raw.addressOf(length)))
+		var itself = not named or portOf(own) as Count == port
+		if named and itself 'samePort'
+			let peer = allocUncounted(sockaddrRoomBytes)
+			var peerLength = sockaddrRoomBytes
+			if not failed(peerName(fd, name: peer, lengthAddress: __Raw.addressOf(peerLength))) then itself = sameEnd(own, other: peer, ipv4: length == sockaddrIn4Bytes)
+			freeUncounted(peer)
+		end 'samePort'
+		freeUncounted(own)
+		return itself
+	end 'connectedToItself'
+
+	// sameEnd is whether two sockaddrs of a family have the same port and address.
+	function sameEnd(one Count, other Count, ipv4 bool) returns bool
+		let at = sockaddrIn4AddressOffset if ipv4 else sockaddrIn6AddressOffset
+		let count = ipv4AddressBytes if ipv4 else ipv6AddressBytes
+		return portOf(one) == portOf(other) and bytesEqual(__Raw.wrappingAdd(one, right: at), other: __Raw.wrappingAdd(other, right: at), count: count)
+	end 'sameEnd'
+
+	// socketDialled is one dial of socketConnect's, with the errno that the system refused it with, or 0, at errnoAddress. It fails at
+	// once where the running green thread is cancelled, before it opens a socket, as Go's dialSerial does where the context is done; a
+	// cancel during the wait ends it the same way (eventTaken).
+	function socketDialled(address Count, port Count, deadline Count, datagram bool, errnoAddress Count, errorAddress Count) returns Count
 		let length = addressFamilyBytes(address)
 		if port > highestPort or isCancelled(greenCurrent()) 'refused'
 			failWith(errorAddress, errorCase: socketConnectFailed)
 			return 0
 		end 'refused'
-		let deadline = deadlineAfter(ms)
 		let fd = socketMade(length, datagram: datagram)
 		if failed(fd) 'unopened'
 			failWith(errorAddress, errorCase: socketConnectFailed)
@@ -417,6 +469,7 @@ end 'armedWordOf'
 		freeUncounted(name)
 		let errno = connectError(started)
 		if errno != 0 and errno != einprogress 'refused'
+			__Raw.storeWord(errnoAddress, offset: 0, value: errno)
 			closeConnecting(fd, attempt: attempt)
 			failWith(errorAddress, errorCase: socketConnectFailed)
 			return 0
@@ -428,7 +481,7 @@ end 'armedWordOf'
 		end 'unregistered'
 		let held = not datagram and testHeld(schedulerOfThread(), bits: testHoldConnect)
 		if errno == einprogress or held 'wait'
-			let failure = connectEnded(socket, deadline: deadline, attempt: attempt, held: held)
+			let failure = connectEnded(socket, deadline: deadline, attempt: attempt, held: held, errnoAddress: errnoAddress)
 			connectAttemptEnd(fd, attempt: attempt)
 			if failure != 0 'ended'
 				var unclosed = 0 as Count
@@ -439,10 +492,9 @@ end 'armedWordOf'
 		end 'wait' else 'atOnce'
 			connectAttemptEnd(fd, attempt: attempt)
 		end 'atOnce'
-		if not datagram then connectedOptions(fd)
 		succeed(errorAddress)
 		return socket
-	end 'socketConnect'
+	end 'socketDialled'
 
 	function connectError(result Count) returns Count
 		if result == 0 then return 0
@@ -454,8 +506,9 @@ end 'armedWordOf'
 
 	// connectEnded waits for the connect of a socket that is in progress to end, until a deadline, and gives 0 once it is
 	// connected, or 1 plus the case it failed with: Go's netFD.connect after its first call. A held connect (testHoldConnect) waits
-	// for the socket's data instead, which no peer sends before the connect has ended, and passes over what comes.
-	function connectEnded(socket Count, deadline Count, attempt Count, held bool) returns Count
+	// for the socket's data instead, which no peer sends before the connect has ended, and passes over what comes. The errno of one
+	// that the system refused is stored at errnoAddress.
+	function connectEnded(socket Count, deadline Count, attempt Count, held bool, errnoAddress Count) returns Count
 		let fd = __Raw.loadWord(socket, offset: socketFdOffset)
 		let entry = __Raw.loadWord(socket, offset: socketEntryOffset)
 		let mode = eventRead if held else eventWrite
@@ -466,7 +519,10 @@ end 'armedWordOf'
 			if held then continue 'wait'
 			let pending = connectError(connectOutcome(fd, attempt: attempt))
 			if pending == 0 then return 0
-			if pending != einprogress then return __Raw.wrappingAdd(socketConnectFailed, right: 1)
+			if pending != einprogress 'refused'
+				__Raw.storeWord(errnoAddress, offset: 0, value: pending)
+				return __Raw.wrappingAdd(socketConnectFailed, right: 1)
+			end 'refused'
 		end 'wait'
 		panic("connectEnded's loop left without a return")
 	end 'connectEnded'

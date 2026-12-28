@@ -1,0 +1,122 @@
+// connectedToItself, by which a dial is made again (socketConnect): a socket that is bound to a port and connects to that port is
+// connected to itself, over IPv6's loopback on Linux and macOS and over IPv4's on Linux, where macOS refuses it (EINVAL). A dial of
+// a listener is not, and on Linux nor is a socket at another address of the loopback with the listener's own port.
+// model-gap: files
+// unsupported-targets: x64-windows, wasm32-wasi
+// host: ipv6
+// with: runtime/members
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testEnds"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+let lastOfIpv4 = 3 as Count
+
+function testEnds(g Count) returns Count
+	let ipv6 = ipv6Loopback()
+	selfConnectionIsTold(ipv6)
+	anotherIsTold(ipv6)
+	dropBytes(ipv6)
+	#if os(Linux)
+		let ipv4 = loopbackAddress()
+		selfConnectionIsTold(ipv4)
+		anotherIsTold(ipv4)
+		samePortOfAnotherAddressIsTold(ipv4)
+		dropBytes(ipv4)
+	#endif
+	return 0
+end 'testEnds'
+
+function ipv6Loopback() returns Count
+	let address = bytesWithOwnBox()
+	for i in 0 upto ipv6AddressBytes 'bytes'
+		bytesInsert(address, index: i, value: 0 as Byte)
+	end 'bytes'
+	__Raw.storeByte(collectionData(address), offset: __Raw.wrappingSub(ipv6AddressBytes, right: 1), value: 1 as Byte)
+	return address
+end 'ipv6Loopback'
+
+function selfConnectionIsTold(address Count)
+	let fd = boundAt(address, port: 0)
+	let port = portOfFd(fd)
+	let socket = dialledFrom(fd, address: address, port: port)
+	if not connectedToItself(fd, port: port) then panic("a socket connected to itself was taken for one connected to another")
+	disconnected(socket)
+end 'selfConnectionIsTold'
+
+function anotherIsTold(address Count)
+	var refused = 0 as Count
+	let listener = listenerAt(address)
+	let port = portOfFd(fdOf(listener))
+	let client = socketConnect(address, port: port, ms: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+	if client == 0 then panic("the dial of a listener failed")
+	if connectedToItself(fdOf(client), port: port) then panic("a dial of a listener was taken for a socket connected to itself")
+	disconnected(client)
+	disconnected(listener)
+end 'anotherIsTold'
+
+#if os(Linux)
+	function samePortOfAnotherAddressIsTold(address Count)
+		let listener = listenerAt(address)
+		let port = portOfFd(fdOf(listener))
+		let another = loopbackAddress()
+		__Raw.storeByte(collectionData(another), offset: lastOfIpv4, value: 2 as Byte)
+		let fd = boundAt(another, port: port)
+		let socket = dialledFrom(fd, address: address, port: port)
+		if connectedToItself(fd, port: port) then panic("a socket with its peer's port at another address was taken for one connected to itself")
+		disconnected(socket)
+		disconnected(listener)
+		dropBytes(another)
+	end 'samePortOfAnotherAddressIsTold'
+#endif
+
+function listenerAt(address Count) returns Count
+	var refused = 0 as Count
+	let listener = socketListen(address, port: 0, datagram: false, errorAddress: __Raw.addressOf(refused))
+	if listener == 0 then panic("the test cannot listen on the loopback")
+	return listener
+end 'listenerAt'
+
+function boundAt(address Count, port Count) returns Count
+	let length = addressFamilyBytes(address)
+	let fd = socketMade(length, datagram: false)
+	if failed(fd) then panic("the test cannot open a socket")
+	let name = sockaddrOf(address, length: length, port: port)
+	if failed(socketBind(fd, name: name, length: sockaddrBytes(length))) then panic("the test cannot bind a socket on the loopback")
+	freeUncounted(name)
+	return fd
+end 'boundAt'
+
+// dialledFrom is the socket of a bound fd once it is connected to an address and a port.
+function dialledFrom(fd Count, address Count, port Count) returns Count
+	let length = addressFamilyBytes(address)
+	let name = sockaddrOf(address, length: length, port: port)
+	let attempt = connectAttemptMake()
+	let begun = connectError(connectCall(fd, name: name, length: sockaddrBytes(length), attempt: attempt, datagram: false))
+	freeUncounted(name)
+	if begun != 0 and begun != einprogress then panic("the connect was refused: errno {begun}")
+	let socket = socketOf(fd, attempt: attempt)
+	if socket == 0 then panic("the event queue refused the socket")
+	var errno = 0 as Count
+	if begun == einprogress and connectEnded(socket, deadline: eventNoDeadline, attempt: attempt, held: false, errnoAddress: __Raw.addressOf(errno)) != 0 'failed'
+		panic("the connect failed: errno {errno}")
+	end 'failed'
+	connectAttemptEnd(fd, attempt: attempt)
+	return socket
+end 'dialledFrom'
+
+function fdOf(socket Count) returns Count
+	return __Raw.loadWord(socket, offset: socketFdOffset)
+end 'fdOf'
+
+function portOfFd(fd Count) returns Count
+	let name = allocUncounted(sockaddrRoomBytes)
+	var length = sockaddrRoomBytes
+	if failed(socketName(fd, name: name, lengthAddress: __Raw.addressOf(length))) then panic("the socket has no name")
+	let port = portOf(name) as Count
+	freeUncounted(name)
+	return port
+end 'portOfFd'

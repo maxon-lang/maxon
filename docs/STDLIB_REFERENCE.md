@@ -5811,9 +5811,11 @@ every address it has, IPv4 and IPv6.
 address, the first family's addresses are tried in turn, and the other family's start 300 ms later, or at once
 when the first family has failed. The first connection made is kept and the other attempt is ended. A
 `deadlineMs` bounds the resolution and the whole dial together, and each address of several is given an equal
-share of what is left, at least 2 s while the deadline allows it (Go's `partialDeadline`). Where no connection
-is made, the first error of the first family decides what `connect` throws. `TcpListener.bind` binds the first
-IPv4 address of a name, else its first address.
+share of what is left, at least 2 s while the deadline allows it (Go's `partialDeadline`). A dial of a port of this
+machine that nobody listens at may be given that very port by the system, and is then connected to itself: it is made
+again, up to three dials in all, and then fails `connectFailed`. Where no connection is made, the first error of the
+first family decides what `connect` throws. `TcpListener.bind` binds the first IPv4 address of a name, else its first
+address.
 
 A connected or accepted socket has keepalive on: its first probe comes after 15 s of idle time, then one every 15 s,
 and 9 probes without an answer end the connection. Before Windows 10 version 1709 these settings stay the system's.

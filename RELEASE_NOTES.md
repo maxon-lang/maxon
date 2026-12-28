@@ -1394,6 +1394,8 @@ release's version as its heading when the release is cut.
 - On Linux a program could die by SIGSEGV, with nothing said, when several signals came at once, of those that it watches
   (`InterruptWatch`) or of those that end it with a report (`SIGABRT` and the like): each one's handler let the next in on
   top of it, on a stack that holds few (seven watched ones did it on arm64). 0.7.0 has the fault.
+- `TcpClient.connect` to a port of this machine that nobody listens at could succeed, connected to itself, and read back what it
+  sent: the system may give the socket that very port. It now dials again, and fails `connectFailed`. 0.7.0 has the fault.
 - On macOS and Windows the lookup of a host's name held every coroutine of its green thread, and no deadline or cancel ended it:
   `TcpClient.connect`, `HttpClient` and all that connects by a name waited until the system gave up, past `deadlineMs`. 0.7.0
   has the fault too.
