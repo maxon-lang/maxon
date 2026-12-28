@@ -191,11 +191,7 @@ end 'stackSlotOf'
 // past a class's registers go on the stack in one run, in the order of the arguments. It is how many go on the stack.
 export function placeArgs(arch ast.TargetArch, floats Array with bool, mutates places project.CountList) returns Count
 	let wordRegisters = internalArgCount(arch)
-	let floatRegisters = match arch 'arch'
-		x64 gives x64InternalFloatArgCount
-		arm64 gives arm64InternalFloatArgCount
-		wasm32 gives panic("backend: wasm32 has no placeArgs")
-	end 'arch'
+	let floatRegisters = internalFloatArgCount(arch)
 	places.clear()
 	var words = 0 as Count
 	var vectors = 0 as Count
@@ -233,6 +229,30 @@ function internalFloatArg(arch ast.TargetArch, index Count) returns target.RegNu
 		wasm32 gives panic("backend: wasm32 has no internalFloatArg")
 	end 'arch'
 end 'internalFloatArg'
+
+// internalFloatArgCount is how many floats the internal convention passes in registers.
+function internalFloatArgCount(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives x64InternalFloatArgCount
+		arm64 gives arm64InternalFloatArgCount
+		wasm32 gives panic("backend: wasm32 has no internalFloatArgCount")
+	end 'arch'
+end 'internalFloatArgCount'
+
+// ClassRegisters is what the registers of one class are to a function: how many a value can be given, how many arguments a
+// call of the internal convention passes in them, and how many of them it keeps.
+export type ClassRegisters
+	export var pool as Count
+	export var passed as Count
+	export var kept as Count
+
+	export static function of(target ast.Target, isFloat bool) returns Self
+		let class = RegClass.xmm if isFloat else RegClass.gpr
+		let passed = internalFloatArgCount(target.arch) if isFloat else internalArgCount(target.arch)
+		let kept = conventionKeptBy(target.arch, kind: ConventionKind.internal, system: target.system) and allocatable(target.arch, class: class)
+		return Self{pool: fullPool(target.arch, class: class), passed: passed, kept: maskCount(kept)}
+	end 'of'
+end 'ClassRegisters'
 
 // internalArgCount and internalArg are the internal convention's word registers, the same on every system.
 function internalArgCount(arch ast.TargetArch) returns Count

@@ -19,7 +19,7 @@
 // The loops of `unrolledLoops` have an inner loop of constant trips, which the unroller copies, and each of their two loops
 // is over the registers in one form of the function alone.
 //
-// The loops of `turnedLoops` turn more values round than x64 has registers, beside a call or an inner loop.
+// The loops of `turnedLoops` turn more values round than x64 has general registers, beside a call or an inner loop.
 //
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
 //
@@ -193,7 +193,7 @@ let unrolledLoopsLeast = 1 as Count
 
 let unrolledLoopsExtra = 2 as Count
 
-// A loop that turns values round turns more than x64 has registers, and as many as arm64 has on some. One more than the
+// A loop that turns values round turns more than x64 has general registers, and as many as arm64 has on some. One more than the
 // greatest, with the sum beside them, is past the variables that a header keeps in SSA (maxBlockPhiArgs).
 let turnedLeast = 15 as Count
 
@@ -208,14 +208,46 @@ let turnedLoopsLeast = 1 as Count
 
 let turnedLoopsExtra = 2 as Count
 
-// The registers of each class that a loop may hold values in.
-let x64GeneralRegisters = 14 as Count
+// registersOf is the registers of a class of an architecture, which are the same on every system, as the allocator has them.
+function registersOf(arch ast.TargetArch, isFloat bool) returns backend.ClassRegisters
+	return backend.ClassRegisters.of(ast.Target.make(arch, system: ast.TargetSystem.linux), isFloat: isFloat)
+end 'registersOf'
 
-let arm64GeneralRegisters = 25 as Count
+// temporariesOf is how many registers a statement of a loop takes beside the variables, at most, where every variable is still
+// to be read. A remainder of arm64 is a division and a subtraction, which hold the divisor and the quotient at once.
+function temporariesOf(arch ast.TargetArch, isFloat bool) returns Count
+	return match arch 'arch'
+		arm64 gives 1 if isFloat else 2
+		x64 gives 1
+		wasm32 gives panic("fuzz: wasm32 has no registers")
+	end 'arch'
+end 'temporariesOf'
 
-let x64FloatRegisters = 16 as Count
+// roundRegisters is what a round of a stacked loop holds beside the values it passes: the total, the value of the round that
+// they are made from, and the constant that the last of them is made with.
+let roundRegisters = 3 as Count
 
-let arm64FloatRegisters = 32 as Count
+// readAgainMost is how many of the values that a call in every round passes may be read after it. The call keeps registers for
+// as many as its convention does, and E5001 counts those even while they wait for the call on the stack: with the arguments
+// in registers and what the round holds, they must fit the registers. Where all that the call keeps fits, any number may be.
+function readAgainMost(arch ast.TargetArch, isFloat bool, count Count) returns Count
+	let registers = registersOf(arch, isFloat: isFloat)
+	let room = try registers.pool - registers.passed - roundRegisters otherwise panic("fuzz: a call whose arguments take every register")
+	return count if registers.kept <= room else room
+end 'readAgainMost'
+
+// The unroller counts copiedValueInstrs instructions for each value of an inner loop of constant trips (its constant, two that
+// combine it and the copy of its place in the sum), and no more than copiedLoopInstrs for the rest of the loop.
+let copiedValueInstrs = 4 as Count
+
+let copiedLoopInstrs = 16 as Count
+
+// copiedValuesMost is how many values such a loop may have for the unroller to copy it in full. A longer one is held to the
+// registers as written, which it is over.
+function copiedValuesMost(trips Count) returns Count
+	let instrs = try opt.maxUnrolledInstrs / trips - copiedLoopInstrs otherwise panic("fuzz: an inner loop of too many trips to copy")
+	return instrs / copiedValueInstrs
+end 'copiedValuesMost'
 
 // A hot loop holds its counter and its bound beside its variables.
 let loopOwnRegisters = 2 as Count
@@ -1055,7 +1087,7 @@ type Pressure
 		return self.any(others)
 	end 'otherThan'
 
-	// step gives a variable a value made of itself and another. The arithmetic holds a value of its own beside them only where the
+	// step gives a variable a value made of itself and another. The arithmetic holds values of its own (temporariesOf) beside them only where the
 	// loop has a register to spare.
 	function step(mutates self, into String, other String, isFloat bool, spare bool)
 		var value = ""
@@ -1096,20 +1128,20 @@ type Pressure
 	end 'hotLoop'
 
 	// loopWidth is how many variables a hot loop names: about as many as fit the registers beside what the loop itself holds.
-	function loopWidth(mutates self, registers Count, isFloat bool, spare bool) returns Count
-		var taken = self.rng.atLeast(0 if isFloat else loopOwnRegisters, extra: slackExtra)
-		if spare then taken = table.successor(taken)
-		return try registers - taken otherwise panic("fuzz: a hot loop of no variables")
+	function loopWidth(mutates self, arch ast.TargetArch, isFloat bool, spare bool) returns Count
+		let taken = self.rng.atLeast(0 if isFloat else loopOwnRegisters, extra: slackExtra)
+		let temporaries = temporariesOf(arch, isFloat: isFloat) if spare else 0
+		return try registersOf(arch, isFloat: isFloat).pool - taken - temporaries otherwise panic("fuzz: a hot loop of no variables")
 	end 'loopWidth'
 
 	// loopPair is two hot loops, one after the other, in a function that runs them once and in one that runs them in a loop. Each
 	// loop fits the registers by itself. Both name more variables than that together, and the second reads at least one that the
 	// first assigns.
-	function loopPair(mutates self, name String, isFloat bool, registers Count)
+	function loopPair(mutates self, name String, isFloat bool, arch ast.TargetArch)
 		let spareFirst = self.rng.chance(evenChance)
 		let spareSecond = self.rng.chance(evenChance)
-		let firstCount = self.loopWidth(registers, isFloat: isFloat, spare: spareFirst)
-		let secondCount = self.loopWidth(registers, isFloat: isFloat, spare: spareSecond)
+		let firstCount = self.loopWidth(arch, isFloat: isFloat, spare: spareFirst)
+		let secondCount = self.loopWidth(arch, isFloat: isFloat, spare: spareSecond)
 		let count = self.rng.atLeast(table.successor(max(firstCount, secondCount)), extra: table.predecessor(min(firstCount, secondCount)))
 		if isFloat then floats = Bank.make("f", count: count)
 		if not isFloat then ints = Bank.make("v", count: count)
@@ -1233,7 +1265,7 @@ type Pressure
 	// read again after it. Where it is on an arm of a choice, the other arm reads plainly the values made ahead of the
 	// choice, and the arm of the call makes values of its own, some passed and some read after the call. A call on the first
 	// arm has the other arm's reads past it in the layout, on no path from it.
-	function stackedLoop(mutates self, name String, isFloat bool, registers Count)
+	function stackedLoop(mutates self, name String, isFloat bool, arch ast.TargetArch)
 		let place = chosen(self.rng, from: CallPlace.allCases)
 		let count = self.rng.atLeast(stackedArgumentsLeast, extra: stackedArgumentsExtra)
 		var fields = StringList.create(0)
@@ -1242,7 +1274,7 @@ type Pressure
 		var passed = StringList.create(0)
 		var both = NameSet.new()
 		if place != CallPlace.everyRound 'choice'
-			for i in self.sharedPlaces(count, registers: registers) 'both'
+			for i in self.sharedPlaces(count, registers: registersOf(arch, isFloat: isFloat).pool) 'both'
 				both.insert("x{i}", value: true)
 			end 'both'
 		end 'choice'
@@ -1263,8 +1295,9 @@ type Pressure
 		end 'arguments'
 		var after = StringList.create(0)
 		if place == CallPlace.everyRound 'again'
+			let most = readAgainMost(arch, isFloat: isFloat, count: count)
 			for value in shared 'values'
-				if self.rng.chance(readAgainChance) then after.push(value.clone())
+				if self.rng.chance(readAgainChance) and after.count() < most then after.push(value.clone())
 			end 'values'
 		end 'again' else 'arm'
 			for i in 0 upto self.rng.pick(armExtras) 'extras'
@@ -1334,9 +1367,9 @@ type Pressure
 			let isFloat = self.rng.chance(evenChance)
 			let name = "crowdStacked{self.number()}"
 			self.directive("#if arch(arm64)")
-			self.stackedLoop(name, isFloat: isFloat, registers: arm64FloatRegisters if isFloat else arm64GeneralRegisters)
+			self.stackedLoop(name, isFloat: isFloat, arch: ast.TargetArch.arm64)
 			self.directive("#else")
-			self.stackedLoop(name, isFloat: isFloat, registers: x64FloatRegisters if isFloat else x64GeneralRegisters)
+			self.stackedLoop(name, isFloat: isFloat, arch: ast.TargetArch.x64)
 			self.directive("#endif")
 			out.push("")
 			names.push(name.clone())
@@ -1376,12 +1409,13 @@ type Pressure
 	// a branch in it. The inner loop is over the registers as written and not once copied for each trip, its values then
 	// constants; the code of the outer loop is over them with its leaf copied and not as written. Each loop so fits in one
 	// form, and copied, the inner loop's code shares a block with the outer loop's.
-	function unrolledLoop(mutates self, name String, registers Count)
+	function unrolledLoop(mutates self, name String, arch ast.TargetArch)
+		let registers = registersOf(arch, isFloat: false).pool
 		let innerPast = self.rng.atLeast(innerPastLeast, extra: innerPastExtra)
-		let inner = try registers + innerPast otherwise panic("fuzz: a loop of values past memory")
 		let outerPast = self.rng.pick(outerPastExtra)
 		let outer = try registers + outerPast otherwise panic("fuzz: a loop of values past memory")
 		let trips = self.rng.atLeast(innerTripsLeast, extra: innerTripsExtra)
+		let inner = min(try registers + innerPast otherwise panic("fuzz: a loop of values past memory"), copiedValuesMost(trips))
 		let before = self.rng.chance(evenChance)
 		self.line("{kwFunction} {name}(s Count)")
 		indent = table.successor(indent)
@@ -1415,9 +1449,9 @@ type Pressure
 		for _ in 0 upto self.rng.atLeast(unrolledLoopsLeast, extra: unrolledLoopsExtra) 'each'
 			let name = "crowdUnrolled{self.number()}"
 			self.directive("#if arch(arm64)")
-			self.unrolledLoop(name, registers: arm64GeneralRegisters)
+			self.unrolledLoop(name, arch: ast.TargetArch.arm64)
 			self.directive("#else")
-			self.unrolledLoop(name, registers: x64GeneralRegisters)
+			self.unrolledLoop(name, arch: ast.TargetArch.x64)
 			self.directive("#endif")
 			out.push("")
 			names.push(name.clone())
@@ -1496,9 +1530,9 @@ type Pressure
 			let isFloat = self.rng.chance(evenChance)
 			let name = "crowdPair{self.number()}"
 			self.directive("#if arch(arm64)")
-			self.loopPair(name, isFloat: isFloat, registers: arm64FloatRegisters if isFloat else arm64GeneralRegisters)
+			self.loopPair(name, isFloat: isFloat, arch: ast.TargetArch.arm64)
 			self.directive("#else")
-			self.loopPair(name, isFloat: isFloat, registers: x64FloatRegisters if isFloat else x64GeneralRegisters)
+			self.loopPair(name, isFloat: isFloat, arch: ast.TargetArch.x64)
 			self.directive("#endif")
 			out.push("")
 			names.push(name.clone())

@@ -41,6 +41,15 @@ let concurrentSampleCount = 8 as Count
 // pressureSeedsWithin is how many seeds are enough to draw every family of register pressure.
 let pressureSeedsWithin = 120 as Count
 
+// pressureWidestSeeds draw loops as wide as the registers let them be, each by another count: a pair of loops of integers, one
+// where every variable is assigned and one is a remainder's, which arm64 makes with a divisor and a quotient; a choice that
+// reads integers on both arms; floats read again after a call that keeps registers for them, on x64; and an inner loop that
+// has the most values the unroller copies.
+let pressureWidestSeeds = [7221022 as Count, 7233063 as Count, 7220208 as Count, 7228151 as Count, 7221409 as Count]
+
+// pressureWidestShapes is what the text of each of those seeds has, in their order, where it still draws its loop.
+let pressureWidestShapes = ["crowdPair", "crowdPair", "crowdStacked", "crowdStacked", "crowdUnrolled"]
+
 // requireSampleChecks checks the programs of the seeds as a run of the lane's generator judges them, without running them,
 // and panics at the first refusal the run fails for.
 function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
@@ -115,3 +124,26 @@ test 'a shape of each family of register pressure passes the checker and ends in
 	end 'families'
 	process.ended()
 end 'a shape of each family of register pressure passes the checker and ends in the interpreter'
+
+test 'the widest loops of register pressure fit the registers of each architecture'
+	var process = TestProcess.start()
+	var options = process.options(checkoutHome())
+	// A compile with no output is a check otherwise, which gives no registers.
+	options.generatesCode = true
+	var refused = ""
+	for target in ["arm64-linux", "x64-linux"] 'targets'
+		options.target = targetOrPanic(target)
+		for i in 0 upto pressureWidestSeeds.count() 'seeds'
+			let seed = pressureWidestSeeds.get(i)
+			let program = fuzz.pressureProgram(seed)
+			if not program.isSome() then panic("fuzz: seed {seed} draws no register pressure")
+			let text = program.clone().unwrap().onlyText()
+			if not text.contains(pressureWidestShapes.get(i)) then panic("fuzz: seed {seed} draws no {pressureWidestShapes.get(i)}: choose one that does")
+			var errs = diag.ErrorList.create(0)
+			_ = compiledFixture(fixtureProgramFiles(text), options: options, addsFixtureLibrary: false, errs: errs)
+			if errs.count() > 0 then refused = "{refused}\nseed {seed} for {target}: {joinErrors(errs)}"
+		end 'seeds'
+	end 'targets'
+	process.ended()
+	if refused != "" then panic("fuzz: shapes of register pressure are refused:{refused}")
+end 'the widest loops of register pressure fit the registers of each architecture'
