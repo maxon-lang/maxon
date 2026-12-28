@@ -92,7 +92,12 @@ let lowerOffset = 112 as Count
 
 let finalToldOffset = 120 as Count
 
-let madeRecordBytes = 128 as Count
+// The scheduler, for the threads that it has no count of, and the context of the one that another of them starts.
+let madeSchedulerOffset = 128 as Count
+
+let madeChildContextOffset = 136 as Count
+
+let madeRecordBytes = 144 as Count
 
 // Past a waiting thread's record, the flags of the operation of its futex.
 let waitFlagsOffset = 64 as Count
@@ -102,6 +107,7 @@ let futexRecordBytes = 72 as Count
 let movedMarker = 0x4D4F5645 as Count
 
 function main() returns ExitCode
+	keepRuntimeSignals()
 	identities()
 	leaving()
 	print("sched_yield: {answerName(__Raw.syscall0(linuxSysSchedYield))}\n")
@@ -139,7 +145,9 @@ function identities()
 	let firstNice = priority(pid)
 	let own = __Raw.syscall0(linuxSysGettid)
 	let scheduler = schedulerOfThread()
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("makesAThread"), argument: record)
+	__Raw.storeWord(record, offset: madeSchedulerOffset, value: scheduler)
+	__Raw.storeWord(record, offset: madeChildContextOffset, value: uncountedContext(__Raw.codeAddress("saysWhatItHas"), record: record))
+	startUncounted(__Raw.codeAddress("makesAThread"), record: record)
 	sleepUntil(scheduler, record: record, offset: madeOffset, bits: set, value: set)
 	let maker = __Raw.loadWord(record, offset: makerThreadOffset)
 	let child = __Raw.loadWord(record, offset: childThreadOffset)
@@ -170,7 +178,8 @@ function smallerNice(nice Count) returns Count
 	return nice if nice < nicestValue else nicestValue
 end 'smallerNice'
 
-// makesAThread blocks SIGUSR2 and raises its nice value, then makes the thread that says what it has of them.
+// makesAThread blocks SIGUSR2 and raises its nice value, then makes the thread that says what it has of them. Neither thread
+// is one of the runtime's to use again: each sleeps to the end of the process, the maker so that main may ask for its nice value.
 function makesAThread(context Count) returns Count
 	setThreadIdentity(context)
 	let record = testThreadArgument(context)
@@ -187,15 +196,16 @@ function makesAThread(context Count) returns Count
 	__Raw.storeWord(record, offset: nicerToldOffset, value: priority(0))
 	__Raw.storeWord(record, offset: makerNiceOffset, value: priority(0))
 	__Raw.storeWord(record, offset: childOffset, value: unset)
-	let scheduler = schedulerOf(context)
-	_ = startTestThread(scheduler, code: __Raw.codeAddress("saysWhatItHas"), argument: record)
-	sleepUntil(scheduler, record: record, offset: childOffset, bits: set, value: set)
+	startThread(__Raw.loadWord(record, offset: madeChildContextOffset))
+	while __Raw.loadAcquire(record, offset: childOffset) == unset 'untilItSays'
+		_ = futex(__Raw.wrappingAdd(record, right: childOffset), operation: privately(linuxFutexWait), value: unset, deadline: 0)
+	end 'untilItSays'
 	__Raw.storeWord(record, offset: nicestOffset, value: reprioritize(0, nice: pastNicestValue))
 	__Raw.storeWord(record, offset: nicestToldOffset, value: priority(0))
 	__Raw.storeWord(record, offset: lowerOffset, value: reprioritize(0, nice: 0))
 	__Raw.storeWord(record, offset: finalToldOffset, value: priority(0))
-	setAndWake(scheduler, round: record, offset: madeOffset)
-	endTestThread(context)
+	setAndWake(__Raw.loadWord(record, offset: madeSchedulerOffset), round: record, offset: madeOffset)
+	sleepsToTheEnd()
 	return 0
 end 'makesAThread'
 
@@ -208,8 +218,9 @@ function saysWhatItHas(context Count) returns Count
 	__Raw.storeWord(record, offset: childThreadOffset, value: __Raw.syscall0(linuxSysGettid))
 	__Raw.storeWord(record, offset: childProcessOffset, value: __Raw.syscall0(linuxSysGetpid))
 	__Raw.storeWord(record, offset: childNiceOffset, value: priority(0))
-	setAndWake(schedulerOf(context), round: record, offset: childOffset)
-	endTestThread(context)
+	__Raw.storeRelease(record, offset: childOffset, value: set)
+	_ = wake(__Raw.wrappingAdd(record, right: childOffset), flags: linuxFutexPrivateFlag)
+	sleepsToTheEnd()
 	return 0
 end 'saysWhatItHas'
 
@@ -273,7 +284,7 @@ function movesItsThreadPointer(context Count) returns Count
 	let record = testThreadArgument(context)
 	__Raw.storeWord(record, offset: childOffset, value: set if moved(context) else unset)
 	setAndWake(schedulerOf(context), round: record, offset: madeOffset)
-	endTestThread(context)
+	giveThreadBack(context)
 	return 0
 end 'movesItsThreadPointer'
 

@@ -86,6 +86,15 @@
 		setSignal(signal, handler: linuxSigIgnore, flags: 0)
 	end 'ignoreSignal'
 
+	// keepRuntimeSignals keeps the signal that the runtime sends its threads from the running one, and so from every thread
+	// that it makes: a call of a test's is broken off by what the test sends alone, where a sleep of no time is EINTR too with a
+	// signal pending. The running thread is pinned, or its green thread could go on on one that takes the signal. main calls
+	// it first.
+	export function keepRuntimeSignals()
+		_ = schedPin()
+		_ = signalsBlockedWith(signalSetBit(preemptionSignal))
+	end 'keepRuntimeSignals'
+
 	// The record of the signal that a test counts, which its handler writes: how often it ran, which signal is the test's,
 	// and of the last one the si_code and the word of its siginfo that names the sender, or a timer. A test's own words
 	// follow it.
@@ -114,6 +123,33 @@
 			context = __Raw.loadAcquire(context, offset: contextAllNextOffset)
 		end 'threads'
 	end 'takesSignalsEverywhere'
+
+	// takesNoSignals has a thread's preemption signal call the runtime's code, so that nothing reads a record of the test's
+	// once it is freed. A thread does so to itself before it says that it is done, and main to threads that it has heard from.
+	export function takesNoSignals(context Count)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
+	end 'takesNoSignals'
+
+	export function takesNoSignalsEverywhere()
+		takesSignalsEverywhere(0 as Count, code: __Raw.codeAddress("preemptSignal"))
+	end 'takesNoSignalsEverywhere'
+
+	// giveThreadBack is endTestThread of a thread that kept the runtime's signal away, or may have: its green threads are
+	// stopped by that signal, so it takes it again.
+	export function giveThreadBack(context Count)
+		if not unblockSignals(signalSetBit(preemptionSignal)) then panic("the runtime's signal was not let through again")
+		endTestThread(context)
+	end 'giveThreadBack'
+
+	// sleepsToTheEnd is the last of a thread that the scheduler has no count of and that has changed what cannot be given
+	// back, as its nice value: it sleeps until the process ends.
+	export function sleepsToTheEnd()
+		let word = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(word, offset: 0, value: 0)
+		while true 'asleep'
+			_ = __Raw.syscall4(linuxSysFutex, arg1: word, arg2: linuxFutexWait or linuxFutexPrivateFlag, arg3: 0, arg4: 0)
+		end 'asleep'
+	end 'sleepsToTheEnd'
 
 	// ownSignal is whether the signal of a context is the one that the record of the running thread counts, and notes what it
 	// says; any other is the runtime's own, which the runtime takes.
@@ -146,13 +182,18 @@
 		if not lookUntil(UnsignalledState.storedAtNoCall(__Raw.wrappingAdd(record, right: takenCountOffset), was: before), withinNanos: asleepNanos) then panic("the signal's handler never ran")
 	end 'awaitTaken'
 
-	// startUncounted starts a thread that the scheduler has no count of, so that code may end it by exit: the drain at
-	// main's end would wait for one of the scheduler's that left so.
-	export function startUncounted(code Count, record Count)
+	// uncountedContext is the context of a thread, not yet started, that the scheduler has no count of, so that its code may
+	// end it by exit or never give it back: the drain at main's end would wait for one of the scheduler's that left so.
+	export function uncountedContext(code Count, record Count) returns Count
 		let context = newContext()
 		__Raw.storeWord(context, offset: contextTestArgumentOffset, value: record)
 		__Raw.storeWord(context, offset: contextStartCodeOffset, value: code)
-		startThread(context)
+		takesNoSignals(context)
+		return context
+	end 'uncountedContext'
+
+	export function startUncounted(code Count, record Count)
+		startThread(uncountedContext(code, record: record))
 	end 'startUncounted'
 
 	function testSignalCounted(signalContext Count)
@@ -164,6 +205,7 @@
 	// main its id. Nothing it does after this and before its call may sleep, since main takes its first sleep for the call.
 	export function beginWait(context Count)
 		setThreadIdentity(context)
+		_ = signalsBlockedWith(signalSetBit(preemptionSignal))
 		let record = testThreadArgument(context)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("testSignalCounted"))
 		__Raw.storeWord(record, offset: waitThreadOffset, value: __Raw.syscall0(linuxSysGettid))
@@ -173,8 +215,9 @@
 	export function endWait(context Count, result Count)
 		let record = testThreadArgument(context)
 		__Raw.storeWord(record, offset: waitResultOffset, value: result)
+		takesNoSignals(context)
 		setAndWake(schedulerOf(context), round: record, offset: waitDoneOffset)
-		endTestThread(context)
+		giveThreadBack(context)
 	end 'endWait'
 
 	// startWait starts a thread that runs code over a record of waitRecordBytes, and comes back with the thread's id once the
